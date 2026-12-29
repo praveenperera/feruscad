@@ -1,12 +1,12 @@
 # STEP files
 
-Makers of motors, sensors and bearings offer a STEP file of each. A model reads it, finds the sizes in it and draws a part around
-them. CAD programs such as Fusion, FreeCAD and SolidWorks open a STEP file as solids that they can measure, cut and join with
-others, and a model can write one for them. For FreeCAD, a [document with sketches and features](freecad.md) can be changed by its sizes.
+Manufacturers of motors, sensors and bearings publish STEP files of their products. A model can read such a file, extract its dimensions and build a part around
+it. CAD programs such as Fusion, FreeCAD and SolidWorks open a STEP file as solids that can be measured, cut and joined with
+others, and a model can write one for them. For FreeCAD, a [document with sketches and features](freecad.md) keeps the dimensions editable.
 
 ## A part around something you bought
 
-Do not open the file, since it has thousands of lines of numbers. `listing` says what is in it:
+Do not open the file in a text editor, since it has thousands of lines of numbers. `listing` summarizes its contents:
 
 ```rust
 use feruscad::{Point3, Solid, StepFile, features, mm};
@@ -16,7 +16,7 @@ fn main() -> feruscad::Result<()> {
     let file = StepFile::read(&bytes)?;
     println!("{}", file.listing("motor.step"));
 
-    // a cap over the front of the motor, open below: the body is 42.3 mm wide and ends at 40 mm,
+    // a cap over the front of the motor, open at the bottom: the body is 42.3 mm wide and ends at 40 mm,
     // with a ring of 22 mm on it and screw holes that are 31 mm apart
     let (room, wall) = (0.3, 3.0);
     let inside = 42.3 + 2.0 * room;
@@ -31,7 +31,7 @@ fn main() -> feruscad::Result<()> {
     let screws = [screw(far, far)?, screw(-far, far)?, screw(far, -far)?, screw(-far, -far)?];
     let cap = cap.cut(&ring)?.cut_all(&screws)?;
 
-    // the sizes come from the solid too, which keeps the exact ones, and it shows whether both fit
+    // the solid provides the exact dimensions too, and shows whether both fit
     let motor = file.body("motor")?.solid()?;
     let holes = motor.find_features(&features().holes().with_radius(mm(1.25)))?;
     assert_eq!(holes.len(), 4);
@@ -42,7 +42,7 @@ fn main() -> feruscad::Result<()> {
 }
 ```
 
-For the made-up motor of the tests it prints:
+For the synthetic motor used in the tests it prints:
 
 ```text
 motor.step: 2 bodies. Lengths in mm, places as (x, y, z)
@@ -52,40 +52,40 @@ body 1 "motor": 42.3 x 42.3 x 60, from (-21.15, -21.15, 0) to (21.15, 21.15, 60)
   4 holes, each 2.5 wide and 4.5 deep, open toward +z, 31 x 31 apart around (0, 0, 40): (-15.5, -15.5, 40), (-15.5, 15.5, 40), (15.5, -15.5, 40), (15.5, 15.5, 40)
 ```
 
-and then flat faces and the plug. The largest things come first, the answer stays under 4,000 letters, and what did not fit is counted
-in the last line. `listing_of("motor.step", "plug")` tells more about one body, by its name or number.
+followed by flat faces and the plug. The largest items come first, the output stays under 4,000 characters, and the last line counts what did not
+fit. `listing_of("motor.step", "plug")` gives more detail about one body, by its name or number.
 
-- **Model with those numbers**, in the places of the file, so that both parts can be compared
-- **Add room.** The file has the size that the maker aims for. A printed pocket needs about 0.3 mm on every side to drop over it. A
-  threaded hole is in most files as wide as its core, such as 2.5 mm for M3, and an M3 screw goes through a hole of 3.4 mm
-- **Measure what you buy**, since makers change parts
-- **A line that starts with `NOT READ` names a body that is missing** from all sizes, with the reason and the box around its edges.
+- **Model with those numbers**, in the coordinates of the file, so that both parts can be compared
+- **Add clearance.** The file has the nominal dimensions. A printed pocket needs about 0.3 mm on every side to drop over the part. In most
+  files a threaded hole has its core diameter, such as 2.5 mm for M3, and an M3 screw passes through a hole of 3.4 mm
+- **Measure the part you buy**, since manufacturers change their products
+- **A line that starts with `NOT READ` names a body that is missing** from all measurements, with the reason and the bounding box of its edges.
   Leave room for that box
 
-`body(..)` gives the `solid()` where it was drawn and `placed()` with one for each place in the assembly. `solids()` has every body at
-every place, and fails when one of them cannot be read.
+`body(..)` returns the `solid()` where it was drawn, and `placed()` with one copy per position in the assembly. `solids()` returns every body at
+every position, and fails if one of them cannot be read.
 
 ## What can be read
 
-- AP203, AP214 and AP242 in any unit. All lengths come out in millimeters. A body whose unit is not in the file is a fault
-- Assemblies, with every copy at its place. A name that is there twice gets a number
-- Flat, cylindrical, conical, spherical, ring-shaped and spline faces, and those that a circle, an ellipse or a spline leaves behind
-  when it is turned or pulled. A ring whose tube reaches past its axis is there too, as a dome or a spindle
-- Many programs write plain faces as splines. Such a face is told as the plane, cylinder, cone, ball or ring that it is, if it
-  follows it within 0.0002 mm
-- `free-form faces without a radius to name` are all others, such as the soft shell of a housing. Leave room for the box around them
-- Not yet: faces at a distance from another one, turned or pulled lines, hyperbolas and parabolas, curves that are cut off and run
-  backward, and rare kinds. A body with one of these says so, and the others still come out
-- Sizes, axes and radii are exact. The solid has flat facets within 0.01 mm of its surfaces, or 0.014 mm in the middle of a facet on a
-  ball or a ring. A thin facet right beside an edge may be 0.02 mm off. So the listing gives volumes and areas to three digits
+- AP203, AP214 and AP242 in any unit. All lengths are converted to millimeters. A body whose unit is not in the file is a fault
+- Assemblies, with every copy in its position. Duplicate names get a number
+- Flat, cylindrical, conical, spherical, toroidal and spline faces, and faces made by revolving or extruding a circle, an ellipse or a
+  spline. A torus whose tube extends past its axis is supported too, as a dome or a spindle
+- Many programs write simple faces as splines. Such a face is reported as the plane, cylinder, cone, sphere or torus that it represents, if it
+  matches it within 0.0002 mm
+- `free-form faces without a radius to name` are all others, such as the curved shell of a housing. Leave room for their bounding box
+- Not supported yet: offset faces, revolved or extruded lines, hyperbolas and parabolas, trimmed curves that run
+  backward, and rare kinds. A body with one of these is reported, and the others are still read
+- Dimensions, axes and radii are exact. The solid has flat facets within 0.01 mm of its surfaces, or 0.014 mm in the middle of a facet on a
+  sphere or a torus. A thin facet right next to an edge can deviate by 0.02 mm. The listing therefore rounds volumes and areas to three digits
 
-In a listing, `through` means that the axis of a hole leaves the part. A hole that ends on a slope is measured on its axis, and `up to
-10 deep` means that an end is uneven. A `flat` on a shaft reaches from one round side to the other, and a `groove or step` is
-narrower, such as one for a key. Copies that lie another way round have a line that starts with `turned`.
+In a listing, `through` means that the axis of a hole exits the part. A hole that ends on a slope is measured on its axis, and `up to
+10 deep` means that an end is uneven. A `flat` on a shaft extends from one round side to the other, and a `groove or step` is
+narrower, such as a keyway. Copies in a different orientation have a line that starts with `turned`.
 
 ## Write one
 
-For printing you do not need a STEP file: give the slicer the exported design.
+You do not need a STEP file for printing: open the exported design in the slicer.
 
 ```rust
 use feruscad::{Color, Move, Solid, StepAssembly, StepSchema, mm, write_step};
@@ -98,7 +98,7 @@ fn main() -> feruscad::Result<()> {
     let file = write_step("plate", &plate)?;
     assert_eq!((file.body_count(), file.face_count()), (1, 6));
 
-    // several, with colors and copies. The bolt is in the file once, at two places
+    // several, with colors and copies. The bolt is stored once, with two placements
     let steel = Color::rgb(160, 165, 170);
     let places = [-12.0, 12.0].map(|x| Move::shift((mm(x), mm(0.0), mm(0.0))));
     let mount = StepAssembly::new("mount")?
@@ -106,21 +106,21 @@ fn main() -> feruscad::Result<()> {
         .with_copies("bolt", bolt.painted().with_color(steel), places)?
         .write()?;
     assert_eq!(mount.body_count(), 2);
-    // the bolt is a cylinder with a radius in the file, not a ring of flat faces
+    // the bolt is stored as an exact cylinder with a radius, not as flat facets
     assert_eq!((mount.exact_curve_count(), mount.faceted_curve_count()), (1, 0));
     assert!(mount.text().starts_with("ISO-10303-21;"));
     // std::fs::write("mount.step", mount.text()) saves it
 
-    // the same part for a program that asks for AP242
+    // the same part for a program that requires AP242
     let new = StepAssembly::new("plate")?.with("plate", &plate)?.write_as(StepSchema::Ap242)?;
     assert_eq!((new.body_count(), new.schema()), (1, StepSchema::Ap242));
     Ok(())
 }
 ```
 
-A whole design goes to a CAD program as `verified.step_assembly()?.write()?`, with every part where it belongs, its name and the colors
-of its filaments. Parts with the same shape and color are in the file once, as copies with a name each. Read back with `StepFile`,
-such copies are one body with several places, under the name of the first. Only a verified design has this call, so the checks come first.
+Export a whole design for a CAD program with `verified.step_assembly()?.write()?`. Every part is in its assembled position, with its name and the colors
+of its filaments. Parts with the same shape and color are stored once, as copies with individual names. When you read the file back with `StepFile`,
+such copies are one body with several positions, under the name of the first. Only a verified design has this call, so the checks must pass first.
 For a web page or a phone, `verified.glb()?` writes the same parts as a [GLB file](files.md#a-glb-file-for-a-page-or-a-phone).
 
 The STEP assembly keeps the nominal shape of each piece, including cuts for joints and loose pins.
@@ -130,9 +130,9 @@ diameter all the way through in STEP. The print can have a wider bore in the fir
 
 ### What is exact, and what is not
 
-- **Cylinders, cones, balls and rings are exact**, with the radius of the model. A CAD program reads the diameter of a hole, finds its
-  axis and can change it. Their edges are lines, circles, ellipses and hyperbolas, and a spline within 0.0000001 mm of both faces
-  where two round ones cross
+- **Cylinders, cones, spheres and tori are exact**, with the radius of the model. A CAD program can read the diameter of a hole, find its
+  axis and change it. Their edges are lines, circles, ellipses and hyperbolas, or, where two round faces
+  intersect, a spline within 0.0000001 mm of both faces
 - A hemisphere or a spherical zone uses the axis of its circular rims. When two openings have room around
   opposite poles, a seam joins the rims. The file gives both sides of the seam in surface coordinates.
   On a sharp bend between two narrow openings, up to 45 degrees from axis to rim, both lie along the
@@ -161,19 +161,19 @@ diameter all the way through in STEP. The print can have a wider bore in the fir
   the original facet error bound for tolerance checks. If the bound exceeds the chord tolerance, the affected
   surface uses facets
 - **Other curved faces are flat facets**, within 0.01 mm of the curve: a wall along a general free-form surface without an exact patch,
-  and a curved face whose edge touches another one or nearly does, as a hole that just meets a side. `faceted_curve_count()` says how
-  many there are. Tell the other person their sizes
-- A solid from an STL file or another mesh has no curved faces, so all of it is flat
-- Flat faces are whole. The top of a plate with ten holes is one face with ten holes in it. Colors in one plane split it into a face
-  for each
-- A corner of the solid between two facets moves onto the exact surface, mostly by less than 0.01 mm. In the file, corners, edges
-  and faces fit within 0.0000001 mm. `off()` has the largest difference
-- Every separate body is a solid of its own, and hollows stay hollow
-- The file is in millimeters, in the format AP214, which almost all programs read. `write_as(StepSchema::Ap242)` on a `StepAssembly`, or
-  `--step-schema ap242` of the command, writes AP242 instead, with the same solids, surfaces, places, names and colors. It names the first
-  edition, of 2014. It has no tolerances or notes, as a design has none to give
+  and a curved face whose edge touches or nearly touches another one, such as a hole tangent to a side. `faceted_curve_count()` returns
+  their number. Tell the recipient their dimensions
+- A solid from an STL file or another mesh has no curved faces, so all of its faces are flat
+- Flat faces are not divided. The top of a plate with ten holes is one face with ten holes in it. Different colors in one plane split it into one face
+  per color
+- A corner of the solid between two facets moves onto the exact surface, usually by less than 0.01 mm. In the file, corners, edges
+  and faces match within 0.0000001 mm. `off()` returns the largest difference
+- Every separate body is a separate solid, and cavities are preserved
+- The file uses millimeters and the AP214 format, which almost all programs read. `write_as(StepSchema::Ap242)` on a `StepAssembly`, or
+  `--step-schema ap242` of the command, writes AP242 instead, with the same solids, surfaces, placements, names and colors. It declares the first
+  edition, of 2014. It has no tolerances or notes, because a design does not contain any
 
-`with_group` puts an assembly into another one at a place. A place only turns and moves. A mirrored part is another part, so
+`with_group` places an assembly inside another one. A placement can only rotate and translate. A mirrored part is a different part, so
 mirror the solid itself.
 
 ### Large files
@@ -183,12 +183,12 @@ by listing only the corners of flat faces. It starts with the part that has the 
 always keep full edges (`ADVANCED_BREP_SHAPE_REPRESENTATION`). In AP242, parts with enclosed hollows also keep full edges.
 
 `is_short()` tells you if any part uses corner lists. `is_mixed()` tells you if the file has both forms.
-Open CASCADE reads both, and with it FreeCAD. How other programs take the shorter form is not tested. If one refuses it, use fewer
+Open CASCADE reads both forms, and so does FreeCAD, which uses it. Other programs were not tested with the shorter form. If one refuses it, use fewer
 cells for a texture.
 
 ## Change a file and write it again
 
-`whole()` takes every body of a file with its name, color, places and ids, so that you can change some of them and write all of it again:
+`whole()` reads every body of a file with its name, color, positions and IDs, so that you can change some of them and write the complete file again:
 
 ```rust
 use feruscad::{Drill, Direction, Solid, StepAssembly, StepFile, StepSchema, mm};
@@ -207,37 +207,37 @@ fn main() -> feruscad::Result<()> {
 }
 ```
 
-- **It is all or nothing.** `whole()` fails with the names and reasons of all bodies that cannot be read, so no file passes for the whole
-  with a part missing. In the language, `file.read_step()?.whole()?` asks for the same. `lost()` lists such bodies. To go on without
-  them, take each `body` that you need
-- **Points, curves and axes beside the bodies are no loss.** Designers leave the axis of a hole or a sketch in a file. `references()` and
+- **`whole()` fails if anything is unreadable.** It returns the names and reasons of all bodies that cannot be read, so an incomplete file cannot pass
+  as complete. In the language, `file.read_step()?.whole()?` does the same. `lost()` lists such bodies. To continue without
+  them, read each `body` that you need
+- **Points, curves and axes outside the bodies do not count as lost.** Designers often leave the axis of a hole or a sketch in a file. `references()` and
   the listing count them, and they are not written again
 - Any edit of a solid works: `drill`, `resize_feature` for a bore, `push_faces`, `fillet`, `cut` and `join`. Faces that the edit does not
-  touch keep their exact surface. [editing.md](editing.md) has more
-- **A change goes to every copy or to one.** `with(name, solid)` replaces the body at all of its places, also where `with_copy` put another
-  solid before. `with_copy(name, 2, solid)` changes only the second copy. `with_other_copies(name, solid)` changes all that have no solid of
-  their own. The last call wins
-- **Ids stay.** `definition(name)` is what the file calls the part, and `copies(name)` has the id and place of each copy. Both are in the new
-  file. A copy with a solid of its own is a new part there, with the id `part@copy`. An id has at most 250 bytes. A longer one
-  that is put together like this is cut, and a digest at its end keeps it apart from others
-- What the format has beyond bodies is not written again: groups of parts, notes, tolerances, layers and materials. Names are cut after 60 bytes
-- The body of a file has no steps. In a [FreeCAD document](freecad.md) it is a fixed surface of flat facets, and only what you cut or join
-  afterwards is a feature with sizes
+  touch keep their exact surface. See [editing.md](editing.md)
+- **A change applies to every copy or to one.** `with(name, solid)` replaces the body at all of its positions, including those where `with_copy` set a different
+  solid. `with_copy(name, 2, solid)` changes only the second copy. `with_other_copies(name, solid)` changes all copies without an individual
+  solid. The last call wins
+- **IDs are preserved.** `definition(name)` is the part ID in the file, and `copies(name)` has the ID and position of each copy. Both are in the new
+  file. A copy with its own solid becomes a new part there, with the ID `part@copy`. An ID has at most 250 bytes. A longer combined ID
+  is truncated, and a digest at its end keeps it unique
+- Format data other than bodies is not written again: groups of parts, notes, tolerances, layers and materials. Names are truncated to 60 bytes
+- The body of a file has no construction steps. In a [FreeCAD document](freecad.md) it is a fixed surface of flat facets, and only what you cut or join
+  afterwards is an editable feature
 
-When a `.fcad` model takes one body from a file that has an unreadable one, `feruscad export` with `--step`, `--fcstd`, `--history`, `--ipt`, `--sldprt` or `--f3d` warns that no
-file from it is whole. With `--json`, `export.bought` has `is_whole`, `unread` and `beside` for each STEP file.
+When a `.fcad` model uses one body from a file that also has an unreadable one, `feruscad export` with `--step`, `--fcstd`, `--history`, `--ipt`, `--sldprt` or `--f3d` warns that
+none of the resulting files is complete. With `--json`, `export.bought` has `is_whole`, `unread` and `beside` for each STEP file.
 
 ## Faults
 
 When reading:
 
-- `bad_file` and `file_too_large` with the line, when the file itself is damaged. Damage in one body alone does not stop the others
-- `empty_file` when there is no body in it
-- `not_found` when no body has the name, with the names that there are, and `several` when more than one fits
-- `unread_content` for a body with a kind of face or edge that is not read yet, or with only surfaces that enclose nothing. `whole()` fails with it when any body is lost
-- `undecided` when surfaces lie inside each other and nothing says which of them is a hollow
-- `bad_file` with `measured` and `required` when an edge lies beside its face
-- `open_surface`, `tangled` and others with a place when the faces do not make a solid
+- `bad_file` and `file_too_large` with the line, when the file itself is damaged. Damage in one body does not affect the others
+- `empty_file` when it contains no body
+- `not_found` when no body has the name, with the available names, and `several` when more than one matches
+- `unread_content` for a body with an unsupported kind of face or edge, or with only surfaces that enclose no volume. `whole()` fails with it when any body is lost
+- `undecided` when surfaces are nested and the file does not say which of them is a cavity
+- `bad_file` with `measured` and `required` when an edge does not lie on its face
+- `open_surface`, `tangled` and others with a position when the faces do not form a solid
 - `bad_place` when the assembly stretches or mirrors a body
 
 When writing:
@@ -245,6 +245,6 @@ When writing:
 - `file` when there is no part
 - `file_too_large` when an AP242 file with enclosed hollows still exceeds 45 MB after the other parts compact. Use fewer facets
   or write the parts to separate files
-- `bad_mesh` with the place where an edge, a wall or a slit is thinner than about 0.0000003 mm. A program would take both sides for
-  one and make a broken solid of it
-- `bad_place` for a place that stretches or mirrors
+- `bad_mesh` with the position where an edge, a wall or a slit is thinner than about 0.0000003 mm. A program would merge both sides
+  and produce a broken solid
+- `bad_place` for a placement that stretches or mirrors

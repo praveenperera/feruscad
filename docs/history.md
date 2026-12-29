@@ -1,7 +1,7 @@
-# The steps behind a part
+# Construction history of a part
 
-A STEP file has the faces of a finished part. The history of a design has what made them: every step with its sizes and sketches, which
-steps it needs, and which step made each face. Programs and agents read it to go on with a part, and the [FreeCAD
+A STEP file contains the faces of a finished part. The history of a design contains its construction: every step with its dimensions and sketches, its
+dependencies on other steps, and which step created each face. Programs and agents can read it to continue working on a part, and the [FreeCAD
 document](freecad.md) is made from the same steps.
 
 ```sh
@@ -12,7 +12,7 @@ feruscad export models/bracket.fcad --history bracket.json
 wrote bracket.json: 10 steps of 1 body
 ```
 
-From Rust, `verified.history()?` has all parts of a design, and `write_history` takes one solid:
+From Rust, `verified.history()?` returns all parts of a design, and `write_history` takes one solid:
 
 ```rust
 use feruscad::{Point3, Solid, mm, write_history};
@@ -29,53 +29,53 @@ fn main() -> feruscad::Result<()> {
 
 ## What is in the file
 
-| list | holds |
+| list | contents |
 |---|---|
 | `parts` | the parts, each with its `features` in order, and its `faces` and `edges` |
-| `features` of a part | what the step does, its `sizes`, its `sketch`, the earlier steps that it `needs` and the faces that it lies `on` |
-| `faces` of a part | the surface, radius, area and middle, and `names`: every step that made a part of it, and which face of that step it is |
-| `occurrences`, `mates` | where the parts go, and what holds them there |
+| `features` of a part | what the step does, its `sizes`, its `sketch`, the earlier steps that it `needs` and the faces that it is placed `on` |
+| `faces` of a part | the surface, radius, area and center, and `names`: every step that created part of it, and which face of that step it is |
+| `occurrences`, `mates` | the positions of the parts, and the constraints that hold them there |
 | `parameters`, `requirements`, `outputs` | the equations, requirements and files of a parametric model. Empty for a design, whose equations stay in the model |
-| `transfers` | what became of all that is not simply there, one entry for each thing |
+| `transfers` | what happened to everything that could not be stored unchanged, one entry for each item |
 
-A face keeps its name when a size changes or a later step cuts into it. Its place in the list does not, so refer to the name. An edge
-is told by the two faces beside it.
+A face keeps its name when a size changes or a later step cuts into it. Its index in the list can change, so refer to the name. An edge
+is identified by its two adjacent faces.
 
-## Who says so
+## Origins and outcomes
 
-Every step and every rule of a sketch has an `origin`:
+Every step and every sketch constraint has an `origin`:
 
-- `authored`: the model says it
-- `imported`: it comes from a file, such as STEP, STL, OBJ, 3MF or GLB. Only its faces are known, and no steps are made up for them
-- `inferred`: it was read out of the shape. Two circles have the same radius, or a pocket ends at the far side. Nobody said that it has to be so
+- `authored`: the model specifies it
+- `imported`: it comes from a file, such as STEP, STL, OBJ, 3MF or GLB. Only its faces are known, and no steps are invented for them
+- `inferred`: it was derived from the shape, for example that two circles have the same radius, or that a pocket ends at the far side. The model does not state it
 - `generated`: the program chose it, such as which of several equal sizes a sketch shows
 
-An entry of `transfers` has an `origin` and an `outcome`: `preserved`, `translated`, `approximated`, `fixed` (the faces are there and
-cannot be changed by sizes), `unsupported` (the file has no place for it), `missing` (nobody knows it) or `invalidated`. There is no
-percentage, since one lost requirement can matter more than a hundred kept faces.
+An entry of `transfers` has an `origin` and an `outcome`: `preserved`, `translated`, `approximated`, `fixed` (the faces are present but
+cannot be changed by dimensions), `unsupported` (the file format cannot store it), `missing` (it is unknown) or `invalidated`. There is no
+percentage, since one lost requirement can matter more than a hundred preserved faces.
 
-**The file is a report.** Its `purpose` says so. It can lack what a step needs, so do not build the part from it: take the model, or the STEP or FreeCAD
-file. It also proves nothing, as anybody can edit it. Only the checks of FerusCAD on the design itself make a verified design.
+**The file is a report**, as its `purpose` states. It can omit data that a step needs, so do not rebuild the part from it: use the model, or the STEP or FreeCAD
+file. It also proves nothing, because anyone can edit it. A verified design comes only from the FerusCAD checks on the design itself.
 
 ## Models whose sizes follow from each other
 
-`feruscad_files::parametric` is the part of the library where equations, sketches with rules, steps, mates and requirements are one model.
-It is for programs that read or write CAD files. For a part of your own, a [`.fcad` model](language.md) with inputs does the same in less text.
+`feruscad_files::parametric` is the part of the library that combines equations, constrained sketches, steps, mates and requirements in one model.
+It is meant for programs that read or write CAD files. For your own parts, a [`.fcad` model](language.md) with inputs does the same with less code.
 
 - A `ParametricModel` has named parameters with equations such as `width / 2`. Lengths, angles and plain numbers have units, and an equation that
-  adds millimeters to degrees is refused. So is a circle of equations
+  adds millimeters to degrees is refused. Circular equations are refused too
 - Each part (`PlannedPart`) owns one or more named bodies (`PlannedBody`) in preserved order, each with its own independent feature chain.
   Multi-body parts from `part_of_bodies` and `body` keep their separate bodies through edits, rebuilds, STEP groups and FreeCAD `App::Part`
   containers instead of merging them into one solid. Exporters that only support single-body history explicitly refuse multi-body parts
 - Sketches and extrusions lie on a typed datum plane (`PlannedPlane`): either a canonical plane (`GROUND`/XY, `FRONT`/XZ, `SIDE`/YZ) with an
   optional normal offset, or a `Facing` plane with parametric origin, normal and optional sketch X axis. Exporters limited to XY datum
   sketches explicitly refuse non-XY planes in strict mode instead of placing the extrusion on XY
-- Steps name the faces that they work on, never their numbers. With `with_parameter` and `rebuild`, a hole in the middle of a plate stays there,
-  a fillet stays on its edge, and a pin that a mate holds in the hole goes along
-- Each parameter, body, sketch, step, occurrence, mate, requirement and output has an id beside its name. It stays through edits and new names,
-  and a new thing never gets an old id. STEP files get the ids of the parts and occurrences
-- **Any edit takes back all answers.** A requirement that held is `invalidated` then, with the change that did it. `rebuild` measures again what it can
-- **A claim is no check.** What somebody found out outside, such as in a load test, is `claimed` with their name. The requirement stays open, and nothing in
+- Steps refer to the faces they work on by name, never by index. With `with_parameter` and `rebuild`, a hole in the middle of a plate stays there,
+  a fillet stays on its edge, and a pin that is mated to the hole moves with it
+- Each parameter, body, sketch, step, occurrence, mate, requirement and output has an ID in addition to its name. The ID survives edits and renames,
+  and is never reused. STEP files include the IDs of the parts and occurrences
+- **Any edit invalidates all answers.** A requirement that held becomes `invalidated`, with the change that caused it. `rebuild` re-measures what it can
+- **A claim does not count as a check.** A result obtained elsewhere, such as in a load test, is recorded as `claimed` with the name of its source. The requirement stays open, and nothing in
   such a model makes a design verified
 - `Rebuilt::write` gives the bytes of a STEP or FreeCAD file and reports what each file keeps.
   A [project](project-format.md) saves the editable model for another session.

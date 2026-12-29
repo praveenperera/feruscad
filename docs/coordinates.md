@@ -1,27 +1,27 @@
 # Points that know their frame
 
-A part is modeled in a place of its own, sits somewhere else in the finished object, and prints in a third place. So the same three
-lengths can mean three different points. Units do not notice when they are mixed up, and a type for the coordinate frame does.
+A part is modeled in its own coordinates, has another position in the assembled object, and prints in a third one. The same three
+lengths can therefore mean three different points. Units do not catch a mix-up between them, but a type for the coordinate frame does.
 
-| Type | Is |
+| Type | Meaning |
 | --- | --- |
-| `PointIn<F>` | a place in the frame `F` |
-| `VectorIn<F>` | the way from one place of `F` to another, without a place of its own |
-| `FrameMove<A, B>` | the way from the frame `A` to the frame `B`, which only turns and moves |
+| `PointIn<F>` | a point in the frame `F` |
+| `VectorIn<F>` | a displacement between two points of `F`, without a position |
+| `FrameMove<A, B>` | the rigid transform from the frame `A` to the frame `B`, with only rotation and translation |
 
-| Frame | Is |
+| Frame | Meaning |
 | --- | --- |
 | `PartFrame` | where the part is modeled |
-| `AssemblyFrame` | the finished object, with each part in its place |
-| `BedFrame` | the part the way it prints, with its lowest point on z = 0 |
+| `AssemblyFrame` | the assembled object, with each part in its position |
+| `BedFrame` | the part in its print orientation, with its lowest point on z = 0 |
 
-A part knows the moves between its frames:
+A part provides the transforms between its frames:
 
 ```rust
 use feruscad::{Direction, Move, Part, PartFrame, PointIn, Solid, VectorIn, degrees, mm};
 
 fn main() -> feruscad::Result<()> {
-    // a lid that is modeled at the origin, goes on a box 40 mm tall, and prints upside down
+    // a lid modeled at the origin, placed on a box 40 mm tall, and printed upside down
     let shape = Solid::block(mm(60.0), mm(40.0), mm(4.0), (mm(0.0), mm(0.0), mm(2.0)))?;
     let lid = Part::new("lid", &shape)?
         .with_place((mm(0.0), mm(0.0), mm(40.0)))?
@@ -33,15 +33,15 @@ fn main() -> feruscad::Result<()> {
     let laid = lid.to_bed_frame()?.apply_point(screw);
     assert!(laid.point().z.abs() < mm(1e-9));
 
-    // a point turns and moves. A vector only turns, as it has no place
+    // a point is rotated and translated. A vector is only rotated, because it has no position
     let up = VectorIn::<PartFrame>::new((mm(0.0), mm(0.0), mm(1.0)));
     assert_eq!(lid.to_assembly_frame().apply_vector(up).into_raw().z, mm(1.0));
     assert_eq!(lid.to_bed_frame()?.apply_vector(up).into_raw().z, mm(-1.0));
 
-    // the move over the finished object is the same as the direct one
+    // the transform through the assembly frame equals the direct one
     let over = lid.to_assembly_frame().then(lid.assembly_to_bed_frame()?);
     assert!(over.apply_point(screw).distance_to(laid) < mm(1e-9));
-    // and it leads back
+    // and it can be inverted
     assert!(over.inverse().apply_point(laid).distance_to(screw) < mm(1e-9));
     Ok(())
 }
@@ -49,7 +49,7 @@ fn main() -> feruscad::Result<()> {
 
 ## What does not compile
 
-The screw is a point of the part, and the hole one of the finished object. They have no distance:
+The screw is a point of the part, and the hole one of the assembled object. No distance is defined between them:
 
 ```rust,compile_fail,E0308
 use feruscad::{AssemblyFrame, PartFrame, PointIn, mm};
@@ -59,7 +59,7 @@ let hole = PointIn::<AssemblyFrame>::new((mm(25.0), mm(15.0), mm(40.0)));
 let gap = screw.distance_to(hole);
 ```
 
-They have no difference either:
+No difference is defined either:
 
 ```rust,compile_fail,E0277
 use feruscad::{AssemblyFrame, PartFrame, PointIn, mm};
@@ -69,14 +69,14 @@ let hole = PointIn::<AssemblyFrame>::new((mm(25.0), mm(15.0), mm(40.0)));
 let way = hole - screw;
 ```
 
-Two moves go together only where the first one ends in the frame that the second one starts from:
+Two transforms compose only if the first one ends in the frame that the second one starts from:
 
 ```rust,compile_fail,E0308
 use feruscad::{Part, Point3, Solid, mm};
 
 fn main() -> feruscad::Result<()> {
     let lid = Part::new("lid", &Solid::block(mm(60.0), mm(40.0), mm(4.0), Point3::ORIGIN)?)?;
-    // both start from the part. The second one has to be `lid.assembly_to_bed_frame()?`
+    // both start from the part frame. The second one must be `lid.assembly_to_bed_frame()?`
     let both = lid.to_assembly_frame().then(lid.to_bed_frame()?);
     Ok(())
 }
@@ -84,8 +84,8 @@ fn main() -> feruscad::Result<()> {
 
 ## Frames of your own
 
-`PartFrame` is one type for all parts, so it does not keep the points of two parts apart. Where they meet, give each part a frame of its
-own. `for_part` puts it in the place of `PartFrame`, and `FrameMove::new` makes a move that no part knows:
+`PartFrame` is one type for all parts, so it does not distinguish the points of two different parts. Where they interact, define a separate frame for each
+part. `for_part` uses it instead of `PartFrame`, and `FrameMove::new` makes a transform that is not derived from a part:
 
 ```rust
 use feruscad::{AssemblyFrame, Frame, FrameMove, Part, Point3, PointIn, Solid, mm};
@@ -110,27 +110,27 @@ fn main() -> feruscad::Result<()> {
 }
 ```
 
-`Assembly::to_assembly_frame` has the move of a part or a group by its name, with all the groups around it.
+`Assembly::to_assembly_frame` returns the transform of a part or a group by its name, including all enclosing groups.
 
 ## Reckoning in one frame
 
-- `point - point` is a vector, and `point + vector` a point. Vectors can be added, turned around with `-` and multiplied by a number
-- `distance_to`, `len` and `components` give lengths, and `dot` an area
-- `cross` is a vector of areas, `VectorIn<F, Area>`. So it cannot be added to a point by mistake, and it turns with its frame like the
+- `point - point` is a vector, and `point + vector` a point. Vectors can be added, negated with `-` and multiplied by a number
+- `distance_to`, `len` and `components` return lengths, and `dot` an area
+- `cross` returns a vector of areas, `VectorIn<F, Area>`. It cannot be added to a point by mistake, and it rotates with its frame like the
   others
 
 ## In and out
 
-- `PointIn::<F>::new` and `VectorIn::<F>::new` take a point or three lengths. You say which frame it is, and nothing can check that. So do
-  it once, where the number is known, and use moves from there on
-- `into_raw` gives back the plain `Point3` or `Move`, for calls such as `Solid::moved`. A point also has `point`. No value loses its frame
-  without one of these
-- `FrameMove::new` refuses what mirrors or stretches, as sizes would differ between the frames
+- `PointIn::<F>::new` and `VectorIn::<F>::new` take a point or three lengths. You declare the frame, and nothing can verify that. Do
+  it once, where the value is known, and use transforms from there on
+- `into_raw` returns the plain `Point3` or `Move`, for calls such as `Solid::moved`. A point also has `point`. A value loses its frame only
+  through one of these calls
+- `FrameMove::new` refuses transforms that mirror or stretch, because sizes would differ between the frames
 
 ## What to know
 
-- `to_bed_frame` turns the whole part to find its lowest point, so keep the answer
-- `BedFrame` comes before the layout of the plate, which moves a part and may turn it by a quarter. Each part has its own, so do not
+- `to_bed_frame` transforms the whole part to find its lowest point, so store the result
+- `BedFrame` is computed before the plate layout, which moves a part and can rotate it by a quarter turn. Each part has its own, so do not
   compare the bed points of two parts
-- The pieces of a split part lie on the bed in different ways, so `to_bed_frame` refuses such a part. Its place in the finished object works
+- The pieces of a split part have different positions on the bed, so `to_bed_frame` refuses such a part. The transform to the assembled object still works
 - These types are for models in Rust. The [language](language.md) has plain points, and its `frame` joins [bars](frames.md)

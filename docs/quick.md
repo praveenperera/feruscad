@@ -1,7 +1,7 @@
 # One page for most parts
 
-A part is one text file that ends in `.fcad`. The command `feruscad` checks it, builds it and writes the files that a slicer opens.
-Change the model below: this page is enough for most parts. Look up the rest only when you need it, as the last section shows.
+A part is one text file that ends in `.fcad`. The `feruscad` command checks it, builds it and writes the files that a slicer opens.
+Start by editing the model below. This page covers most parts, and the last section shows how to look up the rest.
 
 ## From nothing to a file
 
@@ -31,23 +31,23 @@ input width: Length = 70mm in 60mm..=200mm
 input depth: Length = 50mm in 40mm..=120mm
 /// Outside, without the lid
 input height: Length = 25mm in 15mm..=100mm
-/// How many slots let air in
+/// Number of ventilation slots
 input vents: Int = 4 in 1..=5
 /// How tight the lid sits
 input fit: Fit = .Sliding
 
-/// Of the sides, the floor and the lid
+/// Thickness of the sides, the floor and the lid
 let wall = 2mm
-/// Of the upright edges
+/// Radius of the vertical edges
 let corner = 5mm
 
 fn build() -> Result<Design> {
-    // a block with a bevel around its foot, hollow and open at the top
+    // a block with a chamfer around its base, hollowed out and open at the top
     let block = rounded_rectangle(width, height: depth, radius: corner)?.extrude(height)?
     let block = block.chamfer(edges().beside(faces().facing(-Z)), size: 0.8mm)?
     let shell = block.shell(open: faces().facing(Z), wall)?
 
-    // four posts for the board. They begin inside of the floor, so that all is one body
+    // four posts for the board. They start inside the floor so everything merges into one body
     let (x, y) = (width / 2 - 8mm, depth / 2 - 8mm)
     let posts = for at in [(-x, -y), (x, -y), (-x, y), (x, y)] {
         let hole = circle(radius: printer.hole(2.5mm) / 2, at)?
@@ -55,56 +55,57 @@ fn build() -> Result<Design> {
     }
     let body = shell.join_all(posts)?
 
-    // slots in the floor. They stick out on both sides, so that no skin stays
+    // slots through the floor. The cutters extend past both faces, so no thin skin is left
     let slots = for i in 0..vents {
         let at = ((i - (vents - 1) / 2) * 4mm, 0mm)
         rounded_rectangle(width: 2mm, height: 12mm, radius: 1mm, at)?.extrude(wall + 2mm, on: level(-1mm)?)?
     }
     let body = body.cut_all(slots)?
 
-    // screw holes from above, each with a cone for the head
+    // screw holes from above, each with a countersink for the head
     let body = for x in [-width / 4, width / 4] with body = body {
         body.drill(at: (x, 0mm, wall), way: -Z, radius: 2mm, head: .Countersink(3.6mm, 90deg))?
     }
 
-    // the lid has a lip that goes into the box, smaller by the gap that the printer needs
+    // the lid has a lip that fits into the box, inset by the clearance the printer needs
     let inset = wall + printer.gap(fit)
     let lip = rounded_rectangle(width: width - 2 * inset, height: depth - 2 * inset, radius: corner - inset)?
     let plate = rounded_rectangle(width, height: depth, radius: corner)?
     let lid = plate.extrude(wall, on: level(height)?)?.join(lip.extrude(4mm, on: level(height - 3mm)?)?)?
 
     let base = part("box", body)?
-    // modeled where it goes, and printed upside down
+    // modeled in its assembled position, printed upside down
     let lid = part("lid", lid, print: turn(180deg, around: X))?
     design(parts: [base, lid], fits: [fit_of(base, lid, fit, pulled: Z * 1mm)?])
 }
 
-/// The level plane at a height
+/// The horizontal plane at a height
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
 ```
 
 ## What the lines do
 
-- `//!` says what the file makes, and `///` what a size means. Each `input` has a default and a range, and is a size that you can give
-  to the command. `let` above the functions is a size that stays
-- `fn build() -> Result<Design>` is where it starts. It ends with a `design`, which lists the `parts` and the `fits` between them
-- **`?` stands behind each step that can fail**, which is nearly every step that makes a shape. It takes the shape out, or ends the
-  run with the reason. The last line of a function is its result, and needs no `?`
-- A shape never changes. `shell.join_all(posts)?` gives a new one, and `let body = ..` gives it a name. The same name may be used again
-- `for .. { .. }` gives a list of what it makes, here posts and slots. `for .. with body = body { .. }` hands one shape from round to
-  round, and gives the last one
-- A drawing is flat. `extrude` makes it a solid, upward from the ground or from the plane after `on:`
-- `faces().facing(Z)` are the faces that look up, and `edges().beside(faces().facing(-Z))` the edges around the bottom. They are
-  still the right ones when a size changes
-- `printer.hole(2.5mm)` is the size to model for a hole that is 2.5 mm wide after printing, and `printer.gap(fit)` the room on each
-  side between two parts. Both come from the [profile of your printer](start.md#measure-your-printer), or are guesses until you have one
-- Model each part where it goes in the finished object. `print:` turns it to the way it prints
-- `fit_of` checks the room between the box and the lid. `pulled` lifts the lid by 1 mm first, since the lid lies on the box and there is no
-  room between them at all
+- `//!` is a module doc comment that describes the file, and `///` is a doc comment for the item below it. Each `input` is a parameter
+  with a default and an allowed range, which you can override on the command line. A `let` outside a function is a top-level constant
+- `fn build() -> Result<Design>` is the entry point. It returns a `design`, which lists the `parts` and the `fits` between them
+- **`?` follows any call that returns a `Result`**, which includes nearly every call that makes a shape. It unwraps the value, or
+  propagates the error and stops the run. The last expression in a function is its return value and needs no `?`
+- Shapes are immutable. `shell.join_all(posts)?` returns a new solid, and `let body = ..` binds it to a name. You can reuse a name
+- `for .. { .. }` returns a list with one value per iteration, here the posts and the slots. `for .. with body = body { .. }` threads an
+  accumulator value across iterations and returns the final one
+- A drawing is a 2D profile. `extrude` turns it into a solid, upward from the ground plane or from the plane given as `on:`
+- `faces().facing(Z)` selects the upward-facing faces, and `edges().beside(faces().facing(-Z))` selects the edges around the bottom.
+  These selectors keep matching the right geometry when the inputs change
+- `printer.hole(2.5mm)` returns the diameter to model so that the printed hole measures 2.5 mm, and `printer.gap(fit)` returns the
+  clearance per side between two parts. Both come from your [printer profile](start.md#measure-your-printer), or from estimated defaults
+  until you have one
+- Model each part in its assembled position. `print:` rotates it into its print orientation
+- `fit_of` checks the clearance between the box and the lid. The closed lid rests on the box with no gap, so `pulled` lifts it by 1 mm
+  before measuring
 
 Use a [type with a condition](language.md#types-with-a-condition) for a bound that several functions share.
-`type Wall = Length where value >= 0.8mm` lets a function take `wall: Wall`. Make one with `Wall(size)`, or declare
-`input wall: Wall = 1mm in 0.8mm..=4mm` to check the thickness when the caller gives it.
+`type Wall = Length where value >= 0.8mm` lets a function take `wall: Wall`. Construct a value with `Wall(size)`, or declare
+`input wall: Wall = 1mm in 0.8mm..=4mm` to check the thickness when the caller passes it in.
 
 ## Read the answer
 
@@ -122,38 +123,38 @@ holds clearance:box+lid/0,0,1: 0.194528mm (should be from 0.18mm to 0.22mm) want
 ok, ..
 ```
 
-- **Compare the sizes and volumes with your own numbers.** The lid is a plate of 70 x 50 x 2 mm and a lip of 65.6 x 45.6 x 3 mm. That is
-  15974 mm3 before the corners are round, so 15910 can be right. A hole that is missing shows here
-- `holds` is fine. **`warns` is a question to you:** can this place print without supports? Is this wall thick enough? The files are
-  written all the same, and the last line counts them, as in `ok, with 2 warnings`
-- `fails` and `not_clear` keep the files from being written. Change the model, and do not look for a way around the check
-- An `error` names the line, what it found and what it expected, and most have a hint to copy
+- **Compare the sizes and volumes with your own estimate.** The lid is a plate of 70 x 50 x 2 mm and a lip of 65.6 x 45.6 x 3 mm. That is
+  15974 mm3 before the corners are rounded, so 15910 is plausible. A missing hole shows up here
+- `holds` means the check passed. **`warns` needs your judgment:** can this area print without supports? Is this wall thick enough? Files
+  are still written, and the last line counts the warnings, as in `ok, with 2 warnings`
+- `fails` and `not_clear` block the export. Fix the model instead of working around the check
+- An `error` gives the line, the value it found and the value it expected. Most errors include a hint you can copy
 
-No check knows whether a part is strong, or whether a hole is where you wanted it. So look at the picture.
+No check knows whether a part is strong, or whether a hole is where you wanted it. Look at the picture to catch both.
 
 ## Traps
 
 | You wrote | What happens | Write |
 | --- | --- | --- |
-| `depth: 30` | Refused: a size needs its unit | `depth: 30mm` |
-| `cylinder(diameter: 8mm, ..)` | Refused: round shapes take half of it | `radius: 4mm` |
-| `box(40mm, 30mm, 5mm)` | Refused: sizes need their names | `box(width: 40mm, depth: 30mm, height: 5mm, center: (0mm, 0mm, 0mm))?` |
-| `box(..)` without a place | Refused: `box` needs its `center`, and `cylinder` and `cone` need `at`, the middle of their foot | `at: (0mm, 0mm, 0mm)` |
-| `rectangle(width, depth)` | Refused: a flat drawing has `width` along x and `height` along y | `rectangle(width, height: depth)?` |
-| `let b = ..` in a loop, to change the `b` outside | Refused: the shape outside stays as it was | `for x in places with b = b { .. }` |
-| `body.moved(..)?` on a line of its own | Refused: it changes nothing | `let body = body.moved(..)?` |
-| Two shapes that are a little apart, or meet in an edge alone | Refused: they are two bodies | Let them reach 1 mm into each other |
-| A cutter that ends just below the surface | **No word about it:** a thin skin closes the hole | Let it stick out by 1 mm |
-| A cutter beside the part | **No word about it:** nothing is cut | Compare the volume, look at the picture |
-| `drawing.extrude(10mm, on: FRONT)?` | It grows to the front, toward -y | Move the plane: `on: FRONT.moved((0mm, 10mm, 0mm))?` |
-| `edges().beside(faces().facing(Z))` after holes are cut | It takes the rims of the holes too | Round first, then cut |
+| `depth: 30` | Refused: a length needs a unit | `depth: 30mm` |
+| `cylinder(diameter: 8mm, ..)` | Refused: round shapes take a radius | `radius: 4mm` |
+| `box(40mm, 30mm, 5mm)` | Refused: dimensions must be named arguments | `box(width: 40mm, depth: 30mm, height: 5mm, center: (0mm, 0mm, 0mm))?` |
+| `box(..)` without a position | Refused: `box` needs `center`, and `cylinder` and `cone` need `at`, the center of the base | `at: (0mm, 0mm, 0mm)` |
+| `rectangle(width, depth)` | Refused: a 2D drawing has `width` along x and `height` along y | `rectangle(width, height: depth)?` |
+| `let b = ..` in a loop, to change the `b` outside | Refused: it shadows `b` inside the loop and leaves the outer `b` unchanged | `for x in places with b = b { .. }` |
+| `body.moved(..)?` on a line of its own | Refused: the result is discarded | `let body = body.moved(..)?` |
+| Two shapes with a small gap between them, or touching only along an edge | Refused: they are two separate bodies | Overlap them by 1 mm |
+| A cutter that ends just below the surface | **No error (silent bug):** a thin skin closes the hole | Extend the cutter 1 mm past the surface |
+| A cutter that misses the part | **No error (silent bug):** nothing is cut | Compare the volume and look at the picture |
+| `drawing.extrude(10mm, on: FRONT)?` | It extrudes toward the front, along -y | Move the plane: `on: FRONT.moved((0mm, 10mm, 0mm))?` |
+| `edges().beside(faces().facing(Z))` after holes are cut | It also selects the rims of the holes | Round first, then cut |
 
 ## Calls
 
-These are enough for most parts. A name before a colon goes into the call, and what has an `Option` may be left out. `a.f(b)` and `f(a, b)` are
-the same, so the first one can stand before the dot. All that give a `Result` need a `?`.
+These calls cover most parts. A name before a colon is the argument name, and you can omit any argument of type `Option`. `a.f(b)` and
+`f(a, b)` are equivalent, so the first argument can go before the dot. Every call that returns a `Result` needs a `?`.
 
-Flat drawings lie around the origin, or around `at`. A `Loop` works wherever a `Drawing` does:
+2D drawings are centered on the origin, or on `at`. A `Loop` is accepted wherever a `Drawing` is:
 
 ```calls
 rectangle(width: Length, height: Length, at: Option<Point2>) -> Result<Loop>
@@ -198,8 +199,8 @@ bounds(solid: Solid) -> Bounds3
 volume(solid: Solid) -> Volume
 ```
 
-Parts, fits and what has to hold. A gap is `.Press`, `.Snug`, `.Sliding`, `.Loose`, or a length such as `0.3mm`, and a `Part` works wherever a
-`FitSide` does:
+Parts, fits and requirements. A gap is `.Press`, `.Snug`, `.Sliding`, `.Loose`, or a length such as `0.3mm`, and a `Part` is accepted
+wherever a `FitSide` is:
 
 ```calls
 hole(printer: Printer, diameter: Length) -> Length
@@ -211,22 +212,22 @@ mass_at_most(part: Part, limit: Mass, density: Density) -> Result<Requirement>
 design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>
 ```
 
-- Directions are `X`, `Y`, `Z` and `-X`, `-Y`, `-Z`. The planes `GROUND`, `FRONT` and `SIDE` go through the origin and look up, to -y and to x
-- `sin`, `cos`, `min`, `max` and `abs` are there. `polar(radius: 20mm, angle: 60deg)` is a point on a circle
-- `edges()` narrows down with `.along(Z)`, `.round()`, `.convex()`, `.concave()`, `.with_radius(3mm)` and `.beside(faces)`, and `faces()` with
+- Directions are `X`, `Y`, `Z` and `-X`, `-Y`, `-Z`. The planes `GROUND`, `FRONT` and `SIDE` pass through the origin and face up, -y and x
+- `sin`, `cos`, `min`, `max` and `abs` are built in. `polar(radius: 20mm, angle: 60deg)` returns a point on a circle
+- Narrow `edges()` with `.along(Z)`, `.round()`, `.convex()`, `.concave()`, `.with_radius(3mm)` and `.beside(faces)`, and `faces()` with
   `.facing(Z)`, `.flat()`, `.cylinder()` and `.named("post")`
-- `require width > 2 * wall, "the walls leave no room"` beside the inputs refuses sizes that do not go together before anything is built.
-  `ensure(gap > 1mm, "the holes are too close")?` does so in a function, for what the model has to work out first, and `dbg(value)` prints a
-  value and gives it back
+- `require width > 2 * wall, "the walls leave no room"` beside the inputs rejects invalid input combinations before anything is built.
+  `ensure(gap > 1mm, "the holes are too close")?` does the same inside a function, for values the model computes first. `dbg(value)`
+  prints a value and returns it
 
 ## Look up the rest
 
 ```sh
-feruscad guide round edges      # what these pages say about a task, or about a call or an error
-feruscad calls Drawing          # what makes a drawing and what works on one
-feruscad calls thread           # every call with this word in its name, and then those that tell of it
-feruscad explain no_edge_room   # what the code of an error means
-feruscad fmt sensorbox.fcad     # puts the file into the usual form
+feruscad guide round edges      # search these docs for a task, a call or an error
+feruscad calls Drawing          # constructors and methods of a type
+feruscad calls thread           # calls with this word in their name, then calls that mention it
+feruscad explain no_edge_room   # what an error code means
+feruscad fmt sensorbox.fcad     # formats the file
 ```
 
-[language.md](language.md) has the whole language with an example of nearly everything, and `models/` complete models.
+[language.md](language.md) is the full language reference, with an example of nearly every feature. `models/` has complete models.

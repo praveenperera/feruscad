@@ -9,8 +9,8 @@
 
 # One page for most parts
 
-A part is one text file that ends in `.fcad`. The command `feruscad` checks it, builds it and writes the files that a slicer opens.
-Change the model below: this page is enough for most parts. Look up the rest only when you need it, as the last section shows.
+A part is one text file that ends in `.fcad`. The `feruscad` command checks it, builds it and writes the files that a slicer opens.
+Start by editing the model below. This page covers most parts, and the last section shows how to look up the rest.
 
 ## From nothing to a file
 
@@ -40,23 +40,23 @@ input width: Length = 70mm in 60mm..=200mm
 input depth: Length = 50mm in 40mm..=120mm
 /// Outside, without the lid
 input height: Length = 25mm in 15mm..=100mm
-/// How many slots let air in
+/// Number of ventilation slots
 input vents: Int = 4 in 1..=5
 /// How tight the lid sits
 input fit: Fit = .Sliding
 
-/// Of the sides, the floor and the lid
+/// Thickness of the sides, the floor and the lid
 let wall = 2mm
-/// Of the upright edges
+/// Radius of the vertical edges
 let corner = 5mm
 
 fn build() -> Result<Design> {
-    // a block with a bevel around its foot, hollow and open at the top
+    // a block with a chamfer around its base, hollowed out and open at the top
     let block = rounded_rectangle(width, height: depth, radius: corner)?.extrude(height)?
     let block = block.chamfer(edges().beside(faces().facing(-Z)), size: 0.8mm)?
     let shell = block.shell(open: faces().facing(Z), wall)?
 
-    // four posts for the board. They begin inside of the floor, so that all is one body
+    // four posts for the board. They start inside the floor so everything merges into one body
     let (x, y) = (width / 2 - 8mm, depth / 2 - 8mm)
     let posts = for at in [(-x, -y), (x, -y), (-x, y), (x, y)] {
         let hole = circle(radius: printer.hole(2.5mm) / 2, at)?
@@ -64,56 +64,57 @@ fn build() -> Result<Design> {
     }
     let body = shell.join_all(posts)?
 
-    // slots in the floor. They stick out on both sides, so that no skin stays
+    // slots through the floor. The cutters extend past both faces, so no thin skin is left
     let slots = for i in 0..vents {
         let at = ((i - (vents - 1) / 2) * 4mm, 0mm)
         rounded_rectangle(width: 2mm, height: 12mm, radius: 1mm, at)?.extrude(wall + 2mm, on: level(-1mm)?)?
     }
     let body = body.cut_all(slots)?
 
-    // screw holes from above, each with a cone for the head
+    // screw holes from above, each with a countersink for the head
     let body = for x in [-width / 4, width / 4] with body = body {
         body.drill(at: (x, 0mm, wall), way: -Z, radius: 2mm, head: .Countersink(3.6mm, 90deg))?
     }
 
-    // the lid has a lip that goes into the box, smaller by the gap that the printer needs
+    // the lid has a lip that fits into the box, inset by the clearance the printer needs
     let inset = wall + printer.gap(fit)
     let lip = rounded_rectangle(width: width - 2 * inset, height: depth - 2 * inset, radius: corner - inset)?
     let plate = rounded_rectangle(width, height: depth, radius: corner)?
     let lid = plate.extrude(wall, on: level(height)?)?.join(lip.extrude(4mm, on: level(height - 3mm)?)?)?
 
     let base = part("box", body)?
-    // modeled where it goes, and printed upside down
+    // modeled in its assembled position, printed upside down
     let lid = part("lid", lid, print: turn(180deg, around: X))?
     design(parts: [base, lid], fits: [fit_of(base, lid, fit, pulled: Z * 1mm)?])
 }
 
-/// The level plane at a height
+/// The horizontal plane at a height
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
 ```
 
 ## What the lines do
 
-- `//!` says what the file makes, and `///` what a size means. Each `input` has a default and a range, and is a size that you can give
-  to the command. `let` above the functions is a size that stays
-- `fn build() -> Result<Design>` is where it starts. It ends with a `design`, which lists the `parts` and the `fits` between them
-- **`?` stands behind each step that can fail**, which is nearly every step that makes a shape. It takes the shape out, or ends the
-  run with the reason. The last line of a function is its result, and needs no `?`
-- A shape never changes. `shell.join_all(posts)?` gives a new one, and `let body = ..` gives it a name. The same name may be used again
-- `for .. { .. }` gives a list of what it makes, here posts and slots. `for .. with body = body { .. }` hands one shape from round to
-  round, and gives the last one
-- A drawing is flat. `extrude` makes it a solid, upward from the ground or from the plane after `on:`
-- `faces().facing(Z)` are the faces that look up, and `edges().beside(faces().facing(-Z))` the edges around the bottom. They are
-  still the right ones when a size changes
-- `printer.hole(2.5mm)` is the size to model for a hole that is 2.5 mm wide after printing, and `printer.gap(fit)` the room on each
-  side between two parts. Both come from the [profile of your printer](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#measure-your-printer), or are guesses until you have one
-- Model each part where it goes in the finished object. `print:` turns it to the way it prints
-- `fit_of` checks the room between the box and the lid. `pulled` lifts the lid by 1 mm first, since the lid lies on the box and there is no
-  room between them at all
+- `//!` is a module doc comment that describes the file, and `///` is a doc comment for the item below it. Each `input` is a parameter
+  with a default and an allowed range, which you can override on the command line. A `let` outside a function is a top-level constant
+- `fn build() -> Result<Design>` is the entry point. It returns a `design`, which lists the `parts` and the `fits` between them
+- **`?` follows any call that returns a `Result`**, which includes nearly every call that makes a shape. It unwraps the value, or
+  propagates the error and stops the run. The last expression in a function is its return value and needs no `?`
+- Shapes are immutable. `shell.join_all(posts)?` returns a new solid, and `let body = ..` binds it to a name. You can reuse a name
+- `for .. { .. }` returns a list with one value per iteration, here the posts and the slots. `for .. with body = body { .. }` threads an
+  accumulator value across iterations and returns the final one
+- A drawing is a 2D profile. `extrude` turns it into a solid, upward from the ground plane or from the plane given as `on:`
+- `faces().facing(Z)` selects the upward-facing faces, and `edges().beside(faces().facing(-Z))` selects the edges around the bottom.
+  These selectors keep matching the right geometry when the inputs change
+- `printer.hole(2.5mm)` returns the diameter to model so that the printed hole measures 2.5 mm, and `printer.gap(fit)` returns the
+  clearance per side between two parts. Both come from your [printer profile](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#measure-your-printer), or from estimated defaults
+  until you have one
+- Model each part in its assembled position. `print:` rotates it into its print orientation
+- `fit_of` checks the clearance between the box and the lid. The closed lid rests on the box with no gap, so `pulled` lifts it by 1 mm
+  before measuring
 
 Use a [type with a condition](https://github.com/praveenperera/feruscad/blob/master/docs/language.md#types-with-a-condition) for a bound that several functions share.
-`type Wall = Length where value >= 0.8mm` lets a function take `wall: Wall`. Make one with `Wall(size)`, or declare
-`input wall: Wall = 1mm in 0.8mm..=4mm` to check the thickness when the caller gives it.
+`type Wall = Length where value >= 0.8mm` lets a function take `wall: Wall`. Construct a value with `Wall(size)`, or declare
+`input wall: Wall = 1mm in 0.8mm..=4mm` to check the thickness when the caller passes it in.
 
 ## Read the answer
 
@@ -131,12 +132,12 @@ holds clearance:box+lid/0,0,1: 0.194528mm (should be from 0.18mm to 0.22mm) want
 ok, ..
 ```
 
-- **Compare the sizes and volumes with your own numbers.** The lid is a plate of 70 x 50 x 2 mm and a lip of 65.6 x 45.6 x 3 mm. That is
-  15974 mm3 before the corners are round, so 15910 can be right. A hole that is missing shows here
-- `holds` is fine. **`warns` is a question to you:** can this place print without supports? Is this wall thick enough? The files are
-  written all the same, and the last line counts them, as in `ok, with 2 warnings`
-- `fails` and `not_clear` keep the files from being written. Change the model, and do not look for a way around the check
-- An `error` names the line, what it found and what it expected, and most have a hint to copy
+- **Compare the sizes and volumes with your own estimate.** The lid is a plate of 70 x 50 x 2 mm and a lip of 65.6 x 45.6 x 3 mm. That is
+  15974 mm3 before the corners are rounded, so 15910 is plausible. A missing hole shows up here
+- `holds` means the check passed. **`warns` needs your judgment:** can this area print without supports? Is this wall thick enough? Files
+  are still written, and the last line counts the warnings, as in `ok, with 2 warnings`
+- `fails` and `not_clear` block the export. Fix the model instead of working around the check
+- An `error` gives the line, the value it found and the value it expected. Most errors include a hint you can copy
 
 Inspect the drawing to check the hole positions.
 
@@ -144,25 +145,25 @@ Inspect the drawing to check the hole positions.
 
 | You wrote | What happens | Write |
 | --- | --- | --- |
-| `depth: 30` | Refused: a size needs its unit | `depth: 30mm` |
-| `cylinder(diameter: 8mm, ..)` | Refused: round shapes take half of it | `radius: 4mm` |
-| `box(40mm, 30mm, 5mm)` | Refused: sizes need their names | `box(width: 40mm, depth: 30mm, height: 5mm, center: (0mm, 0mm, 0mm))?` |
-| `box(..)` without a place | Refused: `box` needs its `center`, and `cylinder` and `cone` need `at`, the middle of their foot | `at: (0mm, 0mm, 0mm)` |
-| `rectangle(width, depth)` | Refused: a flat drawing has `width` along x and `height` along y | `rectangle(width, height: depth)?` |
-| `let b = ..` in a loop, to change the `b` outside | Refused: the shape outside stays as it was | `for x in places with b = b { .. }` |
-| `body.moved(..)?` on a line of its own | Refused: it changes nothing | `let body = body.moved(..)?` |
-| Two shapes that are a little apart, or meet in an edge alone | Refused: they are two bodies | Let them reach 1 mm into each other |
-| A cutter that ends just below the surface | **No word about it:** a thin skin closes the hole | Let it stick out by 1 mm |
-| A cutter beside the part | **No word about it:** nothing is cut | Compare the volume, look at the picture |
-| `drawing.extrude(10mm, on: FRONT)?` | It grows to the front, toward -y | Move the plane: `on: FRONT.moved((0mm, 10mm, 0mm))?` |
-| `edges().beside(faces().facing(Z))` after holes are cut | It takes the rims of the holes too | Round first, then cut |
+| `depth: 30` | Refused: a length needs a unit | `depth: 30mm` |
+| `cylinder(diameter: 8mm, ..)` | Refused: round shapes take a radius | `radius: 4mm` |
+| `box(40mm, 30mm, 5mm)` | Refused: dimensions must be named arguments | `box(width: 40mm, depth: 30mm, height: 5mm, center: (0mm, 0mm, 0mm))?` |
+| `box(..)` without a position | Refused: `box` needs `center`, and `cylinder` and `cone` need `at`, the center of the base | `at: (0mm, 0mm, 0mm)` |
+| `rectangle(width, depth)` | Refused: a 2D drawing has `width` along x and `height` along y | `rectangle(width, height: depth)?` |
+| `let b = ..` in a loop, to change the `b` outside | Refused: it shadows `b` inside the loop and leaves the outer `b` unchanged | `for x in places with b = b { .. }` |
+| `body.moved(..)?` on a line of its own | Refused: the result is discarded | `let body = body.moved(..)?` |
+| Two shapes with a small gap between them, or touching only along an edge | Refused: they are two separate bodies | Overlap them by 1 mm |
+| A cutter that ends just below the surface | **No error (silent bug):** a thin skin closes the hole | Extend the cutter 1 mm past the surface |
+| A cutter that misses the part | **No error (silent bug):** nothing is cut | Compare the volume and look at the picture |
+| `drawing.extrude(10mm, on: FRONT)?` | It extrudes toward the front, along -y | Move the plane: `on: FRONT.moved((0mm, 10mm, 0mm))?` |
+| `edges().beside(faces().facing(Z))` after holes are cut | It also selects the rims of the holes | Round first, then cut |
 
 ## Calls
 
-These are enough for most parts. A name before a colon goes into the call, and what has an `Option` may be left out. `a.f(b)` and `f(a, b)` are
-the same, so the first one can stand before the dot. All that give a `Result` need a `?`.
+These calls cover most parts. A name before a colon is the argument name, and you can omit any argument of type `Option`. `a.f(b)` and
+`f(a, b)` are equivalent, so the first argument can go before the dot. Every call that returns a `Result` needs a `?`.
 
-Flat drawings lie around the origin, or around `at`. A `Loop` works wherever a `Drawing` does:
+2D drawings are centered on the origin, or on `at`. A `Loop` is accepted wherever a `Drawing` is:
 
 ```calls
 rectangle(width: Length, height: Length, at: Option<Point2>) -> Result<Loop>
@@ -207,8 +208,8 @@ bounds(solid: Solid) -> Bounds3
 volume(solid: Solid) -> Volume
 ```
 
-Parts, fits and what has to hold. A gap is `.Press`, `.Snug`, `.Sliding`, `.Loose`, or a length such as `0.3mm`, and a `Part` works wherever a
-`FitSide` does:
+Parts, fits and requirements. A gap is `.Press`, `.Snug`, `.Sliding`, `.Loose`, or a length such as `0.3mm`, and a `Part` is accepted
+wherever a `FitSide` is:
 
 ```calls
 hole(printer: Printer, diameter: Length) -> Length
@@ -220,25 +221,25 @@ mass_at_most(part: Part, limit: Mass, density: Density) -> Result<Requirement>
 design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>
 ```
 
-- Directions are `X`, `Y`, `Z` and `-X`, `-Y`, `-Z`. The planes `GROUND`, `FRONT` and `SIDE` go through the origin and look up, to -y and to x
-- `sin`, `cos`, `min`, `max` and `abs` are there. `polar(radius: 20mm, angle: 60deg)` is a point on a circle
-- `edges()` narrows down with `.along(Z)`, `.round()`, `.convex()`, `.concave()`, `.with_radius(3mm)` and `.beside(faces)`, and `faces()` with
+- Directions are `X`, `Y`, `Z` and `-X`, `-Y`, `-Z`. The planes `GROUND`, `FRONT` and `SIDE` pass through the origin and face up, -y and x
+- `sin`, `cos`, `min`, `max` and `abs` are built in. `polar(radius: 20mm, angle: 60deg)` returns a point on a circle
+- Narrow `edges()` with `.along(Z)`, `.round()`, `.convex()`, `.concave()`, `.with_radius(3mm)` and `.beside(faces)`, and `faces()` with
   `.facing(Z)`, `.flat()`, `.cylinder()` and `.named("post")`
-- `require width > 2 * wall, "the walls leave no room"` beside the inputs refuses sizes that do not go together before anything is built.
-  `ensure(gap > 1mm, "the holes are too close")?` does so in a function, for what the model has to work out first, and `dbg(value)` prints a
-  value and gives it back
+- `require width > 2 * wall, "the walls leave no room"` beside the inputs rejects invalid input combinations before anything is built.
+  `ensure(gap > 1mm, "the holes are too close")?` does the same inside a function, for values the model computes first. `dbg(value)`
+  prints a value and returns it
 
 ## Look up the rest
 
 ```sh
-feruscad guide round edges      # what these pages say about a task, or about a call or an error
-feruscad calls Drawing          # what makes a drawing and what works on one
-feruscad calls thread           # every call with this word in its name, and then those that tell of it
-feruscad explain no_edge_room   # what the code of an error means
-feruscad fmt sensorbox.fcad     # puts the file into the usual form
+feruscad guide round edges      # search these docs for a task, a call or an error
+feruscad calls Drawing          # constructors and methods of a type
+feruscad calls thread           # calls with this word in their name, then calls that mention it
+feruscad explain no_edge_room   # what an error code means
+feruscad fmt sensorbox.fcad     # formats the file
 ```
 
-[language.md](https://github.com/praveenperera/feruscad/blob/master/docs/language.md) has the whole language with an example of nearly everything, and `models/` complete models.
+[language.md](https://github.com/praveenperera/feruscad/blob/master/docs/language.md) is the full language reference, with an example of nearly every feature. `models/` has complete models.
 
 
 <!-- source: docs/recipes.md -->
@@ -269,10 +270,10 @@ Use `feruscad calls shell` to inspect any call's signature and arguments, or `fe
 
 ### A tray with round corners
 
-`shell` hollows a block out and leaves the wall, and since the round at the foot is larger than the wall, the inside gets one too.
+`shell` hollows out a block to the given wall thickness. The bottom fillet is larger than the wall, so the inner edge is rounded too.
 
 ```fcad tray.fcad
-//! An open box that is round inside and outside
+//! An open box that is rounded inside and outside
 
 /// Along x
 input width: Length = 80mm in 40mm..=200mm
@@ -281,7 +282,7 @@ input wall: Length = 2mm in 1.2mm..=2.2mm
 
 fn build() -> Result<Design> {
     let block = rounded_rectangle(width, height: 50mm, radius: 10mm)?.extrude(25mm)?
-    // the round at the foot is larger than the wall, so that the inside gets one too
+    // the bottom fillet is larger than the wall, so the inner edge is rounded too
     let block = block.fillet(edges().beside(faces().facing(-Z)), radius: 2.5mm)?
     let tray = block.shell(open: faces().facing(Z), wall)?
     design(parts: [part("tray", tray)?])
@@ -290,12 +291,12 @@ fn build() -> Result<Design> {
 
 ### A round box with a lid
 
-Two cups fit over each other, and `fit_of` proves that the room between them is right for the fit that you ask for.
+Two cups fit over each other, and `fit_of` proves that the clearance between them matches the fit you ask for.
 
 ```fcad lid.fcad
 //! A round box with a lid that goes over it
 
-/// Outside, across the box
+/// Outer diameter of the box
 input across: Length = 50mm in 20mm..=150mm
 /// How tight the lid sits
 input fit: Fit = .Sliding
@@ -306,7 +307,7 @@ let height = 30mm
 fn build() -> Result<Design> {
     let outer = across / 2
     let box = cup(outer, height)?
-    // the lid is a cup too, wider by the wall and the gap, and turned over
+    // the lid is a second cup, wider by the wall and the gap, and turned upside down
     let cap = cup(outer: outer + printer.gap(fit) + wall, height: 12mm)?
     let cap = cap.moved(turn(180deg, around: X))?.moved((0mm, 0mm, height + wall))?
 
@@ -327,14 +328,14 @@ fn cup(outer: Length, height: Length) -> Result<Solid> {
 Two arms bend inward and their hooks latch into side windows.
 
 ```fcad snap.fcad
-//! A box with a cover whose two arms click into windows
+//! A box with a cover whose two arms snap into windows
 
 /// Along x
 input width: Length = 50mm in 30mm..=120mm
 
 let wall = 2mm
 let height = 30mm
-/// Between the cover and the box
+/// Clearance between the cover and the box
 let gap = 0.3mm
 
 fn build() -> Result<Design> {
@@ -344,7 +345,7 @@ fn build() -> Result<Design> {
     let window = box(width: width + 2mm, depth: 8mm + 2 * gap, height: 5mm, center: (0mm, 0mm, 12.5mm))?
     let body = body.cut(window)?
 
-    // an arm from the side. Its hook is slanted below, to slide in, and flat on top, to hold
+    // side profile of one arm. Its hook is sloped below to slide in, and flat on top to hold
     let inner = width / 2 - wall - gap
     let side = [
         (inner - 1.6mm, height + 1mm),
@@ -367,29 +368,29 @@ fn build() -> Result<Design> {
 
 ### A lid that screws on
 
-A ridge on the neck and one in the lid run in each other's gaps, and `most_reach` accepts that each ridge hangs out a little.
+The thread ridges on the neck and in the lid interlock, and `most_reach` allows the small overhang of each ridge.
 
 ```fcad jar.fcad
 //! A jar with a lid that screws on
 
-/// Across the inside of the neck
+/// Inner diameter of the neck
 input across: Length = 40mm in 25mm..=80mm
 
-/// Of the jar, up to its rim
+/// Height of the jar, up to its rim
 let height = 50mm
 let wall = 2.4mm
-/// From one turn of the thread to the next
+/// Thread pitch
 let pitch = 4mm
 
 fn build() -> Result<Design> {
     let neck = across / 2 + wall
     let jar = cup(outer: neck, height)?.join(ridge(neck, inward: false)?)?
 
-    // the lid is wider by the ridge and half a millimeter. It hangs over the jar with 0.4 mm of air above the rim
+    // the lid is wider by the ridge plus 0.5 mm. It is modeled with 0.4 mm of air above the rim of the jar
     let inner = neck + 2mm
     let lid = cup(outer: inner + wall, height: 14mm)?.moved(turn(180deg, around: X))?
     let lid = lid.moved((0mm, 0mm, height + wall + 0.4mm))?
-    // half a turn further, so that its ridge lies in the middle between two turns of the other one
+    // rotated by half a turn, so its ridge sits midway between two turns of the other one
     let lid = lid.join(ridge(inner, inward: true)?.moved(turn(180deg, around: Z))?)?
 
     let jar = part("jar", jar, most_reach: 1.6mm)?
@@ -414,7 +415,7 @@ fn ridge(wall: Length, inward: Bool) -> Result<Solid> {
 
 ### A hole for a flat head screw
 
-`drill` starts at `at` and goes the way of `way`, all the way through when it gets no `depth`, and `head` makes the cone.
+`drill` starts at `at` and cuts in the direction `way`, right through the part if you omit `depth`. `head` adds the countersink.
 
 ```fcad countersink.fcad
 //! A plate with a hole for a flat head screw of 4 mm
@@ -432,10 +433,10 @@ fn build() -> Result<Design> {
 
 ### A hole for a cap screw
 
-`.Counterbore` makes room for the whole head.
+`.Counterbore` recesses the whole head.
 
 ```fcad capscrew.fcad
-//! A block with a hole for a cap screw, whose head goes in
+//! A block with a counterbored hole for a cap screw
 
 /// Height of the block
 input height: Length = 20mm in 10mm..=60mm
@@ -452,23 +453,23 @@ fn build() -> Result<Design> {
 
 ### Pockets for a magnet and a nut
 
-`drill` with a `depth` makes a round pocket, and `pocket` presses any drawing into a face.
+`drill` with a `depth` makes a round pocket, and `pocket` cuts any drawing into a face.
 
 ```fcad magnet.fcad
 //! A plate with a pocket for a round magnet and one for a nut
 
-/// Across the magnet
+/// Diameter of the magnet
 input magnet: Length = 8mm in 4mm..=20mm
 
 let thick = 8mm
 
 fn build() -> Result<Design> {
     let plate = box(width: 60mm, depth: 30mm, height: thick, center: (0mm, 0mm, thick / 2))?
-    // 0.2 mm deeper than the magnet is high, which is 3 mm
+    // 0.2 mm deeper than the magnet, which is 3 mm high
     let room = printer.hole(magnet) / 2 + printer.gap(.Snug)
     let plate = plate.drill(at: (-15mm, 0mm, thick), way: -Z, radius: room, depth: 3.2mm)?
 
-    // an M4 nut is 7 mm wide between its flat sides and 3.2 mm high, and its screw comes from below
+    // an M4 nut is 7 mm across flats and 3.2 mm high, and its screw enters from below
     let nut = regular(sides: 6, across: 7mm + 2 * printer.gap(.Snug))?.moved((15mm, 0mm))?
     let plate = plate.pocket(faces().facing(Z).on_plane(GROUND.moved((0mm, 0mm, thick))?), nut, depth: 3.4mm)?
     let plate = plate.drill(at: (15mm, 0mm, 0mm), way: Z, radius: printer.hole(4.3mm) / 2)?
@@ -478,26 +479,26 @@ fn build() -> Result<Design> {
 
 ### A bolt and a nut
 
-`threaded_rod` and `thread_cutter` take the same sizes, so the nut fits on the bolt.
+`threaded_rod` and `thread_cutter` take the same dimensions, so the nut fits the bolt.
 
 ```fcad bolt.fcad
-//! A bolt with a six-sided head, and its nut
+//! A bolt with a hexagonal head, and its nut
 
-/// Of the thread
+/// Length of the thread
 input length: Length = 20mm in 10mm..=60mm
 
 let across = 12mm
 let pitch = 1.75mm
-/// Between the bolt and the nut on each side. The flanks of the thread lean, so half of it is left between them
+/// Clearance per side between the bolt and the nut. The thread flanks are sloped, so half of it is left between them
 let room = 0.4mm
 
 fn build() -> Result<Design> {
     let hexagon = regular(sides: 6, across: 19mm)?
-    // the thread begins 1 mm inside of the head
+    // the thread starts 1 mm inside the head
     let rod = threaded_rod(diameter: across, pitch, length: length + 1mm, clearance: room)?.moved((0mm, 0mm, 6mm))?
     let bolt = hexagon.extrude(7mm)?.join(rod)?
 
-    // the same sizes as the rod, so that both fit
+    // same dimensions as the rod, so the two fit together
     let hole = thread_cutter(diameter: across, pitch, length: 10mm, clearance: room)?
     let nut = hexagon.extrude(10mm)?.cut(hole)?
     // four turns along the thread, where the nut fits
@@ -510,12 +511,12 @@ fn build() -> Result<Design> {
 
 ### Hang it on a screw
 
-The head of the screw goes in at the round opening, and the slot above holds it.
+The screw head goes in at the round opening, and the slot above holds it.
 
 ```fcad keyhole.fcad
 //! A plate that hangs on the head of a screw
 
-/// Across the head of the screw
+/// Diameter of the screw head
 input head: Length = 8mm in 6mm..=12mm
 
 fn build() -> Result<Design> {
@@ -529,12 +530,12 @@ fn build() -> Result<Design> {
 
 ### A plate for a motor
 
-The plate finds the screw holes in the STEP file of the motor, so you copy no numbers from a drawing.
+The plate finds the screw holes in the motor's STEP file, so you do not copy any dimensions from a drawing.
 
 ```fcad motor.fcad
-//! A plate for a motor, whose holes come from the STEP file of its maker
+//! A mounting plate that takes its hole positions from the manufacturer's STEP file of a motor
 
-/// The motor, from a file beside the model
+/// The motor, from a file next to the model
 input file: File = "motor.step"
 /// Thickness of the plate
 input thick: Length = 4mm in 3mm..=10mm
@@ -555,17 +556,17 @@ fn build() -> Result<Design> {
 
 ### Rows of holes
 
-Put all holes into one drawing and make it solid once.
+Put all holes into one drawing and extrude it once.
 
 ```fcad perforated.fcad
 //! A plate with rows of holes
 
-/// How many holes stand side by side
+/// Number of holes per row
 input columns: Int = 7 in 1..=20
-/// How many rows there are
+/// Number of rows
 input rows: Int = 4 in 1..=20
 
-/// From the middle of one hole to the next
+/// Distance between hole centers
 let pitch = 10mm
 
 fn build() -> Result<Design> {
@@ -581,12 +582,12 @@ fn build() -> Result<Design> {
 
 ### Holes in a circle
 
-`polar` gives a point by its distance from the middle and its angle.
+`polar` returns a point from its radius and angle.
 
 ```fcad flange.fcad
 //! A round flange with screw holes in a circle
 
-/// How many screws hold it
+/// Number of screws
 input screws: Int = 6 in 2..=12
 
 fn build() -> Result<Design> {
@@ -598,26 +599,26 @@ fn build() -> Result<Design> {
 
 ### A honeycomb
 
-Every second row moves by half a step, and `.turned(90deg)` puts a corner of each hole on top.
+Every second row is offset by half a step, and `.turned(90deg)` rotates each hole so a corner points up.
 
 ```fcad honeycomb.fcad
-//! A grille with holes that have six sides
+//! A grille with hexagonal holes
 
-/// How many holes stand side by side
+/// Number of holes per row
 input columns: Int = 6 in 2..=20
-/// How many rows there are
+/// Number of rows
 input rows: Int = 5 in 2..=20
 
-/// From one flat side of a hole to the other
+/// Width of a hole across flats
 let hole = 8mm
-/// From the middle of a hole to that of the next
+/// Distance between hole centers
 let step = hole + 1.6mm
 
 fn build() -> Result<Design> {
-    // `regular` stands on a flat side, so a quarter turn puts a corner up
+    // `regular` rests on a flat side, so a quarter turn points a corner up
     let one = regular(sides: 6, across: hole)?.turned(90deg)?
     let holes = for j in 0..rows {
-        // every second row is half a step further
+        // every second row is offset by half a step
         for i in 0..columns { one.moved(((i + 0.5 * (j % 2)) * step, j * step * cos(30deg)))? }
     }
     let width = (columns + 0.5) * step + 6mm
@@ -630,12 +631,12 @@ fn build() -> Result<Design> {
 
 ### A left and a right one
 
-`mirror` turns the finished part into its mirror image, with everything that is in it.
+`mirror` returns the mirror image of the finished part, including all its features.
 
 ```fcad pair.fcad
 //! Two feet, one for the left and one for the right side
 
-/// Along the foot
+/// Length of the foot
 input length: Length = 60mm in 40mm..=120mm
 
 fn build() -> Result<Design> {
@@ -650,12 +651,12 @@ fn build() -> Result<Design> {
 
 ### Turned from half of a section
 
-Draw the right half of the section with `path`, and `revolve` turns it around the axis.
+Draw the right half of the cross-section with `path`, and `revolve` turns it around the axis.
 
 ```fcad sleeve.fcad
-//! A knob turned from half of its section, with a hole for a shaft
+//! A knob revolved from half of its cross-section, with a hole for a shaft
 
-/// Of the shaft
+/// Diameter of the shaft
 input shaft: Length = 6mm in 3mm..=10mm
 
 fn build() -> Result<Design> {
@@ -674,12 +675,12 @@ fn build() -> Result<Design> {
 
 ### A round at the top, a bevel at the foot
 
-Pick the edges by the face that they lie beside, and the bevel at the foot prints without supports.
+Select each edge by an adjacent face. The bevel at the bottom prints without supports.
 
 ```fcad oneend.fcad
-//! A disk with a round at its top and a bevel at its foot
+//! A disk with a rounded top edge and a beveled bottom edge
 
-/// Of the round
+/// Radius of the top edge
 input round: Length = 3mm in 1mm..=6mm
 
 fn build() -> Result<Design> {
@@ -692,12 +693,12 @@ fn build() -> Result<Design> {
 
 ### From square to round
 
-`loft` joins a drawing at the bottom with another one at the top.
+`loft` blends from a drawing at the bottom to another one at the top.
 
 ```fcad adapter.fcad
 //! A funnel that goes from a square opening to a round one
 
-/// Across the round opening
+/// Diameter of the round opening
 input across: Length = 20mm in 10mm..=30mm
 
 let height = 40mm
@@ -707,25 +708,25 @@ fn build() -> Result<Design> {
     design(parts: [part("funnel", outside.cut(funnel(grow: 0mm, from: 0mm, to: height)?)?)?])
 }
 
-/// The shape between the square and the round opening, larger on every side by `grow`
+/// The shape between the square and the round opening, enlarged on every side by `grow`
 fn funnel(grow: Length, from: Length, to: Length) -> Result<Solid> {
     let square = rounded_rectangle(width: 40mm + 2 * grow, height: 40mm + 2 * grow, radius: 4mm + grow)?
     let round = circle(radius: across / 2 + grow)?
     loft([section(square, on: level(from)?), section(round, on: level(to)?)])
 }
 
-/// The level plane at a height
+/// The horizontal plane at a height
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
 ```
 
 ### A bent tube
 
-`sweep` takes a drawing along a path, and `supports` asks the slicer to hold up what hangs over.
+`sweep` moves a drawing along a path, and `supports` asks the slicer to support the overhangs.
 
 ```fcad hose.fcad
-//! A bent tube with an open end on each side
+//! A bent tube, open at both ends
 
-/// Inside, across the tube
+/// Inner diameter of the tube
 input bore: Length = 16mm in 6mm..=30mm
 
 fn build() -> Result<Design> {
@@ -740,9 +741,9 @@ fn build() -> Result<Design> {
 Use `compression_spring` for the coil geometry.
 
 ```fcad spring.fcad
-//! A spring that can be pressed together
+//! A compression spring
 
-/// Without a load
+/// Free length, without a load
 input height: Length = 40mm in 25mm..=60mm
 
 fn build() -> Result<Design> {
@@ -759,14 +760,14 @@ fn build() -> Result<Design> {
 Name two shapes before you join them, and `named_edges` finds the edge where they meet at every size.
 
 ```fcad shelfbracket.fcad
-//! A bracket with a wall on a plate, and a round where they meet
+//! A bracket with a wall on a plate, and a fillet where they meet
 
-/// Along the wall
+/// Length of the wall
 input width: Length = 60mm in 30mm..=200mm
 
 fn build() -> Result<Design> {
     let plate = box(width, depth: 40mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?.named("plate")?
-    // it begins 1 mm inside of the plate, so that both become one body
+    // starts 1 mm inside the plate so both merge into one body
     let wall = box(width, depth: 5mm, height: 36mm, center: (0mm, 17.5mm, 22mm))?.named("wall")?
     let bracket = plate.join(wall)?
     let foot = bracket.named_edges("wall".side(0, of: 4), "plate".end())?
@@ -777,34 +778,34 @@ fn build() -> Result<Design> {
 
 ### A large hole from the side
 
-A round hole gets a roof of 45 degrees, so that nothing hangs over far enough to need supports.
+The round hole gets a 45-degree roof, so no overhang is steep enough to need supports.
 
 ```fcad teardrop.fcad
 //! A block with a large hole from the side that prints without supports
 
-/// Across the hole
+/// Diameter of the hole
 input hole: Length = 14mm in 8mm..=40mm
 
 fn build() -> Result<Design> {
     let radius = hole / 2
-    // a square on its corner, whose upper sides leave the circle at 45 degrees
+    // a square standing on its corner, whose upper sides leave the circle at 45 degrees
     let half = radius * sin(45deg)
     let roof = polygon([(0mm, 0mm), (half, half), (0mm, 2 * half), (-half, half)])?
     let outline = rectangle(width: hole + 16mm, height: hole + 20mm)?
     let block = outline.cut(circle(radius)?.join(roof)?)?
-    // seen from the front, with the y of the drawing going up
+    // seen from the front, with the y axis of the drawing pointing up
     design(parts: [part("block", block.extrude(20mm, on: FRONT)?)?])
 }
 ```
 
 ### A slot below a bridge
 
-A flat roof between two walls that are up to 20 mm apart prints without supports, and the check knows that.
+A flat roof between two walls up to 20 mm apart prints without supports, and the overhang check accepts it.
 
 ```fcad bridge.fcad
-//! A rail with a slot below it, whose roof is a short bridge
+//! A rail with a slot underneath, whose roof is a short bridge
 
-/// Between both walls of the slot
+/// Width of the slot between its walls
 input slot: Length = 12mm in 5mm..=20mm
 
 fn build() -> Result<Design> {
@@ -816,7 +817,7 @@ fn build() -> Result<Design> {
 
 ### A light panel
 
-`infilled` puts a lattice into a block, and the check warns about the closed hollows, since no support gets out of them.
+`infilled` fills a block with a lattice. The check warns about the closed hollows, because support material cannot be removed from them.
 
 ```fcad panel.fcad
 //! A light panel: a lattice between two closed skins
@@ -843,15 +844,15 @@ warns hollows:panel: 2 (should be at most 0) warning: sealed, so nobody sees the
 
 ### A limit for weight and size
 
-`mass_at_most` and `fits_in` hold no matter which size somebody asks for, and a `require` beside the inputs refuses sizes that make no sense before
-anything is built.
+`mass_at_most` and `fits_in` are enforced at every size, and a `require` beside the inputs refuses invalid sizes before anything
+is built.
 
 ```fcad light.fcad
-//! A tray that has to fit into a drawer and to weigh little
+//! A tray with limits on its weight and outer size, to fit a drawer
 
 /// Along x
 input width: Length = 80mm in 40mm..=150mm
-/// Of the walls
+/// Height of the walls
 input height: Length = 20mm in 10mm..=45mm
 
 require width <= 6 * height, "a tray that is so long needs higher walls"
@@ -866,12 +867,12 @@ fn build() -> Result<Design> {
 
 ### Longer than the bed
 
-`split` cuts a part into pieces that fit on your printer, with holes for pins that hold them together.
+`split` cuts a part into pieces that fit on your printer, with holes for alignment pins that join them.
 
 ```fcad longrail.fcad
-//! A rail that is longer than the bed, in pieces with pins
+//! A rail that is longer than the bed, split into pieces with pins
 
-/// The whole rail
+/// Length of the whole rail
 input length: Length = 600mm in 100mm..=1200mm
 
 fn build() -> Result<Design> {
@@ -887,14 +888,14 @@ fn build() -> Result<Design> {
 
 ### A sign
 
-`draw` turns a text into a drawing, and the plate gets as wide as the words.
+`draw` turns text into a drawing, and the plate width follows the text width.
 
 ```fcad nameplate.fcad
-//! A plate with a raised text on it and an engraved one below
+//! A plate with raised text on top and engraved text below it
 
 /// The raised text
 input text: Text = "Workshop" in 1..=16
-/// For the letters. Copy a font file beside the model
+/// Font for the letters. Copy a font file next to the model
 input font: Font = "letters.ttf"
 
 let thick = 3mm
@@ -903,32 +904,32 @@ fn build() -> Result<Design> {
     let words = font.draw(text, size: 14mm)?.centered()?.moved((0mm, 6mm))?
     let small = font.draw("No 7", size: 9mm)?.centered()?.moved((0mm, -8mm))?
     let plate = rounded_rectangle(width: words.bounds().width + 12mm, height: 36mm, radius: 4mm)?.extrude(thick)?
-    // raised letters begin inside of the plate, and engraved ones end outside of it
+    // raised letters start inside the plate, and engraving cutters extend past its surface
     let plate = plate.join(words.extrude(1.8mm, on: level(thick - 1mm)?)?)?
     let plate = plate.cut(small.extrude(1.8mm, on: level(thick - 0.8mm)?)?)?
     design(parts: [part("plate", plate)?])
 }
 
-/// The level plane at a height
+/// The horizontal plane at a height
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
 ```
 
 ### Letters around a cup
 
-`skin_at` finds a place on the wall, and `raised` bends the letters around it.
+`skin_at` finds a place on the wall, and `raised` wraps the letters around it.
 
 ```fcad roundtext.fcad
-//! A cup with a text around its wall
+//! A cup with text around its wall
 
-/// On the cup
+/// Text on the cup
 input text: Text = "TEA" in 1..=6
-/// For the letters. Copy a font file beside the model
+/// Font for the letters. Copy a font file next to the model
 input font: Font = "letters.ttf"
 
 fn build() -> Result<Design> {
     let cup = cylinder(radius: 35mm, height: 60mm, at: (0mm, 0mm, 0mm))?
     let cup = cup.cut(cylinder(radius: 32mm, height: 60mm, at: (0mm, 0mm, 3mm))?)?
-    // a place on the front of the cup, where the letters stand upright
+    // a place on the front of the cup, with the letters upright
     let front = cup.skin_at(at: (0mm, -35mm, 30mm), up: Z)?
     let cup = cup.raised(font.draw(text, size: 16mm)?.centered()?, on: front, height: 0.6mm)?
     design(parts: [part("cup", cup)?])
@@ -937,7 +938,7 @@ fn build() -> Result<Design> {
 
 ### A picture from an SVG file
 
-`read_svg` reads the drawing, and `scaled` makes it as large as the part allows.
+`read_svg` reads the drawing, and `scaled` enlarges it to the largest size the part allows.
 
 ```svg logo.svg
 <svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40">
@@ -947,16 +948,16 @@ fn build() -> Result<Design> {
 ```
 
 ```fcad logo.fcad
-//! A coaster with a drawing from an SVG file pressed into it
+//! A coaster with a drawing from an SVG file engraved into it
 
-/// The drawing, from a file beside the model
+/// The drawing, from a file next to the model
 input logo: File = "logo.svg"
-/// Across the coaster
+/// Diameter of the coaster
 input across: Length = 90mm in 50mm..=150mm
 
 fn build() -> Result<Design> {
     let drawing = logo.read_svg()?.drawing()?.centered()?
-    // as large as it can be with 10 mm of space around it
+    // as large as possible with a 10 mm margin
     let size = drawing.bounds()
     let drawing = drawing.scaled((across - 20mm) / hypot(size.width, size.height))?
     let coaster = cylinder(radius: across / 2, height: 4mm, at: (0mm, 0mm, 0mm))?
@@ -967,12 +968,12 @@ fn build() -> Result<Design> {
 
 ### Two colors
 
-`inlaid` gives the button with a pocket and the star that fills it, and each one gets its own filament.
+`inlaid` returns the button with a pocket and the star that fills it. Each part gets its own filament.
 
 ```fcad twocolors.fcad
 //! A button with a star of a second color, flush with its face
 
-/// Across the button
+/// Diameter of the button
 input across: Length = 30mm in 20mm..=80mm
 
 fn build() -> Result<Design> {
@@ -991,12 +992,12 @@ fn build() -> Result<Design> {
 
 ### A rail and a slide
 
-Draw the rail once, and the slot is the same drawing, larger by the gap on every side.
+Draw the rail once, and the slot is the same drawing offset by the gap on every side.
 
 ```fcad dovetail.fcad
 //! A holder that slides onto a rail from the end
 
-/// Along the rail
+/// Length of the rail
 input length: Length = 40mm in 20mm..=100mm
 
 fn build() -> Result<Design> {
@@ -1004,7 +1005,7 @@ fn build() -> Result<Design> {
     let tail = polygon([(-6mm, 3mm), (6mm, 3mm), (10mm, 9mm), (-10mm, 9mm)])?.drawing()
     let ground = box(width: 50mm, depth: length, height: 4mm, center: (0mm, 0mm, 2mm))?
     let rail = ground.join(along(tail, by: length)?)?
-    // the slot is larger by the gap on every side, and sticks out at both ends
+    // the slot is larger by the gap on every side, and the cutter extends past both ends
     let block = box(width: 50mm, depth: length, height: 10mm, center: (0mm, 0mm, 9mm + gap))?
     let holder = block.cut(along(tail.offset(gap)?, by: length + 2mm)?)?
 
@@ -1013,7 +1014,7 @@ fn build() -> Result<Design> {
     design(parts: [rail, holder], fits: [clearance(rail, holder, .Sliding)?])
 }
 
-/// A drawing seen from the front, as a bar along y around the middle
+/// Extrudes a drawing seen from the front into a bar along y, centered on the origin
 fn along(drawing: Drawing, by: Length) -> Result<Solid> {
     drawing.extrude(by, on: FRONT.moved((0mm, by / 2, 0mm))?)
 }
@@ -1021,25 +1022,25 @@ fn along(drawing: Drawing, by: Length) -> Result<Solid> {
 
 ### A hinge with a pin
 
-Knuckles of the two leaves take turns along the pin; the checks prove the gaps in the position that you modeled, and not that the hinge turns.
+The knuckles of the two leaves alternate along the pin. The checks prove the gaps in the modeled position; they do not prove that the hinge turns.
 
 ```fcad hinge.fcad
 //! A hinge of two leaves with a loose pin
 
-/// Along the axis
+/// Length along the axis
 input length: Length = 50mm in 30mm..=120mm
 
-/// From the axis to the outside of the barrel
+/// Outer radius of the barrel
 let barrel = 5mm
-/// Of the pin
+/// Radius of the pin
 let pin = 2mm
-/// Between two knuckles
+/// Gap between two knuckles
 let gap = 0.4mm
 
 fn build() -> Result<Design> {
     let left = leaf([0, 2], way: -1)?
     let right = leaf([1], way: 1)?
-    // the pin has a head, and goes through all knuckles
+    // the pin has a head and passes through all the knuckles
     let head = cylinder_along(from: (0mm, -3mm, barrel), to: (0mm, -gap, barrel), radius: 4mm)?
     let pin = cylinder_along(from: (0mm, -1mm, barrel), to: (0mm, length + 1mm, barrel), radius: pin)?.join(head)?
 
@@ -1050,13 +1051,13 @@ fn build() -> Result<Design> {
     design(parts: [left, right, pin], fits)
 }
 
-/// A plate to one side of the axis, with some of the three knuckles
+/// A plate on one side of the axis, with some of the three knuckles
 fn leaf(knuckles: List<Int>, way: Int) -> Result<Solid> {
     let plate = box(width: 20mm, depth: length, height: 3mm, center: (way * (barrel + 11mm), length / 2, 1.5mm))?
     let each = (length - 2 * gap) / 3
     let knuckles = for i in knuckles {
         let start = i * (each + gap)
-        // eight sides in place of a circle, so that it lies flat and nothing hangs over
+        // an octagon instead of a circle, so it lies flat and has no overhangs
         let round = regular(sides: 8, across: 2 * barrel, at: (0mm, barrel))?
             .extrude(each, on: FRONT.moved((0mm, start + each, 0mm))?)?
         // from the axis into the plate
@@ -1069,12 +1070,12 @@ fn leaf(knuckles: List<Int>, way: Int) -> Result<Solid> {
 
 ### Two gears
 
-`mate` makes the second gear for the first one, and `mesh` tells how far apart they go.
+`mate` makes the second gear to match the first, and `mesh` returns the distance between their axes.
 
 ```fcad gears.fcad
 //! Two gears that turn on the pins of a plate
 
-/// Of the larger gear
+/// Teeth of the larger gear
 input teeth: Int = 30 in 20..=60
 
 let bore = 6mm
@@ -1082,7 +1083,7 @@ let bore = 6mm
 fn build() -> Result<Design> {
     let small = gear(teeth: 18, module: 2mm, backlash: 0.2mm, thickness: 6mm, bore)?
     let large = small.mate(teeth, bore)?
-    // this proves that both turn, and tells where the second one goes
+    // proves that both gears turn, and gives the position of the second one
     let mesh = small.mesh(large)?
     let far = mesh.center_distance
     let up: Point3 = (0mm, 0mm, 3mm)
@@ -1100,12 +1101,12 @@ fn build() -> Result<Design> {
 
 ### Two kinds of one part
 
-An `enum` names the kinds, and `match` gives each one its own numbers.
+An `enum` lists the variants, and `match` picks the dimensions for each one.
 
 ```fcad kinds.fcad
 //! A hook for one screw or for two
 
-/// How the hook is held
+/// How the hook is attached
 enum Hold { OneScrew, TwoScrews }
 
 /// One screw or two
@@ -1122,9 +1123,9 @@ fn build() -> Result<Design> {
     }
     let holes = for y in places { circle(radius: printer.hole(4.3mm) / 2, at: (0mm, y))? }
     let plate = rounded_rectangle(width: 24mm, height, radius: 4mm)?.with_holes(holes)?.extrude(4mm)?
-    // the hook begins 1 mm inside of the plate
+    // the hook starts 1 mm inside the plate
     let hook = cylinder(radius: 4mm, height: 20.5mm, at: (0mm, -5mm, 3mm))?
-    // it gets wider at 45 degrees, which prints without supports
+    // it widens at 45 degrees, which prints without supports
     let tip = cone(bottom: 4mm, top: 7mm, height: 3mm, at: (0mm, -5mm, 23mm))?
     design(parts: [part("hook", plate.join_all([hook, tip])?)?])
 }
@@ -1132,12 +1133,12 @@ fn build() -> Result<Design> {
 
 ### A knob with a grip
 
-`gripped` cuts grooves for the fingers all around, and the flat side of the hole takes the shaft along.
+`gripped` cuts finger grooves around the knob, and the flat side of the hole transmits the torque of the shaft.
 
 ```fcad knob.fcad
-//! A knob with grooves for the fingers and a hole for a flat shaft
+//! A knob with finger grooves and a hole for a D-shaft
 
-/// Across the knob
+/// Diameter of the knob
 input across: Length = 24mm in 16mm..=60mm
 
 fn build() -> Result<Design> {
@@ -1145,7 +1146,7 @@ fn build() -> Result<Design> {
     let knob = knob.chamfer(edges().beside(faces().facing(Z)), size: 1mm)?
     let side = knob.skin_at(at: (0mm, -across / 2, 8mm), up: Z)?
     let knob = knob.gripped(on: side, length: 10mm)?.solid
-    // the shaft is 6 mm wide and has a flat side, 4.5 mm from the other one
+    // the shaft is 6 mm wide and has a flat, 4.5 mm from the opposite side
     let shaft = circle(radius: printer.hole(6mm) / 2)?.cut(rectangle(width: 10mm, height: 10mm, at: (0mm, 6.6mm))?)?
     let knob = knob.cut(shaft.extrude(12mm, on: GROUND.moved((0mm, 0mm, -1mm))?)?)?
     design(parts: [part("knob", knob)?])
@@ -1154,22 +1155,22 @@ fn build() -> Result<Design> {
 
 ### Change a part from a file
 
-`read_stl` takes a part from somebody else, and `resize_feature` makes one of its holes wider.
+`read_stl` reads an existing part, and `resize_feature` widens one of its holes.
 
 ```fcad drilled.fcad
-//! A part from somebody else with a wider hole and two new ones
+//! An existing part with one hole widened and two new ones
 
-/// The part, from a file beside the model
+/// The part, from a file next to the model
 input file: File = "bracket.stl"
-/// Across the hole in the middle
+/// New diameter of the center hole
 input hole: Length = 8mm in 5mm..=12mm
 
 fn build() -> Result<Design> {
     let given = file.read_stl(unit: .Millimeter)?.solid()?
-    // the only round hole that goes through
+    // the only round through hole
     let old = given.find_feature(features().holes().through())?
     let wider = given.resize_feature(old, radius: printer.hole(hole) / 2)?
-    // from the top, wherever the file has it
+    // from the top, wherever it is in the file
     let top = wider.bounds().high().z
     let middle = wider.bounds().center()
     let new = for x in [-20mm, 20mm] with new = wider {
@@ -1212,7 +1213,7 @@ input width: Length = 60mm in 30mm..=200mm
 
 fn build() -> Result<Design> {
     let wall = box(width, depth: 5mm, height: 40mm, center: (0mm, 2.5mm, 20mm))?
-    // it begins 1 mm inside of the wall, so that both become one body
+    // starts 1 mm inside the wall so both merge into one body
     let ledge = box(width, depth: 26mm, height: 5mm, center: (0mm, 17mm, 37.5mm))?
     let holes = for x in [-width / 3, width / 3] {
         cylinder_along(from: (x, -1mm, 15mm), to: (x, 6mm, 15mm), radius: printer.hole(4.3mm) / 2)?
@@ -1242,7 +1243,7 @@ warns overhang:ledge: 1529.4314mm2 (should be at most 1mm2) warning: faces down 
 ok, with 2 warnings, ..
 ```
 
-Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all holds, `1` model refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
+Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all checks hold, `1` model refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
 
 Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`, and `find_features(..)` to inspect geometry inside the model, `ensure(cond, "why")?` for runtime invariants, and `require cond, "why"` beside `input` declarations so invalid input combinations are refused before building (`feruscad list ledge.fcad` prints them).
 
@@ -1425,45 +1426,45 @@ On Windows, an export may leave an empty `feruscad-*.lock` file in the temp dire
 
 # The command
 
-Every command and what it is for. `feruscad check --help` lists the options of one.
+This page covers every command. `feruscad check --help` lists the options of one command.
 
 ```sh
-feruscad demo                                                       # a finished example: a model, its checks, its files and its viewer
-feruscad init --printer bambu-p1s                                   # printer.json, and a first model if the folder has none
-feruscad list models/starter.fcad                                    # its sizes, with defaults, ranges and what they are for
-feruscad check models/starter.fcad width=80mm                       # check, build, and look at what it has to hold
-feruscad check models/starter.fcad --file sizes.json                # sizes from a file
-feruscad check models/starter.fcad --ends                           # also with the sizes at the ends of their ranges
+feruscad demo                                                       # create, check and export a finished example, then open its viewer
+feruscad init --printer bambu-p1s                                   # write printer.json, and a starter model if the folder has none
+feruscad list models/starter.fcad                                    # list its inputs with defaults, ranges and descriptions
+feruscad check models/starter.fcad width=80mm                       # build the model and run its checks
+feruscad check models/starter.fcad --file sizes.json                # read sizes from a file
+feruscad check models/starter.fcad --ends                           # also test the ends of every input range
 feruscad test blocks.fcad                                           # run the examples from the language guide
 feruscad check models/starter.fcad --all-sizes --seconds 30         # check declared ranges within a shared time budget
-feruscad export models/starter.fcad width=80mm --out out/starter    # the same, then write the files
+feruscad export models/starter.fcad width=80mm --out out/starter    # run the checks, then write the files
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
 feruscad check-toolpath plate.gcode --expect checks.json --support  # check sliced features and access to support
 feruscad optimize models/starter.fcad --goal mass --orientations    # find a lighter verified design within a budget
-feruscad ready models/starter.fcad                                   # everything before a print, with OrcaSlicer. Only then the files
-feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
-feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242, for a program that asks for it
-feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with sketches and features to change
-feruscad export models/starter.fcad --history starter.json           # also the steps, sketches and faces as JSON, for another program
-feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file of it, for a web page, a phone or a renderer
+feruscad ready models/starter.fcad                                   # all pre-print checks including OrcaSlicer, then write the files
+feruscad export models/starter.fcad --step starter.step               # also a STEP file of the assembled object, for a CAD program
+feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242
+feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with editable sketches and features
+feruscad export models/starter.fcad --history starter.json           # also the steps, sketches and faces as JSON
+feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file, for a web page, a phone or a renderer
 feruscad export plate.fcad --dxf plate.dxf --svg plate.svg            # also flat drawings, for a laser cutter or a router
-feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
+feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, for feruscad-check to verify
 feruscad certify-motion request.json > proof.json                   # prove a JSON motion path or contact, as JSON for feruscad-check
 feruscad export models/starter.fcad --viewer-only                    # only viewer.html and report.json, for a quick look
-feruscad look models/starter.fcad --view front --cut y=0            # a picture, for a look between two checks
-feruscad calls Solid                                                # what makes a Solid and what works on one
-feruscad explain open_path                                          # what a code in an error means, with an example
-feruscad listing motor.step                                         # what is in a STEP file: bodies, sizes, holes, shafts
+feruscad look models/starter.fcad --view front --cut y=0            # render a picture without running checks
+feruscad calls Solid                                                # constructors and methods of Solid
+feruscad explain open_path                                          # explain an error code, with an example
+feruscad listing motor.step                                         # list the bodies, sizes, holes and shafts in a STEP file
 feruscad formats                                                    # supported file conversions
 feruscad inspect motor.step                                         # available and missing parts and their selection IDs
-feruscad convert motor.step --to glb                                 # a scene with placed copies and shared meshes
+feruscad convert motor.step --to glb                                 # convert to a scene with placed copies and shared meshes
 feruscad measure out/starter/parts/lid.stl                           # size, volume, thinnest wall and narrowest gap of a file
-feruscad new cable-clip                                             # cable-clip.fcad, a box with a lid to start from
-feruscad calibrate rod=4.98mm                                       # the plate that measures your printer, for a printer.json
-feruscad guide round edges                                          # the section of these pages about a task, a call or an error
+feruscad new cable-clip                                             # create cable-clip.fcad, a starter box with a lid
+feruscad calibrate rod=4.98mm                                       # export the calibration plate that measures your printer
+feruscad guide round edges                                          # search these docs for a task, a call or an error
 feruscad fmt models/starter.fcad                                    # format in place
-feruscad notices                                                    # whose work is in the program, with its licences
+feruscad notices                                                    # third-party software in the program, with its licences
 ```
 
 ## Inspect and convert CAD files
@@ -1484,7 +1485,7 @@ targets and selection IDs. The reader can identify Inventor and SOLIDWORKS parts
 and assemblies from their contents even without a file extension.
 For Parasolid, IGES and FreeCAD,
 the extension selects the reader if the contents show no known format.
-All three commands accept `--json` for one JSON object on standard output.
+All three commands accept `--json` for one JSON object on standard output, with `"ok"` set to `true` on success and `false` on refusal or error.
 
 In the table, *solids* means F3D, F3Z, IPT, IAM, SLDPRT, SLDASM, STEP,
 Parasolid (`.x_t` and `.x_b`), IGES (`.iges` and `.igs`) or FreeCAD (`.fcstd`).
@@ -1512,8 +1513,11 @@ input and output formats are the same. Select one or more IDs after `--select`.
 For example, `body-1` includes every copy and `body-1.2` includes only the
 second copy. Mesh files use `mesh-1` and `mesh-1.2`. Drawings use IDs such as `layer-1`. An incomplete assembly
 requires an explicit selection. Every selected item must be available. The
-report lists all excluded items. Use `--allow-repairs` to accept STEP edges
-sewn by the reader or outlines it had to reverse.
+report lists all excluded items. Use `--allow-repairs` to accept STEP,
+Parasolid or SOLIDWORKS boundary sewing or outline reversals recorded by
+the reader.
+
+The CLI caps any single file read from disk at 64 MiB. Across a multi-file assembly, the exchange library allows up to 512 MiB of combined input bytes, 512 MiB of encoded output bytes, and 4,000,000 triangles; unpacked stream reads for Inventor and SOLIDWORKS are capped at 128 MiB (with SOLIDWORKS refusing any single component list over 16 MiB). The browser converter enforces tighter caps of 25 MiB per input file, 128 MiB of unpacked streams, and 500,000 triangles.
 
 ### Parasolid, IGES and FreeCAD solids
 
@@ -1566,9 +1570,10 @@ including the parts of each subassembly. The CLI matches file names without
 regard to ASCII letter case and ignores the directories in saved paths. Use regular
 files only. Missing or ambiguous files and circular references stop import.
 If a file contains a Git LFS pointer, the error names the component. Replace
-the pointer with the actual file. The CLI allows 128 MiB for all stored and
-expanded component lists together, and refuses any single component list over
-16 MiB. Import has a separate 128 MiB limit.
+the pointer with the actual file. The CLI caps each component file at 64 MiB and allows 128 MiB for all stored and
+expanded component lists together, refusing any single component list over
+16 MiB. Import uses a separate 128 MiB unpacked-stream limit (and 512 MiB across
+all supplied files together).
 
 FerusCAD reads the saved solids and uses rigid placements for components in
 their default configuration. It converts meters to millimeters, flattens the
@@ -1718,7 +1723,8 @@ the units in the file.
 Use `--dry-run` to check a plan without writing geometry. Use `--report FILE`
 to save the plan or the successful conversion report as JSON. The
 `feruscad.exchange` version 1 report gives each property's origin, outcome
-and reason. The reader checks layer names, bounds and total stroke length
+and reason; `--json` on standard output includes the same fields plus `"ok": true`
+(or `"ok": false` on refusal). The reader checks layer names, bounds and total stroke length
 before publication. It measures DXF strokes before joining endpoints.
 It also checks the SVG path count per layer. An open path that returns to
 a shared corner can become a closed path in SVG. Conversion
@@ -1731,56 +1737,55 @@ or conversion, 2 for a file or argument error and 3 for an internal failure.
 
 ## A finished example
 
-`demo` writes [tube-clamp.fcad](https://github.com/praveenperera/feruscad/blob/master/models/tube-clamp.fcad), a clamp of two halves, into a new folder for temporary files or into `--to FOLDER`.
-It checks and exports the model as any other, with a STEP file beside it, and opens `viewer.html` in the browser. With `--no-open` or
-`--json`, in a pipe, over SSH, in CI and without a screen it opens nothing. It runs again in the same folder, and never replaces a
-`tube-clamp.fcad` that somebody changed.
+`demo` writes [tube-clamp.fcad](https://github.com/praveenperera/feruscad/blob/master/models/tube-clamp.fcad), a two-part tube clamp, into a new temporary folder or into `--to FOLDER`.
+It checks and exports the model like any other, adds a STEP file, and opens `viewer.html` in the browser. It does not open the browser with
+`--no-open` or `--json`, in a pipe, over SSH, in CI or on a machine without a display. You can run it again in the same folder. It never
+replaces a `tube-clamp.fcad` that has been modified.
 
 The JSON has `ok`, `folder`, `model`, `viewer`, `opened`, `out`, `files`, `step`, `pieces`, `counts`, `build_ms`, `verify_ms` and `problems`.
-If a check fails, as with a `printer.json` in the folder whose bed is too small, the answer is that of `export`.
+If a check fails, for example because a `printer.json` in the folder has a smaller bed, the output is the same as for `export`.
 
 ## A folder for a printer
 
-`init [FOLDER]` writes `printer.json`, and `starter.fcad`, a box with a lid, if the folder has no `.fcad` file. `--printer-only` leaves the
-model out. Without a folder it is the one where you are, and one that is not there is made. `--printer` takes one of the printers that
-`init --list` shows, and [printers.md](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#start-from-a-known-printer) says what a preset knows and what it does not.
+`init [FOLDER]` writes `printer.json`. If the folder has no `.fcad` file it also writes `starter.fcad`, a box with a lid; `--printer-only`
+skips this model. `FOLDER` defaults to the current directory and is created if it does not exist. `--printer` takes one of the printers
+listed by `init --list`, and [printers.md](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#start-from-a-known-printer) explains what a preset includes and what it leaves out.
 
-Nothing of yours is replaced. A `printer.json` that is there stays, unless `init` wrote it and nobody has changed it since: then
-`--printer` puts another preset in its place.
+`init` does not overwrite your files. It keeps an existing `printer.json`, unless `init` wrote that file and it is unmodified. In that case
+`--printer` replaces it with the new preset.
 
-The JSON has `ok`, `folder`, `printer`, `model`, `next` and `problems`. `state` of `printer` is `written`, `replaced` or `kept`, and that of
-`model` is `written`, `kept` or `left_out`. `preset` is `null` when another profile stays than the one that you named. `unmeasured` lists required
-and supplied settings without measurements, and `next` has the commands to go on with. `init --list --json` has `presets`, each with
+The JSON has `ok`, `folder`, `printer`, `model`, `next` and `problems`. `state` of `printer` is `written`, `replaced` or `kept`, and `state` of
+`model` is `written`, `kept` or `left_out`. `preset` is `null` when an existing profile was kept instead of the preset you named. `unmeasured` lists
+required and supplied settings without measurements, and `next` lists suggested next commands. `init --list --json` has `presets`, each with
 `preset`, `name`, `bed_mm`, `nozzle_mm`, `first_layer_mm`, `bed_source`, `nozzle_source`, `first_layer_source` and `note`.
 
 ## The printer
 
-The command uses `printer.json` beside the model when present. `--printer FILE` names another one, which wins.
-The first line of the answer names the printer in use, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model` or `defaults`,
-beside `file` and `name`. Each entry in `printer.values` gives its [source](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#where-each-value-comes-from) in `from`. A bare number counts as an estimate. `--bed-margin 15` keeps 15 mm free along each edge of the bed in place of the
-[margin of the profile](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` has the one in use. A profile that is there and cannot be read is an error, so a part never comes out for the defaults in silence.
+The command uses `printer.json` in the model's folder when present. `--printer FILE` overrides it with another profile.
+The first line of the output names the active printer, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model` or `defaults`,
+next to `file` and `name`. Each entry in `printer.values` gives its [source](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#where-each-value-comes-from) in `from`. A bare number counts as an estimate. `--bed-margin 15` keeps 15 mm free along each edge of the bed, overriding the
+[margin of the profile](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` reports the margin in use. A profile that exists but cannot be read is an error; the command never falls back to the defaults silently.
 
-`calibrate` writes the [plate that measures a printer](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#print-the-calibration-plate) into `out/calibration`, with the checks,
-the JSON and the exit codes of `export`. It takes `rod`, `--out`, `--anew`, `--seconds` and `--printer`. It looks for no `printer.json`, as it is
-there to find one out.
+`calibrate` writes the [plate that measures a printer](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#print-the-calibration-plate) into `out/calibration`, with the same checks,
+JSON and exit codes as `export`. It takes `rod`, `--out`, `--anew`, `--seconds` and `--printer`. It ignores any `printer.json`, because its
+purpose is to measure those values.
 
 ## Sizes and variants
 
-`list` shows each input, and below them the [rules between them](https://github.com/praveenperera/feruscad/blob/master/docs/language.md#rules-between-inputs) that say which sizes go together.
+`list` shows each input, followed by the [rules between them](https://github.com/praveenperera/feruscad/blob/master/docs/language.md#rules-between-inputs) that restrict which sizes can be combined.
 
 `list --json` has `ok`, `file`, `about`, `inputs`, `rules` and `problems`. Each input has `name`, `doc`, `type`, `default`, `range` with both ends or
 `null`, and `choices`. Each rule has its `text`, its `reason` or `null`, the names of the `inputs` that it reads, and its `span`. `inputs` and `rules` of
 `check --json` and `export --json` are the same lists.
 
-Sizes that break a rule are refused before anything is built, with the error `broken_rule` and exit code 1. In the JSON `broken_rules` has each of these
-rules in the shape of `rules`, and `values` with the `name` and the `value` of all that it read. It is empty when none is broken.
+Sizes that break a rule are refused before anything is built, with the error `broken_rule` and exit code 1. In the JSON, `broken_rules` lists each
+broken rule with the same fields as `rules`, plus `values` with the `name` and the `value` of every input it read. It is empty when no rule is broken.
 
-`--file VALUES.json` reads sizes from a file, as in `{"sizes": {"width": "80mm", "holes": 3, "post": false}}`. It is read as strictly as the
-command line: a name that the model lacks, a name that is there twice, a missing or wrong unit and a value outside of its range are errors,
-also where the command line has the same size. What stands on the command line wins. The answer names the file, in the JSON as
-`values_file`.
+`--file VALUES.json` reads sizes from a file, as in `{"sizes": {"width": "80mm", "holes": 3, "post": false}}`. The file is parsed as strictly as the
+command line: an unknown name, a duplicate name, a missing or wrong unit and a value outside its range are errors, even if the command line
+also sets that size. Values on the command line take precedence. The output names the file, and the JSON has it as `values_file`.
 
-One file can hold several sets of sizes. `sizes` goes for all of them:
+One file can hold several sets of sizes. `sizes` applies to all of them:
 
 ```json
 {
@@ -1792,44 +1797,43 @@ One file can hold several sets of sizes. `sizes` goes for all of them:
 }
 ```
 
-`check` and `export` then do each of them, and `--variant small` only this one. The files of a variant go into a folder of its name, as in
-`out/starter/small`. They are written together or not at all, so a variant that is refused holds the others back. `--ends` needs one
-`--variant`. In the JSON the answer of each stands in `variants`, in the shape that a single model has and with its name in `variant`,
-beside `ok`, `file`, `values_file` and `problems`.
+`check` and `export` then process every variant, or only one with `--variant small`. The files of a variant go into a folder with its name, as in
+`out/starter/small`. All variants are written together or not at all, so one refused variant blocks the others. `--ends` needs one
+`--variant`. In the JSON, `variants` has the result of each variant in the same structure as a single model, with its name in `variant`,
+next to `ok`, `file`, `values_file` and `problems`.
 
 ## Holes and bosses of a model
 
-`check --features` adds a list for each part: its holes with their diameter and depth, whether they go through, and a counterbore or a
-countersink, then slots, pockets, bosses and posts, and the thinnest wall between two faces with its place. A dimension of a drawing is
-compared with it at a glance. In the JSON `features` has the same as numbers, and it is `null` when nobody asked. The `shape` of a pocket
+`check --features` adds a list for each part: its holes with diameter, depth, whether they are through holes, and any counterbore or
+countersink, then slots, pockets, bosses and posts, and the thinnest wall between two faces with its position. Use it to compare the part
+with the dimensions on a drawing. In the JSON, `features` has the same data as numbers, or `null` without the option. The `shape` of a pocket
 or a post has `kind`, which is `regular` with `sides` and `across_mm`, `rectangle` with `width_mm` and `length_mm`, or `other` with `sides`
-and the size of the rectangle around it. `thinnest_wall` is `null` when no two faces lie across from each other. It is so too when the search
-took more than 15 seconds, and then `wall_problem` says so, as `problem` does for the features. The list says what is there and judges
-nothing. `measure --features` does it for a file, with rounds and chamfers too.
+and the size of its bounding rectangle. `thinnest_wall` is `null` when no two faces are opposite each other. It is also `null` when the search
+took more than 15 seconds, and `wall_problem` then says so, as `problem` does for the features. The list only reports what it finds and does
+not judge it. `measure --features` does the same for a file, and includes rounds and chamfers.
 
 ## Which size breaks a model
 
-When a step gives no shape and sizes differ from their defaults, the command tries each of them at its default, and says with which one the
-model works. In the JSON `blame` has `cause`, which is `one_size`, `together`, `the_model` or `unknown`, `sizes` and `text`. It is `null`
-when there is nothing to blame.
+When a step produces no shape and some sizes differ from their defaults, the command resets each of them to its default in turn and reports
+which one makes the model work. In the JSON, `blame` has `cause`, which is `one_size`, `together`, `the_model` or `unknown`, `sizes` and `text`. It
+is `null` when there is nothing to blame.
 
 ## The ends of the ranges
 
-`check --ends` builds the model with each size at both ends of its range, or in each of its choices, while the others stay as given. Then it
-puts ends together. All combinations would be too many, so it goes for all pairs of ends, which share their builds, within 40 builds or
-`--builds N`. The answer says how many of the pairs and of all combinations were built, and `--builds 0` moves only one size at a time.
+`check --ends` builds the model with each size at both ends of its range, or with each of its choices, while the other sizes stay as given. It
+then combines ends. Testing every combination would take too many builds, so it covers all pairs of ends, with several pairs per build, within
+40 builds or `--builds N`. The output says how many of the pairs and of all combinations were built. `--builds 0` changes only one size at a time.
 
-- An `ensure` or a `fault` of the model that ends a build there is an answer and no failure: `the model refuses it with crank=30mm: ..`. The
-  model knows that these sizes do not go together. The sizes as given have to hold
-- Sizes that a rule between the inputs does not allow are not built at all: `ruled out by input rule with wall=10mm: require diameter > 2 * wall`. They
-  count neither as built nor as sizes that hold, and the answer has their number. An end that a rule does not allow alone is still tried beside
-  other ends. If the rules allow no end at all, the check fails, as nothing is known about the ends
-- Everything else fails the check: a step that gives no shape, a requirement that does not hold or that nothing can tell, and a limit that
-  is used up
-- Of ends that go wrong together it names the fewest that it takes
-- A warning of several builds is told once, with the sizes where it is farthest from its limit
+- If an `ensure` or a `fault` of the model stops a build, that is a valid result and not a failure: `the model refuses it with crank=30mm: ..`. The
+  model has rejected that combination of sizes. The sizes as given must pass
+- Sizes that a rule between the inputs does not allow are not built: `ruled out by input rule with wall=10mm: require diameter > 2 * wall`. They
+  count neither as built nor as passing, and the output has their number. An end that a rule excludes by itself is still tried in combination
+  with other ends. If the rules exclude every end, the check fails, because nothing is known about the ends
+- Everything else fails the check: a step that produces no shape, a requirement that fails or cannot be decided, and an exhausted limit
+- When several ends fail in combination, the output names the smallest set that fails
+- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit
 
-In the JSON `ends` is `null` when nobody asked or the sizes as given do not hold, and else
+In the JSON, `ends` is `null` without the option or when the sizes as given do not pass. Otherwise it looks like this:
 
 ```text
 {"all_ruled_out": false,
@@ -1840,14 +1844,14 @@ In the JSON `ends` is `null` when nobody asked or the sizes as given do not hold
  "warnings": [{"id": "body-width:wall", "times": 3, "of": 9, "first": {"sizes": "as given", ..}, "worst": {"sizes": "wall=0.2mm", ..}}]}
 ```
 
-`result` is `holds`, `model_refuses`, `ruled_out` or `fails`, and beside it stands what a check has for its own build, from `problems` to `verify_ms`.
+`result` is `holds`, `model_refuses`, `ruled_out` or `fails`, next to the same fields that a check has for its own build, from `problems` to `verify_ms`.
 The range summary's `evidence` is `sampled` when it has completed samples and `none` when it has no result from the ends.
 A hold, model refusal, or established check failure gives a sample at those sizes. An inconclusive or interrupted build carries
 `none`. The build's `problems` and individual report answers give the details. Even trying every corner leaves sizes between those corners untested.
-`sets` has all sizes low, all high, and each combination that goes wrong or warns about something new. `warned_again` counts those that only
-repeat a warning. `ruled_out` counts the combinations that were looked at and that a rule does not allow, and `pairs_ruled_out` the pairs
-among them. `all_ruled_out` is true when no end could be built. A warning has `times`, the builds with it, `of` as many as came to a
-design, and `first` and `worst` with the answer there.
+`sets` has all sizes low, all high, and each combination that fails or produces a new warning. `warned_again` counts the combinations that only
+repeat a warning. `ruled_out` counts the combinations that were considered and that a rule excludes, and `pairs_ruled_out` the pairs
+among them. `all_ruled_out` is true when no end could be built. A warning has `times`, the number of builds with it, `of`, the number of builds that
+produced a design, and `first` and `worst` with the answers there.
 
 ## Slice a verified design
 
@@ -2050,21 +2054,21 @@ Exit code 0 means every region is proven or sampled. Exit code 1 means a region 
 
 ## What a check answers
 
-Both name every part with its size, place and volume, and for a split part each piece and pin with its size and plate, the way it prints. In
-the JSON `pieces` lists everything that prints.
+Both commands list every part with its size, position and volume. For a split part they also list each piece and pin, with its size and plate, in
+print orientation. In the JSON, `pieces` lists everything that prints.
 
-Behind the volume of each part stands its **rough solid mass**, and a line for `all parts` has both for the whole design:
+The volume of each part is followed by its **rough solid mass**, and the `all parts` line has both for the whole design:
 
 ```text
 all parts: solid volume 33.8cm3, rough solid mass 41.9g (100% solid, PLA 1.24g/cm3 assumed). It is no sliced print mass, ..
 ```
 
-That is what the shapes would weigh if they were full of plastic. Walls, infill, supports and a brim decide what a print weighs, so take that
-number from `slice` or from `ready`. The density comes from the plastic in the name of the filament, as PETG in `"White PETG"`: PLA, PETG,
-PCTG, ABS, ASA, HIPS, TPU, PC, PA or nylon, PP and PVA. Where a part has no filament or its name tells no plastic, PLA stands in and the line says
-`assumed`. Fibers, wood or metal in a filament are not counted. A limit that has to hold is `mass_at_most(part, limit, density)?`, with
-a density of your own. In the JSON each of `parts` has `rough_solid_mass_g`, and `solid` has `volume_mm3`, `rough_solid_mass_g`, `plastics`,
-`is_assumed` and `meaning`, or is `null` without a design.
+This is the mass of the shapes at 100% infill. The mass of a real print depends on walls, infill, supports and a brim, so take that
+number from `slice` or from `ready`. The density comes from the plastic in the name of the filament, such as PETG in `"White PETG"`: PLA, PETG,
+PCTG, ABS, ASA, HIPS, TPU, PC, PA or nylon, PP and PVA. If a part has no filament, or its name contains no known plastic, the command uses PLA and
+the line says `assumed`. Fiber, wood or metal content in a filament is not counted. To enforce a limit, use
+`mass_at_most(part, limit, density)?` with your own density. In the JSON, each of `parts` has `rough_solid_mass_g`, and `solid` has `volume_mm3`,
+`rough_solid_mass_g`, `plastics`, `is_assumed` and `meaning`, or is `null` without a design.
 
 A line that begins with `warns` flags something to look at before the print. The last line can say `ok, with 2 warnings, ..` and
 still exit 0. JSON marks warnings with `is_warning`. The `report.counts` fields are `holds`, `warnings` (holds with a warning),
@@ -2077,49 +2081,49 @@ and tolerances. A sampled hold applies to the sampled evidence. An explicit waiv
 For clearance with play, `play_evidence` also gives the gap, displacement and pose data for that verdict.
 The notes flag printer defaults that have not been measured.
 
-An answer about a tolerance stack also has `tolerance_stack`, in the JSON as in `report.json`, with the proven range, the share of
+The answer of a tolerance stack also has `tolerance_stack`, both in the JSON and in `report.json`, with the proven range, the contribution of
 each tolerance and the combination that fails. [Tolerances](https://github.com/praveenperera/feruscad/blob/master/docs/tolerance.md#in-reportjson) lists its fields.
 
-An open answer keeps files from being written: change the model. Where the report says `not_supported`, nothing can tell
-yet, and `--except ID` goes on without that answer, as in `--except clearance:lid+box`. An ID that no requirement has is an error.
+An open answer blocks the export: change the model. Where the report says `not_supported`, FerusCAD cannot decide that
+check yet, and `--except ID` continues without it, as in `--except clearance:lid+box`. An ID that matches no requirement is an error.
 
 ## A picture without a browser
 
-`look` builds a model and draws it as one PNG. It checks nothing, so it also shows a design that `check` refuses, which helps to see why.
-Sizes, `--file`, `--variant`, `--printer` and `--seconds` are those of `check`.
+`look` builds a model and renders it as one PNG. It runs no checks, so it also renders a design that `check` refuses, which helps to find the cause.
+Sizes, `--file`, `--variant`, `--printer` and `--seconds` work as in `check`.
 
 | Option | What it does |
 | --- | --- |
 | `--view NAME` | `front`, `back`, `left`, `right`, `top`, `bottom`, `iso` or `sheet`. A `sheet` is the default and has six views |
-| `--cut AXIS=MM` | Cuts all parts open, as in `z=12`, `Z=12MM` or `x=-3.5`. The half before the viewer goes away, and the cut faces are hatched |
-| `--explode RATIO` | Moves the parts apart: 0 leaves them in place, and 1 is as far as they go |
-| `--hide PART` | Leaves a part out. Write it again for each part. The others keep their places and colors |
-| `--out FILE.png` | Without it, the picture is `out/NAME-look.png`. It replaces a file that is there |
+| `--cut AXIS=MM` | Cuts all parts open, as in `z=12`, `Z=12MM` or `x=-3.5`. The half nearer to the viewer is removed, and the cut faces are hatched |
+| `--explode RATIO` | Moves the parts apart: 0 leaves them in place, and 1 is the maximum distance |
+| `--hide PART` | Hides a part. Repeat it for each part. The others keep their positions and colors |
+| `--out FILE.png` | The output path. The default is `out/NAME-look.png`. An existing file is replaced |
 
-A cut goes through the parts as the picture shows them, so with `--explode` it is a place among the moved parts. A view that looks along the
-cut, such as `--view front --cut z=5`, shows how high the rest is and not the cut face, and `notes` says so.
+The cut applies to the parts as displayed, so with `--explode` it uses their moved positions. A view direction that lies in the cut
+plane, such as `--view front --cut z=5`, shows the height of the remaining half but not the cut face, and `notes` says so.
 
 The JSON has `ok`, `file`, `printer`, `picture` with the path, `width`, `height`, `view`, `cut` with `axis` and `at_mm` or `null`,
-`explode`, `parts`, `hidden`, `notes`, `problems` and `log`. Each part has `name`, `low_mm` and `high_mm` where the picture shows it. `notes` has what
-the heading of the picture says is wrong. An unknown part, a cut that misses, and hiding every part end with 2.
-A model with no drawable geometry ends with 1. If building the model gives no design, the command ends with 1 and the answer of `check`.
+`explode`, `parts`, `hidden`, `notes`, `problems` and `log`. Each part has `name`, and `low_mm` and `high_mm` as displayed. `notes` has the
+problems listed in the heading of the picture. An unknown part, a cut that misses, and hiding every part exit with 2.
+A model with no drawable geometry exits with 1. If building the model produces no design, the command exits with 1 and prints the output of `check`.
 
 ## Exit codes and JSON
 
-All commands take `--json` and then print one object on one line, also when an argument is wrong. That one has `ok` and `problems`. The
+All commands accept `--json` and then print one object on one line, even for invalid arguments. That object has `ok` and `problems`. The
 exit codes are the same with and without it:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | all is well |
-| 1 | the model, its sizes or its design are refused, or a toolpath check failed or could not finish |
-| 2 | an argument is wrong, a name is unknown, a file cannot be read or written, or CAD export is refused (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`) |
-| 3 | feruscad itself failed |
+| 0 | success |
+| 1 | the model, its sizes, its design or strict CAD history are refused, or a toolpath check failed or could not finish |
+| 2 | an argument is wrong, a name is unknown, a file cannot be read or written, or CAD export cannot encode the geometry (for example unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`) |
+| 3 | internal error in feruscad |
 
-Exit code 3 is a mistake in feruscad and says nothing about the model. The answer begins with `error[internal]`, and has the place in
-feruscad and the files that were written before it, or that there are none. In the JSON `crashed` is `true`, `files` are what the command
-worked on, and `place`, `problems` and `written` say the rest. A folder where an export failed like this takes the next export as after one
-that was killed.
+Exit code 3 is a bug in feruscad and says nothing about the model. The output starts with `error[internal]`, and gives the location in the
+feruscad source and any files that were written before the failure. In the JSON, `crashed` is `true`, `files` are the files the command
+was processing, and `place`, `problems` and `written` have the rest. You can export again into a folder where an export failed like this, as you
+can after an export that was killed.
 
 ## Run the tests in a model
 
@@ -2140,63 +2144,63 @@ Each entry in `tests` gives the name, description, line, expectation, status and
 
 ## The time of a build
 
-A build may take 120 s, and its checks as long again. `--seconds N` of `check`, `export`, `ready` and `look` changes that, up to 3600. The limits of
-memory and steps stay.
+A build may take 120 s, and its checks another 120 s. `--seconds N` of `check`, `export`, `ready` and `look` changes both limits, up to 3600. The
+memory and step limits do not change.
 
 ## The files of an export
 
 `--step FILE` writes the [CAD assembly](https://github.com/praveenperera/feruscad/blob/master/docs/step.md#write-one) at its modeled dimensions. First-layer relief applies to
 the STL and 3MF files, including the plates. STEP keeps the original outline through the first layer.
 
-The files go to `out/` and the name of the model, or to `--out FOLDER`. `check` says when files there are stale, so of another design such
-as the model before its last change, and names those that somebody changed by hand. With `--json` it is `state` in `files_there`: `nothing`,
-`of_this_design`, `stale`, `incomplete` where files are gone, `changed`, or `unknown` where nobody can tell, with `reason` and `hint`. The
-lists `stale`, `missing` and `changed` name the files. A second export keeps each part at its place in the files, as projects of OrcaSlicer
-know them by it. `--layout repack` [packs all parts again](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#lay-the-plates-out-again) and still keeps
-each one's place in the list, with `layout` and `moved` in `export` of the JSON. `--layout regenerate`, or `--anew` for short, lays them out as for the
-first time and removes the files of parts that are gone.
+The files go to `out/` plus the name of the model, or to `--out FOLDER`. `check` reports when files there are stale, meaning that they come from
+another design, such as the model before its last change. It also names files that were modified by hand. With `--json`, `state` in `files_there` is
+`nothing`, `of_this_design`, `stale`, `incomplete` when files are missing, `changed`, or `unknown` when it cannot be determined, with `reason` and `hint`. The
+lists `stale`, `missing` and `changed` name the files. A second export keeps each part at its index in the files, because OrcaSlicer projects
+refer to parts by index. `--layout repack` [packs all parts again](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#lay-the-plates-out-again) and still keeps
+the index of each part, with `layout` and `moved` in `export` of the JSON. `--layout regenerate`, or `--anew` for short, creates a new layout from
+scratch and removes the files of deleted parts.
 
-An export never replaces a file that somebody changed. It is refused, also where `check` had only called the files stale, as that does not
-know of files that no export has named. There are two exceptions: a changed picture just stays, and `--layout repack` takes over the settings
-of a changed project and keeps yours as a copy beside the new one.
+An export never replaces a file that was modified by hand; it is refused instead. This can happen even if `check` only reported the files as
+stale, because `check` does not know about files that no export has recorded. There are two exceptions: a modified picture is kept, and
+`--layout repack` carries over the settings of a modified project and saves your version as a copy next to the new one.
 
-Lines that begin with `left` name files of an earlier export that are still there, and `left` in `export` of the JSON has them too. `repack`
-removes the files of plates that are no longer needed, and `regenerate` all files that are no longer made, but neither removes one that
-somebody changed. Such a file has the parts as they lay before, so do not use it together with the new ones. After `--layout regenerate` or
-`--anew` its part numbers do not fit either.
+Lines that begin with `left` name files of an earlier export that are still there, and `left` in `export` of the JSON lists them too. `repack`
+removes the files of plates that are no longer needed, and `regenerate` removes all files that are no longer produced, but neither removes a
+modified file. Such a file has the parts in their old positions, so do not use it together with the new ones. After `--layout regenerate` or
+`--anew` its part numbers do not match either.
 
-`--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`,
+`--viewer-only` runs the usual checks and then writes only `viewer.html` and `report.json`, without slicer files or
+pictures. It ignores earlier part positions, and it cannot be combined with `--layout`, `--anew`, `--step`, `--fcstd`,
 `--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`, `--glb`, `--dxf`, `--svg`
 or `--certificate`. `is_preview` in `report.json`
-is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
+is then true, and `check` reports older files in the folder as stale until the next export, or as changed if they were modified by hand. See
 [motion.md](https://github.com/praveenperera/feruscad/blob/master/docs/motion.md#a-quick-look).
 
 ## The finished object for other programs
 
-`--step FILE.step` writes the finished object for a CAD program: every part where it goes, as a closed solid with its name and color.
-[step.md](https://github.com/praveenperera/feruscad/blob/master/docs/step.md#what-is-exact-and-what-is-not) says which faces are exact. The file is AP214, which old programs read too.
-`--step-schema ap242` writes AP242 instead, for a program or a customer that asks for it. Both have the same solids, surfaces, places,
+`--step FILE.step` writes the assembled object for a CAD program: every part in its assembled position, as a closed solid with its name and color.
+[step.md](https://github.com/praveenperera/feruscad/blob/master/docs/step.md#what-is-exact-and-what-is-not) says which faces are exact. The file is AP214, which older programs can read too.
+`--step-schema ap242` writes AP242 instead, for programs or customers that require it. Both have the same solids, surfaces, placements,
 names and colors. AP242 adds no tolerances or notes to them. `listing`, `measure` and models read either one.
 AP242 keeps full edges on parts with enclosed hollows. If the file has such a part and still exceeds 45 MB after the other parts
 compact, the command reports `file_too_large`.
 
-`--history FILE.json` writes the steps that made each part, with their sizes, sketches and faces, and what nobody knows, such as the steps of
-an imported solid. [history.md](https://github.com/praveenperera/feruscad/blob/master/docs/history.md) says what is in it. With `--json`, `export.history` has `bodies`, `steps` and `faces_without_a_step`.
+`--history FILE.json` writes the construction steps of each part, with their sizes, sketches and faces. It also records what is unknown, such as the
+steps of an imported solid. [history.md](https://github.com/praveenperera/feruscad/blob/master/docs/history.md) describes the format. With `--json`, `export.history` has `bodies`, `steps` and `faces_without_a_step`.
 
-When the design reads a STEP file with a body that nobody can read, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d` and `--history` warn that no file from it is whole, and
+If the design reads a STEP file with a body that FerusCAD cannot read, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d` and `--history` warn that their files are incomplete, and
 `export.bought` has the names and reasons.
 
-`--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
-its name and filament color, and also the [reference parts](https://github.com/praveenperera/feruscad/blob/master/docs/reference-parts.md). One export takes `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
-They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a
+`--glb FILE.glb` writes the assembled object as binary glTF 2.0, for a web page, a phone or a renderer. It has every part in its assembled position
+with its name and filament color, including the [reference parts](https://github.com/praveenperera/feruscad/blob/master/docs/reference-parts.md). One export can combine `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate`.
+They all use one build, so choose a `--variant` if there are several. The folders for these files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
-one wrote into the output folder, or to a file that the design is made from: the model, its sizes, its printer or a file that it reads. The
+one wrote into the output folder, or to an input of the design: the model, its sizes, its printer or a file that it reads. The
 files of the output folder itself may be links to each other. If the command cannot prepare one of the files, it writes none of them and
 leaves the old ones in place. The output folder stays locked until the command finishes writing the sidecar files.
 
-A GLB file is in meters with y up, as the format wants it, and the front of the model faces the viewer. It is for looking at: the shapes are
-triangles, and [files.md](https://github.com/praveenperera/feruscad/blob/master/docs/files.md#a-glb-file-for-a-page-or-a-phone) says what is in it.
+A GLB file uses meters with y up, as the format requires, and the front of the model faces the viewer. It is meant for display: the shapes are
+triangles, and [files.md](https://github.com/praveenperera/feruscad/blob/master/docs/files.md#a-glb-file-for-a-page-or-a-phone) describes its contents.
 
 In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
 `AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
@@ -2237,7 +2241,8 @@ retains those steps for edits and rebuilds.
 
 With `--cad-history strict`, export stops before it replaces any file if the selected shape lacks a step
 or equation, if a missing step could affect any part, if the rebuilt solid differs, or if the writer cannot
-keep the construction editable.
+keep the construction editable. Strict CAD history refusals report `cad_history_refused` and exit with code 1
+(while unreadable files, bad options or non-strict export failures exit with code 2).
 
 ### FreeCAD
 
@@ -2286,52 +2291,52 @@ editable steps, and `fixed_solid` means only the final shape. All checks are off
 ## Flat drawings for a laser cutter
 
 `export --dxf FILE.dxf` and `--svg FILE.svg` also write a flat drawing of the parts, in real millimeters. Give one or both. By default it is
-the outline of each printed part as seen from above, where the part goes in the finished object.
+the outline of each printed part seen from above, in its assembled position.
 
-- `--view front` looks from another side: `top`, `bottom`, `front`, `back`, `left` or `right`
-- `--section z=2` draws what a plane cuts instead. With `z` you see it from above, with `y` from the front and with `x` from the right. Parts
-  that the plane misses are left out. A plane along a flat face shows what lies right behind that face
-- `--only plate` draws only that part. Write it again for each part. The name of a split part stands for all of its pieces
-- `--svg-look picture` fills the areas and draws black edges, to look at. Without it the SVG file has hairlines for a machine
+- `--view front` changes the view direction: `top`, `bottom`, `front`, `back`, `left` or `right`
+- `--section z=2` draws a cross-section instead. A `z` section is seen from above, `y` from the front and `x` from the right. Parts
+  that the plane misses are omitted. A plane that coincides with a flat face shows the section immediately behind that face
+- `--only plate` draws only that part. Repeat it for each part. The name of a split part selects all of its pieces
+- `--svg-look picture` fills the areas and draws black edges, for display. Without it the SVG file has hairlines for a machine
 
-Each part has a layer with its name, and its holes have one of their own, such as `plate` and `plate--holes`. In an SVG file they are groups
-with that `id`. A part with several bodies has a layer for each, such as `sign.board` and `sign.board--holes`. The name of a part or a body has
-no dot and no two dashes in a row, so a part called `plate-holes` still has a layer of its own. Outlines are red and holes are blue, and holes come
-first, so that a machine cuts them while the sheet still holds the part. Reference parts are left out.
+Each part has a layer with its name, and its holes have their own layer, such as `plate` and `plate--holes`. In an SVG file they are groups
+with that `id`. A part with several bodies has a layer for each, such as `sign.board` and `sign.board--holes`. The name of a part or a body cannot
+contain a dot or two consecutive dashes, so a part called `plate-holes` still has its own layer. Outlines are red and holes are blue. Holes come
+first, so the machine cuts them while the part is still attached to the sheet. Reference parts are omitted.
 
 A ball or ring cut parallel to the drawing plane shows its widest remaining circle or circles. A sloped cut across a cylinder or cone
 can also give a circular arc. If the projected rim is an ellipse, the outline keeps the short lines and counts the curve in `faceted_curves`.
 
-A straight edge of a round part is where the true surface has it. A section at `y=2.99` through a rod of radius 3 mm is 0.489 mm wide, though the
-facets of the solid are only 0.305 mm wide there. A flat on a shaft and a cut through the tip of a cone end on their true lines in the same way.
-Any other cut along a cone is a curve that stays short lines, and `faceted_curves` counts it.
+Straight edges of a round part are placed on the true surface. A section at `y=2.99` through a rod of radius 3 mm is 0.489 mm wide, although the
+facets of the solid are only 0.305 mm wide there. A flat on a shaft and a cut through the tip of a cone also use their true lines.
+Any other cut along a cone is a curve that is drawn as short lines, and `faceted_curves` counts it.
 
-The drawing has the sizes of the design. The first-layer relief of a part is only for its print, so it is not in the drawing.
+The drawing has the nominal dimensions of the design. First-layer relief applies only to the print, so it is not in the drawing.
 
 Round holes are circles, and round corners are arcs. A DXF file has `CIRCLE` and `ELLIPSE`, one closed `LWPOLYLINE` for an outline of lines and
-arcs, and `LINE`, `ARC`, `ELLIPSE` and `SPLINE` for others, in the format of AutoCAD 2000. An SVG file has a `width`, a `height` and a `viewBox` in
-millimeters. Both have the coordinates of the drawing, but SVG counts y downward. Where a wall follows a drawn curve or the flank of a gear, the
-solid knows no circle, so there the outline is a row of short lines as fine as the solid itself, and the answer says how many such curves there
-are. A drawing in Rust keeps them exact, as [sketches.md](https://github.com/praveenperera/feruscad/blob/master/docs/sketches.md#files-for-a-laser-cutter) shows.
+arcs, and `LINE`, `ARC`, `ELLIPSE` and `SPLINE` for others, in the AutoCAD 2000 format. An SVG file has a `width`, a `height` and a `viewBox` in
+millimeters. Both use the coordinates of the drawing, but the SVG y axis points down. Where a wall follows a drawn curve or a gear flank, the
+solid stores no circle, so the outline there is a series of short lines at the resolution of the solid, and the output gives the number of such
+curves. A drawing in Rust keeps them exact, as [sketches.md](https://github.com/praveenperera/feruscad/blob/master/docs/sketches.md#files-for-a-laser-cutter) shows.
 
-`export` in the JSON has `dxf` and `svg`, each `null` or with `file`, `layers` and `faceted_curves`. The outline has no room for the width of
-the cut, so set that in the program of the machine.
+`export` in the JSON has `dxf` and `svg`, each `null` or with `file`, `layers` and `faceted_curves`. The outline does not compensate for
+kerf, so set the kerf in the software of the machine.
 
 ## Proofs beside a check or an export
 
 `check` and `export` take `--certificate FILE.json`, and write [proofs for the gaps and contacts](https://github.com/praveenperera/feruscad/blob/master/docs/certificates.md) that `feruscad-check
-certificate` proves again. The answer names each claim that is refuted or unsupported, with the reason, and how many there are of each. That
-changes nothing about whether the design holds or about the exit code, which is 2 only when no certificate could be made or written. The
+certificate` verifies independently. The output names each claim that is refuted or unsupported, with the reason, and the number of each. This
+does not affect whether the design holds or the exit code, which is 2 only if no certificate could be created or written. The
 certificate must have its own path. For example, `export --out out --certificate out/cert.json` can replace an earlier
-certificate there. Choosing an export file such as `out/parts.json`, or a file that the design is made from, stops the export before it
-writes any files. The search has as much time as the checks. It is for one build, so a file with variants needs one `--variant`.
+certificate there. Choosing an export file such as `out/parts.json`, or an input file of the design, stops the export before it
+writes any files. The search has the same time limit as the checks. A certificate covers one build, so a file with variants needs one `--variant`.
 
-In the JSON `certificate` is `null` when nobody asked or there is no design, and else has `file`, `certified`, `refuted`, `unsupported`,
+In the JSON, `certificate` is `null` without the option or without a design. Otherwise it has `file`, `certified`, `refuted`, `unsupported`,
 `claims` with `outcome`, `reason` and `text`, and `certify_ms`, or `problem` when it failed.
 
 ## What changed since the last export
 
-An export into a folder that has a `report.json` compares the new files with it and says how the design grew or shrank:
+An export into a folder that has a `report.json` compares the new files with it and reports how the design changed:
 
 ```text
 changes since the last export:
@@ -2342,22 +2347,23 @@ changes since the last export:
   added: pin, cover
 ```
 
-It is there to be seen and holds nothing back. There is no limit for the number of parts, the mass or the growth, so whether a change is
-worth it stays with you.
+The comparison is informational and never blocks an export. It has no limit for the number of parts, the mass or the growth, so you decide
+whether a change is acceptable.
 
 - A change to a reference part changes the design digest. It adds no volume or mass to the print and does not appear in the list of resized pieces
-- Parts are those that print, by their names in the files. A split part counts with each piece and each loose pin, so its volume differs a little
-  from that of `all parts`. A part with a new name is one that was added and one that was removed
-- A part is named when a side of its box changed by 0.1 mm or its volume by 1%. The box is that of the part the way it prints, and the footprint is
-  its area on the bed
-- The same design says `no change`. Where only something else is different, such as the place of a hole, the line says that
-- The first export of a folder has nothing to compare with, and neither has one whose `report.json` is gone. One that cannot be read, as
-  a newer version wrote it, gives a `note` and the export goes on. One that somebody changed by hand is never replaced, as any other file
+- Parts are the printed parts, identified by their names in the files. A split part counts each piece and each loose pin, so its volume differs
+  slightly from that of `all parts`. A renamed part shows up as one added and one removed
+- A part is listed when a side of its bounding box changed by 0.1 mm or its volume by 1%. The box is measured in print orientation, and the
+  footprint is its area on the bed
+- An unchanged design prints `no change`. If only something else differs, such as the position of a hole, the line says so
+- The first export into a folder has nothing to compare with, and neither does one whose `report.json` is missing. If `report.json` cannot be read,
+  for example because a newer version wrote it, the export continues with a `note`. A `report.json` modified by hand is never replaced, like any other file
 
 In the JSON it is `delta` in `export`, or `null`: `is_same_design`, `design`, `parts`, `volume_mm3` and `rough_solid_mass_g` with `before` and
 `after`, the names in `added` and `removed`, `resized` with `name`, `size_mm`, `volume_mm3` and `footprint_percent`, and the lines above in
-`text`. It is not in `report.json`, since the same design gives the same bytes whatever the folder had before. In Rust `Export::delta` has it, and
-`diff_reports` compares the reports of any two folders.
+`text`. It is not in `report.json`, because the same design must produce identical bytes regardless of the previous contents of the folder. In Rust,
+`Export::delta` has it, and `diff_reports` compares the reports of any two folders.
+
 ## Before a print
 
 `ready` checks the design, runs all declared model tests, reads back the part files, checks the ends
@@ -2371,46 +2377,46 @@ A model with no tests can still pass. The text says when none are declared. In J
 empty list when there are none. Neither `--no-ends` nor `--no-slicer` skips model tests.
 
 OrcaSlicer runs in Docker without a network. The first run downloads about 500 MB. It uses its
-own settings for the bed of the selected printer and never sees your projects or settings.
+own settings for the bed of the selected printer and never reads your projects or settings.
 
-- Every part has to keep its name, size, place, filament, paint and supports, and with walls and infill everywhere no place of it may stay
-  without plastic
-- A part that would print in the air fails, unless the model says itself how it prints: `supports: .Everywhere`, or `.Off` with a
-  `most_reach` or a `most_overhang`. `.Off` alone settles nothing
-- Each plate comes with its grams and its time, for `--walls N` walls and 15% infill at slow speeds, so your own slicer says less
-- `--no-ends` and `--no-slicer` leave a step out, and the answer says so. Only a file that OrcaSlicer sliced is ever called ready
-- Without Docker, or when OrcaSlicer ends without a result, the answer is that slicing was not done, with exit code 2. When something is
-  wrong with the model too, that counts, with 1
+- Every part must keep its name, size, position, filament, paint and supports. Printed with walls and infill throughout, no region of it may
+  be left without plastic
+- A part that would print in mid-air fails, unless the model declares how to print it: `supports: .Everywhere`, or `.Off` with a
+  `most_reach` or a `most_overhang`. `.Off` alone is not enough
+- Each plate is reported with its mass in grams and its print time, for `--walls N` walls and 15% infill at slow speeds, so expect lower values from your own slicer
+- `--no-ends` and `--no-slicer` skip a step, and the output says so. Only a file that OrcaSlicer sliced is ever reported as ready
+- Without Docker, or when OrcaSlicer exits without a result, the output says that slicing was not done, with exit code 2. If the model
+  also has a problem, the exit code is 1
 
-In the JSON `ready` is `null` for the other commands, and when the checks do not get that far. `verdict` is `ready`, `not_ready`,
-`not_sliced`, or `still_the_starter` for a model of `feruscad new` that nobody changed. `project` is the file to open in the folder of the
-export. `slicer` has `state`, which is `done`, `refused`, `not_done` or `left_out`, with `reason`, `walls`, `plates` with `grams`, `layers`,
-`seconds` and `support_mm3`, `problems`, `in_the_air` and `notes`. `faults` and `notes` are about the files of the parts, `unread` says why
-nobody could look at them, and `changed` names files that somebody changed while it ran.
+In the JSON, `ready` is `null` for other commands and when the checks stop earlier. `verdict` is `ready`, `not_ready`,
+`not_sliced`, or `still_the_starter` for an unmodified model from `feruscad new`. `project` is the file to open in the export
+folder. `slicer` has `state`, which is `done`, `refused`, `not_done` or `left_out`, with `reason`, `walls`, `plates` with `grams`, `layers`,
+`seconds` and `support_mm3`, `problems`, `in_the_air` and `notes`. `faults` and `notes` are about the part files, `unread` says why
+they could not be read, and `changed` names files that were modified during the run.
 
 ## Measuring a file
 
-`measure FILE` reads STL, 3MF, OBJ, GLB or STEP and gives each part with its box, volume, thinnest wall, sharpest edge and narrowest gap,
-and `measure A B` how far two parts are apart or how much of them overlaps. `--features` lists holes, slots, pockets, bosses, rounds and
-chamfers, and `--faces` the faces. Take parts that go together from the folder `assembled` of an export. An STL or an OBJ has no unit, and
-is taken in mm. What cannot be measured is `unknown` with a reason, never zero. So is the distance when two files have more than two parts.
+`measure FILE` reads STL, 3MF, OBJ, GLB or STEP and reports the bounding box, volume, thinnest wall, sharpest edge and narrowest gap of each part.
+`measure A B` reports the distance between two parts, or how much they overlap. `--features` lists holes, slots, pockets, bosses, rounds and
+chamfers, and `--faces` lists the faces. To measure parts that fit together, use the folder `assembled` of an export. STL and OBJ have no unit and
+are read as mm. A value that cannot be measured is `unknown` with a reason, never zero. The distance is also `unknown` when two files have more than two parts.
 
 ## Looking something up
 
-`guide` finds what these pages, the list of calls and the explanations say about some words. Loose words are one topic, and each name,
-section or quoted text is one of its own. An answer has at most 6000 bytes, and all of a command 12000. What had no room is named, in the
-JSON in `left_out`. A topic without an answer names the nearest ones and exits with 2. In the JSON each of `topics` has `topic`, `found`,
-`unknown_words`, `codes`, `advice`, `sections`, `calls` and `more_calls`, and `text` of a section is `null` where only its name fits.
+`guide` searches these pages, the list of calls and the error explanations. Unquoted words form one topic, while each name,
+section or quoted text is a separate topic. The text for one topic is at most 6000 bytes, and the output of a command at most 12000. Anything that did not
+fit is named, and is in `left_out` in the JSON. A topic without a match lists the nearest ones and exits with 2. In the JSON, each of `topics` has `topic`, `found`,
+`unknown_words`, `codes`, `advice`, `sections`, `calls` and `more_calls`, and `text` of a section is `null` when only its name fits.
 
-Every page of `docs` is in it as soon as it lies there. An exact title comes first. A call name finds the sections that use it.
-So a page for models needs titles in the words of the task, and examples marked `fcad`: those with examples in Rust alone come later.
+`guide` indexes every page in `docs` automatically. Exact title matches come first. A call name finds the sections that use it.
+A page about models therefore needs titles that use the words of the task, and examples marked `fcad`: pages with only Rust examples rank lower.
 
-`calls WORD` lists the calls with the word in their name, and behind them those whose text has it, in the JSON in `calls` and `mentions`. With
-the name of a type it lists what makes it and what works on it.
+`calls WORD` lists the calls with the word in their name, followed by calls whose documentation mentions it, in the JSON as `calls` and `mentions`. With
+the name of a type it lists the constructors and methods of that type.
 
-`notices` prints whose work is in the program, with the licences, as the repository had it when the program was built. A program that
-was built without the file says so and exits with 2. With `--json`, the text is in `notices`. The
-licences of the libraries in the program lie beside it in the archive of a release, in the files that `libraries` names.
+`notices` prints the third-party software in the program and its licences, as recorded in the repository at build time. A program that
+was built without the file says so and exits with 2. With `--json`, the text is in `notices`. In a release archive, the
+licences of the libraries are in the files that `libraries` names.
 
 ## Certify motion clearance or contact
 

@@ -28,7 +28,7 @@ input width: Length = 60mm in 30mm..=200mm
 
 fn build() -> Result<Design> {
     let wall = box(width, depth: 5mm, height: 40mm, center: (0mm, 2.5mm, 20mm))?
-    // it begins 1 mm inside of the wall, so that both become one body
+    // starts 1 mm inside the wall so both merge into one body
     let ledge = box(width, depth: 26mm, height: 5mm, center: (0mm, 17mm, 37.5mm))?
     let holes = for x in [-width / 3, width / 3] {
         cylinder_along(from: (x, -1mm, 15mm), to: (x, 6mm, 15mm), radius: printer.hole(4.3mm) / 2)?
@@ -58,7 +58,7 @@ warns overhang:ledge: 1529.4314mm2 (should be at most 1mm2) warning: faces down 
 ok, with 2 warnings, ..
 ```
 
-Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all holds, `1` model refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
+Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all checks hold, `1` model refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
 
 Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`, and `find_features(..)` to inspect geometry inside the model, `ensure(cond, "why")?` for runtime invariants, and `require cond, "why"` beside `input` declarations so invalid input combinations are refused before building (`feruscad list ledge.fcad` prints them).
 

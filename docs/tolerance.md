@@ -1,10 +1,10 @@
 # Tolerances
 
-No size comes out as it is modeled. A tolerance stack adds up how far each size may be off, and says whether a gap, an axis or a step still
-stays within its limits. It tells what is **proven for every combination** from what was only **tried**.
+No printed dimension matches the model exactly. A tolerance stack adds up the possible deviations and determines whether a gap, an axis or a step still
+stays within its limits. It distinguishes what is **proven for every combination** from what was only **sampled**.
 
 ```fcad
-//! A lid above a tray, with what may be off
+//! A lid above a tray, with the possible deviations
 
 fn build() -> Result<Design> {
     let tray = part("tray", box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?)?
@@ -17,34 +17,34 @@ fn build() -> Result<Design> {
 }
 ```
 
-`feruscad check` then has one line for the stack:
+`feruscad check` then prints one line for the stack:
 
 ```text
 holds tolerance-stack:tray+lid/lid-gap: 0.15mm (should be at least 0.1mm) [PROVEN] the gap between tray and lid stays from 0.15 to 0.45 mm in every combination of the tolerances. ...
 ```
 
-## What the mark says
+## Meaning of the marks
 
-| Mark | What it rests on | Verdict |
+| Mark | Basis | Verdict |
 | --- | --- | --- |
-| `[PROVEN]` | A range that no combination of the tolerances leaves | `holds` if the whole range is within the limits, or `fails` with a combination that breaks one |
-| `[SAMPLED]` | Only the combinations that were tried. Others may be worse | `not_clear`, or `fails` if one of them breaks a limit. **Never `holds`** |
-| `[NOT PROVEN]` | Nothing, or too little: the parts meet as modeled, a face is missing, or the budget was used up, or nobody knows how far the facets of a curve are off | `not_clear`, `fails` if parts that meet break a limit, or `not_supported` if a part lacks the face that the stack is about. **Never `holds`** |
+| `[PROVEN]` | A range that covers every combination of the tolerances | `holds` if the whole range is within the limits, or `fails` with a combination that breaks one |
+| `[SAMPLED]` | Only the combinations that were tried. Others can be worse | `not_clear`, or `fails` if one of them breaks a limit. **Never `holds`** |
+| `[NOT PROVEN]` | Insufficient evidence: the parts touch as modeled, a face is missing, the budget was used up, or the facet error of a curve is unknown | `not_clear`, `fails` if touching parts break a limit, or `not_supported` if a part lacks the face that the stack refers to. **Never `holds`** |
 
-A stack that fails names the combination, as in `it is 0 mm with lid-size = +0.2 mm, tray-layers = +0.1 mm`. After `[SAMPLED]` the text has both
-the range that was tried and the wider one that is proven. More room or a tighter tolerance closes the distance between the two.
-A proven gap that starts below zero, as in `-0.126 mm`, means that the parts may touch, and by how much the room falls short.
+A failing stack names the combination, as in `it is 0 mm with lid-size = +0.2 mm, tray-layers = +0.1 mm`. After `[SAMPLED]`, the text has both
+the sampled range and the wider proven one. A larger gap or a tighter tolerance reduces the difference between the two.
+A proven gap that starts below zero, as in `-0.126 mm`, means that the parts can touch, and gives the size of the shortfall.
 
-The estimate in the text (RSS, 3 sigma) takes each tolerance as independent, centered in its range and six standard deviations wide. It
-shows what is usual, and no verdict comes from it.
+The estimate in the text (RSS, 3 sigma) treats each tolerance as independent, centered in its range and six standard deviations wide. It
+shows the typical result, and never affects the verdict.
 
 ## Lengths that add up
 
-A chain is for sizes that no part of the model has, or that only a drawing names. Each contributor is a length that counts once, or as
-often as `times` says. The chain adds them up along one direction, x unless `along` says otherwise.
+Use a chain for lengths that are not modeled in any part, or that appear only on a drawing. Each contributor is a length that counts once, or
+`times` times. The chain adds them up along one direction, x unless you set `along`.
 
 ```fcad
-//! A block in a room, with washers on both sides
+//! A block in a gap, with washers on both sides
 
 fn build() -> Result<Design> {
     let block = part("block", box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?)?
@@ -57,59 +57,59 @@ fn build() -> Result<Design> {
 }
 ```
 
-- The worst range is exact: from the end of each tolerance, rounded outward. `[SAMPLED]` never comes up for a chain
-- **Give a size that takes away as it is, with `times: -1`.** That turns its tolerance around too: a washer that is up to 0.05 mm
-  thinner leaves up to 0.05 mm more room. A minus on the length alone, as in `-1mm`, runs it backward and leaves the tolerance as it
-  is written, so `plus` still makes the sum larger. With the same number both ways, as in `0.1mm`, both come to the same
-- `times: -2` takes one length away twice, so both washers are off the same way. For washers that differ, write two contributors
-- A contributor `along` another direction counts with its part along the chain, and one at a right angle not at all
-- `.Hole` and `.Shaft` are tolerances of a diameter. In a chain they count in full, and on a solid each wall moves by half
+- The worst-case range is exact: it adds the ends of each tolerance, rounded outward. A chain never produces `[SAMPLED]`
+- **Enter a length that is subtracted as a positive value, with `times: -1`.** This also reverses its tolerance: a washer that is up to 0.05 mm
+  thinner leaves up to 0.05 mm more room. A minus on the length alone, as in `-1mm`, reverses the length but leaves the tolerance as
+  written, so `plus` still makes the sum larger. For a symmetric tolerance, as in `0.1mm`, both give the same result
+- `times: -2` subtracts one length twice, so both washers deviate in the same way. For washers that vary independently, write two contributors
+- A contributor `along` another direction counts with its component along the chain, and a perpendicular one does not count
+- `.Hole` and `.Shaft` are diameter tolerances. In a chain they count in full, and on a solid each wall moves by half
 
 ## Lengths between two parts
 
 | Call | What it measures |
 | --- | --- |
-| `clearance_stack` | The gap where the two are closest. The limits `.Fit(.Sliding)` ask that it stays in that class, closer to its gap than to that of the next class. A gap is never below zero, so `.Fit(.Press)` and a most length below zero are refused |
-| `coaxial_stack` | How far the axis of a round face of the second part gets from the axis of the first |
-| `step_stack` | How much farther the second part reaches along a direction, as between two tops |
+| `clearance_stack` | The gap at the closest point between the two. The limits `.Fit(.Sliding)` require the gap to stay in that class, closer to its gap than to that of the next class. A gap is never below zero, so `.Fit(.Press)` and a negative upper limit are refused |
+| `coaxial_stack` | The distance between the axis of a round face of the second part and the axis of the first |
+| `step_stack` | How much farther the second part extends in a direction, for example between two top faces |
 
 Each takes `tolerances` of its two parts:
 
-| Tolerance | What may happen |
+| Tolerance | Allowed deviation |
 | --- | --- |
-| `0.1mm` or `.Bilateral(0.1mm)` | Every point of the surface lies up to 0.1 mm outside or inside of where it is modeled, as in a profile tolerance |
-| `.Unilateral(plus:, minus:)` | The same with two numbers |
-| `.Hole(plus:, minus:)`, `.Shaft(plus:, minus:)` | A diameter is off |
-| `.Shifted(along:, plus:, minus:)` | The part sits farther along a direction |
-| `.Position(radius, around:)` | The part sits anywhere in a circle. A true position of 0.2 mm on a drawing has the radius 0.1 mm |
-| `.Angular(angle, around:)` | The part leans, by at most 45 degrees |
+| `0.1mm` or `.Bilateral(0.1mm)` | Every point of the surface can be up to 0.1 mm outside or inside its modeled position, as in a profile tolerance |
+| `.Unilateral(plus:, minus:)` | The same with separate values |
+| `.Hole(plus:, minus:)`, `.Shaft(plus:, minus:)` | The diameter varies |
+| `.Shifted(along:, plus:, minus:)` | The part is displaced along a direction |
+| `.Position(radius, around:)` | The part can be anywhere in a circle. A true position of 0.2 mm on a drawing has the radius 0.1 mm |
+| `.Angular(angle, around:)` | The part tilts, by at most 45 degrees |
 
-The proof takes the gap as modeled and takes away the most that both parts can move toward each other, along with what
-facets hide of a curve. For flat walls that is exact. Two shifts of a round peg each count in full, though no single combination
-uses both that way, so a round fit can be `[SAMPLED]` with a little room left. One `.Position` in place of two shifts often proves it.
+The proof starts from the modeled gap and subtracts the maximum that both parts can move toward each other, plus the facet
+error of curves. For flat walls that is exact. Two shifts of a round peg each count in full, though no single combination
+uses both that way, so a round fit can be `[SAMPLED]` even if a small gap remains. Replacing two shifts with one `.Position` often proves it.
 
-What a proof takes for granted is in the `assumptions` of its answer:
+The `assumptions` of an answer list what its proof assumes:
 
-- **A size moves each point of a surface, so a sharp corner grows round.** Two cubes whose corners face each other 1.73 mm apart keep at
-  least 1.23 mm if one of them is up to 0.5 mm larger. Where whole flat faces move out by 0.5 mm, as in a model with larger sizes, the
-  corner itself moves by 0.87 mm and leaves 0.87 mm. If two such corners are what comes closest, give the size 1.73 times as much
-- **The triangles of a mesh are its exact shape** where nobody recorded a surface for them, up to the digits of its points. That goes for
-  STL and 3MF files, and also for threads
-- Curved faces that run into another one smoothly, as a round does, meet it where their facets do
+- **A size tolerance moves each point of a surface, so a sharp corner becomes rounded.** Two cubes whose corners face each other 1.73 mm apart keep at
+  least 1.23 mm if one of them is up to 0.5 mm larger. If whole flat faces move out by 0.5 mm, as in a model with larger sizes, the
+  corner itself moves by 0.87 mm and leaves 0.87 mm. If two such corners are the closest points, multiply the size tolerance by 1.73
+- **The triangles of a mesh are its exact shape** if no underlying surface was recorded for them, up to the precision of its points. This applies to
+  STL and 3MF files, and also to threads
+- Curved faces that are tangent to another one, such as a round, meet it where their facets do
 
-How far facets are off comes from the surface that they follow. A free wall has what the step promised that made it, and
-keeps it when it moves or scales. Where nobody knows it, as after a stretch or along most sweeps, the answer is `[NOT PROVEN]`.
+The facet error is computed from the underlying surface. A free-form wall uses the bound guaranteed by the step that created it, and
+keeps it when it is moved or scaled. Where the bound is unknown, as after a stretch or along most sweeps, the answer is `[NOT PROVEN]`.
 
 ## Tolerances from the printer profile
 
-`printer_tolerance` reads the [profile of the printer](printers.md). It has no numbers of its own:
+`printer_tolerance` reads the [printer profile](printers.md). It has no values of its own:
 
 | Effect | From the profile | What it does |
 | --- | --- | --- |
-| `.Outline` | half of `fits_mm.snug` | A wall lies that far beside its place, across the bed |
-| `.Layers` | half of `first_layer.height_mm` | A height is off by that much, along the way it prints |
-| `.Hole` | `hole_allowance_mm` | A hole comes out narrower by up to that much |
-| `.FirstLayer` | `first_layer.relief_mm` | The first layer is up to that much wider on each side, and all above it stays |
+| `.Outline` | half of `fits_mm.snug` | A wall is displaced by up to that amount, in the plane of the bed |
+| `.Layers` | half of `first_layer.height_mm` | A height deviates by up to that amount, along the print direction |
+| `.Hole` | `hole_allowance_mm` | A hole prints narrower by up to that amount |
+| `.FirstLayer` | `first_layer.relief_mm` | The first layer is up to that much wider on each side, and the layers above are unaffected |
 
 - Each contributor in `report.json` gives its `origin` and, when it comes from a printer,
   its `setting`. The origin is the [source of the setting](printers.md#where-each-value-comes-from).
@@ -119,15 +119,15 @@ keeps it when it moves or scales. Where nobody knows it, as after a stretch or a
   `measured_variation(.Outline, plus: 0.06mm, minus: 0.04mm)?` (`measured_variation`).
   Both take magnitudes and have no profile setting. The Rust calls are
   `ManufacturingTolerance::given` and `ManufacturingTolerance::measured_variation`.
-- On a solid the bed and the layers are those of the way that the part prints, not of the finished object
+- On a solid, the bed and layer directions are those of the print orientation, not of the assembled object
 - A reference part or a part split into pieces has no single print direction. A printer tolerance you assign to it applies in every direction
-- A stack measures each part as it is modeled, without its `relief`, while a plain fit measures the narrowed part. So for a part that has
-  one, `.FirstLayer` counts more than what is left of the spread: give the rest with `manufacturing_tolerance`
+- A stack measures each part as modeled, without its `relief`, while a plain fit measures the narrowed part. For a part with
+  relief, `.FirstLayer` therefore overstates the remaining spread: specify the remainder with `manufacturing_tolerance`
 
 ## Choosing by a stack
 
-`check_tolerance_stack` takes the same as `tolerance_stack` and gives the numbers to the model. It asks nothing of the design, so hand the
-stack to `requirements` too. `holds` is only true with a proof, and `told` has the text of a report.
+`check_tolerance_stack` takes the same arguments as `tolerance_stack` and returns the results to the model. It adds no requirement to the design, so pass the
+stack to `requirements` too. `holds` is only true with a proof, and `told` has the text of the report.
 
 ```fcad
 //! A lid that sits close to its tray if that is safe, and farther away if not
@@ -177,7 +177,7 @@ fn main() -> feruscad::Result<()> {
     let design = Design::new(&printer, vec![tray, lid], vec![], vec![Requirement::tolerance_stack(gap)])?;
     assert!(design.verify(&Exceptions::none()).is_ok());
 
-    // a chain can also be looked at by itself
+    // a chain can also be checked on its own
     let chain = ToleranceChain::new("play", vec![
         Contributor::new("room", mm(20.4), PartTolerance::bilateral(mm(0.1))?)?,
         Contributor::new("block", mm(20.0), PartTolerance::bilateral(mm(0.1))?)?.times(-1.0)?,
@@ -192,29 +192,29 @@ fn main() -> feruscad::Result<()> {
 
 ## In `report.json`
 
-An answer about a stack has the field `tolerance_stack`, and `feruscad check --json` has the same one. What is not known is `null`.
+An answer about a stack has the field `tolerance_stack`, in `feruscad check --json` as well. Unknown values are `null`.
 The answer itself has `evidence` set to `proof` when a bound settles the check, `sampled` for a failure found at a single combination,
 and `none` for an inconclusive or unsupported check.
 
-| Field | What it has |
+| Field | Contents |
 | --- | --- |
 | `name` | The name of the stack |
 | `evidence` | `proven`, `sampled` or `not-proven` |
 | `method` | How the range was proven: `interval-sum`, `triangle-inequality` or `separating-plane` |
-| `reason` | Why nothing is proven |
+| `reason` | Why no range is proven |
 | `nominal_mm`, `worst_min_mm`, `worst_max_mm` | The length as modeled, and the proven range |
 | `estimate` | `mean_mm`, `rss_sigma_mm` and `rss_3sigma_mm` |
-| `samples` | `observed_min_mm`, `observed_max_mm`, `corners_checked` and `random_samples`, where the proven range settles nothing. `unclear_samples` is how many more came to no length |
-| `contributors` | Each tolerance with its `name`, `part`, `tolerance` as a person reads it, `origin`, the `setting` of the printer that it comes from or `null`, `least_mm`, `most_mm`, `share` and `variance_share`, the largest first |
-| `witness` | The combination that breaks a limit: `length_mm`, `is_at_most` if that is only the most that it can be, and the `values` of all tolerances |
+| `samples` | `observed_min_mm`, `observed_max_mm`, `corners_checked` and `random_samples`, if the proven range does not settle the check. `unclear_samples` counts the additional samples that produced no length |
+| `contributors` | Each tolerance with its `name`, `part`, `tolerance` in readable form, `origin`, the printer `setting` that it comes from or `null`, `least_mm`, `most_mm`, `share` and `variance_share`, the largest first |
+| `witness` | The combination that breaks a limit: `length_mm`, `is_at_most` if that is only an upper bound, and the `values` of all tolerances |
 
 ## Good to know
 
-- The combinations are always the same ones for the same model, as `seed` picks them and nothing random does. `samples` is 64 unless you
-  say otherwise, and at most 10,000. All corners are tried if there are up to 128 of them, and otherwise those that close
-  and open the gap most, with a choice of the others
-- Parts that meet as modeled have no gap to start from. Use `press` for those
-- A length counts as within a limit up to 0.000001 mm past it, as sizes such as 0.1 mm have no exact number in a computer
+- Sampling is deterministic: the same model always tries the same combinations, selected by `seed`. `samples` is 64 by default,
+  and at most 10,000. All corners are tried if there are up to 128 of them. Otherwise the check tries those that close
+  and open the gap most, with a selection of the others
+- Parts that touch as modeled have no initial gap. Use `press` for those
+- A length counts as within a limit up to 0.000001 mm past it, because sizes such as 0.1 mm have no exact binary representation
 - A size tolerance does not move an axis, so a `coaxial_stack` counts only shifts, positions and angles
-- A stack is about two parts. For more, add up a chain
-- Tolerances of a load, of heat or of play in a bearing are not in here
+- A stack covers two parts. For more, use a chain
+- Deviations from loads, heat or bearing play are not included

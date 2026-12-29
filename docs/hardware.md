@@ -1,19 +1,19 @@
 # Screws, motors, bearings and springs
 
-Standard hardware comes with the sizes of its tables, so nobody looks up how wide the head of an M4 screw is. Each piece gives a solid for
-an assembly, and most give the hole to cut for it. A screw or a spring that you check gives answers in the report like a fit does.
+Standard hardware has built-in dimensions from its tables, so you do not need to look up the head diameter of an M4 screw. Each item provides a solid for
+an assembly, and most provide the hole to cut for it. A checked screw or spring adds answers to the report, as a fit does.
 
 ## A screw that holds two parts
 
 ```fcad lid.fcad
-//! A lid that two countersunk screws hold on a base
+//! A lid fastened to a base with two countersunk screws
 
 fn build() -> Result<Design> {
     let s = screw(.Countersunk, .M3, 14mm)?
     let (lid_height, base_height) = (5mm, 18mm)
-    // below the lid the hole is narrow, so that the screw cuts its thread there
+    // the hole is narrower below the lid, so that the screw cuts its thread there
     let hole = s.hole(grip: lid_height)?
-    // a countersunk screw is measured from the top of its head, which lies in the face
+    // a countersunk screw is measured from the top of its head, which is flush with the face
     let seats = for x in [-15mm, 15mm] { (x, 0mm, base_height + lid_height) }
     let holes = for at in seats { hole.moved(s.place(at, into: -Z)?)? }
 
@@ -28,29 +28,29 @@ fn build() -> Result<Design> {
 }
 ```
 
-The solids of a screw stand around z with the head up. The origin is where it is measured from: under the head, or at the top of a
-countersunk one, whose `length` has the head in it. `place` moves them there, and `seat_below` finds that place from a point of the face.
-`.SocketHeadCap`, `.ButtonHead` and `.HexBolt` get a counterbore, or lie on the face with `recessed: false`.
+The solids of a screw are centered on the z axis with the head up. The origin is the point it is measured from: under the head, or at the top of a
+countersunk head, whose `length` includes the head. `place` moves the solids there, and `seat_below` computes that placement from a point on the face.
+`.SocketHeadCap`, `.ButtonHead` and `.HexBolt` get a counterbore, or sit on the face with `recessed: false`.
 
-`check_fastener` gives these answers, each with its number, its limit and its place:
+`check_fastener` returns these answers, each with its measured value, its limit and its position:
 
-| ID | What has to hold |
+| ID | Requirement |
 | --- | --- |
-| `fastener:../head` | The head rests on its face and has room, and it does not stand out of its counterbore or countersink. `may_stand_out: true` allows it. A countersink has 90 degrees |
-| `fastener:../hole` | The screw goes freely through all parts that it clamps, which are all but the one with the thread |
-| `fastener:../thread` | Enough of the thread holds: 1.5 diameters in plastic, 1 in metal, and all of an insert or a nut. `thread: 5mm` asks for another length. The core of the screw has to get into its hole, and the corners of a nut into its pocket |
-| `fastener:../tip` | The hole ends a pitch or more below the tip, or `tip_room`, and gets nowhere too narrow for the screw. Else it stops before it clamps |
-| `fastener:../wall` | 1.6 mm of material around the head, the hole and the thread, or `wall`. Around an insert it is as much as its maker asks for, from 1.3 mm at M2 to 4.5 mm at M8 |
-| `fastener:../floor` | 1.6 mm under the head, or `wall`, and as much below a hole that ends in the last part. Under a countersunk head it counts at the edge of the hole, where the least is left |
-| `tool-access:..` | A hex key or a socket comes straight to the head from 40 mm above it, or from `access`. The answer names each part in its way and where it starts |
+| `fastener:../head` | The head rests on its face with clearance around it, and does not protrude from its counterbore or countersink. `may_stand_out: true` allows it. A countersink has 90 degrees |
+| `fastener:../hole` | The screw passes freely through all parts that it clamps, which are all except the one with the thread |
+| `fastener:../thread` | The thread engagement is long enough: 1.5 diameters in plastic, 1 in metal, and the full length of an insert or a nut. `thread: 5mm` sets another length. The core of the screw must fit into its hole, and the corners of a nut into its pocket |
+| `fastener:../tip` | The hole extends at least one pitch below the tip, or `tip_room`, and is nowhere too narrow for the screw. Otherwise the screw bottoms out before it clamps |
+| `fastener:../wall` | 1.6 mm of material around the head, the hole and the thread, or `wall`. Around an insert it is the wall its manufacturer specifies, from 1.3 mm at M2 to 4.5 mm at M8 |
+| `fastener:../floor` | 1.6 mm under the head, or `wall`, and the same below a hole that ends in the last part. Under a countersunk head it is measured at the edge of the hole, where the material is thinnest |
+| `tool-access:..` | A hex key or a socket can reach the head in a straight line from 40 mm above it, or from `access`. The answer names each part in its way and where the obstruction starts |
 
-- `under` is the part below the head and `last` the one with the thread. Both may be the same. Parts between them go into `through: [..]`
-- All parts of the design count as obstacles for the tool. `without: [cover]` leaves out one that goes on later, and the screw itself if
+- `under` is the part below the head and `last` the one with the thread. Both can be the same. Parts between them go into `through: [..]`
+- All parts of the design count as obstacles for the tool. `without: [cover]` excludes one that is installed later, and also the screw itself if
   the design has it as a part
-- The check knows no washer. Measure from the face below it, and take a screw whose thread is long enough with the washer
+- The check does not support washers. Measure from the face below the washer, and use a screw whose thread is long enough with it
 - `tool: .Round(25mm)` is for the handle of a driver
-- The check measures the parts along straight lines from the axis of the screw, 48 ways around it and at 12 heights of each zone. It can
-  miss a slit that lies between them. It says nothing about the force that a screw holds, or about how the screw gets to its hole
+- The check measures the parts along straight lines from the axis of the screw, in 48 directions and at 12 heights of each zone. It can
+  miss a slit that lies between them. It does not check the holding force of the screw, or whether the screw can reach its hole
 
 ## Brass inserts and nuts
 
@@ -63,12 +63,12 @@ fn build() -> Result<Design> {
     let (cover_height, post_height) = (4mm, 14mm)
     let top = Z * post_height
 
-    // the post is as wide as the insert needs, and its hole deep enough for the tip of the screw
+    // the post has the width that the insert needs, and its hole is deep enough for the tip of the screw
     let post = cylinder(radius: insert.boss_diameter() / 2 + 0.4mm, height: post_height, at: (0mm, 0mm, 0mm))?
     let foot = rectangle(width: 24mm, height: 24mm)?.extrude(3mm)?
     let base = post.join(foot)?.cut(insert.hole(spare: 2mm)?.moved(top)?)?
 
-    // the head lies on the cover
+    // the head rests on the cover
     let at = (0mm, 0mm, post_height + cover_height)
     let hole = s.hole(recessed: false)?.moved(s.place(at, into: -Z)?)?
     let cover = rectangle(width: 24mm, height: 24mm)?.extrude(cover_height)?.moved(top)?.cut(hole)?
@@ -82,17 +82,17 @@ fn build() -> Result<Design> {
 }
 ```
 
-- `grip` is the way from where the screw is measured to the top of the insert, or to the face of the nut that the screw reaches first. It
-  begins below a countersunk head
-- No standard has heat-set inserts. The table has the common lengths of one maker (ruthex) from M2 to M8, with their hole, their knurls and
-  the wall that they need. Compare them with yours
-- `nut(.M4).pocket(gap: 0.15mm, height: 4mm)?` is the room for a nut. In `check_fastener` it needs its room, and a face to pull on. A nut is lower
-  than the screw is thick, and holds with all of its height
+- `grip` is the distance from the measuring point of the screw to the top of the insert, or to the first face of the nut that the screw reaches. It
+  starts below a countersunk head
+- No standard covers heat-set inserts. The table has the common lengths of one manufacturer (ruthex) from M2 to M8, with their hole, knurls and
+  required wall. Compare them with yours
+- `nut(.M4).pocket(gap: 0.15mm, height: 4mm)?` is the pocket for a nut. `check_fastener` requires clearance around the nut and a face for it to pull against. A nut is
+  thinner than the screw diameter, and holds over its full height
 
 ## Motors and bearings
 
 ```fcad motor.fcad
-//! A plate for a NEMA 17 motor with room for its screws
+//! A plate for a NEMA 17 motor with clearance for its screws
 
 fn build() -> Result<Design> {
     let motor = nema_motor(.Nema17, body: 34mm)
@@ -103,9 +103,9 @@ fn build() -> Result<Design> {
 }
 ```
 
-- The width, the screws and the pilot of a motor follow NEMA ICS 16. How long the body and the shaft are is up to the maker, so name `body`
+- The width, the screws and the pilot of a motor follow NEMA ICS 16. The body and shaft lengths vary by manufacturer, so set `body`
   and `shaft`
-- `ball_bearing("608")?` knows 608, 623 to 626, 6000 to 6004 and 6800 to 6805. `inner()`, `outer()` and `width()` are its sizes
+- `ball_bearing("608")?` supports 608, 623 to 626, 6000 to 6004 and 6800 to 6805. `inner()`, `outer()` and `width()` return its dimensions
 
 ## Springs that buckle
 
@@ -115,25 +115,25 @@ fn build() -> Result<Design> {
 fn build() -> Result<Design> {
     let spring = standard_spring(outer: 8mm, wire: 0.8mm, length: 40mm, turns: 12)?
     let foot = rectangle(width: 24mm, height: 24mm)?.extrude(4mm)?
-    // the post leaves 0.3 mm to the coil, and the last 12 mm of the spring stay free
+    // the post leaves 0.3 mm to the coil, and the last 12 mm of the spring stay exposed
     let post = cylinder(radius: 2.9mm, height: 28mm, at: (0mm, 0mm, 4mm))?
     let base = part("base", foot.join(post)?)?
     design(parts: [base], requirements: [check_spring(spring, at: (0mm, 0mm, 4mm), on: base)?])
 }
 ```
 
-A compression spring that is more than 4 times as long as the middle of its coil is wide bends out to the side. `check_spring` looks for a
-post inside of it or a channel around it, and counts only the longest piece without either. A guide may be off the coil by a tenth of its
+A compression spring that is more than 4 times as long as its mean coil diameter buckles sideways. `check_spring` looks for a
+post inside it or a channel around it, and measures the longest section without either. A guide can be off the coil by a tenth of the coil's
 diameter, or by `play`.
 
-Nothing may be in the room of the coil itself, so a post that is too wide and a channel that is too narrow do not hold. Only a flat face may
-end that room, such as a cover that holds the spring under load. The spring counts with its free length then, and its coils may not touch.
-`without: [part]` leaves out the spring itself if the design has it as a part.
+The space of the coil itself must be empty, so a post that is too wide or a channel that is too narrow fails. Only a flat face can
+end that space, such as a cover that holds the spring under load. The check then uses the free length of the spring, and its coils must not touch.
+`without: [part]` excludes the spring itself if the design has it as a part.
 
 ## In a Rust program
 
-The same is there as `Fastener`, `FastenerInstall`, `HexNut`, `Washer`, `HeatSetInsert`, `NemaMotor`, `BallBearing`, `StandardSpring` and
-`SpringInstall`. An install becomes a `Requirement` of a `Design`.
+The Rust types are `Fastener`, `FastenerInstall`, `HexNut`, `Washer`, `HeatSetInsert`, `NemaMotor`, `BallBearing`, `StandardSpring` and
+`SpringInstall`. An install converts to a `Requirement` of a `Design`.
 
 ```rust
 use feruscad::{Fastener, FastenerKind, HoleFit, HoleOptions, MetricSize, mm};
@@ -160,5 +160,5 @@ fn main() -> feruscad::Result<()> {
 | Motors | NEMA ICS 16 |
 | Ball bearings | ISO 15 |
 
-Sizes go from `.M2` to `.M10`, with `.M2_5` for M2.5. Heads and nuts have the largest size that their standard allows, so a real one has a little more room. A real
-countersunk head has no sharp edge and ends a little below the face.
+Sizes range from `.M2` to `.M10`, with `.M2_5` for M2.5. Heads and nuts use the maximum dimensions that their standard allows, so a real one has slightly more clearance. A real
+countersunk head has no sharp edge and ends slightly below the face.

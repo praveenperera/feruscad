@@ -24,10 +24,10 @@ Use `feruscad calls shell` to inspect any call's signature and arguments, or `fe
 
 ### A tray with round corners
 
-`shell` hollows a block out and leaves the wall, and since the round at the foot is larger than the wall, the inside gets one too.
+`shell` hollows out a block to the given wall thickness. The bottom fillet is larger than the wall, so the inner edge is rounded too.
 
 ```fcad tray.fcad
-//! An open box that is round inside and outside
+//! An open box that is rounded inside and outside
 
 /// Along x
 input width: Length = 80mm in 40mm..=200mm
@@ -36,7 +36,7 @@ input wall: Length = 2mm in 1.2mm..=2.2mm
 
 fn build() -> Result<Design> {
     let block = rounded_rectangle(width, height: 50mm, radius: 10mm)?.extrude(25mm)?
-    // the round at the foot is larger than the wall, so that the inside gets one too
+    // the bottom fillet is larger than the wall, so the inner edge is rounded too
     let block = block.fillet(edges().beside(faces().facing(-Z)), radius: 2.5mm)?
     let tray = block.shell(open: faces().facing(Z), wall)?
     design(parts: [part("tray", tray)?])
@@ -45,12 +45,12 @@ fn build() -> Result<Design> {
 
 ### A round box with a lid
 
-Two cups fit over each other, and `fit_of` proves that the room between them is right for the fit that you ask for.
+Two cups fit over each other, and `fit_of` proves that the clearance between them matches the fit you ask for.
 
 ```fcad lid.fcad
 //! A round box with a lid that goes over it
 
-/// Outside, across the box
+/// Outer diameter of the box
 input across: Length = 50mm in 20mm..=150mm
 /// How tight the lid sits
 input fit: Fit = .Sliding
@@ -61,7 +61,7 @@ let height = 30mm
 fn build() -> Result<Design> {
     let outer = across / 2
     let box = cup(outer, height)?
-    // the lid is a cup too, wider by the wall and the gap, and turned over
+    // the lid is a second cup, wider by the wall and the gap, and turned upside down
     let cap = cup(outer: outer + printer.gap(fit) + wall, height: 12mm)?
     let cap = cap.moved(turn(180deg, around: X))?.moved((0mm, 0mm, height + wall))?
 
@@ -82,14 +82,14 @@ fn cup(outer: Length, height: Length) -> Result<Solid> {
 Two arms bend inward and their hooks jump into windows in the walls; **no check tells whether an arm bends far enough or breaks**, so print it and try.
 
 ```fcad snap.fcad
-//! A box with a cover whose two arms click into windows
+//! A box with a cover whose two arms snap into windows
 
 /// Along x
 input width: Length = 50mm in 30mm..=120mm
 
 let wall = 2mm
 let height = 30mm
-/// Between the cover and the box
+/// Clearance between the cover and the box
 let gap = 0.3mm
 
 fn build() -> Result<Design> {
@@ -99,7 +99,7 @@ fn build() -> Result<Design> {
     let window = box(width: width + 2mm, depth: 8mm + 2 * gap, height: 5mm, center: (0mm, 0mm, 12.5mm))?
     let body = body.cut(window)?
 
-    // an arm from the side. Its hook is slanted below, to slide in, and flat on top, to hold
+    // side profile of one arm. Its hook is sloped below to slide in, and flat on top to hold
     let inner = width / 2 - wall - gap
     let side = [
         (inner - 1.6mm, height + 1mm),
@@ -122,29 +122,29 @@ fn build() -> Result<Design> {
 
 ### A lid that screws on
 
-A ridge on the neck and one in the lid run in each other's gaps, and `most_reach` accepts that each ridge hangs out a little.
+The thread ridges on the neck and in the lid interlock, and `most_reach` allows the small overhang of each ridge.
 
 ```fcad jar.fcad
 //! A jar with a lid that screws on
 
-/// Across the inside of the neck
+/// Inner diameter of the neck
 input across: Length = 40mm in 25mm..=80mm
 
-/// Of the jar, up to its rim
+/// Height of the jar, up to its rim
 let height = 50mm
 let wall = 2.4mm
-/// From one turn of the thread to the next
+/// Thread pitch
 let pitch = 4mm
 
 fn build() -> Result<Design> {
     let neck = across / 2 + wall
     let jar = cup(outer: neck, height)?.join(ridge(neck, inward: false)?)?
 
-    // the lid is wider by the ridge and half a millimeter. It hangs over the jar with 0.4 mm of air above the rim
+    // the lid is wider by the ridge plus 0.5 mm. It is modeled with 0.4 mm of air above the rim of the jar
     let inner = neck + 2mm
     let lid = cup(outer: inner + wall, height: 14mm)?.moved(turn(180deg, around: X))?
     let lid = lid.moved((0mm, 0mm, height + wall + 0.4mm))?
-    // half a turn further, so that its ridge lies in the middle between two turns of the other one
+    // rotated by half a turn, so its ridge sits midway between two turns of the other one
     let lid = lid.join(ridge(inner, inward: true)?.moved(turn(180deg, around: Z))?)?
 
     let jar = part("jar", jar, most_reach: 1.6mm)?
@@ -169,7 +169,7 @@ fn ridge(wall: Length, inward: Bool) -> Result<Solid> {
 
 ### A hole for a flat head screw
 
-`drill` starts at `at` and goes the way of `way`, all the way through when it gets no `depth`, and `head` makes the cone.
+`drill` starts at `at` and cuts in the direction `way`, right through the part if you omit `depth`. `head` adds the countersink.
 
 ```fcad countersink.fcad
 //! A plate with a hole for a flat head screw of 4 mm
@@ -187,10 +187,10 @@ fn build() -> Result<Design> {
 
 ### A hole for a cap screw
 
-`.Counterbore` makes room for the whole head.
+`.Counterbore` recesses the whole head.
 
 ```fcad capscrew.fcad
-//! A block with a hole for a cap screw, whose head goes in
+//! A block with a counterbored hole for a cap screw
 
 /// Height of the block
 input height: Length = 20mm in 10mm..=60mm
@@ -207,23 +207,23 @@ fn build() -> Result<Design> {
 
 ### Pockets for a magnet and a nut
 
-`drill` with a `depth` makes a round pocket, and `pocket` presses any drawing into a face.
+`drill` with a `depth` makes a round pocket, and `pocket` cuts any drawing into a face.
 
 ```fcad magnet.fcad
 //! A plate with a pocket for a round magnet and one for a nut
 
-/// Across the magnet
+/// Diameter of the magnet
 input magnet: Length = 8mm in 4mm..=20mm
 
 let thick = 8mm
 
 fn build() -> Result<Design> {
     let plate = box(width: 60mm, depth: 30mm, height: thick, center: (0mm, 0mm, thick / 2))?
-    // 0.2 mm deeper than the magnet is high, which is 3 mm
+    // 0.2 mm deeper than the magnet, which is 3 mm high
     let room = printer.hole(magnet) / 2 + printer.gap(.Snug)
     let plate = plate.drill(at: (-15mm, 0mm, thick), way: -Z, radius: room, depth: 3.2mm)?
 
-    // an M4 nut is 7 mm wide between its flat sides and 3.2 mm high, and its screw comes from below
+    // an M4 nut is 7 mm across flats and 3.2 mm high, and its screw enters from below
     let nut = regular(sides: 6, across: 7mm + 2 * printer.gap(.Snug))?.moved((15mm, 0mm))?
     let plate = plate.pocket(faces().facing(Z).on_plane(GROUND.moved((0mm, 0mm, thick))?), nut, depth: 3.4mm)?
     let plate = plate.drill(at: (15mm, 0mm, 0mm), way: Z, radius: printer.hole(4.3mm) / 2)?
@@ -233,26 +233,26 @@ fn build() -> Result<Design> {
 
 ### A bolt and a nut
 
-`threaded_rod` and `thread_cutter` take the same sizes, so the nut fits on the bolt.
+`threaded_rod` and `thread_cutter` take the same dimensions, so the nut fits the bolt.
 
 ```fcad bolt.fcad
-//! A bolt with a six-sided head, and its nut
+//! A bolt with a hexagonal head, and its nut
 
-/// Of the thread
+/// Length of the thread
 input length: Length = 20mm in 10mm..=60mm
 
 let across = 12mm
 let pitch = 1.75mm
-/// Between the bolt and the nut on each side. The flanks of the thread lean, so half of it is left between them
+/// Clearance per side between the bolt and the nut. The thread flanks are sloped, so half of it is left between them
 let room = 0.4mm
 
 fn build() -> Result<Design> {
     let hexagon = regular(sides: 6, across: 19mm)?
-    // the thread begins 1 mm inside of the head
+    // the thread starts 1 mm inside the head
     let rod = threaded_rod(diameter: across, pitch, length: length + 1mm, clearance: room)?.moved((0mm, 0mm, 6mm))?
     let bolt = hexagon.extrude(7mm)?.join(rod)?
 
-    // the same sizes as the rod, so that both fit
+    // same dimensions as the rod, so the two fit together
     let hole = thread_cutter(diameter: across, pitch, length: 10mm, clearance: room)?
     let nut = hexagon.extrude(10mm)?.cut(hole)?
     // four turns along the thread, where the nut fits
@@ -265,12 +265,12 @@ fn build() -> Result<Design> {
 
 ### Hang it on a screw
 
-The head of the screw goes in at the round opening, and the slot above holds it.
+The screw head goes in at the round opening, and the slot above holds it.
 
 ```fcad keyhole.fcad
 //! A plate that hangs on the head of a screw
 
-/// Across the head of the screw
+/// Diameter of the screw head
 input head: Length = 8mm in 6mm..=12mm
 
 fn build() -> Result<Design> {
@@ -284,12 +284,12 @@ fn build() -> Result<Design> {
 
 ### A plate for a motor
 
-The plate finds the screw holes in the STEP file of the motor, so you copy no numbers from a drawing.
+The plate finds the screw holes in the motor's STEP file, so you do not copy any dimensions from a drawing.
 
 ```fcad motor.fcad
-//! A plate for a motor, whose holes come from the STEP file of its maker
+//! A mounting plate that takes its hole positions from the manufacturer's STEP file of a motor
 
-/// The motor, from a file beside the model
+/// The motor, from a file next to the model
 input file: File = "motor.step"
 /// Thickness of the plate
 input thick: Length = 4mm in 3mm..=10mm
@@ -310,17 +310,17 @@ fn build() -> Result<Design> {
 
 ### Rows of holes
 
-Put all holes into one drawing and make it solid once.
+Put all holes into one drawing and extrude it once.
 
 ```fcad perforated.fcad
 //! A plate with rows of holes
 
-/// How many holes stand side by side
+/// Number of holes per row
 input columns: Int = 7 in 1..=20
-/// How many rows there are
+/// Number of rows
 input rows: Int = 4 in 1..=20
 
-/// From the middle of one hole to the next
+/// Distance between hole centers
 let pitch = 10mm
 
 fn build() -> Result<Design> {
@@ -336,12 +336,12 @@ fn build() -> Result<Design> {
 
 ### Holes in a circle
 
-`polar` gives a point by its distance from the middle and its angle.
+`polar` returns a point from its radius and angle.
 
 ```fcad flange.fcad
 //! A round flange with screw holes in a circle
 
-/// How many screws hold it
+/// Number of screws
 input screws: Int = 6 in 2..=12
 
 fn build() -> Result<Design> {
@@ -353,26 +353,26 @@ fn build() -> Result<Design> {
 
 ### A honeycomb
 
-Every second row moves by half a step, and `.turned(90deg)` puts a corner of each hole on top.
+Every second row is offset by half a step, and `.turned(90deg)` rotates each hole so a corner points up.
 
 ```fcad honeycomb.fcad
-//! A grille with holes that have six sides
+//! A grille with hexagonal holes
 
-/// How many holes stand side by side
+/// Number of holes per row
 input columns: Int = 6 in 2..=20
-/// How many rows there are
+/// Number of rows
 input rows: Int = 5 in 2..=20
 
-/// From one flat side of a hole to the other
+/// Width of a hole across flats
 let hole = 8mm
-/// From the middle of a hole to that of the next
+/// Distance between hole centers
 let step = hole + 1.6mm
 
 fn build() -> Result<Design> {
-    // `regular` stands on a flat side, so a quarter turn puts a corner up
+    // `regular` rests on a flat side, so a quarter turn points a corner up
     let one = regular(sides: 6, across: hole)?.turned(90deg)?
     let holes = for j in 0..rows {
-        // every second row is half a step further
+        // every second row is offset by half a step
         for i in 0..columns { one.moved(((i + 0.5 * (j % 2)) * step, j * step * cos(30deg)))? }
     }
     let width = (columns + 0.5) * step + 6mm
@@ -385,12 +385,12 @@ fn build() -> Result<Design> {
 
 ### A left and a right one
 
-`mirror` turns the finished part into its mirror image, with everything that is in it.
+`mirror` returns the mirror image of the finished part, including all its features.
 
 ```fcad pair.fcad
 //! Two feet, one for the left and one for the right side
 
-/// Along the foot
+/// Length of the foot
 input length: Length = 60mm in 40mm..=120mm
 
 fn build() -> Result<Design> {
@@ -405,12 +405,12 @@ fn build() -> Result<Design> {
 
 ### Turned from half of a section
 
-Draw the right half of the section with `path`, and `revolve` turns it around the axis.
+Draw the right half of the cross-section with `path`, and `revolve` turns it around the axis.
 
 ```fcad sleeve.fcad
-//! A knob turned from half of its section, with a hole for a shaft
+//! A knob revolved from half of its cross-section, with a hole for a shaft
 
-/// Of the shaft
+/// Diameter of the shaft
 input shaft: Length = 6mm in 3mm..=10mm
 
 fn build() -> Result<Design> {
@@ -429,12 +429,12 @@ fn build() -> Result<Design> {
 
 ### A round at the top, a bevel at the foot
 
-Pick the edges by the face that they lie beside, and the bevel at the foot prints without supports.
+Select each edge by an adjacent face. The bevel at the bottom prints without supports.
 
 ```fcad oneend.fcad
-//! A disk with a round at its top and a bevel at its foot
+//! A disk with a rounded top edge and a beveled bottom edge
 
-/// Of the round
+/// Radius of the top edge
 input round: Length = 3mm in 1mm..=6mm
 
 fn build() -> Result<Design> {
@@ -447,12 +447,12 @@ fn build() -> Result<Design> {
 
 ### From square to round
 
-`loft` joins a drawing at the bottom with another one at the top.
+`loft` blends from a drawing at the bottom to another one at the top.
 
 ```fcad adapter.fcad
 //! A funnel that goes from a square opening to a round one
 
-/// Across the round opening
+/// Diameter of the round opening
 input across: Length = 20mm in 10mm..=30mm
 
 let height = 40mm
@@ -462,25 +462,25 @@ fn build() -> Result<Design> {
     design(parts: [part("funnel", outside.cut(funnel(grow: 0mm, from: 0mm, to: height)?)?)?])
 }
 
-/// The shape between the square and the round opening, larger on every side by `grow`
+/// The shape between the square and the round opening, enlarged on every side by `grow`
 fn funnel(grow: Length, from: Length, to: Length) -> Result<Solid> {
     let square = rounded_rectangle(width: 40mm + 2 * grow, height: 40mm + 2 * grow, radius: 4mm + grow)?
     let round = circle(radius: across / 2 + grow)?
     loft([section(square, on: level(from)?), section(round, on: level(to)?)])
 }
 
-/// The level plane at a height
+/// The horizontal plane at a height
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
 ```
 
 ### A bent tube
 
-`sweep` takes a drawing along a path, and `supports` asks the slicer to hold up what hangs over.
+`sweep` moves a drawing along a path, and `supports` asks the slicer to support the overhangs.
 
 ```fcad hose.fcad
-//! A bent tube with an open end on each side
+//! A bent tube, open at both ends
 
-/// Inside, across the tube
+/// Inner diameter of the tube
 input bore: Length = 16mm in 6mm..=30mm
 
 fn build() -> Result<Design> {
@@ -495,9 +495,9 @@ fn build() -> Result<Design> {
 `compression_spring` makes the shape, but no check knows how strong it pushes.
 
 ```fcad spring.fcad
-//! A spring that can be pressed together
+//! A compression spring
 
-/// Without a load
+/// Free length, without a load
 input height: Length = 40mm in 25mm..=60mm
 
 fn build() -> Result<Design> {
@@ -514,14 +514,14 @@ fn build() -> Result<Design> {
 Name two shapes before you join them, and `named_edges` finds the edge where they meet at every size.
 
 ```fcad shelfbracket.fcad
-//! A bracket with a wall on a plate, and a round where they meet
+//! A bracket with a wall on a plate, and a fillet where they meet
 
-/// Along the wall
+/// Length of the wall
 input width: Length = 60mm in 30mm..=200mm
 
 fn build() -> Result<Design> {
     let plate = box(width, depth: 40mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?.named("plate")?
-    // it begins 1 mm inside of the plate, so that both become one body
+    // starts 1 mm inside the plate so both merge into one body
     let wall = box(width, depth: 5mm, height: 36mm, center: (0mm, 17.5mm, 22mm))?.named("wall")?
     let bracket = plate.join(wall)?
     let foot = bracket.named_edges("wall".side(0, of: 4), "plate".end())?
@@ -532,34 +532,34 @@ fn build() -> Result<Design> {
 
 ### A large hole from the side
 
-A round hole gets a roof of 45 degrees, so that nothing hangs over far enough to need supports.
+The round hole gets a 45-degree roof, so no overhang is steep enough to need supports.
 
 ```fcad teardrop.fcad
 //! A block with a large hole from the side that prints without supports
 
-/// Across the hole
+/// Diameter of the hole
 input hole: Length = 14mm in 8mm..=40mm
 
 fn build() -> Result<Design> {
     let radius = hole / 2
-    // a square on its corner, whose upper sides leave the circle at 45 degrees
+    // a square standing on its corner, whose upper sides leave the circle at 45 degrees
     let half = radius * sin(45deg)
     let roof = polygon([(0mm, 0mm), (half, half), (0mm, 2 * half), (-half, half)])?
     let outline = rectangle(width: hole + 16mm, height: hole + 20mm)?
     let block = outline.cut(circle(radius)?.join(roof)?)?
-    // seen from the front, with the y of the drawing going up
+    // seen from the front, with the y axis of the drawing pointing up
     design(parts: [part("block", block.extrude(20mm, on: FRONT)?)?])
 }
 ```
 
 ### A slot below a bridge
 
-A flat roof between two walls that are up to 20 mm apart prints without supports, and the check knows that.
+A flat roof between two walls up to 20 mm apart prints without supports, and the overhang check accepts it.
 
 ```fcad bridge.fcad
-//! A rail with a slot below it, whose roof is a short bridge
+//! A rail with a slot underneath, whose roof is a short bridge
 
-/// Between both walls of the slot
+/// Width of the slot between its walls
 input slot: Length = 12mm in 5mm..=20mm
 
 fn build() -> Result<Design> {
@@ -571,7 +571,7 @@ fn build() -> Result<Design> {
 
 ### A light panel
 
-`infilled` puts a lattice into a block, and the check warns about the closed hollows, since no support gets out of them.
+`infilled` fills a block with a lattice. The check warns about the closed hollows, because support material cannot be removed from them.
 
 ```fcad panel.fcad
 //! A light panel: a lattice between two closed skins
@@ -598,15 +598,15 @@ warns hollows:panel: 2 (should be at most 0) warning: sealed, so nobody sees the
 
 ### A limit for weight and size
 
-`mass_at_most` and `fits_in` hold no matter which size somebody asks for, and a `require` beside the inputs refuses sizes that make no sense before
-anything is built.
+`mass_at_most` and `fits_in` are enforced at every size, and a `require` beside the inputs refuses invalid sizes before anything
+is built.
 
 ```fcad light.fcad
-//! A tray that has to fit into a drawer and to weigh little
+//! A tray with limits on its weight and outer size, to fit a drawer
 
 /// Along x
 input width: Length = 80mm in 40mm..=150mm
-/// Of the walls
+/// Height of the walls
 input height: Length = 20mm in 10mm..=45mm
 
 require width <= 6 * height, "a tray that is so long needs higher walls"
@@ -621,12 +621,12 @@ fn build() -> Result<Design> {
 
 ### Longer than the bed
 
-`split` cuts a part into pieces that fit on your printer, with holes for pins that hold them together.
+`split` cuts a part into pieces that fit on your printer, with holes for alignment pins that join them.
 
 ```fcad longrail.fcad
-//! A rail that is longer than the bed, in pieces with pins
+//! A rail that is longer than the bed, split into pieces with pins
 
-/// The whole rail
+/// Length of the whole rail
 input length: Length = 600mm in 100mm..=1200mm
 
 fn build() -> Result<Design> {
@@ -642,14 +642,14 @@ fn build() -> Result<Design> {
 
 ### A sign
 
-`draw` turns a text into a drawing, and the plate gets as wide as the words.
+`draw` turns text into a drawing, and the plate width follows the text width.
 
 ```fcad nameplate.fcad
-//! A plate with a raised text on it and an engraved one below
+//! A plate with raised text on top and engraved text below it
 
 /// The raised text
 input text: Text = "Workshop" in 1..=16
-/// For the letters. Copy a font file beside the model
+/// Font for the letters. Copy a font file next to the model
 input font: Font = "letters.ttf"
 
 let thick = 3mm
@@ -658,32 +658,32 @@ fn build() -> Result<Design> {
     let words = font.draw(text, size: 14mm)?.centered()?.moved((0mm, 6mm))?
     let small = font.draw("No 7", size: 9mm)?.centered()?.moved((0mm, -8mm))?
     let plate = rounded_rectangle(width: words.bounds().width + 12mm, height: 36mm, radius: 4mm)?.extrude(thick)?
-    // raised letters begin inside of the plate, and engraved ones end outside of it
+    // raised letters start inside the plate, and engraving cutters extend past its surface
     let plate = plate.join(words.extrude(1.8mm, on: level(thick - 1mm)?)?)?
     let plate = plate.cut(small.extrude(1.8mm, on: level(thick - 0.8mm)?)?)?
     design(parts: [part("plate", plate)?])
 }
 
-/// The level plane at a height
+/// The horizontal plane at a height
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
 ```
 
 ### Letters around a cup
 
-`skin_at` finds a place on the wall, and `raised` bends the letters around it.
+`skin_at` finds a place on the wall, and `raised` wraps the letters around it.
 
 ```fcad roundtext.fcad
-//! A cup with a text around its wall
+//! A cup with text around its wall
 
-/// On the cup
+/// Text on the cup
 input text: Text = "TEA" in 1..=6
-/// For the letters. Copy a font file beside the model
+/// Font for the letters. Copy a font file next to the model
 input font: Font = "letters.ttf"
 
 fn build() -> Result<Design> {
     let cup = cylinder(radius: 35mm, height: 60mm, at: (0mm, 0mm, 0mm))?
     let cup = cup.cut(cylinder(radius: 32mm, height: 60mm, at: (0mm, 0mm, 3mm))?)?
-    // a place on the front of the cup, where the letters stand upright
+    // a place on the front of the cup, with the letters upright
     let front = cup.skin_at(at: (0mm, -35mm, 30mm), up: Z)?
     let cup = cup.raised(font.draw(text, size: 16mm)?.centered()?, on: front, height: 0.6mm)?
     design(parts: [part("cup", cup)?])
@@ -692,7 +692,7 @@ fn build() -> Result<Design> {
 
 ### A picture from an SVG file
 
-`read_svg` reads the drawing, and `scaled` makes it as large as the part allows.
+`read_svg` reads the drawing, and `scaled` enlarges it to the largest size the part allows.
 
 ```svg logo.svg
 <svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40">
@@ -702,16 +702,16 @@ fn build() -> Result<Design> {
 ```
 
 ```fcad logo.fcad
-//! A coaster with a drawing from an SVG file pressed into it
+//! A coaster with a drawing from an SVG file engraved into it
 
-/// The drawing, from a file beside the model
+/// The drawing, from a file next to the model
 input logo: File = "logo.svg"
-/// Across the coaster
+/// Diameter of the coaster
 input across: Length = 90mm in 50mm..=150mm
 
 fn build() -> Result<Design> {
     let drawing = logo.read_svg()?.drawing()?.centered()?
-    // as large as it can be with 10 mm of space around it
+    // as large as possible with a 10 mm margin
     let size = drawing.bounds()
     let drawing = drawing.scaled((across - 20mm) / hypot(size.width, size.height))?
     let coaster = cylinder(radius: across / 2, height: 4mm, at: (0mm, 0mm, 0mm))?
@@ -722,12 +722,12 @@ fn build() -> Result<Design> {
 
 ### Two colors
 
-`inlaid` gives the button with a pocket and the star that fills it, and each one gets its own filament.
+`inlaid` returns the button with a pocket and the star that fills it. Each part gets its own filament.
 
 ```fcad twocolors.fcad
 //! A button with a star of a second color, flush with its face
 
-/// Across the button
+/// Diameter of the button
 input across: Length = 30mm in 20mm..=80mm
 
 fn build() -> Result<Design> {
@@ -746,12 +746,12 @@ fn build() -> Result<Design> {
 
 ### A rail and a slide
 
-Draw the rail once, and the slot is the same drawing, larger by the gap on every side.
+Draw the rail once, and the slot is the same drawing offset by the gap on every side.
 
 ```fcad dovetail.fcad
 //! A holder that slides onto a rail from the end
 
-/// Along the rail
+/// Length of the rail
 input length: Length = 40mm in 20mm..=100mm
 
 fn build() -> Result<Design> {
@@ -759,7 +759,7 @@ fn build() -> Result<Design> {
     let tail = polygon([(-6mm, 3mm), (6mm, 3mm), (10mm, 9mm), (-10mm, 9mm)])?.drawing()
     let ground = box(width: 50mm, depth: length, height: 4mm, center: (0mm, 0mm, 2mm))?
     let rail = ground.join(along(tail, by: length)?)?
-    // the slot is larger by the gap on every side, and sticks out at both ends
+    // the slot is larger by the gap on every side, and the cutter extends past both ends
     let block = box(width: 50mm, depth: length, height: 10mm, center: (0mm, 0mm, 9mm + gap))?
     let holder = block.cut(along(tail.offset(gap)?, by: length + 2mm)?)?
 
@@ -768,7 +768,7 @@ fn build() -> Result<Design> {
     design(parts: [rail, holder], fits: [clearance(rail, holder, .Sliding)?])
 }
 
-/// A drawing seen from the front, as a bar along y around the middle
+/// Extrudes a drawing seen from the front into a bar along y, centered on the origin
 fn along(drawing: Drawing, by: Length) -> Result<Solid> {
     drawing.extrude(by, on: FRONT.moved((0mm, by / 2, 0mm))?)
 }
@@ -776,25 +776,25 @@ fn along(drawing: Drawing, by: Length) -> Result<Solid> {
 
 ### A hinge with a pin
 
-Knuckles of the two leaves take turns along the pin; the checks prove the gaps in the position that you modeled, and not that the hinge turns.
+The knuckles of the two leaves alternate along the pin. The checks prove the gaps in the modeled position; they do not prove that the hinge turns.
 
 ```fcad hinge.fcad
 //! A hinge of two leaves with a loose pin
 
-/// Along the axis
+/// Length along the axis
 input length: Length = 50mm in 30mm..=120mm
 
-/// From the axis to the outside of the barrel
+/// Outer radius of the barrel
 let barrel = 5mm
-/// Of the pin
+/// Radius of the pin
 let pin = 2mm
-/// Between two knuckles
+/// Gap between two knuckles
 let gap = 0.4mm
 
 fn build() -> Result<Design> {
     let left = leaf([0, 2], way: -1)?
     let right = leaf([1], way: 1)?
-    // the pin has a head, and goes through all knuckles
+    // the pin has a head and passes through all the knuckles
     let head = cylinder_along(from: (0mm, -3mm, barrel), to: (0mm, -gap, barrel), radius: 4mm)?
     let pin = cylinder_along(from: (0mm, -1mm, barrel), to: (0mm, length + 1mm, barrel), radius: pin)?.join(head)?
 
@@ -805,13 +805,13 @@ fn build() -> Result<Design> {
     design(parts: [left, right, pin], fits)
 }
 
-/// A plate to one side of the axis, with some of the three knuckles
+/// A plate on one side of the axis, with some of the three knuckles
 fn leaf(knuckles: List<Int>, way: Int) -> Result<Solid> {
     let plate = box(width: 20mm, depth: length, height: 3mm, center: (way * (barrel + 11mm), length / 2, 1.5mm))?
     let each = (length - 2 * gap) / 3
     let knuckles = for i in knuckles {
         let start = i * (each + gap)
-        // eight sides in place of a circle, so that it lies flat and nothing hangs over
+        // an octagon instead of a circle, so it lies flat and has no overhangs
         let round = regular(sides: 8, across: 2 * barrel, at: (0mm, barrel))?
             .extrude(each, on: FRONT.moved((0mm, start + each, 0mm))?)?
         // from the axis into the plate
@@ -824,12 +824,12 @@ fn leaf(knuckles: List<Int>, way: Int) -> Result<Solid> {
 
 ### Two gears
 
-`mate` makes the second gear for the first one, and `mesh` tells how far apart they go.
+`mate` makes the second gear to match the first, and `mesh` returns the distance between their axes.
 
 ```fcad gears.fcad
 //! Two gears that turn on the pins of a plate
 
-/// Of the larger gear
+/// Teeth of the larger gear
 input teeth: Int = 30 in 20..=60
 
 let bore = 6mm
@@ -837,7 +837,7 @@ let bore = 6mm
 fn build() -> Result<Design> {
     let small = gear(teeth: 18, module: 2mm, backlash: 0.2mm, thickness: 6mm, bore)?
     let large = small.mate(teeth, bore)?
-    // this proves that both turn, and tells where the second one goes
+    // proves that both gears turn, and gives the position of the second one
     let mesh = small.mesh(large)?
     let far = mesh.center_distance
     let up: Point3 = (0mm, 0mm, 3mm)
@@ -855,12 +855,12 @@ fn build() -> Result<Design> {
 
 ### Two kinds of one part
 
-An `enum` names the kinds, and `match` gives each one its own numbers.
+An `enum` lists the variants, and `match` picks the dimensions for each one.
 
 ```fcad kinds.fcad
 //! A hook for one screw or for two
 
-/// How the hook is held
+/// How the hook is attached
 enum Hold { OneScrew, TwoScrews }
 
 /// One screw or two
@@ -877,9 +877,9 @@ fn build() -> Result<Design> {
     }
     let holes = for y in places { circle(radius: printer.hole(4.3mm) / 2, at: (0mm, y))? }
     let plate = rounded_rectangle(width: 24mm, height, radius: 4mm)?.with_holes(holes)?.extrude(4mm)?
-    // the hook begins 1 mm inside of the plate
+    // the hook starts 1 mm inside the plate
     let hook = cylinder(radius: 4mm, height: 20.5mm, at: (0mm, -5mm, 3mm))?
-    // it gets wider at 45 degrees, which prints without supports
+    // it widens at 45 degrees, which prints without supports
     let tip = cone(bottom: 4mm, top: 7mm, height: 3mm, at: (0mm, -5mm, 23mm))?
     design(parts: [part("hook", plate.join_all([hook, tip])?)?])
 }
@@ -887,12 +887,12 @@ fn build() -> Result<Design> {
 
 ### A knob with a grip
 
-`gripped` cuts grooves for the fingers all around, and the flat side of the hole takes the shaft along.
+`gripped` cuts finger grooves around the knob, and the flat side of the hole transmits the torque of the shaft.
 
 ```fcad knob.fcad
-//! A knob with grooves for the fingers and a hole for a flat shaft
+//! A knob with finger grooves and a hole for a D-shaft
 
-/// Across the knob
+/// Diameter of the knob
 input across: Length = 24mm in 16mm..=60mm
 
 fn build() -> Result<Design> {
@@ -900,7 +900,7 @@ fn build() -> Result<Design> {
     let knob = knob.chamfer(edges().beside(faces().facing(Z)), size: 1mm)?
     let side = knob.skin_at(at: (0mm, -across / 2, 8mm), up: Z)?
     let knob = knob.gripped(on: side, length: 10mm)?.solid
-    // the shaft is 6 mm wide and has a flat side, 4.5 mm from the other one
+    // the shaft is 6 mm wide and has a flat, 4.5 mm from the opposite side
     let shaft = circle(radius: printer.hole(6mm) / 2)?.cut(rectangle(width: 10mm, height: 10mm, at: (0mm, 6.6mm))?)?
     let knob = knob.cut(shaft.extrude(12mm, on: GROUND.moved((0mm, 0mm, -1mm))?)?)?
     design(parts: [part("knob", knob)?])
@@ -909,22 +909,22 @@ fn build() -> Result<Design> {
 
 ### Change a part from a file
 
-`read_stl` takes a part from somebody else, and `resize_feature` makes one of its holes wider.
+`read_stl` reads an existing part, and `resize_feature` widens one of its holes.
 
 ```fcad drilled.fcad
-//! A part from somebody else with a wider hole and two new ones
+//! An existing part with one hole widened and two new ones
 
-/// The part, from a file beside the model
+/// The part, from a file next to the model
 input file: File = "bracket.stl"
-/// Across the hole in the middle
+/// New diameter of the center hole
 input hole: Length = 8mm in 5mm..=12mm
 
 fn build() -> Result<Design> {
     let given = file.read_stl(unit: .Millimeter)?.solid()?
-    // the only round hole that goes through
+    // the only round through hole
     let old = given.find_feature(features().holes().through())?
     let wider = given.resize_feature(old, radius: printer.hole(hole) / 2)?
-    // from the top, wherever the file has it
+    // from the top, wherever it is in the file
     let top = wider.bounds().high().z
     let middle = wider.bounds().center()
     let new = for x in [-20mm, 20mm] with new = wider {

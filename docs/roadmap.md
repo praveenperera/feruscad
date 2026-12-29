@@ -153,8 +153,8 @@ separately. Count reprints, hardware changes, false passes and untested cases se
   downloads. Keep first use simple and copy practical. Defer Gridfinity compatibility claims
   until physical fit tests. Scheduled after active Shared IR work so Shared IR stays the
   primary engineering focus.
-- **Frames.** A point belongs to the frame of its part or its assembly, and points of two frames do not mix without a move between them. That is
-  the mistake that units cannot find
+- **Frames.** A point belongs to the frame of its part or its assembly, and points of two frames cannot be mixed without a transform between them. Units
+  cannot catch that mistake
 
 ## CAD and exchange formats
 
@@ -203,8 +203,8 @@ inferred constraints and unresolved references. Use the same adapters for the CL
   simultaneous compound drives, more general solid decompositions and sustained contact.
 - **More geometry bounds.** Extend range proofs to fillets and sweeps. Keep sampled results
   separate from proofs.
-- **Names of faces where a wall vanishes.** When a wall thinner than 0.00002 mm goes away between two flush faces, a triangle can cover both
-  and have the name of only one, up to some millimeters away from it. The shape is right. The old border would have to be drawn into
+- **Names of faces where a wall vanishes.** When a wall thinner than 0.00002 mm disappears between two flush faces, a triangle can cover both
+  and have the name of only one, up to a few millimeters away from it. The shape is correct. The fix is to draw the old border into
   the face when it is filled again
 - **Headless, embeddable native Rust slicer (tentatively just above comprehensive mechanical
   strength analysis).** Keep the existing OrcaSlicer integration as a reference while exploring
@@ -219,9 +219,9 @@ inferred constraints and unresolved references. Use the same adapters for the CL
 
 ## To decide first
 
-How to show in a function what it may touch. Four kinds seem enough: pure functions that only compute, reads of files and of the printer
+How a function should declare what it can access. Four kinds seem sufficient: pure functions that only compute, reads of files and of the printer
 that are recorded with the design, checks, and the export. Models are pure apart from their named files and the printer today, so this
-is worth its price only if models are to call checks or tools by themselves.
+is only worth the cost if models are to call checks or tools themselves.
 
 ## What we will not add
 

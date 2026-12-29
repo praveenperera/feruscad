@@ -1,17 +1,17 @@
 # Motion and assembly
 
-Parts that turn, slide and go together, with proof in the model and playback in `viewer.html`. In Rust the same checks are those of
+Turning parts, sliding parts and assembly sequences, with proofs in the model and playback in `viewer.html`. The same checks are available in Rust, see
 [mechanisms.md](mechanisms.md).
 
 ## Parts that one drive moves
 
-A motion moves parts with one drive over a range that you name. The proof covers the whole way and not a few places of it, so nothing slips
-through a thin wall between two of them.
+A motion moves parts with a single drive over a range that you give. The proof covers the entire range instead of a few sampled positions, so it also catches
+a collision with a thin wall between two samples.
 
 ```fcad
-//! A crank that turns beside a post, and a carriage that it pushes
+//! A crank that turns next to a post, and a carriage that it pushes
 
-/// From one end of the crank to the other
+/// Length of the crank
 input reach: Length = 20mm in 10mm..=30mm
 
 fn build() -> Result<Design> {
@@ -31,62 +31,62 @@ fn build() -> Result<Design> {
 }
 ```
 
-- `motion(from, to)?` takes two angles for a drive that turns, such as a crank, or two lengths for one that slides. All parts are added where
-  they are when the drive is at 0, and 0 does not have to be in the range
-- `with_part(part, moves)?` adds a part of the design with how it follows the drive. Without moves it stays. `with_moving(part, moves)?` and
-  `with_fixed(part)?` say which of the two they mean
-- `not_in_design("screw", solid)` stands for something that you buy. It goes where a part goes, and the report names it
-- Several moves go one after the other. They have to be those of the drive: an angle takes the first two, and a length the last two
+- `motion(from, to)?` takes two angles for a rotary drive, such as a crank, or two lengths for a linear one. Add all parts in the
+  positions they have when the drive is at 0. The range does not have to include 0
+- `with_part(part, moves)?` adds a part of the design and defines how it follows the drive. Without moves it stays fixed. `with_moving(part, moves)?` and
+  `with_fixed(part)?` state this explicitly
+- `not_in_design("screw", solid)` represents a purchased part. It can be used wherever a part can, and the report names it
+- Several moves are applied in sequence. They must match the drive: an angle takes the first two in the table, and a length the last two
 
 | Move | Drive | What the part does |
 |---|---|---|
-| `turn_around(axis, ratio: 1)` | angle | It turns around an `Axis` that stays, or around `X`, `Y` or `Z` through the origin. A `ratio` below zero turns it the other way |
-| `slide_along(direction, per_turn)` | angle | It slides by that length for each whole turn, as on a screw |
-| `pushed_slide(direction, ratio: 1)` | length | It slides along |
-| `pushed_turn(axis, per_turn)` | length | It turns once for each of that length |
+| `turn_around(axis, ratio: 1)` | angle | It turns around a fixed `Axis`, or around `X`, `Y` or `Z` through the origin. A negative `ratio` reverses the direction |
+| `slide_along(direction, per_turn)` | angle | It slides by that length per full turn, as on a screw |
+| `pushed_slide(direction, ratio: 1)` | length | It slides along the direction |
+| `pushed_turn(axis, per_turn)` | length | It makes one full turn per that length |
 
-`per_turn` has no default, since no pitch is more usual than another.
+`per_turn` has no default, since no pitch is more common than another.
 
 ## What a motion has to hold
 
-Three calls each give one requirement, which goes into the `requirements` of the design. One that gets lost on the way is an error:
+Each of these three calls returns one requirement, which goes into the `requirements` of the design. Dropping one is an error:
 
-- `keeps_clear(gap)?` asks that all parts that move against each other keep this gap over the whole range. The answer says the smallest gap, or
-  which parts meet and where the drive is then: `crank and post meet when the drive is at 25.718deg`
-- `stays_down(held: [base], ways: [way_up("standing", up: Z)], climb: 0.1mm)?` asks that every loose part lies on another one all the way, and
-  climbs by no more than that. `ways` names each way up in which the object is used, and `held` the parts that something holds
-- `skips_rest("a reason")?` leaves that out, and puts the reason into the report as a warning. A motion with only `keeps_clear` says nothing
+- `keeps_clear(gap)?` requires all parts that move relative to each other to keep this gap over the whole range. The answer gives the smallest gap, or
+  the parts that collide and the drive position: `crank and post meet when the drive is at 25.718deg`
+- `stays_down(held: [base], ways: [way_up("standing", up: Z)], climb: 0.1mm)?` requires every loose part to rest on another one over the whole range, and
+  to climb by no more than that amount. `ways` lists each orientation in which the object is used, and `held` the parts that are held in place
+- `skips_rest("a reason")?` skips the rest check, and records the reason in the report as a warning. A motion with only `keeps_clear` reports nothing
   about how parts rest
 
 Each clearance requirement needs its own answer ID. Two motions with the same design parts would share an ID such as
 `motion:arm+guide`. The design refuses them with `asked_twice`, even if their axes or limits differ. A rest check on the same motion
 has a separate ID for each named way up.
 
-Two more change the motion itself, before you ask it for any of these:
+Two more calls modify the motion itself. Call them before you create any of these requirements:
 
-- `with_touching(first, second, deep: 0.02mm)?` lets two parts touch that slide on each other
-- `with_joined(first, second)?` has two that something holds together
+- `with_touching(first, second, deep: 0.02mm)?` allows contact between two parts that slide on each other
+- `with_joined(first, second)?` marks two parts as fixed to each other
 
 `first` and `second` are parts or names.
 
 ## Whether one part is free
 
-These move one part, or a few, and all others stay where they are:
+These calls move one part, or a few, while all others stay fixed:
 
-- `part.slides_free(Z)?` asks that it comes all the way out. `without: [screw]` leaves out what somebody took off before, and
-  `together_with: [knob]` moves other parts along
-- `part.stops_at(1mm, along: X)?` asks that something stops it within 1 mm, and `part.stops_at(5deg, around: Z)?` within a turn of 5 degrees
-- `part_play(part, along: Z, at_least: 5mm)?` asks for at least so much. The others are `at_most`, `locked` for both ways of a line or a turn,
-  and none of them for a part that has to be free. It takes `along` or `around`, `together_with` and `without`
+- `part.slides_free(Z)?` requires the part to slide all the way out. `without: [screw]` excludes parts that were removed first, and
+  `together_with: [knob]` moves other parts along with it
+- `part.stops_at(1mm, along: X)?` requires a stop within 1 mm, and `part.stops_at(5deg, around: Z)?` within a turn of 5 degrees
+- `part_play(part, along: Z, at_least: 5mm)?` requires at least that much play. The alternatives are `at_most`, `locked` for both directions of a line or a turn,
+  and no limit argument for a part that must be free. It takes `along` or `around`, `together_with` and `without`
 
 ## The order of assembly
 
-A part can fit where it is and still never get there. `assembly_order` starts from what lies on the table and puts in one part with each step:
+A part can fit in its final position and still be impossible to insert. `assembly_order` starts from a base and inserts one part per step:
 
 ```fcad
-//! A box with a block that the lid keeps inside
+//! A box with a block that is retained by the lid
 
-/// From left to right, inside
+/// Inner width
 input room: Length = 36mm in 20mm..=80mm
 
 fn build() -> Result<Design> {
@@ -100,46 +100,46 @@ fn build() -> Result<Design> {
 }
 ```
 
-- `insert_step(part, approach_direction, distance)?` slides a part in a straight line from `distance` away to its place. The direction is the
-  way that the part goes, so a lid that comes from above has `-Z`
-- Each step is proven against all parts that are there already, over the whole way. The answer names the first step that does not work, the part
-  in the way and the place: `step 2 does not work: inner goes toward -z and meets lid`
-- Parts that touch or press against each other in their places may do so on the way too, by as much as there
-- A start that is not clear of the others, with something farther out in the way, holds with a warning. Take a longer `distance` then
-- Parts that no step names are in the answer as `Not in the order`, and nobody looked at how they get there. A step goes one straight way, so
-  a part that has to tilt or turn into its place has no step that works
+- `insert_step(part, approach_direction, distance)?` slides a part in a straight line from `distance` away to its final position. The direction is the
+  direction of travel, so a lid inserted from above has `-Z`
+- Each step is proven against all parts that are already in place, along the whole path. The answer names the first step that fails, the blocking
+  part and the position: `step 2 does not work: inner goes toward -z and meets lid`
+- Parts that touch or press against each other in their final positions may also do so on the way, by the same amount
+- If the start position is blocked by something farther out, the step still holds, with a warning. Use a longer `distance` in that case
+- Parts that no step names are listed in the answer as `Not in the order`, and their insertion is not checked. A step is a single straight move, so
+  a part that must tilt or turn into position cannot be expressed as a step
 
 ## Playback in the viewer
 
-`viewer.html` plays each motion that a requirement asks something of, and each assembly order. Nothing has to be added for it, and no script
-gets into the page: it has the axes, the ways and the steps as data.
+`viewer.html` plays each motion that has a requirement, and each assembly order. You do not need to add anything for it, and the page contains no
+generated script: the axes, moves and steps are stored as data.
 
 - Both the full export and `--viewer-only` show moving reference parts. All pieces of a split part move together
-- The controls below the part appear when there is something to play. They choose the motion or the order, play and pause (or press Space), go to
-  any place with the slider, change the speed, and put all parts back
-- A motion goes back and forth, and one that ends where it began goes around. An assembly goes in step by step and ends when all parts are in
-- A model whose checks fail has no export, and so no viewer. The answer says the place of the drive or the step at which parts meet
+- The controls below the part appear when there is something to play. Use them to choose the motion or the order, play and pause (or press Space), seek
+  with the slider, change the speed, and reset all parts
+- A motion plays back and forth, and one that ends where it began loops. An assembly plays step by step and ends when all parts are in place
+- A model whose checks fail has no export, and therefore no viewer. The answer gives the drive position or the step at which parts collide
 
-Other controls help to look into a mechanism:
+Other controls help you inspect a mechanism:
 
 - **Reassemble** beside the **Explode** slider returns exploded parts to `0%` and rewinds any active motion or assembly track back to its assembled place
-- **Z up** changes to **Y up** for something that hangs on a wall
-- **Ghost** beside a part makes it a faint skin with its edges, so that gears, slides and springs inside show. **Only** hides all others
-- The page fits a frame of any size, such as an `<iframe>` in a page of yours. A same-origin host page can drive it with `postMessage({ type: "fcad:viewer", action })`, where `action` is `"assemble"`, `"explode"` (with optional `percent` clamped to `0..100`), `"play"`, `"pause"`, or `"rewind"`
-- The host page can also carry the view, with its zoom, pan and orbit, from one viewer to the next. Read it from the old page with `iframe.contentWindow.fcadViewer.view()`, put that text in the `data-fcad-view` attribute of the `<iframe>`, and then load the new page. It needs the same origin too
+- **Z up** switches to **Y up** for an object that hangs on a wall
+- **Ghost** next to a part makes it a transparent shell with visible edges, so that you can see gears, slides and springs inside. **Only** hides all others
+- The page adapts to a frame of any size, such as an `<iframe>` in your own page. A same-origin host page can drive it with `postMessage({ type: "fcad:viewer", action })`, where `action` is `"assemble"`, `"explode"` (with optional `percent` clamped to `0..100`), `"play"`, `"pause"`, or `"rewind"`
+- The host page can also carry the view, including zoom, pan and orbit, from one viewer to the next. Read it from the old page with `iframe.contentWindow.fcadViewer.view()`, put that text in the `data-fcad-view` attribute of the `<iframe>`, and then load the new page. This also requires the same origin
 
 ## A link to a view
 
-The address behind the `#` says what the page shows, and follows what you do. All parts of it can be left out:
+The URL fragment describes what the page shows, and updates as you interact. All keys are optional:
 
-| Part | Example | What it does |
+| Key | Example | What it does |
 |---|---|---|
 | `view` | `view=front`, `view=plate-2,top` | `assembled` or `plate-` with a number, and one of `iso`, `front`, `back`, `left`, `right`, `top` and `bottom` |
 | `up` | `up=y` | Which axis points up |
 | `cut` | `cut=x:50%`, `cut=-z:30` | Use `%` or a signed axis for percent. An unsigned axis with a bare number gives a position in mm. A `-` keeps the lower side, and a `+` the upper one |
-| `explode` | `explode=40` | How far the parts are apart, in percent. Bare numbers from 0 to 1 are fractions |
-| `track` | `track=1:25` | The number of what plays, and where it is, in percent |
-| `hide`, `ghost` | `hide=lid,base` | Names of parts with commas between them. A comma inside of a name is `%2C` |
+| `explode` | `explode=40` | How far the parts are moved apart, in percent. Bare numbers from 0 to 1 are fractions |
+| `track` | `track=1:25` | The number of the motion or order, and its playback position in percent |
+| `hide`, `ghost` | `hide=lid,base` | Part names separated by commas. A comma inside a name is `%2C` |
 
 For example, `viewer.html#view=front&cut=y:50%&ghost=base` looks into a box from the front.
 
@@ -149,7 +149,7 @@ For example, `viewer.html#view=front&cut=y:50%&ghost=base` looks into a box from
 feruscad export box.fcad --viewer-only
 ```
 
-This checks the model as always, and writes only `viewer.html` and `report.json`. It leaves out what takes long: files for a slicer, STL files,
-pictures and the search for thin walls. It takes no part in the places of parts in `part-order.json`, so it is never refused with `order_changed`
-because a part is new or gone. Files of an earlier export stay, and `check` calls them stale until you export again. Do that before you print.
-Those that you changed by hand are `changed`, as no export replaces them.
+This runs the usual checks, and writes only `viewer.html` and `report.json`. It skips the slow outputs: slicer files, STL files,
+pictures and the thin-wall search. It ignores the part positions in `part-order.json`, so it is never refused with `order_changed`
+because a part was added or removed. Files of an earlier export are kept, and `check` reports them as stale until you export again. Do that before you print.
+Files that you modified by hand are reported as `changed`, because no export replaces them.

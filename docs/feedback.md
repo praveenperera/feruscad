@@ -39,7 +39,7 @@ into the opening. Measure the straight section between them. A plate thinner
 than 1.6 mm is refused, as it leaves less than 1 mm of straight wall.
 
 Print the coupon the way it was built. Its holes, slots and peg then stand
-upright, and the sheet says so. It tells nothing about sideways holes.
+upright, and the sheet records that. It gives no information about sideways holes.
 
 ## Record a physical print
 
@@ -57,20 +57,20 @@ first coupon of a setup and a later print:
 allowance already in it. Enter only a caliper reading in `actual_mm`, read to
 0.01 mm. Sizes must be finite and positive.
 
-**The prediction.** Write `"Uncalibrated"` when nothing was known before the
-print, as for a first coupon. Otherwise keep the estimate from before the
-print and say where it came from. In Rust,
+**The prediction.** Write `"Uncalibrated"` when there was no earlier data
+for the print, as for a first coupon. Otherwise keep the estimate from before the
+print and record its source. In Rust,
 `target.measured(PriorPrediction::Uncalibrated, Reading::try_from(5.92)?, Some(FitResult::TooTight))`
 copies the name, kind and target for you.
 
-**The orientation.** Every kind but `Height` says how the feature stood on
+**The orientation.** Every kind except `Height` records how the feature stood on
 the bed: `"Upright"`, `"Sideways"`, or `{"Leaning":45}` in whole degrees from
-upright. Go by the axis of a hole, peg or thread, and by the walls of a slot,
+upright. Use the axis of a hole, peg or thread, and the walls of a slot,
 gap or width. The top of a sideways hole can sag, so always measure one across
 its smallest diameter.
 
-**The setup.** `flow_percent` and `temperature_c` may be left out, but a run
-without them cannot be used for a calibration. `Printer::digest` gives a text
+**The setup.** `flow_percent` and `temperature_c` are optional, but a run
+without them cannot be used for a calibration. `Printer::digest` returns a string
 for `profile_digest` that changes with any value or the name of the printer
 profile. It covers no slicer settings. Name the print preset in `slicer`, and
 use a new name when you change the preset, such as its speed or its hole
@@ -91,18 +91,18 @@ refuses one without flow or temperature. Then call
 These rules decide what counts:
 
 - All setup fields, the kind and the orientation must match
-- Runs with an unrecorded flow or temperature are left out, as nothing shows
+- Runs with an unrecorded flow or temperature are excluded, because nothing shows
   that they match
-- `Failed` runs are left out for any failure mode, as a fused or lifted
-  feature says nothing about the usual size. `Worked` and `Partial` runs count
-- Runs of different models and revisions are used together, as the error is
-  taken to belong to the setup. If one model behaves differently, calibrate
+- `Failed` runs are excluded for any failure mode, because a fused or lifted
+  feature does not represent the usual size. `Worked` and `Partial` runs count
+- Runs of different models and revisions are used together, because the error is
+  assumed to belong to the setup. If one model behaves differently, calibrate
   from a log with only its runs
 
 Each status has `counts` with the `worked` and `partial` runs in the fit and
-the `failed` and `unrecorded` runs that were left out. `failed` counts every
-failed print of the setup, also without a matching reading. A calibration only
-describes prints that do not fail, so look at that number too.
+the `failed` and `unrecorded` runs that were excluded. `failed` counts every
+failed print of the setup, even without a matching reading. A calibration only
+describes prints that do not fail, so check that number too.
 
 - No usable runs give `Uncalibrated`. One or two give `InsufficientSamples`.
 - From three runs, `Calibrated(summary)` gives each run equal weight. Bias is
@@ -114,10 +114,10 @@ describes prints that do not fail, so look at that number too.
   bias, and 0.01 mm. Calipers round each reading by up to 0.005 mm, so equal
   readings do not make the size exact. The lower limit stops at zero. Future
   prints can fall outside the interval.
-- `summary.measured_range()` has the smallest and largest nominal size with a
+- `summary.measured_range()` returns the smallest and largest nominal size with a
   reading. `predict` refuses a size outside of it with
   `Unpredictable::OutsideMeasuredRange`. Print a coupon near the size you need.
-- `summary.models()` and `summary.revisions()` say how many different designs
+- `summary.models()` and `summary.revisions()` return how many different designs
   the runs come from.
 
 With at least four usable runs, `validate_calibration(&log, &setup, kind)`
@@ -136,8 +136,8 @@ returns `None`.
 
 ## Correct the next part
 
-A bias and an allowance have opposite signs. The bias is what the printer does
-to a drawn size, and the allowance is what you add to make up for it. If
+A bias and an allowance have opposite signs. The bias is the deviation that the printer
+adds to a drawn size, and the allowance is what you add to compensate for it. If
 upright holes have a bias of −0.18 mm, a hole drawn at 6.18 mm should measure
 6 mm. As a profile that is `hole_allowance_mm: 0.18`, or in Rust
 `printer.with_hole_allowance(mm(-summary.bias_mm()))?`.

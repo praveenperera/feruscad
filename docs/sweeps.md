@@ -1,7 +1,7 @@
 # Sweeps, lofts and leaning walls
 
-A drawing that moves along a path gives a handle, a hose or a duct. Between drawings on planes a loft goes from one outline to the next. Walls
-that lean come from `extrude_shaped`, `punch` and `draft`.
+Sweeping a drawing along a path makes a handle, a hose or a duct. A loft blends between drawings on planes. For slanted walls,
+use `extrude_shaped`, `punch` and `draft`.
 
 ```rust
 use feruscad::{
@@ -19,12 +19,12 @@ fn main() -> feruscad::Result<()> {
     let handle = bar.sweep(&Wire::bent(&corners, mm(12.0))?, &SweepOptions::default())?;
     assert_eq!(handle.bounds().low().z, mm(0.0));
 
-    // a bend that is too tight is refused, and the fault says where, and which radius works
+    // a bend that is too tight is refused, and the fault has the position and a radius that works
     let fault = bar.sweep(&Wire::bent(&corners, mm(4.0))?, &SweepOptions::default()).unwrap_err();
     assert_eq!(fault.code, FaultCode::BendTooTight);
     assert!(fault.place.is_some() && fault.required.is_some());
 
-    // a duct with a wall of 1.2 mm that goes from a square to a round hose
+    // a duct with a wall of 1.2 mm from a square opening to a round hose
     let stops = [
         DrawingAt { part: 0.0, drawing: Loop::rectangle(mm(40.0), mm(40.0))?.drawing() },
         DrawingAt { part: 1.0, drawing: Loop::circle(mm(16.0))?.drawing() },
@@ -34,7 +34,7 @@ fn main() -> feruscad::Result<()> {
     let duct = Solid::sweep_between(&stops, &way, SweepChange::Eased, &tube)?;
     assert!(duct.volume().in_mm3() < 25_000.0);
 
-    // a foot with a square bottom and a round top
+    // a foot with a square base and a round top
     let sections = [
         (Loop::rectangle(mm(30.0), mm(30.0))?.drawing(), level(0.0)?),
         (Loop::circle(mm(8.0))?.drawing(), level(12.0)?),
@@ -42,14 +42,14 @@ fn main() -> feruscad::Result<()> {
     let foot = Solid::loft(&sections, &LoftOptions::default())?;
     assert_eq!(foot.bounds().size().z, mm(12.0));
 
-    // a tee with one passage and a round of 3 mm in its crotch
+    // a tee with one continuous passage and a 3 mm fillet at the junction
     let run = Wire::lines(&[at(-30.0, 0.0, 0.0), at(30.0, 0.0, 0.0)])?;
     let branch = Wire::lines(&[Point3::ORIGIN, at(0.0, 0.0, 25.0)])?;
     let arms = [PipeArm { path: run, bore: mm(10.0) }, PipeArm { path: branch, bore: mm(6.0) }];
     let tee = Solid::rounded_pipe(&arms, mm(1.5), mm(3.0))?;
     assert_eq!(tee.topology()?.find_faces(&faces().flat())?.len(), 3);
 
-    // a tray whose walls lean by 5 degrees, inside and out
+    // a tray whose walls lean by 5 degrees, inside and outside
     let plan = Loop::rounded_rectangle(mm(60.0), mm(40.0), mm(6.0))?.drawing();
     let lean = ExtrudeOptions { taper: degrees(-5.0), ..ExtrudeOptions::default() };
     let block = plan.extrude_shaped(Plane::ground(), mm(20.0), &lean)?;
@@ -57,7 +57,7 @@ fn main() -> feruscad::Result<()> {
     let tray = block.punch(&plan, level(20.0)?, &hollow)?;
     assert!(tray.volume() < block.volume() * 0.25);
 
-    // a post that ends on whatever is over it
+    // a post that ends at the surface above it
     let roof = Solid::cylinder(mm(30.0), mm(80.0), at(0.0, 0.0, 0.0))?;
     let roof = roof.moved(feruscad::Move::turn(degrees(90.0), Direction::X))?.moved(at(0.0, 40.0, 60.0))?;
     let post = Loop::circle(mm(4.0))?.drawing().extrude_to(Plane::ground(), &roof, mm(0.2))?;
@@ -68,33 +68,33 @@ fn main() -> feruscad::Result<()> {
 
 ## Paths
 
-- A `Wire` is the path. `bent` puts an arc at every corner, as a tube is bent. `helix` climbs around an axis, `through` is a smooth curve,
-  and `along` takes the places that a function gives. `Path::on` lays a drawn path on a plane, and `joined` makes one path from several
-- The origin of the drawing runs on the path. `up` says where its y points at the start, and `SweepFrame` how it turns from there:
-  `Steady` for pipes and handles, `Upright` for ramps and rails that must not tip
-- `SweepTwist` turns it on top of that, and `SweepSize` lets it grow, by factors or until it touches other paths
-- A sharp corner of the path gets a miter. A closed path gives a ring without ends
-- Beside a sharp corner an outline that twists or changes its size needs some room to turn into the miter, about as much as the miter
-  reaches. It is refused where a corner has less. `bent` puts an arc there, which needs none
-- A drawing with several areas is refused. Sweep each area on its own and join the solids
+- A `Wire` is the path. `bent` puts an arc at every corner, like a bent tube. `helix` climbs around an axis, `through` is a smooth curve,
+  and `along` takes the points returned by a function. `Path::on` places a drawn path on a plane, and `joined` makes one path from several
+- The origin of the drawing follows the path. `up` sets where its y axis points at the start, and `SweepFrame` how it rotates from there:
+  `Steady` for pipes and handles, `Upright` for ramps and rails that must stay level
+- `SweepTwist` adds rotation, and `SweepSize` scales the drawing, by factors or until it touches other paths
+- A sharp corner of the path gets a miter. A closed path produces a ring without ends
+- Next to a sharp corner, an outline that twists or changes its size needs some length to turn into the miter, about as much as the miter
+  extends. The sweep is refused where a corner has less. `bent` puts an arc there, which needs none
+- A drawing with several areas is refused. Sweep each area separately and join the solids
 
 ## Tubes and pipes
 
-- `SweepWall::Inside` takes the outline as the outside of a tube, and `Outside` as its passage. The wall is measured square to the surface
-- `Solid::pipe` joins arms, and leaves one passage through all of them. An arm has to start inside of another one, or end with it.
-  `rounded_pipe` also rounds the crotches
+- `SweepWall::Inside` treats the outline as the outside of a tube, and `Outside` as its passage. The wall is measured perpendicular to the surface
+- `Solid::pipe` joins arms, and leaves one passage through all of them. An arm must start inside another one, or end with it.
+  `rounded_pipe` also rounds the junctions
 
 ## Leaning walls and lofts
 
-- `extrude_shaped` twists, scales and leans a prism, and `extrude_beveled` takes the edges off both ends
-- `punch` cuts a drawing into a part, with walls that lean by `draft`. The hole gets narrower on the way down, or wider for a negative angle
-- `draft` tilts faces that are there, for a mold. They turn around the line where they meet the neutral plane, and keep their names
-- `Solid::loft` goes through drawings on planes, such as `Plane::level(mm(25.0))`, with straight walls unless you ask for smooth ones. It
-  finds which corners belong together. Smooth walls may swell past the outlines by as much as you allow, and are refused
+- `extrude_shaped` twists, scales and tapers a prism, and `extrude_beveled` bevels the edges at both ends
+- `punch` cuts a drawing into a part, with walls tapered by `draft`. The hole gets narrower toward the bottom, or wider for a negative angle
+- `draft` tilts existing faces, for a mold. They rotate around the line where they meet the neutral plane, and keep their names
+- `Solid::loft` goes through drawings on planes, such as `Plane::level(mm(25.0))`, with straight walls by default and smooth ones on request. It
+  determines which corners correspond. Smooth walls can bulge past the outlines by the amount you allow, and are refused
   beyond that. [surfaces.md](surfaces.md) has lofts that follow guides
 
 ## Around and between solids
 
-- `Solid::hull` is the smallest solid without dents around several others, and `grown_by` what one covers while it moves through another
-- `Solid::polyhedron` takes points and flat faces, and `halved` cuts along a plane and gives both sides
-- `split_lap` cuts a wall in two, flat or bent, and leaves a tongue on one piece to glue the other one on
+- `Solid::hull` is the convex hull of several solids, and `grown_by` the volume that one covers while it moves through another
+- `Solid::polyhedron` takes points and flat faces, and `halved` cuts along a plane and returns both sides
+- `split_lap` cuts a flat or bent wall in two, and leaves a tongue on one piece to glue the other one onto

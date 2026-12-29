@@ -1,50 +1,50 @@
 # Limits
 
-What a printer can do, and what FerusCAD does not know. **The checks look at the shape only.** A part that passes them can still break, or
-not do its job.
+What a printer can do, and what FerusCAD cannot check. **The checks analyze geometry only.** A part that passes them can still break or
+fail at its job.
 
 ## What no check tells you
 
-| Nobody warns you | What to do |
+| Not checked | What to do |
 | --- | --- |
-| A part, a hook or a clip is too weak | Print it, and load it with care. Parts split most easily between two layers, so let the load run along the layers |
+| A part, a hook or a clip is too weak | Print it, and load it carefully. Parts split most easily between two layers, so orient the part to carry the load along the layers |
 | A clip does not bend far enough, or breaks | Print the clip alone first |
 | A spring is too soft or too stiff | Print it and try |
 | A hinge, a slide or a lid jams on its way | Add a `motion` (`keeps_clear`), `slide`, `turn`, or `mechanism` check along the travel path; static `clearance` checks only the modeled pose, and no check tests friction, torque, or flex |
-| A floor or a lid is too thin | At least 0.8 mm. A floor of 0.1 mm passes every check, so look at the cut in the picture |
+| A floor or a lid is too thin | Use at least 0.8 mm. A floor of 0.1 mm passes every check, so look at the section view in the picture |
 | A hole is in the wrong place, or missing | Compare the volume, and look at the picture |
-| A cutter ended just below the surface | Let it stick out by 1 mm. The skin that stays is as thin as you left it, and passes |
-| A screw, a bearing or a motor has no room | Add it as a [reference part](reference-parts.md), and `overlap` finds what is in its way |
-| The plastic gets soft in a hot car | Choose another material |
+| A cutter ended just below the surface | Extend it 1 mm past the surface. The check passes a skin of any thickness that is left behind |
+| A screw, a bearing or a motor has no room | Add it as a [reference part](reference-parts.md), and `overlap` finds what blocks it |
+| The plastic softens in a hot car | Choose another material |
 
-As far as we know, nobody has printed a part that FerusCAD made yet. The numbers on this page come from the program, or are common rules
+As far as we know, nobody has printed a part made with FerusCAD yet. The numbers on this page come from the program, or are common rules
 where the page says so.
 
 ## What the checks warn about
 
-For a nozzle of 0.4 mm. A warning does not stop the export, and stands in a line that starts with `warns`:
+These values are for a 0.4 mm nozzle. A warning does not stop the export. It appears on a line that starts with `warns`:
 
-| | From where on | What to do |
+| | Threshold | What to do |
 | --- | --- | --- |
-| `overhang` | More than 1 mm2 of a part looks down, is within 40 degrees of level, and is none of the short places below | [The table below](#does-it-need-supports) |
-| `mid-air` | An edge or a tip starts with nothing below it | Turn the part, connect it with a slope, or ask for supports |
-| `body-width` | A wall or a stroke of a letter is narrower than 0.5 mm, or 0.55 mm on the bed, seen from above | Make it wider. A wall that carries something needs 1.2 mm or more |
-| `foot` | A part is tall for what it stands on, see below | Lay it down with `print:`, or give it `brim: .Width(5mm)` |
-| `foot` | The weight of a part higher than 25 mm is not over its foot | Turn it, or use the brim that the warning names |
-| `hollows` | A hollow is closed on all sides | Cut an opening, or leave it when nothing has to come out |
+| `overhang` | More than 1 mm2 of downward-facing area is within 40 degrees of horizontal, and is not one of the short spans below | [The table below](#does-it-need-supports) |
+| `mid-air` | An edge or a tip starts with nothing below it | Rotate the part, connect it with a slope, or add supports |
+| `body-width` | A wall or a letter stroke is narrower than 0.5 mm, or 0.55 mm on the bed, seen from above | Make it wider. A load-carrying wall needs 1.2 mm or more |
+| `foot` | A part is tall relative to its footprint, see below | Lay it down with `print:`, or give it `brim: .Width(5mm)` |
+| `foot` | The center of mass of a part taller than 25 mm is not above its footprint | Rotate it, or use the brim that the warning names |
+| `hollows` | A cavity is closed on all sides | Cut an opening, or leave it if nothing has to come out |
 
-A part of 25 mm height needs a foot about 5 mm wide, one of 50 mm a foot of 10 mm, and one of 130 mm a foot of 15 mm.
+A part 25 mm tall needs a footprint about 5 mm wide, one of 50 mm needs 10 mm, and one of 130 mm needs 15 mm.
 
 These stop the export:
 
 | | What it means |
 | --- | --- |
-| `bodies` | The part falls into pieces |
-| `contact` | Less than 10 mm2 of the part lies on the bed. Turn it onto a flat side |
-| `overlap` | Two parts are in the same place |
-| `clearance` | The gap between two parts is more than 0.02 mm away from what you asked for |
-| `tolerance-stack` | A gap, an axis or a step may leave its limits over [the tolerances that you gave](tolerance.md), or nothing proves that it stays |
-| `bed` | The part is larger than the bed. It has to lie along the sides of the bed, so a long bar that would fit from corner to corner is refused too. [Cut it into pieces](recipes.md#longer-than-the-bed) |
+| `bodies` | The part is in separate pieces |
+| `contact` | Less than 10 mm2 of the part touches the bed. Turn it onto a flat side |
+| `overlap` | Two parts occupy the same space |
+| `clearance` | The gap between two parts differs by more than 0.02 mm from the gap you asked for |
+| `tolerance-stack` | A gap, an axis or a step can exceed its limits over [the tolerances that you gave](tolerance.md), or it cannot be proven to stay within them |
+| `bed` | The part is larger than the bed. It must fit parallel to the sides of the bed, so a long bar that would only fit diagonally is refused too. [Cut it into pieces](recipes.md#longer-than-the-bed) |
 
 ## Wall width
 
@@ -79,7 +79,7 @@ make up for a long section that opens too slowly. A blade that widens by 0.15 mm
 
 The tip ends where it first reaches the width limit. A narrow neck behind the wide part still counts.
 A thin bridge between two blocks counts even if it widens steadily from one block to the other.
-Seen from above, the width of a tip is the distance between its two sides. Its own end takes nothing from that, but
+Seen from above, the width of a tip is the distance between its two sides. Its end does not reduce that width, but
 holes, slots and notches behind the end do.
 
 A foot that leans by a fraction of a degree still stands on the bed. It counts where it is wider than 20% of the limit
@@ -98,7 +98,7 @@ its ends are not clear. Check the wall and the letters in the slicer.
 
 Mesh checks and direct face counts can cover all discrete cases in the represented mesh. Size, gaps and continuous slide or turn
 checks use geometric or numerical bounds within their documented tolerances. The support classifier, bridge reach, mid-air starts
-and the `body-width` check use finite probes. A failed packing attempt says what the layouts the packer tried could fit. The separate optional thinnest-wall summary searches all wall candidates in the modeled
+and the `body-width` check use finite probes. A failed packing attempt reports what fits in the layouts that the packer tried. The separate optional thinnest-wall summary searches all wall candidates in the modeled
 solid. If it runs out of time, it reports no measurement. A path supplied as a function is sampled, even when clearance is bounded
 on the interpolation. `check --ends` samples the input space.
 
@@ -107,29 +107,29 @@ does not supply evidence that the physical printer has that bed size or makes th
 
 ## Does it need supports?
 
-These places print without supports, and `overhang` does not warn about them:
+These features print without supports, and `overhang` does not warn about them:
 
 - A flat roof between two walls that are up to 20 mm apart
-- A ledge that is held at one side and reaches 0.6 mm out, or 1 mm when it is no longer than 10 mm
-- A round hole from the side, up to about 8.5 mm wide
-- A round edge on the bed, up to 2 mm radius
+- A ledge supported on one side that extends 0.6 mm, or 1 mm if it is no longer than 10 mm
+- A horizontal round hole up to about 8.5 mm in diameter
+- A rounded bottom edge with a radius up to 2 mm
 
-For all others, the first row that fits says what to do. **These are common rules for PLA and a nozzle of 0.4 mm, and no tests of this
-project:**
+For everything else, use the first row that matches. **These are common rules for PLA and a 0.4 mm nozzle. This project has not
+tested them:**
 
-| What hangs | What it needs |
+| Overhang | What it needs |
 | --- | --- |
-| A round hole from the side, up to 20 mm wide | Nothing, if a rough top is fine. Otherwise [a roof of 45 degrees](recipes.md#a-large-hole-from-the-side) |
-| A round hole from the side, wider than 20 mm | A roof of 45 degrees, or supports |
-| A round edge on the bed, up to 5 mm radius | Nothing, but its lowest part gets rough. A bevel of 45 degrees stays clean |
-| A round edge on the bed, more than 5 mm radius | A bevel of 45 degrees below it, or supports |
-| A ledge that is held at one side, up to 3 mm wide, such as the hook of a clip | A slope of 45 degrees below it |
-| The same, wider than 3 mm | A slope of 45 degrees, another way up, or supports |
-| A flat roof that is longer than 20 mm from wall to wall | Supports, or another way up |
-| The ceiling of a closed hollow | An opening, since supports cannot be taken out. Or make the ceiling a cone |
+| A horizontal round hole up to 20 mm in diameter | Nothing, if a rough top is acceptable. Otherwise [a roof of 45 degrees](recipes.md#a-large-hole-from-the-side) |
+| A horizontal round hole larger than 20 mm | A roof of 45 degrees, or supports |
+| A rounded bottom edge with a radius up to 5 mm | Nothing, but its lowest part prints rough. A 45-degree bevel prints cleanly |
+| A rounded bottom edge with a radius above 5 mm | A 45-degree bevel below it, or supports |
+| A ledge supported on one side, up to 3 mm wide, such as the hook of a clip | A slope of 45 degrees below it |
+| The same, wider than 3 mm | A slope of 45 degrees, another orientation, or supports |
+| A flat roof that spans more than 20 mm from wall to wall | Supports, or another orientation |
+| The ceiling of a closed cavity | An opening, since supports cannot be removed. Or make the ceiling a cone |
 
-When a place is fine as it is, say so in the model. `part("jar", jar, most_reach: 2mm)?` takes what reaches up to 2 mm out from the wall that
-holds it, where a flat roof between two walls counts with half its length. `most_overhang: 60mm2` takes so much area. **Anything larger
+If an overhang is acceptable, declare it in the model. `part("jar", jar, most_reach: 2mm)?` accepts overhangs that extend up to 2 mm from the
+supporting wall, where a flat roof between two walls counts with half its span. `most_overhang: 60mm2` accepts that much area. **Anything larger
 then stops the export.** For supports, write `supports: .Everywhere`.
 
 ## Checks over input ranges
@@ -146,18 +146,19 @@ External file contents are held at the declared defaults when checking ranges.
 
 ## What the program cannot do
 
-- **Curves are flat pieces.** They stay within 0.01 mm of the true curve on a cylinder or a cone, up to 0.02 mm on a ball or a ring,
-  which curves both ways, and further off at rounded corners. So a round part has slightly less volume than the formula says, and no
-  setting makes the pieces finer
-- **Rounds need room.** `fillet` and `chamfer` refuse a size that does not fit. Choose all edges that meet at a corner in one step, since a
+- **Curves are made of flat facets.** They stay within 0.01 mm of the true curve on a cylinder or a cone, up to 0.02 mm on a sphere or a torus,
+  which curve in two directions, and deviate more at rounded corners. A round part therefore has slightly less volume than the formula gives, and no
+  setting makes the facets finer
+- **Rounds need room.** `fillet` and `chamfer` refuse a size that does not fit. Select all edges that meet at a corner in one step, since a
   second round across the first one is often refused
-- **`shell` refuses some shapes.** `any_shell` tries it too, and then builds the wall on a grid. Its `.way` says how far off that is
+- **`shell` refuses some shapes.** `any_shell` tries the exact method too, and then builds the wall on a grid. Its `.way` gives the error of the grid
 - **Joint geometry is modeled explicitly.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel and assembly paths, but do not model friction, holding torque, or snap-clip deflection
-- **The program stops a model** that builds for more than 120 seconds, makes a solid of more than 4 million triangles or needs more than
-  4 GB of memory. The error says which limit it was
-- **A design has at most 36 plates**, since OrcaSlicer opens no more in one file
+- **Limits stop a model** that builds for more than 120 seconds, creates a solid of more than 4 million triangles or needs more than
+  4 GB of memory. The error names the limit
+- **A design has at most 36 plates**, because OrcaSlicer cannot open more in one file
 
-Gaps, holes and the bed are guesses until you [measure your printer](start.md#measure-your-printer).
+Gaps, holes and the bed size are estimates until you [measure your printer](start.md#measure-your-printer).
+
 ## Optimization limits
 
 The optimizer samples continuous quantities and large integer ranges. A narrow feasible region can

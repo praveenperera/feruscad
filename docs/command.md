@@ -1,44 +1,44 @@
 # The command
 
-Every command and what it is for. `feruscad check --help` lists the options of one.
+This page covers every command. `feruscad check --help` lists the options of one command.
 
 ```sh
-feruscad demo                                                       # a finished example: a model, its checks, its files and its viewer
-feruscad init --printer bambu-p1s                                   # printer.json, and a first model if the folder has none
-feruscad list models/starter.fcad                                    # its sizes, with defaults, ranges and what they are for
-feruscad check models/starter.fcad width=80mm                       # check, build, and look at what it has to hold
-feruscad check models/starter.fcad --file sizes.json                # sizes from a file
-feruscad check models/starter.fcad --ends                           # also with the sizes at the ends of their ranges
+feruscad demo                                                       # create, check and export a finished example, then open its viewer
+feruscad init --printer bambu-p1s                                   # write printer.json, and a starter model if the folder has none
+feruscad list models/starter.fcad                                    # list its inputs with defaults, ranges and descriptions
+feruscad check models/starter.fcad width=80mm                       # build the model and run its checks
+feruscad check models/starter.fcad --file sizes.json                # read sizes from a file
+feruscad check models/starter.fcad --ends                           # also test the ends of every input range
 feruscad test blocks.fcad                                           # run the examples from the language guide
 feruscad check models/starter.fcad --all-sizes --seconds 30         # check declared ranges within a shared time budget
-feruscad export models/starter.fcad width=80mm --out out/starter    # the same, then write the files
+feruscad export models/starter.fcad width=80mm --out out/starter    # run the checks, then write the files
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
 feruscad check-toolpath plate.gcode --expect checks.json --support  # check sliced features and access to support
 feruscad optimize models/starter.fcad --goal mass --orientations    # find a lighter verified design within a budget
-feruscad ready models/starter.fcad                                   # everything before a print, with OrcaSlicer. Only then the files
-feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
-feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242, for a program that asks for it
-feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with sketches and features to change
-feruscad export models/starter.fcad --history starter.json           # also the steps, sketches and faces as JSON, for another program
-feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file of it, for a web page, a phone or a renderer
+feruscad ready models/starter.fcad                                   # all pre-print checks including OrcaSlicer, then write the files
+feruscad export models/starter.fcad --step starter.step               # also a STEP file of the assembled object, for a CAD program
+feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242
+feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with editable sketches and features
+feruscad export models/starter.fcad --history starter.json           # also the steps, sketches and faces as JSON
+feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file, for a web page, a phone or a renderer
 feruscad export plate.fcad --dxf plate.dxf --svg plate.svg            # also flat drawings, for a laser cutter or a router
-feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
+feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, for feruscad-check to verify
 feruscad certify-motion request.json > proof.json                   # prove a JSON motion path or contact, as JSON for feruscad-check
 feruscad export models/starter.fcad --viewer-only                    # only viewer.html and report.json, for a quick look
-feruscad look models/starter.fcad --view front --cut y=0            # a picture, for a look between two checks
-feruscad calls Solid                                                # what makes a Solid and what works on one
-feruscad explain open_path                                          # what a code in an error means, with an example
-feruscad listing motor.step                                         # what is in a STEP file: bodies, sizes, holes, shafts
+feruscad look models/starter.fcad --view front --cut y=0            # render a picture without running checks
+feruscad calls Solid                                                # constructors and methods of Solid
+feruscad explain open_path                                          # explain an error code, with an example
+feruscad listing motor.step                                         # list the bodies, sizes, holes and shafts in a STEP file
 feruscad formats                                                    # supported file conversions
 feruscad inspect motor.step                                         # available and missing parts and their selection IDs
-feruscad convert motor.step --to glb                                 # a scene with placed copies and shared meshes
+feruscad convert motor.step --to glb                                 # convert to a scene with placed copies and shared meshes
 feruscad measure out/starter/parts/lid.stl                           # size, volume, thinnest wall and narrowest gap of a file
-feruscad new cable-clip                                             # cable-clip.fcad, a box with a lid to start from
-feruscad calibrate rod=4.98mm                                       # the plate that measures your printer, for a printer.json
-feruscad guide round edges                                          # the section of these pages about a task, a call or an error
+feruscad new cable-clip                                             # create cable-clip.fcad, a starter box with a lid
+feruscad calibrate rod=4.98mm                                       # export the calibration plate that measures your printer
+feruscad guide round edges                                          # search these docs for a task, a call or an error
 feruscad fmt models/starter.fcad                                    # format in place
-feruscad notices                                                    # whose work is in the program, with its licences
+feruscad notices                                                    # third-party software in the program, with its licences
 ```
 
 ## Inspect and convert CAD files
@@ -311,56 +311,55 @@ or conversion, 2 for a file or argument error and 3 for an internal failure.
 
 ## A finished example
 
-`demo` writes [tube-clamp.fcad](../models/tube-clamp.fcad), a clamp of two halves, into a new folder for temporary files or into `--to FOLDER`.
-It checks and exports the model as any other, with a STEP file beside it, and opens `viewer.html` in the browser. With `--no-open` or
-`--json`, in a pipe, over SSH, in CI and without a screen it opens nothing. It runs again in the same folder, and never replaces a
-`tube-clamp.fcad` that somebody changed.
+`demo` writes [tube-clamp.fcad](../models/tube-clamp.fcad), a two-part tube clamp, into a new temporary folder or into `--to FOLDER`.
+It checks and exports the model like any other, adds a STEP file, and opens `viewer.html` in the browser. It does not open the browser with
+`--no-open` or `--json`, in a pipe, over SSH, in CI or on a machine without a display. You can run it again in the same folder. It never
+replaces a `tube-clamp.fcad` that has been modified.
 
 The JSON has `ok`, `folder`, `model`, `viewer`, `opened`, `out`, `files`, `step`, `pieces`, `counts`, `build_ms`, `verify_ms` and `problems`.
-If a check fails, as with a `printer.json` in the folder whose bed is too small, the answer is that of `export`.
+If a check fails, for example because a `printer.json` in the folder has a smaller bed, the output is the same as for `export`.
 
 ## A folder for a printer
 
-`init [FOLDER]` writes `printer.json`, and `starter.fcad`, a box with a lid, if the folder has no `.fcad` file. `--printer-only` leaves the
-model out. Without a folder it is the one where you are, and one that is not there is made. `--printer` takes one of the printers that
-`init --list` shows, and [printers.md](printers.md#start-from-a-known-printer) says what a preset knows and what it does not.
+`init [FOLDER]` writes `printer.json`. If the folder has no `.fcad` file it also writes `starter.fcad`, a box with a lid; `--printer-only`
+skips this model. `FOLDER` defaults to the current directory and is created if it does not exist. `--printer` takes one of the printers
+listed by `init --list`, and [printers.md](printers.md#start-from-a-known-printer) explains what a preset includes and what it leaves out.
 
-Nothing of yours is replaced. A `printer.json` that is there stays, unless `init` wrote it and nobody has changed it since: then
-`--printer` puts another preset in its place.
+`init` does not overwrite your files. It keeps an existing `printer.json`, unless `init` wrote that file and it is unmodified. In that case
+`--printer` replaces it with the new preset.
 
-The JSON has `ok`, `folder`, `printer`, `model`, `next` and `problems`. `state` of `printer` is `written`, `replaced` or `kept`, and that of
-`model` is `written`, `kept` or `left_out`. `preset` is `null` when another profile stays than the one that you named. `unmeasured` lists required
-and supplied settings without measurements, and `next` has the commands to go on with. `init --list --json` has `presets`, each with
+The JSON has `ok`, `folder`, `printer`, `model`, `next` and `problems`. `state` of `printer` is `written`, `replaced` or `kept`, and `state` of
+`model` is `written`, `kept` or `left_out`. `preset` is `null` when an existing profile was kept instead of the preset you named. `unmeasured` lists
+required and supplied settings without measurements, and `next` lists suggested next commands. `init --list --json` has `presets`, each with
 `preset`, `name`, `bed_mm`, `nozzle_mm`, `first_layer_mm`, `bed_source`, `nozzle_source`, `first_layer_source` and `note`.
 
 ## The printer
 
-The command uses `printer.json` beside the model when present. `--printer FILE` names another one, which wins.
-The first line of the answer names the printer in use, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model` or `defaults`,
-beside `file` and `name`. Each entry in `printer.values` gives its [source](printers.md#where-each-value-comes-from) in `from`. A bare number counts as an estimate. `--bed-margin 15` keeps 15 mm free along each edge of the bed in place of the
-[margin of the profile](printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` has the one in use. A profile that is there and cannot be read is an error, so a part never comes out for the defaults in silence.
+The command uses `printer.json` in the model's folder when present. `--printer FILE` overrides it with another profile.
+The first line of the output names the active printer, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model` or `defaults`,
+next to `file` and `name`. Each entry in `printer.values` gives its [source](printers.md#where-each-value-comes-from) in `from`. A bare number counts as an estimate. `--bed-margin 15` keeps 15 mm free along each edge of the bed, overriding the
+[margin of the profile](printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` reports the margin in use. A profile that exists but cannot be read is an error; the command never falls back to the defaults silently.
 
-`calibrate` writes the [plate that measures a printer](printers.md#print-the-calibration-plate) into `out/calibration`, with the checks,
-the JSON and the exit codes of `export`. It takes `rod`, `--out`, `--anew`, `--seconds` and `--printer`. It looks for no `printer.json`, as it is
-there to find one out.
+`calibrate` writes the [plate that measures a printer](printers.md#print-the-calibration-plate) into `out/calibration`, with the same checks,
+JSON and exit codes as `export`. It takes `rod`, `--out`, `--anew`, `--seconds` and `--printer`. It ignores any `printer.json`, because its
+purpose is to measure those values.
 
 ## Sizes and variants
 
-`list` shows each input, and below them the [rules between them](language.md#rules-between-inputs) that say which sizes go together.
+`list` shows each input, followed by the [rules between them](language.md#rules-between-inputs) that restrict which sizes can be combined.
 
 `list --json` has `ok`, `file`, `about`, `inputs`, `rules` and `problems`. Each input has `name`, `doc`, `type`, `default`, `range` with both ends or
 `null`, and `choices`. Each rule has its `text`, its `reason` or `null`, the names of the `inputs` that it reads, and its `span`. `inputs` and `rules` of
 `check --json` and `export --json` are the same lists.
 
-Sizes that break a rule are refused before anything is built, with the error `broken_rule` and exit code 1. In the JSON `broken_rules` has each of these
-rules in the shape of `rules`, and `values` with the `name` and the `value` of all that it read. It is empty when none is broken.
+Sizes that break a rule are refused before anything is built, with the error `broken_rule` and exit code 1. In the JSON, `broken_rules` lists each
+broken rule with the same fields as `rules`, plus `values` with the `name` and the `value` of every input it read. It is empty when no rule is broken.
 
-`--file VALUES.json` reads sizes from a file, as in `{"sizes": {"width": "80mm", "holes": 3, "post": false}}`. It is read as strictly as the
-command line: a name that the model lacks, a name that is there twice, a missing or wrong unit and a value outside of its range are errors,
-also where the command line has the same size. What stands on the command line wins. The answer names the file, in the JSON as
-`values_file`.
+`--file VALUES.json` reads sizes from a file, as in `{"sizes": {"width": "80mm", "holes": 3, "post": false}}`. The file is parsed as strictly as the
+command line: an unknown name, a duplicate name, a missing or wrong unit and a value outside its range are errors, even if the command line
+also sets that size. Values on the command line take precedence. The output names the file, and the JSON has it as `values_file`.
 
-One file can hold several sets of sizes. `sizes` goes for all of them:
+One file can hold several sets of sizes. `sizes` applies to all of them:
 
 ```json
 {
@@ -372,44 +371,43 @@ One file can hold several sets of sizes. `sizes` goes for all of them:
 }
 ```
 
-`check` and `export` then do each of them, and `--variant small` only this one. The files of a variant go into a folder of its name, as in
-`out/starter/small`. They are written together or not at all, so a variant that is refused holds the others back. `--ends` needs one
-`--variant`. In the JSON the answer of each stands in `variants`, in the shape that a single model has and with its name in `variant`,
-beside `ok`, `file`, `values_file` and `problems`.
+`check` and `export` then process every variant, or only one with `--variant small`. The files of a variant go into a folder with its name, as in
+`out/starter/small`. All variants are written together or not at all, so one refused variant blocks the others. `--ends` needs one
+`--variant`. In the JSON, `variants` has the result of each variant in the same structure as a single model, with its name in `variant`,
+next to `ok`, `file`, `values_file` and `problems`.
 
 ## Holes and bosses of a model
 
-`check --features` adds a list for each part: its holes with their diameter and depth, whether they go through, and a counterbore or a
-countersink, then slots, pockets, bosses and posts, and the thinnest wall between two faces with its place. A dimension of a drawing is
-compared with it at a glance. In the JSON `features` has the same as numbers, and it is `null` when nobody asked. The `shape` of a pocket
+`check --features` adds a list for each part: its holes with diameter, depth, whether they are through holes, and any counterbore or
+countersink, then slots, pockets, bosses and posts, and the thinnest wall between two faces with its position. Use it to compare the part
+with the dimensions on a drawing. In the JSON, `features` has the same data as numbers, or `null` without the option. The `shape` of a pocket
 or a post has `kind`, which is `regular` with `sides` and `across_mm`, `rectangle` with `width_mm` and `length_mm`, or `other` with `sides`
-and the size of the rectangle around it. `thinnest_wall` is `null` when no two faces lie across from each other. It is so too when the search
-took more than 15 seconds, and then `wall_problem` says so, as `problem` does for the features. The list says what is there and judges
-nothing. `measure --features` does it for a file, with rounds and chamfers too.
+and the size of its bounding rectangle. `thinnest_wall` is `null` when no two faces are opposite each other. It is also `null` when the search
+took more than 15 seconds, and `wall_problem` then says so, as `problem` does for the features. The list only reports what it finds and does
+not judge it. `measure --features` does the same for a file, and includes rounds and chamfers.
 
 ## Which size breaks a model
 
-When a step gives no shape and sizes differ from their defaults, the command tries each of them at its default, and says with which one the
-model works. In the JSON `blame` has `cause`, which is `one_size`, `together`, `the_model` or `unknown`, `sizes` and `text`. It is `null`
-when there is nothing to blame.
+When a step produces no shape and some sizes differ from their defaults, the command resets each of them to its default in turn and reports
+which one makes the model work. In the JSON, `blame` has `cause`, which is `one_size`, `together`, `the_model` or `unknown`, `sizes` and `text`. It
+is `null` when there is nothing to blame.
 
 ## The ends of the ranges
 
-`check --ends` builds the model with each size at both ends of its range, or in each of its choices, while the others stay as given. Then it
-puts ends together. All combinations would be too many, so it goes for all pairs of ends, which share their builds, within 40 builds or
-`--builds N`. The answer says how many of the pairs and of all combinations were built, and `--builds 0` moves only one size at a time.
+`check --ends` builds the model with each size at both ends of its range, or with each of its choices, while the other sizes stay as given. It
+then combines ends. Testing every combination would take too many builds, so it covers all pairs of ends, with several pairs per build, within
+40 builds or `--builds N`. The output says how many of the pairs and of all combinations were built. `--builds 0` changes only one size at a time.
 
-- An `ensure` or a `fault` of the model that ends a build there is an answer and no failure: `the model refuses it with crank=30mm: ..`. The
-  model knows that these sizes do not go together. The sizes as given have to hold
-- Sizes that a rule between the inputs does not allow are not built at all: `ruled out by input rule with wall=10mm: require diameter > 2 * wall`. They
-  count neither as built nor as sizes that hold, and the answer has their number. An end that a rule does not allow alone is still tried beside
-  other ends. If the rules allow no end at all, the check fails, as nothing is known about the ends
-- Everything else fails the check: a step that gives no shape, a requirement that does not hold or that nothing can tell, and a limit that
-  is used up
-- Of ends that go wrong together it names the fewest that it takes
-- A warning of several builds is told once, with the sizes where it is farthest from its limit
+- If an `ensure` or a `fault` of the model stops a build, that is a valid result and not a failure: `the model refuses it with crank=30mm: ..`. The
+  model has rejected that combination of sizes. The sizes as given must pass
+- Sizes that a rule between the inputs does not allow are not built: `ruled out by input rule with wall=10mm: require diameter > 2 * wall`. They
+  count neither as built nor as passing, and the output has their number. An end that a rule excludes by itself is still tried in combination
+  with other ends. If the rules exclude every end, the check fails, because nothing is known about the ends
+- Everything else fails the check: a step that produces no shape, a requirement that fails or cannot be decided, and an exhausted limit
+- When several ends fail in combination, the output names the smallest set that fails
+- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit
 
-In the JSON `ends` is `null` when nobody asked or the sizes as given do not hold, and else
+In the JSON, `ends` is `null` without the option or when the sizes as given do not pass. Otherwise it looks like this:
 
 ```text
 {"all_ruled_out": false,
@@ -420,14 +418,14 @@ In the JSON `ends` is `null` when nobody asked or the sizes as given do not hold
  "warnings": [{"id": "body-width:wall", "times": 3, "of": 9, "first": {"sizes": "as given", ..}, "worst": {"sizes": "wall=0.2mm", ..}}]}
 ```
 
-`result` is `holds`, `model_refuses`, `ruled_out` or `fails`, and beside it stands what a check has for its own build, from `problems` to `verify_ms`.
+`result` is `holds`, `model_refuses`, `ruled_out` or `fails`, next to the same fields that a check has for its own build, from `problems` to `verify_ms`.
 The range summary's `evidence` is `sampled` when it has completed samples and `none` when it has no result from the ends.
 A hold, model refusal, or established check failure gives a sample at those sizes. An inconclusive or interrupted build carries
 `none`. The build's `problems` and individual report answers give the details. Even trying every corner leaves sizes between those corners untested.
-`sets` has all sizes low, all high, and each combination that goes wrong or warns about something new. `warned_again` counts those that only
-repeat a warning. `ruled_out` counts the combinations that were looked at and that a rule does not allow, and `pairs_ruled_out` the pairs
-among them. `all_ruled_out` is true when no end could be built. A warning has `times`, the builds with it, `of` as many as came to a
-design, and `first` and `worst` with the answer there.
+`sets` has all sizes low, all high, and each combination that fails or produces a new warning. `warned_again` counts the combinations that only
+repeat a warning. `ruled_out` counts the combinations that were considered and that a rule excludes, and `pairs_ruled_out` the pairs
+among them. `all_ruled_out` is true when no end could be built. A warning has `times`, the number of builds with it, `of`, the number of builds that
+produced a design, and `first` and `worst` with the answers there.
 
 ## Slice a verified design
 
@@ -630,21 +628,21 @@ Exit code 0 means every region is proven or sampled. Exit code 1 means a region 
 
 ## What a check answers
 
-Both name every part with its size, place and volume, and for a split part each piece and pin with its size and plate, the way it prints. In
-the JSON `pieces` lists everything that prints.
+Both commands list every part with its size, position and volume. For a split part they also list each piece and pin, with its size and plate, in
+print orientation. In the JSON, `pieces` lists everything that prints.
 
-Behind the volume of each part stands its **rough solid mass**, and a line for `all parts` has both for the whole design:
+The volume of each part is followed by its **rough solid mass**, and the `all parts` line has both for the whole design:
 
 ```text
 all parts: solid volume 33.8cm3, rough solid mass 41.9g (100% solid, PLA 1.24g/cm3 assumed). It is no sliced print mass, ..
 ```
 
-That is what the shapes would weigh if they were full of plastic. Walls, infill, supports and a brim decide what a print weighs, so take that
-number from `slice` or from `ready`. The density comes from the plastic in the name of the filament, as PETG in `"White PETG"`: PLA, PETG,
-PCTG, ABS, ASA, HIPS, TPU, PC, PA or nylon, PP and PVA. Where a part has no filament or its name tells no plastic, PLA stands in and the line says
-`assumed`. Fibers, wood or metal in a filament are not counted. A limit that has to hold is `mass_at_most(part, limit, density)?`, with
-a density of your own. In the JSON each of `parts` has `rough_solid_mass_g`, and `solid` has `volume_mm3`, `rough_solid_mass_g`, `plastics`,
-`is_assumed` and `meaning`, or is `null` without a design.
+This is the mass of the shapes at 100% infill. The mass of a real print depends on walls, infill, supports and a brim, so take that
+number from `slice` or from `ready`. The density comes from the plastic in the name of the filament, such as PETG in `"White PETG"`: PLA, PETG,
+PCTG, ABS, ASA, HIPS, TPU, PC, PA or nylon, PP and PVA. If a part has no filament, or its name contains no known plastic, the command uses PLA and
+the line says `assumed`. Fiber, wood or metal content in a filament is not counted. To enforce a limit, use
+`mass_at_most(part, limit, density)?` with your own density. In the JSON, each of `parts` has `rough_solid_mass_g`, and `solid` has `volume_mm3`,
+`rough_solid_mass_g`, `plastics`, `is_assumed` and `meaning`, or is `null` without a design.
 
 A line that begins with `warns` flags something to look at before the print. The last line can say `ok, with 2 warnings, ..` and
 still exit 0. JSON marks warnings with `is_warning`. The `report.counts` fields are `holds`, `warnings` (holds with a warning),
@@ -657,49 +655,49 @@ and tolerances. A sampled hold applies to the sampled evidence. An explicit waiv
 For clearance with play, `play_evidence` also gives the gap, displacement and pose data for that verdict.
 The notes flag printer defaults that have not been measured.
 
-An answer about a tolerance stack also has `tolerance_stack`, in the JSON as in `report.json`, with the proven range, the share of
+The answer of a tolerance stack also has `tolerance_stack`, both in the JSON and in `report.json`, with the proven range, the contribution of
 each tolerance and the combination that fails. [Tolerances](tolerance.md#in-reportjson) lists its fields.
 
-An open answer keeps files from being written: change the model. Where the report says `not_supported`, nothing can tell
-yet, and `--except ID` goes on without that answer, as in `--except clearance:lid+box`. An ID that no requirement has is an error.
+An open answer blocks the export: change the model. Where the report says `not_supported`, FerusCAD cannot decide that
+check yet, and `--except ID` continues without it, as in `--except clearance:lid+box`. An ID that matches no requirement is an error.
 
 ## A picture without a browser
 
-`look` builds a model and draws it as one PNG. It checks nothing, so it also shows a design that `check` refuses, which helps to see why.
-Sizes, `--file`, `--variant`, `--printer` and `--seconds` are those of `check`.
+`look` builds a model and renders it as one PNG. It runs no checks, so it also renders a design that `check` refuses, which helps to find the cause.
+Sizes, `--file`, `--variant`, `--printer` and `--seconds` work as in `check`.
 
 | Option | What it does |
 | --- | --- |
 | `--view NAME` | `front`, `back`, `left`, `right`, `top`, `bottom`, `iso` or `sheet`. A `sheet` is the default and has six views |
-| `--cut AXIS=MM` | Cuts all parts open, as in `z=12`, `Z=12MM` or `x=-3.5`. The half before the viewer goes away, and the cut faces are hatched |
-| `--explode RATIO` | Moves the parts apart: 0 leaves them in place, and 1 is as far as they go |
-| `--hide PART` | Leaves a part out. Write it again for each part. The others keep their places and colors |
-| `--out FILE.png` | Without it, the picture is `out/NAME-look.png`. It replaces a file that is there |
+| `--cut AXIS=MM` | Cuts all parts open, as in `z=12`, `Z=12MM` or `x=-3.5`. The half nearer to the viewer is removed, and the cut faces are hatched |
+| `--explode RATIO` | Moves the parts apart: 0 leaves them in place, and 1 is the maximum distance |
+| `--hide PART` | Hides a part. Repeat it for each part. The others keep their positions and colors |
+| `--out FILE.png` | The output path. The default is `out/NAME-look.png`. An existing file is replaced |
 
-A cut goes through the parts as the picture shows them, so with `--explode` it is a place among the moved parts. A view that looks along the
-cut, such as `--view front --cut z=5`, shows how high the rest is and not the cut face, and `notes` says so.
+The cut applies to the parts as displayed, so with `--explode` it uses their moved positions. A view direction that lies in the cut
+plane, such as `--view front --cut z=5`, shows the height of the remaining half but not the cut face, and `notes` says so.
 
 The JSON has `ok`, `file`, `printer`, `picture` with the path, `width`, `height`, `view`, `cut` with `axis` and `at_mm` or `null`,
-`explode`, `parts`, `hidden`, `notes`, `problems` and `log`. Each part has `name`, `low_mm` and `high_mm` where the picture shows it. `notes` has what
-the heading of the picture says is wrong. An unknown part, a cut that misses, and hiding every part end with 2.
-A model with no drawable geometry ends with 1. If building the model gives no design, the command ends with 1 and the answer of `check`.
+`explode`, `parts`, `hidden`, `notes`, `problems` and `log`. Each part has `name`, and `low_mm` and `high_mm` as displayed. `notes` has the
+problems listed in the heading of the picture. An unknown part, a cut that misses, and hiding every part exit with 2.
+A model with no drawable geometry exits with 1. If building the model produces no design, the command exits with 1 and prints the output of `check`.
 
 ## Exit codes and JSON
 
-All commands take `--json` and then print one object on one line, also when an argument is wrong. That one has `ok` and `problems`. The
+All commands accept `--json` and then print one object on one line, even for invalid arguments. That object has `ok` and `problems`. The
 exit codes are the same with and without it:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | all is well |
+| 0 | success |
 | 1 | the model, its sizes, its design or strict CAD history are refused, or a toolpath check failed or could not finish |
 | 2 | an argument is wrong, a name is unknown, a file cannot be read or written, or CAD export cannot encode the geometry (for example unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`) |
-| 3 | feruscad itself failed |
+| 3 | internal error in feruscad |
 
-Exit code 3 is a mistake in feruscad and says nothing about the model. The answer begins with `error[internal]`, and has the place in
-feruscad and the files that were written before it, or that there are none. In the JSON `crashed` is `true`, `files` are what the command
-worked on, and `place`, `problems` and `written` say the rest. A folder where an export failed like this takes the next export as after one
-that was killed.
+Exit code 3 is a bug in feruscad and says nothing about the model. The output starts with `error[internal]`, and gives the location in the
+feruscad source and any files that were written before the failure. In the JSON, `crashed` is `true`, `files` are the files the command
+was processing, and `place`, `problems` and `written` have the rest. You can export again into a folder where an export failed like this, as you
+can after an export that was killed.
 
 ## Run the tests in a model
 
@@ -720,63 +718,63 @@ Each entry in `tests` gives the name, description, line, expectation, status and
 
 ## The time of a build
 
-A build may take 120 s, and its checks as long again. `--seconds N` of `check`, `export`, `ready` and `look` changes that, up to 3600. The limits of
-memory and steps stay.
+A build may take 120 s, and its checks another 120 s. `--seconds N` of `check`, `export`, `ready` and `look` changes both limits, up to 3600. The
+memory and step limits do not change.
 
 ## The files of an export
 
 `--step FILE` writes the [CAD assembly](step.md#write-one) at its modeled dimensions. First-layer relief applies to
 the STL and 3MF files, including the plates. STEP keeps the original outline through the first layer.
 
-The files go to `out/` and the name of the model, or to `--out FOLDER`. `check` says when files there are stale, so of another design such
-as the model before its last change, and names those that somebody changed by hand. With `--json` it is `state` in `files_there`: `nothing`,
-`of_this_design`, `stale`, `incomplete` where files are gone, `changed`, or `unknown` where nobody can tell, with `reason` and `hint`. The
-lists `stale`, `missing` and `changed` name the files. A second export keeps each part at its place in the files, as projects of OrcaSlicer
-know them by it. `--layout repack` [packs all parts again](printers.md#lay-the-plates-out-again) and still keeps
-each one's place in the list, with `layout` and `moved` in `export` of the JSON. `--layout regenerate`, or `--anew` for short, lays them out as for the
-first time and removes the files of parts that are gone.
+The files go to `out/` plus the name of the model, or to `--out FOLDER`. `check` reports when files there are stale, meaning that they come from
+another design, such as the model before its last change. It also names files that were modified by hand. With `--json`, `state` in `files_there` is
+`nothing`, `of_this_design`, `stale`, `incomplete` when files are missing, `changed`, or `unknown` when it cannot be determined, with `reason` and `hint`. The
+lists `stale`, `missing` and `changed` name the files. A second export keeps each part at its index in the files, because OrcaSlicer projects
+refer to parts by index. `--layout repack` [packs all parts again](printers.md#lay-the-plates-out-again) and still keeps
+the index of each part, with `layout` and `moved` in `export` of the JSON. `--layout regenerate`, or `--anew` for short, creates a new layout from
+scratch and removes the files of deleted parts.
 
-An export never replaces a file that somebody changed. It is refused, also where `check` had only called the files stale, as that does not
-know of files that no export has named. There are two exceptions: a changed picture just stays, and `--layout repack` takes over the settings
-of a changed project and keeps yours as a copy beside the new one.
+An export never replaces a file that was modified by hand; it is refused instead. This can happen even if `check` only reported the files as
+stale, because `check` does not know about files that no export has recorded. There are two exceptions: a modified picture is kept, and
+`--layout repack` carries over the settings of a modified project and saves your version as a copy next to the new one.
 
-Lines that begin with `left` name files of an earlier export that are still there, and `left` in `export` of the JSON has them too. `repack`
-removes the files of plates that are no longer needed, and `regenerate` all files that are no longer made, but neither removes one that
-somebody changed. Such a file has the parts as they lay before, so do not use it together with the new ones. After `--layout regenerate` or
-`--anew` its part numbers do not fit either.
+Lines that begin with `left` name files of an earlier export that are still there, and `left` in `export` of the JSON lists them too. `repack`
+removes the files of plates that are no longer needed, and `regenerate` removes all files that are no longer produced, but neither removes a
+modified file. Such a file has the parts in their old positions, so do not use it together with the new ones. After `--layout regenerate` or
+`--anew` its part numbers do not match either.
 
-`--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`,
+`--viewer-only` runs the usual checks and then writes only `viewer.html` and `report.json`, without slicer files or
+pictures. It ignores earlier part positions, and it cannot be combined with `--layout`, `--anew`, `--step`, `--fcstd`,
 `--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`, `--glb`, `--dxf`, `--svg`
 or `--certificate`. `is_preview` in `report.json`
-is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
+is then true, and `check` reports older files in the folder as stale until the next export, or as changed if they were modified by hand. See
 [motion.md](motion.md#a-quick-look).
 
 ## The finished object for other programs
 
-`--step FILE.step` writes the finished object for a CAD program: every part where it goes, as a closed solid with its name and color.
-[step.md](step.md#what-is-exact-and-what-is-not) says which faces are exact. The file is AP214, which old programs read too.
-`--step-schema ap242` writes AP242 instead, for a program or a customer that asks for it. Both have the same solids, surfaces, places,
+`--step FILE.step` writes the assembled object for a CAD program: every part in its assembled position, as a closed solid with its name and color.
+[step.md](step.md#what-is-exact-and-what-is-not) says which faces are exact. The file is AP214, which older programs can read too.
+`--step-schema ap242` writes AP242 instead, for programs or customers that require it. Both have the same solids, surfaces, placements,
 names and colors. AP242 adds no tolerances or notes to them. `listing`, `measure` and models read either one.
 AP242 keeps full edges on parts with enclosed hollows. If the file has such a part and still exceeds 45 MB after the other parts
 compact, the command reports `file_too_large`.
 
-`--history FILE.json` writes the steps that made each part, with their sizes, sketches and faces, and what nobody knows, such as the steps of
-an imported solid. [history.md](history.md) says what is in it. With `--json`, `export.history` has `bodies`, `steps` and `faces_without_a_step`.
+`--history FILE.json` writes the construction steps of each part, with their sizes, sketches and faces. It also records what is unknown, such as the
+steps of an imported solid. [history.md](history.md) describes the format. With `--json`, `export.history` has `bodies`, `steps` and `faces_without_a_step`.
 
-When the design reads a STEP file with a body that nobody can read, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d` and `--history` warn that no file from it is whole, and
+If the design reads a STEP file with a body that FerusCAD cannot read, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d` and `--history` warn that their files are incomplete, and
 `export.bought` has the names and reasons.
 
-`--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
-its name and filament color, and also the [reference parts](reference-parts.md). One export takes `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
-They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a
+`--glb FILE.glb` writes the assembled object as binary glTF 2.0, for a web page, a phone or a renderer. It has every part in its assembled position
+with its name and filament color, including the [reference parts](reference-parts.md). One export can combine `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate`.
+They all use one build, so choose a `--variant` if there are several. The folders for these files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
-one wrote into the output folder, or to a file that the design is made from: the model, its sizes, its printer or a file that it reads. The
+one wrote into the output folder, or to an input of the design: the model, its sizes, its printer or a file that it reads. The
 files of the output folder itself may be links to each other. If the command cannot prepare one of the files, it writes none of them and
 leaves the old ones in place. The output folder stays locked until the command finishes writing the sidecar files.
 
-A GLB file is in meters with y up, as the format wants it, and the front of the model faces the viewer. It is for looking at: the shapes are
-triangles, and [files.md](files.md#a-glb-file-for-a-page-or-a-phone) says what is in it.
+A GLB file uses meters with y up, as the format requires, and the front of the model faces the viewer. It is meant for display: the shapes are
+triangles, and [files.md](files.md#a-glb-file-for-a-page-or-a-phone) describes its contents.
 
 In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
 `AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
@@ -867,52 +865,52 @@ editable steps, and `fixed_solid` means only the final shape. All checks are off
 ## Flat drawings for a laser cutter
 
 `export --dxf FILE.dxf` and `--svg FILE.svg` also write a flat drawing of the parts, in real millimeters. Give one or both. By default it is
-the outline of each printed part as seen from above, where the part goes in the finished object.
+the outline of each printed part seen from above, in its assembled position.
 
-- `--view front` looks from another side: `top`, `bottom`, `front`, `back`, `left` or `right`
-- `--section z=2` draws what a plane cuts instead. With `z` you see it from above, with `y` from the front and with `x` from the right. Parts
-  that the plane misses are left out. A plane along a flat face shows what lies right behind that face
-- `--only plate` draws only that part. Write it again for each part. The name of a split part stands for all of its pieces
-- `--svg-look picture` fills the areas and draws black edges, to look at. Without it the SVG file has hairlines for a machine
+- `--view front` changes the view direction: `top`, `bottom`, `front`, `back`, `left` or `right`
+- `--section z=2` draws a cross-section instead. A `z` section is seen from above, `y` from the front and `x` from the right. Parts
+  that the plane misses are omitted. A plane that coincides with a flat face shows the section immediately behind that face
+- `--only plate` draws only that part. Repeat it for each part. The name of a split part selects all of its pieces
+- `--svg-look picture` fills the areas and draws black edges, for display. Without it the SVG file has hairlines for a machine
 
-Each part has a layer with its name, and its holes have one of their own, such as `plate` and `plate--holes`. In an SVG file they are groups
-with that `id`. A part with several bodies has a layer for each, such as `sign.board` and `sign.board--holes`. The name of a part or a body has
-no dot and no two dashes in a row, so a part called `plate-holes` still has a layer of its own. Outlines are red and holes are blue, and holes come
-first, so that a machine cuts them while the sheet still holds the part. Reference parts are left out.
+Each part has a layer with its name, and its holes have their own layer, such as `plate` and `plate--holes`. In an SVG file they are groups
+with that `id`. A part with several bodies has a layer for each, such as `sign.board` and `sign.board--holes`. The name of a part or a body cannot
+contain a dot or two consecutive dashes, so a part called `plate-holes` still has its own layer. Outlines are red and holes are blue. Holes come
+first, so the machine cuts them while the part is still attached to the sheet. Reference parts are omitted.
 
 A ball or ring cut parallel to the drawing plane shows its widest remaining circle or circles. A sloped cut across a cylinder or cone
 can also give a circular arc. If the projected rim is an ellipse, the outline keeps the short lines and counts the curve in `faceted_curves`.
 
-A straight edge of a round part is where the true surface has it. A section at `y=2.99` through a rod of radius 3 mm is 0.489 mm wide, though the
-facets of the solid are only 0.305 mm wide there. A flat on a shaft and a cut through the tip of a cone end on their true lines in the same way.
-Any other cut along a cone is a curve that stays short lines, and `faceted_curves` counts it.
+Straight edges of a round part are placed on the true surface. A section at `y=2.99` through a rod of radius 3 mm is 0.489 mm wide, although the
+facets of the solid are only 0.305 mm wide there. A flat on a shaft and a cut through the tip of a cone also use their true lines.
+Any other cut along a cone is a curve that is drawn as short lines, and `faceted_curves` counts it.
 
-The drawing has the sizes of the design. The first-layer relief of a part is only for its print, so it is not in the drawing.
+The drawing has the nominal dimensions of the design. First-layer relief applies only to the print, so it is not in the drawing.
 
 Round holes are circles, and round corners are arcs. A DXF file has `CIRCLE` and `ELLIPSE`, one closed `LWPOLYLINE` for an outline of lines and
-arcs, and `LINE`, `ARC`, `ELLIPSE` and `SPLINE` for others, in the format of AutoCAD 2000. An SVG file has a `width`, a `height` and a `viewBox` in
-millimeters. Both have the coordinates of the drawing, but SVG counts y downward. Where a wall follows a drawn curve or the flank of a gear, the
-solid knows no circle, so there the outline is a row of short lines as fine as the solid itself, and the answer says how many such curves there
-are. A drawing in Rust keeps them exact, as [sketches.md](sketches.md#files-for-a-laser-cutter) shows.
+arcs, and `LINE`, `ARC`, `ELLIPSE` and `SPLINE` for others, in the AutoCAD 2000 format. An SVG file has a `width`, a `height` and a `viewBox` in
+millimeters. Both use the coordinates of the drawing, but the SVG y axis points down. Where a wall follows a drawn curve or a gear flank, the
+solid stores no circle, so the outline there is a series of short lines at the resolution of the solid, and the output gives the number of such
+curves. A drawing in Rust keeps them exact, as [sketches.md](sketches.md#files-for-a-laser-cutter) shows.
 
-`export` in the JSON has `dxf` and `svg`, each `null` or with `file`, `layers` and `faceted_curves`. The outline has no room for the width of
-the cut, so set that in the program of the machine.
+`export` in the JSON has `dxf` and `svg`, each `null` or with `file`, `layers` and `faceted_curves`. The outline does not compensate for
+kerf, so set the kerf in the software of the machine.
 
 ## Proofs beside a check or an export
 
 `check` and `export` take `--certificate FILE.json`, and write [proofs for the gaps and contacts](certificates.md) that `feruscad-check
-certificate` proves again. The answer names each claim that is refuted or unsupported, with the reason, and how many there are of each. That
-changes nothing about whether the design holds or about the exit code, which is 2 only when no certificate could be made or written. The
+certificate` verifies independently. The output names each claim that is refuted or unsupported, with the reason, and the number of each. This
+does not affect whether the design holds or the exit code, which is 2 only if no certificate could be created or written. The
 certificate must have its own path. For example, `export --out out --certificate out/cert.json` can replace an earlier
-certificate there. Choosing an export file such as `out/parts.json`, or a file that the design is made from, stops the export before it
-writes any files. The search has as much time as the checks. It is for one build, so a file with variants needs one `--variant`.
+certificate there. Choosing an export file such as `out/parts.json`, or an input file of the design, stops the export before it
+writes any files. The search has the same time limit as the checks. A certificate covers one build, so a file with variants needs one `--variant`.
 
-In the JSON `certificate` is `null` when nobody asked or there is no design, and else has `file`, `certified`, `refuted`, `unsupported`,
+In the JSON, `certificate` is `null` without the option or without a design. Otherwise it has `file`, `certified`, `refuted`, `unsupported`,
 `claims` with `outcome`, `reason` and `text`, and `certify_ms`, or `problem` when it failed.
 
 ## What changed since the last export
 
-An export into a folder that has a `report.json` compares the new files with it and says how the design grew or shrank:
+An export into a folder that has a `report.json` compares the new files with it and reports how the design changed:
 
 ```text
 changes since the last export:
@@ -923,22 +921,23 @@ changes since the last export:
   added: pin, cover
 ```
 
-It is there to be seen and holds nothing back. There is no limit for the number of parts, the mass or the growth, so whether a change is
-worth it stays with you.
+The comparison is informational and never blocks an export. It has no limit for the number of parts, the mass or the growth, so you decide
+whether a change is acceptable.
 
 - A change to a reference part changes the design digest. It adds no volume or mass to the print and does not appear in the list of resized pieces
-- Parts are those that print, by their names in the files. A split part counts with each piece and each loose pin, so its volume differs a little
-  from that of `all parts`. A part with a new name is one that was added and one that was removed
-- A part is named when a side of its box changed by 0.1 mm or its volume by 1%. The box is that of the part the way it prints, and the footprint is
-  its area on the bed
-- The same design says `no change`. Where only something else is different, such as the place of a hole, the line says that
-- The first export of a folder has nothing to compare with, and neither has one whose `report.json` is gone. One that cannot be read, as
-  a newer version wrote it, gives a `note` and the export goes on. One that somebody changed by hand is never replaced, as any other file
+- Parts are the printed parts, identified by their names in the files. A split part counts each piece and each loose pin, so its volume differs
+  slightly from that of `all parts`. A renamed part shows up as one added and one removed
+- A part is listed when a side of its bounding box changed by 0.1 mm or its volume by 1%. The box is measured in print orientation, and the
+  footprint is its area on the bed
+- An unchanged design prints `no change`. If only something else differs, such as the position of a hole, the line says so
+- The first export into a folder has nothing to compare with, and neither does one whose `report.json` is missing. If `report.json` cannot be read,
+  for example because a newer version wrote it, the export continues with a `note`. A `report.json` modified by hand is never replaced, like any other file
 
 In the JSON it is `delta` in `export`, or `null`: `is_same_design`, `design`, `parts`, `volume_mm3` and `rough_solid_mass_g` with `before` and
 `after`, the names in `added` and `removed`, `resized` with `name`, `size_mm`, `volume_mm3` and `footprint_percent`, and the lines above in
-`text`. It is not in `report.json`, since the same design gives the same bytes whatever the folder had before. In Rust `Export::delta` has it, and
-`diff_reports` compares the reports of any two folders.
+`text`. It is not in `report.json`, because the same design must produce identical bytes regardless of the previous contents of the folder. In Rust,
+`Export::delta` has it, and `diff_reports` compares the reports of any two folders.
+
 ## Before a print
 
 `ready` checks the design, runs all declared model tests, reads back the part files, checks the ends
@@ -952,46 +951,46 @@ A model with no tests can still pass. The text says when none are declared. In J
 empty list when there are none. Neither `--no-ends` nor `--no-slicer` skips model tests.
 
 OrcaSlicer runs in Docker without a network. The first run downloads about 500 MB. It uses its
-own settings for the bed of the selected printer and never sees your projects or settings.
+own settings for the bed of the selected printer and never reads your projects or settings.
 
-- Every part has to keep its name, size, place, filament, paint and supports, and with walls and infill everywhere no place of it may stay
-  without plastic
-- A part that would print in the air fails, unless the model says itself how it prints: `supports: .Everywhere`, or `.Off` with a
-  `most_reach` or a `most_overhang`. `.Off` alone settles nothing
-- Each plate comes with its grams and its time, for `--walls N` walls and 15% infill at slow speeds, so your own slicer says less
-- `--no-ends` and `--no-slicer` leave a step out, and the answer says so. Only a file that OrcaSlicer sliced is ever called ready
-- Without Docker, or when OrcaSlicer ends without a result, the answer is that slicing was not done, with exit code 2. When something is
-  wrong with the model too, that counts, with 1
+- Every part must keep its name, size, position, filament, paint and supports. Printed with walls and infill throughout, no region of it may
+  be left without plastic
+- A part that would print in mid-air fails, unless the model declares how to print it: `supports: .Everywhere`, or `.Off` with a
+  `most_reach` or a `most_overhang`. `.Off` alone is not enough
+- Each plate is reported with its mass in grams and its print time, for `--walls N` walls and 15% infill at slow speeds, so expect lower values from your own slicer
+- `--no-ends` and `--no-slicer` skip a step, and the output says so. Only a file that OrcaSlicer sliced is ever reported as ready
+- Without Docker, or when OrcaSlicer exits without a result, the output says that slicing was not done, with exit code 2. If the model
+  also has a problem, the exit code is 1
 
-In the JSON `ready` is `null` for the other commands, and when the checks do not get that far. `verdict` is `ready`, `not_ready`,
-`not_sliced`, or `still_the_starter` for a model of `feruscad new` that nobody changed. `project` is the file to open in the folder of the
-export. `slicer` has `state`, which is `done`, `refused`, `not_done` or `left_out`, with `reason`, `walls`, `plates` with `grams`, `layers`,
-`seconds` and `support_mm3`, `problems`, `in_the_air` and `notes`. `faults` and `notes` are about the files of the parts, `unread` says why
-nobody could look at them, and `changed` names files that somebody changed while it ran.
+In the JSON, `ready` is `null` for other commands and when the checks stop earlier. `verdict` is `ready`, `not_ready`,
+`not_sliced`, or `still_the_starter` for an unmodified model from `feruscad new`. `project` is the file to open in the export
+folder. `slicer` has `state`, which is `done`, `refused`, `not_done` or `left_out`, with `reason`, `walls`, `plates` with `grams`, `layers`,
+`seconds` and `support_mm3`, `problems`, `in_the_air` and `notes`. `faults` and `notes` are about the part files, `unread` says why
+they could not be read, and `changed` names files that were modified during the run.
 
 ## Measuring a file
 
-`measure FILE` reads STL, 3MF, OBJ, GLB or STEP and gives each part with its box, volume, thinnest wall, sharpest edge and narrowest gap,
-and `measure A B` how far two parts are apart or how much of them overlaps. `--features` lists holes, slots, pockets, bosses, rounds and
-chamfers, and `--faces` the faces. Take parts that go together from the folder `assembled` of an export. An STL or an OBJ has no unit, and
-is taken in mm. What cannot be measured is `unknown` with a reason, never zero. So is the distance when two files have more than two parts.
+`measure FILE` reads STL, 3MF, OBJ, GLB or STEP and reports the bounding box, volume, thinnest wall, sharpest edge and narrowest gap of each part.
+`measure A B` reports the distance between two parts, or how much they overlap. `--features` lists holes, slots, pockets, bosses, rounds and
+chamfers, and `--faces` lists the faces. To measure parts that fit together, use the folder `assembled` of an export. STL and OBJ have no unit and
+are read as mm. A value that cannot be measured is `unknown` with a reason, never zero. The distance is also `unknown` when two files have more than two parts.
 
 ## Looking something up
 
-`guide` finds what these pages, the list of calls and the explanations say about some words. Loose words are one topic, and each name,
-section or quoted text is one of its own. An answer has at most 6000 bytes, and all of a command 12000. What had no room is named, in the
-JSON in `left_out`. A topic without an answer names the nearest ones and exits with 2. In the JSON each of `topics` has `topic`, `found`,
-`unknown_words`, `codes`, `advice`, `sections`, `calls` and `more_calls`, and `text` of a section is `null` where only its name fits.
+`guide` searches these pages, the list of calls and the error explanations. Unquoted words form one topic, while each name,
+section or quoted text is a separate topic. The text for one topic is at most 6000 bytes, and the output of a command at most 12000. Anything that did not
+fit is named, and is in `left_out` in the JSON. A topic without a match lists the nearest ones and exits with 2. In the JSON, each of `topics` has `topic`, `found`,
+`unknown_words`, `codes`, `advice`, `sections`, `calls` and `more_calls`, and `text` of a section is `null` when only its name fits.
 
-Every page of `docs` is in it as soon as it lies there. An exact title comes first. A call name finds the sections that use it.
-So a page for models needs titles in the words of the task, and examples marked `fcad`: those with examples in Rust alone come later.
+`guide` indexes every page in `docs` automatically. Exact title matches come first. A call name finds the sections that use it.
+A page about models therefore needs titles that use the words of the task, and examples marked `fcad`: pages with only Rust examples rank lower.
 
-`calls WORD` lists the calls with the word in their name, and behind them those whose text has it, in the JSON in `calls` and `mentions`. With
-the name of a type it lists what makes it and what works on it.
+`calls WORD` lists the calls with the word in their name, followed by calls whose documentation mentions it, in the JSON as `calls` and `mentions`. With
+the name of a type it lists the constructors and methods of that type.
 
-`notices` prints whose work is in the program, with the licences, as the repository had it when the program was built. A program that
-was built without the file says so and exits with 2. With `--json`, the text is in `notices`. The
-licences of the libraries in the program lie beside it in the archive of a release, in the files that `libraries` names.
+`notices` prints the third-party software in the program and its licences, as recorded in the repository at build time. A program that
+was built without the file says so and exits with 2. With `--json`, the text is in `notices`. In a release archive, the
+licences of the libraries are in the files that `libraries` names.
 
 ## Certify motion clearance or contact
 

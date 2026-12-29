@@ -1,7 +1,7 @@
 # FreeCAD documents
 
-A STEP file has the finished faces of a part. A FreeCAD document has what made them: sketches with constraints and sizes, and the features
-on top of each other. Someone who works in FreeCAD can change the diameter of a hole or the length of a pad there, and the rest follows.
+A STEP file has the finished faces of a part. A FreeCAD document has its construction: sketches with constraints and dimensions, and the features
+built on them. A FreeCAD user can change the diameter of a hole or the length of a pad there, and the rest of the part updates.
 
 ```sh
 feruscad export models/ladder/marble-track.fcad --fcstd pin.FCStd --cad-part pin --cad-history strict
@@ -12,7 +12,7 @@ wrote pin.FCStd: 1 of 1 body is parametric, 1 feature, 0 fixed surfaces
   editable_history, 0 native FreeCAD runs
 ```
 
-The checks come first, as for all files of an export. A design that is refused leaves an older document as it was.
+The checks run first, as for all files of an export. If the design is refused, an existing document is left unchanged.
 
 ## Edit shared sizes
 
@@ -58,66 +58,66 @@ The following table describes this fallback.
 
 | in the model | in FreeCAD |
 |---|---|
-| a drawing with `extrude` or `revolve` as the start of a part | a body of `PartDesign` with a sketch and a pad or a revolution |
-| `cut`, `drill` and `pocket` on it | pockets, and grooves for what is round along its axis. A hole that goes through is a pocket through all |
+| a drawing with `extrude` or `revolve` as the start of a part | a `PartDesign` body with a sketch and a pad or a revolution |
+| `cut`, `drill` and `pocket` on it | pockets, and grooves for cuts that are round along the part's axis. A through hole is a through-all pocket |
 | `join` and `boss` on it | more pads and revolutions |
-| `box`, `cylinder`, `cone`, `sphere`, `torus` as the start of a part | the same shapes of the `Part` workbench with their sizes |
-| `join`, `cut` and `common` of those | Booleans that keep each shape for changes |
-| `fillet` and `chamfer` with one size | the same, where the edges have a sure number (see below) |
-| `moved`, `turned`, `mirrored`, `scaled` | no step of its own. The sketches and shapes lie where they go, in their final size |
-| a part, and a design of several parts | an `App::Part` at its place, and one around all of them |
+| `box`, `cylinder`, `cone`, `sphere`, `torus` as the start of a part | the matching primitives of the `Part` workbench with their dimensions |
+| `join`, `cut` and `common` of those | Booleans that keep each operand editable |
+| `fillet` and `chamfer` with one size | the same, where the edge numbers are certain (see below) |
+| `moved`, `turned`, `mirrored`, `scaled` | no separate step. The sketches and shapes are in their final position and size |
+| a part, and a design of several parts | an `App::Part` in its position, and one that contains all of them |
 | names and filaments | labels and colors |
 
-Sketches are fully constrained, with no constraint too many. Lines that meet share a point, smooth corners are tangent, and arcs with the
-same radius are equal, so one size changes all of them. A drawing around its middle stays symmetric. Holes of the same step with the same
-depth share a sketch. Curves such as an ellipse keep their shape: they have no size to change.
+Sketches are fully constrained, without redundant constraints. Connected lines share a point, smooth corners are tangent, and arcs with the
+same radius are constrained equal, so one dimension changes all of them. A drawing centered on its origin stays symmetric. Holes of the same step with the same
+depth share a sketch. Curves such as an ellipse keep their shape: they have no editable dimension.
 
-A drawing says where its lines are and not why. That two circles are equally wide, two lines are tangent or a shape lies around its middle is a
-**guess** from the shape. FreeCAD needs such rules to keep a sketch together when a size changes, so they are in the document, and their names
-start with `inferred_`, such as `inferred_equal_7`. Delete one there if the two sizes only happen to be the same.
+A drawing stores the positions of its lines but not the intent. That two circles have equal radii, two lines are tangent or a shape is centered is a
+**guess** from the shape. FreeCAD needs such constraints to keep a sketch consistent when a dimension changes, so the document includes them, and their names
+start with `inferred_`, such as `inferred_equal_7`. Delete one in FreeCAD if the two sizes only happen to be the same.
 
 A pocket cut from a face keeps its fixed depth even if it reaches or passes the far face. A through pocket cuts in the
 specified direction. It cuts both ways only if the tool spans the whole part. If a cutter extends beyond both faces
 without a specified through direction, the exporter infers a through pocket. The result counts inferred pockets and
 sketch rules separately.
 
-Pockets, bosses and holes in the end of the first pad go along when the pad gets longer. A formula in the place of their sketch does that,
-which FreeCAD shows under `Placement`. This needs a pad that runs along x, y or z.
+Pockets, bosses and holes in the end of the first pad move with it when the pad gets longer. An expression in the placement of their sketch does this,
+which FreeCAD shows under `Placement`. This requires a pad along x, y or z.
 
 ## What stays a fixed surface
 
-FreeCAD has no feature for every step, such as a loft, a twisted extrusion, a thread, a texture or a shell. The result of such a step is in the document as a
-closed solid. Later features can work on it. A fixed shape can have planes, cylinders, cones, spheres, tori and B-spline surfaces.
+FreeCAD has no matching feature for some steps, such as a loft, a twisted extrusion, a thread, a texture or a shell. The document stores the result of such a step as a
+closed solid. Later features can build on it. A fixed shape can have planes, cylinders, cones, spheres, tori and B-spline surfaces.
 The writer keeps flat facets where it cannot recover the surface and its shared edges. It can add seams around a drilled
 passage. A straight seam joins the two rims at one longitude. When it cannot close the outer boundary safely, for example on a ball with a square socket, the whole solid
 keeps its flat facets. A smooth face has no editable size.
-The answer names each fixed shape and gives the reason.
+The output names each fixed shape and gives the reason.
 
 ```text
 wrote hopper.FCStd: 0 of 1 body is parametric, 2 features, 1 fixed surface
   hopper: some of it is a fixed surface (shaped extrude)
 ```
 
-With `--json`, `export.fcstd` has `parametric`, `mixed` and `fixed` with how many bodies are of each kind, and `bodies` with the features,
+With `--json`, `export.fcstd` has `parametric`, `mixed` and `fixed` with the number of bodies of each kind, and `bodies` with the features,
 sketches, constraints, `inferred_constraints`, `inferred_through_pockets`, reasons and volume of each.
 A body with numeric features can count as `parametric`. Check `export.fcstd_history.editability`
 for `editable_history` to see if the document keeps the original construction. The transfers explain any losses.
 
-- **A fillet or chamfer** in FreeCAD names its edges by number. The numbers are known for a box and for an extruded drawing without
-  holes. The edges have to be whole ones of that first shape, and cuts and joins have to stay away from them. Otherwise the solid with its
+- **A fillet or chamfer** in FreeCAD refers to its edges by number. The numbers are only known for a box and for an extruded drawing without
+  holes. The edges must be complete edges of that first shape, and cuts and joins must not touch them. Otherwise the solid with its
   rounds is a fixed surface. Round the drawing itself with `rounded` to keep such corners as arcs of the sketch
-- **An outline with several hundred lines or arcs**, such as text, would take FreeCAD minutes to solve. The whole body is a fixed surface then
-- **A body from a STEP or mesh file** has no steps that anybody knows, so it is a fixed surface. What the model cuts from it or joins to it afterwards is a
-  feature. A fillet or a moved face changes the surface itself, and all of it is one new fixed surface
-- **A fixed surface with more than 4,000 faces** goes with no features, as each of them would take long. The whole body is one surface
-- **Colors of single faces** are left out, because FreeCAD makes the faces itself. The body has its own color, and the answer says so
+- **An outline with several hundred lines or arcs**, such as text, would take FreeCAD minutes to solve. In that case the whole body is a fixed surface
+- **A body from a STEP or mesh file** has no known construction steps, so it is a fixed surface. What the model cuts from it or joins to it afterwards is a
+  feature. A fillet or a moved face changes the surface itself, which makes the whole body one new fixed surface
+- **A fixed surface with more than 4,000 faces** gets no features, because each of them would take too long. The whole body is one surface
+- **Colors of individual faces** are omitted, because FreeCAD generates the faces itself. The body has its own color, and the output says so
 
 ## In FreeCAD
 
-- FreeCAD 1.0 or later. FreeCAD builds the editable features when it opens the file. If it asks for a
-  recompute, say yes
-- Rounds are exact there. In a model they have facets within 0.01 mm, so the volumes differ a little, such as 0.3 % for a thin pin
-- A split part comes as its pieces, which are fixed surfaces
+- Requires FreeCAD 1.0 or later. FreeCAD builds the editable features when it opens the file. If it asks for a
+  recompute, accept
+- Rounds are exact in FreeCAD. In a model they have facets within 0.01 mm, so the volumes differ slightly, by 0.3 % for a thin pin, for example
+- A split part is exported as its pieces, which are fixed surfaces
 - For STEP or 3MF import, see [step.md](step.md) and [files.md](files.md)
 - [history.md](history.md) shows how to get the steps as JSON
 
@@ -194,8 +194,8 @@ invalid document structure and oversized archives or XML stop the read.
 
 ## Checked with FreeCAD itself
 
-`crates/feruscad/tests/fcstd.rs` opens documents in FreeCAD without windows. It recomputes them, looks at every sketch and solid, changes
-sizes as a person would and compares the new volumes and boxes with the exact ones:
+`crates/feruscad/tests/fcstd.rs` opens documents in headless FreeCAD. It recomputes them, inspects every sketch and solid, changes
+dimensions as a user would, and compares the new volumes and bounding boxes with the exact ones:
 
 ```sh
 FREECAD_CMD=freecadcmd cargo test -p feruscad --test fcstd -- --include-ignored
