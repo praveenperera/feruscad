@@ -463,6 +463,152 @@ fn rechecked_and_with_verdict_preserve_model_item_ids_for_artifacts() {
 }
 
 #[test]
+fn legacy_face_supported_sketch_offsets_open_rebuild_and_roundtrip() {
+    use feruscad_files::parametric::{
+        Depth, FirstFeature, FirstWork, ModelParts, Parameters, PlannedFeature, PlannedPart,
+        PlannedPlane, StepOrigin, Support, Work,
+    };
+    use feruscad_kernel::{FaceName, PlaneName};
+
+    let base_face = FaceName::feature("base").end();
+    let plate = PlannedPart::single(
+        key("plate"),
+        FirstFeature {
+            name: key("base"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::canonical(PlaneName::Xy),
+                sketch: crate::bracket::rectangle(Formula::mm(40.0), Formula::mm(30.0)),
+                height: Formula::mm(10.0),
+                origin: StepOrigin::Authored,
+            },
+        },
+        vec![
+            PlannedFeature {
+                name: key("boss"),
+                origin: StepOrigin::Authored,
+                work: Work::Pad {
+                    on: Support::Face(base_face.clone()),
+                    sketch: crate::bracket::circle(
+                        Formula::mm(10.0),
+                        Formula::mm(15.0),
+                        Formula::mm(3.0),
+                    ),
+                    height: Formula::mm(4.0),
+                },
+            },
+            PlannedFeature {
+                name: key("hole"),
+                origin: StepOrigin::Authored,
+                work: Work::Pocket {
+                    on: Support::Face(base_face.clone()),
+                    sketch: crate::bracket::circle(
+                        Formula::mm(28.0),
+                        Formula::mm(15.0),
+                        Formula::mm(2.0),
+                    ),
+                    depth: Depth::Blind(Formula::mm(5.0)),
+                },
+            },
+        ],
+    );
+    let model = ParametricModel::new(
+        key("legacy_face_offset"),
+        ModelParts {
+            parameters: Parameters::new(vec![(key("gap"), Formula::mm(3.0))]).unwrap(),
+            parts: vec![plate],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let project = Project::new(ProjectParts {
+        sources: sources(SOURCE),
+        model,
+        imports: BTreeMap::new(),
+        metadata: BTreeMap::new(),
+    })
+    .unwrap();
+    let saved = save_project_bytes(&project).unwrap();
+    let mut files = unzipped(&saved.bytes);
+
+    // rewrite model.json to the legacy format where sketch.offset sat on a face-supported sketch:
+    // non-zero parametric offset on `boss`, and explicit zero offset on `hole`
+    let mut json: serde_json::Value = serde_json::from_slice(&files["model.json"]).unwrap();
+    let then = json["parts"][0]["then"].as_array_mut().unwrap();
+    then[0]["work"]["pad"]["sketch"]["offset"] = serde_json::json!([{ "parameter": "gap" }]);
+    then[1]["work"]["pocket"]["sketch"]["offset"] =
+        serde_json::json!([{ "value": { "amount": 0.0, "length": 1 } }]);
+    let rewritten = serde_json::to_vec_pretty(&json).unwrap();
+    let digest = feruscad_project::Digest::of(&rewritten).to_string();
+    let len = rewritten.len();
+    files.insert("model.json".into(), rewritten);
+
+    let mut manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+    for member in manifest["members"].as_array_mut().unwrap() {
+        if member["path"] == "model.json" {
+            member["sha256"] = serde_json::json!(digest);
+            member["bytes"] = serde_json::json!(len);
+        }
+    }
+    files.insert(
+        "manifest.json".into(),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    );
+
+    let opened = open_project_bytes(&zipped(&files)).unwrap();
+    assert!(opened.report.is_clean(), "{:?}", opened.report);
+    let body = opened.project.model().parts()[0].single_body().unwrap();
+    assert_eq!(body.then[0].faces(), vec![&base_face]);
+    assert_eq!(body.then[1].faces(), vec![&base_face]);
+    assert!(matches!(
+        &body.then[0].work,
+        Work::Pad {
+            on: Support::FaceOffset { face, offset },
+            ..
+        } if *face == base_face && offset.as_ref() == &Formula::parameter(key("gap"))
+    ));
+    assert!(matches!(
+        &body.then[1].work,
+        Work::Pocket {
+            on: Support::FaceOffset { face, offset },
+            ..
+        } if *face == base_face && offset.as_ref() == &Formula::mm(0.0)
+    ));
+
+    // verify rebuild applies the offset along the face's outward normal (+Z), and edits track `gap`
+    let built = opened.project.model().rebuild().unwrap();
+    let built_body = built.parts()[0].single_body().unwrap();
+    let boss_sketch = built_body
+        .sketches
+        .iter()
+        .find(|s| s.feature == key("boss"))
+        .unwrap();
+    assert!((boss_sketch.plane.origin().z - 13.0).abs() < 1e-6);
+    assert!((built_body.solid.bounds().high.z - 17.0).abs() < 1e-6);
+
+    let taller = opened
+        .project
+        .model()
+        .with_parameter(&key("gap"), Formula::mm(6.0))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let taller_body = taller.parts()[0].single_body().unwrap();
+    let boss_sketch = taller_body
+        .sketches
+        .iter()
+        .find(|s| s.feature == key("boss"))
+        .unwrap();
+    assert!((boss_sketch.plane.origin().z - 16.0).abs() < 1e-6);
+    assert!((taller_body.solid.bounds().high.z - 20.0).abs() < 1e-6);
+
+    // migrated model saves cleanly in the new face_offset form and reopens identically
+    let resaved = save_project_bytes(&opened.project).unwrap();
+    let again = open_project_bytes(&resaved.bytes).unwrap();
+    assert!(again.report.is_clean(), "{:?}", again.report);
+    assert_same_design(opened.project.model(), again.project.model());
+}
+
+#[test]
 fn save_project_handles_existing_temp_file() {
     let dir = std::env::temp_dir().join(format!(
         "feruscad-disk-save-test-{}-{}",

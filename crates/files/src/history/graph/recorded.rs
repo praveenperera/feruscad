@@ -70,6 +70,8 @@ pub(super) fn graph<'a>(
         parts.push(GraphPart {
             id: None,
             name: part.into(),
+            part: None,
+            body: None,
             features: walk.features,
             faces,
             edges,

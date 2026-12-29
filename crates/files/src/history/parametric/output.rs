@@ -414,37 +414,35 @@ impl Rebuilt {
                     definition,
                 }));
             } else {
-                // keep multi-body parts as grouped independent named bodies, never merged
-                let multiple_occurrences = places.len() > 1;
+                // keep multi-body parts as grouped independent named bodies, never merged, with
+                // stable occurrence/body identities across both 1 and N placements
                 for (occ_name, place) in places {
                     let occ_id = model.occurrence_id(occ_name).map(|own| own.to_string());
+                    let group_id = id(occ_id, occ_name)?;
                     let mut group_children = Vec::with_capacity(shapes.len());
                     for (body, shape) in own.bodies().zip(shapes) {
                         let body_id = model
                             .body_id(&own.name, &body.name)
                             .map(|own| own.to_string());
                         let definition = id(body_id, &body.name)?;
-                        let copy_id = match (&occ_id, multiple_occurrences) {
-                            (Some(occ), true) => format!("{occ}_{definition}").parse()?,
-                            _ => definition.clone(),
-                        };
                         group_children.push(StepChild::Kept(KeptPart {
                             name: body.name.as_str().parse()?,
                             shape,
                             copies: vec![StepCopy {
-                                id: copy_id,
+                                id: definition.clone(),
                                 place: Placement::STILL,
                             }],
                             definition,
                         }));
                     }
-                    children.push(StepChild::Group(
-                        StepGroup {
+                    children.push(StepChild::KeptGroup {
+                        group: StepGroup {
                             name: occ_name.as_str().parse()?,
                             children: group_children,
                         },
+                        id: group_id,
                         place,
-                    ));
+                    });
                 }
             }
         }

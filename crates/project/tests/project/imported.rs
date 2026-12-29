@@ -241,3 +241,126 @@ fn portable_imported_solid_preserves_face_parts_for_subsequent_edits() {
         "volume drifted: before={before_vol}, after={after_vol}"
     );
 }
+
+#[test]
+fn imported_solids_on_distinctly_named_and_multibody_parts_roundtrip() {
+    use feruscad_files::parametric::PlannedBody;
+
+    let left_raw = block(v3(20.0, 10.0, 6.0), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .named("left_stock")
+        .unwrap();
+    let right_raw = block(v3(14.0, 12.0, 8.0), BoxPosition::Corner(v3(30.0, 0.0, 0.0)))
+        .unwrap()
+        .named("right_stock")
+        .unwrap();
+
+    // case 1: single-body part whose body name differs from its part name
+    let renamed_part = PlannedPart::from_body(
+        key("housing"),
+        PlannedBody {
+            name: key("shell"),
+            first: FirstFeature {
+                name: key("bought"),
+                work: FirstWork::Imported(Arc::new(drilled())),
+            },
+            then: Vec::new(),
+        },
+    );
+    let renamed_model = ParametricModel::new(
+        key("renamed_import"),
+        ModelParts {
+            parts: vec![renamed_part],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let (portable_renamed, lost_renamed) = with_portable_solids(&renamed_model).unwrap();
+    assert_eq!(lost_renamed, [key("housing")]);
+    let saved_renamed =
+        save_project_bytes(&project(portable_renamed, BTreeMap::new()).unwrap()).unwrap();
+    let reopened_renamed = open_project_bytes(&saved_renamed.bytes).unwrap();
+    assert!(reopened_renamed.report.is_clean());
+    let body = reopened_renamed.project.model().parts()[0]
+        .single_body()
+        .unwrap();
+    assert_eq!(body.name, key("shell"));
+    let FirstWork::Imported(shell_solid) = &body.first.work else {
+        panic!("expected imported body");
+    };
+    assert_eq!(
+        shell_solid.places().collect::<Vec<_>>(),
+        drilled().places().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        save_project_bytes(&reopened_renamed.project).unwrap().bytes,
+        saved_renamed.bytes
+    );
+
+    // case 2: multi-body part with two triangle-only imported bodies
+    let multi_part = PlannedPart::new_bodies(
+        key("pair"),
+        vec![
+            PlannedBody {
+                name: key("left"),
+                first: FirstFeature {
+                    name: key("bought_l"),
+                    work: FirstWork::Imported(Arc::new(left_raw.clone())),
+                },
+                then: Vec::new(),
+            },
+            PlannedBody {
+                name: key("right"),
+                first: FirstFeature {
+                    name: key("bought_r"),
+                    work: FirstWork::Imported(Arc::new(right_raw.clone())),
+                },
+                then: Vec::new(),
+            },
+        ],
+    )
+    .unwrap();
+    let multi_model = ParametricModel::new(
+        key("multi_import"),
+        ModelParts {
+            parts: vec![multi_part],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let (portable_multi, lost_multi) = with_portable_solids(&multi_model).unwrap();
+    assert_eq!(lost_multi, [key("pair")]);
+    let approximated_notes = portable_multi
+        .transfers()
+        .into_iter()
+        .filter(|own| own.what == IntentKind::Geometry && own.outcome == Outcome::Approximated)
+        .count();
+    assert_eq!(approximated_notes, 2);
+
+    let saved_multi =
+        save_project_bytes(&project(portable_multi, BTreeMap::new()).unwrap()).unwrap();
+    let reopened_multi = open_project_bytes(&saved_multi.bytes).unwrap();
+    assert!(reopened_multi.report.is_clean());
+    let bodies: Vec<_> = reopened_multi.project.model().parts()[0].bodies().collect();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].name, key("left"));
+    assert_eq!(bodies[1].name, key("right"));
+    let FirstWork::Imported(left_back) = &bodies[0].first.work else {
+        panic!("expected left imported body");
+    };
+    let FirstWork::Imported(right_back) = &bodies[1].first.work else {
+        panic!("expected right imported body");
+    };
+    assert_eq!(
+        left_back.places().collect::<Vec<_>>(),
+        left_raw.places().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        right_back.places().collect::<Vec<_>>(),
+        right_raw.places().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        save_project_bytes(&reopened_multi.project).unwrap().bytes,
+        saved_multi.bytes
+    );
+}

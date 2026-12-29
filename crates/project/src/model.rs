@@ -133,13 +133,12 @@ pub(crate) struct PortableModel {
     meshes: BTreeMap<Digest, Blob>,
 }
 
-fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = (&Key, &Arc<Solid>)> {
-    parts.iter().filter_map(|own| {
-        let body = own.single_body()?;
-        match &body.first.work {
-            FirstWork::Imported(solid) => Some((&own.name, solid)),
+fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = ((&Key, &Key), &Arc<Solid>)> {
+    parts.iter().flat_map(|own| {
+        own.bodies().filter_map(move |body| match &body.first.work {
+            FirstWork::Imported(solid) => Some(((&own.name, &body.name), solid)),
             FirstWork::Pad { .. } => None,
-        }
+        })
     })
 }
 
@@ -149,19 +148,26 @@ impl PortableModel {
         model: ParametricModel,
         imports: BTreeMap<Key, ImportedFile>,
     ) -> Result<Self, NotPortable> {
-        let solids: BTreeMap<&Key, &Arc<Solid>> = imported(model.parts()).collect();
-        if let Some(part) = imports.keys().find(|own| !solids.contains_key(own)) {
+        let solids: BTreeMap<(&Key, &Key), &Arc<Solid>> = imported(model.parts()).collect();
+        let mut imported_per_part: BTreeMap<&Key, usize> = BTreeMap::new();
+        for &(part, _) in solids.keys() {
+            *imported_per_part.entry(part).or_insert(0) += 1;
+        }
+        if let Some(part) = imports
+            .keys()
+            .find(|own| !imported_per_part.contains_key(own))
+        {
             return Err(NotPortable::NoImport { part: part.clone() });
         }
         let mut texts = BTreeMap::new();
         let mut meshes = BTreeMap::new();
-        for (part, solid) in &solids {
-            let text = if let Some(own) = imports.get(*part) {
+        for (&(part, body), solid) in &solids {
+            let text = if imported_per_part.get(part) == Some(&1)
+                && let Some(own) = imports.get(part)
+            {
                 own.text()
             } else {
-                let lost = |_| NotPortable::Solid {
-                    part: (*part).clone(),
-                };
+                let lost = |_| NotPortable::Solid { part: part.clone() };
                 let mesh = solid::mesh_of(solid).map_err(lost)?;
                 let sha256 = mesh.digest();
                 meshes.insert(sha256, mesh);
@@ -170,7 +176,7 @@ impl PortableModel {
                     reader: ReaderText::Mesh,
                 }
             };
-            texts.insert((*part).clone(), text);
+            texts.insert((part.clone(), body.clone()), text);
         }
         let text = ModelText::of(&model, texts)?;
         let text = json::written(&text).map_err(|e| NotPortable::Text(e.to_string()))?;
@@ -191,9 +197,9 @@ impl PortableModel {
             Err(ModelReadError::BadSolid(why)) => return Err(self.other_solid(&why)),
             Err(why) => return Err(NotPortable::NotBack(why.into())),
         };
-        let known: BTreeMap<&Key, &Arc<Solid>> = imported(back.parts()).collect();
-        for (part, solid) in imported(self.model.parts()) {
-            if known.get(part).is_none_or(|own| *own != solid) {
+        let known: BTreeMap<(&Key, &Key), &Arc<Solid>> = imported(back.parts()).collect();
+        for ((part, body), solid) in imported(self.model.parts()) {
+            if known.get(&(part, body)).is_none_or(|own| *own != solid) {
                 return Err(self.imports.get(part).map_or_else(
                     || NotPortable::Solid { part: part.clone() },
                     |own| NotPortable::OtherSolid {
@@ -224,16 +230,9 @@ impl PortableModel {
 
     /// Which of the imported solids does not come back at all
     fn other_solid(&self, why: &str) -> NotPortable {
-        for (part, _) in imported(self.model.parts()) {
+        for ((part, _), solid) in imported(self.model.parts()) {
             let Some(own) = self.imports.get(part) else {
-                let mesh = self.model.parts().iter().find(|own| own.name == *part);
-                let is_lost = mesh
-                    .and_then(PlannedPart::single_body)
-                    .is_some_and(|own| match &own.first.work {
-                        FirstWork::Imported(solid) => solid::plain(solid).is_err(),
-                        FirstWork::Pad { .. } => false,
-                    });
-                if is_lost {
+                if solid::plain(solid).is_err() {
                     return NotPortable::Solid { part: part.clone() };
                 }
                 continue;
@@ -261,7 +260,7 @@ impl PortableModel {
         let mut solids = BTreeMap::new();
         let mut imports = BTreeMap::new();
         let mut meshes = BTreeMap::new();
-        for (part, text) in own.solids() {
+        for ((part, body_name), text) in own.solids() {
             let file = match &text.reader {
                 ReaderText::Mesh => SolidFile::Mesh(text.sha256),
                 ReaderText::Step { file, .. } => SolidFile::Import(file),
@@ -291,7 +290,10 @@ impl PortableModel {
                 }
             };
             let bad = |why| ModelReadError::BadSolid(solid::of_part(part, &why));
-            solids.insert(part.clone(), Arc::new(solid.map_err(bad)?));
+            solids.insert(
+                (part.clone(), body_name.clone()),
+                Arc::new(solid.map_err(bad)?),
+            );
         }
         Ok(Self {
             model: own.model(&solids)?,
@@ -461,19 +463,22 @@ pub fn with_portable_solids(
     let mut lost = Vec::new();
     for own in &mut parts {
         let part_name = own.name.clone();
-        let Some(body) = own.single_body_mut() else {
-            continue;
-        };
-        let FirstWork::Imported(solid) = &mut body.first.work else {
-            continue;
-        };
-        let part = || NotPortable::Solid {
-            part: part_name.clone(),
-        };
-        let plain = Arc::new(solid::plain(solid).map_err(|_| part())?);
-        if plain != *solid {
-            *solid = plain;
-            lost.push((part_name, body.name.clone(), body.first.name.clone()));
+        for body in own.bodies_mut() {
+            let FirstWork::Imported(solid) = &mut body.first.work else {
+                continue;
+            };
+            let part = || NotPortable::Solid {
+                part: part_name.clone(),
+            };
+            let plain = Arc::new(solid::plain(solid).map_err(|_| part())?);
+            if plain != *solid {
+                *solid = plain;
+                lost.push((
+                    part_name.clone(),
+                    body.name.clone(),
+                    body.first.name.clone(),
+                ));
+            }
         }
     }
     if lost.is_empty() {
@@ -498,5 +503,11 @@ pub fn with_portable_solids(
             made = made.with_note(note).map_err(back)?;
         }
     }
-    Ok((made, lost.into_iter().map(|own| own.0).collect()))
+    let mut seen = BTreeSet::new();
+    let affected = lost
+        .into_iter()
+        .map(|own| own.0)
+        .filter(|part| seen.insert(part.clone()))
+        .collect();
+    Ok((made, affected))
 }

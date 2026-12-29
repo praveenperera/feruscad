@@ -101,16 +101,25 @@ A role has to fit its folder. The other roles are `ledger`, `verifications`, `im
 
 A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds and kelvin, with the exponents of its unit such as
 `"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `maximum`, `negative`, `absolute` and `squared`.
-Sketches keep their plane offset, point definitions, constraints and loop orientation. A `pad` or
-`pocket` uses a sketch on a plane or a face. Pockets keep the direction of a finite cut or an
-explicit through cut. Requirements can also measure the final size or volume.
+Sketches keep their point definitions, constraints and loop orientation. Plane and face offsets are
+stored on the support itself (legacy `sketch.offset` fields are still accepted on read and migrated
+onto the plane or face support). A `pad` or `pocket` uses a sketch on a plane (`plane`), a flat face
+(`face`), or an offset plane parallel to a flat face (`face_offset` with `face` and `offset`).
+Datum planes (`on`) use either a short canonical plane name (`"xy"`, `"xz"`, `"yz"`, `"yx"`, `"zx"`,
+`"zy"`), `{"canonical": {"plane": ..., "offset": ...}}` for an offset canonical plane, or
+`{"facing": {"origin": [x, y, z], "normal": ..., "x": ...}}` for a general parametric frame whose
+directions are `{"cardinal": "pos_x" | ...}` or `{"vector": [x, y, z]}`. Pockets keep the direction
+of a finite cut or an explicit through cut. Requirements can also measure the final size or volume.
 
-Each part has a `first` step and an ordered `then` list. A free Boolean step stores its tool under
-`work.join`, `work.cut` or `work.common` (intersection). A `prism` tool stores its plane, sketch and
-finite height. A `construction` tool has a name, its own first pad and a list of later steps.
-These can include further Boolean tools. The receiving step uses the result of the entire chain.
-Each nested `construction` counts as one level. A `prism` and successive steps at the same level
-do not add nesting.
+A single-body part whose body has the same name as the part writes its `first` step and ordered
+`then` list directly on the part. A multi-body part (or a single-body part whose body has a distinct
+name) writes a `bodies` array instead, where each entry has its own `name`, `first` step and `then`
+list in authored order. A free Boolean step stores its tool under `work.join`, `work.cut` or
+`work.common` (intersection). A `prism` tool stores its plane, sketch and finite height. A
+`construction` tool has a name, its own first pad and a list of later steps. These can include
+further Boolean tools. The receiving step uses the result of the entire chain. Each nested
+`construction` counts as one level. A `prism` and successive steps at the same level do not add
+nesting.
 
 A model is written, read back and compared with the first one before a project takes it. One that would come back in any other way is
 refused with `NotPortable`, and never saved with something missing.
@@ -120,14 +129,15 @@ its name.
 
 ## Imported solids
 
-A part that starts from a finished solid needs something from which the very same solid comes back:
+A part or named body that starts from a finished solid needs something from which the very same solid comes back:
 
 - the STEP file that it came from, with the number of the body and how closely the facets followed the round faces. This keeps exact round
   faces
 - without a file, the triangles and the names of the faces. That is enough only for a solid that never had more, such as one from an STL file
 
-Any other solid is refused. `with_portable_solids` makes a model that keeps only triangles and names, and writes a note about the loss into
-it. It is another model, so its requirements are unchecked.
+Solids are matched per `(part, body)`, so both single-body parts with distinct body names and multi-body parts can carry imported mesh
+solids. Any other solid is refused. `with_portable_solids` makes a model that keeps only triangles and names, and writes a note about the
+loss into it. It is another model, so its requirements are unchecked.
 
 A mesh starts with `FCMESH1` and a line feed. Then come the counts of points, triangles and names (at most 65,536 names), three 64-bit
 floats for each point, three point numbers for each triangle, and for each name its text, its part tag (`0` whole feature, `1` start,
@@ -139,6 +149,12 @@ lowest byte comes first.
 Each entry says which knowledge (`what`) about which thing (`of`) came from where (`origin`), what became of it (`outcome`) and `why`, in the
 words of the [history](history.md) of a part. `model` has the entries about the model. That an imported solid has no steps or sketches is
 left out, as the model itself says so. `artifacts` has the entries of each finished file.
+
+For a single-body part whose body matches the part name, `of` uses `{"part": "<part>"}`,
+`{"sketch": {"part": "<part>", "step": "<step>"}}` and
+`{"feature": {"part": "<part>", "step": "<step>"}}`. For a multi-body part or a body whose name
+differs from its part, `of` uses `{"body": {"part": "<part>", "body": "<body_name>"}}` and includes
+`"body": "<body_name>"` on `sketch` and `feature` entries.
 
 ## When a verdict counts
 

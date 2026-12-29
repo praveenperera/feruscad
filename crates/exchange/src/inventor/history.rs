@@ -559,8 +559,10 @@ impl Plan<'_> {
                 Ok(why)
             }
             Work::Pad { on, sketch, height } => {
-                if let Support::Plane(plane) = on {
-                    require_unoffset_xy(plane)?;
+                match on {
+                    Support::Plane(plane) => require_unoffset_xy(plane)?,
+                    Support::FaceOffset { .. } => bail!("offset sketch plane"),
+                    Support::Face(_) => {}
                 }
                 let (mut drawing, region) = self.draw(name, sketch)?;
                 if let Support::Face(face) = on {
@@ -572,8 +574,10 @@ impl Plan<'_> {
                 Ok("joined_extrusion")
             }
             Work::Pocket { on, sketch, depth } => {
-                if let Support::Plane(plane) = on {
-                    require_unoffset_xy(plane)?;
+                match on {
+                    Support::Plane(plane) => require_unoffset_xy(plane)?,
+                    Support::FaceOffset { .. } => bail!("offset sketch plane"),
+                    Support::Face(_) => {}
                 }
                 let state = self
                     .rebuilt

@@ -224,7 +224,12 @@ impl<'a> Plan<'a> {
                         });
                     }
                 }
-                StepChild::Group(inner, place) => {
+                StepChild::Group(inner, place)
+                | StepChild::KeptGroup {
+                    group: inner,
+                    place,
+                    ..
+                } => {
                     if let Some(found) = self.group(inner) {
                         children.push(Placed {
                             name: inner.name.clone(),

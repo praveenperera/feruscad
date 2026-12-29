@@ -165,6 +165,7 @@ enum OperandText {
 enum SupportText {
     Plane(PlaneText),
     Face(FaceText),
+    FaceOffset { face: FaceText, offset: FormulaText },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -459,10 +460,10 @@ impl PlaneText {
 }
 
 impl ModelText {
-    /// `solids` has the text of each part that starts from an imported solid
+    /// `solids` has the text of each `(part, body)` that starts from an imported solid
     pub(super) fn of(
         model: &ParametricModel,
-        mut solids: BTreeMap<Key, SolidText>,
+        mut solids: BTreeMap<(Key, Key), SolidText>,
     ) -> Written<Self> {
         Ok(Self {
             name: model.name().into(),
@@ -482,19 +483,29 @@ impl ModelText {
         })
     }
 
-    /// The solids that the model starts from, by the part that has them
-    pub(super) fn solids(&self) -> impl Iterator<Item = (&Key, &SolidText)> {
-        self.parts.iter().filter_map(|own| match &own.first {
-            Some(first) => match &first.work {
-                FirstWorkText::Imported(solid) => Some((&own.name.0, solid)),
+    /// The solids that the model starts from, by `(part, body)`
+    pub(super) fn solids(&self) -> impl Iterator<Item = ((&Key, &Key), &SolidText)> {
+        self.parts.iter().flat_map(|own| {
+            let single = own.first.iter().filter_map(move |first| match &first.work {
+                FirstWorkText::Imported(solid) => Some(((&own.name.0, &own.name.0), solid)),
                 FirstWorkText::Pad { .. } => None,
-            },
-            None => None,
+            });
+            let multi =
+                own.bodies
+                    .iter()
+                    .flatten()
+                    .filter_map(move |body| match &body.first.work {
+                        FirstWorkText::Imported(solid) => {
+                            Some(((&own.name.0, &body.name.0), solid))
+                        }
+                        FirstWorkText::Pad { .. } => None,
+                    });
+            single.chain(multi)
         })
     }
 
     /// The model with the solids that were read for it. Nobody has looked at its requirements yet
-    pub(super) fn model(self, solids: &BTreeMap<Key, Arc<Solid>>) -> Read<ParametricModel> {
+    pub(super) fn model(self, solids: &BTreeMap<(Key, Key), Arc<Solid>>) -> Read<ParametricModel> {
         let parameters = each(self.parameters, |own| {
             Ok::<_, ModelReadError>((own.name.0, own.formula.formula()?))
         })?;
@@ -560,8 +571,8 @@ fn check_rows(all: &[(Key, feruscad_files::parametric::Formula)]) -> Read<()> {
 impl BodyText {
     fn of(
         own: &PlannedBody,
-        solid_key: Option<&Key>,
-        solids: &mut BTreeMap<Key, SolidText>,
+        owner: Option<&Key>,
+        solids: &mut BTreeMap<(Key, Key), SolidText>,
         remaining: usize,
     ) -> Written<Self> {
         let work = match &own.first.work {
@@ -577,10 +588,10 @@ impl BodyText {
                 origin: (*origin).into(),
             },
             FirstWork::Imported(_) => {
-                let key = solid_key.unwrap_or(&own.name);
-                let solid = solids.remove(key);
+                let part = owner.unwrap_or(&own.name);
+                let solid = solids.remove(&(part.clone(), own.name.clone()));
                 FirstWorkText::Imported(
-                    solid.ok_or_else(|| NotPortable::Solid { part: key.clone() })?,
+                    solid.ok_or_else(|| NotPortable::Solid { part: part.clone() })?,
                 )
             }
         };
@@ -596,8 +607,8 @@ impl BodyText {
 
     fn body(
         self,
-        solid_key: Option<&Key>,
-        solids: &BTreeMap<Key, Arc<Solid>>,
+        owner: Option<&Key>,
+        solids: &BTreeMap<(Key, Key), Arc<Solid>>,
         remaining: usize,
     ) -> Read<PlannedBody> {
         let name = self.name.0;
@@ -617,9 +628,9 @@ impl BodyText {
                 }
             }
             FirstWorkText::Imported(_) => {
-                let key = solid_key.unwrap_or(&name);
-                let solid = solids.get(key).cloned();
-                let missing = || ModelReadError::NoSolid { part: key.clone() };
+                let part = owner.unwrap_or(&name);
+                let solid = solids.get(&(part.clone(), name.clone())).cloned();
+                let missing = || ModelReadError::NoSolid { part: part.clone() };
                 FirstWork::Imported(solid.ok_or_else(missing)?)
             }
         };
@@ -637,7 +648,7 @@ impl BodyText {
 impl PartText {
     fn of(
         own: &PlannedPart,
-        solids: &mut BTreeMap<Key, SolidText>,
+        solids: &mut BTreeMap<(Key, Key), SolidText>,
         remaining: usize,
     ) -> Written<Self> {
         if let Some(body) = own.single_body()
@@ -656,13 +667,17 @@ impl PartText {
                 first: None,
                 then: None,
                 bodies: Some(each(own.bodies(), |body| {
-                    BodyText::of(body, None, &mut BTreeMap::new(), remaining)
+                    BodyText::of(body, Some(&own.name), solids, remaining)
                 })?),
             })
         }
     }
 
-    fn part(self, solids: &BTreeMap<Key, Arc<Solid>>, remaining: usize) -> Read<PlannedPart> {
+    fn part(
+        self,
+        solids: &BTreeMap<(Key, Key), Arc<Solid>>,
+        remaining: usize,
+    ) -> Read<PlannedPart> {
         match (self.first, self.then, self.bodies) {
             (Some(first), Some(then), None) => {
                 let name = self.name.0.clone();
@@ -676,7 +691,7 @@ impl PartText {
             }
             (None, None, Some(bodies)) => {
                 let name = self.name.0;
-                let bodies = each(bodies, |body| body.body(None, &BTreeMap::new(), remaining))?;
+                let bodies = each(bodies, |body| body.body(Some(&name), solids, remaining))?;
                 Ok(PlannedPart::new_bodies(name, bodies)?)
             }
             _ => Err(ModelReadError::Text(
@@ -817,19 +832,27 @@ impl SupportText {
         Ok(match own {
             Support::Plane(own) => Self::Plane(PlaneText::of(own)?),
             Support::Face(own) => Self::Face(FaceText::of(own)?),
+            Support::FaceOffset { face, offset } => Self::FaceOffset {
+                face: FaceText::of(face)?,
+                offset: FormulaText::of(offset)?,
+            },
         })
     }
 
     fn support(self, legacy_offset: Option<FormulaText>) -> Read<Support> {
         match self {
             Self::Plane(own) => Ok(Support::Plane(own.plane(legacy_offset)?)),
-            Self::Face(own) => {
+            Self::Face(own) => match legacy_offset {
+                None => Ok(Support::Face(own.face())),
+                Some(offset) => Ok(Support::face_with_offset(own.face(), offset.formula()?)),
+            },
+            Self::FaceOffset { face, offset } => {
                 if legacy_offset.is_some() {
                     return Err(ModelReadError::Text(
-                        "face support cannot carry a sketch offset".into(),
+                        "duplicate sketch and face offsets".into(),
                     ));
                 }
-                Ok(Support::Face(own.face()))
+                Ok(Support::face_with_offset(face.face(), offset.formula()?))
             }
         }
     }
