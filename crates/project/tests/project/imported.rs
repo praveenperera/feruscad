@@ -364,3 +364,152 @@ fn imported_solids_on_distinctly_named_and_multibody_parts_roundtrip() {
         saved_multi.bytes
     );
 }
+
+#[test]
+fn multibody_step_imports_survive_open_recheck_and_save() {
+    use feruscad_files::parametric::PlannedBody;
+    use feruscad_project::Digest;
+
+    let left_step = step_of(&drilled());
+    let right_solid_src = block(v3(18.0, 14.0, 6.0), BoxPosition::Corner(v3(50.0, 0.0, 0.0)))
+        .unwrap()
+        .named("right_stock")
+        .unwrap();
+    let right_step = step_of(&right_solid_src);
+
+    let left_sha = Digest::of(&left_step).to_string();
+    let right_sha = Digest::of(&right_step).to_string();
+
+    // Start from a clean archive layout, then rewrite model.json + manifest.json so pair/left uses
+    // imports/left.step and pair/right uses imports/right.step.
+    let tolerance = Tolerance::new(0.05, 12.0).unwrap();
+    let left_read = read_step(&left_step, tolerance).unwrap().bodies[0]
+        .shape
+        .as_ref()
+        .unwrap()
+        .painted
+        .solid()
+        .clone();
+    let right_read = read_step(&right_step, tolerance).unwrap().bodies[0]
+        .shape
+        .as_ref()
+        .unwrap()
+        .painted
+        .solid()
+        .clone();
+
+    let pair = PlannedPart::new_bodies(
+        key("pair"),
+        vec![
+            PlannedBody {
+                name: key("left"),
+                first: FirstFeature {
+                    name: key("bought_l"),
+                    work: FirstWork::Imported(Arc::new(left_read.clone())),
+                },
+                then: Vec::new(),
+            },
+            PlannedBody {
+                name: key("right"),
+                first: FirstFeature {
+                    name: key("bought_r"),
+                    work: FirstWork::Imported(Arc::new(right_read.clone())),
+                },
+                then: Vec::new(),
+            },
+        ],
+    )
+    .unwrap();
+    let base_model = ParametricModel::new(
+        key("pair_steps"),
+        ModelParts {
+            parts: vec![pair],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let (portable_base, _) = with_portable_solids(&base_model).unwrap();
+    let seed = save_project_bytes(&project(portable_base, BTreeMap::new()).unwrap()).unwrap();
+    let mut files = unzipped(&seed.bytes);
+    files.retain(|path, _| !path.starts_with("solids/"));
+    files.insert("imports/left.step".into(), left_step.clone());
+    files.insert("imports/right.step".into(), right_step.clone());
+
+    let mut model_json: serde_json::Value = serde_json::from_slice(&files["model.json"]).unwrap();
+    let bodies = model_json["parts"][0]["bodies"].as_array_mut().unwrap();
+    bodies[0]["first"]["work"] = serde_json::json!({
+        "imported": {
+            "sha256": left_sha,
+            "reader": {
+                "step": {
+                    "file": "left.step",
+                    "body": 0,
+                    "facets": { "custom": { "chord": 0.05, "degrees": 12.0 } }
+                }
+            }
+        }
+    });
+    bodies[1]["first"]["work"] = serde_json::json!({
+        "imported": {
+            "sha256": right_sha,
+            "reader": {
+                "step": {
+                    "file": "right.step",
+                    "body": 0,
+                    "facets": { "custom": { "chord": 0.05, "degrees": 12.0 } }
+                }
+            }
+        }
+    });
+    let new_model_bytes = serde_json::to_vec_pretty(&model_json).unwrap();
+    let new_model_sha = Digest::of(&new_model_bytes).to_string();
+    files.insert("model.json".into(), new_model_bytes);
+
+    let mut manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+    let entries = manifest["members"].as_array_mut().unwrap();
+    entries.retain(|e| !e["path"].as_str().unwrap_or("").starts_with("solids/"));
+    for entry in entries.iter_mut() {
+        if entry["path"] == "model.json" {
+            entry["sha256"] = serde_json::Value::String(new_model_sha.clone());
+            entry["bytes"] = serde_json::Value::from(files["model.json"].len() as u64);
+        }
+    }
+    entries.push(serde_json::json!({
+        "path": "imports/left.step",
+        "role": "import",
+        "sha256": left_sha,
+        "bytes": left_step.len() as u64
+    }));
+    entries.push(serde_json::json!({
+        "path": "imports/right.step",
+        "role": "import",
+        "sha256": right_sha,
+        "bytes": right_step.len() as u64
+    }));
+    files.insert(
+        "manifest.json".into(),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    );
+
+    let opened = open_project_bytes(&zipped(&files)).unwrap();
+    assert!(opened.report.is_clean());
+    let saved_again = save_project_bytes(&opened.project).unwrap();
+    let saved_files = unzipped(&saved_again.bytes);
+    assert!(saved_files.contains_key("imports/left.step"));
+    assert!(saved_files.contains_key("imports/right.step"));
+
+    let reopened = open_project_bytes(&saved_again.bytes).unwrap();
+    assert!(reopened.report.is_clean());
+    let bodies: Vec<_> = reopened.project.model().parts()[0].bodies().collect();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].name, key("left"));
+    assert_eq!(bodies[1].name, key("right"));
+
+    let rechecked = reopened.project.rechecked().unwrap();
+    let saved_rechecked = save_project_bytes(&rechecked).unwrap();
+    let rechecked_files = unzipped(&saved_rechecked.bytes);
+    assert!(rechecked_files.contains_key("imports/left.step"));
+    assert!(rechecked_files.contains_key("imports/right.step"));
+    let reopened_rechecked = open_project_bytes(&saved_rechecked.bytes).unwrap();
+    assert!(reopened_rechecked.report.is_clean());
+}

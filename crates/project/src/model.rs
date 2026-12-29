@@ -129,8 +129,23 @@ pub enum ModelReadError {
 pub(crate) struct PortableModel {
     model: ParametricModel,
     text: Blob,
-    imports: BTreeMap<Key, ImportedFile>,
+    body_imports: BTreeMap<(Key, Key), ImportedFile>,
+    part_imports: BTreeMap<Key, ImportedFile>,
     meshes: BTreeMap<Digest, Blob>,
+}
+
+fn part_imports_of(
+    body_imports: &BTreeMap<(Key, Key), ImportedFile>,
+) -> BTreeMap<Key, ImportedFile> {
+    let mut counts: BTreeMap<&Key, usize> = BTreeMap::new();
+    for (part, _) in body_imports.keys() {
+        *counts.entry(part).or_insert(0) += 1;
+    }
+    body_imports
+        .iter()
+        .filter(|((part, _), _)| counts.get(part) == Some(&1))
+        .map(|((part, _), own)| (part.clone(), own.clone()))
+        .collect()
 }
 
 fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = ((&Key, &Key), &Arc<Solid>)> {
@@ -148,23 +163,43 @@ impl PortableModel {
         model: ParametricModel,
         imports: BTreeMap<Key, ImportedFile>,
     ) -> Result<Self, NotPortable> {
-        let solids: BTreeMap<(&Key, &Key), &Arc<Solid>> = imported(model.parts()).collect();
-        let mut imported_per_part: BTreeMap<&Key, usize> = BTreeMap::new();
-        for &(part, _) in solids.keys() {
-            *imported_per_part.entry(part).or_insert(0) += 1;
+        let mut imported_bodies: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
+        for ((part, body), _) in imported(model.parts()) {
+            imported_bodies
+                .entry(part.clone())
+                .or_default()
+                .push(body.clone());
         }
-        if let Some(part) = imports
+        let mut body_imports = BTreeMap::new();
+        for (part, own) in imports {
+            let Some(bodies) = imported_bodies.get(&part) else {
+                return Err(NotPortable::NoImport { part });
+            };
+            if bodies.len() != 1 {
+                return Err(NotPortable::NoImport { part });
+            }
+            body_imports.insert((part, bodies[0].clone()), own);
+        }
+        Self::new_by_body(model, body_imports)
+    }
+
+    /// Writes the model down with per-body imported source files, reads it back and compares both
+    pub(crate) fn new_by_body(
+        model: ParametricModel,
+        body_imports: BTreeMap<(Key, Key), ImportedFile>,
+    ) -> Result<Self, NotPortable> {
+        let solids: BTreeMap<(&Key, &Key), &Arc<Solid>> = imported(model.parts()).collect();
+        if let Some((part, _)) = body_imports
             .keys()
-            .find(|own| !imported_per_part.contains_key(own))
+            .find(|(part, body)| !solids.contains_key(&(part, body)))
         {
             return Err(NotPortable::NoImport { part: part.clone() });
         }
         let mut texts = BTreeMap::new();
         let mut meshes = BTreeMap::new();
         for (&(part, body), solid) in &solids {
-            let text = if imported_per_part.get(part) == Some(&1)
-                && let Some(own) = imports.get(part)
-            {
+            let key = (part.clone(), body.clone());
+            let text = if let Some(own) = body_imports.get(&key) {
                 own.text()
             } else {
                 let lost = |_| NotPortable::Solid { part: part.clone() };
@@ -176,13 +211,15 @@ impl PortableModel {
                     reader: ReaderText::Mesh,
                 }
             };
-            texts.insert((part.clone(), body.clone()), text);
+            texts.insert(key, text);
         }
         let text = ModelText::of(&model, texts)?;
         let text = json::written(&text).map_err(|e| NotPortable::Text(e.to_string()))?;
+        let part_imports = part_imports_of(&body_imports);
         let own = Self {
             text: text.into(),
-            imports,
+            body_imports,
+            part_imports,
             meshes,
             model,
         };
@@ -200,14 +237,17 @@ impl PortableModel {
         let known: BTreeMap<(&Key, &Key), &Arc<Solid>> = imported(back.parts()).collect();
         for ((part, body), solid) in imported(self.model.parts()) {
             if known.get(&(part, body)).is_none_or(|own| *own != solid) {
-                return Err(self.imports.get(part).map_or_else(
-                    || NotPortable::Solid { part: part.clone() },
-                    |own| NotPortable::OtherSolid {
-                        part: part.clone(),
-                        file: own.name.clone(),
-                        why: "another one comes out".into(),
-                    },
-                ));
+                return Err(self
+                    .body_imports
+                    .get(&(part.clone(), body.clone()))
+                    .map_or_else(
+                        || NotPortable::Solid { part: part.clone() },
+                        |own| NotPortable::OtherSolid {
+                            part: part.clone(),
+                            file: own.name.clone(),
+                            why: "another one comes out".into(),
+                        },
+                    ));
             }
         }
         let original = &self.model;
@@ -230,8 +270,8 @@ impl PortableModel {
 
     /// Which of the imported solids does not come back at all
     fn other_solid(&self, why: &str) -> NotPortable {
-        for ((part, _), solid) in imported(self.model.parts()) {
-            let Some(own) = self.imports.get(part) else {
+        for ((part, body), solid) in imported(self.model.parts()) {
+            let Some(own) = self.body_imports.get(&(part.clone(), body.clone())) else {
                 if solid::plain(solid).is_err() {
                     return NotPortable::Solid { part: part.clone() };
                 }
@@ -258,7 +298,7 @@ impl PortableModel {
             ModelReadError::Text(e.to_string())
         })?;
         let mut solids = BTreeMap::new();
-        let mut imports = BTreeMap::new();
+        let mut body_imports = BTreeMap::new();
         let mut meshes = BTreeMap::new();
         for ((part, body_name), text) in own.solids() {
             let file = match &text.reader {
@@ -285,7 +325,7 @@ impl PortableModel {
                         facets: (*facets).into(),
                     };
                     let solid = import.solid();
-                    imports.insert(part.clone(), import);
+                    body_imports.insert((part.clone(), body_name.clone()), import);
                     solid
                 }
             };
@@ -295,10 +335,12 @@ impl PortableModel {
                 Arc::new(solid.map_err(bad)?),
             );
         }
+        let part_imports = part_imports_of(&body_imports);
         Ok(Self {
             model: own.model(&solids)?,
             text,
-            imports,
+            body_imports,
+            part_imports,
             meshes,
         })
     }
@@ -317,7 +359,11 @@ impl PortableModel {
     }
 
     pub(crate) fn imports(&self) -> &BTreeMap<Key, ImportedFile> {
-        &self.imports
+        &self.part_imports
+    }
+
+    pub(crate) fn body_imports(&self) -> &BTreeMap<(Key, Key), ImportedFile> {
+        &self.body_imports
     }
 
     pub(crate) fn meshes(&self) -> impl Iterator<Item = (Digest, &Blob)> {
@@ -328,7 +374,7 @@ impl PortableModel {
         match file {
             SolidFile::Mesh(digest) => self.meshes.get(&digest).cloned(),
             SolidFile::Import(name) => {
-                let mut all = self.imports.values();
+                let mut all = self.body_imports.values();
                 all.find(|own| own.name == *name)
                     .map(|own| own.contents.clone())
             }
