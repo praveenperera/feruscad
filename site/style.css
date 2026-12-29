@@ -656,6 +656,7 @@ pre code { font: inherit; }
   position: relative; display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); overflow: hidden;
   background: var(--sheet); border: 1px solid var(--line); border-radius: 9px;
 }
+.home-tool-card-wide { grid-column: 1 / -1; grid-template-columns: 14rem minmax(0, 1fr); }
 .home-tool-card:hover { border-color: var(--mark); }
 .home-tool-art {
   position: relative; display: grid; place-items: center; padding: .75rem;
@@ -727,10 +728,10 @@ footer nav { flex-wrap: wrap; font-size: .93rem; }
   .top nav > a, .tools-menu > summary { min-height: 44px; display: flex; align-items: center; }
   .tools-menu { position: static; }
   .tools-list { top: calc(100% - .4rem); left: 0; right: 0; width: auto; }
-  .tools-list a { padding: .48rem .65rem; }
-  .tools-list span { font-size: .82rem; }
+  .tools-list a { padding: .38rem .65rem; min-height: 44px; }
+  .tools-list span { font-size: .8rem; }
   .tools-list .tools-all { min-height: 44px; }
-  .home-tool-card { grid-template-columns: 7.5rem minmax(0, 1fr); }
+  .home-tool-card, .home-tool-card-wide { grid-template-columns: 7.5rem minmax(0, 1fr); }
   .home-tool-body { padding: .85rem .9rem; }
   .home-tool-body h3 { font-size: 1.06rem; }
   .home-tool-body p { font-size: .88rem; }

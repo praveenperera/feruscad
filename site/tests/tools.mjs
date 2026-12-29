@@ -16,6 +16,7 @@ const TOOLS = [
   { path: "/tools/organizer/", name: "Drawer organizer", h1: "Custom drawer organizer." },
   { path: "/tools/drill-guide/", name: "Cabinet pull drill guide", h1: "Cabinet pull drill guide." },
   { path: "/tools/hose-adapter/", name: "Vacuum hose adapter", h1: "Vacuum hose adapter." },
+  { path: "/tools/project-box/", name: "Electronics project box", h1: "Electronics project box." },
   { path: "/convert/", name: "CAD converter", h1: "Convert CAD files" },
 ];
 const CONVERSION_ROUTES = [
@@ -52,7 +53,7 @@ const sitePages = readdirSync(SITE_DIR, { recursive: true })
   .map((file) => ({ path: `/${dirname(file)}/`.replace("/./", "/"), html: readFileSync(join(SITE_DIR, file), "utf8") }))
   .filter(({ html }) => html.includes('<header class="top wrap">'));
 const pathsWithMenu = sitePages.map(({ path }) => path);
-for (const path of ["/", "/agents/", "/tools/organizer/", "/tools/drill-guide/", "/tools/hose-adapter/", "/convert/", "/convert/step-to-stl/", "/tools/"]) assert.ok(pathsWithMenu.includes(path), path);
+for (const path of ["/", "/agents/", "/tools/organizer/", "/tools/drill-guide/", "/tools/hose-adapter/", "/tools/project-box/", "/convert/", "/convert/step-to-stl/", "/tools/"]) assert.ok(pathsWithMenu.includes(path), path);
 
 const menuOf = (html) => /<details class="tools-menu">[^]*?<\/details>/.exec(html)?.[0];
 const sharedMenu = menuOf(sitePages.find(({ path }) => path === "/agents/").html);

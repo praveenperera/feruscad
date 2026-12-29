@@ -394,7 +394,7 @@ for (const viewport of VIEWPORTS) {
       const { page, errors, close } = await openPage(viewport, { colorScheme });
       await page.waitForSelector('#diagram svg [data-part="board"]');
       assert.equal(await page.locator("#fit-size").textContent(), "78.8 × 58.8 × 30.3 mm with lid");
-      assert.equal(await page.locator("header nav [aria-current=page]").textContent(), "Project box");
+      assert.equal(await page.locator("header nav [aria-current=page] strong").textContent(), "Electronics project box");
       await assertCleanDiagram(page, label);
       await assertFrame(page, viewport, label);
       const toResults = async () => {
