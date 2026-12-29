@@ -1290,4 +1290,38 @@ mod inventor {
         near(out.solid.volume(), 24000.);
         sample("free_height", &out);
     }
+
+    #[test]
+    fn zero_offset_face_pocket_keeps_editable_history() {
+        let base = FaceName::feature("stock").end();
+        for offset in [Formula::mm(0.0), size("width") - size("width")] {
+            let mut parts = plate();
+            parts.parts[0].single_body_mut().unwrap().then = vec![feature(
+                "bore",
+                Work::Pocket {
+                    on: Support::face_with_offset(base.clone(), offset),
+                    sketch: hole(size("half"), 3.0),
+                    depth: Depth::Through,
+                },
+            )];
+            let rebuilt = model(parts).rebuild().unwrap();
+            let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+            assert_eq!(out.editability, InventorEditability::EditableHistory);
+        }
+
+        let mut parts = plate();
+        parts.parts[0].single_body_mut().unwrap().then = vec![feature(
+            "bore",
+            Work::Pocket {
+                on: Support::face_with_offset(base, Formula::mm(2.0)),
+                sketch: hole(size("half"), 3.0),
+                depth: Depth::Through,
+            },
+        )];
+        let rebuilt = model(parts).rebuild().unwrap();
+        assert!(matches!(
+            export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict),
+            Err(InventorExportError::StrictHistoryRefused { .. })
+        ));
+    }
 }

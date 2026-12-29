@@ -1331,3 +1331,34 @@ fn circular_stock_refuses_even_at_the_origin() {
     assert!(reasons.iter().any(|t| t.item == "stock"
         && t.consequence.as_deref() == Some("stock: circular stock is unsupported (expected a rectangle with one corner at the origin)")));
 }
+
+#[test]
+fn zero_offset_face_pocket_keeps_editable_history() {
+    for offset in [Formula::mm(0.0), of("width") - of("width")] {
+        let hole = later(
+            "bore",
+            Work::Pocket {
+                on: Support::face_with_offset(face("stock").end(), offset),
+                sketch: circle(Formula::mm(30.0), Formula::mm(20.0), Formula::mm(3.0)),
+                depth: Depth::Through,
+            },
+        );
+        let built = model(stock(), vec![hole]).rebuild().unwrap();
+        let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+    }
+
+    let nonzero = later(
+        "bore",
+        Work::Pocket {
+            on: Support::face_with_offset(face("stock").end(), Formula::mm(2.0)),
+            sketch: circle(Formula::mm(30.0), Formula::mm(20.0), Formula::mm(3.0)),
+            depth: Depth::Through,
+        },
+    );
+    let built = model(stock(), vec![nonzero]).rebuild().unwrap();
+    assert!(matches!(
+        write_solidworks(&built, &key("plate"), HistoryMode::Strict),
+        Err(SolidworksExportError::StrictHistoryRefused { .. })
+    ));
+}

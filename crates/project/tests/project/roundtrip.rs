@@ -609,6 +609,165 @@ fn legacy_face_supported_sketch_offsets_open_rebuild_and_roundtrip() {
 }
 
 #[test]
+fn legacy_offset_project_rechecked_preserves_outside_verdict_standing() {
+    use std::collections::BTreeSet;
+
+    use feruscad_files::parametric::{
+        Check, FirstFeature, FirstWork, ModelParts, Parameters, PlannedFeature, PlannedPart,
+        PlannedPlane, PlannedRequirement, Purpose, StepOrigin, Support, Work,
+    };
+    use feruscad_kernel::{FaceName, PlaneName};
+    use feruscad_project::VerdictDraft;
+
+    let base_face = FaceName::feature("base").end();
+    let plate = PlannedPart::single(
+        key("plate"),
+        FirstFeature {
+            name: key("base"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::canonical(PlaneName::Xy),
+                sketch: crate::bracket::rectangle(Formula::mm(40.0), Formula::mm(30.0)),
+                height: Formula::mm(10.0),
+                origin: StepOrigin::Authored,
+            },
+        },
+        vec![PlannedFeature {
+            name: key("boss"),
+            origin: StepOrigin::Authored,
+            work: Work::Pad {
+                on: Support::Face(base_face),
+                sketch: crate::bracket::circle(
+                    Formula::mm(10.0),
+                    Formula::mm(15.0),
+                    Formula::mm(3.0),
+                ),
+                height: Formula::mm(4.0),
+            },
+        }],
+    );
+    let model = ParametricModel::new(
+        key("legacy_verdicts"),
+        ModelParts {
+            parameters: Parameters::new(vec![(key("gap"), Formula::mm(3.0))]).unwrap(),
+            parts: vec![plate],
+            requirements: vec![
+                PlannedRequirement {
+                    name: key("holds_load"),
+                    purpose: Purpose::Functional,
+                    reason: "bench test".into(),
+                    check: Check::Outside,
+                },
+                PlannedRequirement {
+                    name: key("drop_test"),
+                    purpose: Purpose::Functional,
+                    reason: "drop test".into(),
+                    check: Check::Outside,
+                },
+            ],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let project = Project::new(ProjectParts {
+        sources: sources(SOURCE),
+        model,
+        imports: BTreeMap::new(),
+        metadata: BTreeMap::new(),
+    })
+    .unwrap()
+    .with_verdict(VerdictDraft {
+        requirements: BTreeSet::from([key("holds_load")]),
+        by: "bench 2.1".into(),
+        settings: "50 N".into(),
+        artifacts: BTreeSet::new(),
+        verdict: Verdict::Holds,
+    })
+    .unwrap()
+    .with_verdict(VerdictDraft {
+        requirements: BTreeSet::from([key("drop_test")]),
+        by: "drop 1.0".into(),
+        settings: "1 m".into(),
+        artifacts: BTreeSet::new(),
+        verdict: Verdict::Holds,
+    })
+    .unwrap();
+
+    let saved = save_project_bytes(&project).unwrap();
+    let mut files = unzipped(&saved.bytes);
+
+    // migrate model.json to legacy sketch.offset format, update holds_load to bind to the legacy
+    // model digest (valid), and leave drop_test bound to the old digest (invalid)
+    let mut model_json: serde_json::Value = serde_json::from_slice(&files["model.json"]).unwrap();
+    model_json["parts"][0]["then"][0]["work"]["pad"]["sketch"]["offset"] =
+        serde_json::json!([{ "parameter": "gap" }]);
+    let legacy_model = serde_json::to_vec_pretty(&model_json).unwrap();
+    let legacy_digest = feruscad_project::Digest::of(&legacy_model).to_string();
+    files.insert("model.json".into(), legacy_model);
+
+    let mut verifs: serde_json::Value =
+        serde_json::from_slice(&files["verifications.json"]).unwrap();
+    for entry in verifs["verifications"].as_array_mut().unwrap() {
+        let reqs = entry["requirements"].as_array().unwrap();
+        if reqs.iter().any(|r| r == "holds_load") {
+            entry["evidence"]["bound"]["model_digest"] = serde_json::json!(legacy_digest);
+        }
+    }
+    let updated_verifs = serde_json::to_vec_pretty(&verifs).unwrap();
+    let verifs_digest = feruscad_project::Digest::of(&updated_verifs).to_string();
+    files.insert("verifications.json".into(), updated_verifs);
+
+    let mut manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+    for member in manifest["members"].as_array_mut().unwrap() {
+        if member["path"] == "model.json" {
+            member["sha256"] = serde_json::json!(legacy_digest);
+            member["bytes"] = serde_json::json!(files["model.json"].len());
+        } else if member["path"] == "verifications.json" {
+            member["sha256"] = serde_json::json!(verifs_digest);
+            member["bytes"] = serde_json::json!(files["verifications.json"].len());
+        }
+    }
+    files.insert(
+        "manifest.json".into(),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    );
+
+    let standing_of = |p: &Project, req: &str| {
+        p.verifications()
+            .find(|(v, _)| v.requirements().contains(&key(req)))
+            .unwrap()
+            .1
+    };
+
+    let opened = open_project_bytes(&zipped(&files)).unwrap();
+    assert_eq!(
+        standing_of(&opened.project, "holds_load"),
+        Standing::Current
+    );
+    assert_eq!(
+        standing_of(&opened.project, "drop_test"),
+        Standing::Invalidated(vec![Cause::Model])
+    );
+
+    let checked = opened.project.rechecked().unwrap();
+    assert_eq!(standing_of(&checked, "holds_load"), Standing::Current);
+    assert_eq!(
+        standing_of(&checked, "drop_test"),
+        Standing::Invalidated(vec![Cause::Model])
+    );
+
+    let resaved = save_project_bytes(&checked).unwrap();
+    let reopened = open_project_bytes(&resaved.bytes).unwrap();
+    assert_eq!(
+        standing_of(&reopened.project, "holds_load"),
+        Standing::Current
+    );
+    assert_eq!(
+        standing_of(&reopened.project, "drop_test"),
+        Standing::Invalidated(vec![Cause::Model])
+    );
+}
+
+#[test]
 fn save_project_handles_existing_temp_file() {
     let dir = std::env::temp_dir().join(format!(
         "feruscad-disk-save-test-{}-{}",

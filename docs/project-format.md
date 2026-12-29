@@ -135,9 +135,13 @@ A part or named body that starts from a finished solid needs something from whic
   faces
 - without a file, the triangles and the names of the faces. That is enough only for a solid that never had more, such as one from an STL file
 
-Solids are matched per `(part, body)`, so both single-body parts with distinct body names and multi-body parts can carry imported mesh
-solids. Any other solid is refused. `with_portable_solids` makes a model that keeps only triangles and names, and writes a note about the
-loss into it. It is another model, so its requirements are unchecked.
+Solids are matched per `(part, body)`, so both single-body parts with distinct body names and
+multi-body parts can carry imported STEP or mesh solids. Use `Project::new_with_body_imports`,
+`Project::with_model_body_imports`, and `Project::body_imports` when supplying or inspecting STEP
+imports for a part with several imported bodies (`Project::new` and `Project::with_model` refuse
+part-keyed imports on such parts with `NotPortable::MultipleImportedBodies`). Any other solid is
+refused. `with_portable_solids` makes a model that keeps only triangles and names, and writes a note
+about the loss into it. It is another model, so its requirements are unchecked.
 
 A mesh starts with `FCMESH1` and a line feed. Then come the counts of points, triangles and names (at most 65,536 names), three 64-bit
 floats for each point, three point numbers for each triangle, and for each name its text, its part tag (`0` whole feature, `1` start,

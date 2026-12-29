@@ -39,10 +39,8 @@ pub(super) fn plate() -> Source {
     );
     let initial = strict(&source, "plate");
     super::verify_edits(&source, &initial);
-    let plate = &initial.model().parts()[0];
-    assert!(
-        matches!(&plate.first.work, FirstWork::Pad { sketch, .. } if sketch.offset().is_none())
-    );
+    let plate = initial.model().parts()[0].single_body().unwrap();
+    assert!(matches!(&plate.first.work, FirstWork::Pad { on, .. } if on.offset().is_none()));
     assert_eq!(plate.then.len(), 3);
     assert!(matches!(plate.then[0].work, Work::Round { .. }));
     assert!(matches!(
@@ -65,7 +63,16 @@ pub(super) fn plate() -> Source {
         36.
     );
     let thick = check_edit(&source, &initial, "thick", mm(12.).into());
-    assert_eq!(thick.parts()[0].solid.bounds().high.z, 12.);
+    assert_eq!(
+        thick.parts()[0]
+            .single_body()
+            .unwrap()
+            .solid
+            .bounds()
+            .high
+            .z,
+        12.
+    );
     // the interpreter rejects this size at the guard, before it builds a solid
     let failed = edit(&initial, &key("corner"), mm(4.).into());
     let failures: Vec<_> = failed.model().open_requirements().collect();
@@ -124,9 +131,8 @@ fn build() -> Result<Design> {
 }"#,
     );
     let plan = strict(&source, "block");
-    assert!(
-        matches!(&plan.model().parts()[0].first.work, FirstWork::Pad {sketch,..} if sketch.offset().is_none())
-    );
+    let body = plan.model().parts()[0].single_body().unwrap();
+    assert!(matches!(&body.first.work, FirstWork::Pad { on, .. } if on.offset().is_none()));
 }
 
 pub(super) fn bevel() -> Source {
@@ -154,14 +160,17 @@ fn build() -> Result<Design> {
 }"#,
     );
     let first = strict(&source, "block");
-    let block = &first.model().parts()[0];
-    assert!(matches!(&block.first.work, FirstWork::Pad {sketch,..} if sketch.offset().is_some()));
+    let block = first.model().parts()[0].single_body().unwrap();
+    assert!(matches!(&block.first.work, FirstWork::Pad { on, .. } if on.offset().is_some()));
     super::verify_edits(&source, &first);
     assert!(
         matches!(&block.then[0].work, Work::Chamfer {size,..} if size.parameters().contains("bevel"))
     );
     let changed = check_edit(&source, &first, "bevel", mm(2.).into());
-    assert!(changed.parts()[0].solid.volume() < first.parts()[0].solid.volume());
+    assert!(
+        changed.parts()[0].single_body().unwrap().solid.volume()
+            < first.parts()[0].single_body().unwrap().solid.volume()
+    );
     source
 }
 
@@ -207,14 +216,37 @@ pub(super) fn pin() -> Source {
 fn check_lift(source: &Source) {
     let original = strict(source, "pin");
     super::verify_edits(source, &original);
-    let FirstWork::Pad { sketch, .. } = &original.model().parts()[0].first.work else {
+    let FirstWork::Pad { on, .. } = &original.model().parts()[0]
+        .single_body()
+        .unwrap()
+        .first
+        .work
+    else {
         panic!("pin lost its pad")
     };
-    assert!(sketch.offset().unwrap().parameters().contains("lift"));
+    assert!(on.offset().unwrap().parameters().contains("lift"));
     let raised = check_edit(source, &original, "lift", mm(3.).into());
-    assert_eq!(raised.parts()[0].solid.bounds().low.z, 3.);
+    assert_eq!(
+        raised.parts()[0]
+            .single_body()
+            .unwrap()
+            .solid
+            .bounds()
+            .low
+            .z,
+        3.
+    );
     let restored = check_edit(source, &raised, "lift", mm(0.).into());
-    assert_eq!(restored.parts()[0].solid.bounds().low.z, 0.);
+    assert_eq!(
+        restored.parts()[0]
+            .single_body()
+            .unwrap()
+            .solid
+            .bounds()
+            .low
+            .z,
+        0.
+    );
 }
 
 #[test]
@@ -225,12 +257,11 @@ fn the_track_height_does_not_move_the_pin() {
     );
     let pin = strict(&source, "pin");
     assert!(pin.model().parameters().formulas().is_empty());
-    assert!(
-        matches!(&pin.model().parts()[0].first.work, FirstWork::Pad {sketch,..} if sketch.offset().is_none())
-    );
+    let pin_body = pin.model().parts()[0].single_body().unwrap();
+    assert!(matches!(&pin_body.first.work, FirstWork::Pad { on, .. } if on.offset().is_none()));
     let changed = evaluate(&source, &[("high".into(), "65mm".into())]);
     compare(&pin, selected(&changed, "pin"));
-    let bounds = pin.parts()[0].solid.bounds();
+    let bounds = pin.parts()[0].single_body().unwrap().solid.bounds();
     assert_eq!((bounds.low.z, bounds.high.z), (0., 16.));
 }
 
@@ -249,14 +280,14 @@ fn an_import_rebuilds_without_earning_editable_credit() {
     else {
         panic!("expected imported stock")
     };
-    let definition = PlannedPart {
-        name: key("stock"),
-        first: FirstFeature {
+    let definition = PlannedPart::single(
+        key("stock"),
+        FirstFeature {
             name: key("base"),
             work: FirstWork::Imported(solid.clone()),
         },
-        then: vec![],
-    };
+        vec![],
+    );
     let model = ParametricModel::new(
         key("reference"),
         ModelParts {
@@ -269,12 +300,10 @@ fn an_import_rebuilds_without_earning_editable_credit() {
     let Replay::FixedOnly(built) = replay(&model, &[expected]) else {
         panic!("import counted as editable")
     };
-    assert_eq!(built.model().parts()[0].first.origin(), Origin::Imported);
-    assert!(matches!(
-        built.model().parts()[0].first.work,
-        FirstWork::Imported(_)
-    ));
-    assert!((built.parts()[0].solid.volume() - 24.).abs() < 1e-5);
+    let body = built.model().parts()[0].single_body().unwrap();
+    assert_eq!(body.first.origin(), Origin::Imported);
+    assert!(matches!(body.first.work, FirstWork::Imported(_)));
+    assert!((built.parts()[0].single_body().unwrap().solid.volume() - 24.).abs() < 1e-5);
 }
 
 enum Gap {
@@ -320,21 +349,23 @@ fn build() -> Result<Design> {{
 const STOCK: &str = "rectangle(width: 30mm, height: 20mm)?.extrude(6mm)?";
 
 #[test]
-fn named_bodies_need_independent_construction() {
-    gap(
-        2,
-        &Source::new(
-            "bodies.fcad",
-            r#"//! Two pieces
+fn named_bodies_preserve_independent_construction_through_edits() {
+    let source = Source::new(
+        "bodies.fcad",
+        r#"//! Two pieces
+/// Left cylinder radius
+input left_r: Length = 2mm in 1.5mm..=3mm
+/// Right cylinder height
+input right_h: Length = 5mm in 4mm..=8mm
 fn build() -> Result<Design> {
-    let left = body("left", cylinder(radius: 2mm, height: 5mm, at: (-2mm,0mm,0mm))?)?
-    let right = body("right", cylinder(radius: 2mm, height: 5mm, at: (2mm,0mm,0mm))?)?
+    let left = body("left", cylinder(radius: left_r, height: 5mm, at: (-4mm,0mm,0mm))?)?
+    let right = body("right", cylinder(radius: 2mm, height: right_h, at: (4mm,0mm,0mm))?)?
     design(parts: [part_of_bodies("sample", [left, right])?])
 }"#,
-        ),
-        Gap::NoPart(IntentKind::Features),
-        "part_of_bodies",
     );
+    let initial = strict(&source, "sample");
+    assert_eq!(initial.model().parts()[0].body_count(), 2);
+    super::verify_edits(&source, &initial);
 }
 
 #[test]
@@ -364,7 +395,7 @@ fn build() -> Result<Design> {
     );
     let initial = strict(&common, "sample");
     assert!(matches!(
-        initial.model().parts()[0].then[0].work,
+        initial.model().parts()[0].single_body().unwrap().then[0].work,
         Work::Boolean {
             op: Boolean::Common,
             ..
@@ -388,7 +419,7 @@ fn build() -> Result<Design> {
     );
     let initial = strict(&compound, "sample");
     assert!(matches!(
-        initial.model().parts()[0].then[0].work,
+        initial.model().parts()[0].single_body().unwrap().then[0].work,
         Work::Boolean {
             op: Boolean::Cut,
             tool: Operand::Construction(_),
@@ -398,17 +429,32 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn datum_plane_extrusions_preserve_frames_through_edits() {
+    let source = Source::new(
+        "front-extrude.fcad",
+        r#"//! Extrusion on shifted FRONT plane
+/// Pin radius
+input r: Length = 4mm in 2mm..=6mm
+/// Extrusion length
+input len: Length = 8mm in 5mm..=12mm
+/// Plane offset along Y
+input y_off: Length = 3mm in 0mm..=8mm
+fn build() -> Result<Design> {
+    let pin = circle(radius: r)?.extrude(len, on: FRONT.moved((0mm, y_off, 0mm))?)?
+    design(parts: [part("sample", pin)?])
+}"#,
+    );
+    let initial = strict(&source, "sample");
+    super::verify_edits(&source, &initial);
+}
+
+#[test]
 fn frames_and_mirrors_need_live_transforms() {
     shape_gap(3, ".moved(", &format!("{STOCK}.moved((1mm,2mm,3mm))?"));
     shape_gap(
         3,
         "mirror(",
         &format!("{STOCK}.moved(mirror(through: GROUND))?"),
-    );
-    shape_gap(
-        3,
-        "on: FRONT",
-        "circle(radius: 4mm)?.extrude(8mm, on: FRONT)?",
     );
 }
 
@@ -798,7 +844,8 @@ fn build() -> Result<Design> {
 }
 
 fn square_rules(plan: &Rebuilt) -> &[PlannedRule] {
-    let FirstWork::Pad { sketch, .. } = &plan.model().parts()[0].first.work else {
+    let FirstWork::Pad { sketch, .. } = &plan.model().parts()[0].single_body().unwrap().first.work
+    else {
         panic!("missing square profile")
     };
     assert_eq!(
@@ -878,9 +925,10 @@ pub(super) fn square() -> Source {
     }
     let edited = check_edit(&source, &initial, "run", mm(12.).into());
     check_square_rules(square_rules(&edited));
-    let sketch = &edited.parts()[0].sketches[0];
+    let body = edited.parts()[0].single_body().unwrap();
+    let sketch = &body.sketches[0];
     assert!((sketch.places[4].1.x - 6.).abs() < 1e-5);
-    assert!((edited.parts()[0].solid.bounds().high.y - 12.).abs() < 1e-5);
+    assert!((body.solid.bounds().high.y - 12.).abs() < 1e-5);
     source
 }
 

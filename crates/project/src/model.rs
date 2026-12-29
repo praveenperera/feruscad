@@ -65,6 +65,12 @@ pub enum NotPortable {
         /// The part
         part: Key,
     },
+    /// A part-keyed file for a part with several imported bodies
+    #[error("part {part} has multiple imported bodies; supply imports keyed by (part, body)")]
+    MultipleImportedBodies {
+        /// The part
+        part: Key,
+    },
     /// The text of the model could not be read again
     #[error("the model does not come back from its own text: {0}")]
     NotBack(#[source] Box<ModelReadError>),
@@ -175,8 +181,8 @@ impl PortableModel {
             let Some(bodies) = imported_bodies.get(&part) else {
                 return Err(NotPortable::NoImport { part });
             };
-            if bodies.len() != 1 {
-                return Err(NotPortable::NoImport { part });
+            if bodies.len() > 1 {
+                return Err(NotPortable::MultipleImportedBodies { part });
             }
             body_imports.insert((part, bodies[0].clone()), own);
         }
@@ -400,11 +406,12 @@ impl PortableModel {
         self.model.clear_verdict_notes(requirements);
     }
 
-    /// Rebuilds the model and drops stored invalidation notes for requirements that rebuild just
-    /// measured or failed, keeping item IDs unchanged
+    /// Rebuilds the model in place and drops stored invalidation notes for requirements that
+    /// rebuild just measured or failed, keeping item IDs, serialized model text, and digest
+    /// unchanged
     pub(crate) fn rebuild_clearing_verdict_notes(
-        &self,
-    ) -> Result<ParametricModel, feruscad_files::parametric::RebuildError> {
+        &mut self,
+    ) -> Result<(), feruscad_files::parametric::RebuildError> {
         let mut built = self.model.rebuild()?.model().clone();
         let checked: BTreeSet<Key> = built
             .requirements()
@@ -412,7 +419,8 @@ impl PortableModel {
             .map(|(req, _)| req.name.clone())
             .collect();
         built.clear_verdict_notes(&checked);
-        Ok(built)
+        self.model = built;
+        Ok(())
     }
 
     /// What a verdict about some requirements is about, as text. None if one is not in the model

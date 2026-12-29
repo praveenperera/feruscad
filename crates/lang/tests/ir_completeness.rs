@@ -85,26 +85,36 @@ fn compare_shape(plan: &Rebuilt, expected: &Part) {
         .part(&key(name))
         .unwrap_or_else(|| panic!("lost {name}"));
     let stock = expected.bodies();
-    assert_eq!(stock.len(), 1, "{name}: cannot flatten named bodies");
-    let solid = stock[0].solid();
-    let bounds = part.solid.bounds();
-    for (actual, target) in [
-        (bounds.low, solid.bounds().low()),
-        (bounds.high, solid.bounds().high()),
-    ] {
-        assert!(
-            (actual - feruscad_kernel::V3::from(target)).len() < 1e-5,
-            "{name}: {actual:?} vs {target:?}"
-        );
-    }
-    let actual = part.solid.volume();
-    let target = solid.volume().in_mm3();
-    assert!(
-        target > 0. && (actual - target).abs() < 1e-5,
-        "{name}: volume {actual} vs {target}"
+    assert_eq!(
+        part.body_count(),
+        stock.len(),
+        "{name}: body count mismatch ({} vs {})",
+        part.body_count(),
+        stock.len()
     );
-    // matches_solid also checks centroid and both directions of the solid difference
-    assert!(part.matches_solid(solid.kernel()), "{name}: solid mismatch");
+    for (body, expected_body) in part.bodies().zip(stock) {
+        let solid = expected_body.solid();
+        let bounds = body.solid.bounds();
+        for (actual, target) in [
+            (bounds.low, solid.bounds().low()),
+            (bounds.high, solid.bounds().high()),
+        ] {
+            assert!(
+                (actual - feruscad_kernel::V3::from(target)).len() < 1e-5,
+                "{name}/{}: {actual:?} vs {target:?}",
+                body.name
+            );
+        }
+        let actual = body.solid.volume();
+        let target = solid.volume().in_mm3();
+        assert!(
+            target > 0. && (actual - target).abs() < 1e-5,
+            "{name}/{}: volume {actual} vs {target}",
+            body.name
+        );
+        // matches_solid also checks centroid and both directions of the solid difference
+        assert!(body.matches_solid(solid.kernel()), "{name}: solid mismatch");
+    }
 }
 
 fn edit(plan: &Rebuilt, input: &Key, value: Quantity) -> Rebuilt {
@@ -251,35 +261,46 @@ fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
     for part in expected {
         let name = key(part.name().as_str());
         let definition = model.parts().iter().find(|p| p.name == name).unwrap();
-        match &definition.first.work {
-            FirstWork::Pad { origin, .. } => {
-                assert_eq!(*origin, StepOrigin::Authored);
-                editable = true;
-            }
-            FirstWork::Imported(_) => {
-                assert_eq!(
-                    part.bodies()[0].solid().construction().class(),
-                    ConstructionClass::Imported,
-                    "{name}: authored stock was frozen"
-                );
-            }
-        }
-        for feature in &definition.then {
-            assert_eq!(feature.origin, StepOrigin::Authored);
-            match &feature.work {
-                Work::Boolean { tool, .. } => {
-                    check_authored_operand(tool);
+        let replay = rebuilt.part(&name).unwrap();
+        assert_eq!(definition.body_count(), part.bodies().len());
+        assert_eq!(replay.body_count(), definition.body_count());
+        for ((body_def, body_rebuilt), expected_body) in
+            definition.bodies().zip(replay.bodies()).zip(part.bodies())
+        {
+            match &body_def.first.work {
+                FirstWork::Pad { origin, .. } => {
+                    assert_eq!(*origin, StepOrigin::Authored);
                     editable = true;
                 }
-                Work::Pad { .. }
-                | Work::Pocket { .. }
-                | Work::Round { .. }
-                | Work::Chamfer { .. } => editable = true,
+                FirstWork::Imported(_) => {
+                    assert_eq!(
+                        expected_body.solid().construction().class(),
+                        ConstructionClass::Imported,
+                        "{name}/{}: authored stock was frozen",
+                        body_def.name
+                    );
+                }
             }
+            for feature in &body_def.then {
+                assert_eq!(feature.origin, StepOrigin::Authored);
+                match &feature.work {
+                    Work::Boolean { tool, .. } => {
+                        check_authored_operand(tool);
+                        editable = true;
+                    }
+                    Work::Pad { .. }
+                    | Work::Pocket { .. }
+                    | Work::Round { .. }
+                    | Work::Chamfer { .. } => editable = true,
+                }
+            }
+            assert_eq!(body_rebuilt.stage_count(), 1 + body_def.then.len());
+            assert!(
+                body_rebuilt
+                    .stage_solid(body_rebuilt.stage_count())
+                    .is_none()
+            );
         }
-        let replay = rebuilt.part(&name).unwrap();
-        assert_eq!(replay.stage_count(), 1 + definition.then.len());
-        assert!(replay.stage_solid(replay.stage_count()).is_none());
         compare(&rebuilt, part);
     }
     if !editable {

@@ -38,6 +38,25 @@ impl Support {
             offset: Box::new(offset),
         }
     }
+
+    pub(crate) fn has_zero_offset(&self, parameters: &Parameters) -> bool {
+        match self {
+            Self::Plane(plane) => plane.has_zero_offset(parameters),
+            Self::Face(_) => false,
+            Self::FaceOffset { offset, .. } => parameters.is_zero(offset),
+        }
+    }
+
+    pub(crate) fn clear_offset(&mut self) {
+        match self {
+            Self::Plane(plane) => plane.clear_offset(),
+            Self::Face(_) => {}
+            Self::FaceOffset { face, .. } => {
+                let face = face.clone();
+                *self = Self::Face(face);
+            }
+        }
+    }
 }
 
 /// How far a pocket goes into the material
@@ -542,25 +561,12 @@ impl PlannedBody {
                     Boolean::Common => continue,
                 };
             }
-            if let Work::Pad {
-                on: Support::Plane(plane),
-                ..
-            }
-            | Work::Pocket {
-                on: Support::Plane(plane),
-                ..
-            } = &step.work
-                && plane.has_zero_offset(parameters)
-                && let Work::Pad {
-                    on: Support::Plane(plane),
-                    ..
-                }
-                | Work::Pocket {
-                    on: Support::Plane(plane),
-                    ..
-                } = &mut plan.to_mut().then[i].work
+            if let Work::Pad { on, .. } | Work::Pocket { on, .. } = &step.work
+                && on.has_zero_offset(parameters)
+                && let Work::Pad { on, .. } | Work::Pocket { on, .. } =
+                    &mut plan.to_mut().then[i].work
             {
-                plane.clear_offset();
+                on.clear_offset();
             }
         }
         plan

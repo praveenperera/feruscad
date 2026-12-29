@@ -223,11 +223,32 @@ impl Project {
             imports,
             metadata,
         } = own;
+        Self::build(sources, portable(model, imports)?, metadata)
+    }
+
+    /// A project without finished files whose imported STEP files are keyed by `(part, body)`
+    ///
+    /// Use this instead of [`Self::new`] when a part has several imported bodies. Fails when the
+    /// model would not come back as it is
+    pub fn new_with_body_imports(
+        sources: Sources,
+        model: ParametricModel,
+        body_imports: BTreeMap<(Key, Key), ImportedFile>,
+        metadata: BTreeMap<FileName, Metadata>,
+    ) -> Result<Self, ProjectError> {
+        Self::build(sources, portable_by_body(model, body_imports)?, metadata)
+    }
+
+    fn build(
+        sources: Sources,
+        model: PortableModel,
+        metadata: BTreeMap<FileName, Metadata>,
+    ) -> Result<Self, ProjectError> {
         check_names(metadata.keys())?;
         let model_source = sources.digest();
         let mut made = Self {
             sources,
-            model: portable(model, imports)?,
+            model,
             model_source,
             metadata,
             artifacts: BTreeMap::new(),
@@ -256,9 +277,16 @@ impl Project {
         self.model.text().digest()
     }
 
-    /// The STEP files that parts of the model start from
+    /// The STEP files for parts that have a single imported body
+    ///
+    /// Use [`Self::body_imports`] to inspect all imported STEP files, including multi-body parts
     pub fn imports(&self) -> &BTreeMap<Key, ImportedFile> {
         self.model.imports()
+    }
+
+    /// All imported STEP files keyed by `(part, body)`
+    pub fn body_imports(&self) -> &BTreeMap<(Key, Key), ImportedFile> {
+        self.model.body_imports()
     }
 
     /// Notes about printers and materials
@@ -339,11 +367,42 @@ impl Project {
     ///
     /// Replacing the model invalidates prior verification, even when undo restores its bytes.
     /// Use [`Self::rechecked`] for new measurements and [`Self::with_verdict`] for outside answers.
-    /// `imports` has files for new imported solids. The others stay
+    /// `imports` has files for new imported solids of single-import parts. Use
+    /// [`Self::with_model_body_imports`] for multi-body parts
     pub fn with_model(
         self,
         model: ParametricModel,
         imports: BTreeMap<Key, ImportedFile>,
+    ) -> Result<Self, ProjectError> {
+        let mut by_body = BTreeMap::new();
+        for (part, own) in imports {
+            let bodies: Vec<Key> = model
+                .parts()
+                .iter()
+                .find(|p| p.name == part)
+                .into_iter()
+                .flat_map(|p| p.bodies())
+                .filter(|b| matches!(b.first.work, FirstWork::Imported(_)))
+                .map(|b| b.name.clone())
+                .collect();
+            match bodies.as_slice() {
+                [] => return Err(NotPortable::NoImport { part }.into()),
+                [body] => {
+                    by_body.insert((part, body.clone()), own);
+                }
+                _ => return Err(NotPortable::MultipleImportedBodies { part }.into()),
+            }
+        }
+        self.with_model_body_imports(model, by_body)
+    }
+
+    /// The project with a replacement model and per-body STEP imports keyed by `(part, body)`
+    ///
+    /// Unchanged imported bodies keep their previous STEP files unless replaced in `body_imports`
+    pub fn with_model_body_imports(
+        self,
+        model: ParametricModel,
+        body_imports: BTreeMap<(Key, Key), ImportedFile>,
     ) -> Result<Self, ProjectError> {
         let solid_of = |model: &ParametricModel, part: &Key, body_name: &Key| {
             let own = model.parts().iter().find(|own| own.name == *part)?;
@@ -357,26 +416,12 @@ impl Project {
         // a file that gave the solid before says nothing about another one
         let mut all: BTreeMap<(Key, Key), ImportedFile> = known
             .filter(|((part, body), _)| {
-                !imports.contains_key(part)
+                !body_imports.contains_key(&(part.clone(), body.clone()))
                     && solid_of(&model, part, body) == solid_of(self.model(), part, body)
             })
             .map(|(key, own)| (key.clone(), own.clone()))
             .collect();
-        for (part, own) in imports {
-            let bodies: Vec<Key> = model
-                .parts()
-                .iter()
-                .find(|p| p.name == part)
-                .into_iter()
-                .flat_map(|p| p.bodies())
-                .filter(|b| matches!(b.first.work, FirstWork::Imported(_)))
-                .map(|b| b.name.clone())
-                .collect();
-            if bodies.len() != 1 {
-                return Err(NotPortable::NoImport { part }.into());
-            }
-            all.insert((part, bodies[0].clone()), own);
-        }
+        all.extend(body_imports);
         Ok(Self {
             model: portable_by_body(model, all)?,
             model_source: self.sources.digest(),
@@ -389,27 +434,13 @@ impl Project {
     ///
     /// The answers from outside stay as they are, and one that does not count any more needs a new
     /// look outside. Fails when the model cannot be built
-    pub fn rechecked(self) -> Result<Self, ProjectError> {
+    pub fn rechecked(mut self) -> Result<Self, ProjectError> {
         self.check_model()?;
-        let before = self.model_digest();
-        let model = self.model.rebuild_clearing_verdict_notes()?;
-        let mut made = Self {
-            model: portable_by_body(model, self.model.body_imports().clone())?,
-            ..self
-        };
-        if made.model_digest() != before {
-            // canonicalizing altered model text must never revive an invalidated outside verdict
-            let mut old = std::mem::take(&mut made.verifications);
-            old.invalidate("model text altered", |own| {
-                matches!(own.by(), Checker::Outside(_))
-                    && matches!(&own.evidence, Evidence::Bound(bound) if bound.model != before)
-            });
-            made.verifications = old;
+        self.model.rebuild_clearing_verdict_notes()?;
+        for own in self.answers() {
+            self.verifications.put_measured(own);
         }
-        for own in made.answers() {
-            made.verifications.put_measured(own);
-        }
-        Ok(made)
+        Ok(self)
     }
 
     /// The project with a note, in place of one with the same name. Verdicts from before it do not

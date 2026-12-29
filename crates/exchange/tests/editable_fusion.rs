@@ -1431,3 +1431,34 @@ fn capped_free_tool_leaves_the_driven_floor_after_stock_edits() {
         assert!(!solid.contains(v3(15., 10., 2.01)));
     }
 }
+
+#[test]
+fn zero_offset_face_pocket_keeps_editable_history() {
+    for offset in [Formula::mm(0.0), of("width") - of("width")] {
+        let hole = later(
+            "bore",
+            Work::Pocket {
+                on: Support::face_with_offset(face("stock").end(), offset),
+                sketch: circle(Formula::mm(30.0), Formula::mm(20.0), Formula::mm(3.0)),
+                depth: Depth::Through,
+            },
+        );
+        let built = model(stock(), vec![hole]).rebuild().unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+    }
+
+    let nonzero = later(
+        "bore",
+        Work::Pocket {
+            on: Support::face_with_offset(face("stock").end(), Formula::mm(2.0)),
+            sketch: circle(Formula::mm(30.0), Formula::mm(20.0), Formula::mm(3.0)),
+            depth: Depth::Through,
+        },
+    );
+    let built = model(stock(), vec![nonzero]).rebuild().unwrap();
+    assert!(matches!(
+        write_fusion(&built, &key("plate"), HistoryMode::Strict),
+        Err(FusionExportError::StrictHistoryRefused { .. })
+    ));
+}

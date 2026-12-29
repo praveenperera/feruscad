@@ -13,7 +13,7 @@ Each case counts once per missing intent kind. Categories overlap.
 |---|---:|---:|
 | features | 93 | 189 |
 | sketches | 89 | 147 |
-| equations | 49 | 40 |
+| equations | 49 | 41 |
 | requirements | 42 | 129 |
 
 Omission numbers refer to the list for each file below. Repeated numbers retain multiplicity.
@@ -213,7 +213,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/scalloped-knob.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4 |
 | models/ladder/scalloped-knob.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 4 |
 | models/ladder/scraper-handle.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
-| models/ladder/scraper-handle.fcad | handle | CaptureFailed (Empty) | 4, 5 |
+| models/ladder/scraper-handle.fcad | handle | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
 | models/ladder/screw-jar.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
 | models/ladder/screw-jar.fcad | jar | CaptureFailed (Empty) | 1, 3, 5 |
 | models/ladder/screw-jar.fcad | lid | CaptureFailed (Empty) | 2, 4, 5 |
@@ -241,7 +241,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/t-grip.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3 |
 | models/ladder/t-grip.fcad | part | CaptureFailed (Empty) | 1, 2, 3 |
 | models/ladder/tool-grip.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3 |
-| models/ladder/tool-grip.fcad | grip | CaptureFailed (Empty) | 2, 3 |
+| models/ladder/tool-grip.fcad | grip | CaptureFailed (Empty) | 1, 2, 3 |
 | models/ladder/tube-holder.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 |
 | models/ladder/tube-holder.fcad | cap | CaptureFailed (Empty) | 1, 4, 5, 6, 12, 16, 17 |
 | models/ladder/tube-holder.fcad | holder | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17 |
@@ -299,10 +299,10 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | site/demos/sensor-enclosure/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | site/demos/sensor-enclosure/model.fcad | base | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 9 |
 | site/demos/sensor-enclosure/model.fcad | lid | CaptureFailed (Empty) | 1, 6, 7, 8, 9 |
-| site/demos/spur-gears/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 |
-| site/demos/spur-gears/model.fcad | frame | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, 18 |
-| site/demos/spur-gears/model.fcad | pinion | CaptureFailed (Empty) | 10, 11, 12, 15, 16, 17, 18 |
-| site/demos/spur-gears/model.fcad | wheel | CaptureFailed (Empty) | 1, 2, 8, 9, 10, 13, 14, 15, 16, 17, 18 |
+| site/demos/spur-gears/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 |
+| site/demos/spur-gears/model.fcad | frame | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 14, 15, 16, 17 |
+| site/demos/spur-gears/model.fcad | pinion | CaptureFailed (Empty) | 10, 11, 14, 15, 16, 17 |
+| site/demos/spur-gears/model.fcad | wheel | CaptureFailed (Empty) | 1, 2, 8, 9, 12, 13, 14, 15, 16, 17 |
 | site/demos/wall-bracket/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | site/demos/wall-bracket/model.fcad | bracket | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 
@@ -1218,8 +1218,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 1  L14  equations  unsupported  "half / cos(30deg)"
 2  L20  features  unsupported  "for x in [8mm, 18mm] { bar(from: (x, -30mm, 0mm), to: (x, 30mm, 0mm), radius: 1.6mm).solid()? }"
 3  L21  features  unsupported  "box(width: 34mm, depth: 2.2mm, height: 8mm, center: (7mm, 0mm, 0mm))"
-4  L28  features  unsupported  "part_of_bodies(\"handle\", bodies, supports: .Everywhere, least_contact: 0mm2, most_overhang: 4000mm2)"
-5  L28  sketches  unsupported  "part_of_bodies(\"handle\", bodies, supports: .Everywhere, least_contact: 0mm2, most_overhang: 4000mm2)"
+4  L22  sketches  unsupported  "inside.cut_all(pins.concat([slot]))"
+5  L28  features  unsupported  "part_of_bodies(\"handle\", bodies, supports: .Everywhere, least_contact: 0mm2, most_overhang: 4000mm2)"
 ```
 
 ### `models/ladder/screw-jar.fcad`
@@ -1341,8 +1341,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 
 ```text
 1  L12  features  unsupported  "surface()?"
-2  L21  features  unsupported  "part_of_bodies(\"grip\", [handle, pad])"
-3  L21  sketches  unsupported  "part_of_bodies(\"grip\", [handle, pad])"
+2  L19  sketches  unsupported  "whole.cut(pad)?.cut(hole)"
+3  L21  features  unsupported  "part_of_bodies(\"grip\", [handle, pad])"
 ```
 
 ### `models/ladder/tube-holder.fcad`
@@ -1529,161 +1529,160 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `site/demos/barrel-hinge/model.fcad`
 
 ```text
-1  L14  features  unsupported  "leaf(knuckles: [0, 2, 4], way: -1)?"
-2  L15  features  unsupported  "leaf(knuckles: [1, 3], way: 1)?"
-3  L17  features  unsupported  "for i in [1, 3] { [cone_at(start(i) - gap, up: true)?, cone_at(start(i) + section + gap, up: false)?] }"
-4  L18  features  unsupported  "for i in [1, 3] { [cone_at(start(i), up: true)?, cone_at(start(i) + section, up: false)?] }"
-5  L22  features  unsupported  "part(\"hinge\", left.join(right)?, pieces: 2, body_gap: 0.35mm)"
-6  L22  sketches  unsupported  "left.join(right)"
+1  L16  features  unsupported  "leaf(knuckles: [0, 2, 4], way: -1)?"
+2  L17  features  unsupported  "leaf(knuckles: [1, 3], way: 1)?"
+3  L19  features  unsupported  "for i in [1, 3] { [cone_at(start(i) - gap, up: true)?, cone_at(start(i) + section + gap, up: false)?] }"
+4  L20  features  unsupported  "for i in [1, 3] { [cone_at(start(i), up: true)?, cone_at(start(i) + section, up: false)?] }"
+5  L24  features  unsupported  "part(\"hinge\", left.join(right)?, pieces: 2, body_gap: 0.35mm)"
+6  L24  sketches  unsupported  "left.join(right)"
 ```
 
 ### `site/demos/battery-tray/model.fcad`
 
 ```text
 1  L7  equations  unsupported  "battery"
-2  L9  equations  unsupported  "cols"
-3  L11  equations  unsupported  "rows"
-4  L17  equations  unsupported  "match battery {\n        .AAA => 11.1mm,\n        .AA => 15.1mm,\n        .C => 26.9mm,\n        .Li18650 => 19.2mm,\n    }"
-5  L23  equations  unsupported  "match battery {\n        .AAA => 26mm,\n        .AA => 30mm,\n        .C => 30mm,\n        .Li18650 => 36mm,\n    }"
-6  L30  equations  unsupported  "cell_dia / 2"
-7  L31  equations  unsupported  "cell_dia + wall"
-8  L32  equations  unsupported  "cols * pitch + wall"
-9  L33  equations  unsupported  "rows * pitch + wall"
-10  L34  equations  unsupported  "pocket_depth + wall"
-11  L35  equations  unsupported  "cell_r * 0.7 + wall"
-12  L38  features  unsupported  "plane(at: (0mm, 0mm, wall), facing: Z)"
-13  L39  features  unsupported  "for col in 0..cols {\n        for row in 0..rows {\n            let at = (pitch * (2 * col + 1 - cols) / 2, pitch * (2 * row + 1 - rows) / 2)\n            let hole = circle(radius: cell_r, at)?.extrude(pocket_depth + 1mm, on: floor)?\n            // 45-degree entry bevel at each cell mouth eases insertion\n            let lead = cone(\n                bottom: cell_r - 0.1mm,\n                top: cell_r + 0.7mm,\n                height: 0.8mm,\n                at: (at.x, at.y, height - 0.7mm),\n            )?\n            hole.join(lead)?\n        }\n    }"
-14  L53  features  unsupported  "part(\"tray\", blank.cut_all(cells.flat())?)"
-15  L53  sketches  unsupported  "blank.cut_all(cells.flat())"
+2  L10  equations  unsupported  "cols"
+3  L13  equations  unsupported  "rows"
+4  L20  equations  unsupported  "match battery {\n        .AAA => 11.1mm,\n        .AA => 15.1mm,\n        .C => 26.9mm,\n        .Li18650 => 19.2mm,\n    }"
+5  L26  equations  unsupported  "match battery {\n        .AAA => 26mm,\n        .AA => 30mm,\n        .C => 30mm,\n        .Li18650 => 36mm,\n    }"
+6  L33  equations  unsupported  "cell_dia / 2"
+7  L34  equations  unsupported  "cell_dia + wall"
+8  L35  equations  unsupported  "cols * pitch + wall"
+9  L36  equations  unsupported  "rows * pitch + wall"
+10  L37  equations  unsupported  "pocket_depth + wall"
+11  L38  equations  unsupported  "cell_r * 0.7 + wall"
+12  L41  features  unsupported  "plane(at: (0mm, 0mm, wall), facing: Z)"
+13  L42  features  unsupported  "for col in 0..cols {\n        for row in 0..rows {\n            let at = (pitch * (2 * col + 1 - cols) / 2, pitch * (2 * row + 1 - rows) / 2)\n            let hole = circle(radius: cell_r, at)?.extrude(pocket_depth + 1mm, on: floor)?\n            // 45-degree entry bevel at each cell mouth eases insertion\n            let lead = cone(\n                bottom: cell_r - 0.1mm,\n                top: cell_r + 0.7mm,\n                height: 0.8mm,\n                at: (at.x, at.y, height - 0.7mm),\n            )?\n            hole.join(lead)?\n        }\n    }"
+14  L56  features  unsupported  "part(\"tray\", blank.cut_all(cells.flat())?)"
+15  L56  sketches  unsupported  "blank.cut_all(cells.flat())"
 ```
 
 ### `site/demos/cable-organizer/model.fcad`
 
 ```text
-1  L6  equations  unsupported  "count"
-2  L22  equations  unsupported  "count * cable_dia + (count - 1) * rib + 2 * end_wall"
-3  L25  equations  unsupported  "r * sin(55deg)"
-4  L27  equations  unsupported  "cz + r * cos(55deg)"
-5  L28  equations  unsupported  "z_pinch + 0.6mm"
-6  L29  equations  unsupported  "z_throat + lead"
-7  L32  features  unsupported  "FRONT.moved((0mm, depth / 2 + 1mm, 0mm))"
-8  L33  features  unsupported  "for i in 0..count {\n        let x = pitch * (2 * i + 1 - count) / 2\n        let channel = circle(radius: r, at: (x, cz))?\n        let mouth = polygon([\n            (x - mw, cz),\n            (x + mw, cz),\n            (x + mw, z_throat),\n            (x + mw + lead + 1mm, height + 1mm),\n            (x - mw - lead - 1mm, height + 1mm),\n            (x - mw, z_throat),\n        ])?\n        channel.join(mouth)?.extrude(depth + 2mm, on: cut_plane)?\n    }"
-9  L46  features  unsupported  "part(\"organizer\", body.cut_all(slots)?)"
-10  L46  sketches  unsupported  "body.cut_all(slots)"
+1  L7  equations  unsupported  "count"
+2  L27  equations  unsupported  "count * cable_dia + (count - 1) * rib + 2 * end_wall"
+3  L30  equations  unsupported  "r * sin(55deg)"
+4  L32  equations  unsupported  "cz + r * cos(55deg)"
+5  L33  equations  unsupported  "z_pinch + 0.6mm"
+6  L34  equations  unsupported  "z_throat + lead"
+7  L37  features  unsupported  "FRONT.moved((0mm, depth / 2 + 1mm, 0mm))"
+8  L38  features  unsupported  "for i in 0..count {\n        let x = pitch * (2 * i + 1 - count) / 2\n        let channel = circle(radius: r, at: (x, cz))?\n        let mouth = polygon([\n            (x - mw, cz),\n            (x + mw, cz),\n            (x + mw, z_throat),\n            (x + mw + lead + 1mm, height + 1mm),\n            (x - mw - lead - 1mm, height + 1mm),\n            (x - mw, z_throat),\n        ])?\n        channel.join(mouth)?.extrude(depth + 2mm, on: cut_plane)?\n    }"
+9  L51  features  unsupported  "part(\"organizer\", body.cut_all(slots)?)"
+10  L51  sketches  unsupported  "body.cut_all(slots)"
 ```
 
 ### `site/demos/drawer-organizer/model.fcad`
 
 ```text
-1  L10  equations  unsupported  "cols"
-2  L12  equations  unsupported  "rows"
-3  L18  equations  unsupported  "(width - wall) / cols"
-4  L19  equations  unsupported  "(depth - wall) / rows"
-5  L21  features  unsupported  "plane(at: (0mm, 0mm, wall), facing: Z)"
-6  L22  features  unsupported  "for col in 0..cols {\n        for row in 0..rows {\n            let at = (dx * (2 * col + 1 - cols) / 2, dy * (2 * row + 1 - rows) / 2)\n            rounded_rectangle(width: dx - wall, height: dy - wall, radius: 4mm, at)?.extrude(height, on: floor)?\n        }\n    }"
-7  L28  features  unsupported  "part(\"tray\", blank.cut_all(pockets.flat())?)"
-8  L28  sketches  unsupported  "blank.cut_all(pockets.flat())"
+1  L13  equations  unsupported  "cols"
+2  L16  equations  unsupported  "rows"
+3  L23  equations  unsupported  "(width - wall) / cols"
+4  L24  equations  unsupported  "(depth - wall) / rows"
+5  L26  features  unsupported  "plane(at: (0mm, 0mm, wall), facing: Z)"
+6  L27  features  unsupported  "for col in 0..cols {\n        for row in 0..rows {\n            let at = (dx * (2 * col + 1 - cols) / 2, dy * (2 * row + 1 - rows) / 2)\n            rounded_rectangle(width: dx - wall, height: dy - wall, radius: 4mm, at)?.extrude(height, on: floor)?\n        }\n    }"
+7  L33  features  unsupported  "part(\"tray\", blank.cut_all(pockets.flat())?)"
+8  L33  sketches  unsupported  "blank.cut_all(pockets.flat())"
 ```
 
 ### `site/demos/phone-stand/model.fcad`
 
 ```text
-1  L21  features  unsupported  "for side in [-1, 1] {\n        let x = side * (width - cheek) / 2\n        let block = box(width: cheek, depth: 12mm, height: pivot, center: (x, 0mm, pivot / 2))?\n        block.join(barrel(cheek)?.moved((x, 0mm, pivot))?)?\n    }"
-2  L27  features  unsupported  "part(\"base\", deck.cut(bore()?.moved(Z * pivot)?)?)"
-3  L27  sketches  unsupported  "deck.cut(bore()?.moved(Z * pivot)?)"
-4  L32  sketches  unsupported  "panel.cut(window)?.join(barrel(span)?)?.cut(bore()?)"
-5  L34  features  unsupported  "part(\"arm\", arm, print: turn(180deg, around: X), place)"
-6  L39  requirements  unsupported  "assembly_order(base: [base], steps: [insert_step(arm, -Z, 110mm)?])"
-7  L40  requirements  unsupported  "tilt.keeps_clear(0.2mm)"
+1  L24  features  unsupported  "for side in [-1, 1] {\n        let x = side * (width - cheek) / 2\n        let block = box(width: cheek, depth: 12mm, height: pivot, center: (x, 0mm, pivot / 2))?\n        block.join(barrel(cheek)?.moved((x, 0mm, pivot))?)?\n    }"
+2  L30  features  unsupported  "part(\"base\", deck.cut(bore()?.moved(Z * pivot)?)?)"
+3  L30  sketches  unsupported  "deck.cut(bore()?.moved(Z * pivot)?)"
+4  L35  sketches  unsupported  "panel.cut(window)?.join(barrel(span)?)?.cut(bore()?)"
+5  L37  features  unsupported  "part(\"arm\", arm, print: turn(180deg, around: X), place)"
+6  L42  requirements  unsupported  "assembly_order(base: [base], steps: [insert_step(arm, -Z, 110mm)?])"
+7  L43  requirements  unsupported  "tilt.keeps_clear(0.2mm)"
 ```
 
 ### `site/demos/planetary-gearbox/model.fcad`
 
 ```text
-1  L17  requirements  unsupported  "train.gap() > 0.05mm"
-2  L18  equations  unsupported  "train.center_distance()"
-3  L19  features  unsupported  "for i in 0..3 {\n        cylinder(radius: bore / 2 - 0.3mm, height: thickness + 1mm, at: center(radius, 120deg * i, -1mm))?\n    }"
-4  L23  features  unsupported  "for i in 0..3 {\n        cylinder(radius: radius / 4, height: plate + 2mm, at: center(radius: radius * 0.7, 60deg + i * 120deg, z: -plate - 1mm))?\n    }"
-5  L27  features  unsupported  "part(\"carrier\", disk.cut(shaft)?.cut_all(windows)?.join_all(pins)?)"
-6  L27  sketches  unsupported  "disk.cut(shaft)?.cut_all(windows)?.join_all(pins)"
-7  L28  features  unsupported  "part(\"sun\", train.sun().solid())"
-8  L28  sketches  unsupported  "train.sun().solid()"
-9  L29  features  unsupported  "part(\"ring\", train.ring().solid(), place: train.ring_place())"
-10  L29  sketches  unsupported  "train.ring().solid()"
-11  L31  sketches  unsupported  "train.planet().solid()"
-12  L32  features  unsupported  "part(\"planet-a\", planet, place: places[0])"
-13  L33  features  unsupported  "part(\"planet-b\", planet, place: places[1])"
-14  L34  features  unsupported  "part(\"planet-c\", planet, place: places[2])"
-15  L37  equations  unsupported  "1 / train.reduction()"
-16  L43  requirements  unsupported  "assembly_order(base: [carrier], steps: [\n        insert_step(ring, -Z, 30mm)?, insert_step(sun, -Z, 30mm)?, insert_step(a, -Z, 30mm)?,\n        insert_step(b, -Z, 30mm)?, insert_step(c, -Z, 30mm)?,\n    ])"
-17  L47  requirements  unsupported  "run.stays_down(held: [carrier, ring], ways: [way_up(\"upright\", up: Z)], climb: 0.1mm)"
+1  L19  requirements  unsupported  "train.gap() > 0.05mm"
+2  L20  equations  unsupported  "train.center_distance()"
+3  L21  features  unsupported  "for i in 0..3 {\n        cylinder(radius: bore / 2 - 0.3mm, height: thickness + 1mm, at: center(radius, 120deg * i, -1mm))?\n    }"
+4  L25  features  unsupported  "for i in 0..3 {\n        cylinder(radius: radius / 4, height: plate + 2mm, at: center(radius: radius * 0.7, 60deg + i * 120deg, z: -plate - 1mm))?\n    }"
+5  L29  features  unsupported  "part(\"carrier\", disk.cut(shaft)?.cut_all(windows)?.join_all(pins)?)"
+6  L29  sketches  unsupported  "disk.cut(shaft)?.cut_all(windows)?.join_all(pins)"
+7  L30  features  unsupported  "part(\"sun\", train.sun().solid())"
+8  L30  sketches  unsupported  "train.sun().solid()"
+9  L31  features  unsupported  "part(\"ring\", train.ring().solid(), place: train.ring_place())"
+10  L31  sketches  unsupported  "train.ring().solid()"
+11  L33  sketches  unsupported  "train.planet().solid()"
+12  L34  features  unsupported  "part(\"planet-a\", planet, place: places[0])"
+13  L35  features  unsupported  "part(\"planet-b\", planet, place: places[1])"
+14  L36  features  unsupported  "part(\"planet-c\", planet, place: places[2])"
+15  L39  equations  unsupported  "1 / train.reduction()"
+16  L45  requirements  unsupported  "assembly_order(base: [carrier], steps: [\n        insert_step(ring, -Z, 30mm)?, insert_step(sun, -Z, 30mm)?, insert_step(a, -Z, 30mm)?,\n        insert_step(b, -Z, 30mm)?, insert_step(c, -Z, 30mm)?,\n    ])"
+17  L49  requirements  unsupported  "run.stays_down(held: [carrier, ring], ways: [way_up(\"upright\", up: Z)], climb: 0.1mm)"
 ```
 
 ### `site/demos/plant-pot/model.fcad`
 
 ```text
-1  L26  features  unsupported  "[circle(radius: drainage / 2)?].concat(for i in 0..4 {\n        circle(radius: drainage * 0.35, at: polar(radius: ring_r, angle: 45deg + i * 90deg))?\n    })"
-2  L35  sketches  unsupported  "pot_floor.join(pot_wall)"
-3  L45  equations  unsupported  "max(diameter * 0.22, drainage / 2 + 4mm)"
-4  L48  features  unsupported  "polygon([\n        (rib_start, wall - 0.5mm),\n        (rib_end, wall - 0.5mm),\n        (rib_end, wall + riser + 3mm),\n        (stop_start, wall + riser + 3mm),\n        (stop_start, wall + riser),\n        (rib_start, wall + riser),\n    ])"
-5  L56  features  unsupported  "FRONT.moved((0mm, 2mm, 0mm))"
-6  L56  features  unsupported  "rib_profile.extrude(4mm, on: FRONT.moved((0mm, 2mm, 0mm))?)"
-7  L57  features  unsupported  "for i in 0..4 { rib.moved(turn(i * 90deg, around: Z))? }"
-8  L58  sketches  unsupported  "tray_floor.join(tray_wall)?.join_all(ribs)"
-9  L60  features  unsupported  "part(\"tray\", tray_solid)"
-10  L61  features  unsupported  "part(\"pot\", pot_solid)"
-11  L62  requirements  unsupported  "assembly_order(base: [tray], steps: [insert_step(pot, -Z, height + 20mm)?])"
-12  L66  requirements  unsupported  "rests_on(pot, tray)"
-13  L67  requirements  unsupported  "clearance(tray, pot, gap: seat_gap, pulled: Z * 1mm)"
+1  L31  features  unsupported  "[circle(radius: drainage / 2)?].concat(for i in 0..4 {\n        circle(radius: drainage * 0.35, at: polar(radius: ring_r, angle: 45deg + i * 90deg))?\n    })"
+2  L40  sketches  unsupported  "pot_floor.join(pot_wall)"
+3  L50  equations  unsupported  "max(diameter * 0.22, drainage / 2 + 4mm)"
+4  L53  features  unsupported  "polygon([\n        (rib_start, wall - 0.5mm),\n        (rib_end, wall - 0.5mm),\n        (rib_end, wall + riser + 3mm),\n        (stop_start, wall + riser + 3mm),\n        (stop_start, wall + riser),\n        (rib_start, wall + riser),\n    ])"
+5  L61  features  unsupported  "FRONT.moved((0mm, 2mm, 0mm))"
+6  L61  features  unsupported  "rib_profile.extrude(4mm, on: FRONT.moved((0mm, 2mm, 0mm))?)"
+7  L62  features  unsupported  "for i in 0..4 { rib.moved(turn(i * 90deg, around: Z))? }"
+8  L63  sketches  unsupported  "tray_floor.join(tray_wall)?.join_all(ribs)"
+9  L65  features  unsupported  "part(\"tray\", tray_solid)"
+10  L66  features  unsupported  "part(\"pot\", pot_solid)"
+11  L67  requirements  unsupported  "assembly_order(base: [tray], steps: [insert_step(pot, -Z, height + 20mm)?])"
+12  L71  requirements  unsupported  "rests_on(pot, tray)"
+13  L72  requirements  unsupported  "clearance(tray, pot, gap: seat_gap, pulled: Z * 1mm)"
 ```
 
 ### `site/demos/sensor-enclosure/model.fcad`
 
 ```text
-1  L16  equations  unsupported  "(board_x + 7mm, board_y + 6mm, room + wall)"
-2  L21  equations  unsupported  "(board_x / 2 - 3mm, board_y / 2 - 3mm)"
-3  L22  features  unsupported  "for at in [(-x, -y), (x, -y), (-x, y), (x, y)] {\n        let hole = circle(radius: printer.hole(2.1mm) / 2, at)?\n        circle(radius: 3mm, at)?.with_holes([hole])?.extrude(post + 1mm, on: level(wall - 1mm)?)?\n    }"
-4  L33  features  unsupported  "part(\"base\", shell.join_all(posts)?.cut_all([plug, windows])?)"
-5  L33  sketches  unsupported  "shell.join_all(posts)?.cut_all([plug, windows])"
-6  L36  features  unsupported  "hook(inner: width / 2 - wall - gap, top: height + gap)?"
-7  L37  sketches  unsupported  "plate.join_all([arm, arm.moved(turn(180deg, around: Z))?])"
-8  L38  features  unsupported  "part(\"lid\", lid, print: turn(180deg, around: X))"
-9  L39  requirements  unsupported  "clearance(base, lid, gap)"
+1  L19  equations  unsupported  "(board_x + 7mm, board_y + 6mm, room + wall)"
+2  L24  equations  unsupported  "(board_x / 2 - 3mm, board_y / 2 - 3mm)"
+3  L25  features  unsupported  "for at in [(-x, -y), (x, -y), (-x, y), (x, y)] {\n        let hole = circle(radius: printer.hole(2.1mm) / 2, at)?\n        circle(radius: 3mm, at)?.with_holes([hole])?.extrude(post + 1mm, on: level(wall - 1mm)?)?\n    }"
+4  L36  features  unsupported  "part(\"base\", shell.join_all(posts)?.cut_all([plug, windows])?)"
+5  L36  sketches  unsupported  "shell.join_all(posts)?.cut_all([plug, windows])"
+6  L39  features  unsupported  "hook(inner: width / 2 - wall - gap, top: height + gap)?"
+7  L40  sketches  unsupported  "plate.join_all([arm, arm.moved(turn(180deg, around: Z))?])"
+8  L41  features  unsupported  "part(\"lid\", lid, print: turn(180deg, around: X))"
+9  L42  requirements  unsupported  "clearance(base, lid, gap)"
 ```
 
 ### `site/demos/spur-gears/model.fcad`
 
 ```text
 1  L4  equations  unsupported  "teeth"
-2  L16  features  unsupported  "small.mesh(large)"
-3  L17  equations  unsupported  "mesh.center_distance"
-4  L20  equations  unsupported  "bore / 2 - printer.gap(.Loose)"
-5  L21  features  unsupported  "for x in [0mm, far] {\n        let pin = cylinder(radius: pin, height: floor + thickness + 1mm, at: (x, 0mm, 0mm))?\n        pin.chamfer(edges().beside(faces().facing(Z)), size: 0.6mm)?\n    }"
-6  L26  features  unsupported  "part(\"frame\", frame.join_all(pins)?)"
-7  L26  sketches  unsupported  "frame.join_all(pins)"
-8  L29  equations  unsupported  "teeth * 1mm / 2 + 1mm"
-9  L30  features  unsupported  "for i in 0..6 { cylinder(radius: web / 4, height: thickness + 2mm, at: across(web, 60deg * i))? }"
-10  L33  features  unsupported  "Z * floor"
-11  L34  features  unsupported  "part(\"pinion\", small.solid().moved(up)?)"
-12  L34  sketches  unsupported  "small.solid().moved(up)"
-13  L35  features  unsupported  "part(\"wheel\", wheel.moved(up)?)"
-14  L35  sketches  unsupported  "wheel.moved(up)"
-15  L43  requirements  unsupported  "assembly_order(\n        base: [frame],\n        steps: [\n            insert_step(pinion, -Z, thickness + 15mm)?,\n            insert_step(wheel, -Z, thickness + 15mm)?,\n        ],\n    )"
-16  L52  requirements  unsupported  "rests_on(pinion, frame)"
-17  L52  requirements  unsupported  "rests_on(wheel, frame)"
-18  L53  requirements  unsupported  "spin.keeps_clear(0.05mm)"
+2  L18  features  unsupported  "small.mesh(large)"
+3  L19  equations  unsupported  "mesh.center_distance"
+4  L22  equations  unsupported  "bore / 2 - printer.gap(.Loose)"
+5  L23  features  unsupported  "for x in [0mm, far] {\n        let pin = cylinder(radius: pin, height: floor + thickness + 1mm, at: (x, 0mm, 0mm))?\n        pin.chamfer(edges().beside(faces().facing(Z)), size: 0.6mm)?\n    }"
+6  L28  features  unsupported  "part(\"frame\", frame.join_all(pins)?)"
+7  L28  sketches  unsupported  "frame.join_all(pins)"
+8  L31  equations  unsupported  "teeth * 1mm / 2 + 1mm"
+9  L32  features  unsupported  "for i in 0..6 { cylinder(radius: web / 4, height: thickness + 2mm, at: across(web, 60deg * i))? }"
+10  L36  features  unsupported  "part(\"pinion\", small.solid().moved(up)?)"
+11  L36  sketches  unsupported  "small.solid().moved(up)"
+12  L37  features  unsupported  "part(\"wheel\", wheel.moved(up)?)"
+13  L37  sketches  unsupported  "wheel.moved(up)"
+14  L45  requirements  unsupported  "assembly_order(\n        base: [frame],\n        steps: [\n            insert_step(pinion, -Z, thickness + 15mm)?,\n            insert_step(wheel, -Z, thickness + 15mm)?,\n        ],\n    )"
+15  L54  requirements  unsupported  "rests_on(pinion, frame)"
+16  L54  requirements  unsupported  "rests_on(wheel, frame)"
+17  L55  requirements  unsupported  "spin.keeps_clear(0.05mm)"
 ```
 
 ### `site/demos/wall-bracket/model.fcad`
 
 ```text
-1  L18  features  unsupported  "join(upright(width)?, gusset()?)"
-2  L20  features  unsupported  "edges()"
-3  L20  features  unsupported  "edges().along(X).concave().at((width / 3, -thick, thick))"
-4  L20  features  unsupported  "plates.fillet(edges().along(X).concave().at((width / 3, -thick, thick)), radius: 4mm)"
-5  L22  equations  unsupported  "printer.hole(4.3mm) / 2"
-6  L23  features  unsupported  "DrillHead.Countersink(radius: 4.2mm, angle: 90deg)"
-7  L24  features  unsupported  "for x in [-width / 2 + inset, width / 2 - inset] with body = body {\n        // drill through the backplate into the wall, and down through the arm\n        let body = body.drill(at: (x, -thick, height - inset), way: Y, radius: hole, head)?\n        body.drill(at: (x, inset - reach, thick), way: -Z, radius: hole, head)?\n    }"
-8  L24  sketches  unsupported  "for x in [-width / 2 + inset, width / 2 - inset] with body = body {\n        // drill through the backplate into the wall, and down through the arm\n        let body = body.drill(at: (x, -thick, height - inset), way: Y, radius: hole, head)?\n        body.drill(at: (x, inset - reach, thick), way: -Z, radius: hole, head)?\n    }"
-9  L30  features  unsupported  "part(\"bracket\", body, print: turn(-90deg, around: X))"
+1  L22  features  unsupported  "join(upright(width)?, gusset()?)"
+2  L24  features  unsupported  "edges()"
+3  L24  features  unsupported  "edges().along(X).concave().at((width / 3, -thick, thick))"
+4  L24  features  unsupported  "plates.fillet(edges().along(X).concave().at((width / 3, -thick, thick)), radius: 4mm)"
+5  L26  equations  unsupported  "printer.hole(4.3mm) / 2"
+6  L27  features  unsupported  "DrillHead.Countersink(radius: 4.2mm, angle: 90deg)"
+7  L28  features  unsupported  "for x in [-width / 2 + inset, width / 2 - inset] with body = body {\n        // drill through the backplate into the wall, and down through the arm\n        let body = body.drill(at: (x, -thick, height - inset), way: Y, radius: hole, head)?\n        body.drill(at: (x, inset - reach, thick), way: -Z, radius: hole, head)?\n    }"
+8  L28  sketches  unsupported  "for x in [-width / 2 + inset, width / 2 - inset] with body = body {\n        // drill through the backplate into the wall, and down through the arm\n        let body = body.drill(at: (x, -thick, height - inset), way: Y, radius: hole, head)?\n        body.drill(at: (x, inset - reach, thick), way: -Z, radius: hole, head)?\n    }"
+9  L34  features  unsupported  "part(\"bracket\", body, print: turn(-90deg, around: X))"
 ```

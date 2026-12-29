@@ -641,11 +641,11 @@ fn freecad_checks_each_placed_copy_and_its_parameter_bindings() {
     let export = |copies| {
         let own = ModelParts {
             parameters: parameters(),
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first: pad("base", rectangle(of("width"), of("depth")), of("thick")),
-                then: vec![],
-            }],
+            parts: vec![PlannedPart::single(
+                key("plate"),
+                pad("base", rectangle(of("width"), of("depth")), of("thick")),
+                vec![],
+            )],
             occurrences: (0..copies)
                 .map(|i| Occurrence {
                     name: key(&format!("copy{i}")),
