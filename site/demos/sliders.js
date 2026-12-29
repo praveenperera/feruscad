@@ -147,13 +147,19 @@ function mountSliders(api) {
     invalidateInFlight(state);
     state.downloadsPending = false;
     api.setDownloadsPending?.(state.slug, false, state.token);
-    setStatus(state, "ready", state.appliedReadyText || "Updated locally");
+    if (state.applied) {
+      api.setExportCommand(state.slug, state.applied.exportCmd, state.token);
+      api.setSourceText(state.slug, state.applied.sourceText, state.token);
+      if (state.applied.checkText != null) {
+        api.setCheckText(state.slug, state.applied.checkText, state.token);
+      }
+      setStatus(state, "ready", state.applied.readyText || "Updated locally");
+    }
   }
 
   function restoreToDefaults(state) {
     invalidateInFlight(state);
-    state.appliedKey = "";
-    state.appliedReadyText = "";
+    state.applied = null;
     state.downloadsPending = false;
     for (const param of state.params) {
       state.values.set(param.name, param.defaultValue);
@@ -166,7 +172,7 @@ function mountSliders(api) {
   function handleReturnToCurrentApplied(state, key) {
     if (!key) {
       if (
-        state.appliedKey !== "" ||
+        state.applied !== null ||
         state.inFlightKey !== "" ||
         state.debounceTimer != null ||
         state.downloadsPending ||
@@ -178,7 +184,7 @@ function mountSliders(api) {
       }
       return true;
     }
-    if (key === state.appliedKey) {
+    if (state.applied && key === state.applied.key) {
       restoreAppliedReady(state);
       return true;
     }
@@ -237,16 +243,19 @@ function mountSliders(api) {
         return;
       }
 
-      state.appliedKey = key;
       state.downloadsPending = false;
       api.setViewerHtml(state.slug, result.viewerHtml, state.token);
       const overrideArgs = Object.entries(overrides)
         .map(([k, v]) => `${k}=${v}`)
         .join(" ");
-      api.setExportCommand(state.slug, `feruscad export ${state.slug}.fcad ${overrideArgs}`, state.token);
+      const exportCmd = `feruscad export ${state.slug}.fcad ${overrideArgs}`;
+      const checkText = typeof result.summary?.check_text === "string"
+        ? result.summary.check_text
+        : null;
+      api.setExportCommand(state.slug, exportCmd, state.token);
       api.setSourceText(state.slug, result.patchedSource, state.token);
-      if (typeof result.summary?.check_text === "string") {
-        api.setCheckText(state.slug, result.summary.check_text, state.token);
+      if (checkText != null) {
+        api.setCheckText(state.slug, checkText, state.token);
       }
 
       const warningCount = Array.isArray(result.summary?.warnings) ? result.summary.warnings.length : 0;
@@ -254,7 +263,13 @@ function mountSliders(api) {
         ? ` · ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`
         : "";
       const readyText = `Updated locally (${elapsedMs} ms)${suffix}`;
-      state.appliedReadyText = readyText;
+      state.applied = {
+        key,
+        readyText,
+        exportCmd,
+        sourceText: result.patchedSource,
+        checkText,
+      };
       setStatus(state, "ready", readyText);
     } catch (error) {
       if (error instanceof SupersededError || error?.superseded) return;
@@ -339,8 +354,7 @@ function mountSliders(api) {
       resetButton,
       debounceTimer: null,
       requestSeq: 0,
-      appliedKey: "",
-      appliedReadyText: "",
+      applied: null,
       inFlightKey: "",
       downloadsPending: false,
     };

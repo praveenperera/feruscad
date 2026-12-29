@@ -163,6 +163,45 @@ try {
     });
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
+    // allow a single test-flagged refusal reply without altering normal WASM worker execution
+    await page.addInitScript(() => {
+      const RealWorker = window.Worker;
+      window.Worker = class TestModelWorker extends RealWorker {
+        postMessage(message, transfer) {
+          if (
+            window.__injectRefusalOnce &&
+            message?.op === "rebuild" &&
+            message?.request?.overrides?.width === "89mm"
+          ) {
+            window.__injectRefusalOnce = false;
+            queueMicrotask(() => {
+              this.onmessage?.({
+                data: {
+                  protocol: message.protocol,
+                  id: message.id,
+                  op: message.op,
+                  result: {
+                    ok: false,
+                    viewerHtml: "",
+                    threemfBytes: new Uint8Array(0),
+                    patchedSource: "",
+                    summary: {
+                      ok: false,
+                      check_text: "refused: simulated refusal at width=89mm\n",
+                      errors: ["simulated refusal at width=89mm"],
+                      warnings: [],
+                      parts: [],
+                    },
+                  },
+                },
+              });
+            });
+            return;
+          }
+          return super.postMessage(message, transfer);
+        }
+      };
+    });
     page.on("console", (msg) => {
       if (msg.type() !== "error") return;
       const locUrl = msg.location()?.url || "";
@@ -948,6 +987,71 @@ try {
       );
       const fcad92 = await readBlobText(raceResult.hrefFcad);
       assert.ok(fcad92.includes("input width: Length = 92mm"), "downloaded .fcad must reflect 92mm, not stale 88mm");
+
+      // Regression: apply custom (92mm) -> refused rebuild (89mm overwrites check output) -> return to 92mm restores status, downloads, AND 92mm check output
+      const beforeRefusal = await page.evaluate(() => ({
+        statusText: document.getElementById("demo-params-status").textContent,
+        checkText: document.getElementById("demo-check").textContent,
+        href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+        hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+      }));
+      assert.ok(beforeRefusal.checkText.includes("ok"), "applied 92mm check output must include ok");
+
+      await page.evaluate(() => {
+        window.__injectRefusalOnce = true;
+      });
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        el.value = "89";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.waitForFunction(
+        () => document.getElementById("demo-params-status")?.dataset.state === "error",
+      );
+      const refusedState = await page.evaluate(() => ({
+        statusText: document.getElementById("demo-params-status").textContent,
+        checkText: document.getElementById("demo-check").textContent,
+        disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
+        disabledFcad: document.getElementById("demo-get").getAttribute("aria-disabled"),
+      }));
+      assert.equal(refusedState.statusText, "simulated refusal at width=89mm");
+      assert.ok(refusedState.checkText.includes("refused: simulated refusal at width=89mm"));
+      assert.equal(refusedState.disabled3mf, "true", "downloads must stay disabled after refused rebuild");
+      assert.equal(refusedState.disabledFcad, "true");
+
+      // return slider to applied 92mm and confirm status, downloads, source, export command, AND 92mm check output all restore cleanly
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        el.value = "92";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const afterReturnFromRefusal = await page.evaluate(() => ({
+        statusState: document.getElementById("demo-params-status").dataset.state,
+        statusText: document.getElementById("demo-params-status").textContent,
+        ariaBusy: document.querySelector("#demo-params .params-panel").getAttribute("aria-busy"),
+        checkText: document.getElementById("demo-check").textContent,
+        sourceText: document.getElementById("demo-source").textContent,
+        exportCmd: document.getElementById("demo-export").textContent,
+        href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+        hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+        disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
+        disabledFcad: document.getElementById("demo-get").getAttribute("aria-disabled"),
+      }));
+      assert.equal(afterReturnFromRefusal.statusState, "ready");
+      assert.equal(afterReturnFromRefusal.statusText, beforeRefusal.statusText);
+      assert.equal(afterReturnFromRefusal.ariaBusy, "false");
+      assert.equal(
+        afterReturnFromRefusal.checkText,
+        beforeRefusal.checkText,
+        "returning to applied 92mm after refusal must restore 92mm check output",
+      );
+      assert.ok(!afterReturnFromRefusal.checkText.includes("simulated refusal"));
+      assert.ok(afterReturnFromRefusal.sourceText.includes("input width: Length = 92mm"));
+      assert.equal(afterReturnFromRefusal.exportCmd, "feruscad export phone-stand.fcad width=92mm");
+      assert.equal(afterReturnFromRefusal.href3mf, beforeRefusal.href3mf);
+      assert.equal(afterReturnFromRefusal.hrefFcad, beforeRefusal.hrefFcad);
+      assert.equal(afterReturnFromRefusal.disabled3mf, null);
+      assert.equal(afterReturnFromRefusal.disabledFcad, null);
 
       // 3) stale-switch safety: start a rebuild on phone-stand and immediately switch to wall-bracket
       await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
