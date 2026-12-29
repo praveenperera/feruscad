@@ -8,8 +8,9 @@ use super::graph::{
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{
     Depth, EdgeName, FirstWork, Formula as Shared, FormulaExpr as Expr, FormulaOp as Op, Key,
-    Parameters, ParametricModel, PlannedBody, PlannedFeature, PlannedLoop, PlannedPlane,
-    PlannedRule as Rule, PlannedSketch, RebuiltBody, Support, Work,
+    Operand, Parameters, ParametricModel, PatternLayout, PatternOp, PlannedBody, PlannedFeature,
+    PlannedLoop, PlannedPattern, PlannedPlane, PlannedRule as Rule, PlannedSketch, RebuiltBody,
+    Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, ORIGIN, PlaneName, Solid, Surface};
 use feruscad_units::Dimension;
@@ -268,7 +269,17 @@ pub(super) fn lower(
                     bail!("shape operations are unsupported")
                 }
                 Work::Move(_) => bail!("rigid motion is unsupported"),
-                Work::Pattern(_) => bail!("pattern history is unsupported"),
+                Work::Pattern(pattern) => {
+                    ensure!(target.finish.is_none(), "pattern after an edge finish");
+                    let cut = target.cuts.len();
+                    let (seed, repeat) = compiler.authored_pattern(pattern, cut)?;
+                    let owner = Owner::Repeat(target.repeats.len());
+                    target.cuts.push(seed);
+                    target.repeats.push(repeat);
+                    target.order.extend([Owner::CutSketch(cut), Owner::Cut(cut), owner]);
+                    features.insert(name.clone(), owner);
+                    Ok(1)
+                }
                 Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
                 Work::Pad { .. } => bail!("additional boss is unsupported for {name}"),
             }
@@ -544,6 +555,100 @@ impl Compiler<'_> {
 }
 
 impl Compiler<'_> {
+    // The native pattern repeats a cut, not an arbitrary placed tool.
+    // Keep the seed depth as a dimension and every spacing as an equation.
+    fn authored_pattern(
+        &mut self,
+        pattern: &PlannedPattern,
+        cut: usize,
+    ) -> Result<(Cut<Size>, Repeat<Size>)> {
+        let PatternOp::Cut(Operand::Prism { on, sketch, height }) = &pattern.op else {
+            bail!("pattern requires a prismatic cut")
+        };
+        ensure!(*on == PlannedPlane::xy(), "pattern seed needs the XY datum");
+        let PlannedLoop::Circle { radius, .. } = sketch.outline() else {
+            bail!("pattern seed needs a circular sketch")
+        };
+        let (x, y) = anchor(sketch)?;
+        ensure!(
+            self.parameters.value_of(height)?.value > 0.,
+            "nonpositive seed depth"
+        );
+        let seed = Cut {
+            shape: Shape::Circle {
+                centre: [self.size(x)?, self.size(y)?],
+                diameter: self.size(&(radius.clone() * 2.))?,
+            },
+            reach: Reach::Blind(self.size(height)?),
+        };
+        let mut row = |count: &Shared, step: &[Shared; 3]| -> Result<(Axis, Row<Size>)> {
+            let Expr::Value(n) = count.view() else {
+                bail!("pattern count requires a literal dimension")
+            };
+            let count = Count::new(n.value as u32)?;
+            ensure!(
+                f64::from(count.get()) == n.value,
+                "nonintegral pattern count"
+            );
+            let [x, y, z] = step;
+            ensure!(*z == Shared::mm(0.), "pattern leaves the sketch plane");
+            let axis = if *y == Shared::mm(0.) {
+                Axis::X
+            } else {
+                ensure!(*x == Shared::mm(0.), "oblique pattern");
+                Axis::Y
+            };
+            let spacing = &step[axis as usize];
+            ensure!(
+                self.parameters.value_of(spacing)?.value > 0.,
+                "nonpositive pattern spacing"
+            );
+            Ok((
+                axis,
+                Row {
+                    count,
+                    spacing: self.size(spacing)?,
+                },
+            ))
+        };
+        let (along, first, second) = match &*pattern.layout {
+            PatternLayout::Linear {
+                count,
+                step,
+                centered: false,
+            } => {
+                let (along, first) = row(count, step)?;
+                (along, first, None)
+            }
+            PatternLayout::Grid {
+                cols,
+                rows,
+                step_x,
+                step_y,
+                centered: false,
+                row_stagger: None,
+            } => {
+                let (along, first) = row(cols, step_x)?;
+                let (across, second) = row(rows, step_y)?;
+                ensure!(
+                    across == along.across(),
+                    "grid requires perpendicular directions"
+                );
+                (along, first, Some(second))
+            }
+            _ => bail!("pattern requires an uncentered linear or rectangular layout"),
+        };
+        Ok((
+            seed,
+            Repeat {
+                cut,
+                along,
+                first,
+                second,
+            },
+        ))
+    }
+
     // only fold consecutive holes with the same tool and symbolic increments
     fn pattern(
         &mut self,

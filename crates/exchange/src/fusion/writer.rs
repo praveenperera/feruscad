@@ -339,6 +339,7 @@ pub fn write_fusion(
     let model = rebuilt.model();
     let unknown = || Error::UnknownPart(key.clone());
     let planned = model.part(key).ok_or_else(unknown)?;
+    let losses = crate::parametric::history_losses(planned);
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(
@@ -349,21 +350,21 @@ pub fn write_fusion(
         if mode == HistoryMode::Strict {
             return Err(Error::StrictHistoryRefused {
                 part: key.clone(),
-                reasons: vec![
-                    evidence(
+                reasons: losses
+                    .into_iter()
+                    .chain([evidence(
                         key.as_str(),
                         "bodies",
                         Origin::Authored,
                         Outcome::Unsupported,
                         "multiple_bodies",
                     )
-                    .detail(detail),
-                ],
+                    .detail(detail)])
+                    .collect(),
             });
         }
         return Err(Error::Encoding(detail));
     }
-    let losses = crate::parametric::history_losses(planned);
     if mode == HistoryMode::Strict && !losses.is_empty() {
         return Err(Error::StrictHistoryRefused {
             part: key.clone(),
@@ -450,8 +451,11 @@ pub fn write_fusion(
             let mut out = if let Some(out) = replay {
                 out
             } else {
-                let mut out =
-                    write_fusion_fixed(key.as_str(), &part.built.solid, Placement::STILL)?;
+                let mut out = write_fusion_fixed(
+                    key.as_str(),
+                    &crate::parametric::boundary(part.plan, &part.built.solid),
+                    Placement::STILL,
+                )?;
                 out.transfers.extend(part.items(None, &why)?);
                 out
             };

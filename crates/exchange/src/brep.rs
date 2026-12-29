@@ -10,7 +10,9 @@ use feruscad_files::{
     StepPart, StepSchema, read_fcstd, read_iges, read_parasolid, read_step, write_fcstd,
     write_iges, write_parasolid_xb, write_parasolid_xt, write_step,
 };
-use feruscad_kernel::{Bounds, Painted, Placement, Solid, Surface, Tolerance, check_budget};
+use feruscad_kernel::{
+    Bounds, Face, Painted, Placement, Solid, Surface, Tolerance, V3, check_budget,
+};
 
 use crate::plan::{encoding, readback};
 use crate::select::{Colors, SolidPart};
@@ -87,7 +89,7 @@ impl<'a> BrepJob<'a> {
             tolerance: Tolerance::STANDARD,
         };
         let file = job.step(false)?;
-        job.check_step(&file)?;
+        job.check_step(&file, true)?;
         transfers.extend(file.changes);
         Ok(file.bytes)
     }
@@ -384,7 +386,7 @@ impl<'a> BrepJob<'a> {
     /// Reads the file with its own reader and compares every placed body with its source
     pub fn check(&self, file: &Encoded) -> Result<(), Refusal> {
         match self.writer {
-            Writer::Step => self.check_step(file),
+            Writer::Step => self.check_step(file, false),
             Writer::Xt | Writer::Xb => {
                 let model = read_parasolid(&file.bytes).map_err(readback)?;
                 if !model.report.missing.is_empty() || !model.report.missing_occurrences.is_empty()
@@ -438,7 +440,7 @@ impl<'a> BrepJob<'a> {
         }
     }
 
-    fn check_step(&self, file: &Encoded) -> Result<(), Refusal> {
+    fn check_step(&self, file: &Encoded, rebuilt: bool) -> Result<(), Refusal> {
         let model = read_step(&file.bytes, self.tolerance).map_err(readback)?;
         let whole = model.whole().map_err(readback)?;
         let mut bodies = whole.bodies().iter();
@@ -456,6 +458,10 @@ impl<'a> BrepJob<'a> {
                     solid: body.painted.solid(),
                     place: body.copies[copy].place,
                 }));
+            }
+            if rebuilt {
+                let saved = own.iter().map(|body| body.painted.solid());
+                check_surfaces(part.shape.solid(), saved)?;
             }
             #[cfg(feature = "fusion")]
             if file.exact
@@ -637,6 +643,83 @@ fn placed_bounds(solid: &Solid, place: Placement) -> Bounds {
     points.fold(Bounds::NONE, |all, p| all.join(Bounds { low: p, high: p }))
 }
 
+// Two free surfaces cannot be identified by their Surface::Free tag. Match
+// the complete oriented control net, allowing for unit conversion roundoff.
+pub(super) fn same_surface(a: &Face, b: &Face) -> bool {
+    match (a.spline(), b.spline()) {
+        (None, None) => a.surface().is_flush_with(b.surface()),
+        (Some((x, left)), Some((y, right))) => {
+            left == right
+                && x.u_degree() == y.u_degree()
+                && x.v_degree() == y.v_degree()
+                && same_numbers(x.u_knots(), y.u_knots())
+                && same_numbers(x.v_knots(), y.v_knots())
+                && same_numbers(x.weights(), y.weights())
+                && x.control_rows()
+                    .into_iter()
+                    .flatten()
+                    .zip(y.control_rows().into_iter().flatten())
+                    .all(|(&p, &q)| near(p, q))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn same_numbers(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
+}
+
+pub(super) fn near(a: V3, b: V3) -> bool {
+    a.distance_to(b) < 1e-6
+}
+
+// STEP may consolidate adjacent faces on a single spline. Check the
+// supporting surfaces independently of the tessellation and seam layout.
+pub(super) fn check_surfaces<'a>(
+    source: &Solid,
+    saved: impl Iterator<Item = &'a Solid>,
+) -> Result<(), Refusal> {
+    let before = source.topology().map_err(readback)?;
+    let after = saved
+        .map(Solid::topology)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(readback)?;
+    if source.euler() != after.iter().map(|t| t.solid().euler()).sum::<i64>() {
+        return Err(readback("boundary topology changed"));
+    }
+    let mut remaining: Vec<_> = after.iter().flat_map(|t| t.faces().iter()).collect();
+    let mut used_splines = Vec::new();
+    for face in before.faces().iter() {
+        check_budget().map_err(readback)?;
+        if face.spline().is_none()
+            && !matches!(
+                face.surface(),
+                Surface::Cylinder { .. }
+                    | Surface::Cone { .. }
+                    | Surface::Sphere { .. }
+                    | Surface::Torus { .. }
+            )
+        {
+            continue;
+        }
+        if let Some(i) = remaining
+            .iter()
+            .position(|f| (f.is_exact() || f.spline().is_some()) && same_surface(face, f))
+        {
+            let found = remaining.swap_remove(i);
+            if found.spline().is_some() {
+                used_splines.push(found);
+            }
+        } else if !used_splines.iter().any(|f| same_surface(face, f)) {
+            return Err(readback(format!(
+                "changed supporting surface {:?}",
+                face.surface()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Two facet meshes of one boundary can differ in volume by its area times their joint distance
 /// from it, and in each direction by that distance
 fn check_shape(
@@ -751,5 +834,26 @@ impl Writer {
             _ => (Outcome::Preserved, "face_colors"),
         };
         transfers.push(Transfer::imported(part.id, "color", outcome, reason));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_surfaces;
+    use feruscad_kernel::{cone, sphere, torus};
+
+    #[test]
+    fn a_chord_allowance_cannot_hide_a_changed_support() {
+        let bodies = |r| {
+            [
+                cone(5., r, 6., Default::default()).unwrap(),
+                sphere(r, Default::default()).unwrap(),
+                torus(5., r, Default::default()).unwrap(),
+            ]
+        };
+        for (source, changed) in bodies(2.).iter().zip(bodies(2.001)) {
+            check_surfaces(source, std::iter::once(source)).unwrap();
+            assert!(check_surfaces(source, std::iter::once(&changed)).is_err());
+        }
     }
 }

@@ -284,6 +284,7 @@ pub fn write_solidworks(
     let planned = model
         .part(key)
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+    let losses = crate::parametric::history_losses(planned);
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(
@@ -294,26 +295,20 @@ pub fn write_solidworks(
         if mode == HistoryMode::Strict {
             return Err(Error::StrictHistoryRefused {
                 part: key.clone(),
-                reasons: vec![
-                    evidence(
+                reasons: losses
+                    .into_iter()
+                    .chain([evidence(
                         key.as_str(),
                         "bodies",
                         Origin::Authored,
                         Outcome::Unsupported,
                         "multiple_bodies",
                     )
-                    .detail(detail),
-                ],
+                    .detail(detail)])
+                    .collect(),
             });
         }
         return Err(Error::Encoding(detail));
-    }
-    let losses = crate::parametric::history_losses(planned);
-    if mode == HistoryMode::Strict && !losses.is_empty() {
-        return Err(Error::StrictHistoryRefused {
-            part: key.clone(),
-            reasons: losses,
-        });
     }
     let (part, built) = rebuilt
         .extrusions(key)
@@ -322,8 +317,33 @@ pub fn write_solidworks(
     let write = |prefix: usize, why: &str| -> Result<SolidworksExport> {
         let plan = lower::lower(model, part, built, prefix)?;
         let mut items = history_items(part, Some(&plan), why);
+        // Only a verified repeat can supersede a pattern loss. Keep every
+        // operation in a fixed prefix, even if a later pattern is editable.
+        for loss in &losses {
+            let retained = plan.features.iter().any(|(name, owner)| {
+                name.as_str() == loss.item && matches!(owner, graph::Owner::Repeat(_))
+            });
+            if !retained {
+                ensure!(prefix > 0, "untranslated {}", loss.reason);
+                items.push(loss.clone());
+            }
+        }
         for (copy, owner) in &plan.features {
             if !matches!(owner, graph::Owner::Repeat(_)) {
+                continue;
+            }
+            if let Some(step) = part
+                .then
+                .iter()
+                .find(|s| s.name == *copy && matches!(s.work, Work::Pattern(_)))
+            {
+                items.push(evidence(
+                    copy.as_str(),
+                    "pattern",
+                    feruscad_files::parametric::Origin::from(step.origin).into(),
+                    Outcome::Translated,
+                    "authored_cut_pattern",
+                ));
                 continue;
             }
             items.push(evidence(
@@ -391,7 +411,7 @@ pub fn write_solidworks(
             if mode == HistoryMode::Strict {
                 return Err(Error::StrictHistoryRefused {
                     part: key.clone(),
-                    reasons: lost,
+                    reasons: lost.into_iter().chain(losses).collect(),
                 });
             }
             // a later pad must be inside the stored body, and replay needs at least one step after it
@@ -404,15 +424,19 @@ pub fn write_solidworks(
             if let Some(out) = replay {
                 out
             } else {
-                let mut out = write_solidworks_fixed(key.as_str(), &built.solid, Placement::STILL)?;
+                let mut out = write_solidworks_fixed(
+                    key.as_str(),
+                    &crate::parametric::boundary(part, &built.solid),
+                    Placement::STILL,
+                )?;
                 out.transfers.extend(lost);
+                out.transfers.extend(losses);
                 out.transfers
                     .extend(parameter_items(model, key, part, None)?);
                 out
             }
         }
     };
-    out.transfers.extend(losses);
     crate::parametric::local_intent(
         model,
         planned,

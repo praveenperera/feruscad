@@ -200,7 +200,7 @@ pub(super) fn document(
 // the kernel keeps the chord of Tolerance::STANDARD private. Imported faces can lack a chord bound
 const STANDARD_CHORD_MM: f64 = 0.01;
 
-/// Compare exact planes and cylinders before allowing for independent facet samples
+/// Compare analytic and spline supports before allowing for independent facet samples
 fn fixed_allowances(source: &Solid, got: &Solid) -> Result<(f64, f64)> {
     let topology = source.topology()?;
     let faces = topology.faces();
@@ -211,9 +211,9 @@ fn fixed_allowances(source: &Solid, got: &Solid) -> Result<(f64, f64)> {
         let bytes = crate::brep::BrepJob::rebuilt_step(&[("solid".into(), painted)], &mut vec![])?;
         let restored = feruscad_files::read_step(&bytes, Default::default())?.solids()?;
         ensure!(restored.len() == 1, "expected a single spline body");
-        compare_exact_primitives(&restored[0], got, same_support)?;
+        compare_faces(&restored[0], got, same_support)?;
     } else {
-        compare_exact_primitives(source, got, same_support)?;
+        compare_faces(source, got, same_support)?;
     }
     if faces
         .iter()
@@ -291,34 +291,6 @@ fn face_names(xb: &[u8], body: &ParasolidBody, solved: &Solved) -> Result<()> {
     Ok(())
 }
 
-/// Match every exact plane and cylinder and check the count of other curved faces
-fn compare_exact_primitives(
-    source: &Solid,
-    got: &Solid,
-    matches: fn(&Face, &Face) -> bool,
-) -> Result<()> {
-    let is_primitive =
-        |f: &&Face| matches!(f.surface(), Surface::Flat { .. } | Surface::Cylinder { .. });
-    let before = source.topology()?;
-    let after = got.topology()?;
-    let mut remaining: Vec<_> = after.faces().iter().filter(is_primitive).collect();
-    let before_other = before.faces().iter().filter(|f| !is_primitive(f)).count();
-    let after_other = after.faces().iter().filter(|f| !is_primitive(f)).count();
-    ensure!(
-        before_other == after_other,
-        "partition changed curved face count"
-    );
-    for face in before.faces().iter().filter(is_primitive) {
-        let i = remaining
-            .iter()
-            .position(|candidate| matches(face, candidate))
-            .ok_or_eyre("partition changed a face or its limits")?;
-        remaining.swap_remove(i);
-    }
-    ensure!(remaining.is_empty(), "extra faces in partition");
-    Ok(())
-}
-
 /// Match the solved axes, radii and limits independently of the volume check
 fn compare_faces(source: &Solid, got: &Solid, matches: fn(&Face, &Face) -> bool) -> Result<()> {
     let before = source.topology()?;
@@ -354,6 +326,9 @@ fn same_surface(a: &Face, b: &Face) -> bool {
 
 fn same_support(a: &Face, b: &Face) -> bool {
     const EPS: f64 = 1e-5;
+    if a.spline().is_some() || b.spline().is_some() {
+        return crate::brep::same_surface(a, b);
+    }
     if !b.is_exact() {
         return false;
     }
@@ -385,7 +360,7 @@ fn same_support(a: &Face, b: &Face) -> bool {
                 && x.direction.vector().cross(y.direction.vector()).len() < EPS
                 && (x.through - y.through).cross(x.direction.vector()).len() < EPS
         }
-        _ => false,
+        _ => crate::brep::same_surface(a, b),
     }
 }
 

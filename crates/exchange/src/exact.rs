@@ -1,7 +1,10 @@
 //! Keep exact boundaries with the kernel assembly that owns their placements
+#[cfg(feature = "inventor")]
+use crate::brep::same_numbers;
+use crate::brep::{near, same_surface};
 use eyre::{Result, ensure};
 use feruscad_kernel::{
-    EdgeKind, Face, Id, Solid, Surface, Tolerance, Topology, TrimmedBody, TrimmedSurface, V3,
+    EdgeKind, Id, Solid, Surface, Tolerance, Topology, TrimmedBody, TrimmedSurface, V3,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -133,36 +136,6 @@ pub(super) fn matches(a: &Topology<'_>, b: &Topology<'_>) -> Result<bool> {
         matches!(l.kind(), EdgeKind::Straight { .. })
             == matches!(r.kind(), EdgeKind::Straight { .. })
     })
-}
-
-// Two free surfaces cannot be identified by their Surface::Free tag. Match
-// the complete oriented control net, allowing for unit conversion roundoff.
-fn same_surface(a: &Face, b: &Face) -> bool {
-    match (a.spline(), b.spline()) {
-        (None, None) => a.surface().is_flush_with(b.surface()),
-        (Some((x, left)), Some((y, right))) => {
-            left == right
-                && x.u_degree() == y.u_degree()
-                && x.v_degree() == y.v_degree()
-                && same_numbers(x.u_knots(), y.u_knots())
-                && same_numbers(x.v_knots(), y.v_knots())
-                && same_numbers(x.weights(), y.weights())
-                && x.control_rows()
-                    .into_iter()
-                    .flatten()
-                    .zip(y.control_rows().into_iter().flatten())
-                    .all(|(&p, &q)| near(p, q))
-        }
-        _ => false,
-    }
-}
-
-fn same_numbers(a: &[f64], b: &[f64]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
-}
-
-fn near(a: V3, b: V3) -> bool {
-    a.distance_to(b) < 1e-6
 }
 
 // consume matches to preserve multiplicity, independent of record order

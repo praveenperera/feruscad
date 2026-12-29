@@ -115,6 +115,7 @@ impl Stage {
             let read = feruscad_files::read_step(step.text().as_bytes(), Default::default())?;
             let mut solids = read.solids()?;
             ensure!(solids.len() == 1, "expected a single spline body");
+            crate::brep::check_surfaces(&source, solids.iter())?;
             solids.pop()
         } else {
             None
@@ -713,6 +714,37 @@ pub fn export_inventor(
         .model()
         .part(key)
         .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
+    let mut losses = crate::parametric::history_losses(planned);
+    // A stored prefix cannot give a cap edge an upright extrusion
+    // selector. Find the last such finish before solving earlier sketches.
+    let mut fixed = 0;
+    for body in planned.bodies() {
+        for (i, step) in body.then.iter().enumerate() {
+            let (edges, kind) = match &step.work {
+                Work::Round { edges, .. } => (edges, "fillet"),
+                Work::Chamfer { edges, .. } => (edges, "chamfer"),
+                _ => continue,
+            };
+            if edges.iter().any(|EdgeName(pair)| {
+                pair.iter()
+                    .any(|f| !matches!(f.selection(), FacePart::Side { .. }))
+            }) {
+                fixed = i + 2;
+                losses.push(
+                    note(
+                        &step.name,
+                        "history",
+                        parametric::Origin::from(step.origin).into(),
+                        Outcome::Unsupported,
+                        kind,
+                    )
+                    .detail(format!(
+                        "The {kind} needs two upright extrusion sides per edge"
+                    )),
+                );
+            }
+        }
+    }
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(
@@ -723,21 +755,21 @@ pub fn export_inventor(
         if mode == HistoryMode::Strict {
             return Err(InventorExportError::StrictHistoryRefused {
                 part: key.clone(),
-                reasons: vec![
-                    note(
+                reasons: losses
+                    .into_iter()
+                    .chain([note(
                         key,
                         "bodies",
                         Origin::Authored,
                         Outcome::Unsupported,
                         "multiple_bodies",
                     )
-                    .detail(detail),
-                ],
+                    .detail(detail)])
+                    .collect(),
             });
         }
         return Err(InventorExportError::Solid(detail));
     }
-    let losses = crate::parametric::history_losses(planned);
     if mode == HistoryMode::Strict && !losses.is_empty() {
         return Err(InventorExportError::StrictHistoryRefused {
             part: key.clone(),
@@ -761,8 +793,13 @@ pub fn export_inventor(
     let body = |i: usize| -> Result<&ExactBody> {
         stages[i]
             .get_or_init(|| {
-                Stage::new(built.stage_solid(i).expect("rebuilt stage").clone())
-                    .map_err(|err| format!("{err:#}"))
+                let source = built.stage_solid(i).expect("rebuilt stage");
+                Stage::new(if i + 1 == built.stage_count() {
+                    crate::parametric::boundary(part, source)
+                } else {
+                    source.clone()
+                })
+                .map_err(|err| format!("{err:#}"))
             })
             .as_ref()
             .map_err(|err| eyre!("{err}"))?
@@ -788,7 +825,12 @@ pub fn export_inventor(
     };
     let final_body = std::cell::LazyCell::new(|| body(built.stage_count() - 1));
     let mut freeze_causes: Vec<Option<String>> = vec![None; steps.len()];
-    let mut fixed = 0;
+    if fixed > 0 {
+        freeze_causes[..fixed].fill(Some(format!(
+            "{} (unsupported edge selector)",
+            steps[fixed - 1].0
+        )));
+    }
     loop {
         feruscad_kernel::check_budget().map_err(|e| failure(e.into()))?;
         let mut plan = Plan {

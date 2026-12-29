@@ -45,6 +45,7 @@ fn restored_matches(source: &Solid, saved: &feruscad_kernel::Topology<'_>) -> Re
     let [restored] = solids.as_slice() else {
         bail!("expected one exact solid")
     };
+    crate::brep::check_surfaces(source, std::iter::once(restored))?;
     exact::matches(&restored.topology()?, saved)
 }
 

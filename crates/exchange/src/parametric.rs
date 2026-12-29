@@ -2,9 +2,7 @@
 
 use crate::{Origin, Outcome, Refusal, Transfer, brep::BrepJob};
 use feruscad_files::parametric::{
-    Check, Depth, FirstWork, HistoryMode, Key, Operand, Origin as Source, ParametricModel,
-    PatternOp, PlannedBody, PlannedDrillHead, PlannedLoop, PlannedPart, PlannedTransform, Rebuilt,
-    Status, Work,
+    Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart, Rebuilt, Status,
 };
 
 /// Available part writers for a parametric rebuild.
@@ -153,104 +151,10 @@ fn omitted(key: &Key, property: &'static str, reason: &'static str) -> Transfer 
     }
 }
 
-/// Construction outside all three native extrusion writers. Walk the original
-/// plan so a refusal at one stage cannot hide losses in later or nested tools.
-pub(crate) fn history_losses(part: &PlannedPart) -> Vec<Transfer> {
-    let mut losses = Vec::new();
-    for body in part.bodies() {
-        construction(body, &mut losses);
-        for member in body.members() {
-            if let Some(sketch) = member.sketch
-                && std::iter::once(sketch.outline())
-                    .chain(sketch.holes())
-                    .any(|outline| matches!(outline, PlannedLoop::Profile2d(_)))
-            {
-                losses.push(Transfer {
-                    origin: member.origin.into(),
-                    ..omitted(member.name, "profile", "computed_profile_2d")
-                        .detail("The computed 2D profile requires a fixed boundary")
-                });
-            }
-        }
-    }
-    losses
-}
-
-fn construction(body: &PlannedBody, losses: &mut Vec<Transfer>) {
-    let first = &body.first;
-    match first.work {
-        FirstWork::Shape(_) => losses.push(
-            omitted(&first.name, "history", "shape")
-                .detail("The authored shape has no editable equivalent"),
-        ),
-        FirstWork::Mechanical(_) => losses.push(
-            omitted(&first.name, "history", "mechanical")
-                .detail("The mechanical primitive has no editable equivalent"),
-        ),
-        FirstWork::Pad { .. } | FirstWork::Imported(_) => {}
-    }
-    for step in &body.then {
-        let mut loss = |reason, detail: &'static str| {
-            losses.push(Transfer {
-                origin: Source::from(step.origin).into(),
-                ..omitted(&step.name, "history", reason).detail(detail)
-            })
-        };
-        let tool = match &step.work {
-            Work::Pattern(pattern) => {
-                loss(
-                    "pattern",
-                    "Pattern placements and the seed cannot remain editable",
-                );
-                match &pattern.op {
-                    PatternOp::Body => None,
-                    PatternOp::Cut(tool) | PatternOp::Join(tool) => Some(tool),
-                }
-            }
-            Work::Boolean { tool, .. } => Some(tool),
-            Work::Move(PlannedTransform::ShapeOp(_)) => {
-                loss(
-                    "shape_operation",
-                    "The shape operation requires a fixed boundary",
-                );
-                None
-            }
-            Work::Pocket {
-                depth: Depth::Drill { head, .. },
-                ..
-            } => {
-                match head {
-                    PlannedDrillHead::Counterbore { .. } => loss(
-                        "counterbore",
-                        "A plain pocket cannot retain the counterbore step",
-                    ),
-                    PlannedDrillHead::Countersink { .. } => loss(
-                        "countersink",
-                        "A plain pocket cannot retain the countersink cone",
-                    ),
-                    PlannedDrillHead::Plain => {}
-                }
-                None
-            }
-            Work::Move(_)
-            | Work::Pad { .. }
-            | Work::Pocket { .. }
-            | Work::Round { .. }
-            | Work::Chamfer { .. } => None,
-        };
-        match tool {
-            Some(Operand::Shape(_)) => {
-                loss("shape_operand", "The shape tool cannot remain editable")
-            }
-            Some(Operand::Mechanical(_)) => loss(
-                "mechanical_operand",
-                "The mechanical tool cannot remain editable",
-            ),
-            Some(Operand::Construction(tool)) => construction(tool, losses),
-            Some(Operand::Prism { .. }) | None => {}
-        }
-    }
-}
+mod ellipse;
+pub(crate) use ellipse::boundary;
+mod losses;
+pub(crate) use losses::history_losses;
 
 /// A single local definition never carries assembly placement or check verdicts.
 pub(crate) fn local_intent(
@@ -363,7 +267,8 @@ pub(super) fn step(
         .part(key)
         .ok_or_else(missing)?
         .bodies()
-        .map(|b| (b.name.to_string(), b.solid.painted()))
+        .zip(part.bodies())
+        .map(|(b, plan)| (b.name.to_string(), boundary(plan, &b.solid).painted()))
         .collect();
     let bytes = BrepJob::rebuilt_step(&bodies, &mut transfers)?;
     transfers.push(Transfer {

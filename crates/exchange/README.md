@@ -28,6 +28,35 @@ on the result for lost dependencies, omitted print instructions and checks
 that need to be repeated. A writer that cannot represent or verify the
 boundary returns an error without publishing bytes.
 
+### Editable history and offline checks
+
+The writers check the actual sketch, equations, supports and feature order
+for each part. The table lists candidates for editable export. Unsupported
+combinations still require a fixed base or a refusal.
+
+| Target | Editable candidates | Offline evidence |
+| --- | --- | --- |
+| STEP AP242 | None | Reopened bodies, placements, curved supports, bounds and volume |
+| Fusion | XY stock extrusion, supported cuts and plain drills, named fillets and chamfers | Decoded timeline, sketches, parameter bindings, edge selections and stage solids |
+| Inventor | XY stock and joined extrusions, supported cuts and plain drills, named fillets and chamfers | Feature graph, dimensions, supports and ACIS boundaries |
+| SOLIDWORKS | Origin-based rectangular stock, supported cuts, linear and rectangular cut patterns, named corner finishes | Feature records, dimensions, equations, persistent face names and Parasolid partition |
+
+For a SOLIDWORKS `Work::Pattern`, use a circular prism cut from the XY
+datum with positive depth within the stock. The seed is the first
+instance. Use literal counts from 2 to 100 per direction and positive
+X or Y spacing, with perpendicular directions for a grid. Spacing may
+reference a parameter. Centering, staggering, circular placement and
+driven counts require fixed geometry. A translated `authored_cut_pattern`
+retains the seed cut and its native pattern.
+
+Headed drills, computed profiles (including ellipses), revolutions, lofts,
+sweeps, beveled extrusions, shells, face edits, filtered edge selections and
+mechanical primitives require fixed geometry. A named edge finish can stay
+editable where the same finish selected by a query cannot. Inspect the
+operation and profile reasons alongside the feature names, including
+nested tools and secondary sections. Print settings are local intent and
+are reported separately from construction history.
+
 ## Pipeline
 
 1. Supply raw bytes in `Inputs` (including any explicit sibling files for multi-file assemblies) and open a `Session` with `Exchange::open(inputs, Limits::default())`.
