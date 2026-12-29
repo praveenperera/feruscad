@@ -539,7 +539,13 @@ impl Step<'_> {
             .filter(|&(_, below)| below <= ROUND + SPECK)
             .map(|(p, _)| p)
             .collect();
-        let is_near = |t: &Triangle| t.sides().iter().any(|&h| near.contains(&corners[h]));
+        let is_near = |t: &Triangle| {
+            let facing_mouth = {
+                let n = made.normal(*t);
+                n.dot(along) < -1e-6 * n.len()
+            };
+            facing_mouth && t.sides().iter().any(|&h| near.contains(&corners[h]))
+        };
         let is_on_round = !near.is_empty()
             && made.topology().is_ok_and(|topology| {
                 let mut round = topology.faces().iter().filter(|face| is_round(face));

@@ -695,9 +695,12 @@ fn limits_that_prove_nothing_fail_instead_of_passing() {
     assert!(gap(0.3, 0.0).contains("more than 0 mm"));
     assert!(gap(0.3, -0.1).contains("more than 0 mm"));
     assert!(built(rests("high", "low", mm(-0.1))).contains("0 mm or more"));
+    assert!(built(rests("high", "low", mm(2e6))).contains("at most 1 km"));
     let steps = |distance| built(order(&["low"], vec![goes_down("high", mm(distance))]));
     for distance in [0.0, -5.0, 2e6] {
-        assert!(steps(distance).contains("more than 0 mm"), "{distance}");
+        let why = steps(distance);
+        assert!(why.contains("more than 0 mm"), "{distance}: {why}");
+        assert!(why.contains("at most 1 km"), "{distance}: {why}");
     }
     let nowhere = PlannedDirection::Vector([mm(0.0), mm(0.0), mm(0.0)]);
     let lost = built(Check::RestsOn {
@@ -1120,6 +1123,56 @@ fn stock_a_hair_below_the_mouth_already_shortens_the_head() {
             assert!(rebuilt_with(&model, "thick", 12.0).is_ok());
         }
     }
+}
+
+#[test]
+fn a_side_wall_does_not_mask_a_shortened_head_on_a_flat_top() {
+    let disc = PlannedBody {
+        name: key("plate"),
+        first: FirstFeature {
+            name: key("plate"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::xy(),
+                sketch: centered(mm(0.0), mm(0.0), |center| PlannedLoop::Circle {
+                    center,
+                    radius: mm(10.0),
+                }),
+                height: of("thick"),
+                origin: StepOrigin::Authored,
+            },
+        },
+        then: vec![PlannedFeature {
+            name: key("hole"),
+            origin: StepOrigin::Authored,
+            work: Work::Pocket {
+                on: Support::Plane(PlannedPlane::xy_offset(mm(12.0))),
+                sketch: centered(mm(5.0), mm(0.0), |center| PlannedLoop::Circle {
+                    center,
+                    radius: mm(3.0),
+                }),
+                depth: Depth::Drill {
+                    depth: None,
+                    head: counterbore(),
+                },
+            },
+        }],
+    };
+    let params = [("thick", 12.0), ("head", 6.0), ("seat", 4.0)];
+    let rim = model(planned(&params, vec![alone(disc)], Vec::new()));
+    assert!(rebuilt_with(&rim, "thick", 12.0).is_ok());
+    assert!(is_lost(rebuilt_with(&rim, "thick", 11.995)));
+
+    let shallow = PlannedDrillHead::Counterbore {
+        radius: mm(6.0),
+        depth: mm(0.005),
+    };
+    let shaved = headed(
+        Support::Face(FaceName::feature("boss").end()),
+        None,
+        shallow,
+        vec![boss(2.0)],
+    );
+    assert!(is_lost(rebuilt_with(&shaved, "wide", 5.0)));
 }
 
 #[test]

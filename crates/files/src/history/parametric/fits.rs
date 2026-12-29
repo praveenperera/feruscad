@@ -143,7 +143,7 @@ impl Rebuilt {
         let (down, within) = (self.direction(down)?, self.length(within)?);
         if !(0.0..=REACH).contains(&within) {
             return Err(format!(
-                "how far {upper} may still go down has to be 0 mm or more, and it is {within} mm"
+                "how far {upper} may still go down has to be 0 mm or more and at most 1 km, and it is {within} mm"
             ));
         }
         let (a, b) = (self.whole(upper)?.solid, self.whole(lower)?.solid);
@@ -178,7 +178,7 @@ impl Rebuilt {
             let distance = self.length(&step.distance).map_err(at)?;
             if !(distance > 0.0 && distance <= REACH) {
                 return Err(at(format!(
-                    "it has to come from more than 0 mm away, and it comes from {distance} mm"
+                    "it has to come from more than 0 mm and at most 1 km away, and it comes from {distance} mm"
                 )));
             }
             let coming = self.whole(name).map_err(at)?;
