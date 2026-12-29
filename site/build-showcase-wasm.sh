@@ -12,7 +12,9 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 out_raw="site/demos/feruscad_model.wasm"
 out_gz="site/demos/feruscad_model.wasm.gz"
 
-cargo build --locked --target wasm32-unknown-unknown --release -p feruscad-wasm --no-default-features --features model
+# the geometry engine does nearly all the work of a rebuild, so it alone is built for speed
+cargo build --locked --target wasm32-unknown-unknown --release -p feruscad-wasm --no-default-features --features model \
+  --config 'profile.release.package.feruscad-kernel.opt-level=3'
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/feruscad_wasm.wasm" "$out_raw"
 
 if command -v wasm-opt >/dev/null 2>&1; then
