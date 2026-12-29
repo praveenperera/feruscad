@@ -21,7 +21,7 @@ pub(super) struct FeatureNames {
 }
 
 impl FeatureNames {
-    fn new(body: &Node) -> Option<Self> {
+    pub(super) fn new(body: &Node) -> Option<Self> {
         Some(Self {
             reserved: body.feature_names()?.collect(),
             seen: BTreeSet::new(),
@@ -29,7 +29,11 @@ impl FeatureNames {
         })
     }
 
-    fn identify<'a>(&mut self, node: &'a Node, default: Key) -> Option<(Key, &'a Node)> {
+    pub(super) fn reserve(&mut self, name: Key) -> Option<()> {
+        self.reserved.insert(name).then_some(())
+    }
+
+    pub(super) fn identify<'a>(&mut self, node: &'a Node, default: Key) -> Option<(Key, &'a Node)> {
         let mut shape = node;
         if node.call() == "named" {
             let label = node.arg(1)?.key()?;
@@ -162,6 +166,12 @@ impl Node {
 
     pub(super) fn face(&self, body: &Node) -> Option<FaceName> {
         let name = self.arg(0)?.key()?;
+        if self.call() == "feature"
+            && body.call() == "with_new_faces_named"
+            && body.arg(1)?.key()? == name
+        {
+            return Some(FaceName::feature(name.as_str()));
+        }
         // a shared label can select faces on multiple tools, never silently pick the first
         if body.feature_names()?.filter(|label| *label == name).count() != 1 {
             return None;
@@ -677,8 +687,12 @@ impl Lower<'_> {
                 }
                 let body = item.argument(1)?;
                 self.reach(body.written);
-                if let Some(planned_body) = body.value.body(name.clone()) {
-                    let mut part = PlannedPart::from_body(name, planned_body);
+                if let Some(mut part) = body
+                    .value
+                    .body(name.clone())
+                    .map(|body| PlannedPart::from_body(name.clone(), body))
+                    .or_else(|| body.value.wave_part(name))
+                {
                     let place = self.settings(item, &mut part, &owner);
                     if place.is_some() {
                         captured.insert(item.site(), part.name.clone());

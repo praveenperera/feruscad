@@ -1,0 +1,22 @@
+//! Printer dimensions and kernel shapes
+/// Height
+input h: Length = 8mm in 7mm..=10mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 20mm, height: 18mm)?.extrude(h)?
+    let path = [(0mm,0mm,0mm),(0mm,0mm,30mm),(30mm,0mm,30mm)]
+    let rod = bar((0mm,0mm,0mm),(0mm,0mm,h),radius: 1mm)
+    let target = box(width: 24mm, depth: 24mm, height: 4mm, center: (0mm,0mm,h + 2mm))?
+    let cutter = rectangle(width: 4mm, height: 6mm)?
+    let gap = printer.gap(.Sliding)
+    let size = printer.hole(h) + gap + printer.gap("snug")? + printer.hole_compensation()
+    design(parts: [
+        part("printer", circle(radius: size)?.extrude(4mm)?)?,
+        part("rod", rod.solid()?)?,
+        part("frame", frame([rod,bar((0mm,0mm,h),(12mm,0mm,h),radius: 1mm)])?)?,
+        part("roof", rectangle(width: 12mm, height: h)?.roof(slope: 35deg)?)?,
+        part("post", cutter.extrude_to(target,into: 1mm)?)?,
+        part("sum", stock.minkowski(cutter.extrude(2mm)?)?)?,
+        part("pipe", rounded_pipe(circle(radius: 1mm)?, path, bend: h)?)?,
+        part("bent", circle(radius: 1mm)?.sweep(wire_bent(path,radius: h)?)?)?,
+    ])
+}

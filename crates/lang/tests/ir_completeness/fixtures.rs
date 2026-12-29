@@ -671,11 +671,7 @@ fn build() -> Result<Design> {{
             gap(6, &source, Gap::NoPart(IntentKind::Equations), name);
         }
     }
-    shape_gap(
-        6,
-        "printer.hole",
-        "circle(radius: printer.hole(4mm))?.extrude(5mm)?",
-    );
+    features(include_str!("wave2e.fcad"), "h", 9.);
 }
 
 #[test]

@@ -24,6 +24,9 @@ enum Fixture {
     Cover,
     Shapes,
     Mechanical,
+    KernelShapes,
+    SurfaceEdits,
+    Drives,
     Advanced,
 }
 
@@ -54,6 +57,9 @@ impl Fixture {
             Self::MovingPlate => fixtures::moving_plate(),
             Self::Cover => fixtures::cover(),
             Self::Shapes => fixtures::features(include_str!("shapes.fcad"), "r", 2.5),
+            Self::KernelShapes => fixtures::features(include_str!("wave2e.fcad"), "h", 9.),
+            Self::SurfaceEdits => fixtures::features(include_str!("edits.fcad"), "h", 9.),
+            Self::Drives => fixtures::features(include_str!("drives.fcad"), "h", 9.),
             Self::Advanced => fixtures::features(include_str!("advanced.fcad"), "width", 14.),
             Self::Mechanical => fixtures::features(include_str!("mechanical.fcad"), "thick", 6.),
         }
@@ -195,8 +201,8 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1141, 16));
-    assert_eq!(verified.len(), 15);
+    assert_eq!(counts, (1141, 30));
+    assert_eq!(verified.len(), 18);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -205,6 +211,50 @@ use IrStatus::{Captured, PureOrMetadata, TrackedGap};
 
 // captured means a typed path exists. Restricted argument forms have separate gap fixtures
 const CLASSIFIED: &[(IrStatus, &[&str])] = &[
+    (
+        Captured(Fixture::Drives),
+        &[
+            "gear_drive(gear: Gear, teeth: Int, rim: Length) -> Result<GearDrive>",
+            "planetary_gears(sun_teeth: Int, planet_teeth: Int, planets: Int, module: Length, backlash: Length, thickness: Length, rim: Length, lean: Option<ToothLean>, sun_bore: Option<Length>, planet_bore: Option<Length>, sun_shift: Option<Number>, planet_shift: Option<Number>, pressure_angle: Option<Angle>, measured: Option<ToothPlane>, tip_cut: Option<Number>, gives_way: Option<GivesWay>, undercut: Option<Undercut>, torque: Option<Torque>) -> Result<PlanetaryGears>",
+            "solid(drive: GearDrive) -> Result<Solid>",
+            "solid(drive: StepDrive) -> Result<Solid>",
+            "solid(gears: PlanetaryGears) -> Result<Solid>",
+            "step_drive(steps: Int, distance: Length, pin: Length, gap: Length, pin_gap: Option<Length>, thickness: Option<Length>, wall: Option<Length>, arm_thickness: Option<Length>, arm_width: Option<Length>, crank_bore: Option<Length>, wheel_bore: Option<Length>) -> Result<StepDrive>",
+        ],
+    ),
+    (
+        Captured(Fixture::SurfaceEdits),
+        &[
+            "Across.Far(far: Length)",
+            "feature(name: Text) -> FaceName",
+            "fillet_each(solid: Solid, rounds: List<EdgeRound>) -> Result<Solid>",
+            "radius_at(part: Number, radius: Length) -> RadiusAt",
+            "remove_faces(solid: Solid, faces: FaceChoice) -> Result<Solid>",
+            "round_of(edges: EdgeChoice, radius: Length) -> EdgeRound",
+            "split(solid: Solid, plane: Plane, positive: Bool) -> Result<Solid>",
+            "uneven_chamfer(solid: Solid, edges: EdgeChoice, faces: FaceChoice, on: Length, across: Across) -> Result<Solid>",
+            "varying_fillet(solid: Solid, edges: EdgeChoice, stops: List<RadiusAt>) -> Result<Solid>",
+            "with_new_faces_named(solid: Solid, name: Text, before: Solid) -> Result<Solid>",
+        ],
+    ),
+    (
+        Captured(Fixture::KernelShapes),
+        &[
+            "Fit.Sliding",
+            "gap(printer: Printer, fit: Text) -> Result<Length>",
+            "hole_compensation(printer: Printer) -> Length",
+            "bar(from: Point3, to: Point3, radius: Length) -> Bar",
+            "extrude_to(drawing: Drawing, solid: Solid, into: Length, on: Option<Plane>) -> Result<Solid>",
+            "frame(bars: List<Bar>, ball: Option<Length>, trim: Option<Solid>, bodies: Option<FrameBodies>) -> Result<Solid>",
+            "gap(printer: Printer, fit: Fit) -> Length",
+            "hole(printer: Printer, diameter: Length) -> Length",
+            "minkowski(solid: Solid, tool: Solid) -> Result<Solid>",
+            "roof(drawing: Drawing, slope: Angle) -> Result<Solid>",
+            "rounded_pipe(profile: Drawing, points: List<Point3>, bend: Length) -> Result<Solid>",
+            "solid(bar: Bar) -> Result<Solid>",
+            "wire_bent(corners: List<Point3>, radius: Length) -> Result<Wire>",
+        ],
+    ),
     (
         Captured(Fixture::Advanced),
         &[
@@ -516,7 +566,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "common(shape: Implicit, other: Implicit) -> Result<Implicit>",
             "cut(shape: Implicit, other: Implicit) -> Result<Implicit>",
             "distance(shape: Implicit, from: Point3) -> Length",
-            "extrude_to(drawing: Drawing, solid: Solid, into: Length, on: Option<Plane>) -> Result<Solid>",
             "graded_along(axis: Axis, from: Length, to: Length, first: Length, last: Length) -> Graded",
             "graded_around(axis: Axis, from: Length, to: Length, first: Length, last: Length) -> Graded",
             "graded_away_from(shape: Implicit, from: Length, to: Length, first: Length, last: Length) -> Graded",
@@ -637,12 +686,12 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "div(count: Int, by: Int) -> Int",
             "draw(font: Font, text: Text, size: Length, align: Option<TextAlign>, line_spacing: Option<Number>, letter_spacing: Option<Length>, round_letters: Option<RoundLetters>, bend: Option<Length>) -> Result<Drawing>",
             "exp(x: Number) -> Number",
+            "nozzle(printer: Printer) -> Length",
+            "layer_height(printer: Printer) -> Length",
             "first_layer(printer: Printer) -> Length",
             "first_layer_spread(printer: Printer) -> Length",
             "floor(x: Number) -> Int",
-            "gap(printer: Printer, fit: Fit) -> Length",
             "has(font: Font, character: Text) -> Result<Bool>",
-            "hole(printer: Printer, diameter: Length) -> Length",
             "hypot(a: Q, b: Q) -> Q",
             "layer(nozzle: Nozzle) -> Length",
             "least_stroke(nozzle: Nozzle) -> Length",
@@ -669,7 +718,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "BoundMethod.TriangleInequality",
             "Fit.Loose",
             "Fit.Press",
-            "Fit.Sliding",
             "Fit.Snug",
             "Joint.Dovetails(slide: Direction, width: Option<Length>, depth: Option<Length>, count: Option<Int>, wall: Option<Length>, gap: Option<Gap>)",
             "Joint.Flat",
@@ -1054,7 +1102,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "planet(gears: PlanetaryGears) -> Gear",
             "part(set: PlanetarySet, name: Text) -> Result<Part>",
             "planet_places(gears: PlanetaryGears) -> List<Move>",
-            "planetary_gears(sun_teeth: Int, planet_teeth: Int, planets: Int, module: Length, backlash: Length, thickness: Length, rim: Length, lean: Option<ToothLean>, sun_bore: Option<Length>, planet_bore: Option<Length>, sun_shift: Option<Number>, planet_shift: Option<Number>, pressure_angle: Option<Angle>, measured: Option<ToothPlane>, tip_cut: Option<Number>, gives_way: Option<GivesWay>, undercut: Option<Undercut>, torque: Option<Torque>) -> Result<PlanetaryGears>",
             "planetary_set(sun_teeth: Int, planet_teeth: Int, planets: Int, module: Length, gap: Length, thickness: Length, rim: Length, lean: ToothLean, sun_bore: Option<Length>, planet_bore: Option<Length>, sun_shift: Option<Number>, planet_shift: Option<Number>, pressure_angle: Option<Angle>, measured: Option<ToothPlane>, tip_cut: Option<Number>, gives_way: Option<GivesWay>, undercut: Option<Undercut>, root_clearance: Option<Number>) -> Result<PlanetarySet>",
             "play(set: PlanetarySet) -> Length",
             "pocket(nut: HexNut, gap: Length, height: Length) -> Result<Solid>",
@@ -1082,7 +1129,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "solid_length(spring: Spring) -> Length",
             "solid_length(spring: StandardSpring) -> Length",
             "standard_spring(outer: Length, wire: Length, length: Length, turns: Number) -> Result<StandardSpring>",
-            "step_drive(steps: Int, distance: Length, pin: Length, gap: Length, pin_gap: Option<Length>, thickness: Option<Length>, wall: Option<Length>, arm_thickness: Option<Length>, arm_width: Option<Length>, crank_bore: Option<Length>, wheel_bore: Option<Length>) -> Result<StepDrive>",
             "stress(gears: PlanetaryGears) -> Option<TrainStress>",
             "sun(gears: PlanetaryGears) -> Gear",
             "teeth(gear: Gear) -> Int",
@@ -1157,7 +1203,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "any_shell(solid: Solid, open: FaceChoice, wall: Length, cell: Option<Length>) -> Result<Walled>",
             "any_shell_around(solid: Solid, open: FaceChoice, wall: Length, cell: Option<Length>) -> Result<Walled>",
             "at(wire: Wire, part: Number) -> Result<Point3>",
-            "bar(from: Point3, to: Point3, radius: Length) -> Bar",
             "direction(wire: Wire, part: Number) -> Result<Direction>",
             "down_to(patch: FreePatch, floor: Plane) -> Result<Solid>",
             "down_to(surface: FreeSurface, floor: Plane) -> Result<Solid>",
@@ -1165,7 +1210,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "extrude_shaped(drawing: Drawing, height: Length, on: Option<Plane>, twist: Option<Angle>, end_scale: Option<Number>, eased: Option<Bool>, taper: Option<Angle>, back: Option<Length>) -> Result<Solid>",
             "filled(patch: FreePatch) -> Result<Solid>",
             "filled(surface: FreeSurface) -> Result<Solid>",
-            "frame(bars: List<Bar>, ball: Option<Length>, trim: Option<Solid>, bodies: Option<FrameBodies>) -> Result<Solid>",
             "is_closed(wire: Wire) -> Bool",
             "joined_wires(wires: List<Wire>) -> Result<Wire>",
             "lean(bar: Bar) -> Result<Angle>",
@@ -1176,10 +1220,8 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "on(path: Path, plane: Plane) -> Result<Wire>",
             "patch(outline: Wire, points: Option<List<Point3>>, guides: Option<List<Wire>>, facing: Option<Direction>) -> Result<FreePatch>",
             "reversed(wire: Wire) -> Wire",
-            "roof(drawing: Drawing, slope: Angle) -> Result<Solid>",
             "rounded_pipe(arms: List<PipeArm>, wall: Length, radius: Length) -> Result<Solid>",
             "size_at(part: Number, x: Number, y: Number) -> SizeAt",
-            "solid(bar: Bar) -> Result<Solid>",
             "spot(patch: FreePatch, at: Point3) -> Result<SurfaceSpot>",
             "spot(surface: FreeSurface, along: Number, up: Number) -> Result<SurfaceSpot>",
             "start(wire: Wire) -> Point3",
@@ -1189,7 +1231,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "swept_surface(outline: Loop, path: Wire, up: Option<Direction>, frame: Option<SweepFrame>, twist: Option<SweepTwist>, size: Option<SweepSize>) -> Result<FreeSurface>",
             "swept_surface(stops: List<DrawingAt>, path: Wire, up: Option<Direction>, frame: Option<SweepFrame>, twist: Option<SweepTwist>, size: Option<SweepSize>, bulge: Option<Length>) -> Result<FreeSurface>",
             "twist_at(part: Number, angle: Angle) -> TwistAt",
-            "wire_bent(corners: List<Point3>, radius: Length) -> Result<Wire>",
             "wire_bezier(points: List<Point3>) -> Result<Wire>",
             "wire_circle(radius: Length, around: Axis) -> Result<Wire>",
             "wire_helix(radius: Length, pitch: Length, height: Length, around: Axis, hand: Option<Hand>) -> Result<Wire>",
@@ -1207,7 +1248,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
         },
         &[
             "Across.Angle(angle: Angle)",
-            "Across.Far(far: Length)",
             "BoreEnd.Level",
             "BoreEnd.Sloped",
             "BoreEnd.Uneven",
@@ -1325,10 +1365,8 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "faces(feature: Feature) -> Faces",
             "faces(solid: Solid, finder: Option<FaceFinder>) -> Result<List<Face>>",
             "faces_of(solid: Solid, edge: Edge) -> Result<(Face, Face)>",
-            "feature(name: Text) -> FaceName",
             "features() -> FeatureFinder",
             "features(solid: Solid, finder: Option<FeatureFinder>) -> Result<List<Feature>>",
-            "fillet_each(solid: Solid, rounds: List<EdgeRound>) -> Result<Solid>",
             "fillet_room(solid: Solid, edges: EdgeChoice, most: Length) -> Result<RoundRoom>",
             "fillet_varying(solid: Solid, edges: EdgeChoice, stops: List<RadiusAt>) -> Result<Solid>",
             "find_corner(solid: Solid, finder: CornerFinder) -> Result<Corner>",
@@ -1375,11 +1413,9 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "pockets(finder: FeatureFinder) -> FeatureFinder",
             "posts(finder: FeatureFinder) -> FeatureFinder",
             "radius(feature: Feature) -> Option<Length>",
-            "radius_at(part: Number, radius: Length) -> RadiusAt",
             "resize_feature(solid: Solid, feature: Feature, radius: Length) -> Result<Solid>",
             "round(finder: EdgeFinder) -> EdgeFinder",
             "round(finder: FaceFinder) -> FaceFinder",
-            "round_of(edges: EdgeChoice, radius: Length) -> EdgeRound",
             "rounds(finder: FeatureFinder) -> FeatureFinder",
             "shape(edge: Edge) -> EdgeShape",
             "slot(bore: Bore) -> Option<(Length, Direction)>",
@@ -1396,7 +1432,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "with_area(finder: FaceFinder, area: Area) -> FaceFinder",
             "with_faces_named(solid: Solid, name: Text, faces: FaceChoice) -> Result<Solid>",
             "with_length(finder: EdgeFinder, length: Length) -> EdgeFinder",
-            "with_new_faces_named(solid: Solid, name: Text, before: Solid) -> Result<Solid>",
             "with_radius(finder: EdgeFinder, radius: Length) -> EdgeFinder",
             "with_radius(finder: FaceFinder, radius: Length) -> FaceFinder",
             "with_radius(finder: FeatureFinder, radius: Length) -> FeatureFinder",

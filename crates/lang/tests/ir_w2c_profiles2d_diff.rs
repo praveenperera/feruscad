@@ -262,7 +262,7 @@ fn build() -> Result<Design> {{
 #[test]
 fn bracket_before_edge_selection() {
     let text = include_str!("../../../examples/bracket.fcad");
-    omitted(text);
+    complete(text, &[("width", 36.), ("screw", 5.)]);
     let stock = text
         .lines()
         .filter(|line| !line.contains(".chamfer("))

@@ -185,6 +185,7 @@ pub(super) fn additional_builtin(e: &Expr) -> Option<(&str, Vec<&Expr>)> {
             | "radians"
             | "cubed"
             | "len"
+            | "ok_or"
             | "is_empty"
     ) {
         return None;
@@ -266,7 +267,10 @@ impl Lower<'_> {
             self.syntax.inputs().map(|(_, span, _)| span).collect();
         let mut formulas = Vec::new();
         for (span, name, f) in &self.formulas {
-            if !inputs.contains(span) && f.parameters().is_subset(&fixed) {
+            if !self.rules.contains_key(name)
+                && !inputs.contains(span)
+                && f.parameters().is_subset(&fixed)
+            {
                 fixed.insert(name.clone());
                 formulas.push((name.clone(), f.clone()));
             }
@@ -315,6 +319,29 @@ impl Lower<'_> {
             return Some(kind);
         }
         Some(match name {
+            "ok_or"
+                if matches!(a.call(), "front" | "back")
+                    && matches!(self.expr(args.get(1)?).kind, Kind::Text(_)) =>
+            {
+                let halves = a.arg(0)?;
+                let Kind::Call("halved", args) = &halves.kind else {
+                    return None;
+                };
+                Kind::Call(
+                    if a.call() == "front" {
+                        "split_front"
+                    } else {
+                        "split_back"
+                    },
+                    args.iter()
+                        .cloned()
+                        .chain([Some(super::Resolved {
+                            written: a.span,
+                            value: a.clone(),
+                        })])
+                        .collect(),
+                )
+            }
             "sin" => Kind::Scalar(a.scalar()?.sin()),
             "cos" => Kind::Scalar(a.scalar()?.cos()),
             "tan" => Kind::Scalar(a.scalar()?.tan()),

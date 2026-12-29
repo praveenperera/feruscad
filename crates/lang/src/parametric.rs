@@ -3,10 +3,12 @@ mod advanced;
 mod expand;
 mod mechanical;
 pub(crate) mod pattern;
+mod printer;
 mod profiles2d;
 mod shapes;
 mod sketch;
 mod solid;
+pub(crate) mod wave2e;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -110,7 +112,19 @@ pub fn part_key(name: &str) -> Result<Key, KeyError> {
 
 /// Capture the default configuration and report any losses before the model is used
 pub fn lower(source: &Source, name: Key) -> Result<Capture, Error> {
-    capture_scope(source, name, Scope::Design)
+    lower_with_context(source, name, &feruscad::Printer::unmeasured(), &|_| {
+        Err(std::io::ErrorKind::NotFound.into())
+    })
+}
+
+/// Capture numeric defaults with the evaluator's printer and model-relative asset reader.
+pub fn lower_with_context(
+    source: &Source,
+    name: Key,
+    printer: &feruscad::Printer,
+    read: crate::ReadFile<'_>,
+) -> Result<Capture, Error> {
+    capture_scope(source, name, Scope::Design, printer, read)
 }
 
 /// Capture one part in definition coordinates with only the equations, bounds,
@@ -119,6 +133,23 @@ pub fn lower(source: &Source, name: Key) -> Result<Capture, Error> {
 /// Losses with no known owner still apply. Assembly relationships and checks
 /// outside this definition are reported separately from shape losses
 pub fn lower_part(source: &Source, name: Key, part: Key) -> Result<Capture, Error> {
+    lower_part_with_context(
+        source,
+        name,
+        part,
+        &feruscad::Printer::unmeasured(),
+        &|_| Err(std::io::ErrorKind::NotFound.into()),
+    )
+}
+
+/// Capture a selection using the same printer and assets as a whole design.
+pub fn lower_part_with_context(
+    source: &Source,
+    name: Key,
+    part: Key,
+    printer: &feruscad::Printer,
+    read: crate::ReadFile<'_>,
+) -> Result<Capture, Error> {
     capture_scope(
         source,
         name,
@@ -127,6 +158,8 @@ pub fn lower_part(source: &Source, name: Key, part: Key) -> Result<Capture, Erro
             reached: BTreeSet::new(),
             evaluated: BTreeSet::new(),
         },
+        printer,
+        read,
     )
 }
 
@@ -161,10 +194,19 @@ impl Scope {
     }
 }
 
-fn capture_scope(source: &Source, name: Key, scope: Scope) -> Result<Capture, Error> {
+fn capture_scope(
+    source: &Source,
+    name: Key,
+    scope: Scope,
+    printer: &feruscad::Printer,
+    read: crate::ReadFile<'_>,
+) -> Result<Capture, Error> {
     capture::with_syntax(source, |syntax| {
         let mut state = Lower {
             source,
+            printer,
+            read,
+            rules: BTreeMap::new(),
             syntax: &syntax,
             scope,
             definitions: BTreeMap::new(),
@@ -196,6 +238,9 @@ fn capture_scope(source: &Source, name: Key, scope: Scope) -> Result<Capture, Er
 
 struct Lower<'a> {
     source: &'a Source,
+    printer: &'a feruscad::Printer,
+    read: crate::ReadFile<'a>,
+    rules: BTreeMap<Key, printer::Rule>,
     syntax: &'a Syntax<'a>,
     scope: Scope,
     definitions: BTreeMap<Span, Resolved>,
@@ -275,6 +320,7 @@ enum Kind {
     Scalar(Formula),
     Extent(Site, Measurement),
     Text(String),
+    Font(Vec<u8>),
     Items(Vec<Value>),
     Call(&'static str, Vec<Option<Resolved>>),
     Direction(PlannedDirection),
@@ -282,6 +328,7 @@ enum Kind {
 }
 
 // an alias reads the expression at its own site but keeps the original call identity
+#[derive(Clone)]
 struct Resolved {
     written: Span,
     value: Value,
@@ -921,6 +968,33 @@ impl Lower<'_> {
             }
             ExprKind::Field { target, name } => {
                 let v = self.expr(target);
+                if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) {
+                    if name.text.as_ref() == "hole_compensation" {
+                        let call = self.node(e.span, Kind::Call("hole_compensation", vec![]));
+                        if let Some(value) = self.printer_rule(&call) {
+                            return value;
+                        }
+                    }
+                    self.omitted(self.active.clone(), IntentKind::Equations, e.span);
+                    return Resolved::unknown(e.span).value;
+                }
+                if v.call() == "halved" && matches!(name.text.as_ref(), "front" | "back") {
+                    let side = if name.text.as_ref() == "front" {
+                        "front"
+                    } else {
+                        "back"
+                    };
+                    return self.node(
+                        e.span,
+                        Kind::Call(
+                            side,
+                            vec![Some(Resolved {
+                                written: target.span,
+                                value: v,
+                            })],
+                        ),
+                    );
+                }
                 let axis = ["x", "y", "z"]
                     .into_iter()
                     .position(|s| s == name.text.as_ref());
@@ -960,10 +1034,18 @@ impl Lower<'_> {
         };
         let node = self.node(e.span, kind);
         match node.call() {
-            "hole"
-                if syntax
-                    .signature(e)
-                    .is_some_and(|s| s.starts_with("hole(printer:")) =>
+            "hole" | "gap" | "hole_compensation"
+                if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) =>
+            {
+                if let Some(value) = self.printer_rule(&node) {
+                    return value;
+                }
+                self.omitted(self.active.clone(), IntentKind::Equations, node.span);
+                node
+            }
+            "nozzle" | "layer_height" | "first_layer" | "first_layer_spread" | "bed"
+            | "pieces_for"
+                if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) =>
             {
                 self.omitted(self.active.clone(), IntentKind::Equations, node.span);
                 node
@@ -1152,6 +1234,21 @@ impl Lower<'_> {
             if let Ok(k) = &key {
                 self.parameter_names.insert(k.clone());
             }
+            if input.ty == "Font"
+                && let crate::check::InputKind::File(parse) = &input.kind
+                && let Ok(bytes) = (self.read)(crate::FileName::OfModel(&input.default))
+                && parse(&bytes).is_ok()
+            {
+                let value = self.node(span, Kind::Font(bytes));
+                self.definitions.insert(
+                    span,
+                    Resolved {
+                        written: span,
+                        value,
+                    },
+                );
+                continue;
+            }
             let integer = key.as_ref().ok().and_then(|k| integers.input(input, k));
             let values = values.or(integer);
             let (Ok(k), Some([value, lo, hi])) = (key, values) else {
@@ -1301,7 +1398,8 @@ impl Lower<'_> {
                 self.require(reason, check);
             }
         }
-        self.parts.parameters = Parameters::new(formulas)
+        self.parts.parameters = self
+            .solve(formulas)
             .and_then(|p| integers.parameters(p))
             .map_err(Error::Formula)?;
         Ok(())

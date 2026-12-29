@@ -1,0 +1,17 @@
+//! Edges and halves
+/// Height
+input h: Length = 8mm in 7mm..=10mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 20mm, height: 18mm)?.extrude(h)?.named("stock")?
+    let top = stock.named_faces("stock".end())?
+    let rim = edges().at((10mm,0mm,h))
+    let round = stock.fillet_each([round_of(rim,radius: 1mm)])?.with_new_faces_named("round", before: stock)?
+    let plane = plane(at: (0mm,0mm,3mm), facing: Z)?
+    design(parts: [
+        part("half", stock.split(plane, positive: true)?)?,
+        part("many", stock.fillet_each([round_of(rim,radius: 1mm)])?)?,
+        part("vary", stock.varying_fillet(rim, stops: [radius_at(0,1mm),radius_at(1,2mm)])?)?,
+        part("uneven", stock.uneven_chamfer(rim,faces: top,on: 1mm,across: .Far(2mm))?)?,
+        part("heal", round.remove_faces(round.named_faces(feature("round"))?)?)?,
+    ])
+}

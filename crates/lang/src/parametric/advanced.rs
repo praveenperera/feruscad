@@ -14,7 +14,7 @@ impl Node {
         }
     }
 
-    fn sweep_up(&self, frame: usize) -> Option<Option<PlannedDirection>> {
+    pub(super) fn sweep_up(&self, frame: usize) -> Option<Option<PlannedDirection>> {
         for (i, default) in [
             (frame, "Steady"),
             (frame + 2, "None"),
@@ -115,7 +115,7 @@ impl Node {
         })
     }
 
-    fn edge_filters(&self) -> Option<Vec<Filter>> {
+    pub(super) fn edge_filters(&self) -> Option<Vec<Filter>> {
         let mut node = self;
         let mut filters = Vec::new();
         while node.call() != "edges" {
@@ -134,9 +134,15 @@ impl Node {
         (!node.extra(0)).then_some(filters)
     }
 
-    fn selected_faces(&self, first: &Key) -> Option<Vec<FaceName>> {
+    pub(super) fn selected_faces(&self, first: &Key) -> Option<Vec<FaceName>> {
         let stock = self.arg(0)?;
-        let choice = self.arg(1)?;
+        let choice = self.arg(
+            if matches!(self.call(), "chamfer_from" | "uneven_chamfer") {
+                2
+            } else {
+                1
+            },
+        )?;
         match choice.call() {
             // A box has one stable face in each cardinal direction. Never
             // substitute these names after a move or a topology change.

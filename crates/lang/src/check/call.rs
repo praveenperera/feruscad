@@ -265,10 +265,25 @@ impl Checker<'_> {
         let exact = candidates
             .iter()
             .find(|function| matches!(function.parameters.first(), Some(first) if first.ty == ty));
+        // The two printer.gap signatures share their receiver. Inspect a
+        // literal or binding once and leave .Sliding etc. contextually typed.
+        let mut values = Values::new(arguments);
+        if let [arg]=arguments
+            && matches!(arg.value.kind,ExprKind::Text(_)|ExprKind::Name(_))
+            && name.text.as_ref()=="gap"
+            && let Some(text)=candidates.iter().find(|f| {
+                matches!(&f.parameters[..], [first,fit] if first.ty == ty && fit.ty == Type::Text)
+            })
+        {
+            let fit=self.expr(&arg.value,None)?;
+            let is_text=fit.ty==Type::Text;
+            values.seen[0]=Some(fit);
+            if is_text{return self.call_host(text,Some(receiver),values,span);}
+        }
         if let Some(function) =
             exact.or_else(|| candidates.iter().find(|function| fits(self, function)))
         {
-            return self.call_host(function, Some(receiver), Values::new(arguments), span);
+            return self.call_host(function, Some(receiver), values, span);
         }
         // a list of faces takes no conditions on faces, and `flat` is one of them besides what it is for lists of lists
         let is_described = !matches!(&ty, Type::List(inner) if matches!(**inner, Type::List(_)))

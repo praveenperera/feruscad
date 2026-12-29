@@ -1,0 +1,14 @@
+//! Grouped trains
+/// Thickness
+input h: Length = 8mm in 7mm..=10mm
+fn build() -> Result<Design> {
+    let gear = gear(teeth: 20, module: 2mm, backlash: 0.2mm, thickness: h)?
+    let rack = gear.gear_drive(teeth: 12, rim: 4mm)?
+    let step = step_drive(steps: 6, distance: 6 * h, pin: 6mm, gap: 0.2mm)?
+    let train = planetary_gears(sun_teeth: 18, planet_teeth: 18, planets: 3, module: 3mm, backlash: 0.2mm, thickness: h, rim: 2.25mm)?
+    design(parts: [
+        part("rack", rack.solid()?)?,
+        part("step", step.solid()?)?,
+        part("train", train.solid()?)?,
+    ])
+}

@@ -294,15 +294,7 @@ fn sensor_lid() {
         include_str!("../../../site/demos/sensor-enclosure/model.fcad"),
         "board_x",
         60.,
-        &[
-            Equations,
-            Equations,
-            Equations,
-            Equations,
-            Features,
-            Sketches,
-            Requirements,
-        ],
+        &[Features, Sketches, Requirements],
     );
     assert_eq!(model.parts().len(), 1);
     assert_eq!(model.parts()[0].name.as_str(), "lid");
@@ -326,7 +318,12 @@ fn build() -> Result<Design> {
     let Capture::Partial(p) = lower(&source, part_key("model").unwrap()).unwrap() else {
         panic!("expected losses")
     };
-    for call in ["printer.hole", "asin(", "if d >"] {
+    assert!(
+        !p.omissions().iter().any(|o| o.why.contains("printer.hole")),
+        "{:?}",
+        p.omissions()
+    );
+    for call in ["asin(", "if d >"] {
         assert!(
             p.omissions().iter().any(|o| o.why.contains(call)),
             "{:?}",
