@@ -2,10 +2,13 @@
 
 use feruscad_files::parametric::{CardinalAxis, Formula, PlannedTransform};
 use feruscad_kernel::trig::atan2;
-use feruscad_kernel::{Affine, Axis, Direction, ORIGIN, Placement, PlacementError, Plane, V3};
+use feruscad_kernel::{Affine, Axis, Direction, ORIGIN, Placement, Plane, REACH, V3};
 
 /// How far the turns of a model may leave the end of any world axis from where the map puts it
 const MISS: f64 = 1e-12;
+
+/// How far a turn of a model may leave the origin from where the program puts it, in mm
+const MISPLACED: f64 = 1e-7;
 
 /// The world axis along a direction, if it runs exactly along one
 pub(super) fn cardinal(direction: Direction) -> Option<CardinalAxis> {
@@ -30,47 +33,79 @@ pub(super) fn beside(at: V3, along: Direction) -> V3 {
     at - along * at.dot(along)
 }
 
-/// A turn around any line, whose parts are all in reach of a rebuild
-pub(super) struct Turn {
-    axis: CardinalAxis,
-    there: Placement,
-    back: Placement,
+/// Why a model cannot hold a turn
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unturnable {
+    /// The whole line is too far away for a rebuild, or the turn moves the origin too far
+    OutOfReach,
+    /// The steps of the model would leave the solid beside the place that the program gave it
+    Unclear,
 }
 
-impl Turn {
-    /// The turn around a line, which has this many degrees now
-    pub fn new(degrees: f64, around: Axis) -> Result<Self, PlacementError> {
-        let Axis { through, direction } = around;
-        // any place of the line gives the same turn, and the one nearest to the origin is in reach
-        // unless the whole line is not
-        let through = beside(through, direction);
-        let (axis, upright) = match cardinal(direction) {
-            Some(axis) => (axis, Placement::STILL),
-            None => (
-                CardinalAxis::PosZ,
-                Placement::onto(Plane::facing(ORIGIN, direction).expect("a plane at the origin")),
-            ),
-        };
-        let own = Self {
-            axis,
-            there: Placement::shift(ORIGIN - through)?.then(upright.inverse()),
-            back: upright.then(Placement::shift(through)?),
-        };
-        let now = own.there.map().then(about(axis, degrees));
-        for map in [own.there.map(), own.back.map(), now.then(own.back.map())] {
-            Placement::new(map)?;
+/// The turn around any line by a formula, which has this many degrees now
+pub(super) fn turn(now: f64, angle: Formula, around: Axis) -> Result<PlannedTransform, Unturnable> {
+    use Unturnable::{OutOfReach, Unclear};
+    // the program turns around the place that it was given, with the rounding of its numbers. An edit
+    // of the angle shows that also where the turn of now does not
+    const ROOM: f64 = MISPLACED / (8. * f64::EPSILON);
+    if around.through.len() > ROOM {
+        return Err(Unclear);
+    }
+    let through = within_reach(around).ok_or(OutOfReach)?;
+    let (axis, back) = match cardinal(around.direction) {
+        Some(axis) => (axis, Vec::new()),
+        None => {
+            let foot = Plane::facing(ORIGIN, around.direction).map_err(|_| Unclear)?;
+            let upright = Placement::onto(foot).map();
+            (CardinalAxis::PosZ, fixed_turns(upright).ok_or(Unclear)?)
         }
-        Ok(own)
+    };
+    let there: Turns = back.iter().rev().map(|&(own, by)| (own, -by)).collect();
+
+    let wanted = Affine::turn(now, around);
+    Placement::new(wanted).map_err(|_| OutOfReach)?;
+    let made = Affine::shift(ORIGIN - through)
+        .then(turned(&there))
+        .then(about(axis, now))
+        .then(turned(&back))
+        .then(Affine::shift(through));
+    if !is_turned_like(made, wanted) || made.origin.distance_to(wanted.origin) > MISPLACED {
+        return Err(Unclear);
     }
 
-    /// The same turn by a formula, or none if no turns around the world axes give it closely enough
-    pub fn planned(&self, angle: Formula) -> Option<PlannedTransform> {
-        let axis = self.axis;
-        let mut steps = fixed_steps(self.there.map())?;
-        steps.push(PlannedTransform::RotateAxis { axis, angle });
-        steps.extend(fixed_steps(self.back.map())?);
-        Some(composed(steps))
+    let moves = |by: V3| (by != ORIGIN).then(|| shift(by));
+    let steps = moves(ORIGIN - through)
+        .into_iter()
+        .chain(planned(there))
+        .chain([PlannedTransform::RotateAxis { axis, angle }])
+        .chain(planned(back))
+        .chain(moves(through));
+    Ok(composed(steps.collect()))
+}
+
+/// The place that a line is given by, or else another one on it that a rebuild can reach
+fn within_reach(line: Axis) -> Option<V3> {
+    let Axis { through, direction } = line;
+    if through.is_in_reach() {
+        return Some(through);
     }
+    let near = beside(through, direction);
+    if near.is_in_reach() {
+        return Some(near);
+    }
+    let way = direction.vector();
+    let (from, to) = [(near.x, way.x), (near.y, way.y), (near.z, way.z)]
+        .into_iter()
+        .filter(|&(_, way)| way != 0.)
+        .map(|(at, way)| {
+            let [one, other] = [-REACH, REACH].map(|end| (end - at) / way);
+            (one.min(other), one.max(other))
+        })
+        .fold((f64::NEG_INFINITY, f64::INFINITY), |all, own| {
+            (all.0.max(own.0), all.1.min(own.1))
+        });
+    let inside = near + way * f64::midpoint(from, to);
+    (from <= to && inside.is_in_reach()).then_some(inside)
 }
 
 fn composed(mut steps: Vec<PlannedTransform>) -> PlannedTransform {
@@ -86,33 +121,44 @@ fn shift(by: V3) -> PlannedTransform {
 }
 
 fn fixed_steps(map: Affine) -> Option<Vec<PlannedTransform>> {
-    let turns = [about_one_axis, about_all_axes]
-        .into_iter()
-        .map(|turns| turns(map))
-        .find(|turns| gives(turns, map))?;
-    let mut steps: Vec<_> = turns
-        .into_iter()
-        .filter(|&(_, degrees)| degrees != 0.)
-        .map(|(axis, degrees)| PlannedTransform::RotateAxis {
-            axis,
-            angle: Formula::degrees(degrees),
-        })
-        .collect();
+    let mut steps: Vec<_> = planned(fixed_turns(map)?).collect();
     if map.origin != ORIGIN {
         steps.push(shift(map.origin));
     }
     Some(steps)
 }
 
+fn planned(turns: Turns) -> impl Iterator<Item = PlannedTransform> {
+    turns
+        .into_iter()
+        .map(|(axis, degrees)| PlannedTransform::RotateAxis {
+            axis,
+            angle: Formula::degrees(degrees),
+        })
+}
+
+/// The turns of a map without its shift
+fn fixed_turns(map: Affine) -> Option<Turns> {
+    let mut turns = [about_one_axis, about_all_axes]
+        .into_iter()
+        .map(|turns| turns(map))
+        .find(|turns| is_turned_like(turned(turns), map))?;
+    turns.retain(|&(_, degrees)| degrees != 0.);
+    Some(turns)
+}
+
 type Turns = Vec<(CardinalAxis, f64)>;
 
-fn gives(turns: &Turns, map: Affine) -> bool {
-    let turned = turns
+fn turned(turns: &Turns) -> Affine {
+    turns
         .iter()
         .fold(Affine::IDENTITY, |all, &(axis, degrees)| {
             all.then(about(axis, degrees))
-        });
-    [(turned.x, map.x), (turned.y, map.y), (turned.z, map.z)]
+        })
+}
+
+fn is_turned_like(own: Affine, wanted: Affine) -> bool {
+    [(own.x, wanted.x), (own.y, wanted.y), (own.z, wanted.z)]
         .into_iter()
         .all(|(own, wanted)| own.distance_to(wanted) <= MISS)
 }
@@ -205,7 +251,10 @@ mod tests {
                 let map = Affine::turn_x(first)
                     .then(Affine::turn_y(steep))
                     .then(Affine::turn_z(last));
-                assert!(gives(&about_all_axes(map), map), "{first} {steep} {last}");
+                assert!(
+                    is_turned_like(turned(&about_all_axes(map)), map),
+                    "{first} {steep} {last}"
+                );
             }
         }
     }

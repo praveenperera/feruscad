@@ -394,7 +394,7 @@ impl Plan<'_> {
                 // nothing tells where the stock begins once it moved, and a mouth in space does not move
                 // with it. So the model drills as the builder did, along the whole axis or from there
                 let is_moved =
-                    base.has_move_steps() || (drill.depth.is_some() && base.is_shifted_stock());
+                    base.has_move_steps() || (drill.depth.is_some() && base.has_shifted_stock());
                 let outer = profile.circle(
                     Shifts::default().center(&drill.at, plane, sizes),
                     sizes.size(recipe, "radius", &drill.radius),
@@ -521,9 +521,12 @@ impl Plan<'_> {
             }
             Recipe::Turn { angle, around, .. } => {
                 let now = angle.value().in_degrees();
-                let turn = rigid::Turn::new(now, *around).map_err(|_| too_far())?;
                 let angle = sizes.size(recipe, "angle", angle);
-                Work::Move(turn.planned(angle).ok_or_else(unclear_turn)?)
+                let turn = rigid::turn(now, angle, *around).map_err(|why| match why {
+                    rigid::Unturnable::OutOfReach => too_far(),
+                    rigid::Unturnable::Unclear => unclear_turn(),
+                });
+                Work::Move(turn?)
             }
             Recipe::Placed { by, .. } => Work::Move(rigid::fixed(*by).ok_or_else(unclear_turn)?),
             _ => return Err(Error::unsupported("expected a feature on stock")),

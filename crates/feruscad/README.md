@@ -111,12 +111,13 @@ let raised = bracket.turned_dim(&lean, Direction::X)?.moved_dim((mm(0.0), mm(0.0
 `moved_dim` and `turned_dim` take formulas, and a literal length or angle in them
 gets its own parameter. So does each length of a shift with `moved`. A `Move` with a
 turn in it stays as fixed numbers. A solid that a `Move` mirrors or stretches has no
-model, and neither has one that goes by, or turns around, a place beyond 1 km. A
-hole drilled after a move stays where the program drills it, while the moved solid
-follows its parameters. An edit that puts the start of a blind hole inside the solid
-fails, as the program does. A sketch on a face of a moved solid needs moves that
-keep the middle of the face and the way that it looks: a lift out of the face, a
-turn around its middle, or a `Move` of fixed numbers. Others are refused.
+model, and neither has one that a single step moves by more than 1 km along x, y or
+z, or turns around an axis that is that far away. A hole drilled after a move stays
+where the program drills it, while the moved solid follows its parameters. An edit
+that puts the start of a blind hole inside the solid fails, as the program does. A
+sketch on a face of a moved solid needs moves that keep the middle of the face and
+the way that it looks: a lift out of the face, a turn around its middle, or a `Move`
+of fixed numbers. Others are refused.
 
 On stock that did not move, a blind hole needs a mouth with the same formula as the
 surface of the stock, and one at a plain number follows that surface.

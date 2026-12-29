@@ -840,6 +840,174 @@ fn a_turn_does_not_care_how_far_along_its_axis_it_is_given() {
 }
 
 #[test]
+fn an_axis_beside_the_middle_of_a_face_shows_however_far_away_it_is_given() {
+    let through = |x: f64, z: f64| Axis {
+        through: at(x, 0.0, z),
+        direction: Direction::Z,
+    };
+    let solid = |around: Axis, scope: &mut ParamScope| {
+        let spin = angle(scope, "spin", 0.0);
+        topped(&plate(mm(30.0), mm(6.0)), |own| {
+            own.turned_dim(&spin, around).unwrap()
+        })
+    };
+    for (x, z) in [(5.0, 3.0), (5.0, 2e6), (2e-5, 4e7)] {
+        let mut scope = ParamScope::new();
+        let made = solid(through(x, z), &mut scope);
+        refused(&made, &scope, "could move the middle of the face");
+    }
+    // so far away the numbers have no room for the place of the axis beside its height
+    let mut scope = ParamScope::new();
+    let made = solid(through(5.0, 1e14), &mut scope);
+    refused(&made, &scope, "closely enough");
+    let mut scope = ParamScope::new();
+    capture(&solid(through(0.0, 4e7), &mut scope), &scope);
+}
+
+#[test]
+fn a_fixed_move_can_bring_the_middle_of_stock_below_a_sketch() {
+    let none = ParamScope::new();
+    let half = Move::turn(degrees(180.0), Direction::Z).then(at(-5.0, 0.0, 0.0));
+    let tilt = Move::turn(degrees(90.0), Direction::X).then(at(5.0, 0.0, 0.0));
+    let block = |[width, height]: [f64; 2]| {
+        Solid::block(mm(width), mm(20.0), mm(height), at(-5.0, 0.0, 0.0)).unwrap()
+    };
+    let post = |[radius, height]: [f64; 2]| {
+        Solid::cylinder(mm(radius), mm(height), at(-5.0, 0.0, 0.0)).unwrap()
+    };
+    type Stock<'a> = (&'a dyn Fn([f64; 2]) -> Solid, [&'a str; 2]);
+    let stocks: [Stock; 2] = [
+        (&block, ["_width", "_height"]),
+        (&post, ["_radius", "_height"]),
+    ];
+    for (stock, names) in stocks {
+        for by in [half, tilt] {
+            let make = |sizes| {
+                let stock = stock(sizes).named("plate").unwrap();
+                topped(&stock, |own| own.moved(by).unwrap())
+            };
+            let model = capture(&make([14.0, 6.0]), &none);
+            for sizes in [[14.0, 6.0], [21.0, 6.0], [14.0, 9.0]] {
+                // the boss has a height too, and the one of the stock comes first
+                let named = names.map(|tail| {
+                    let mut all = model.parameters().formulas().iter();
+                    let own = all.find(|(name, _)| name.as_str().ends_with(tail));
+                    own.unwrap().0.to_string()
+                });
+                let edits = [(&*named[0], sizes[0]), (&*named[1], sizes[1])];
+                let own = only(&edited(&model, &edits));
+                let own = &own.single_body().unwrap().solid;
+                same(own, &make(sizes), &[face("plate").end()]);
+            }
+        }
+    }
+
+    // once the middle is there, a turn around it keeps it, and one around another line does not
+    let spun = |spin: f64, x: f64| {
+        let mut scope = ParamScope::new();
+        let spin = angle(&mut scope, "spin", spin);
+        let around = Axis {
+            through: at(x, 0.0, 0.0),
+            direction: Direction::Z,
+        };
+        let stock = block([14.0, 6.0]).named("plate").unwrap();
+        let solid = topped(&stock, |own| {
+            let there = own.moved(half).unwrap();
+            there.turned_dim(&spin, around).unwrap()
+        });
+        (solid, scope)
+    };
+    follows(
+        |[spin]| spun(spin, 0.0),
+        ["spin"],
+        &[[0.0], [70.0]],
+        &[face("plate").end()],
+    );
+    let (solid, scope) = spun(0.0, -5.0);
+    refused(&solid, &scope, "could move the middle of the face");
+
+    // a formula for the place of the stock moves its middle
+    let mut scope = ParamScope::new();
+    let x = length(&mut scope, "x", -5.0);
+    let stock = Solid::block_dim(mm(14.0), mm(20.0), mm(6.0), (&x, ZERO, ZERO)).unwrap();
+    let stock = stock.named("plate").unwrap();
+    let made = topped(&stock, |own| own.moved(half).unwrap());
+    refused(&made, &scope, "could move the middle of the face");
+}
+
+#[test]
+fn an_axis_stays_where_it_is_given_or_goes_where_a_rebuild_can_reach() {
+    let diagonal = Direction::toward(at(1.0, 1.0, 1.0)).unwrap();
+    let given = [-900_000.0, -400_000.0, 950_000.0];
+    // the place of this axis that is nearest to the origin is beyond 1 km, in both cases
+    for along in [0.0, 300_000.0] {
+        let [x, y, z] = given.map(|own| own + along);
+        let around = Axis {
+            through: at(x, y, z),
+            direction: diagonal,
+        };
+        let solid = lopsided(&mm(30.0).into());
+        let make = |[turn]: [f64; 1]| {
+            let mut scope = ParamScope::new();
+            let turn = angle(&mut scope, "turn", turn);
+            (solid.turned_dim(turn, around).unwrap(), scope)
+        };
+        follows(make, ["turn"], &[[10.0], [-4.0]], &lopsided_faces());
+    }
+}
+
+#[test]
+fn an_axis_too_far_away_for_its_numbers_is_refused() {
+    let solid = lopsided(&mm(30.0).into());
+    let around = Axis {
+        through: at(1.2e15, 1.6e15, 5.0),
+        direction: Direction::toward(at(3.0, 4.0, 0.0)).unwrap(),
+    };
+    // an edit of the turn that does nothing for now would show the rounding as well
+    for now in [90.0, 0.0] {
+        let made = solid.turned_dim(degrees(now), around).unwrap();
+        refused(&made, &ParamScope::new(), "closely enough");
+    }
+}
+
+#[test]
+fn a_blind_hole_starts_where_the_program_says_after_other_work_on_shifted_stock() {
+    type Work = fn(&Solid) -> Solid;
+    let works: [Work; 3] = [
+        |own| {
+            let hole = Drill::through(at(-6.0, 0.0, 0.0), -Direction::Z, mm(1.5));
+            own.drill(hole).unwrap()
+        },
+        |own| {
+            let side = |n| face("plate").side(n, 4);
+            let edge = own.named_edges(&side(0), &side(1)).unwrap();
+            own.fillet(&edge, mm(2.0)).unwrap()
+        },
+        |own| {
+            let notch = Solid::block(mm(4.0), mm(4.0), mm(40.0), at(-15.0, 0.0, 0.0));
+            own.cut(&notch.unwrap()).unwrap()
+        },
+    ];
+    for work in works {
+        let make = |lift: f64| {
+            let blank = plate(mm(30.0), mm(6.0));
+            let worked = work(&blank.moved(at(0.0, 0.0, lift)).unwrap());
+            let hole = Drill::blind(at(4.0, 3.0, 5.0), -Direction::Z, mm(2.0), mm(3.0));
+            worked.drill(hole)
+        };
+        let model = capture(&make(2.0).unwrap(), &ParamScope::new());
+        let name = parameter(&model, "_move_z");
+        for lift in [2.0, 1.0] {
+            let own = only(&edited(&model, &[(&name, lift)]));
+            let own = &own.single_body().unwrap().solid;
+            same(own, &make(lift).unwrap(), &[face("plate").end()]);
+        }
+        assert_eq!(make(3.0).unwrap_err().code, FaultCode::Blocked);
+        assert!(edited(&model, &[(&name, 3.0)]).rebuild().is_err());
+    }
+}
+
+#[test]
 fn moves_that_a_rebuild_cannot_reach_are_refused() {
     const WHY: &str = "beyond 1 km";
     let none = ParamScope::new();

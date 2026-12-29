@@ -5,7 +5,7 @@ use feruscad_files::{
     Finish,
     parametric::{Boolean, EdgeName},
 };
-use feruscad_kernel::{self as kernel, FaceName, V2, V3, v2};
+use feruscad_kernel::{self as kernel, FaceName, ORIGIN, V2, V3, v2};
 use feruscad_units::{Angle, Length};
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScopeTag};
@@ -411,17 +411,10 @@ impl SolidRecipe {
         }
     }
 
-    /// Whether nothing but names came after a shift of its stock
-    pub fn is_shifted_stock(&self) -> bool {
-        let mut own = self;
-        loop {
-            own = match own {
-                Self::Named { base, .. } => base,
-                Self::Shift { base, by } if *by == Point3::ORIGIN.into() => base,
-                Self::Shift { .. } => return true,
-                _ => return false,
-            };
-        }
+    /// Whether a shift came between the stock and any later step, apart from the tools
+    pub fn has_shifted_stock(&self) -> bool {
+        std::iter::successors(Some(self), |own| own.base().map(|base| &**base))
+            .any(|own| matches!(own, Self::Shift { by, .. } if *by != Point3::ORIGIN.into()))
     }
 
     /// Whether any solid in the construction moves after it has a shape
@@ -465,19 +458,36 @@ impl SolidRecipe {
 
     /// Whether it is nothing but stock whose own middle stays, and moves that leave that where it is
     fn is_fixed_across(&self, normal: kernel::Direction) -> bool {
-        // a turn needs the middle on its axis, so no fixed move may lead there from elsewhere
-        let turns = self
-            .steps(|step| matches!(step, Self::Turn { .. }))
-            .any(|own| own);
-        self.steps_across(normal).all(|(step, normal)| match step {
-            Self::Named { .. } | Self::Imported(_) => true,
-            Self::Shift { .. } | Self::Turn { .. } => !step.is_uneven(normal),
-            Self::Placed { .. } => !turns || !step.is_uneven(normal),
-            Self::Extrude { drawing, plane, .. } => {
-                drawing.keeps_its_middle() && is_level(plane.normal(), normal)
-            }
-            _ => false,
-        })
+        // where the middle of the face goes up and down, before the moves that were seen so far
+        let mut line = kernel::Axis {
+            through: ORIGIN,
+            direction: settled(normal),
+        };
+        let mut own = self;
+        loop {
+            own = match own {
+                Self::Named { base, .. } => base,
+                Self::Shift { base, .. } if !own.is_uneven(line.direction) => base,
+                Self::Turn { base, around, .. } if is_around(*around, line) => base,
+                Self::Placed { base, by } => {
+                    let back = by.inverse();
+                    line = kernel::Axis {
+                        through: back.point(line.through),
+                        direction: settled(back.direction(line.direction)),
+                    };
+                    base
+                }
+                Self::Imported(_) => return true,
+                Self::Extrude { drawing, plane, .. } => {
+                    return drawing.keeps_its_middle() && is_level(plane.normal(), line.direction);
+                }
+                Self::Block { center, .. } => return is_held_across(center, line.direction),
+                Self::Cylinder { at, axis, .. } => {
+                    return is_level(*axis, line.direction) && is_held_across(at, line.direction);
+                }
+                _ => return false,
+            };
+        }
     }
 
     /// Each step with the way that `normal` had when the step was done, before later moves turned it
@@ -595,9 +605,13 @@ impl SolidRecipe {
             Self::Shift { base: _, by } => *by != Point3::ORIGIN.into() && beside(by, normal),
             // around the direction itself every angle keeps the middle and the way of the face
             Self::Turn { around, .. } => {
-                !is_level(around.direction, normal) || is_off(around.through, normal)
+                let middle = kernel::Axis {
+                    through: ORIGIN,
+                    direction: normal,
+                };
+                !is_around(*around, middle)
             }
-            Self::Placed { base: _, by } => is_off(by.map().origin, normal),
+            Self::Placed { base: _, by } => rigid::beside(by.map().origin, normal).len() > BESIDE,
             Self::Finish { edges, .. } => !lie_evenly(edges, normal),
             // nothing tells how it is made
             Self::Imported(_) | Self::Unsupported { .. } => true,
@@ -608,6 +622,9 @@ impl SolidRecipe {
 
 /// How far the ends of two directions that are the same can be apart after some turns
 const TURNED: f64 = 1e-12;
+
+/// How far from a line a place can be that is on it but for rounding, in mm
+const BESIDE: f64 = 1e-9;
 
 fn is_level(way: kernel::Direction, normal: kernel::Direction) -> bool {
     [way, way.reversed()]
@@ -625,9 +642,12 @@ fn settled(normal: kernel::Direction) -> kernel::Direction {
         .unwrap_or(normal)
 }
 
-/// Whether a fixed place is not on the line along a direction through the origin
-fn is_off(at: V3, normal: kernel::Direction) -> bool {
-    rigid::beside(at, normal).len() > TURNED * at.len()
+/// Whether a turn around an axis keeps the points of a line where they are
+///
+/// The gap is measured along the axis itself, whose place can be given far from the middle
+fn is_around(axis: kernel::Axis, line: kernel::Axis) -> bool {
+    is_level(axis.direction, line.direction)
+        && rigid::beside(axis.through - line.through, axis.direction).len() <= BESIDE
 }
 
 fn is_principal(normal: kernel::Direction) -> bool {
@@ -648,6 +668,16 @@ fn beside(at: &DimPoint3, normal: kernel::Direction) -> bool {
     [(&at.x, normal.x), (&at.y, normal.y), (&at.z, normal.z)]
         .into_iter()
         .any(|(size, along)| along == 0. && !(size.is_literal() && size.value() == Length::ZERO))
+}
+
+/// Whether no edit moves a place other than along `normal`
+fn is_held_across(at: &DimPoint3, normal: kernel::Direction) -> bool {
+    let normal = [normal.vector().x, normal.vector().y, normal.vector().z];
+    let is_axis = |own: f64| own.abs() == 1.;
+    [&at.x, &at.y, &at.z]
+        .into_iter()
+        .zip(normal)
+        .all(|(size, along)| is_axis(along) || size.is_literal())
 }
 
 /// Whether half a turn around `normal` through the origin takes edges to each other
