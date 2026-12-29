@@ -68,7 +68,8 @@ impl Design {
     /// that a design is verified
     ///
     /// The model also checks closest clearances, contact and straight insertions at the solved
-    /// places. The turn of [`Part::with_print`] goes with its part. Other fits, motions,
+    /// places. The turn of [`Part::with_print`], supports, piece count, explicit brim width
+    /// or no brim, and explicit first-layer relief go with the part. Other fits, motions,
     /// filaments and unsupported print options stay outside the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
     /// capture is only partial then. The [`Printer`](crate::Printer) stays with the design
@@ -737,9 +738,12 @@ fn lost_making(
                     lost.push("the model does not turn its pieces for the bed".into());
                 }
             }
+            // A named bed face determines the turn. Report the missing face once,
+            // without treating its derived turn as a separate authored option.
+            let has_turn = has_print || own.options.bed.is_some();
             let options = own.options.chosen_for_printing();
             let options = options.filter(|&name| {
-                !(has_print && name == "print" || super::mechanical::represented(settings, name))
+                !(has_turn && name == "print" || super::mechanical::represented(settings, name))
             });
             lost.extend(options.map(|name| format!("the model has no option `{name}`")));
         }

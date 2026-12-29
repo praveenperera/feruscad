@@ -9,6 +9,7 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{Direction, FaceName, FacePart, Placement, Plane, PlaneName, V3, v2};
 use feruscad_units::Length;
 
+use super::design::direction;
 use super::expr::{Dim, DimPoint2, DimPoint3};
 use super::sketch::{Center, Dimensions, Profile, exact};
 use super::{
@@ -340,7 +341,7 @@ impl Plan<'_> {
         let mut profile = Profile::default();
         let (on, sketch, height) = match recipe {
             Recipe::Mechanical(m) => {
-                let on = shifts.plane(datum(Direction::Z)?.1, &Point2::ORIGIN.into(), sizes)?;
+                let on = shifts.plane(datum(Direction::Z)?.1, &Point2::ORIGIN.into(), sizes);
                 return Ok(FirstWork::Mechanical(m.lower(on, sizes)));
             }
             Recipe::Shape(shape) => return Ok(FirstWork::Shape(shape.lower(sizes)?)),
@@ -362,19 +363,38 @@ impl Plan<'_> {
                     height,
                 )
             }
+            Recipe::CylinderBetween { radius, from, to } => {
+                let delta = [&to.x - &from.x, &to.y - &from.y, &to.z - &from.z]
+                    .each_ref()
+                    .map(exact);
+                let [x, y, z] = delta.clone();
+                let height = (x.squared() + y.squared() + z.squared()).sqrt();
+                let on = shifts.axial(from, PlannedDirection::Vector(delta), sizes);
+                let outer = profile.circle(
+                    &DimPoint2::from(Point2::ORIGIN),
+                    sizes.size(recipe, "radius", radius),
+                );
+                (on, profile.finish(outer, vec![])?, height)
+            }
             Recipe::Cylinder {
                 radius,
                 height,
                 at,
                 axis,
             } => {
-                let (on, plane) = datum(*axis)?;
-                let outer = profile.circle(
-                    shifts.center(at, plane, sizes),
-                    sizes.size(recipe, "radius", radius),
-                );
+                let (on, center) = if let Ok((name, plane)) = datum(*axis) {
+                    (
+                        PlannedPlane::canonical_offset(name, shifts.coordinate(at, *axis, sizes)),
+                        shifts.center(at, plane, sizes),
+                    )
+                } else {
+                    (
+                        shifts.axial(at, direction(crate::Direction(*axis)), sizes),
+                        Center::from(&DimPoint2::from(Point2::ORIGIN)),
+                    )
+                };
+                let outer = profile.circle(center, sizes.size(recipe, "radius", radius));
                 let sketch = profile.finish(outer, vec![])?;
-                let on = PlannedPlane::canonical_offset(on, shifts.coordinate(at, *axis, sizes));
                 (on, sketch, sizes.size(recipe, "height", height))
             }
             Recipe::Extrude {
@@ -388,7 +408,7 @@ impl Plan<'_> {
                     ));
                 }
                 let (origin, drawing) = drawing.anchored()?;
-                let on = shifts.plane(*plane, &origin, sizes)?;
+                let on = shifts.plane(*plane, &origin, sizes);
                 let sketch = drawing.sketch(sizes)?;
                 (on, sketch, sizes.size(recipe, "height", height))
             }
@@ -530,7 +550,7 @@ impl Plan<'_> {
                 ..
             } => {
                 let (origin, drawing) = drawing.anchored()?;
-                let on = Shifts::default().plane(*plane, &origin, sizes)?;
+                let on = Shifts::default().plane(*plane, &origin, sizes);
                 let sketch = drawing.sketch(sizes)?;
                 let depth = match depth {
                     None => Depth::Through,
@@ -626,25 +646,38 @@ struct Shifts<'a>(Vec<&'a DimPoint3>);
 
 impl Shifts<'_> {
     /// A plane with its origin moved along it
-    fn plane(
-        &self,
-        plane: Plane,
-        origin: &DimPoint2,
-        sizes: &mut Dimensions,
-    ) -> Result<PlannedPlane> {
-        let (name, frame) = datum(plane.normal())?;
+    fn plane(&self, plane: Plane, origin: &DimPoint2, sizes: &mut Dimensions) -> PlannedPlane {
         let at = plane.origin();
         let is_still = self.0.is_empty() && *origin == Point2::ORIGIN.into();
-        if is_still && plane.x() == frame.x() && frame.to_local(at) == v2(0., 0.) {
-            return Ok(PlannedPlane::canonical_offset(
+        if is_still
+            && let Ok((name, frame)) = datum(plane.normal())
+            && plane.x() == frame.x()
+            && frame.to_local(at) == v2(0., 0.)
+        {
+            return PlannedPlane::canonical_offset(
                 name,
                 Formula::mm(at.dot(plane.normal().vector())),
-            ));
+            );
         }
         let at = DimPoint3::from(Point3::from(at)) + origin.on(plane);
         let origin = [Direction::X, Direction::Y, Direction::Z]
             .map(|axis| self.coordinate(&at, axis, sizes));
-        Ok(PlannedPlane::facing(origin, cardinal(plane.normal())?).with_x(cardinal(plane.x())?))
+        PlannedPlane::facing(origin, direction(crate::Direction(plane.normal())))
+            .with_x(direction(crate::Direction(plane.x())))
+    }
+
+    fn axial(
+        &self,
+        at: &DimPoint3,
+        normal: PlannedDirection,
+        sizes: &mut Dimensions,
+    ) -> PlannedPlane {
+        let origin =
+            [Direction::X, Direction::Y, Direction::Z].map(|axis| self.coordinate(at, axis, sizes));
+        PlannedPlane::Axial {
+            origin: Box::new(origin),
+            normal: Box::new(normal),
+        }
     }
 
     fn moved(&self, start: &DimPoint3) -> V3 {
@@ -725,6 +758,7 @@ fn stock_plane(
             height,
             radius,
         } => {
+            rigid::cardinal(*axis)?;
             let start = shifts.coordinate(at, outward, sizes);
             if *axis == outward {
                 start + sizes.size(base, "height", height)
@@ -745,6 +779,9 @@ fn stock_plane(
             } else if plane.normal().reversed() == outward {
                 start
             } else {
+                // Side extents are only known in a principal sketch frame.
+                rigid::cardinal(plane.normal())?;
+                rigid::cardinal(plane.x())?;
                 let axis = v2(
                     plane.x().vector().dot(normal),
                     plane.y().vector().dot(normal),
@@ -805,6 +842,7 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
                 ..
             } => {}
             Recipe::Pattern { .. }
+            | Recipe::CylinderBetween { .. }
             | Recipe::Mechanical(_)
             | Recipe::Shape(_)
             | Recipe::Hull(_)
@@ -835,10 +873,4 @@ fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
             (plane.normal() == normal).then_some((name, plane))
         })
         .ok_or_else(|| Error::unsupported("axis is not parallel to a principal axis"))
-}
-
-fn cardinal(direction: Direction) -> Result<PlannedDirection> {
-    rigid::cardinal(direction)
-        .map(PlannedDirection::Cardinal)
-        .ok_or_else(|| Error::unsupported("sketch axes differ from the principal plane"))
 }

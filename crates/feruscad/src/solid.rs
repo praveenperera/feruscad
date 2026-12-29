@@ -231,28 +231,43 @@ impl Solid {
         from: impl Into<Point3>,
         to: impl Into<Point3>,
     ) -> Result<Self> {
-        let at = kernel::V3::from(from.into());
-        let way = kernel::V3::from(to.into()) - at;
+        Self::cylinder_along_dim(radius, from.into(), to.into())
+    }
+
+    /// A cylinder whose radius and both endpoints can follow formulas.
+    pub fn cylinder_along_dim(
+        radius: impl Into<Dim<Length>>,
+        from: impl Into<DimPoint3>,
+        to: impl Into<DimPoint3>,
+    ) -> Result<Self> {
+        let (radius, from, to) = (radius.into(), from.into(), to.into());
+        let endpoints = from.tag().with(to.tag());
+        endpoints.with(radius.tag()).unmixed().step("cylinder")?;
+        let at = kernel::V3::from(from.value());
+        let way = kernel::V3::from(to.value()) - at;
         let axis = kernel::Direction::new(way).step("cylinder")?;
         let options = RoundOptions {
             at,
             axis,
             ..RoundOptions::default()
         };
-        let (radius, height) = (radius.in_mm(), way.len());
-        let made = kernel::cylinder(radius, height, options);
-        let kind = PrimitiveKind::Cylinder { radius, height };
+        let height = way.len();
+        let r = radius.value().in_mm();
+        let made = kernel::cylinder(r, height, options);
+        let kind = PrimitiveKind::Cylinder { radius: r, height };
         let foot = kernel::Plane::facing(at, axis).step("cylinder")?;
-        Ok(
-            Self::primitive(made, Source::Cylinder, kind, Ok(Placement::onto(foot)))?.with_recipe(
-                SolidRecipe::Cylinder {
-                    radius: Length::mm(radius).into(),
-                    height: Length::mm(height).into(),
-                    at: Point3::from(at).into(),
-                    axis,
-                },
-            ),
-        )
+        let solid = Self::primitive(made, Source::Cylinder, kind, Ok(Placement::onto(foot)))?;
+        let recipe = if endpoints == ScopeTag::Literal {
+            SolidRecipe::Cylinder {
+                radius,
+                height: Length::mm(height).into(),
+                at: from,
+                axis,
+            }
+        } else {
+            SolidRecipe::CylinderBetween { radius, from, to }
+        };
+        Ok(solid.with_recipe(recipe))
     }
 
     /// An upright cone that stands on a point. One of the radii may be zero. Its facets

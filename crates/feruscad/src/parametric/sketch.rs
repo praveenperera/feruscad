@@ -46,14 +46,10 @@ impl DimPoint3 {
 }
 
 impl DimPoint2 {
-    /// The way from the origin of a principal plane to this place on it
+    /// The way from the origin of a plane to this place on it
     pub(super) fn on(&self, plane: Plane) -> DimPoint3 {
         let [x, y] = [plane.x(), plane.y()].map(Direction::vector);
-        let along = |axis: fn(V3) -> f64| match (axis(x), axis(y)) {
-            (sign, _) if sign != 0. => signed(&self.x, sign),
-            (_, sign) if sign != 0. => signed(&self.y, sign),
-            _ => Length::ZERO.into(),
-        };
+        let along = |axis: fn(V3) -> f64| &self.x * axis(x) + &self.y * axis(y);
         DimPoint3::new(along(|v| v.x), along(|v| v.y), along(|v| v.z))
     }
 

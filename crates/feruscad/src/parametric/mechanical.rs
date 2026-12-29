@@ -3,7 +3,8 @@ use feruscad_files::parametric::{
 };
 use feruscad_units::Length;
 
-use super::{Dim, SolidRecipe, sketch::Dimensions};
+use super::{Dim, ScopeTag, SolidRecipe, sketch::Dimensions};
+use crate::fault::InStep;
 use crate::part::Stock;
 use crate::{
     Brim, CompressionSpring, GearOptions, Hand, Part, Relief, Solid, SpringEnds, SpringRise,
@@ -13,24 +14,172 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum Mechanical {
     Thread {
-        size: ThreadSize,
+        sizes: [Dim<Length>; 4],
         left_hand: bool,
         cutter: bool,
     },
     Gear {
-        options: GearOptions,
-        thickness: Length,
-        rim: Option<Length>,
+        teeth: Dim<f64>,
+        pressure_angle: feruscad_units::Angle,
+        root_clearance: f64,
+        module: Dim<Length>,
+        thickness: Dim<Length>,
+        rim: Option<Dim<Length>>,
     },
     Spring {
-        wire: Length,
-        coil: Length,
-        turns: f64,
-        rise: SpringRise,
+        wire: Dim<Length>,
+        coil: Dim<Length>,
+        turns: Dim<f64>,
+        rise: Rise,
     },
 }
 
+#[derive(Debug)]
+pub(crate) enum Rise {
+    Pitch(Dim<Length>),
+    Length(Dim<Length>),
+}
+
 impl Solid {
+    /// A threaded rod with dimensions that can share parameters with its mating cutter.
+    pub fn threaded_rod_dim(
+        diameter: impl Into<Dim<Length>>,
+        pitch: impl Into<Dim<Length>>,
+        length: impl Into<Dim<Length>>,
+        clearance: impl Into<Dim<Length>>,
+        options: &ThreadOptions,
+    ) -> crate::Result<Self> {
+        Self::thread_dim(
+            [
+                diameter.into(),
+                pitch.into(),
+                length.into(),
+                clearance.into(),
+            ],
+            options,
+            false,
+        )
+    }
+
+    /// A thread cutter with the same dimensions as [`Self::threaded_rod_dim`].
+    pub fn thread_cutter_dim(
+        diameter: impl Into<Dim<Length>>,
+        pitch: impl Into<Dim<Length>>,
+        length: impl Into<Dim<Length>>,
+        clearance: impl Into<Dim<Length>>,
+        options: &ThreadOptions,
+    ) -> crate::Result<Self> {
+        Self::thread_dim(
+            [
+                diameter.into(),
+                pitch.into(),
+                length.into(),
+                clearance.into(),
+            ],
+            options,
+            true,
+        )
+    }
+
+    fn thread_dim(
+        sizes: [Dim<Length>; 4],
+        options: &ThreadOptions,
+        cutter: bool,
+    ) -> crate::Result<Self> {
+        ScopeTag::all(sizes.iter().map(Dim::tag))
+            .unmixed()
+            .step("thread")?;
+        let [diameter, pitch, length, clearance] = sizes.each_ref().map(Dim::value);
+        let size = ThreadSize {
+            diameter,
+            pitch,
+            length,
+            clearance,
+        };
+        let make = if cutter {
+            Self::thread_cutter
+        } else {
+            Self::threaded_rod
+        };
+        let solid = make(size, options)?;
+        // Keep the original omission for options the shared thread cannot represent.
+        if !matches!(solid.recipe().as_ref(), SolidRecipe::Mechanical(_)) {
+            return Ok(solid);
+        }
+        Ok(
+            solid.with_recipe(SolidRecipe::Mechanical(Mechanical::Thread {
+                sizes,
+                left_hand: options.hand == Hand::Left,
+                cutter,
+            })),
+        )
+    }
+
+    /// A standard spur gear, or a ring gear when a rim thickness is supplied.
+    pub fn gear_dim(
+        teeth: impl Into<Dim<f64>>,
+        module: impl Into<Dim<Length>>,
+        thickness: impl Into<Dim<Length>>,
+        rim: Option<Dim<Length>>,
+    ) -> crate::Result<Self> {
+        let (module, thickness) = (module.into(), thickness.into());
+        let teeth = teeth.into();
+        let count = crate::pattern::checked_count(&teeth).map_err(|_| {
+            crate::Fault::new(
+                crate::FaultCode::BadTeeth,
+                "gear",
+                "expected a positive integer tooth count",
+            )
+        })?;
+        let options = GearOptions::new(count, module.value(), Length::ZERO);
+        let width = thickness.value();
+        let wall = rim.as_ref().map(Dim::value);
+        let recipe = Mechanical::Gear {
+            teeth,
+            pressure_angle: options.pressure_angle,
+            root_clearance: options.root_clearance,
+            module,
+            thickness,
+            rim,
+        };
+        recipe.tag().unmixed().step("gear")?;
+        let gear = match wall {
+            Some(rim) => crate::Gear::ring(&options, width, rim)?,
+            None => crate::Gear::external(&options, width, None)?,
+        };
+        Ok(gear
+            .solid()
+            .clone()
+            .with_recipe(SolidRecipe::Mechanical(recipe)))
+    }
+
+    /// A right-handed compression spring of round wire with closed, ground ends.
+    pub fn compression_spring_dim(
+        wire: impl Into<Dim<Length>>,
+        coil: impl Into<Dim<Length>>,
+        turns: impl Into<Dim<f64>>,
+        pitch: impl Into<Dim<Length>>,
+    ) -> crate::Result<Self> {
+        let (wire, coil, turns, pitch) = (wire.into(), coil.into(), turns.into(), pitch.into());
+        let spec = CompressionSpring::new(
+            SpringWire::Round(wire.value()),
+            coil.value(),
+            turns.value(),
+            SpringRise::Pitch(pitch.value()),
+        );
+        let recipe = Mechanical::Spring {
+            wire,
+            coil,
+            turns,
+            rise: Rise::Pitch(pitch),
+        };
+        recipe.tag().unmixed().step("spring")?;
+        Ok(spec
+            .wind()?
+            .solid()?
+            .with_recipe(SolidRecipe::Mechanical(recipe)))
+    }
+
     pub(crate) fn record_thread(
         self,
         size: ThreadSize,
@@ -46,7 +195,7 @@ impl Solid {
             return self;
         }
         self.with_recipe(SolidRecipe::Mechanical(Mechanical::Thread {
-            size,
+            sizes: [size.diameter, size.pitch, size.length, size.clearance].map(Dim::fixed),
             left_hand: options.hand == Hand::Left,
             cutter,
         }))
@@ -69,9 +218,12 @@ impl Solid {
             return self;
         }
         self.with_recipe(SolidRecipe::Mechanical(Mechanical::Gear {
-            options: *options,
-            thickness,
-            rim,
+            teeth: (options.teeth as f64).into(),
+            pressure_angle: options.pressure_angle,
+            root_clearance: options.root_clearance,
+            module: options.module.into(),
+            thickness: thickness.into(),
+            rim: rim.map(Dim::fixed),
         }))
     }
 
@@ -89,34 +241,60 @@ impl Solid {
             return self;
         };
         self.with_recipe(SolidRecipe::Mechanical(Mechanical::Spring {
-            wire,
-            coil,
-            turns,
-            rise,
+            wire: wire.into(),
+            coil: coil.into(),
+            turns: turns.into(),
+            rise: match rise {
+                SpringRise::Length(l) => Rise::Length(l.into()),
+                SpringRise::Pitch(p) => Rise::Pitch(p.into()),
+            },
         }))
     }
 }
 
 impl Mechanical {
+    pub(super) fn tag(&self) -> ScopeTag {
+        match self {
+            Self::Thread { sizes, .. } => ScopeTag::all(sizes.iter().map(Dim::tag)),
+            Self::Gear {
+                teeth,
+                module,
+                thickness,
+                rim,
+                ..
+            } => teeth
+                .tag()
+                .with(module.tag())
+                .with(thickness.tag())
+                .with(rim.as_ref().map_or(ScopeTag::Literal, Dim::tag)),
+            Self::Spring {
+                wire,
+                coil,
+                turns,
+                rise: Rise::Pitch(rise) | Rise::Length(rise),
+            } => ScopeTag::all([wire.tag(), coil.tag(), turns.tag(), rise.tag()]),
+        }
+    }
+
     pub(super) fn lower(&self, on: PlannedPlane, sizes: &mut Dimensions) -> PlannedMechanical {
-        match *self {
+        match self {
             Self::Thread {
-                size,
+                sizes: [diameter, pitch, length, clearance],
                 left_hand,
                 cutter,
             } => {
-                let diameter = sizes.size(self, "diameter", &Dim::fixed(size.diameter));
-                let pitch = sizes.size(self, "pitch", &Dim::fixed(size.pitch));
-                let length = sizes.size(self, "length", &Dim::fixed(size.length));
-                let clearance = sizes.size(self, "clearance", &Dim::fixed(size.clearance));
-                if cutter {
+                let diameter = sizes.size(self, "diameter", diameter);
+                let pitch = sizes.size(self, "pitch", pitch);
+                let length = sizes.size(self, "length", length);
+                let clearance = sizes.size(self, "clearance", clearance);
+                if *cutter {
                     PlannedMechanical::ThreadCutter {
                         on,
                         diameter,
                         pitch,
                         length,
                         clearance,
-                        left_hand,
+                        left_hand: *left_hand,
                     }
                 } else {
                     PlannedMechanical::ThreadedRod {
@@ -125,28 +303,30 @@ impl Mechanical {
                         pitch,
                         length,
                         clearance,
-                        left_hand,
+                        left_hand: *left_hand,
                     }
                 }
             }
             Self::Gear {
-                options,
+                teeth,
+                pressure_angle,
+                root_clearance,
+                module,
                 thickness,
                 rim,
             } => {
-                let module = sizes.size(self, "module", &Dim::fixed(options.module));
-                let teeth = sizes.size(self, "teeth", &Dim::fixed(options.teeth as f64));
-                let thickness = sizes.size(self, "thickness", &Dim::fixed(thickness));
+                let module = sizes.size(self, "module", module);
+                let teeth = sizes.size(self, "teeth", teeth);
+                let thickness = sizes.size(self, "thickness", thickness);
                 let pressure_angle =
-                    sizes.size(self, "pressure_angle", &Dim::fixed(options.pressure_angle));
-                let clearance = sizes.size(self, "clearance", &Dim::fixed(options.root_clearance));
+                    sizes.size(self, "pressure_angle", &Dim::fixed(*pressure_angle));
+                let clearance = sizes.size(self, "clearance", &Dim::fixed(*root_clearance));
                 if let Some(rim) = rim {
                     // SDK rim starts at the root. The IR wall starts at the pitch circle.
                     let pitch = teeth.clone() * module.clone() / 2.;
                     let root =
                         pitch.clone() + module.clone() * (Formula::number(1.) + clearance.clone());
-                    let rim =
-                        root - pitch + sizes.size(self, "rim", &Dim::fixed(rim)).positive_length();
+                    let rim = root - pitch + sizes.size(self, "rim", rim).positive_length();
                     PlannedMechanical::InternalGear {
                         on,
                         module,
@@ -173,12 +353,12 @@ impl Mechanical {
                 turns,
                 rise,
             } => {
-                let wire_diameter = sizes.size(self, "wire_diameter", &Dim::fixed(wire));
-                let coil_diameter = sizes.size(self, "coil_diameter", &Dim::fixed(coil));
-                let turns = sizes.size(self, "turns", &Dim::fixed(turns));
+                let wire_diameter = sizes.size(self, "wire_diameter", wire);
+                let coil_diameter = sizes.size(self, "coil_diameter", coil);
+                let turns = sizes.size(self, "turns", turns);
                 let pitch = match rise {
-                    SpringRise::Pitch(pitch) => sizes.size(self, "pitch", &Dim::fixed(pitch)),
-                    SpringRise::Length(length) => {
+                    Rise::Pitch(pitch) => sizes.size(self, "pitch", pitch),
+                    Rise::Length(length) => {
                         // Mirror kernel spring/compression.rs for closed ground ends.
                         // The fused turns and ground tips depend only on wire height.
                         const FUSE: f64 = 0.9;
@@ -187,7 +367,7 @@ impl Mechanical {
                         let fused = wire_diameter.clone() * FUSE;
                         let fixed = fused.clone() * 2. + fused * RAMP;
                         let ends = wire_diameter.clone() * (0.5 - FLAT * FUSE) * 2.;
-                        let length = sizes.size(self, "length", &Dim::fixed(length));
+                        let length = sizes.size(self, "length", length);
                         (length - fixed - ends) / (turns.clone() - Formula::number(RAMP))
                     }
                 };

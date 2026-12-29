@@ -275,6 +275,7 @@ impl Drop for RecipeNode {
                 SolidRecipe::Shape(_)
                 | SolidRecipe::Block { .. }
                 | SolidRecipe::Mechanical(_)
+                | SolidRecipe::CylinderBetween { .. }
                 | SolidRecipe::Cylinder { .. }
                 | SolidRecipe::Extrude { .. }
                 | SolidRecipe::Imported(_)
@@ -301,6 +302,11 @@ pub(crate) enum SolidRecipe {
     Block {
         size: DimPoint3,
         center: DimPoint3,
+    },
+    CylinderBetween {
+        radius: Dim<Length>,
+        from: DimPoint3,
+        to: DimPoint3,
     },
     Cylinder {
         radius: Dim<Length>,
@@ -407,6 +413,7 @@ impl SolidRecipe {
             | Self::Hull(_)
             | Self::Block { .. }
             | Self::Mechanical(_)
+            | Self::CylinderBetween { .. }
             | Self::Cylinder { .. }
             | Self::Extrude { .. }
             | Self::Imported(_)
@@ -439,6 +446,7 @@ impl SolidRecipe {
                 | Self::ShapeOp { .. }
                 | Self::Block { .. }
                 | Self::Mechanical(_)
+                | Self::CylinderBetween { .. }
                 | Self::Cylinder { .. }
                 | Self::Extrude { .. }
                 | Self::Imported(_)
@@ -457,6 +465,7 @@ impl SolidRecipe {
                     **own,
                     Self::Block { .. }
                         | Self::Mechanical(_)
+                        | Self::CylinderBetween { .. }
                         | Self::Cylinder { .. }
                         | Self::Extrude { .. }
                 )
@@ -486,6 +495,7 @@ impl SolidRecipe {
             | Self::Hull(_)
             | Self::Block { .. }
             | Self::Mechanical(_)
+            | Self::CylinderBetween { .. }
             | Self::Cylinder { .. }
             | Self::Extrude { .. }
             | Self::Turn { .. }
@@ -596,11 +606,14 @@ impl SolidRecipe {
     fn own_tag(&self) -> ScopeTag {
         match self {
             Self::Pattern { pattern, .. } => pattern.tag(),
-            Self::Mechanical(_) => ScopeTag::Literal,
+            Self::Mechanical(m) => m.tag(),
             Self::Shape(shape) => shape.tag(),
             Self::ShapeOp { op, .. } => op.tag(),
             Self::Hull(_) => ScopeTag::Literal,
             Self::Block { size, center } => size.tag().with(center.tag()),
+            Self::CylinderBetween { radius, from, to } => {
+                ScopeTag::all([radius.tag(), from.tag(), to.tag()])
+            }
             Self::Cylinder {
                 radius,
                 height,
@@ -653,7 +666,7 @@ impl SolidRecipe {
             !is_level(plane.normal(), normal) || !drawing.is_even()
         };
         match self {
-            Self::Mechanical(_) => true,
+            Self::Mechanical(_) | Self::CylinderBetween { .. } => true,
             Self::Block { size: _, center } => beside(center, normal),
             Self::Cylinder { at, axis, .. } => !is_level(*axis, normal) || beside(at, normal),
             Self::Drill { base: _, drill } => {
