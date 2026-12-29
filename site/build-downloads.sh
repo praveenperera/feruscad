@@ -5,11 +5,11 @@ set -euo pipefail
 export LC_ALL=C
 [[ $# == 2 ]] || { echo "usage: $0 DEMO_DIR OUTPUT_DIR" >&2; exit 2; }
 bin=${FERUSCAD:-${FERUSCAD_BIN:-feruscad}}
-demo=$(cd "$1" && pwd -P)
+demo=$(cd -- "$1" && pwd -P)
 slug=${demo##*/}
 [[ $slug =~ ^[a-zA-Z0-9_-]+$ && -f $demo/model.fcad ]] || exit 2
 mkdir -p -- "$2"
-out=$(cd "$2" && pwd -P)
+out=$(cd -- "$2" && pwd -P)
 [[ $demo != "$out" ]] || { echo "use a separate output directory" >&2; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -62,7 +62,20 @@ body_counts=$(jq -ec '
 bodies=$(jq -er 'add' <<< "$body_counts")
 cmp "$source_file" "$demo/model.fcad"
 record "$source_file" fcad source
-if readback "$model/$slug.3mf" 3mf "$count"; then record "$model/$slug.3mf" 3mf mesh; fi
+plate_3mf=$(jq -r '
+    .export.files[]? | select(endswith(".3mf") and (endswith("/assembly.3mf") | not) and (test("/plate-[0-9]+\\.3mf$") | not))
+' "$work/model.json" | head -n 1)
+if [[ -z $plate_3mf ]]; then plate_3mf=$model/$slug.3mf; fi
+if [[ -f $plate_3mf ]]; then
+    cp "$plate_3mf" "$work/$slug.3mf"
+    if readback "$work/$slug.3mf" 3mf "$count"; then
+        record "$work/$slug.3mf" 3mf mesh
+    else
+        echo "warn: $slug 3mf failed readback ($plate_3mf)" >&2
+    fi
+else
+    echo "warn: $slug build-plate 3mf missing ($plate_3mf)" >&2
+fi
 
 # Conversion reports describe geometry instead of using the CAD history field.
 convert_whole() {
@@ -77,8 +90,32 @@ convert_whole() {
         readback "$file" "$format" "$n"
 }
 
-if convert_whole "$model/assembly.3mf" stl "$work/$slug.stl" "$count"; then
-    record "$work/$slug.stl" stl mesh
+# Export bed-oriented printable STLs from parts/<part>.stl instead of flattening assembly.3mf.
+if ((count == 1)); then
+    part_stl=$model/parts/${parts[0]}.stl
+    if [[ -f $part_stl ]]; then
+        cp "$part_stl" "$work/$slug.stl"
+        if readback "$work/$slug.stl" stl 1; then
+            record "$work/$slug.stl" stl mesh
+        else
+            echo "warn: $slug stl failed readback ($part_stl)" >&2
+        fi
+    else
+        echo "warn: $slug printable stl missing ($part_stl)" >&2
+    fi
+else
+    for part in "${parts[@]}"; do
+        part_stl=$model/parts/$part.stl
+        if [[ -f $part_stl ]]; then
+            if readback "$part_stl" stl 1; then
+                record "$part_stl" stl mesh "$part"
+            else
+                echo "warn: $slug $part stl failed readback ($part_stl)" >&2
+            fi
+        else
+            echo "warn: $slug $part printable stl missing ($part_stl)" >&2
+        fi
+    done
 fi
 
 step=$work/$slug.step
@@ -89,18 +126,28 @@ if export_design --step "$step" --step-schema ap242 &&
     record "$step" step fixed_solid
     for ext in xt xb; do
         file=$work/$slug.x_${ext#x}
-        if convert_whole "$step" "$ext" "$file" "$bodies"; then record "$file" "$ext" fixed_solid; fi
+        if convert_whole "$step" "$ext" "$file" "$bodies"; then
+            record "$file" "$ext" fixed_solid
+        else
+            echo "warn: $slug $ext conversion or readback failed" >&2
+        fi
     done
+else
+    echo "warn: $slug step export or readback failed" >&2
 fi
 
 # FreeCAD feature documents can require a native recompute before any shape is readable.
 if export_design --fcstd "$fcstd" &&
-    class=$(jq -er '.export.fcstd_history.editability | select(.=="editable_history" or .=="numeric_features" or .=="fixed_solid")' "$work/result") &&
+    class=$(jq -er '.export.fcstd_history.editability | select(.=="editable_history" or .=="numeric_features" or .=="numeric_and_fixed" or .=="fixed_solid")' "$work/result") &&
     readback "$fcstd" fcstd "$bodies"; then
     record "$fcstd" fcstd "$class"
 elif [[ -f $work/files/$slug.step ]]; then
     rm -f "$fcstd"
-    if convert_whole "$step" fcstd "$fcstd" "$bodies"; then record "$fcstd" fcstd fixed_solid; fi
+    if convert_whole "$step" fcstd "$fcstd" "$bodies"; then
+        record "$fcstd" fcstd fixed_solid
+    else
+        echo "warn: $slug fcstd fallback conversion or readback failed" >&2
+    fi
 fi
 
 # A writer can refuse a multi-solid part. Retry separately so one refusal cannot hide another format.
@@ -124,9 +171,11 @@ part_files() {
         file=$work/$stem.$format
         if class=$(jq -er --arg part "$part" --arg format "$format" --arg file "$file" '
             .export.cad[] | select(.part==$part and .format==$format and .path==$file)
-            | .editability | select(.=="editable_history" or .=="fixed_solid" or .=="numeric_features" or .=="checked_fixed_solid")' "$work/result") &&
+            | .editability | select(.=="editable_history" or .=="checked_intermediate_solid" or .=="fixed_solid")' "$work/result") &&
             readback "$file" "$format" "$solids"; then
             record "$file" "$format" "$class" "$label"
+        else
+            echo "warn: $slug $part $format failed editability filter or readback" >&2
         fi
     done
 }
@@ -143,5 +192,6 @@ jq -s --arg slug "$slug" --args '
         elif ($ARGS.positional | length) == 1 then . + {scope:"part",part:$ARGS.positional[0]}
         else . + {scope:"assembly"} end)
     | {slug:$slug,native_verified:false,downloads:.}' "${parts[@]}" < "$work/entries" > "$work/downloads.json"
+find "$out" -mindepth 1 -maxdepth 1 -type f -delete
 cp "$work/files/"* "$out/"
 cp "$work/downloads.json" "$out/"
