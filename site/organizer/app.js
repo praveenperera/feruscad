@@ -163,6 +163,14 @@ function markPreset(id) {
   for (const button of byId("presets").children) button.setAttribute("aria-pressed", String(button.value === id));
 }
 
+/** The edited form that a preset replaced, until the next edit */
+let replaced = null;
+
+function offerUndo(own) {
+  replaced = own;
+  byId("undo").hidden = own === null;
+}
+
 /* ---- the build, as one of these states. Only `ready` has files to download
  *   blocked   the layout has a problem, so there is nothing to build
  *   building  the shape or its checks are on the way
@@ -341,10 +349,12 @@ function sizeSummary({ parts, mode, height }) {
   const fitted = pockets.filter((pocket) => pocket.object).length;
   const spare = pockets.length - fitted;
   const thing = mode === "grid" ? "bin" : "tray";
-  const trays = parts.length === 1
-    ? `1 ${thing}, ${mm(parts[0].width)} × ${mm(parts[0].depth)} × ${mm(height)} mm`
-    : `${parts.length} ${thing}s, ${mm(height)} mm high`;
-  return `${trays}\u00a0· ${fitted} ${fitted === 1 ? "compartment" : "compartments"}${spare > 0 ? ` + ${spare} spare` : ""}`;
+  return {
+    size: parts.length === 1
+      ? `1 ${thing}, ${mm(parts[0].width)} × ${mm(parts[0].depth)} × ${mm(height)} mm`
+      : `${parts.length} ${thing}s, ${mm(height)} mm high`,
+    count: `${fitted} ${fitted === 1 ? "compartment" : "compartments"}${spare > 0 ? ` + ${spare} spare` : ""}`,
+  };
 }
 
 function setText(node, text) {
@@ -353,21 +363,22 @@ function setText(node, text) {
 
 /** The headline, from the input, then the layout, then the build */
 function outcome() {
-  if (!layout) return { word: "Check the sizes", size: "", problems: inputProblems, notes: [] };
-  if (!layout.fits) return { word: "Does not fit", size: "", problems: layout.problems.map((own) => own.message), notes: layout.notes };
-  const size = sizeSummary(layout.plan);
+  if (!layout) return { word: "Check the sizes", size: "", count: "", problems: inputProblems, notes: [] };
+  if (!layout.fits) return { word: "Does not fit", size: "", count: "", problems: layout.problems.map((own) => own.message), notes: layout.notes };
+  const summary = sizeSummary(layout.plan);
   return build.kind === "failed"
-    ? { word: "Not ready to print", size, problems: build.messages, notes: layout.notes }
-    : { word: "Everything fits", size, problems: [], notes: layout.notes };
+    ? { word: "Not ready to print", ...summary, problems: build.messages, notes: layout.notes }
+    : { word: "Everything fits", ...summary, problems: [], notes: layout.notes };
 }
 
 function drawFit() {
-  const { word, size, problems, notes } = outcome();
+  const { word, size, count, problems, notes } = outcome();
   for (const place of ["fit", "dock"]) {
     byId(place).dataset.state = problems.length > 0 ? "blocked" : "fits";
     setText(byId(`${place}-word`), word);
     setText(byId(`${place}-size`), size);
   }
+  setText(byId("fit-count"), count);
   fillList(byId("fit-problems"), problems);
   fillList(byId("fit-notes"), notes.map((own) => own.message));
 }
@@ -480,15 +491,18 @@ function update() {
   }
   if (layout) {
     drawPlanView();
-    drawLegend(byId("legend"), layout.plan);
+    drawLegend(byId("legend"), layout.plan, parsed.config.objects);
     byId("plan-margin").textContent = marginText(layout.plan);
   }
+  const unfit = new Set((layout?.problems ?? []).flatMap((own) => own.objects));
+  for (const row of byId("objects").children) row.classList.toggle("is-unfit", unfit.has(Number(row.dataset.object)));
   byId("plan-panel").dataset.stale = String(!layout);
   if (!layout?.fits) drawNoCode();
   startBuild();
 }
 
 function edited() {
+  offerUndo(null);
   markPreset(null);
   update();
 }
@@ -516,6 +530,8 @@ for (const preset of PRESETS) {
   button.value = preset.id;
   button.textContent = preset.label;
   button.addEventListener("click", () => {
+    const isEdited = byId("presets").querySelector("[aria-pressed=true]") === null;
+    offerUndo(isEdited ? form : replaced);
     form = formFor(preset, form.bed);
     drawForm();
     markPreset(preset.id);
@@ -523,6 +539,13 @@ for (const preset of PRESETS) {
   });
   byId("presets").append(button);
 }
+
+byId("undo").addEventListener("click", () => {
+  form = { ...replaced, bed: form.bed };
+  drawForm();
+  edited();
+  byId("presets").firstElementChild.focus();
+});
 
 for (const bed of BEDS) {
   byId("bed-id").append(new Option(bed.label, bed.id));

@@ -423,14 +423,20 @@ function printableInWords(bed) {
     : `the ${mm(bed.width)} × ${text(bed.depth)} bed (${bed.label})`;
 }
 
+function tooTall(objects, { drawer, floor }) {
+  if (objects.length === 0) return [];
+  const top = Math.max(...objects.map((object) => object.height)) + floor;
+  const over = `${text(top)}, which is ${text(top - drawer.height)} more than the ${text(drawer.height)} drawer height.`;
+  const names = objects.map((object) => `${quoted(object.name)} (${text(object.height)})`);
+  const message = objects.length === 1
+    ? `${quoted(objects[0].name)} is ${text(objects[0].height)} tall. With the ${text(floor)} floor it needs ${over}`
+    : `${new Intl.ListFormat("en").format(names)} are too tall. With the ${text(floor)} floor the tallest needs ${over}`;
+  return [{ code: "object-too-tall", objects: objects.map((object) => object.id), message }];
+}
+
 function heightProblems(config) {
   const { drawer, floor, objects, height, bed } = config;
-  const problems = objects.filter((object) => object.height + floor > drawer.height).map((object) => ({
-    code: "object-too-tall",
-    objects: [object.id],
-    message: `${quoted(object.name)} is ${text(object.height)} tall. With the ${text(floor)} floor it needs `
-      + `${text(object.height + floor)}, which is ${text(object.height + floor - drawer.height)} more than the ${text(drawer.height)} drawer height.`,
-  }));
+  const problems = tooTall(objects.filter((object) => object.height + floor > drawer.height), config);
   if (height.kind === "auto") return problems;
   const over = (most, what) => problems.push({
     code: "tray-too-tall",
@@ -478,6 +484,11 @@ function trayHeight(config, notes) {
   }
   return made;
 }
+
+const GRID_NOTE = {
+  code: "grid",
+  message: "Loose flat-bottomed bins on a 42 mm grid. They do not lock into a Gridfinity baseplate.",
+};
 
 function splitNote(config, layout) {
   const { drawer, bed } = config;
@@ -590,6 +601,7 @@ export function planLayout(config) {
   if (layout.left.length > 0) problems.push(overflowProblem({ ...config, objects: placeable }, layout.left, { isAlone: problems.length === 0 }));
 
   const height = trayHeight(config, notes);
+  if (config.mode === "grid") notes.unshift(GRID_NOTE);
   const split = splitNote(config, layout);
   if (split) notes.unshift(split);
   const empty = emptyNote(layout.parts);

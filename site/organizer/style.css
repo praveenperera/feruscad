@@ -5,7 +5,8 @@
 .org-intro h1 span { color: var(--orange); }
 .org-intro p { max-width: 46rem; margin-top: .6rem; color: var(--soft); }
 
-.org-presets { display: grid; gap: .5rem .9rem; margin-top: 1.1rem; }
+.org-presets { display: grid; gap: .3rem; margin-top: .9rem; }
+.org-presets-head { display: flex; align-items: center; justify-content: space-between; min-height: 1.9rem; }
 .org-label { flex: none; font-size: .9rem; font-weight: 600; color: var(--soft); }
 .org-preset-list { display: flex; flex-wrap: wrap; gap: .5rem; min-width: 0; }
 .org-preset-list button {
@@ -70,6 +71,8 @@
   font: 600 .78rem/1 var(--mono);
   background: color-mix(in srgb, var(--tint) 30%, var(--sheet)); border: 1px solid color-mix(in srgb, var(--tint) 75%, var(--ink));
 }
+.obj.is-unfit input[type=text] { border-color: var(--t-bad); box-shadow: inset 0 0 0 1px var(--t-bad); }
+.obj-list + .org-note { margin-bottom: 0; }
 .obj-title { display: contents; }
 .obj label { display: block; min-width: 0; }
 .obj label > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -96,7 +99,8 @@
 .org-fit { align-self: center; }
 #fit-line { font-size: .88rem; line-height: 1.4; color: var(--soft); font-variant-numeric: tabular-nums; text-wrap: balance; }
 #fit-line strong, .org-dock strong { color: #166534; font-weight: 680; }
-#fit-line strong { display: block; font-size: 1.2rem; letter-spacing: -.02em; }
+#fit-line :is(strong, span) { display: block; }
+#fit-line strong { font-size: 1.2rem; letter-spacing: -.02em; }
 [data-state=blocked] #fit-line strong, .org-dock[data-state=blocked] strong { color: var(--t-bad); }
 .org-issues { display: grid; gap: .45rem; }
 .org-issues:not(:has(> :not([hidden]))) { display: none; }
@@ -141,8 +145,8 @@
 .plan-legend li { display: flex; align-items: center; gap: .4rem; min-width: 0; }
 .plan-legend b { flex: none; width: 1.25rem; height: 1.25rem; font-size: .7rem; border-radius: 4px; }
 .plan-legend i { font-style: normal; }
-.plan-legend code { grid-column: 4; }
-.plan-legend code { color: var(--soft); font-size: .78rem; white-space: nowrap; }
+.plan-legend .is-missing :is(span, code) { color: var(--t-bad); }
+.plan-legend code { grid-column: 4; color: var(--soft); font-size: .78rem; white-space: nowrap; }
 .plan-margin { margin-top: .4rem; font-size: .8rem; color: var(--soft); }
 
 .org-stage, .org-checks, .org-code { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 9px 9px; background: var(--sheet); }
@@ -160,7 +164,8 @@
 .org-code .wb-btn { position: absolute; top: .55rem; right: .8rem; z-index: 1; }
 
 .org-downloads { flex-wrap: nowrap; gap: .55rem; }
-.org-downloads .button { padding: .6rem .85rem; font-size: .93rem; white-space: nowrap; }
+.org-downloads .button { padding: .6rem .85rem; font-size: .93rem; line-height: 1.2; white-space: nowrap; }
+.org-downloads small { display: block; font-size: .78rem; font-weight: 480; }
 .org-dock { display: none; }
 
 .org-guide { margin-top: clamp(2rem, 3.4vw, 3.2rem); padding-top: clamp(1.4rem, 2.2vw, 2rem); border-top: 1px solid var(--line); }
@@ -194,8 +199,10 @@
   .org-results { position: static; }
 }
 @media (max-width: 77.99rem) {
-  .org-bench { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
-  .org-results { position: static; grid-column: 1; grid-row: 2; }
+  .org-bench { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: .9rem; }
+  .org-controls { display: contents; }
+  .org-results { position: static; grid-column: 1; grid-row: auto; order: 1; }
+  .org-drawer ~ .org-card { order: 2; }
   .org-results[data-view=plan] #plan-panel { visibility: visible; }
   .org-plan { border-top: 0; border-radius: 0 0 9px 9px; }
   .org-results > :nth-child(n) { grid-column: 1 / -1; }
@@ -214,7 +221,7 @@
   .top a[href="../#install"], .top a[href="/convert/"], .top a[href*="quick.md"] { display: none; }
   .org { padding-top: 1.2rem; }
   .org-intro p { margin-top: .45rem; font-size: .98rem; line-height: 1.45; }
-  .org-presets { margin-top: .9rem; }
+  .org-presets { margin-top: .6rem; }
   .org-preset-list { display: grid; grid-template-columns: 1fr 1fr; }
   .org-preset-list button { min-height: 44px; padding-inline: .4rem; font-size: .89rem; }
   .org-card { padding: .85rem .85rem .95rem; }

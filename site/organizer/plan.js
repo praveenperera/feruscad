@@ -28,7 +28,7 @@ function labelFor(pocket, box) {
   const name = { text: pocket.object?.name ?? "Spare", font: LABEL_FONT, class: pocket.object ? "" : "plan-soft" };
   const size = { text: sizeText(pocket), font: SIZE_FONT, class: "plan-size" };
   const number = pocket.object && { text: String(pocket.object.index + 1), font: SIZE_FONT, class: "plan-key" };
-  const choices = [[name, size], ...(pocket.object ? [[name], [size], [number]] : [[size], [name]])];
+  const choices = [[name, size], ...(pocket.object ? [[name], [number, size], [number]] : [[size], [name]])];
   for (const lines of choices) {
     const across = Math.max(...lines.map((line) => widthOf(line.text, line.font))) + 6;
     const down = lines.length * 14;
@@ -169,31 +169,37 @@ export function legendEntries(plan) {
   return [...entries.values()].sort((a, b) => a.object.index - b.object.index);
 }
 
-export function drawLegend(host, plan) {
-  host.replaceChildren(...legendEntries(plan).map((entry) => {
+/** Lists the compartments, and the objects that got none */
+export function drawLegend(host, plan, objects) {
+  const placed = legendEntries(plan);
+  const missing = objects.filter((object) => !placed.some((entry) => entry.object.id === object.id)).map((object) => ({ object, count: 0 }));
+  const entries = [...placed, ...missing].sort((a, b) => a.object.index - b.object.index);
+  host.replaceChildren(...entries.map((entry) => {
     const item = document.createElement("li");
     const number = document.createElement("b");
     number.textContent = String(entry.object.index + 1);
     number.style.setProperty("--tint", tintOf(entry.object.index));
     const size = document.createElement("code");
-    size.textContent = sizeText(entry);
+    size.textContent = entry.count > 0 ? sizeText(entry) : "Not placed";
     const name = document.createElement("span");
     name.textContent = entry.object.name;
     name.title = entry.object.name;
     const count = document.createElement("i");
     count.textContent = entry.count > 1 ? `×${entry.count}` : "";
+    if (entry.count === 0) item.className = "is-missing";
     item.append(number, name, count, size);
     return item;
   }));
 }
 
 /** What stays free around the trays */
-export function marginText({ drawer, height, grid }) {
+export function marginText({ drawer, height, grid, parts }) {
   const above = drawer.height - height;
   const tail = above > 0 ? `, ${mm(above)} mm above` : "";
   if (!grid) return `Free in the drawer: ${mm(DRAWER_GAP)} mm on each side${tail}.`;
   const right = drawer.width - (grid.across * GRID_PITCH - GRID_GAP) - grid.left;
+  const isFull = parts.reduce((sum, { cells }) => sum + cells.across * cells.back, 0) === grid.across * grid.back;
   const back = drawer.depth - (grid.back * GRID_PITCH - GRID_GAP) - grid.front;
   return `${grid.across} × ${grid.back} grid units. Free in the drawer: ${mm(Math.min(grid.left, right))} mm left and right, `
-    + `${mm(Math.min(grid.front, back))} mm front and back${tail}.`;
+    + `${mm(Math.min(grid.front, back))} mm front and back${tail}.${isFull ? "" : " Empty squares stay open."}`;
 }

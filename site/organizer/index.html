@@ -42,13 +42,13 @@
         <p>Enter your drawer and what goes in it. Each object gets a compartment of its own size, and a large organizer splits into trays that fit your printer.</p>
       </div>
       <div class="org-presets" role="group" aria-labelledby="presets-label">
-        <span id="presets-label" class="org-label">Start from</span>
+        <div class="org-presets-head"><span id="presets-label" class="org-label">Start from</span><button type="button" id="undo" class="wb-btn wb-reset" hidden>Bring back my list</button></div>
         <div id="presets" class="org-preset-list"></div>
       </div>
     </div>
 
     <form id="controls" class="org-controls" novalidate autocomplete="off">
-      <fieldset class="org-card">
+      <fieldset class="org-card org-drawer">
         <legend>Drawer <small>usable space inside, in mm</small></legend>
         <div class="org-fields three">
           <label class="org-field" for="drawer-width"><span>Width</span><input id="drawer-width" data-path="drawer.width" type="number" inputmode="decimal" step="any" min="40"></label>
@@ -63,6 +63,7 @@
           <span></span><span>Name</span><span>Length</span><span>Width</span><span>Height</span><span>Qty</span><span>Turn</span><span></span>
         </div>
         <ol id="objects" class="obj-list"></ol>
+        <p class="org-note">Turn allows 90° rotation to make an object fit.</p>
         <button type="button" id="add-object" class="org-add"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>Add object</button>
       </fieldset>
 
@@ -96,7 +97,7 @@
       <fieldset class="org-card">
         <legend>Printer</legend>
         <label class="org-field" for="bed-id"><span>Model</span><select id="bed-id" data-path="bed.id" aria-describedby="bed-size"></select></label>
-          <p id="bed-size" class="org-note"></p>
+        <p id="bed-size" class="org-note"></p>
         <div id="custom-bed" class="org-fields three" hidden>
           <label class="org-field" for="bed-width"><span>Width</span><input id="bed-width" data-path="bed.width" type="number" inputmode="decimal" step="any" min="100"></label>
           <label class="org-field" for="bed-depth"><span>Depth</span><input id="bed-depth" data-path="bed.depth" type="number" inputmode="decimal" step="any" min="100"></label>
@@ -107,11 +108,11 @@
 
     <section id="results" class="org-results" aria-label="Your organizer" data-view="plan">
       <div class="org-fit" id="fit" data-state="fits">
-        <p id="fit-line" role="status"><strong id="fit-word"></strong> <span id="fit-size"></span></p>
+        <p id="fit-line" role="status"><strong id="fit-word"></strong> <span id="fit-size"></span> <span id="fit-count"></span></p>
       </div>
       <div class="actions org-downloads">
-        <a id="get-3mf" class="button primary" download="drawer-organizer.3mf" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .3mf</a>
-        <a id="get-fcad" class="button" download="drawer-organizer.fcad" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .fcad</a>
+        <a id="get-3mf" class="button primary" download="drawer-organizer.3mf" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
+        <a id="get-fcad" class="button" download="drawer-organizer.fcad" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .fcad<small>editable source</small></span></a>
       </div>
       <div class="org-issues">
         <ul id="fit-problems" class="check-issues" hidden></ul>

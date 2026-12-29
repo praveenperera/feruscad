@@ -152,6 +152,7 @@ passed("rotation");
   const single = layOut({ mode: "grid", drawer: [42, 42, 20], objects: [object("Coin", 25, 25, 3)] }).layout;
   assert.ok(single.fits);
   assert.deepEqual([single.plan.parts[0].width, single.plan.height], [units(41.5), units(7)]);
+  assert.deepEqual(single.notes.map((own) => own.message), ["Loose flat-bottomed bins on a 42 mm grid. They do not lock into a Gridfinity baseplate."]);
   const tiny = layOut({ mode: "grid", drawer: [41, 100, 20], objects: [object("Coin", 25, 25, 3)] }).layout;
   assert.match(tiny.problems[0].message, /^One grid unit needs 41\.5 mm each way/);
 }
@@ -160,6 +161,14 @@ passed("42 mm grid, 41.5 mm bins and 7 mm height steps");
 {
   const { layout } = layOut({ drawer: [250, 230, 60], objects: [object("Vase", 60, 60, 70)] });
   assert.equal(layout.problems[0].message, "“Vase” is 70 mm tall. With the 1.6 mm floor it needs 71.6 mm, which is 11.6 mm more than the 60 mm drawer height.");
+}
+{
+  const { problems } = layOut({ drawer: [250, 230, 22], objects: [object("Notes", 76, 76, 25), object("Clips", 45, 35, 24), object("Pen", 50, 10, 9)] }).layout;
+  assert.deepEqual(problems, [{
+    code: "object-too-tall",
+    objects: [1, 2],
+    message: "“Notes” (25 mm) and “Clips” (24 mm) are too tall. With the 1.6 mm floor the tallest needs 26.6 mm, which is 4.6 mm more than the 22 mm drawer height.",
+  }]);
 }
 {
   const { layout } = layOut({ objects: [object("Ruler", 310, 30, 3)] });
@@ -530,7 +539,8 @@ for (const viewport of VIEWPORTS) {
       const { page, errors, close } = await openPage(viewport, { colorScheme });
       await page.waitForSelector("#plan svg [data-object]", { timeout: 5000 });
       assert.equal(await page.locator("#fit-word").textContent(), "Everything fits");
-      assert.match(await page.locator("#fit-size").textContent(), /^1 tray, 249 × 229 × 26\.6 mm\u00a0· 9 compartments \+ 2 spare$/);
+      assert.match(await page.locator("#fit-size").textContent(), /^1 tray, 249 × 229 × 26\.6 mm$/);
+      assert.equal(await page.locator("#fit-count").textContent(), "9 compartments + 2 spare");
       await assertFrame(page, viewport, label);
       if (SCREENSHOT_DIR) await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-plan.png`) });
       if (engine) {
@@ -599,6 +609,8 @@ check("edits, fit problems and printer choice", async () => {
   await page.fill(`#object-${first}-height`, "20");
   await page.fill(`#object-${first}-length`, "310");
   assert.match((await problems())[0], /66\.2 mm too wide.*even turned 90°/);
+  assert.equal(await page.locator("#objects .is-unfit").getAttribute("data-object"), first);
+  assert.match(await page.locator("#legend .is-missing").innerText(), /Pens and pencils\s+Not placed/);
   await page.fill(`#object-${first}-length`, "180");
   await page.fill(`#object-${first}-quantity`, "6");
   assert.match((await problems())[0], /^\d of 14 objects did not fit: .*more width or .* more depth would hold everything\.$/);
@@ -624,6 +636,14 @@ check("edits, fit problems and printer choice", async () => {
   assert.match(await page.locator("#legend").innerText(), /<b>Tape<\/b>/, "a name is text and no markup");
   await added.locator(".obj-remove").click();
   assert.equal(await page.locator("#objects > li").count(), rows);
+
+  await page.fill("#drawer-width", "247");
+  await select(page, "kitchen");
+  await select(page, "batteries");
+  await page.click("#undo");
+  assert.equal(await page.inputValue("#drawer-width"), "247", "a preset does not lose what somebody typed");
+  assert.equal(await page.locator("#objects > li").count(), rows);
+  assert.equal(await page.locator("#undo").isVisible(), false);
   assert.deepEqual(errors, []);
   await close();
 });

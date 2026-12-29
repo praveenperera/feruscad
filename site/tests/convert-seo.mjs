@@ -342,7 +342,7 @@ async function checkMetadata({ origin, context, page, goto, assertPublicCopy, as
     if (doc.querySelector("parsererror")) return null;
     return [...doc.querySelectorAll("urlset > url > loc")].map(loc => loc.textContent);
   }, await sitemap.text());
-  assert.deepEqual(locations, ["/", ...paths].map(path => canonicalOrigin + path));
+  assert.deepEqual(locations, ["/", "/agents/", "/organizer/", ...paths].map(path => canonicalOrigin + path));
   const robots = await (await context.request.get(origin + "/robots.txt")).text();
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Sitemap: https:\/\/feruscad\.com\/sitemap\.xml$/m);
