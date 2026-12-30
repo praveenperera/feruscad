@@ -33,7 +33,7 @@ use formula::{Formula as Equation, Sign};
 use losses::Losses;
 use recipe::{Recipe, Step};
 use std::collections::BTreeSet;
-use structure::{package::Package, plain, segment::Segment};
+use structure::package::Package;
 use thiserror::Error;
 
 pub use assembly::{FusionAssembly, FusionOccurrence, write_fusion_assembly};
@@ -109,6 +109,16 @@ fn listed(refused: &[RefusedPart]) -> String {
     refused.iter().map(of).collect::<Vec<_>>().join("; ")
 }
 
+/// Something that Fusion cannot store, or that this writer does not know how to say in its terms. The
+/// design itself is fine
+#[derive(Debug, Error)]
+#[error("{0}")]
+struct Unsupported(String);
+
+fn unsupported(why: impl Into<String>) -> eyre::Report {
+    Unsupported(why.into()).into()
+}
+
 use FusionEditability::{CheckedFixedSolid, CheckedIntermediateSolid, EditableHistory};
 use FusionExportError as Error;
 
@@ -146,51 +156,6 @@ fn renamed_parameter(name: &Key, own: &str) -> Transfer {
     .detail(format!(
         "Fusion reserves {name}, so the parameter is called {own}"
     ))
-}
-
-// keep the widths of length-prefixed UTF-16 fields and the offsets of later records
-fn neutral_assets(segment: &mut Segment) -> Result<()> {
-    // restrict edits to material owners and the lighting record. A user can
-    // also name a dimension Studio1 or PrismOpaque
-    let wide = |s: &str| {
-        s.encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>()
-    };
-    const MATERIAL: &str = "C1EEA57C-3F56-45FC-B8CB-A9EC46A9994C";
-    const LIGHTING: &str = "d9554b4f-2333-42c2-9495-2148d96f7437";
-    let library = wide(MATERIAL);
-    let replacements = [
-        ("PrismMaterial-022", "FerusCAD-Unstated"),
-        ("PrismOpaque", "FerusOpaque"),
-        (
-            "BA5EE55E-9982-449B-9D66-9F036540E140",
-            "00000000-0000-0000-0000-000000000000",
-        ),
-        (MATERIAL, "00000000-0000-0000-0000-000000000000"),
-        ("Sharp Highlights", "FerusCAD Neutral"),
-        ("Studio1", "Default"),
-    ];
-    let ids = segment
-        .records()
-        .iter()
-        .filter(|r| {
-            segment.type_of(r).guid.eq_ignore_ascii_case(LIGHTING)
-                || r.body.windows(library.len()).any(|bytes| bytes == library)
-        })
-        .map(|r| r.id)
-        .collect::<Vec<_>>();
-    for (old, new) in replacements {
-        let (old, new) = (wide(old), wide(new));
-        ensure!(old.len() == new.len(), "incompatible asset width");
-        for &id in &ids {
-            let body = &mut segment.get_mut(id)?.body;
-            while let Some(at) = body.windows(old.len()).position(|b| b == old) {
-                body[at..at + old.len()].copy_from_slice(&new);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn finish(
@@ -300,31 +265,8 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
     ir.design.scopes = vec![scope];
     ir.finalize();
     let (bytes, losses) = archive::library_file(&ir)?;
-    let mut package = Package::read(&bytes)?;
-    for (folder, migrators) in [
-        ("Design", write::DESIGN_MIGRATORS),
-        ("Browser", write::BROWSER_MIGRATORS),
-    ] {
-        let (path, mut segment) = Segment::of(&package, folder)?;
-        if folder == "Design" {
-            neutral_assets(&mut segment)?;
-        }
-        plain::rewrite(&mut segment, folder)?;
-        segment.ensure_migrators(migrators)?;
-        segment.put(&mut package, &path)?;
-    }
-    if let Ok((path, mut act)) = Segment::of(&package, "ACT") {
-        act.ensure_migrators(write::ACT_MIGRATORS)?;
-        act.put(&mut package, &path)?;
-    }
-    write::sign(&mut package)?;
-    Ok((
-        solids,
-        write::Written {
-            bytes: package.write()?,
-            losses,
-        },
-    ))
+    let written = write::finished(Package::read(&bytes)?, losses)?;
+    Ok((solids, written))
 }
 
 struct Part<'a> {

@@ -16,7 +16,7 @@ use super::structure::package::Package;
 use super::structure::parameter::{self, Unit, set_equations};
 use super::structure::segment::Segment;
 use super::structure::solid::{FaceName, Solid, history};
-use super::structure::{plain, plane};
+use super::structure::{assets, plain, plane};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
@@ -176,8 +176,6 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
         segment = work.finish(&mut package)?;
     }
     names::fill(&mut segment)?;
-    super::neutral_assets(&mut segment)?;
-    plain::rewrite(&mut segment, "Design")?;
     segment.put(&mut package, &path)?;
     finished(package, losses)
 }
@@ -206,16 +204,20 @@ pub(super) fn sizes_alone(recipe: &Recipe) -> Result<Written> {
     encode(&disk, &states(&disk, Tolerance::STANDARD)?)
 }
 
-/// Brings the other segments and the solids into the form that Fusion opens
-fn finished(mut package: Package, losses: Vec<archive::Loss>) -> Result<Written> {
-    let (path, mut segment) = Segment::of(&package, "Design")?;
-    segment.ensure_migrators(DESIGN_MIGRATORS)?;
-    segment.put(&mut package, &path)?;
+/// Brings a file of the format library into the form that Fusion opens, once its records are done.
+/// Every part goes through here, whether it has steps or not
+pub(super) fn finished(mut package: Package, losses: Vec<archive::Loss>) -> Result<Written> {
+    let (path, mut design) = Segment::of(&package, "Design")?;
+    assets::neutralize(&mut design)?;
+    plain::rewrite(&mut design, "Design")?;
+    design.ensure_migrators(DESIGN_MIGRATORS)?;
+    design.put(&mut package, &path)?;
     let (path, mut browser) = Segment::of(&package, "Browser")?;
     plain::rewrite(&mut browser, "Browser")?;
     browser.ensure_migrators(BROWSER_MIGRATORS)?;
     browser.put(&mut package, &path)?;
-    if let Ok((path, mut act)) = Segment::of(&package, "ACT") {
+    // a file can do without this segment, but not with a broken one
+    if let Some((path, mut act)) = Segment::find(&package, "ACT")? {
         act.ensure_migrators(ACT_MIGRATORS)?;
         act.put(&mut package, &path)?;
     }
@@ -242,18 +244,18 @@ fn on_ground(recipe: &Recipe, built: &Built) -> Result<Vec<Shape>> {
     bodies.collect()
 }
 
-pub(super) const DESIGN_MIGRATORS: &[(&str, u32)] =
-    &[("Application", 9), ("Server", 7), ("VolField", 7)];
-pub(super) const BROWSER_MIGRATORS: &[(&str, u32)] = &[("Application", 2), ("Server", 2)];
-pub(super) const ACT_MIGRATORS: &[(&str, u32)] = &[("Application", 1), ("Server", 1)];
+const DESIGN_MIGRATORS: &[(&str, u32)] = &[("Application", 9), ("Server", 7), ("VolField", 7)];
+const BROWSER_MIGRATORS: &[(&str, u32)] = &[("Application", 2), ("Server", 2)];
+const ACT_MIGRATORS: &[(&str, u32)] = &[("Application", 1), ("Server", 1)];
 
-/// Signs every stream of solids before packing
-pub(super) fn sign(package: &mut Package) -> Result<()> {
+/// Signs every stream of solids before packing, and gives each history its next free tag
+fn sign(package: &mut Package) -> Result<()> {
     let names = [".smb", ".smbh"].map(|ending| package.find("Breps.BlobParts", ending));
     let names: Vec<_> = names.concat().into_iter().map(str::to_owned).collect();
     for name in names {
         let mut stream = Stream::read(package.get(&name)?)?;
-        plain::sign(&mut stream.head);
+        plain::sign(&mut stream.head)?;
+        stream.free_next_tag()?;
         package.set(&name, stream.write()?)?;
     }
     Ok(())

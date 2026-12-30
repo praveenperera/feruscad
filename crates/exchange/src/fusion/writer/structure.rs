@@ -6,8 +6,10 @@
 //! writes its records in the form that Fusion opens
 
 pub mod assembly;
+pub mod assets;
 pub mod bytes;
 pub mod design;
+pub mod forms;
 pub mod held;
 pub mod item;
 pub mod kernel;

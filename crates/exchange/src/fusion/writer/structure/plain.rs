@@ -5,14 +5,18 @@
 //! of this table. A field says why its value is known. A value without a known meaning is
 //! [`Why::Unexplained`], and stays because no reference shows another one
 
-use eyre::{Result, bail, ensure};
+use eyre::{Result, WrapErr, bail, ensure};
 
+use super::bytes::Reader;
 use super::held::Block;
 use super::kernel::Head;
 use super::segment::{HEADER, Record, Segment};
 
 /// The program that kernel streams name as their writer
 const PROGRAM: [&str; 2] = ["FerusCAD", env!("CARGO_PKG_VERSION")];
+
+/// The layout of the three planes of the origin
+const ORIGIN_PLANE: &str = "origin_plane";
 
 /// How far the axes and planes of the origin are drawn, in cm. The references draw their own axes to
 /// other places, so the numbers only say what a person sees
@@ -193,7 +197,7 @@ pub fn fields(layout: &str) -> Result<Vec<Field>> {
             ],
         ]
         .concat()),
-        "origin_plane" => of(&[
+        ORIGIN_PLANE => of(&[
             &GENESIS[..],
             &[
                 chosen(81, Double(-REACH / 2.0), SQUARE),
@@ -215,12 +219,21 @@ pub fn fields(layout: &str) -> Result<Vec<Field>> {
             form(25, Text("crv_tag_id_idx")),
             form(43, Text("IntrinsicMetaTypeuint64")),
             form(70, Running),
+            form(78, Count),
             // 0 in 84 of 91 sets without sketches, so something else is counted here
             form(82, Count),
             odd(86, Byte(1)),
             odd(87, Byte(1)),
+            form(100, Same(78)),
         ]),
-        "record_11" => of(&[odd(41, Byte(1)), odd(42, Byte(1))]),
+        // the planes that a user made
+        "record_11" => of(&[
+            form(21, Count),
+            form(29, Same(21)),
+            odd(41, Byte(1)),
+            odd(42, Byte(1)),
+            form(55, Same(21)),
+        ]),
         "flagged_aggregate_link_42" => of(&[odd(25, Byte(1))]),
         "flagged_aggregate_link_46" => of(&[odd(29, Byte(1))]),
         "record_34" => of(&[odd(40, Byte(1)), odd(41, Byte(1)), odd(42, Single(1.0))]),
@@ -363,23 +376,77 @@ pub fn bytes(block: &Block) -> Result<Vec<(usize, Option<u8>)>> {
     Ok(all)
 }
 
-/// Whether a record has the form of a layout: the same size where the layout states all of it, and
-/// every name, length and mark in its place. A record with more or fewer entries has another form,
-/// and its values stand elsewhere
-pub fn has_form(block: &Block, record: &Record) -> Result<bool> {
-    let is_whole = !block.types.is_empty() && !block.layout.ends_with("_prefix");
-    if is_whole && record.body.len() + HEADER != block.size {
-        return Ok(false);
+/// Fails unless a record has the form of a layout: the size that its counts give where the layout
+/// states all of it, and every name, length, mark and copy of a count in its place
+pub fn check_form(block: &Block, record: &Record) -> Result<()> {
+    let size = record.body.len() + HEADER;
+    let is_whole = !block.layout.ends_with("_prefix");
+    ensure!(
+        !is_whole || size == block.place(record, block.size),
+        "it has {size} bytes"
+    );
+    for field in fields(block.layout)? {
+        let found = |at: usize| {
+            let from = block.place(record, at) - HEADER;
+            record.body.get(from..)?.get(..field.value.size())
+        };
+        let is_known = match (field.why, field.value.bytes(), field.value.source()) {
+            (Why::Form, Some(bytes), _) => found(field.at) == Some(&bytes),
+            (Why::Form, None, Some(from)) => {
+                found(field.at).is_some_and(|f| found(from) == Some(f))
+            }
+            _ => found(field.at).is_some(),
+        };
+        ensure!(is_known, "it has another value at {}", field.at);
     }
-    let fields = fields(block.layout)?;
-    let form = fields.iter().filter(|field| field.why == Why::Form);
-    Ok(form.into_iter().all(|field| {
-        let found = record.body.get(block.place(record, field.at) - HEADER..);
-        field
-            .value
-            .bytes()
-            .is_none_or(|bytes| found.is_some_and(|f| f.starts_with(&bytes)))
-    }))
+    Ok(())
+}
+
+/// Whether a record is a plane that a step of the timeline makes. It has the type of a plane of the
+/// origin, and names its step and its place among the planes where those have none
+fn is_made_plane(block: &Block, record: &Record) -> bool {
+    /// Where a plane states its label, which one of the origin does not have
+    const LABEL: usize = 186 - HEADER;
+    let label = Reader::at(&record.body, LABEL).u32();
+    block.layout == ORIGIN_PLANE && label.is_ok_and(|size| size > 0)
+}
+
+/// Fails unless a plane that a step made has the form in which the format library writes it, which
+/// has no byte from a fixed block
+fn check_made_plane(record: &Record) -> Result<()> {
+    let mut r = Reader::new(&record.body);
+    let number = record.id;
+    ensure!(
+        r.take(9)? == [0; 9] && r.u8()? == 1 && r.u32()? == 1,
+        "it has another start"
+    );
+    ensure!(
+        r.ascii()? == "EntityGenesis" && r.ascii()? == "IntrinsicMetaTypeuint64",
+        "it names no origin"
+    );
+    r.u64()?;
+    ensure!(r.u32()? == 1, "it is no plane");
+    // two corners of what a person sees, around the place of the plane and its directions
+    r.take(2 * 8)?;
+    ensure!(r.u8()? == 0, "it has another mark before its place");
+    r.take(9 * 8 + 2 * 8)?;
+    ensure!(r.utf16()? == format!("0_{number}"), "it has another label");
+    let owner = r.reference()?;
+    ensure!(r.u32()? > 0 && r.take(5)? == [0; 5], "it has no place");
+    ensure!(r.reference()?.is_some(), "no step made it");
+    ensure!(
+        r.take(1 + 1 + 4 + 4 + 1 + 12)? == [&[0, 1][..], &[0; 21]].concat(),
+        "it has another state"
+    );
+    ensure!(
+        r.take(8)? == [1.0_f32.to_le_bytes(); 2].concat() && r.take(5)? == [0; 5],
+        "it is drawn in another way"
+    );
+    ensure!(
+        owner.is_some() && r.reference()? == owner && r.left() == 0,
+        "it belongs to another list"
+    );
+    Ok(())
 }
 
 /// Writes all fixed bytes of the records of a segment from the table, and says how many there are
@@ -391,10 +458,13 @@ pub fn rewrite(segment: &mut Segment, folder: &str) -> Result<usize> {
         let replaced = replaced(block)?;
         let ids: Vec<_> = block.records(segment).iter().map(|r| r.id).collect();
         for id in ids {
-            if !has_form(block, segment.get(id)?)? {
+            let record = segment.get_mut(id)?;
+            let what = || format!("record {id} is no {}", block.layout);
+            if is_made_plane(block, record) {
+                check_made_plane(record).wrap_err_with(what)?;
                 continue;
             }
-            let record = segment.get_mut(id)?;
+            check_form(block, record).wrap_err_with(what)?;
             for &(at, value) in &bytes {
                 let place = block.place(record, at) - HEADER;
                 let place = &mut record.body[place];
@@ -415,13 +485,12 @@ pub fn rewrite(segment: &mut Segment, folder: &str) -> Result<usize> {
     Ok(written)
 }
 
-/// Names this program as the writer of a kernel stream while preserving the ASM kernel version
-/// string (`texts[1]`) expected by Fusion's ASM restore path
-pub fn sign(head: &mut Head) {
+/// Names this program as the writer of a kernel stream. The version of the kernel stays, because
+/// Fusion restores the records by it, so a stream that names none is an error
+pub fn sign(head: &mut Head) -> Result<()> {
+    head.revision()?;
     head.texts[0] = format!("{} {}", PROGRAM[0], PROGRAM[1]);
-    if !head.texts[1].starts_with("ASM ") {
-        head.texts[1] = "ASM 231.6.3.65535 OSX".to_owned();
-    }
+    Ok(())
 }
 
 #[cfg(test)]

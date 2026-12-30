@@ -17,6 +17,11 @@ const TABLE: &str = include_str!("held.tsv");
 /// The layout that most entries of the browser share
 const ENTRY: &str = "browser_entry";
 
+/// Layouts that list the same records twice: the parts of a component of one kind, first with their
+/// order and then as those that it owns. Each has the two places where the number of entries stands,
+/// counted without any entry
+const LISTED: [(&str, [usize; 2]); 2] = [("sketch_collection", [78, 100]), ("record_11", [21, 55])];
+
 /// Where an entry counts its children
 const CHILDREN: usize = 54;
 
@@ -88,15 +93,21 @@ impl Block {
     }
 
     /// Where a byte of the layout stands in a record, counted from the header. An entry of the
-    /// browser lists its children and a name of its kind, which move all later bytes
+    /// browser lists its children and a name of its kind, and some layouts list the parts of a
+    /// component. Both move all later bytes
     pub fn place(&self, record: &Record, at: usize) -> usize {
-        if self.layout != ENTRY {
-            return at;
-        }
         let count = |at: usize| {
             let bytes = record.body.get(at - HEADER..)?.first_chunk()?;
             usize::try_from(u32::from_le_bytes(*bytes)).ok()
         };
+        if let Some((_, [first, second])) = LISTED.iter().find(|own| own.0 == self.layout) {
+            let listed = count(*first).map_or(0, |count| count.saturating_mul(HEADER));
+            let before = usize::from(at >= first + 4) + usize::from(at >= second + 4);
+            return at.saturating_add(listed.saturating_mul(before));
+        }
+        if self.layout != ENTRY {
+            return at;
+        }
         let children = count(CHILDREN).map_or(0, |count| count.saturating_mul(HEADER));
         let kind = count((KIND).saturating_add(children)).unwrap_or(0);
         match at {

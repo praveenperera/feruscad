@@ -252,14 +252,30 @@ impl Segment {
 
     /// The segment of an archive whose folder has a name such as `Design`
     pub fn of(package: &Package, folder: &str) -> Result<(String, Self)> {
-        let metas = package.find(folder, "/MetaStream.dat");
-        let [meta] = metas.as_slice() else {
-            bail!("{} segments {folder}", metas.len());
+        Self::find(package, folder)?.ok_or_eyre(format!("no segment {folder}"))
+    }
+
+    /// The segment like [`Self::of`], or nothing if the archive has no such folder. One that is there
+    /// and cannot be read is an error
+    pub fn find(package: &Package, folder: &str) -> Result<Option<(String, Self)>> {
+        const META: &str = "MetaStream.dat";
+        const BULK: &str = "BulkStream.dat";
+        let mut paths = Vec::new();
+        for name in [META, BULK] {
+            for found in package.find(folder, &format!("/{name}")) {
+                paths.push(found.trim_end_matches(name).to_owned());
+            }
+        }
+        paths.sort_unstable();
+        paths.dedup();
+        let path = match paths.as_slice() {
+            [] => return Ok(None),
+            [path] => path.clone(),
+            all => bail!("{} segments {folder}", all.len()),
         };
-        let path = meta.trim_end_matches("MetaStream.dat").to_owned();
-        let bulk = package.get(&format!("{path}BulkStream.dat"))?;
-        let segment = Self::read(package.get(meta)?, bulk).wrap_err_with(|| path.clone())?;
-        Ok((path, segment))
+        let get = |name: &str| package.get(&format!("{path}{name}"));
+        let segment = Self::read(get(META)?, get(BULK)?).wrap_err_with(|| path.clone())?;
+        Ok(Some((path, segment)))
     }
 
     /// Puts the segment back into its archive
@@ -269,17 +285,27 @@ impl Segment {
         package.set(&format!("{path}BulkStream.dat"), bulk)
     }
 
-    /// Populates Fusion's `persistedMaxMigratorNumbers` map when the generated MetaStream tail
-    /// has zero migrator entries (`[0; 8]`), avoiding `SegmentBinaryMetaStreamer` load alerts
-    pub fn ensure_migrators(&mut self, migrators: &[(&str, u32)]) -> Result<()> {
-        if self.tail == [0; 8] && !migrators.is_empty() {
+    /// Names the newest migration of each module that the records went through, which the format
+    /// library leaves out. Fusion warns about a file without them. A table that names anything else is
+    /// an error, because its records went through other migrations
+    pub fn ensure_migrators(&mut self, wanted: &[(&str, u32)]) -> Result<()> {
+        let found = migrators(&self.tail)?;
+        if found.is_empty() {
             let mut tail = Writer::default();
-            tail.u32(0).count(migrators.len())?;
-            for &(module, number) in migrators {
+            tail.u32(0).count(wanted.len())?;
+            for &(module, number) in wanted {
                 tail.ascii(module)?.u32(number);
             }
             self.tail = tail.0;
+            return Ok(());
         }
+        let is_same = |(own, wanted): (&(String, u32), &(&str, u32))| {
+            (own.0.as_str(), own.1) == (wanted.0, wanted.1)
+        };
+        ensure!(
+            found.len() == wanted.len() && found.iter().zip(wanted).all(is_same),
+            "the segment went through the migrations {found:?} and not {wanted:?}"
+        );
         Ok(())
     }
 
@@ -474,6 +500,17 @@ impl Segment {
     }
 }
 
+/// Reads the last table of a `MetaStream.dat`: 0, then each module with a number
+fn migrators(tail: &[u8]) -> Result<Vec<(String, u32)>> {
+    let mut r = Reader::new(tail);
+    ensure!(r.u32()? == 0, "another table stands before the migrations");
+    let count = r.count(8)?;
+    let all = (0..count).map(|_| Ok((r.ascii()?, r.u32()?)));
+    let all = all.collect::<Result<Vec<_>>>()?;
+    ensure!(r.left() == 0, "values follow the migrations");
+    Ok(all)
+}
+
 /// The eleven bytes that start a record
 fn header(kind: TypeId, id: u64) -> Result<Vec<u8>> {
     let mut out = Writer::default();
@@ -494,4 +531,88 @@ fn end_of_last(bulk: &[u8], from: usize, id: u64) -> Option<usize> {
         is_header.then(|| u64::from(u32::from_le_bytes([own[7], own[8], own[9], own[10]])))
     };
     places.find(|&at| number(at).is_some_and(|other| other < id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::package::Member;
+    use super::*;
+
+    const WANTED: &[(&str, u32)] = &[("Application", 9), ("Server", 7)];
+
+    fn segment(tail: Vec<u8>) -> Segment {
+        Segment {
+            head: Vec::new(),
+            generation: Vec::new(),
+            types: Vec::new(),
+            named: Vec::new(),
+            next: 1,
+            tail,
+            records: Vec::new(),
+            rest: Vec::new(),
+            listed: Vec::new(),
+        }
+    }
+
+    fn table(of: &[(&str, u32)]) -> Vec<u8> {
+        let mut out = Writer::default();
+        out.u32(0).count(of.len()).unwrap();
+        for &(module, number) in of {
+            out.ascii(module).unwrap().u32(number);
+        }
+        out.0
+    }
+
+    #[test]
+    fn an_empty_table_of_migrations_is_filled_once() {
+        let mut own = segment(table(&[]));
+        assert_eq!(own.tail, [0; 8]);
+        own.ensure_migrators(WANTED).unwrap();
+        assert_eq!(own.tail, table(WANTED));
+        own.ensure_migrators(WANTED).unwrap();
+        assert_eq!(own.tail, table(WANTED));
+    }
+
+    #[test]
+    fn another_table_of_migrations_is_an_error() {
+        let mut longer = table(WANTED);
+        longer.push(0);
+        for tail in [
+            Vec::new(),
+            vec![0; 4],
+            vec![0; 12],
+            vec![1, 0, 0, 0, 0, 0, 0, 0],
+            table(&WANTED[..1]),
+            table(&[("Application", 9), ("Server", 8)]),
+            table(&[("Server", 7), ("Application", 9)]),
+            longer,
+        ] {
+            let mut own = segment(tail.clone());
+            assert!(own.ensure_migrators(WANTED).is_err(), "{tail:?}");
+            assert_eq!(own.tail, tail);
+        }
+    }
+
+    #[test]
+    fn a_broken_segment_is_not_a_missing_one() {
+        let member = |name: &str| Member {
+            name: format!("Asset/FusionACTSegmentType1/{name}"),
+            bytes: vec![1, 2, 3],
+        };
+        let find = |members: Vec<Member>| Segment::find(&Package { members }, "ACT");
+        assert!(find(Vec::new()).unwrap().is_none());
+        let [meta, bulk] = ["MetaStream.dat", "BulkStream.dat"].map(member);
+        assert!(find(vec![meta.clone(), bulk.clone()]).is_err());
+        assert!(find(vec![meta]).is_err(), "the records are missing");
+        assert!(find(vec![bulk]).is_err(), "the types are missing");
+        assert!(
+            Segment::of(
+                &Package {
+                    members: Vec::new()
+                },
+                "ACT"
+            )
+            .is_err()
+        );
+    }
 }

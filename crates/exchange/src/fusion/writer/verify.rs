@@ -233,6 +233,10 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
         is_like(left.swap_remove(i), &saved)?;
     }
     let package = Package::read(bytes)?;
+    ensure!(
+        !package.find("Breps.BlobParts", ".smbh").is_empty(),
+        "the file has no history of its solids"
+    );
     streams(&package)?;
     if let Some(recipe) = recipe {
         let segment = Segment::of(&package, "Design")?.1;
@@ -245,7 +249,8 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
     Ok(())
 }
 
-/// Checks that Fusion can open the stored solids and find their bodies again
+/// Checks that Fusion can open the stored solids and find their bodies again. A `.smbh` file has a
+/// history, also where no step made its body, and gives a tag there that no body has or had
 pub(super) fn streams(package: &Package) -> Result<()> {
     for ending in [".smb", ".smbh"] {
         for path in package.find("Breps.BlobParts", ending) {
@@ -254,6 +259,9 @@ pub(super) fn streams(package: &Package) -> Result<()> {
                 .check_edges_name_uses()
                 .wrap_err_with(|| path.to_owned())?;
             stream.check_body_tags().wrap_err_with(|| path.to_owned())?;
+            if ending == ".smbh" {
+                stream.next_free_tag().wrap_err_with(|| path.to_owned())?;
+            }
         }
     }
     Ok(())

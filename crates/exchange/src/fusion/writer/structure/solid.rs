@@ -9,7 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 
-use super::kernel::{BODY_TAG, COEDGE_EDGE, Entity, Head, Stream, TextWidth, Token, name, values};
+use super::kernel::{
+    BODY_TAG, COEDGE_EDGE, Entity, Head, NextFreeTag, Revision, Stream, TextWidth, Token, body_tag,
+    name, values,
+};
 use super::spline::Smooth;
 
 /// The state of a file before its first step
@@ -254,7 +257,9 @@ impl Solid {
     /// The only body of a stream, without the names and links that it has
     pub fn bare(stream: &Stream) -> Result<Self> {
         match Self::named(stream)?.as_slice() {
-            [one] => one.without_names()?.with_smooth_faces(),
+            [one] => one
+                .without_names()?
+                .with_smooth_faces(stream.head.revision()?),
             all => bail!("one body is expected, and {} are there", all.len()),
         }
     }
@@ -302,13 +307,13 @@ impl Solid {
     }
 
     /// Stores each smooth face the way that Fusion opens it
-    fn with_smooth_faces(mut self) -> Result<Self> {
+    fn with_smooth_faces(mut self, revision: Revision) -> Result<Self> {
         // faces that lie on the same surface share it
         let mut smooth = BTreeMap::new();
         for face in self.all("face").collect::<Vec<_>>() {
             let place = self.follow(face, FACE_SURFACE)?;
             if let Entry::Vacant(free) = smooth.entry(place)
-                && let Some(surface) = Smooth::read(&self.entities[place])?
+                && let Some(surface) = Smooth::read(&self.entities[place], revision)?
             {
                 free.insert(surface);
             }
@@ -1148,8 +1153,11 @@ pub fn history(head: &Head, states: &[Vec<Solid>]) -> Result<Stream> {
         let (_, newest) = slots[slot].revisions.last().ok_or_eyre("a slot is empty")?;
         entities.push(moved(newest, number)?);
     }
+    let bodies = entities.iter().chain(&old);
+    let tags = bodies.filter_map(|entity| body_tag(entity).transpose());
+    let free = NextFreeTag::above(tags.collect::<Result<Vec<_>>>()?)?;
     let states = solids.len();
-    entities.push(preamble(states)?);
+    entities.push(preamble(states, free)?);
     // the last state comes first, then the one before all steps, then the others
     let order = std::iter::once(states)
         .chain(std::iter::once(0))
@@ -1229,7 +1237,7 @@ fn ending<const N: usize>(first: [&str; N], last: &str) -> Entity {
         .collect()
 }
 
-fn preamble(states: usize) -> Result<Entity> {
+fn preamble(states: usize, free: NextFreeTag) -> Result<Entity> {
     let newest = FIRST_STATE + i64::try_from(states)?;
     let mut entity = ending(["Begin", "of", "ASM", "History"], "Data");
     entity.extend([
@@ -1237,8 +1245,7 @@ fn preamble(states: usize) -> Result<Entity> {
         Token::Int(newest),
         Token::Int(newest),
         Token::Int(0),
-        // the next free tag, which `Stream::write` raises above those of the bodies
-        Token::Int(0),
+        free.token(),
         Token::Ref(-1),
         Token::Ref(0),
         Token::Ref(1),
