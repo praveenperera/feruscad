@@ -44,7 +44,7 @@ pub enum RecipeFault {
     /// A split without seams, or with too many of them.
     #[error("a split part has 1 to {MAX_SEAMS} seams")]
     SeamCount,
-    /// Turns can only be measured in angles around the origin and shifts in lengths.
+    /// A run in millimetres has no share of a path without a length.
     #[error("a sweep path of no length has no shares")]
     NoLength,
 }
@@ -970,6 +970,35 @@ impl PlannedPart {
             },
             _ => None,
         }
+    }
+}
+
+impl SurfaceSolid {
+    fn is_split(&self) -> bool {
+        matches!(self, Self::Curved(own) if matches!(own.as_ref(), CurvedSolid::Split { .. }))
+    }
+    fn holds_split(&self) -> bool {
+        self.children()
+            .any(|child| child.is_split() || child.holds_split())
+    }
+}
+
+impl PlannedPart {
+    /// Refuses seams that [`Rebuilt::split`] would not find.
+    pub(in crate::history::parametric) fn check_split(&self) -> Result<(), ModelError> {
+        let is_alone = self.body_count() == 1;
+        for (_, body) in self.recipes() {
+            let Some((solid,)) = body.first.as_surface_solid() else {
+                continue;
+            };
+            if solid.holds_split() || solid.is_split() && !is_alone {
+                return Err(ModelError::InvalidShape {
+                    feature: body.name.clone(),
+                    why: "only the whole solid of a part with one body can have seams",
+                });
+            }
+        }
+        Ok(())
     }
 }
 

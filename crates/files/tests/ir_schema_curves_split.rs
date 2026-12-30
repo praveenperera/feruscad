@@ -689,3 +689,51 @@ fn malformed_structures_have_no_value() {
         );
     }
 }
+
+#[test]
+fn seams_belong_to_the_whole_part() {
+    let s = Sizes::default();
+    let seams = || {
+        PlannedSeams::Listed(vec![PlannedSeam {
+            plane: PlannedPlane::xy(),
+            joint: Picked::always(SeamJoint::Flat),
+        }])
+    };
+    let tool = s.block([1., 1.], 9., [5., 0., -1.]);
+    let nested = ToolList::new(curved(split(&s, seams())), ListBoolean::Cut, vec![tool]);
+    let nested = CurvedSolid::Tools(Box::new(nested.unwrap()));
+    let refused = |part: PlannedPart| {
+        let own = ModelParts {
+            parameters: Parameters::default()
+                .with_equations(s.0.borrow().clone())
+                .unwrap(),
+            parts: vec![part],
+            ..Default::default()
+        };
+        let why = ParametricModel::new(key("model"), own).unwrap_err();
+        assert!(why.to_string().contains("whole solid"), "{why}");
+    };
+    let twice = split(&s, seams());
+    let CurvedSolid::Split { split: again, .. } = split(&s, seams()) else {
+        unreachable!()
+    };
+    let bodies = ["a", "b"].map(|name| {
+        let solid = Box::new(curved(split(&s, seams())));
+        let first = PlannedPart::surface_solid(solid);
+        let body = Wave2EBody {
+            name: key("base"),
+            first,
+            then: vec![],
+        };
+        (key(name), body)
+    });
+    refused(part("own", nested));
+    refused(part(
+        "own",
+        CurvedSolid::Split {
+            whole: Box::new(curved(twice)),
+            split: again,
+        },
+    ));
+    refused(PlannedPart::from_recipes(key("own"), bodies.into()).unwrap());
+}

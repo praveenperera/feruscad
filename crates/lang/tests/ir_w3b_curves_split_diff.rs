@@ -560,3 +560,21 @@ fn counts_from_cancelled_sizes_keep_the_rounding() {
     let near = count("h").text().replace("STEP", "1mm");
     losses(&Source::new("sample.fcad", near));
 }
+
+#[test]
+fn ridges_and_first_layers() {
+    for solid in [
+        "thread_ridge(radius: 10mm, pitch: h / 13, height: 6mm, inward: true, hand: .Left)?",
+        "thread_ridge(radius: h / 4, pitch: 3mm, height: 6mm, depth: 1mm, crest: 0.3mm)?",
+        "circle(radius: h / 10)?.extrude(printer.first_layer())?",
+    ] {
+        replay(&sample_part(solid), TALLER);
+    }
+}
+
+#[test]
+fn a_changing_count_of_sections_is_disclosed() {
+    let spring = include_str!("../../../models/ladder/spring-button.fcad")
+        .replace("14mm - 1.5mm * turns", "stop - 1.5mm * turns");
+    losses(&Source::new("spring.fcad", spring));
+}

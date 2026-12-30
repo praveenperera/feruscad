@@ -410,6 +410,7 @@ impl super::PlannedPart {
         for (_, w) in self.recipes() {
             w.check(p)?;
         }
+        self.check_split()?;
         self.manufacturing.check(self, p)?;
         if let Some(settings) = &self.print_settings {
             settings.check(self.name.as_str(), p)?;
