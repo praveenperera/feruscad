@@ -27,15 +27,20 @@ export function boardOf(config, plan) {
     cuts: plan.cuts,
     space: isGrid ? binSpace(config) : traySpace(config, trays),
     step: isGrid ? 1 : units(1),
-    homeless: plan.unplaced + plan.conflicts.length,
+    homeless: homelessIn(plan.unplaced, spots),
   };
+}
+
+/** How many objects have no place, with the ones of a stuck bin */
+function homelessIn(unplaced, spots) {
+  return spots.filter((spot) => !spot.hasRoom).reduce((sum, { count }) => sum + count, unplaced);
 }
 
 const keyOf = ({ object, x, y, w, d }) => [object.index, x, y, w, d].join();
 export const isSameSpot = (a, b) => a.object.index === b.object.index && a.x === b.x && a.y === b.y;
 
-function asKept({ isGrid }, { object, count, x, y, w, d, isTurned, keeps }) {
-  return { object: object.index, count, x, y, isTurned, keeps, size: isGrid || keeps === "size" ? { w, d } : null };
+function asKept({ isGrid }, { object, count, x, y, keeps, asked }) {
+  return { object: object.index, count, x, y, isTurned: asked.isTurned, keeps, size: isGrid || keeps === "size" ? asked.size : null };
 }
 
 /** Placing something by hand locks it, which nobody asked for in words */
@@ -46,11 +51,11 @@ function lockWords(changes) {
 }
 
 /** The board with some spots or cuts changed, unless that leaves more objects without a place */
-function attempt(board, changes, text, cuts = board.cuts) {
-  const { config, spots, waiting, homeless } = board;
+function attempt(board, changes, text, { cuts = board.cuts, mostHomeless = board.homeless } = {}) {
+  const { config, spots, waiting } = board;
   const kept = (all) => [...all.map((spot) => asKept(board, spot)), ...waiting];
   const made = tryLayout({ ...config, arrangement: { cuts, spots: kept(spots.map((spot) => changes.get(spot) ?? spot)) } });
-  if (made.unplaced + made.spots.filter((spot) => !spot.hasRoom).length > homeless) return NO_ROOM;
+  if (homelessIn(made.unplaced, made.spots) > mostHomeless) return NO_ROOM;
   const placed = [...changes.values()].map((asked) => made.spots.find((spot) => isSameSpot(spot, asked)));
   if ([...changes.values()].some((asked, at) => isLocked(asked) && !placed[at]?.hasRoom)) return NO_ROOM;
   const before = new Set([...spots, ...changes.values()].map(keyOf));
@@ -81,6 +86,13 @@ const isClear = (board, box, ignored) => board.space.inRoom(box) !== null
   && board.spots.every((other) => ignored.includes(other) || !meets(board, box, other));
 const locked = (spot) => ({ ...spot, keeps: spot.keeps === "size" ? "size" : "spot" });
 
+/** A spot in another box. Only a new size or a turn replaces what somebody asked for before */
+function inBox(spot, box) {
+  const next = { ...spot, ...box };
+  const isSameShape = next.w === spot.w && next.d === spot.d && next.isTurned === spot.isTurned;
+  return isSameShape ? next : { ...next, asked: { isTurned: next.isTurned, size: { w: next.w, d: next.d } } };
+}
+
 const hasPoint = (box, { x, y }) => x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.d;
 export const spotAt = (board, point) => board.spots.find((spot) => hasPoint(spot, point)) ?? null;
 
@@ -98,6 +110,8 @@ function bounds({ space }, at, { w, d }) {
 }
 
 const within = (value, [least, most]) => Math.min(most, Math.max(least, value));
+/** The nearest place on a whole step, for what comes from a pointer */
+const onStep = ({ step }, value, range) => within(Math.round(value / step) * step, range);
 
 /** Places along one side where a box lines up with a wall or with another compartment */
 function linesFor(board, at, side, size, ignored, [least, most]) {
@@ -114,7 +128,7 @@ function linesFor(board, at, side, size, ignored, [least, most]) {
 function nearestClear(board, at, size, wanted, ignored, reach = Infinity) {
   const room = bounds(board, at, size);
   if (!room) return null;
-  const near = (side) => [...linesFor(board, at, side, size, ignored, room[side]), within(wanted[side], room[side])]
+  const near = (side) => [...linesFor(board, at, side, size, ignored, room[side]), onStep(board, wanted[side], room[side])]
     .filter((line) => Math.abs(line - wanted[side]) <= reach);
   const ys = near("y");
   return near("x").flatMap((x) => ys.map((y) => ({ x, y, far: Math.hypot(x - wanted.x, y - wanted.y) })))
@@ -128,7 +142,7 @@ function snapped(board, at, size, wanted, ignored, snap) {
   const room = bounds(board, at, size);
   if (!room) return null;
   const along = (side) => {
-    const own = within(Math.round(wanted[side] / board.step) * board.step, room[side]);
+    const own = onStep(board, wanted[side], room[side]);
     const line = linesFor(board, at, side, size, ignored, room[side])
       .reduce((best, each) => (Math.abs(each - wanted[side]) < Math.abs(best - wanted[side]) ? each : best), Infinity);
     return Math.abs(line - wanted[side]) <= snap ? line : own;
@@ -139,12 +153,12 @@ function snapped(board, at, size, wanted, ignored, snap) {
 /** At a box that others are in the way of. The ones that are not locked find another place */
 function makeRoom(board, spot, box, text) {
   const isBlocked = board.space.inRoom(box) === null || board.spots.some((other) => other !== spot && isLocked(other) && meets(board, box, other));
-  return isBlocked ? NO_ROOM : attempt(board, new Map([[spot, locked({ ...spot, ...box })]]), text);
+  return isBlocked ? NO_ROOM : attempt(board, new Map([[spot, locked(inBox(spot, box))]]), text);
 }
 
 const move = (board, spot, box, text = "Moved.") => (box.x === spot.x && box.y === spot.y && box.w === spot.w && box.d === spot.d
   ? NO_CHANGE
-  : attempt(board, new Map([[spot, locked({ ...spot, ...box })]]), text));
+  : attempt(board, new Map([[spot, locked(inBox(spot, box))]]), text));
 
 const firstOf = (choices, run) => {
   for (const choice of choices) {
@@ -181,7 +195,7 @@ export function swap(board, spot, other) {
     .filter(([a, b]) => !meets(board, a, b) && (a.x !== spot.x || a.y !== spot.y) && (b.x !== other.x || b.y !== other.y))
     .sort(([a, b], [c, d]) => (a.turns + b.turns) - (c.turns + d.turns));
   const trade = ([{ turns: _, ...a }, { turns: __, ...b }]) =>
-    attempt(board, new Map([[spot, locked({ ...spot, ...a })], [other, locked({ ...other, ...b })]]), `Swapped with ${other.object.name}.`);
+    attempt(board, new Map([[spot, locked(inBox(spot, a))], [other, locked(inBox(other, b))]]), `Swapped with ${other.object.name}.`);
   const both = [spot, other];
   const clean = pairs.find(([a, b]) => isClear(board, a, both) && isClear(board, b, both));
   if (clean) return trade(clean);
@@ -210,7 +224,7 @@ export function drop(board, spot, wanted, point, { snap, reach }) {
 /** One step with a key. Into a neighbor it trades places */
 export function nudge(board, spot, { x, y }, steps, { maySwap }) {
   const side = SIDES[x > 0 ? "right" : x < 0 ? "left" : y > 0 ? "back" : "front"];
-  const free = spot.hasRoom ? Math.abs(limitOf(board, spot, side) - (side.way > 0 ? spot[side.axis] + spot[side.length] : spot[side.axis])) : Infinity;
+  const free = spot.hasRoom ? Math.abs(limitOf(board, spot, side) - edgeOfSide(spot, side)) : Infinity;
   if (free > 0) return move(board, spot, { ...sizeOf(spot), x: spot.x, y: spot.y, [side.axis]: spot[side.axis] + side.way * Math.min(free, steps * board.step) });
   if (!maySwap) return NO_CHANGE;
   const ahead = { ...spot, [side.axis]: spot[side.axis] + side.way * board.step };
@@ -231,9 +245,11 @@ export function rotate(board, spot) {
   return made.ok ? made : refused("No room to turn it here.");
 }
 
+/** An unlock always works, even if the design does not fit */
 export function setLock(board, spot, isOn) {
-  const next = isOn ? locked(spot) : { ...spot, keeps: "nothing" };
-  return attempt(board, new Map([[spot, next]]), isOn ? "Locked. It stays here when other things change." : "Unlocked.");
+  return isOn
+    ? attempt(board, new Map([[spot, locked(spot)]]), "Locked. It stays here when other things change.")
+    : attempt(board, new Map([[spot, { ...spot, keeps: "nothing" }]]), "Unlocked.", { mostHomeless: Infinity });
 }
 
 /** The trays that a compartment can move to, with the empty ones that do not print */
@@ -302,20 +318,25 @@ function resized(board, spot, box, length) {
   const keeps = fitted.w === box.w && fitted.d === box.d ? "spot" : "size";
   const { size, number } = measure(board.config.unit);
   const text = board.isGrid ? `${box.w} × ${box.d} units.` : `${size(box.w, box.d)}.`;
-  const made = attempt(board, new Map([[spot, { ...spot, ...box, keeps }]]), text);
+  const made = attempt(board, new Map([[spot, { ...inBox(spot, box), keeps }]]), text);
   return made.ok || board.isGrid ? made : refused(`No room for ${number(box[length])}.`);
 }
 
-/** Pulls one side of a compartment to `to`, as far as it can go */
+/** Where one side of a compartment is */
+export const edgeOfSide = (spot, { axis, length, way }) => (way > 0 ? spot[axis] + spot[length] : spot[axis]);
+
+/** Pulls one side of a compartment to `to`, as far as it can go. It snaps only to what lies ahead */
 export function pullSide(board, spot, name, to, { snap }) {
   const side = SIDES[name];
   const { axis, length, way } = side;
+  const from = edgeOfSide(spot, side);
+  if (to === from) return NO_CHANGE;
   const range = sizeRange(board, spot, length);
   const limit = limitOf(board, spot, side);
   const [start, end] = [spot[axis], spot[axis] + spot[length]];
   const still = way > 0 ? start : end;
   const least = still + way * range.min;
-  const goal = [limit, least].find((edge) => Math.abs(edge - to) <= snap) ?? still + way * Math.round(((to - still) * way) / board.step) * board.step;
+  const goal = [limit, least].find((edge) => (edge - from) * (to - from) > 0 && Math.abs(edge - to) <= snap) ?? still + way * Math.round(((to - still) * way) / board.step) * board.step;
   const [near, far] = [least, still + way * Math.min(range.max, Math.abs(limit - still))].sort((a, b) => a - b);
   let edge = within(goal, [near, far]);
   while (board.isGrid && edge !== least && !holds(board, spot, { ...sizeOf(spot), [length]: Math.abs(edge - still) })) edge -= way;
@@ -344,9 +365,9 @@ export const rangeOfCut = (board, { axis, at }) => cutRange({ cuts: board.cuts, 
 
 export function moveCut(board, { axis, at }, to) {
   const { now, min, max } = rangeOfCut(board, { axis, at });
-  const edge = within(Math.round(to / board.step) * board.step, [min, max]);
+  const edge = to === now ? now : onStep(board, to, [min, max]);
   if (edge === now) return NO_CHANGE;
   const cuts = { ...board.cuts, [axis]: board.cuts[axis].with(at, edge) };
-  const made = attempt(board, new Map(), "Split moved.", cuts);
+  const made = attempt(board, new Map(), "Split moved.", { cuts });
   return made.ok && made.arrangement.cuts[axis][at] !== edge ? NO_ROOM : made;
 }

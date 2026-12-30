@@ -243,12 +243,13 @@ function putBack(spots, objects, space) {
     const object = byIndex.get(spot.object);
     const { shape, box } = space.boxAt(object, spot);
     const { count, keeps } = spot;
+    const asked = { isTurned: spot.isTurned, size: spot.size };
     const own = space.inRoom(box);
     if (own && shape.cols > 0 && !taken.some((other) => other.at === own.at && isOver(other, own))) {
-      placed.push({ ...own, piece: { object, count }, shape, keeps });
+      placed.push({ ...own, piece: { object, count }, shape, keeps, asked });
       taken.push(own);
     } else if (isLocked(spot)) {
-      conflicts.push({ object, count, keeps, isTurned: shape.isTurned, box });
+      conflicts.push({ object, count, keeps, asked, isTurned: shape.isTurned, box });
       taken.push(...space.rooms.map((_, at) => space.within(at, box)));
     }
   }
@@ -266,11 +267,9 @@ function fillBeside(spots, objects, space, shapesOf, options) {
 
 /** Everything stays where it is while the rest fits beside it. Otherwise only the locked spots stay */
 function fillArranged({ spots }, objects, space, shapesOf, options) {
-  const quantities = new Map(objects.map((object) => [object.index, object.quantity]));
-  const wanted = wantedSpots(spots, (index) => quantities.get(index) ?? 0);
-  const beside = fillBeside(wanted, objects, space, shapesOf, options);
+  const beside = fillBeside(spots, objects, space, shapesOf, options);
   if (beside.left.length === 0) return { ...beside, hasMoved: false };
-  const again = fillBeside(wanted.filter(isLocked), objects, space, shapesOf, options);
+  const again = fillBeside(spots.filter(isLocked), objects, space, shapesOf, options);
   return again.left.length === 0 ? { ...again, hasMoved: true } : { ...beside, hasMoved: false };
 }
 
@@ -337,7 +336,7 @@ function traysOf({ widths, depths }, origin) {
 
 const NOT_KEPT = "nothing";
 
-function slotsOf({ shape, piece, keeps = NOT_KEPT }, corner, wall) {
+function slotsOf({ shape, piece, keeps = NOT_KEPT, asked = null }, corner, wall) {
   return Array.from({ length: shape.cols * shape.rows }, (_, i) => ({
     left: corner.left + (i % shape.cols) * (shape.cell.w + wall),
     front: corner.front + Math.floor(i / shape.cols) * (shape.cell.d + wall),
@@ -346,6 +345,7 @@ function slotsOf({ shape, piece, keeps = NOT_KEPT }, corner, wall) {
     object: i < piece.count ? piece.object : null,
     isTurned: shape.isTurned,
     keeps,
+    asked,
   }));
 }
 
@@ -366,6 +366,7 @@ function sparesIn(free, tray, wall) {
       object: null,
       isTurned: false,
       keeps: NOT_KEPT,
+      asked: null,
     });
     rooms = takeRoom(rooms, room);
   }
@@ -463,24 +464,31 @@ function edgesAround(spans, total, most) {
   return edges;
 }
 
-/** New trays for an arrangement whose own ones no longer fit, around the locked compartments if there is a way */
-function cutAgain(arrangement, config, objects, needs) {
+/** Ways to split the drawer again when an arrangement can no longer have its own trays, the usual ones first */
+function splitsFor(arrangement, config, objects, needs) {
   const { drawer, wall } = config;
   const bed = bedFor(config);
   const byIndex = new Map(objects.map((object) => [object.index, object]));
-  const boxes = arrangement.spots.filter((spot) => isLocked(spot) && byIndex.has(spot.object))
+  const boxes = arrangement.spots.filter(isLocked)
     .map((spot) => traySpace(config, []).boxAt(byIndex.get(spot.object), spot).box);
-  const holdsAll = (grid) => {
-    const { inRoom } = traySpace(config, traysOf(grid, DRAWER_GAP));
-    return boxes.every((box) => inRoom(box));
-  };
-  const grids = trayGrids(outerRoom(config), bed, needs);
   const around = [bed, turned(bed)].flatMap((most) => {
     const x = edgesAround(boxes.map((box) => [box.x - wall, box.x + box.w + wall]), drawer.width, most.w);
     const y = edgesAround(boxes.map((box) => [box.y - wall, box.y + box.d + wall]), drawer.depth, most.d);
     return x && y ? [traysAt({ x, y }, config)].filter(Boolean) : [];
   });
-  return [...grids, ...around].find(holdsAll) ?? grids[0];
+  return [...trayGrids(outerRoom(config), bed, needs), ...around];
+}
+
+/** The first try that places everything, or the one that costs the fewest locks and then the fewest objects */
+function firstWhole(choices, run) {
+  let best = null;
+  for (const choice of choices) {
+    const made = run(choice);
+    const [locks, objects] = [made.conflicts.length, missing(made)];
+    if (locks + objects === 0) return made;
+    if (!best || locks < best.locks || (locks === best.locks && objects < best.objects)) best = { made, locks, objects };
+  }
+  return best.made;
 }
 
 function layOutTrays(config, objects, options) {
@@ -500,9 +508,11 @@ function layOutTrays(config, objects, options) {
   };
   const packBeside = () => {
     const own = traysAt(arrangement.cuts, config);
-    const set = setOf(own ?? cutAgain(arrangement, config, objects, needs));
-    const made = fillArranged(arrangement, objects, traySpace(config, set.trays), shapesOf, options);
-    return { ...set, ...made, placed: inOrder(made.placed), hasNewCuts: own === null };
+    const made = firstWhole(own ? [own] : splitsFor(arrangement, config, objects, needs), (grid) => {
+      const set = setOf(grid);
+      return { ...set, ...fillArranged(arrangement, objects, traySpace(config, set.trays), shapesOf, options) };
+    });
+    return { ...made, placed: inOrder(made.placed), hasNewCuts: own === null };
   };
   const { grid, trays, placed, left, free, ...found } = arrangement ? packBeside() : packAll();
   const parts = trays.map((tray, at) => {
@@ -906,8 +916,15 @@ const countOf = (pieces) => {
   return counts;
 };
 
+/** The arrangement with only the spots that the objects still ask for, so no old one has a say in the layout */
+function arrangementFor({ arrangement }, objects) {
+  if (!arrangement) return null;
+  const quantities = new Map(objects.map((object) => [object.index, object.quantity]));
+  return { ...arrangement, spots: wantedSpots(arrangement.spots, (index) => quantities.get(index) ?? 0) };
+}
+
 const layOut = (config, objects, options) =>
-  (config.mode === "grid" ? layOutBins : layOutTrays)(config, objects, options);
+  (config.mode === "grid" ? layOutBins : layOutTrays)({ ...config, arrangement: arrangementFor(config, objects) }, objects, options);
 
 /** How much of an arrangement works out: every compartment that an edit moved, and what has no place */
 export function tryLayout(config) {
@@ -916,18 +933,22 @@ export function tryLayout(config) {
   return { spots: spotsOf({ mode: config.mode, parts, conflicts }), cuts, unplaced: missing({ left }) };
 }
 
-/** Every compartment with an object, or every bin, as a spot of an arrangement with its box and its tray */
+/**
+ * Every compartment with an object, or every bin, as a spot of an arrangement with its box. `asked` is how the
+ * arrangement wants it to lie, which can differ from what the printer, the drawer or the object allow for now
+ */
 export function spotsOf({ mode, parts, conflicts }) {
+  const asShown = ({ w, d, isTurned }) => ({ isTurned, size: { w, d } });
   const placed = parts.flatMap((part) => {
     const own = part.pockets.filter((pocket) => pocket.object);
     if (mode === "grid") {
       const { cells: { x, y, across, back } } = part;
-      const { object, isTurned, keeps } = own[0];
-      return [{ object, count: own.length, x, y, w: across, d: back, isTurned, keeps, hasRoom: true }];
+      const { object, isTurned, keeps, asked } = own[0];
+      return [{ object, count: own.length, x, y, w: across, d: back, isTurned, keeps, asked, hasRoom: true }];
     }
-    return own.map(({ object, left, front, width, depth, isTurned, keeps }) =>
-      ({ object, count: 1, x: left, y: front, w: width, d: depth, isTurned, keeps, hasRoom: true }));
-  });
+    return own.map(({ object, left, front, width, depth, isTurned, keeps, asked }) =>
+      ({ object, count: 1, x: left, y: front, w: width, d: depth, isTurned, keeps, asked, hasRoom: true }));
+  }).map((spot) => ({ ...spot, asked: spot.asked ?? asShown(spot) }));
   return [...placed, ...conflicts.map(({ box, ...own }) => ({ ...own, ...box, hasRoom: false }))];
 }
 

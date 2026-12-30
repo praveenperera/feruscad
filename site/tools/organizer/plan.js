@@ -167,7 +167,7 @@ function nameIn(own, object, aside = 6) {
 function spotNode(spot, at, own, { isSelected, title, name }) {
   const node = svg("g", {
     class: `plan-spot${isLocked(spot) ? " is-locked" : ""}${spot.hasRoom ? "" : " is-stuck"}`,
-    "data-spot": String(at), role: "button", tabindex: "0", "aria-label": name, "aria-pressed": String(isSelected),
+    "data-spot": String(at), "data-of": String(spot.object.id), role: "button", tabindex: "0", "aria-label": name, "aria-pressed": String(isSelected),
   }, svg("title", {}, title), svg("rect", { x: own.x, y: own.y, width: own.w, height: own.h, rx: 3 }));
   if (!spot.hasRoom) node.append(nameIn(own, spot.object, 28));
   if (isLocked(spot) && Math.min(own.w, own.h) >= 18) {
@@ -225,12 +225,19 @@ export function drawDrag({ live, box }, { held = null, goal = null, others = [],
   live.replaceChildren(...nodes);
 }
 
-/** What had the focus in the drawing before, so the keys still work on it after */
+/** What had the focus in the drawing before, so the keys still work on it after. If it is gone, the next best has it */
 function focusIn(host) {
   const own = document.activeElement?.closest("[data-spot], [data-cut]");
   if (!own || !host.contains(own)) return () => {};
-  const { cut } = own.dataset;
-  return () => host.querySelector(cut ? `[data-cut="${cut}"]` : ".plan-spot[aria-pressed=true]")?.focus({ preventScroll: true });
+  const { cut, spot, of } = own.dataset;
+  const isSelected = own.getAttribute("aria-pressed") === "true";
+  const choices = [
+    ...(cut ? [`[data-cut="${cut}"]`] : []),
+    ...(isSelected ? [".plan-spot[aria-pressed=true]"] : []),
+    ...(spot ? [`[data-spot="${spot}"][data-of="${of}"]`, `[data-of="${of}"]`] : []),
+    ".plan-spot",
+  ];
+  return () => choices.map((choice) => host.querySelector(choice)).find(Boolean)?.focus({ preventScroll: true });
 }
 
 /**

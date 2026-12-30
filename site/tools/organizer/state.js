@@ -210,12 +210,23 @@ export function presetOf(form) {
 
 /* ---- what the browser keeps. It can refuse, as in a private window, and then the page works without */
 
+/** The form with both of its layouts by hand. The one out of sight takes a second line, as a link of its own */
+export function keptText(form) {
+  const other = { exact: "grid", grid: "exact" }[form.mode];
+  return [encodeForm(form), ...(form.arranged[other] ? [encodeForm({ ...form, mode: other })] : [])].join("\n");
+}
+
+function readKept(text) {
+  const [form, other] = text.split("\n").map(decodeForm);
+  return form && other ? { ...form, arranged: { ...form.arranged, [other.mode]: other.arranged[other.mode] } } : form;
+}
+
 const KEYS = { current: "feruscad.organizer.design", replaced: "feruscad.organizer.replaced" };
 
 function kept(key) {
   try {
     const text = localStorage.getItem(key);
-    return text === null ? null : decodeForm(text);
+    return text === null ? null : readKept(text);
   } catch {
     return null;
   }
@@ -225,8 +236,8 @@ export const loadKept = () => ({ current: kept(KEYS.current), replaced: kept(KEY
 
 export function keep({ current, replaced }) {
   try {
-    localStorage.setItem(KEYS.current, encodeForm(current));
-    if (replaced) localStorage.setItem(KEYS.replaced, encodeForm(replaced));
+    localStorage.setItem(KEYS.current, keptText(current));
+    if (replaced) localStorage.setItem(KEYS.replaced, keptText(replaced));
     else localStorage.removeItem(KEYS.replaced);
   } catch {
     // the link in the address bar still has everything

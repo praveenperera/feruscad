@@ -10,7 +10,7 @@ import { fcadSource } from "./fcad.js";
 import { planLayout } from "./layout.js";
 import { drawLegend, drawPlan, marginText, tintOf } from "./plan.js";
 import { promptFor } from "./prompt.js";
-import { START_STATE, encodeForm, keep, loadKept, presetOf, readHash } from "./state.js";
+import { START_STATE, encodeForm, keep, keptText, loadKept, presetOf, readHash } from "./state.js";
 import { createViewer } from "./viewer.js";
 
 const BUILD_DELAY_MS = 120;
@@ -203,9 +203,10 @@ function drawStart() {
   byId("undo").hidden = replaced === null;
 }
 
-/** Shows another form, and keeps the one on screen if somebody made it */
+/** Shows another form, and keeps the one on screen if somebody made it, or changed its other layout by hand */
 function replaceForm(next) {
-  if (presetOf(form) === null && encodeForm(form) !== encodeForm(next)) replaced = form;
+  const isOwn = presetOf(form) === null || Object.values(form.arranged).some(Boolean);
+  if (isOwn && keptText(form) !== keptText(next)) replaced = form;
   form = withIds(next);
   histories = { exact: emptyHistory(), grid: emptyHistory() };
   drawForm();
@@ -221,6 +222,11 @@ function drawAddress() {
   const { current } = loadKept();
   const isBare = state === START_STATE && (current === null || encodeForm(current) === START_STATE);
   history.replaceState(null, "", isBare ? location.pathname + location.search : `#${state}`);
+}
+
+/** A link has only the layout that was on screen. If the rest is the same too, the page keeps the other layout as well */
+function openLink(next) {
+  if (encodeForm(form) !== encodeForm(next)) replaceForm(next);
 }
 
 function keepNow() {
@@ -793,7 +799,7 @@ addEventListener("hashchange", () => {
   const asked = readHash(location.hash);
   if (asked.kind === "design") {
     keepNow();
-    replaceForm(asked.form);
+    openLink(asked.form);
     drawAddress();
     showLinkNote("");
     drawStart();
@@ -809,7 +815,7 @@ function start() {
   const own = loadKept();
   replaced = own.replaced;
   if (own.current) form = withIds(own.current);
-  if (asked.kind === "design") replaceForm(asked.form);
+  if (asked.kind === "design") openLink(asked.form);
   if (asked.kind === "broken") {
     replaceForm(formFor(PRESETS[0]));
     showLinkNote("This link is incomplete, so you see the default drawer.");

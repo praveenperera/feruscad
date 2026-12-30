@@ -1,7 +1,7 @@
 import { isLocked } from "./arrangement.js";
 import { entryText, measure, readCount, readLengthText } from "./config.js";
 import {
-  SIDES, canRotate, drop, isSameSpot, moveCut, moveToTray, nudge, pullSide, rotate, setLock, setSize, sizeRange, spotAt, trayChoices, trayOf,
+  SIDES, canRotate, drop, edgeOfSide, moveCut, moveToTray, nudge, pullSide, rotate, setLock, setSize, sizeRange, spotAt, trayChoices, trayOf,
 } from "./edits.js";
 import { drawDrag, tintOf } from "./plan.js";
 
@@ -25,7 +25,7 @@ export function createEditor({ onChange, redraw }) {
   let selected = null;
   /* one of
    *   idle
-   *   pressed   a pointer is down on `target`, and has not moved yet
+   *   pressed   a pointer is down on `target`, and has not moved far enough yet
    *   dragging  `made` is what letting go would do */
   let hold = { kind: "idle" };
   let hasTakenClick = false;
@@ -91,18 +91,27 @@ export function createEditor({ onChange, redraw }) {
   function targetOf(event, point) {
     const node = event.target.closest?.("[data-side], [data-cut], [data-spot]");
     if (!node) return null;
-    if (node.dataset.side) return { kind: "side", side: node.dataset.side, spot: selected };
-    if (node.dataset.cut) return { kind: "cut", cut: { axis: node.dataset.cut[0], at: Number(node.dataset.cut.slice(1)) } };
+    if (node.dataset.side) {
+      const side = SIDES[node.dataset.side];
+      return { kind: "side", side: node.dataset.side, spot: selected, axis: side.axis, edge: edgeOfSide(selected, side), start: point };
+    }
+    if (node.dataset.cut) {
+      const [axis, at] = [node.dataset.cut[0], Number(node.dataset.cut.slice(1))];
+      return { kind: "cut", cut: { axis, at }, axis, edge: board.cuts[axis][at], start: point };
+    }
     const spot = board.spots[Number(node.dataset.spot)];
     return { kind: "spot", spot, from: { x: point.x - spot.x, y: point.y - spot.y } };
   }
 
+  /** Where the edge in hand goes. The pointer may hold it from some way off, so only how far it moves counts */
+  const edgeAt = ({ axis, edge, start }, point) => edge + (point[axis] - start[axis]);
+
   function makeOf({ target }, point) {
     const snap = SNAP / view.pixels;
     if (target.kind === "side") {
-      return pullSide(board, target.spot, target.side, point[SIDES[target.side].axis], { snap });
+      return pullSide(board, target.spot, target.side, edgeAt(target, point), { snap });
     }
-    if (target.kind === "cut") return moveCut(board, target.cut, point[target.cut.axis]);
+    if (target.kind === "cut") return moveCut(board, target.cut, edgeAt(target, point));
     const wanted = { x: point.x - target.from.x, y: point.y - target.from.y };
     return drop(board, target.spot, wanted, point, { snap, reach: REACH / view.pixels });
   }
@@ -149,10 +158,15 @@ export function createEditor({ onChange, redraw }) {
     view?.live.replaceChildren();
   }
 
+  const distance = (point) => ({ x: point.at.x - hold.start.x, y: point.at.y - hold.start.y });
+  const isClick = (point) => Math.hypot(distance(point).x, distance(point).y) < LEAST_DRAG;
+
   function follow(event) {
     const point = view.point(event);
     if (hold.kind === "pressed") {
-      if (Math.hypot(point.at.x - hold.start.x, point.at.y - hold.start.y) < LEAST_DRAG) return;
+      const { axis } = hold.target;
+      // a side and a split only go one way
+      if (axis ? Math.abs(distance(point)[axis]) < LEAST_DRAG : isClick(point)) return;
       say("");
       hold = { kind: "dragging", target: hold.target, pointer: hold.pointer, point, made: null, frame: 0 };
     }
@@ -187,12 +201,14 @@ export function createEditor({ onChange, redraw }) {
     const { kind, target } = hold;
     const point = view.point(event);
     const made = kind === "dragging" ? makeOf(hold, point) : null;
+    const hasClicked = kind === "pressed" && isClick(point);
     letGo();
     if (made) {
       if (target.kind === "spot") selected = target.spot;
       apply(made);
       if (!made.ok) redraw();
-    } else if (target.kind === "spot") select(target.spot, { hasFocus: true });
+    } else if (!hasClicked) return;
+    else if (target.kind === "spot") select(target.spot, { hasFocus: true });
     else if (target.kind === "side") select(spotAt(board, point) ?? selected, { hasFocus: true });
   });
   host.addEventListener("pointercancel", letGo);
@@ -235,11 +251,7 @@ export function createEditor({ onChange, redraw }) {
     const spot = board.spots[Number(node.dataset.spot)];
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      if (spot !== selected) select(spot, { hasFocus: true });
-      else {
-        select(null);
-        host.querySelector(`[data-spot="${node.dataset.spot}"]`)?.focus({ preventScroll: true });
-      }
+      select(spot === selected ? null : spot);
       return;
     }
     const way = ARROWS[event.key];
@@ -279,9 +291,10 @@ export function createEditor({ onChange, redraw }) {
 
   return {
     say,
-    /** The compartment that stays selected on another board */
+    /** The compartment that stays selected on another board, which is the nearest of its object if it moved */
     selectedOn(next) {
-      selected = selected && (next.spots.find((spot) => isSameSpot(spot, selected)) ?? null);
+      const far = (spot) => Math.hypot(spot.x - selected.x, spot.y - selected.y);
+      selected = selected && (next.spots.filter((spot) => spot.object.id === selected.object.id).sort((a, b) => far(a) - far(b))[0] ?? null);
       return selected;
     },
     show(next, drawing) {

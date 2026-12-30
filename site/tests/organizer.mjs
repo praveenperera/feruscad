@@ -456,6 +456,7 @@ function after(bench, made) {
   const { form } = bench;
   const next = benchFor({ ...form, arranged: { ...form.arranged, [form.mode]: simplest(bench.config, made.arrangement) } });
   assertSoundPlan(next, made.text);
+  assert.ok(decodeForm(encodeForm(next.form)), `${made.text} leaves a link that nobody can open: ${encodeForm(next.form)}`);
   return next;
 }
 const withRow = (bench, at, change) =>
@@ -658,6 +659,86 @@ passed("move, swap, turn, resize, undo and redo");
 }
 passed("trays, splits and bins by hand");
 
+/** A layout by hand as a link would bring it, with `[object, x, y, keeps, w, d, count]` for each spot */
+const arrangedBy = (mode, spots, cuts = mode === "grid" ? null : { x: [], y: [] }) => ({
+  ...noArrangement(),
+  [mode]: { cuts, spots: spots.map(([object, x, y, keeps, w = 0, d = 0, count = 1]) => ({ object, count, x, y, isTurned: false, keeps, size: w ? { w, d } : null })) },
+});
+{
+  // a pointer is rarely on a whole cell or hundredth of a millimeter, and a compartment always is
+  const objects = [object("Die", 30, 30, 20), object("Cube", 30, 30, 20)];
+  const grid = benchFor({ ...rawOf({ drawer: [214, 214, 50], mode: "grid", objects }), arranged: arrangedBy("grid", [[0, 1, 1, "spot", 1, 1], [1, 4, 4, "nothing", 1, 1]]) });
+  const dropped = after(grid, drop(grid.board, grid.spot("Cube"), { x: 1.2, y: 1.3 }, { x: 2.1, y: 1.5 }, { snap: 0.1, reach: 1 }));
+  assert.deepEqual([inPlace(dropped.spot("Die")), inPlace(dropped.spot("Cube"))], [[1, 1, 1, 1, "spot"], [1, 2, 1, 1, "spot"]]);
+  const exact = benchFor({ ...rawOf({ drawer: [214, 214, 50], objects }), arranged: arrangedBy("exact", [[0, units(80), units(80), "spot"], [1, units(150), units(150), "nothing"]]) });
+  const near = after(exact, drop(exact.board, exact.spot("Cube"), { x: 10733.37, y: 8712.61 }, { x: 11300.5, y: 8800.5 }, { snap: 10, reach: units(20) }));
+  assert.equal(near.spot("Cube").y, units(87), "beside the other one, on a whole millimeter");
+}
+{
+  // a stuck bin lets go whenever somebody asks, and here one of its four objects gets a place again
+  const objects = [object("Block", 36, 36, 20, 4), object("Cube", 36, 36, 20, 3)];
+  const form = { ...rawOf({ drawer: [130, 130, 50], mode: "grid", objects }), arranged: arrangedBy("grid", [[0, 1, 1, "spot", 2, 2, 4]]) };
+  assert.equal(benchFor(form).layout.fits, true);
+  const countOf = ({ board }, name) => board.spots.filter((own) => own.object.name === name && own.hasRoom).reduce((sum, own) => sum + own.count, 0);
+  const small = benchFor({ ...form, drawer: { width: 88, depth: 88, height: 50 } });
+  const stuck = small.spot("Block");
+  assert.deepEqual([stuck.hasRoom, stuck.count, countOf(small, "Cube")], [false, 4, 3]);
+  assert.equal(small.board.homeless, 4, "each object without a place counts");
+  const free = after(small, setLock(small.board, stuck, false));
+  assert.deepEqual([free.board.homeless, countOf(free, "Block"), countOf(free, "Cube")], [3, 1, 3]);
+}
+{
+  // a smaller printer gets the split that holds the lock and everything else
+  const objects = [object("Clip", 28, 28, 20), object("Ruler", 150, 20, 10, 1, false)];
+  const form = { ...rawOf({ drawer: [280, 100, 50], bed: "large-300", objects }), arranged: arrangedBy("exact", [[0, units(2.1), units(2.1), "spot"]]) };
+  assert.equal(benchFor(form).layout.plan.parts.length, 1);
+  const mini = benchFor({ ...form, bed: { id: "a1-mini" } });
+  assertSoundPlan(mini, "a long object on a smaller printer");
+  assert.equal(mini.layout.fits, true, JSON.stringify(mini.layout.problems));
+  assert.deepEqual(inPlace(mini.spot("Clip")), [units(2.1), units(2.1), units(30), units(30), "spot"]);
+  assert.equal(mini.layout.plan.parts[0].width, units(155.2));
+}
+{
+  // a lock that the quantity took away has no say in the new split, before or after a reload
+  const form = { ...rawOf({ drawer: [250, 100, 50], objects: [object("Tin", 48, 48, 20, 2)] }),
+    arranged: arrangedBy("exact", [[0, units(90), units(20), "spot"], [0, units(190), units(20), "spot"]]) };
+  assert.equal(benchFor(form).layout.fits, true);
+  const one = benchFor({ ...form, drawer: { width: 195, depth: 100, height: 50 }, bed: { id: "a1-mini" }, objects: [{ ...form.objects[0], quantity: 1 }] });
+  assert.equal(one.layout.fits, true, JSON.stringify(one.layout.problems));
+  assert.deepEqual(inPlace(one.spot("Tin")), [units(90), units(20), units(50), units(50), "spot"]);
+  const again = benchFor({ ...decodeForm(encodeForm(one.form)), objects: one.form.objects });
+  assert.deepEqual(again.layout.plan.cuts, one.layout.plan.cuts);
+}
+{
+  // a size by hand that does not work for now comes back, whatever else somebody changes meanwhile
+  const objects = [object("Pin", 30, 30, 20), object("Cube", 30, 30, 20)];
+  const wide = benchFor({ ...rawOf({ drawer: [260, 130, 50], mode: "grid", objects }), arranged: arrangedBy("grid", [[0, 0, 0, "size", 5, 1], [1, 0, 2, "nothing", 1, 1]]) });
+  assert.deepEqual(inPlace(wide.spot("Pin")), [0, 0, 5, 1, "size"]);
+  const mini = benchFor({ ...wide.form, bed: { id: "a1-mini" } });
+  assert.deepEqual(inPlace(mini.spot("Pin")), [0, 0, 1, 1, "size"]);
+  const locked = after(mini, setLock(mini.board, mini.spot("Cube"), true));
+  const back = benchFor({ ...locked.form, bed: { id: "x1c" } });
+  assert.deepEqual([inPlace(back.spot("Pin")), back.spot("Cube").keeps], [[0, 0, 5, 1, "size"], "spot"]);
+  assert.match(fcadSource(back.layout.plan), /209\.5mm/);
+  const resized = after(mini, setSize(mini.board, mini.spot("Pin"), "w", 2));
+  assert.deepEqual(inPlace(benchFor({ ...resized.form, bed: { id: "x1c" } }).spot("Pin")), [0, 0, 2, 1, "size"], "a new size by hand replaces it");
+
+  const exact = benchFor({ ...rawOf({ drawer: [250, 130, 50], objects }), arranged: arrangedBy("exact", [[0, units(2.1), units(2.1), "size", units(80), units(40)], [1, units(150), units(60), "nothing"]]) });
+  const grown = withRow(exact, 0, { length: 98 });
+  assert.deepEqual(inPlace(grown.spot("Pin")).slice(2), [units(100), units(40), "size"]);
+  const other = after(grown, setLock(grown.board, grown.spot("Cube"), true));
+  assert.deepEqual(inPlace(withRow(other, 0, { length: 30 }).spot("Pin")).slice(2), [units(80), units(40), "size"]);
+}
+passed("layouts by hand through other printers, drawers and quantities");
+{
+  // a side goes as far as the pointer does, and one that comes back to its start changes nothing
+  const bench = benchFor({ ...rawOf({ drawer: [250, 130, 50], objects: [object("Pin", 30, 30, 20)] }), arranged: arrangedBy("exact", [[0, units(100), units(40), "size", units(60.5), units(40)]]) });
+  const own = bench.spot("Pin");
+  const edge = own.x + own.w;
+  assert.deepEqual([own.w, pullSide(bench.board, own, "right", edge, NEAR).ok], [units(60.5), false]);
+  assert.equal(after(bench, pullSide(bench.board, own, "right", edge + units(10), NEAR)).spot("Pin").w, units(71));
+}
+
 /** Random changes by hand, the ones that work one after the other */
 function shuffled(form, random, steps) {
   let bench = benchFor(form);
@@ -667,9 +748,9 @@ function shuffled(form, random, steps) {
     const own = board.spots[random(0, board.spots.length - 1)];
     const point = { x: units(random(0, form.drawer.width)), y: units(random(0, form.drawer.depth)) };
     if (board.isGrid) {
-      point.x = random(0, board.space.rooms[0].w);
-      point.y = random(0, board.space.rooms[0].d);
-    }
+      point.x = random(0, board.space.rooms[0].w, 0.13);
+      point.y = random(0, board.space.rooms[0].d, 0.13);
+    } else point.x += random(0, 1, 0.13);
     const made = [
       () => dropAt(bench, own, point),
       () => dropAt(bench, own, point),
@@ -1995,6 +2076,108 @@ check("a lock and an unlock leave the start design alone", async () => {
   assert.equal(await page.locator("#prompt").textContent(), prompt);
   await assertStarter(page, "organizer");
   assert.equal(await page.locator("#presets [aria-pressed=true]").textContent(), "Desk");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("both ways to lay out keep their changes in the browser", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  const lockedOnes = () => page.locator("#plan .is-locked").evaluateAll((all) => all.map((own) => own.getAttribute("aria-label").split(",")[0]));
+  await select(page, "kitchen");
+  await spotOn(page, "Forks").click();
+  await page.click("#spot-lock");
+  await page.click('input[name="mode"][value="grid"]');
+  await addressIs(page, "layout=grid");
+  assert.match(await hashOf(page), /^v=1&/, "a link has only the layout on screen");
+  await page.reload();
+  assert.deepEqual(await lockedOnes(), []);
+  await spotOn(page, "Knives").click();
+  await page.click("#spot-lock");
+  await addressIs(page, "v=2");
+  await page.reload();
+  assert.deepEqual(await lockedOnes(), ["Knives"]);
+  await page.click('input[name="mode"][value="exact"]');
+  assert.deepEqual(await lockedOnes(), ["Forks"], "it is there again after two reloads");
+  await addressIs(page, "layout=exact");
+  await page.goto(`${ORIGIN}/tools/`);
+  await page.goto(`${ORIGIN}/tools/organizer/`);
+  await page.click('input[name="mode"][value="grid"]');
+  assert.deepEqual(await lockedOnes(), ["Knives"], "and without the link");
+
+  // a preset that takes the place of a layout out of sight offers it back
+  await select(page, "desk");
+  await page.click('input[name="mode"][value="grid"]');
+  await spotOn(page, "Scissors").click();
+  await page.click("#spot-lock");
+  await page.click('input[name="mode"][value="exact"]');
+  await select(page, "hardware");
+  await page.click("#undo");
+  await page.click('input[name="mode"][value="grid"]');
+  assert.deepEqual(await lockedOnes(), ["Scissors"]);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("handles follow only their own direction", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[3]);
+  await select(page, "kitchen");
+  await page.locator("#plan").evaluate((own) => own.scrollIntoView({ block: "center" }));
+  const client = await page.context().newCDPSession(page);
+  const slide = async (from, by) => {
+    const points = (part) => [{ x: from.x + by.x * part, y: from.y + by.y * part }];
+    await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(0) });
+    for (const part of [0.25, 0.5, 0.75, 1]) await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(part) });
+    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(100);
+  };
+  const tapped = await centerOf(spotOn(page, "Teaspoons"));
+  await page.touchscreen.tap(tapped.x, tapped.y);
+  const before = await namesOnPlan(page);
+  const side = page.locator('#plan [data-side="right"] .plan-knob');
+  const knob = await centerOf(side);
+  await slide({ x: knob.x + 20, y: knob.y }, { x: 0, y: 6 });
+  await slide({ x: knob.x + 20, y: knob.y }, { x: 2, y: 30 });
+  assert.deepEqual(await namesOnPlan(page), before, "a finger that goes along a side does not move it");
+  assert.equal(await page.locator("#spot-name").textContent(), "Teaspoons", "and selects nothing else");
+  const width = Number(await page.inputValue("#spot-width"));
+  const drawn = (await spotOn(page, "Teaspoons").locator("rect").boundingBox()).width;
+  await slide({ x: knob.x + 20, y: knob.y }, { x: 10, y: 0 });
+  const wider = Number(await page.inputValue("#spot-width"));
+  assert.ok(Math.abs(wider - width - (10 * width) / drawn) < 2, `${width} to ${wider} mm for 10 px of ${drawn} px`);
+
+  const split = page.locator('#plan [data-cut="x0"]');
+  const grip = await centerOf(split.locator(".plan-knob"));
+  const place = await split.getAttribute("aria-valuenow");
+  await slide({ x: grip.x + 12, y: grip.y }, { x: 0, y: -8 });
+  assert.equal(await split.getAttribute("aria-valuenow"), place, "nor does it move a split");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("keys never lose their place in the plan", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  const focused = () => page.evaluate(() => document.activeElement.getAttribute("aria-label")?.split(",")[0] ?? document.activeElement.tagName);
+  const pressed = () => page.locator("#plan [aria-pressed=true]").count();
+  await select(page, "kitchen");
+  await spotOn(page, "Peelers").focus();
+  await page.keyboard.press("Enter");
+  assert.deepEqual([await focused(), await pressed()], ["Peelers", 1]);
+  await page.keyboard.press("Escape");
+  assert.deepEqual([await focused(), await pressed()], ["Peelers", 0]);
+  await page.keyboard.press("Enter");
+  const before = await namesOnPlan(page);
+  const boxes = await boxesOnPlan(page, "none");
+  await page.keyboard.press("ArrowRight");
+  assert.notDeepEqual(await boxesOnPlan(page, "none"), boxes);
+  await page.keyboard.press("Control+z");
+  assert.deepEqual([await namesOnPlan(page), await boxesOnPlan(page, "none")], [before, boxes]);
+  assert.deepEqual([await focused(), await pressed()], ["Peelers", 1], "the same compartment, back where it was");
+  await page.keyboard.press("Control+Shift+z");
+  assert.deepEqual([await focused(), await pressed()], ["Peelers", 1]);
+  // one that only has the focus keeps it as well
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  assert.deepEqual([await focused(), await pressed()], ["Peelers", 0]);
   assert.deepEqual(errors, []);
   await close();
 });
