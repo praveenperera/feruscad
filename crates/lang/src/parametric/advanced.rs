@@ -7,7 +7,7 @@ use feruscad_files::parametric::{
 use feruscad_kernel::FaceName;
 
 impl Node {
-    fn length_or(&self, index: usize, default: Formula) -> Option<Formula> {
+    pub(super) fn length_or(&self, index: usize, default: Formula) -> Option<Formula> {
         match self.arg(index) {
             None => Some(default),
             Some(value) => value.length(),

@@ -57,7 +57,7 @@ pub(super) struct Expansion {
 
 /// The work for the selected values, and for the others that they are compared with. A selection
 /// that is too large to follow then leaves the captured one alone
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Visits {
     selected: usize,
     others: usize,
@@ -387,6 +387,18 @@ impl Lower<'_> {
         (value, own)
     }
 
+    /// The value of an expression that can be too large. If it is, its work does not count, so that
+    /// the rest of the design still fits
+    pub(super) fn attempt(&mut self, expr: &Expr) -> Value {
+        let before = &self.expansion;
+        let (rounds, visits) = (before.rounds, before.visits);
+        let value = self.expr(expr);
+        if matches!(value.kind, Kind::Unknown) {
+            (self.expansion.rounds, self.expansion.visits) = (rounds, visits);
+        }
+        value
+    }
+
     fn whole(&self, formula: Formula) -> Kind {
         match self.whole_range(&formula) {
             Some(range) => Kind::Integer(formula, super::Bounds::new(range)),
@@ -597,7 +609,7 @@ impl Lower<'_> {
             let Statement::Let(binding) = stmt else {
                 return None;
             };
-            let (value, measured) = self.measured(&binding.value);
+            let (value, measured) = self.bound_value(binding);
             if matches!(value.kind, Kind::Unknown) {
                 return None;
             }

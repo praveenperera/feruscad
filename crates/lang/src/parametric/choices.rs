@@ -440,7 +440,7 @@ impl Lower<'_> {
         value
     }
 
-    fn dimension(&self, formula: &Formula) -> Option<Dimension> {
+    pub(super) fn dimension(&self, formula: &Formula) -> Option<Dimension> {
         let mut known: BTreeMap<&Key, Dimension> = BTreeMap::new();
         for (_, name, own) in &self.formulas {
             if let Ok(dimension) = own.dimension(&|k| known.get(k).copied()) {

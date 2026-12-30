@@ -6,7 +6,8 @@ use feruscad::{
     Wire,
 };
 use feruscad_files::parametric::{
-    CardinalAxis, PlannedDirection, PlannedPart as Part, PlannedPlane,
+    CardinalAxis, MAX_SURFACE_DEPTH, PlannedDirection, PlannedPart as Part, PlannedPlane,
+    Wave2EBody,
 };
 
 // The ordinary drive constructors return mechanisms, not solids. Only group
@@ -88,13 +89,39 @@ impl Node {
         )
     }
 
+    /// Letters on the last solid, as they come out of the font
+    fn letters(&self) -> Option<(&str, &[u8], Formula, PlannedPlane)> {
+        if !matches!(self.call(), "raised" | "engraved" | "pierced") {
+            return None;
+        }
+        let draw = self.arg(1)?;
+        let (Kind::Font(font), Kind::Text(text)) = (&draw.arg(0)?.kind, &draw.arg(1)?.kind) else {
+            return None;
+        };
+        if draw.call() != "draw" || draw.extra(3) {
+            return None;
+        }
+        Some((text, font, draw.arg(2)?.length()?, self.text_plane()?))
+    }
+
     pub(super) fn wave_part(&self, name: Key) -> Option<Part> {
+        let body = self.wave_body(MAX_SURFACE_DEPTH, None)?;
+        Part::from_recipes(name.clone(), vec![(name, body)]).ok()
+    }
+
+    /// `shared` has the names of the construction around it
+    pub(super) fn wave_body(
+        &self,
+        depth: usize,
+        shared: Option<&mut FeatureNames>,
+    ) -> Option<Wave2EBody> {
         let mut base = self;
         let mut edits = vec![];
         loop {
+            let made = base;
             let (label, op) = if base.call() == "with_new_faces_named" {
                 let op = base.arg(0)?;
-                if op.arg(0)?.site() != base.arg(2)?.site() {
+                if op.detail_base().or_else(|| op.arg(0))?.site() != base.arg(2)?.site() {
                     return None;
                 }
                 (Some(base.arg(1)?.key()?), op)
@@ -113,22 +140,27 @@ impl Node {
                     | "uneven_chamfer"
                     | "without_faces"
                     | "remove_faces"
-                    | "raised"
-                    | "engraved"
-                    | "pierced"
-            ) {
+            ) && op.detail_base().is_none()
+            {
                 break;
             }
             if edits.len() >= 1024 {
                 return None;
             }
-            edits.push((label, op));
-            base = op.arg(0)?;
+            edits.push((label, op, made));
+            base = op.detail_base().or_else(|| op.arg(0))?;
         }
-        let mut names = FeatureNames::new(base)?;
+        let mut own;
+        let names = match shared {
+            Some(names) => names,
+            None => {
+                own = FeatureNames::new(base)?;
+                &mut own
+            }
+        };
         // Reserve edit labels before generated names in both the outer
         // recipe and its nested stock. The kernel shares a face namespace.
-        for (label, _) in &edits {
+        for (label, ..) in &edits {
             if let Some(label) = label {
                 names.reserve(label.clone())?;
             }
@@ -239,11 +271,22 @@ impl Node {
                     _ => return None,
                 }
             }
-            _ if !edits.is_empty() => Part::stock(source.operand(key("stock"), &mut names)?),
+            _ if !edits.is_empty() => {
+                let mut tried = names.clone();
+                if let Some(stock) = source.operand(key("stock"), &mut tried) {
+                    *names = tried;
+                    Part::stock(stock)
+                } else if edits.iter().all(|(_, op, _)| op.detail_base().is_some()) {
+                    Part::surface_solid(Box::new(source.surface_expr(depth, names)?))
+                } else {
+                    return None;
+                }
+            }
             _ => return None,
         };
         let mut then = vec![];
-        for (label, op) in edits.into_iter().rev() {
+        let mut past = vec![(base, first.clone())];
+        for (label, op, made) in edits.into_iter().rev() {
             let step = match op.call() {
                 "split" | "split_front" | "split_back" => Part::split(
                     op.arg(1)?.plane()?,
@@ -287,38 +330,19 @@ impl Node {
                     )
                 }
                 "without_faces" | "remove_faces" => Part::remove_faces(op.selected_faces(&first)?),
-                "raised" | "engraved" | "pierced" => {
-                    let draw = op.arg(1)?;
-                    if draw.call() != "draw" || draw.extra(3) {
-                        return None;
+                _ => match op.letters() {
+                    Some((text, font, size, plane)) => {
+                        let (text, font) = (text.to_owned(), font.to_vec());
+                        match op.call() {
+                            "raised" => Part::raised(text, font, size, op.arg(3)?.length()?, plane),
+                            "engraved" => {
+                                Part::engraved(text, font, size, op.arg(3)?.length()?, plane)
+                            }
+                            _ => Part::pierced(text, font, size, plane),
+                        }
                     }
-                    let Kind::Font(bytes) = &draw.arg(0)?.kind else {
-                        return None;
-                    };
-                    let Kind::Text(text) = &draw.arg(1)?.kind else {
-                        return None;
-                    };
-                    let plane = op.text_plane()?;
-                    let size = draw.arg(2)?.length()?;
-                    match op.call() {
-                        "raised" => Part::raised(
-                            text.clone(),
-                            bytes.clone(),
-                            size,
-                            op.arg(3)?.length()?,
-                            plane,
-                        ),
-                        "engraved" => Part::engraved(
-                            text.clone(),
-                            bytes.clone(),
-                            size,
-                            op.arg(3)?.length()?,
-                            plane,
-                        ),
-                        _ => Part::pierced(text.clone(), bytes.clone(), size, plane),
-                    }
-                }
-                _ => return None,
+                    None => Part::detail(Box::new(op.detail(&past, depth, names)?)),
+                },
             };
             let id = match label {
                 Some(label) => label,
@@ -328,8 +352,13 @@ impl Node {
                         .0
                 }
             };
+            past.push((made, id.clone()));
             then.push((id, step));
         }
-        Some(Part::wave2e(name, first, shape, then))
+        Some(Wave2EBody {
+            name: first,
+            first: shape,
+            then,
+        })
     }
 }
