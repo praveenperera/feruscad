@@ -39,6 +39,12 @@ impl Shift {
         self.0.as_ref()
     }
 
+    /// Whether both are the same length, whatever the sizes are
+    pub fn is_always(&self, other: &Self) -> Result<bool> {
+        let left = self.minus(other)?;
+        left.formula().map_or(Ok(true), Formula::cancels_out)
+    }
+
     /// Whether no size changes it
     pub fn is_fixed(&self) -> bool {
         self.0.as_ref().is_none_or(Formula::is_fixed)

@@ -10,6 +10,7 @@ use super::super::{
         design::{CONTAINER, entry_body, grouped_body},
         item,
         parameter::Parameter,
+        plane,
         segment::{Record, Segment},
     },
 };
@@ -58,7 +59,7 @@ impl<'a> Scope<'a> {
             at(record, 13)? == self.feature.id,
             "dimension belongs to another feature"
         );
-        let size = Parameter::read(self.segment, at(record, 37)?)?;
+        let size = Parameter::read(self.segment, at(record, item::OWNED_SIZE)?)?;
         ensure!(
             size.owner == Some(owner),
             "parameter {} names another owner",
@@ -119,8 +120,10 @@ impl<'a> Scope<'a> {
         start: Option<&Stated>,
         depth: SizeId,
         lean: Option<&Stated>,
+        op: u32,
     ) -> Result<()> {
-        let mut reader = Reader::at(&self.feature.body, 21);
+        let mut reader = Reader::at(&self.feature.body, 17);
+        ensure!(reader.u32()? == op, "the extrusion has another operation");
         // a distance on one side, not reversed
         ensure!(
             [reader.u32()?, reader.u32()?] == [1, 2] && reader.u8()? == 0,
@@ -158,31 +161,99 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// A full turn to one side that makes a new solid
-    fn revolution(&self) -> Result<()> {
-        const NEW_BODY: u32 = 4;
-        const BY_ANGLE: u32 = 2;
+    /// The turn that an owner holds, which is a full one
+    fn full_turn(&self, owner: u64, role: &str) -> Result<()> {
         const FULL_TURN: &str = "360.0 deg";
-        let mut reader = Reader::at(&self.feature.body, 14);
-        ensure!(
-            [reader.u32()?, reader.u32()?] == [NEW_BODY, BY_ANGLE],
-            "the revolution makes no new body or has another extent"
-        );
-        reader.take(6)?;
-        let turn = self.parameter(link(&mut reader)?, "AlongAngle")?;
+        let turn = self.parameter(owner, role)?;
         ensure!(
             turn.equation == FULL_TURN && (turn.value - std::f64::consts::TAU).abs() < super::SPECK,
-            "the revolution turns by {}",
+            "the item turns by {}",
             turn.equation
         );
+        Ok(())
+    }
+
+    /// A pattern that repeats the feature before it all the way around an axis, or over an angle
+    fn pattern(&self, count: &Stated, turn: Option<&Stated>) -> Result<()> {
+        let spread = self.record(at(self.feature, 10)?, item::SPREAD.guid())?;
+        let item::SpreadNames {
+            angle,
+            count: owner,
+            ..
+        } = item::spread_names(spread)?;
+        let number = self.record(owner, item::COUNT_OWNER.guid())?;
+        ensure!(
+            at(number, 13)? == self.feature.id,
+            "the count belongs to another feature"
+        );
+        let found = Parameter::read(self.segment, at(number, item::COUNTED_SIZE)?)?;
+        ensure!(
+            found.role.split('-').next() == Some("countU")
+                && found.unit.is_empty()
+                && found.equation == self.recipe.words(count.formula())
+                && (found.value - count.value()).abs() < super::SPECK,
+            "incorrect equation or value of the count: {}",
+            found.equation
+        );
+        match turn {
+            None => self.full_turn(angle, "TotalAngle"),
+            Some(turn) => self.stated(angle, "TotalAngle", turn, Kind::Angle),
+        }
+    }
+
+    /// A full turn to one side
+    fn revolution(&self, op: u32) -> Result<()> {
+        const BY_ANGLE: u32 = 2;
+        let mut reader = Reader::at(&self.feature.body, 14);
+        ensure!(
+            [reader.u32()?, reader.u32()?] == [op, BY_ANGLE],
+            "the revolution does something else with its material or has another extent"
+        );
+        reader.take(6)?;
+        self.full_turn(link(&mut reader)?, "AlongAngle")?;
         let axis = self.record(link(&mut reader)?, item::GROUP.guid())?;
         reader.take(1)?;
-        let start = self.record(link(&mut reader)?, item::REVOLVE_START)?;
+        let start = self.record(link(&mut reader)?, item::TURNED_START.guid())?;
         ensure!(
             at(start, 10)? == self.feature.id,
             "the start belongs to another feature"
         );
         self.record(at(axis, 14)?, item::PLACE.guid()).map(drop)
+    }
+
+    /// A sweep along the whole of one edge that turns by an angle and joins what it makes
+    fn sweep(&self, twist: &Stated) -> Result<()> {
+        let mut reader = Reader::at(&self.feature.body, 14);
+        ensure!(
+            reader.u32()? == joining(Boolean::Join).feature_word(),
+            "the sweep does something else with its material"
+        );
+        reader.take(1 + 4 + 2 + 3 + 8 + 16)?;
+        for (role, share) in [
+            ("AgainstDistance", 0.0),
+            ("AgainstRailDistance", 1.0),
+            ("AlongDistance", 1.0),
+            ("AlongRailDistance", 1.0),
+        ] {
+            let found = self.parameter(link(&mut reader)?, role)?;
+            ensure!(
+                found.unit.is_empty() && found.value == share,
+                "{role} is {}",
+                found.equation
+            );
+        }
+        ensure!(reader.reference()?.is_none(), "unexpected guide faces");
+        let path = self.record(link(&mut reader)?, item::GROUP.guid())?;
+        self.record(at(path, 14)?, item::EDGE.guid())?;
+        ensure!(reader.reference()?.is_none(), "unexpected guide rail");
+        let start = self.record(link(&mut reader)?, item::SWEPT_START.guid())?;
+        ensure!(
+            at(start, 14)? == self.feature.id,
+            "the start belongs to another feature"
+        );
+        let taper = self.parameter(link(&mut reader)?, "TaperAngle")?;
+        ensure!(taper.value == 0., "unexpected taper {}", taper.equation);
+        self.stated(link(&mut reader)?, "TwistAngle", twist, Kind::Angle)
     }
 
     fn motion(&self, by: Placement) -> Result<()> {
@@ -234,6 +305,18 @@ impl<'a> Scope<'a> {
         ensure!(
             grouped_body(self.segment, used)? == tool && entry_body(self.segment, hidden)? == tool,
             "wrong tool of a combination"
+        );
+        Ok(())
+    }
+
+    fn plane(&self, level: &Stated) -> Result<()> {
+        let [along, further] = plane::distances(self.feature)?;
+        self.stated(along, "AlongDistance", level, Kind::Length)?;
+        let further = self.parameter(further, "ExtraOffset")?;
+        ensure!(
+            further.value == 0.,
+            "unexpected offset {}",
+            further.equation
         );
         Ok(())
     }
@@ -312,17 +395,29 @@ impl<'a> Scope<'a> {
 
     fn check(&self, step: &Step, targets: &mut Dimensions) -> Result<()> {
         match *step {
+            Step::Plane { ref level, .. } => self.plane(level),
             Step::Sketch(id) => self.sketch(id, targets),
             Step::Extrude {
                 ref start, height, ..
-            } => self.extrusion(start.as_ref(), height, None),
-            Step::Revolve { .. } => self.revolution(),
-            Step::Pocket {
+            } => self.extrusion(start.as_ref(), height, None, item::NEW_BODY),
+            Step::Revolve { .. } => self.revolution(item::NEW_BODY),
+            Step::Turned { op, .. } => self.revolution(joining(op).feature_word()),
+            Step::Swept { ref twist, .. } => self.sweep(twist),
+            Step::Around {
+                ref count,
+                ref turn,
+                ..
+            } => self.pattern(count, turn.as_ref()),
+            Step::Raised {
                 ref start,
                 depth,
                 ref lean,
+                op,
                 ..
-            } => self.extrusion(start.as_ref(), depth, lean.as_ref()),
+            } => {
+                let op = joining(op).feature_word();
+                self.extrusion(start.as_ref(), depth, lean.as_ref(), op)
+            }
             Step::Move { by, .. } => self.motion(by),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
             Step::Hole { diameter, .. } => {

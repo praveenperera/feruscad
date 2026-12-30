@@ -539,29 +539,41 @@ The same feature writes F3D parts.
   vertical corner fillets and even chamfers.
 - A sketch can also hold a rounded rectangle, a path of lines and arcs, a slot or a regular polygon with a fixed
   number of sides, and holes of these forms. The writer computes corners, centers and tangent points as formulas
-  of the source sizes. A profile offset, an ellipse and a spline are refused
+  of the source sizes. Arcs that go on along one circle for all sizes become one arc, as the library needs one wall
+  for each curve. A profile offset, an ellipse and a spline are refused
 - Cones, spheres and `revolve` become a full Revolve of a sketch, as a first body or as the tool of a join, cut or
-  intersection. The library only turns a sketch on an origin plane, so the writer looks for an origin plane that
-  holds the axis at every value, and a fixed Move puts the body in its place. A `revolve` by less than a full turn
-  is the full one intersected with a prism that has the angle. When parameters move an upright cone in every
-  direction, a cylinder with a tapered cut takes its place
-- The library can put a sketch on an offset plane, but it does not turn one there. So a round body is refused if
-  parameters move or tilt its axis across every origin plane, such as a round cut from the side with a driven
-  height and a driven angle around Z
+  intersection. The writer looks for a plane through the axis that is level in the file at a fixed height, and a
+  fixed Move puts the body in its place. If parameters move every such plane, as with a driven construction plane,
+  the sketch lies on an offset plane with an equation. The library cannot make a new body there, so the Revolve is
+  intersected with a cylinder that is large enough at every value. A `revolve` by less than a full turn is the full
+  one intersected with a prism that has the angle
+- Balls and upright cylinders that a step cuts or joins on a ring become a circular pattern. Its count and angle are
+  equations, and the copies have to stay within one turn. Other tools are refused, as the copies of the source do
+  not turn and those of Fusion do. Linear and grid patterns and copies of a whole body are refused too
+- Straight external, internal and planetary gears are a round blank and one cut between two teeth that a circular
+  pattern repeats. Equations give the places of the involute and of the foot, and arcs go through these places. The
+  gear is within 0.03 mm of the source. The parts of the outline stay as they are now: whether the feet are undercut
+  or have a flat. The writer refuses teeth that wind around the axis, and planets whose feet a search hollows
+- A threaded rod or a thread cutter is a sketch of the section that a Sweep turns along the edge of a small core.
+  The number of turns is an equation, and cones cut the lead-ins. The rod is within 0.03 mm of the source. The
+  file stores the flanks as spline faces (`exact_spl_sur`) with a curve over the face for each edge, in the form that
+  the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
+- A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
+  direction
 - The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
   the ends of `cylinder_along` when both move along one line, counts as fixed. The `direction_of_plane` transfer
   reports that its length has to stay on one side of 0
-- A `Recipe` holds what the file states. All sketches of the file lie on the ground, and an extrusion starts at a
-  stated distance from it (`ProfileOffset`), so later pads, pockets and prisms can start on any level plane.
-  A body on a tilted or upright plane is drawn lying down, and a fixed Move puts it up. A fixed motion of the
-  source is a Move too. A translation or rotation that follows parameters goes into the positions of the sketches
-  before it, as no reference shows a Move with a formula. A rotation around the normal of a sketch turns its points
-  with `sin` and `cos`. One that tilts the sketch redraws the body on a plane that stays fixed: a round body as a
-  Revolve, and a rectangle with sides along the axis of the rotation as an extrusion along that axis. All other
-  outlines that tilt with a parameter are refused
-- A position has a sign, and a dimension of a sketch does not. A place that is 0 now, or that an edit can move to
-  the other side, is measured from a helping point. That lies on the negative side by the size of the offset and
-  1 mm more, so its dimension stays above 0 and an offset of 0 can go to both sides
+- A `Recipe` holds what the file states. All sketches of the file lie on the ground, except for those of a Revolve or
+  a Sweep on an offset plane, and an extrusion starts at a stated distance from it (`ProfileOffset`), so later pads,
+  pockets and prisms can start on any level plane. A body on a tilted or upright plane is drawn lying down, and a
+  fixed Move puts it up. A fixed motion of the source is a Move too. A translation or rotation that follows parameters
+  goes into the positions of the sketches before it, as no reference shows a Move with a formula. A rotation around
+  the normal of a sketch turns its points with `sin` and `cos`. One that tilts the sketch redraws the body on a plane
+  that stays fixed: a round body as a Revolve, and a rectangle with sides along the axis of the rotation as an
+  extrusion along that axis. All other outlines that tilt with a parameter are refused
+- A position has a sign, and a dimension of a sketch does not. A place that is 0 now, that follows an angle, or that
+  an edit of one size by up to a quarter takes past 0, is measured from a helping point. That lies on the negative
+  side by the size of the offset and 1 mm more, so its dimension stays above 0 and the place can go to both sides
 - `named.rs` gives each parameter its name in the file. A source name that is a constant, function, operator or
   unit of Fusion, such as `floor`, gets the ending `_value`, or `_value_2` if that is taken. The definition, all
   formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer reports it
@@ -614,7 +626,8 @@ The same feature writes F3D parts.
 
 **0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion
 remain unverified. No reference shows `sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven
-sketch, a finish or a cut after a Combine, or a body that several Combines changed, so check these first. The
+sketch, a finish or a cut after a Combine, a body that several Combines changed, a Sweep that turns, or a stored
+flank of a thread, so check these first. The
 tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD kernel and
 compare it with a rebuild of the source.
 

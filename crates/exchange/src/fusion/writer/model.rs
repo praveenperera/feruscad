@@ -1,9 +1,13 @@
 //! Lower only the expressions reached from retained features
 
+mod gear;
 mod grow;
+mod mechanical;
 mod outline;
+mod pattern;
 mod place;
 mod preflight;
+mod thread;
 mod tilted;
 mod turned;
 
@@ -18,20 +22,25 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
 use super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
-use super::recipe::{Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch};
+use super::recipe::{
+    Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch, Stated,
+};
 use feruscad_units::Dimension;
 
 use grow::{Chain, Drawn, Grown};
 use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
 
-pub(super) use grow::Milestone;
+pub(super) use grow::{Fit, Milestone};
 pub(super) use preflight::preflight;
 
 /// What counts as nothing between two sizes, in mm or degrees
 const SPECK: f64 = 1e-6;
 
 const HALF: f64 = 180.0;
+
+/// The most characters of an equation. The format library reads no more than 256
+const MOST_WORDS: usize = 240;
 
 /// What a step draws around the points of its sketch
 enum Outline {
@@ -131,6 +140,7 @@ pub(super) fn translate(
             body: grown.body(),
             stage: part.then.len(),
             solid: Solid::clone(&built.solid),
+            fit: grown.fit(),
         });
     }
     Ok(Translated {
@@ -225,6 +235,7 @@ impl<'a> Translation<'a> {
         if let Expr::Size(id) = expr {
             return Ok(id);
         }
+        let expr = self.shortened(expr, name)?;
         // two steps of one source step can need the same amount
         if let Some(id) = self.recipe.find(name)
             && *self.recipe.named(id).formula() == expr
@@ -241,6 +252,33 @@ impl<'a> Translation<'a> {
         let made = self.recipe.add_size(&free, expr)?;
         self.recipe.last_size_is(Origin::Generated)?;
         Ok(made)
+    }
+
+    /// The formula with sizes of their own for parts of one that is too long for a file
+    fn shortened(&mut self, mut expr: Expr, name: &str) -> Result<Expr> {
+        let long = |work: &Self, own: &Expr| work.recipe.words(own).chars().count();
+        while long(self, &expr) > MOST_WORDS {
+            let parts = expr.parts().into_iter().filter(|part| {
+                !matches!(part, Expr::Amount(_) | Expr::Size(_))
+                    && !part.is_fixed()
+                    && self.recipe.kind_of(part).is_ok()
+            });
+            let parts = parts.map(|part| (long(self, part), part));
+            let part = parts
+                .filter(|(long, _)| *long <= MOST_WORDS)
+                .max_by_key(|(long, _)| *long);
+            let (_, part) = part.ok_or_eyre("an equation is too long for a file")?;
+            let part = part.clone();
+            let size = self.generated(part.clone(), &format!("{name}_part"))?;
+            expr = expr.with_size(&part, size);
+        }
+        Ok(expr)
+    }
+
+    /// An amount of a step without a name of its own
+    fn stated(&mut self, expr: Expr, kind: Kind, name: &str) -> Result<Stated> {
+        let expr = self.shortened(expr, name)?;
+        self.recipe.stated(expr, kind)
     }
 
     /// A length of the source that may be 0
@@ -298,7 +336,7 @@ impl<'a> Translation<'a> {
             }
         }
         let level = at[2].formula().cloned();
-        let level = level.map(|level| self.recipe.stated(level, Kind::Length));
+        let level = level.map(|level| self.stated(level, Kind::Length, "level"));
         let mut sketch = Sketch::default();
         let [left, front] = [at[0].mm(&self.recipe)?, at[1].mm(&self.recipe)?];
         let [a, b, c, d] = [[0., 0.], [size.x, 0.], [size.x, size.y], [0., size.y]]
@@ -479,7 +517,26 @@ impl<'a> Translation<'a> {
         name: &str,
     ) -> Result<()> {
         let one = Expr::amount(1.0, Kind::Length)?;
-        let back = way.clone().through(Function::Abs).both(Sign::Plus, one);
+        let size = match way {
+            Expr::Negative(own) => (**own).clone(),
+            own => own.clone(),
+        };
+        let back = size.through(Function::Abs).both(Sign::Plus, one);
+        // the same distance to both sides goes on from one point
+        let known = sketch.all_rules().iter().find_map(|rule| match *rule {
+            Rule::Distance(a, b, own, size)
+                if a == from && own == along && *self.recipe.named(size).formula() == back =>
+            {
+                Some((b, size))
+            }
+            _ => None,
+        });
+        if let Some((datum, back)) = known {
+            let ahead = Expr::Size(back).both(Sign::Plus, way.clone());
+            let ahead = self.generated(ahead, name)?;
+            sketch.rules([Rule::Distance(datum, to, along, ahead)]);
+            return Ok(());
+        }
         let back = self.generated(back, &format!("{name}_datum"))?;
         let ahead = Expr::Size(back).both(Sign::Plus, way.clone());
         let ahead = self.generated(ahead, name)?;
@@ -740,7 +797,7 @@ impl Translation<'_> {
                 let own = self.lower_expr(of)?;
                 self.recipe.root(own)?
             }
-            FormulaExpr::Floor(_) => bail!("floor is unsupported"),
+            FormulaExpr::Floor(of) => self.lower_expr(of)?.through(Function::Floor),
             FormulaExpr::Absolute(of) => self.lower_expr(of)?.through(Function::Abs),
             FormulaExpr::Squared(of) => {
                 let own = self.lower_expr(of)?;

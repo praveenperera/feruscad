@@ -31,6 +31,27 @@ pub(super) struct Grown {
     extents: Extents,
     /// The corners of its outline, whose upright edges can be finished until the body moves
     corners: Vec<PointId>,
+    fit: Fit,
+}
+
+/// How close the body of the file is to that of the source
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in super::super) enum Fit {
+    /// Both have the same faces and edges
+    #[default]
+    Exact,
+    /// No place of either surface is farther than this from the other one, in mm
+    Within(f64),
+}
+
+impl Fit {
+    /// The fit of a body that both parts make
+    fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Exact, own) | (own, Self::Exact) => own,
+            (Self::Within(a), Self::Within(b)) => Self::Within(a.max(b)),
+        }
+    }
 }
 
 /// A solid that is expected after some steps of the recipe
@@ -44,6 +65,7 @@ pub(in super::super) struct Milestone {
     pub stage: usize,
     /// How it looks, in the place that it has in the file
     pub solid: Solid,
+    pub fit: Fit,
 }
 
 /// A part of a motion that is written in one way
@@ -183,7 +205,7 @@ impl<'a> Translation<'a> {
                 let drawn = |sketch| chain.drawn(&first.name, sketch);
                 self.shaped(&first.name, shape, drawn, frame)
             }
-            FirstWork::Mechanical(_) => bail!("a gear, thread or spring is unsupported"),
+            FirstWork::Mechanical(own) => self.mechanical(&first.name, own, frame),
             FirstWork::Imported(_) => bail!("an imported body has no history"),
         }
     }
@@ -216,6 +238,7 @@ impl<'a> Translation<'a> {
             body: grown.body,
             stage: chain.stage.unwrap_or(own),
             solid,
+            fit: grown.fit,
         });
         Ok(())
     }
@@ -288,16 +311,14 @@ impl<'a> Translation<'a> {
                 parts.push(part.clone());
             }
         }
-        let Some((lead, others)) = parts.split_first() else {
+        let Some(lead) = parts.first().cloned() else {
             return Ok(true);
         };
-        for other in others {
-            if other.multiple_of(lead)?.is_none() {
-                return Ok(false);
-            }
+        let is_kept = Expr::are_multiples(parts)?;
+        if is_kept {
+            self.assumed_side(&lead);
         }
-        self.assumed_side(lead);
-        Ok(true)
+        Ok(is_kept)
     }
 
     /// The origin of a plane in the source. Its direction has to be a fixed one
@@ -393,7 +414,7 @@ impl<'a> Translation<'a> {
         let name = drawn.step;
         let (span, height) = self.reach(laid, Travel::Along, height, &format!("{name}_height"))?;
         let level = match span.low.formula() {
-            Some(low) => Some(self.recipe.stated(low.clone(), Kind::Length)?),
+            Some(low) => Some(self.stated(low.clone(), Kind::Length, "level")?),
             None => None,
         };
         let drawing = self.drawing(drawn, laid, &Outline::AsPlanned)?;
@@ -412,6 +433,7 @@ impl<'a> Translation<'a> {
             ],
             extents: Extents::of(Extent([x, y, Some(span)])),
             corners,
+            fit: Fit::Exact,
         })
     }
 
@@ -536,6 +558,7 @@ impl<'a> Translation<'a> {
             levels: vec![(None, span.low.clone()), (None, span.high.clone())],
             extents: Extents::of(Extent([Some(x?), Some(y?), Some(span)])),
             corners,
+            fit: Fit::Exact,
         })
     }
 
@@ -553,7 +576,7 @@ impl<'a> Translation<'a> {
                     self.go(grown, &step.name, motion)?;
                 }
             }
-            Work::Pattern(_) => bail!("pattern history is unsupported"),
+            Work::Pattern(own) => self.repeated(&step.name, own, chain.built, grown)?,
             Work::Pad { on, sketch, height } => {
                 let drawn = chain.drawn(&step.name, sketch)?;
                 let height = self.travel(height)?;
@@ -593,7 +616,7 @@ impl<'a> Translation<'a> {
                         let drawn = |sketch| chain.drawn(&step.name, sketch);
                         self.shaped(&step.name, shape, drawn, frame)?
                     }
-                    Operand::Mechanical(_) => bail!("{}", op.extrusion_limit()),
+                    Operand::Mechanical(own) => self.mechanical(&step.name, own, frame)?,
                 };
                 self.combined(grown, tool, *op)?;
             }
@@ -658,6 +681,7 @@ impl<'a> Translation<'a> {
             grown.extents.join(tool.extents);
         }
         grown.levels.extend(tool.levels);
+        grown.fit = grown.fit.with(tool.fit);
         Ok(())
     }
 
@@ -777,8 +801,8 @@ impl<'a> Translation<'a> {
         let drawing = self.drawing(shaft.drawn, shaft.laid, outline)?;
         let drawn = self.recipe.sketch(drawing.sketch)?;
         let start = low.formula().cloned();
-        let start = start.map(|low| self.recipe.stated(low, Kind::Length));
-        let lean = lean.map(|lean| self.recipe.stated(lean, Kind::Angle));
+        let start = start.map(|low| self.stated(low, Kind::Length, "level"));
+        let lean = lean.map(|lean| self.stated(lean, Kind::Angle, "angle"));
         let (start, lean) = (start.transpose()?, lean.transpose()?);
         if matches!(outline, Outline::AsPlanned) && !is_one_simple_loop(shaft.drawn.sketch) {
             let tool = self.recipe.extrude(drawn, start, depth)?;
@@ -944,11 +968,29 @@ impl Grown {
             levels,
             extents,
             corners,
+            fit: Fit::Exact,
         }
+    }
+
+    /// The same body as one that only comes close to the source
+    pub(super) fn within(mut self, mm: f64) -> Self {
+        self.fit = self.fit.with(Fit::Within(mm));
+        self
+    }
+
+    pub(super) fn fit(&self) -> Fit {
+        self.fit
     }
 
     pub(super) fn body(&self) -> BodyId {
         self.body
+    }
+
+    /// Takes in material whose level faces have no names in the source
+    pub(super) fn gains(&mut self, own: Extent, levels: impl IntoIterator<Item = Shift>) {
+        self.extents.join(Extents::of(own));
+        self.levels
+            .extend(levels.into_iter().map(|own| (None, own)));
     }
 
     pub(super) fn frame(&self) -> &Frame {

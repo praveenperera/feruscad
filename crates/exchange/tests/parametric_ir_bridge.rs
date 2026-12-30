@@ -8,7 +8,7 @@ mod free_form;
 mod heads;
 use common::*;
 use feruscad_exchange::{
-    Outcome, ParametricEditability as Editability, ParametricExportError,
+    Format, Outcome, ParametricEditability as Editability, ParametricExportError,
     ParametricTarget as Writer, export_parametric,
 };
 use feruscad_files::parametric::*;
@@ -16,13 +16,19 @@ use feruscad_kernel::FaceName;
 use free_form::export_fixed;
 use heads::keeps;
 
+/// Whether a writer keeps the history of a part that the others refuse for a reason
+fn is_native((writer, format): (Writer, Format), reason: &str) -> bool {
+    let is_mechanical = matches!(reason, "mechanical" | "mechanical_operand");
+    keeps(writer, reason) || format == Format::F3d && is_mechanical
+}
+
 fn check(built: &Rebuilt, reason: Option<&str>) {
     let expected = &built.parts()[0].single_body().unwrap().solid;
     let planned = built.model().parts()[0].single_body().unwrap();
     let later = planned.then.iter().map(|step| &step.name);
     let steps: Vec<_> = [&planned.first.name].into_iter().chain(later).collect();
     for &(writer, format) in WRITERS {
-        let reason = reason.filter(|own| !keeps(writer, own));
+        let reason = reason.filter(|own| !is_native((writer, format), own));
         let strict = export_parametric(built, &key("part"), writer, HistoryMode::Strict);
         let file = if let Some(reason) =
             reason.or((writer == Writer::Step).then_some("step_fixed_brep"))
@@ -252,7 +258,7 @@ fn gear() {
     fixed(
         FirstWork::Mechanical(PlannedMechanical::Gear(Box::new(PlannedGear {
             on: PlannedPlane::xy(),
-            thickness: mm(3.),
+            thickness: Formula::of(&key("thickness")),
             tooth: PlannedTooth::new(mm(1.)),
             kind: PlannedGearKind::External {
                 teeth: Formula::number(24.),
@@ -332,7 +338,7 @@ fn thread() {
             on: PlannedPlane::xy(),
             diameter: mm(8.),
             pitch: mm(1.5),
-            length: mm(3.),
+            length: Formula::of(&key("thickness")),
             clearance: mm(0.),
             left_hand: false,
             profile: Default::default(),
@@ -463,6 +469,16 @@ fn a_whole_number_never_becomes_a_native_constant() {
     assert_eq!(built.parts()[0].bounds().high.z, 6.);
     for &(writer, format) in WRITERS {
         let strict = export_parametric(&built, &key("part"), writer, HistoryMode::Strict);
+        if format == Format::F3d {
+            let file = strict.unwrap();
+            assert_eq!(file.editability, Editability::EditableHistory);
+            readback(
+                &file,
+                format,
+                &built.parts()[0].single_body().unwrap().solid,
+            );
+            continue;
+        }
         let Err(ParametricExportError::StrictHistoryRefused { reasons, .. }) = strict else {
             panic!("{writer:?} wrote a whole number that nothing drives")
         };

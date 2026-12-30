@@ -10,7 +10,7 @@ use super::{
         kernel::Stream,
         names,
         package::Package,
-        parameter,
+        parameter, plane,
         segment::Segment,
         tables::{Need, Needs, Table, Timeline},
     },
@@ -24,7 +24,7 @@ use crate::{
 use cadmpeg_codec_f3d::F3dCodec;
 use cadmpeg_ir::{Codec, index::ModelIndex, topology::BodyKind, validate::validate_neutral};
 use eyre::{OptionExt, Result, bail, ensure};
-use feruscad_kernel::{Solid, Surface};
+use feruscad_kernel::{ShapeErrorKind, Solid, Surface};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
@@ -60,13 +60,8 @@ fn restored_matches(source: &Solid, saved: &Solid) -> Result<bool> {
 
 pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
     let (a, b) = (source.topology()?, saved.topology()?);
-    // STEP can combine adjacent modeling faces on a shared spline.
-    let splines = a.faces().iter().any(|face| face.spline().is_some());
-    let same_counts = a.vertices().len() == b.vertices().len()
-        && a.faces().len() == b.faces().len()
-        && a.edges().len() == b.edges().len();
     ensure!(
-        exact::matches(&a, &b)? || ((same_counts || splines) && restored_matches(source, saved)?),
+        exact::matches(&a, &b)? || restored_matches(source, saved)?,
         "face or edge mismatch ({} vs {} faces, {} vs {} edges)",
         a.faces().len(),
         b.faces().len(),
@@ -99,17 +94,106 @@ pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
     exact::check_volume(source, saved, allowance / source.area())
 }
 
+/// How a body that the steps make is like the one of the source
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Likeness {
+    /// Each face and edge is the same
+    Same,
+    /// Only the facets of curved faces lie elsewhere, which can leave or close a sliver where such
+    /// a face touches another one
+    Facets,
+}
+
+pub(super) fn likeness(source: &Solid, built: &Solid) -> Result<Likeness> {
+    let Err(unlike) = same(source, built) else {
+        return Ok(Likeness::Same);
+    };
+    let chords = [source, built].map(|body| -> Result<f64> {
+        let topology = body.topology()?;
+        let faces = topology.faces().iter();
+        let curved = faces.filter(|own| !matches!(own.surface(), Surface::Flat { .. }));
+        let chords = curved.map(|own| body.chord_bound(own.number()));
+        let chords = chords.map(|own| own.unwrap_or(2. * STANDARD_CHORD));
+        Ok(chords.fold(0.0, f64::max))
+    });
+    let [own, other] = chords;
+    let within = own? + other?;
+    if within > 0.0 && source.euler() == built.euler() && is_film_apart(source, built, within)? {
+        return Ok(Likeness::Facets);
+    }
+    Err(unlike)
+}
+
+/// Whether what only one of two bodies has is nowhere thicker than twice some mm
+fn is_film_apart(source: &Solid, built: &Solid, within: f64) -> Result<bool> {
+    let mut volume = 0.0;
+    for (own, other) in [(source, built), (built, source)] {
+        let film = match own.cut(other) {
+            Ok(film) => film,
+            Err(error) if error.kind == ShapeErrorKind::Nothing => continue,
+            Err(error) => return Err(error.into()),
+        };
+        volume += film.volume();
+        let (probe, nearby) = (film.probe(), film.nearby());
+        // a ball of this radius that touches the middle of a facet from inside
+        let is_thick = film.places().any(|[a, b, c]| {
+            let across = (b - a).cross(c - a);
+            if across.len() == 0.0 {
+                return false;
+            }
+            let middle = (a + b + c) * (1.0 / 3.0);
+            let ball = middle - across * (1.01 * within / across.len());
+            nearby.nearest(ball).distance_to(ball) > within && probe.contains(ball)
+        });
+        if is_thick {
+            return Ok(false);
+        }
+    }
+    Ok(volume <= within * source.area())
+}
+
+/// Whether no place of either surface is farther than some mm from the other one
+pub(super) fn close(source: &Solid, built: &Solid, within: f64) -> Result<()> {
+    ensure!(
+        source.euler() == built.euler(),
+        "the bodies have {} and {} tunnels",
+        1 - source.euler() / 2,
+        1 - built.euler() / 2
+    );
+    for (own, other) in [(source, built), (built, source)] {
+        let nearby = other.nearby();
+        let middles = own.places().map(|[a, b, c]| (a + b + c) * (1.0 / 3.0));
+        for at in own.points().iter().copied().chain(middles) {
+            let off = nearby.nearest(at).distance_to(at);
+            ensure!(off <= within, "the bodies are {off:.4} mm apart at {at:?}");
+        }
+    }
+    let gap = (source.volume() - built.volume()).abs() / source.area();
+    ensure!(
+        gap <= within,
+        "the volumes differ by {gap:.4} mm all around"
+    );
+    Ok(())
+}
+
 // the kernel keeps the chord private. Check this value against STANDARD in tests
 const STANDARD_CHORD: f64 = 0.01;
 
 pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>) -> Result<()> {
-    let read = F3dCodec.decode(&mut Cursor::new(bytes), &fusion::archive::options())?;
+    let read = F3dCodec.decode(&mut Cursor::new(bytes), &fusion::archive::own_options())?;
     let ir = read.ir();
     let report = validate_neutral(ir)?;
     ensure!(
         report.error_count() == 0 && report.coverage.is_complete(),
         "incomplete or invalid Fusion document"
     );
+    let unread = read.report().losses.iter().find(|own| {
+        let place = own.provenance.as_ref();
+        place.and_then(|own| own.tag.as_deref()) == Some("parameter-frame")
+    });
+    if let Some(unread) = unread {
+        bail!("a parameter cannot be read back: {}", unread.message);
+    }
     let assembly = Assembly::resolve(ir)?;
     ensure!(
         assembly.unresolved.is_empty()
@@ -137,10 +221,10 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
             0
         } else {
             left.iter()
-                .position(|s| same(s, &saved).is_ok())
+                .position(|s| likeness(s, &saved).is_ok())
                 .ok_or_eyre("unexpected placed body")?
         };
-        same(left.swap_remove(i), &saved)?;
+        likeness(left.swap_remove(i), &saved)?;
     }
     let package = Package::read(bytes)?;
     for ending in [".smb", ".smbh"] {
@@ -189,9 +273,12 @@ fn sizes(recipe: &Recipe, segment: &Segment) -> Result<()> {
 fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
     let mut items = Table::of(segment).map(|(_, items): (u64, Timeline)| items)?;
     let kinds = [
+        (plane::PLANE, "Plane"),
         (SKETCH, "Sketch"),
         (item::CUT.guid(), "Extrude"),
-        (item::REVOLVE, "Revolve"),
+        (item::TURNED.guid(), "Revolve"),
+        (item::SWEPT.guid(), "Sweep"),
+        (item::PATTERN.guid(), "Circular Pattern"),
         (item::HOLE.guid(), "Hole"),
         (item::FILLET.guid(), "Fillet"),
         (item::CHAMFER.guid(), "Chamfer"),
@@ -252,15 +339,25 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
             }
         }
         let mut wanted = BTreeSet::new();
+        if let Step::Sketch(sketch) = step {
+            let is_plane =
+                |own: &Step| matches!(own, Step::Plane { sketch: of, .. } if of == sketch);
+            let mut steps = recipe.steps().zip(&items);
+            wanted.extend(steps.find(|(own, _)| is_plane(own)).map(|(_, own)| own.0));
+        }
         if let Some(sketch) = step.sketch() {
             wanted.insert(sketch_of(sketch).ok_or_eyre("a step has no sketch")?);
         }
         if let Some(body) = step.body() {
             let own = bodies.get(&body);
-            // an edge is named by the item that made the body, whatever changed that body since
             let is_of_edges = matches!(step, Step::Fillet { .. } | Step::Chamfer { .. });
-            let count = if is_of_edges { 1 } else { 2 };
-            wanted.extend(own.into_iter().flatten().take(count));
+            wanted.extend(own.into_iter().flat_map(|ends| match step {
+                // an edge is named by the item that made the body, whatever changed that body since
+                Step::Fillet { .. } | Step::Chamfer { .. } => &ends[..1],
+                // a pattern only names the item that it repeats
+                Step::Around { .. } => &ends[1..],
+                _ => &ends[..],
+            }));
             let mut made_by: BTreeSet<u64> = own.into_iter().map(|ends| ends[0]).collect();
             parts.entry(body).or_default().insert(body);
             if let Step::Combine { tool, .. } = step {

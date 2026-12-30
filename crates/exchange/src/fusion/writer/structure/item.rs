@@ -1,13 +1,15 @@
 //! The items that this crate adds to a timeline: a cut, a hole through everything, a fillet, a
-//! chamfer, a motion of a body and a combination of two
+//! chamfer, a motion of a body, a combination of two and a pattern of a cut around an axis
 //!
 //! An item is a scope with about thirty records around it. Each function here writes one kind of
 //! record, field by field, in the form that cleared reference files have
 
-use eyre::Result;
+use std::f64::consts::TAU;
 
-use super::bytes::Writer;
-use super::segment::Type;
+use eyre::{OptionExt, Result, ensure};
+
+use super::bytes::{Reader, Writer};
+use super::segment::{Record, Type};
 
 /// A kind of record, and the kind whose header stands inside of it
 #[derive(Debug)]
@@ -20,10 +22,10 @@ pub struct Kind {
     inner: Option<&'static Kind>,
 }
 
-/// The type of a revolution, which the format library writes
-pub const REVOLVE: &str = "E3849A15-2FC6-42A0-AF3A-2F1D7273B406";
-/// The type of the start of a revolution
-pub const REVOLVE_START: &str = "63D2920D-7EC2-49C4-9F08-315197F9E657";
+/// Where the owner of a size names it
+pub const OWNED_SIZE: usize = 37;
+/// Where the owner of a count names it
+pub const COUNTED_SIZE: usize = 34;
 
 impl Kind {
     /// The type of the records
@@ -73,9 +75,28 @@ const NAMED: Kind = Kind {
     inner: None,
 };
 
+/// What every record that says what an item made belongs to
+const TRACKED: Kind = Kind {
+    guid: "5C069ACB-169F-4555-9792-815B4671DDA0",
+    base: "CB844AB6-240D-4fc9-9C9F-3679DC896D6F",
+    version: 1,
+    module: "EntityTracking",
+    inner: None,
+};
+
 kinds! {
     /// An extrusion
     CUT = "DD405BC2-D673-44F0-8833-5CB2A1C186C7", "3FED63D9-CDC5-4334-A5C5-6C10271320D5", 8, "Fusion", Some(&ITEM);
+    /// A revolution that changes a body
+    TURNED = "E3849A15-2FC6-42A0-AF3A-2F1D7273B406", "3FED63D9-CDC5-4334-A5C5-6C10271320D5", 2, "Fusion", Some(&ITEM);
+    /// The start of a revolution
+    TURNED_START = "63D2920D-7EC2-49C4-9F08-315197F9E657", "60F291CB-499B-4AB1-B0E5-340368671724", 0, "Fusion", Some(&ITEM);
+    /// A sweep along a path
+    SWEPT = "FCBB1707-4450-46B3-9E65-0F61682EA8CA", "3FED63D9-CDC5-4334-A5C5-6C10271320D5", 6, "Fusion", Some(&ITEM);
+    /// The start of a sweep
+    SWEPT_START = "B3E4AB56-412B-45EA-85E5-79BE88865B41", "60F291CB-499B-4AB1-B0E5-340368671724", 2, "Fusion", Some(&ITEM);
+    /// A wall that a curve made on its way along a path
+    SWEPT_WALL = "3A811FA5-5AF2-4A00-8758-104C9D09C5C4", "5C069ACB-169F-4555-9792-815B4671DDA0", 2, "Fusion", Some(&TRACKED);
     /// A hole
     HOLE = "1C037A07-4A15-43F6-ABFC-BBF61B9038D4", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 7, "Fusion", Some(&ITEM);
     /// A fillet
@@ -94,6 +115,20 @@ kinds! {
     COMBINE = "2A94257F-2020-4B19-9A68-103A2672F1B7", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 1, "Fusion", Some(&ITEM);
     /// The part of a combination that its lasting number names
     OPERATION = "2E3AC990-483D-4A55-8662-C064B976A957", "98542EB9-A4F2-4137-A808-DBB5B3CD6159", 5, "Fusion", None;
+    /// Copies of an item around an axis
+    PATTERN = "11F1A5CE-2B57-4476-8480-6994621493C9", "4F7231DF-25A3-48AB-9327-8D79B19E4B4D", 0, "Fusion", Some(&ITEM);
+    /// The inputs of a pattern
+    PATTERN_INPUTS = "8DB90DAE-3FF5-4E01-BACC-00AAA3EBB3EF", "E8BDB9D4-2E39-405C-B05E-E2206AD3F125", 1, "Fusion", Some(&ITEM);
+    /// How a pattern spreads its copies
+    SPREAD = "7493A99D-EDFC-4932-8B75-4120A8FA7875", "3EF91258-FE47-45A5-957D-1295C3679496", 0, "Fusion", None;
+    /// One copy of a pattern, or its seed
+    COPY = "AD719C1A-11AF-4537-BB41-030A9091D36B", "CB818863-9C9D-432E-858A-4B4B3963F7E0", 0, "Fusion", None;
+    /// The owner of a count
+    COUNT_OWNER = "A085449A-5144-4B2B-B455-7F7035A40559", "B24D5130-8751-4272-8143-D230D8757873", 1, "Fusion", Some(&ITEM);
+    /// The name of a curve of a sketch
+    SKETCH_CURVE = "E2CEFD18-D755-4E09-8E7F-953A2F6D43F8", "D95DBAC0-238B-4429-A0AD-4AE5BEE79ADF", 0, "EntityTracking", None;
+    /// Where a circle was when it was picked
+    CIRCLE_TRACK = "B0B3FA59-C374-444F-B424-24AA5DE41645", "518AD6D6-763A-472C-9F19-9CFF03E8DC45", 0, "EntityTracking", None;
     /// A group of inputs
     GROUP = "2CA5A1CD-C99B-4C9B-91AF-57989148E841", "F8CD0BB3-2CE6-4236-8C1B-6D0638BF215F", 1, "Fusion", Some(&ITEM);
     /// A body as an input
@@ -271,10 +306,12 @@ fn scope_end(
     Ok(())
 }
 
-/// The records that a cut names
+/// The records that a cut or addition names
 #[derive(Clone, Copy, Debug)]
-pub struct CutParts {
-    /// The owner of the way from the sketch to where the cut starts, or nothing for one that starts
+pub struct RaisedParts {
+    /// What happens to the material
+    pub op: Joining,
+    /// The owner of the way from the sketch to where it starts, or nothing for one that starts
     /// on the sketch
     pub offset: Option<u64>,
     /// The owner of its depth
@@ -289,24 +326,323 @@ pub struct CutParts {
     pub body: u64,
 }
 
-/// The scope of an extrusion that takes material away along the normal of its sketch
-pub fn cut(
+/// The records that a turn around an axis names
+#[derive(Clone, Copy, Debug)]
+pub struct TurnedParts {
+    /// What happens to the material
+    pub op: Joining,
+    /// The owner of the angle
+    pub angle: u64,
+    /// The group with the axis
+    pub axis: u64,
+    /// The record of its start
+    pub start: u64,
+    /// The group with the drawn region
+    pub profile: u64,
+    /// The group with the body
+    pub body: u64,
+}
+
+/// What the scope of a revolution states when it makes a body of its own
+pub const NEW_BODY: u32 = 4;
+
+/// The scope of a revolution that changes a body
+pub fn turned(
     shared: &Shared,
-    of: CutParts,
+    of: TurnedParts,
     refs: &[u64],
     tail: &Tail,
     beside: Beside,
 ) -> Result<Draft> {
     let mut draft = Draft::default();
     let out = &mut draft.values;
-    // operation 2 is a cut, in the direction of the normal, over a distance on one side
-    out.zeros(9).u32(1).u32(0).u32(2).u32(1).u32(2).u8(0).raw(&[
-        1,
-        u8::from(of.offset.is_some()),
-        0,
-        0,
-        0,
-    ]);
+    out.zeros(9).u8(1).u32(0);
+    // over an angle on one side, around a line in the plane of the sketch, to something solid
+    out.u32(of.op.feature_word())
+        .u32(2)
+        .raw(&[0, 1, 1, 0, 0])
+        .null();
+    out.reference(of.angle)
+        .reference(of.axis)
+        .u8(0)
+        .reference(of.start)
+        .u8(0);
+    out.u32(1)
+        .reference(of.profile)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(1)
+        .reference(of.body);
+    scope_end(&mut draft, shared, refs, tail, beside)?;
+    Ok(draft)
+}
+
+/// The records that a sweep names
+#[derive(Clone, Copy, Debug)]
+pub struct SweptParts {
+    /// What happens to the material
+    pub op: Joining,
+    /// The owners of its sizes
+    pub sizes: SweptSizes,
+    /// The group with the path
+    pub path: u64,
+    /// The record of its start
+    pub start: u64,
+    /// The group with the drawn region
+    pub profile: u64,
+    /// The group with the body
+    pub body: u64,
+}
+
+/// The owners of the sizes of a sweep
+#[derive(Clone, Copy, Debug)]
+pub struct SweptSizes {
+    /// The share of the path that it goes along
+    pub along: u64,
+    /// The share of the path that it goes the other way
+    pub against: u64,
+    /// The same for a rail, which it has not
+    pub along_rail: u64,
+    /// The same for the other way
+    pub against_rail: u64,
+    /// The angle by which it turns on the way
+    pub twist: u64,
+    /// The angle by which it gets wider on the way
+    pub taper: u64,
+}
+
+/// How a sweep chains the edges of its path
+const CHAINED: u32 = 3;
+/// How a sweep holds its region: square to the path
+const SQUARE: u32 = 2;
+
+/// The scope of a sweep that changes a body
+pub fn swept(
+    shared: &Shared,
+    of: SweptParts,
+    refs: &[u64],
+    tail: &Tail,
+    beside: Beside,
+) -> Result<Draft> {
+    let mut draft = Draft::default();
+    let out = &mut draft.values;
+    out.zeros(9).u8(1).u32(0);
+    out.u32(of.op.feature_word())
+        .u8(1)
+        .u32(CHAINED)
+        .zeros(2)
+        .raw(&[1, 1, 1])
+        .f64(1.0)
+        .zeros(16);
+    let SweptSizes {
+        along,
+        against,
+        along_rail,
+        against_rail,
+        twist,
+        taper,
+    } = of.sizes;
+    for size in [against, against_rail, along, along_rail] {
+        out.reference(size);
+    }
+    // no faces and no rail guide it
+    out.null().reference(of.path).null();
+    out.reference(of.start)
+        .reference(taper)
+        .reference(twist)
+        .u32(SQUARE);
+    out.u32(1)
+        .reference(of.profile)
+        .u32(0)
+        .u32(0)
+        .u32(0)
+        .u32(1)
+        .reference(of.body);
+    scope_end(&mut draft, shared, refs, tail, beside)?;
+    Ok(draft)
+}
+
+/// The start of a sweep
+pub fn swept_start(shared: &Shared, identity: u64, beside: Beside) -> Draft {
+    let mut draft = Draft::start();
+    draft
+        .values
+        .raw(&[0, 0, 1, 0])
+        .reference(shared.scope)
+        .u32(1)
+        .reference(identity);
+    shared.end(&mut draft, beside);
+    draft
+}
+
+/// Says that a wall came from a curve on its way along a path, by a wall of each
+pub fn swept_wall(path: u64, curve: u64) -> Draft {
+    let mut draft = Draft::start();
+    draft.values.u8(0).reference(path).reference(curve).u8(0);
+    draft.inner().zeros(9);
+    draft
+}
+
+/// The records that a pattern around an axis names
+#[derive(Clone, Copy, Debug)]
+pub struct PatternParts {
+    /// How it spreads its copies
+    pub spread: u64,
+    /// The record with its inputs
+    pub inputs: u64,
+}
+
+/// The scope of a pattern around an axis
+pub fn pattern(
+    shared: &Shared,
+    of: PatternParts,
+    refs: &[u64],
+    tail: &Tail,
+    beside: Beside,
+) -> Result<Draft> {
+    let mut draft = Draft::start();
+    let out = &mut draft.values;
+    out.reference(of.spread).reference(of.inputs).zeros(16);
+    scope_end(&mut draft, shared, refs, tail, beside)?;
+    Ok(draft)
+}
+
+/// The inputs of a pattern: the item that it repeats, between two numbers that stay with the body
+pub fn pattern_inputs(shared: &Shared, seed: u64, bodies: [u64; 2], beside: Beside) -> Draft {
+    let mut draft = Draft::start();
+    let [first, second] = bodies;
+    for id in [second, seed, first] {
+        draft.values.u32(1).reference(id);
+    }
+    draft.values.reference(shared.scope);
+    shared.end(&mut draft, beside);
+    draft
+}
+
+/// A copy of a pattern with the lasting number that the names of its faces have
+#[derive(Clone, Copy, Debug)]
+pub struct Copied {
+    /// Its record
+    pub record: u64,
+    /// The lasting number
+    pub identity: u64,
+}
+
+/// What spreads the copies of a pattern
+#[derive(Clone, Debug)]
+pub struct SpreadParts {
+    /// The owner of the angle from the seed to the last copy
+    pub angle: u64,
+    /// The axis
+    pub axis: u64,
+    /// The entry in the browser of the body that the copies change
+    pub node: u64,
+    /// The record of the seed itself
+    pub seed: u64,
+    /// All others
+    pub copies: Vec<Copied>,
+    /// The owner of the number of copies
+    pub count: u64,
+    /// The group with the seed
+    pub group: u64,
+}
+
+/// The number of a copy that starts the list, as the seed has 1
+const FIRST_COPY: u64 = 2;
+
+/// How a pattern spreads copies of an item that the program works out one by one, to one side of
+/// the seed
+pub fn spread(scope: u64, of: &SpreadParts) -> Result<Draft> {
+    const ONE_BY_ONE: u32 = 2;
+    const ITEMS: u32 = 1;
+    let mut draft = Draft::start();
+    let out = &mut draft.values;
+    out.u8(0)
+        .reference(of.angle)
+        .reference(of.axis)
+        .u32(1)
+        .reference(of.node)
+        .zeros(8)
+        .u32(ONE_BY_ONE)
+        .u32(ITEMS)
+        .u32(u32::MAX)
+        .u8(1);
+    out.count(of.copies.len())?;
+    for (key, copy) in (FIRST_COPY..).zip(&of.copies) {
+        out.u64(key).u64(copy.identity);
+    }
+    out.count(of.copies.len() + 1)?.reference(of.seed);
+    for copy in &of.copies {
+        out.reference(copy.record);
+    }
+    // no copy is left out
+    out.reference(of.count)
+        .reference(scope)
+        .reference(of.group)
+        .u32(0);
+    Ok(draft)
+}
+
+/// What the record that spreads the copies of a pattern names
+#[derive(Clone, Copy, Debug)]
+pub struct SpreadNames {
+    /// The owner of the angle from the seed to the last copy
+    pub angle: u64,
+    /// The owner of the number of copies
+    pub count: u64,
+    /// The entry in the browser of the body that the copies change
+    pub node: u64,
+}
+
+/// Reads what spreads the copies of a pattern
+pub fn spread_names(spread: &Record) -> Result<SpreadNames> {
+    let link = |r: &mut Reader<'_>| r.reference()?.ok_or_eyre("a pattern names nothing");
+    let mut r = Reader::new(&spread.body);
+    r.take(10 + 1)?;
+    let angle = link(&mut r)?;
+    link(&mut r)?;
+    r.take(4)?;
+    let node = link(&mut r)?;
+    r.take(8 + 3 * 4 + 1)?;
+    let copies = r.count(16)?;
+    r.take(16 * copies)?;
+    let all = r.count(11)?;
+    ensure!(
+        all == copies + 1,
+        "a pattern has {all} copies in one list and {copies} in the other"
+    );
+    r.take(11 * all)?;
+    let count = link(&mut r)?;
+    Ok(SpreadNames { angle, count, node })
+}
+
+/// One copy of a pattern by its number, which is 1 for the seed
+pub fn copy(number: u32, spread: u64) -> Draft {
+    let mut draft = Draft::start();
+    draft.values.u32(number).reference(spread);
+    draft
+}
+
+/// The scope of an extrusion that changes a body along the normal of its sketch
+pub fn upright(
+    shared: &Shared,
+    of: RaisedParts,
+    refs: &[u64],
+    tail: &Tail,
+    beside: Beside,
+) -> Result<Draft> {
+    let mut draft = Draft::default();
+    let out = &mut draft.values;
+    // in the direction of the normal, over a distance on one side
+    out.zeros(9)
+        .u32(1)
+        .u32(0)
+        .u32(of.op.feature_word())
+        .u32(1)
+        .u32(2)
+        .u8(0)
+        .raw(&[1, u8::from(of.offset.is_some()), 0, 0, 0]);
     out.f64(0.0).f64(0.0).f64(1.0);
     match of.offset {
         Some(offset) => out.reference(offset),
@@ -486,6 +822,11 @@ impl Joining {
             Self::Intersect => 2,
         }
     }
+
+    /// The word that states it for the region of a sketch
+    pub fn feature_word(self) -> u32 {
+        self.word() + 1
+    }
 }
 
 /// The records that a combination names
@@ -569,12 +910,14 @@ pub fn fillet_set(edges: u64, radius: u64, weight: u64) -> Draft {
 pub enum Role {
     /// The bodies that a hole, a motion or a combination changes
     Drilled,
-    /// The bodies that a hole goes through, or the tools of a combination
+    /// The bodies that a hole goes through, the tools of a combination, or the path of a sweep
     Through,
     /// The bodies that a cut changes, or the edges that a fillet or chamfer changes
     Treated,
     /// The regions of a sketch
     Drawn,
+    /// The line that a region turns around
+    Axis,
 }
 
 impl Role {
@@ -584,6 +927,7 @@ impl Role {
             Self::Through => 5,
             Self::Treated => 8,
             Self::Drawn => 65,
+            Self::Axis => 33,
         }
     }
 }
@@ -747,6 +1091,81 @@ pub fn place(shared: &Shared, names: u64, track: u64, beside: Beside) -> Result<
     Ok(draft)
 }
 
+/// An item as the input of a pattern, by its lasting number and the entry of the body that it changes
+pub fn seed(shared: &Shared, names: u64, node: u64, beside: Beside) -> Result<Draft> {
+    let mut draft = Draft::start();
+    let out = &mut draft.values;
+    out.reference(names)
+        .u32(1)
+        .utf16(&shared.asset)?
+        .utf16(&shared.context)?
+        .u32(2)
+        .u32(0);
+    out.u32(0).u32(1).reference(node).u32(4).zeros(10);
+    shared.end(&mut draft, beside);
+    Ok(draft)
+}
+
+/// Names a curve of a sketch
+pub fn sketch_curve(container: u64, curve: u64) -> Draft {
+    let mut draft = Draft::start();
+    draft.values.u64(0).u64(container).u64(curve);
+    draft
+}
+
+/// Where a whole circle was when it was picked, in a sketch that lies parallel to the ground
+pub fn circle_track(at: [f64; 3], radius: f64, pointer: u64) -> Draft {
+    let [_, _, level] = at;
+    let mut draft = Draft::start();
+    let out = &mut draft.values;
+    for value in at.into_iter().chain([0.0, 0.0, 1.0]).chain([1.0, 0.0, 0.0]) {
+        out.f64(value);
+    }
+    out.f64(radius).f64(0.0).f64(TAU).zeros(4);
+    raised(out, level).reference(pointer);
+    draft
+}
+
+/// The place of a sketch that lies on the ground or on a level above it, as a matrix
+fn raised(out: &mut Writer, level: f64) -> &mut Writer {
+    for place in 0..16 {
+        out.f64(match place {
+            11 => level,
+            _ if place % 5 == 0 => 1.0,
+            _ => 0.0,
+        });
+    }
+    out
+}
+
+/// The names around a line that was picked
+#[derive(Clone, Copy, Debug)]
+pub struct LineNames {
+    /// Points at the name of the curve
+    pub curve: u64,
+    /// Points at the names of its start and its end
+    pub ends: [u64; 2],
+}
+
+/// Where a line was when it was picked, in a sketch that lies parallel to the ground
+pub fn line_track(from: [f64; 3], along: [f64; 3], names: LineNames) -> Draft {
+    let [_, _, level] = from;
+    let mut draft = Draft::start();
+    let out = &mut draft.values;
+    for value in from.into_iter().chain(along) {
+        out.f64(value);
+    }
+    let [start, end] = names.ends;
+    out.reference(end).u8(0).reference(start);
+    if level == 0.0 {
+        out.u8(1);
+    } else {
+        raised(out.u8(0), level);
+    }
+    out.reference(names.curve);
+    draft
+}
+
 /// Names a point of a sketch
 pub fn sketch_point(container: u64, tag: u64) -> Draft {
     let mut draft = Draft::start();
@@ -839,16 +1258,52 @@ pub fn hole_point(
 
 /// The direction of a hole, by the plane of a sketch
 pub fn hole_carrier(shared: &Shared, input: u64, wrapper: u64, beside: Beside) -> Draft {
+    carrier(shared, [0.0; 3], Carried::Plane, [input, wrapper], beside)
+}
+
+/// The axis of a pattern, by a circle of a sketch around it
+pub fn pattern_axis(
+    shared: &Shared,
+    at: [f64; 3],
+    input: u64,
+    wrapper: u64,
+    beside: Beside,
+) -> Draft {
+    carrier(shared, at, Carried::Circle, [input, wrapper], beside)
+}
+
+/// What gives an upright direction
+#[derive(Clone, Copy, Debug)]
+enum Carried {
+    /// A circle of a sketch
+    Circle,
+    /// The plane of a sketch
+    Plane,
+}
+
+impl Carried {
+    fn word(self) -> u32 {
+        match self {
+            Self::Circle => 11,
+            Self::Plane => 13,
+        }
+    }
+}
+
+fn carrier(
+    shared: &Shared,
+    at: [f64; 3],
+    carried: Carried,
+    [input, wrapper]: [u64; 2],
+    beside: Beside,
+) -> Draft {
     let mut draft = Draft::start();
     let out = &mut draft.values;
-    out.u32(8)
-        .zeros(24)
-        .f64(0.0)
-        .f64(0.0)
-        .f64(1.0)
-        .zeros(16)
-        .u32(13)
-        .u8(0);
+    out.u32(8);
+    for value in at.into_iter().chain([0.0, 0.0, 1.0]) {
+        out.f64(value);
+    }
+    out.zeros(16).u32(carried.word()).u8(0);
     reference_end(&mut draft, shared, input, wrapper, beside);
     draft
 }
@@ -883,6 +1338,35 @@ pub fn owner(
         .u32(local)
         .u8(0)
         .f64(value);
+    owner_end(&mut draft, shared, ordinal, parameter, companion);
+    draft
+}
+
+/// The owner of a count
+pub fn count_owner(
+    shared: &Shared,
+    local: u32,
+    ordinal: u32,
+    count: u32,
+    parameter: u64,
+    companion: u64,
+) -> Draft {
+    let mut draft = Draft::default();
+    let out = &mut draft.values;
+    out.zeros(8)
+        .u32(257)
+        .u8(0)
+        .reference(shared.scope)
+        .u32(local)
+        .u8(0)
+        .u8(1)
+        .u32(count);
+    owner_end(&mut draft, shared, ordinal, parameter, companion);
+    draft
+}
+
+fn owner_end(draft: &mut Draft, shared: &Shared, ordinal: u32, parameter: u64, companion: u64) {
+    let out = &mut draft.values;
     out.reference(parameter)
         .u32(ordinal)
         .zeros(4)
@@ -890,7 +1374,6 @@ pub fn owner(
         .raw(&[1, 0, 0]);
     out.reference(companion).u8(0).reference(shared.scope);
     draft.inner().zeros(8).reference(shared.owned);
-    draft
 }
 
 /// The time of the owner of a size
@@ -1050,8 +1533,15 @@ pub fn edge_recipe(edge: &EdgeRecipe) -> Result<Draft> {
     Ok(draft)
 }
 
-/// An edge as an input
-pub fn edge(shared: &Shared, recipe: u64, track: u64, node: u64, beside: Beside) -> Result<Draft> {
+/// An edge as an input, with the record that tells where it was or which number stays with it
+pub fn edge(
+    shared: &Shared,
+    role: Role,
+    recipe: u64,
+    track: u64,
+    node: u64,
+    beside: Beside,
+) -> Result<Draft> {
     let mut draft = Draft::start();
     let out = &mut draft.values;
     out.zeros(2)
@@ -1065,7 +1555,7 @@ pub fn edge(shared: &Shared, recipe: u64, track: u64, node: u64, beside: Beside)
         .reference(track)
         .u32(1)
         .reference(node)
-        .u32(8)
+        .u32(role.word())
         .zeros(10);
     // an edge has no cost of its own
     out.u32(shared.clock.epoch).f64(0.0).u32(shared.clock.epoch);

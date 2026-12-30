@@ -5,6 +5,7 @@
 //! `(Width - 2 * Edge) / 3`
 
 use std::fmt;
+use std::ops::{Add, Div, Mul, Sub};
 
 use eyre::{Result, bail, ensure};
 use feruscad_kernel::trig;
@@ -154,6 +155,8 @@ pub enum Function {
     Sqrt,
     /// `abs` of anything
     Abs,
+    /// `floor` of a number
+    Floor,
 }
 
 impl Function {
@@ -165,13 +168,14 @@ impl Function {
             Self::Atan => "atan",
             Self::Sqrt => "sqrt",
             Self::Abs => "abs",
+            Self::Floor => "floor",
         }
     }
 
     fn of(self, own: Quantity) -> Result<Quantity> {
         let takes = match self {
             Self::Sin | Self::Cos | Self::Tan => Some((Quantity::ANGLE, "angle")),
-            Self::Atan | Self::Sqrt => Some((Quantity::NUMBER, "plain number")),
+            Self::Atan | Self::Sqrt | Self::Floor => Some((Quantity::NUMBER, "plain number")),
             Self::Abs => None,
         };
         if let Some((powers, words)) = takes {
@@ -185,6 +189,7 @@ impl Function {
             Self::Atan => (trig::atan2(own.value, 1.0).to_degrees(), Quantity::ANGLE),
             Self::Sqrt => (own.value.sqrt(), Quantity::NUMBER),
             Self::Abs => (own.value.abs(), own.powers),
+            Self::Floor => (own.value.floor(), Quantity::NUMBER),
         };
         Ok(Quantity { value, powers })
     }
@@ -223,6 +228,47 @@ pub enum Formula {
     Of(Function, Box<Self>),
     /// The smaller or larger one of two values of one kind
     One(Extreme, Box<Self>, Box<Self>),
+}
+
+impl Add for Formula {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        match other {
+            other if other.is_nothing() => self,
+            Self::Negative(other) => self.both(Sign::Minus, *other),
+            other if self.is_nothing() => other,
+            other => self.both(Sign::Plus, other),
+        }
+    }
+}
+
+impl Sub for Formula {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        match other {
+            other if other.is_nothing() => self,
+            Self::Negative(other) => self.both(Sign::Plus, *other),
+            other => self.both(Sign::Minus, other),
+        }
+    }
+}
+
+impl Mul for Formula {
+    type Output = Self;
+
+    fn mul(self, other: Self) -> Self {
+        self.both(Sign::Times, other)
+    }
+}
+
+impl Div for Formula {
+    type Output = Self;
+
+    fn div(self, other: Self) -> Self {
+        self.both(Sign::Over, other)
+    }
 }
 
 /// A value while a formula is computed. Lengths multiply to areas, which no size can have
@@ -356,6 +402,21 @@ impl Formula {
         })
     }
 
+    /// The number itself for a formula that nothing changes
+    pub fn settled(self) -> Result<Self> {
+        if !self.is_fixed() {
+            return Ok(self);
+        }
+        let none = |_| unreachable!("a fixed formula names no size");
+        let (value, kind) = self.value(&none)?;
+        let own = Self::amount(value.abs(), kind)?;
+        Ok(if value < 0.0 { own.negated() } else { own })
+    }
+
+    fn is_nothing(&self) -> bool {
+        matches!(self, Self::Amount(own) if own.number == 0.0)
+    }
+
     /// Whether it is a number that nothing else changes
     pub fn is_fixed(&self) -> bool {
         self.sizes().is_empty()
@@ -377,6 +438,22 @@ impl Formula {
                 .iter()
                 .all(|(term, by)| (times(term) - factor * by).abs() < CANCELS);
         Ok(is_same.then_some(factor))
+    }
+
+    /// Whether each of these is a fixed number of times one of them, or nothing, whatever the sizes are
+    pub fn are_multiples(all: Vec<Self>) -> Result<bool> {
+        let mut lead = None;
+        for own in all {
+            if own.cancels_out()? {
+                continue;
+            }
+            match &lead {
+                None => lead = Some(own),
+                Some(lead) if own.multiple_of(lead)?.is_none() => return Ok(false),
+                Some(_) => {}
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the parts of a sum cancel out, whatever the sizes are
@@ -421,9 +498,12 @@ impl Formula {
 
     /// Its value if it is a plain number that no size changes
     fn number(&self) -> Option<f64> {
-        match self {
-            Self::Amount(own) if own.kind == Kind::Number => Some(own.number),
-            Self::Negative(part) => part.number().map(|own| -own),
+        if !self.is_fixed() {
+            return None;
+        }
+        let none = |_| unreachable!("a fixed formula names no size");
+        match self.value(&none) {
+            Ok((own, Kind::Number)) => Some(own),
             _ => None,
         }
     }
@@ -453,6 +533,33 @@ impl Formula {
         all.sort_unstable();
         all.dedup();
         all
+    }
+
+    /// The formulas that this one consists of, without itself
+    pub fn parts(&self) -> Vec<&Self> {
+        let own: Vec<&Self> = match self {
+            Self::Amount(_) | Self::Size(_) => Vec::new(),
+            Self::Negative(part) | Self::Of(_, part) => vec![part],
+            Self::Both(a, _, b) | Self::One(_, a, b) => vec![a, b],
+        };
+        let within = own.iter().flat_map(|part| part.parts());
+        let within: Vec<_> = within.collect();
+        own.into_iter().chain(within).collect()
+    }
+
+    /// The same formula with a size in place of each part like another one
+    pub fn with_size(self, part: &Self, size: SizeId) -> Self {
+        if self == *part {
+            return Self::Size(size);
+        }
+        let own = |own: Box<Self>| Box::new(own.with_size(part, size));
+        match self {
+            Self::Amount(_) | Self::Size(_) => self,
+            Self::Negative(a) => Self::Negative(own(a)),
+            Self::Of(function, a) => Self::Of(function, own(a)),
+            Self::Both(a, sign, b) => Self::Both(own(a), sign, own(b)),
+            Self::One(which, a, b) => Self::One(which, own(a), own(b)),
+        }
     }
 
     /// The words that a person would type, with no more parentheses than needed

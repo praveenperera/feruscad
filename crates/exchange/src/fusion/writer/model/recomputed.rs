@@ -1,8 +1,11 @@
 //! Changes a size of a written recipe, as an edit in Fusion does, and compares the result with a
 //! rebuild of the source that has the same change
 
+mod gears;
 mod outlines;
+mod rings;
 mod rounds;
+mod threads;
 
 use super::super::build::states;
 use super::super::formula::{Formula as Equation, Kind};
@@ -185,8 +188,12 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
     };
     for step in recipe.steps() {
         match step {
+            Step::Plane { .. } => {}
             Step::Sketch(id) => {
-                assert_eq!(now.sketch(recipe.sketch_of(*id).clone()).unwrap(), *id);
+                let level = recipe.plane_of(*id).cloned();
+                let level = stated(&now, &level, Kind::Length);
+                let drawn = recipe.sketch_of(*id).clone();
+                assert_eq!(now.sketch_at(drawn, level).unwrap(), *id);
             }
             Step::Extrude {
                 body,
@@ -200,16 +207,43 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
             Step::Revolve { body, sketch, axis } => {
                 assert_eq!(now.revolve(*sketch, *axis).unwrap(), *body);
             }
-            Step::Pocket {
+            Step::Raised {
                 body,
                 sketch,
                 start,
                 depth,
                 lean,
+                op,
             } => {
                 let start = stated(&now, start, Kind::Length);
                 let lean = stated(&now, lean, Kind::Angle);
-                now.pocket(*body, *sketch, start, *depth, lean).unwrap();
+                now.raised(*body, *sketch, (start, *depth, lean), *op)
+                    .unwrap();
+            }
+            Step::Turned {
+                body,
+                sketch,
+                axis,
+                op,
+            } => now.turned(*body, *sketch, *axis, *op).unwrap(),
+            Step::Swept {
+                body,
+                sketch,
+                corner,
+                twist,
+            } => {
+                let twist = now.stated(twist.formula().clone(), Kind::Angle).unwrap();
+                now.swept(*body, *sketch, *corner, twist).unwrap();
+            }
+            Step::Around {
+                circle,
+                count,
+                turn,
+                ..
+            } => {
+                let count = now.stated(count.formula().clone(), Kind::Number).unwrap();
+                let turn = stated(&now, turn, Kind::Angle);
+                now.around(*circle, count, turn).unwrap();
             }
             Step::Hole {
                 body,
@@ -248,7 +282,8 @@ fn after(model: &ParametricModel, name: &str, value: f64) -> [Solid; 2] {
     let (Some(body), None) = (left.next(), left.next()) else {
         panic!("one body has to be left");
     };
-    let shapes = states(&recipe, Tolerance::STANDARD).unwrap();
+    let shapes = states(&recipe, Tolerance::STANDARD)
+        .unwrap_or_else(|why| panic!("{name} = {value}: {why:?}"));
     let file = shapes.states().last().unwrap()[body.index()].clone();
     let source = edited(model, name, value).rebuild().unwrap();
     let source = Solid::clone(&source.parts()[0].single_body().unwrap().solid);
@@ -518,6 +553,18 @@ fn offsets_of_zero_go_to_both_sides() {
         vec![("drop", mm(0.))],
     );
     assert_same("motion", &moved, "drop", &edits);
+}
+
+#[test]
+fn places_between_two_sizes_go_to_both_sides() {
+    let middle = (of("high") + of("low")) / 2.;
+    let model = part(
+        slab([middle, mm(3.)], mm(0.)),
+        vec![],
+        vec![("high", mm(62.)), ("low", mm(-61.))],
+    );
+    assert_same("high", &model, "high", &[60., 61., 65.]);
+    assert_same("low", &model, "low", &[-64., -62., -58.]);
 }
 
 fn spun(axis: CardinalAxis, angle: Formula) -> PlannedFeature {

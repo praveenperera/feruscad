@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use eyre::{OptionExt, Result, bail, ensure, eyre};
 
 use super::bytes::{Reader, Writer};
+use super::spline;
 
 const MAGIC: &[u8; 14] = b"ASM BinaryFile";
 
@@ -181,6 +182,7 @@ impl Stream {
     /// Writes the stream in the form that Fusion opens, or fails when a record has no such form
     pub fn write(mut self) -> Result<Vec<u8>> {
         self.normalize_for_fusion();
+        spline::share(&mut self.entities);
         self.link_edges_to_uses()?;
         for entity in &self.entities {
             check_entity(entity)?;

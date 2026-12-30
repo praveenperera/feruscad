@@ -4,11 +4,13 @@
 //! away. Faces have names that say which step made them and from what. The names stay the same when
 //! a size changes, so everything that hangs on a face can be found again by them
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 
 use super::kernel::{COEDGE_EDGE, Entity, Head, Stream, TextWidth, Token, name, values};
+use super::spline::Smooth;
 
 /// The state of a file before its first step
 pub const FIRST_STATE: i64 = 2;
@@ -139,6 +141,8 @@ pub enum Surface {
     },
     /// A part of a ring. Its rims and corners tell it apart
     Torus,
+    /// A smooth patch between its corners
+    Spline,
     /// Anything else, by the name of its kind
     Other(String),
 }
@@ -218,8 +222,10 @@ const FACE_LOOP: usize = 4;
 const FACE_SURFACE: usize = 7;
 const LOOP_COEDGE: usize = 4;
 const COEDGE_SENSE: usize = 7;
+const COEDGE_PCURVE: usize = 10;
 const EDGE_VERTICES: [usize; 2] = [3, 5];
 const EDGE_CURVE: usize = 8;
+const EDGE_SENSE: usize = 9;
 const VERTEX_POINT: usize = 5;
 
 /// A face beside an edge with its names
@@ -250,7 +256,7 @@ impl Solid {
     /// The only body of a stream, without the names and links that it has
     pub fn bare(stream: &Stream) -> Result<Self> {
         match Self::named(stream)?.as_slice() {
-            [one] => one.without_names(),
+            [one] => one.without_names()?.with_smooth_faces(),
             all => bail!("one body is expected, and {} are there", all.len()),
         }
     }
@@ -295,6 +301,47 @@ impl Solid {
             }
         }
         bail!("no body is named after step {step}")
+    }
+
+    /// Stores each smooth face the way that Fusion opens it
+    fn with_smooth_faces(mut self) -> Result<Self> {
+        // faces that lie on the same surface share it
+        let mut smooth = BTreeMap::new();
+        for face in self.all("face").collect::<Vec<_>>() {
+            let place = self.follow(face, FACE_SURFACE)?;
+            if let Entry::Vacant(free) = smooth.entry(place)
+                && let Some(surface) = Smooth::read(&self.entities[place])?
+            {
+                free.insert(surface);
+            }
+            let Some(surface) = smooth.get(&place) else {
+                continue;
+            };
+            for coedge in self.coedges(face)?.into_iter().flat_map(|(_, all)| all) {
+                let Some(Token::Is(is_reversed)) = values(&self.entities[coedge]).get(COEDGE_SENSE)
+                else {
+                    bail!("coedge {coedge} has no sense");
+                };
+                let edge = self.follow(coedge, COEDGE_EDGE)?;
+                let ends = EDGE_VERTICES.map(|at| values(&self.entities[edge]).get(at + 1));
+                let [Some(Token::Real(from)), Some(Token::Real(to))] = ends else {
+                    bail!("edge {edge} has the range {ends:?}");
+                };
+                ensure!(
+                    values(&self.entities[edge]).get(EDGE_SENSE) == Some(&Token::Is(false)),
+                    "edge {edge} runs against its curve"
+                );
+                let curve = &self.entities[self.follow(edge, EDGE_CURVE)?];
+                let curve = surface.pcurve(curve, [*from, *to], *is_reversed)?;
+                let number = reference(Some(self.entities.len()))?;
+                *value_mut(&mut self.entities[coedge], COEDGE_PCURVE)? = number;
+                self.entities.push(curve);
+            }
+        }
+        for (place, surface) in smooth {
+            self.entities[place] = surface.entity(&self.entities[place]);
+        }
+        Ok(self)
     }
 
     fn without_names(&self) -> Result<Self> {
@@ -413,6 +460,7 @@ impl Solid {
                 is_hollow: is_turned != (*radius < 0.0),
             },
             ("torus-surface", _) => Surface::Torus,
+            ("spline-surface", _) => Surface::Spline,
             _ => Surface::Other(kind),
         })
     }
@@ -857,6 +905,12 @@ impl Solid {
         for (old, new) in owners {
             if old == 0 {
                 continue;
+            }
+            if is_named(&self.entities[old], "coedge")
+                && let Some(old) = to(&self.entities[old], COEDGE_PCURVE)?
+                && let Some(new) = to(&later.entities[new], COEDGE_PCURVE)?
+            {
+                same.insert(old, new);
             }
             let mut left = later.attributes(new)?;
             for attribute in self.attributes(old)? {

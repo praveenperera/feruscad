@@ -9,7 +9,7 @@ use feruscad_kernel::{Curve as Edge, Loop, PlaneName, Profile, v2};
 
 use super::grow::is_grounded;
 use super::outline::{is_one_simple_loop, plain};
-use super::turned;
+use super::{mechanical, pattern, turned};
 
 struct Cut {
     index: usize,
@@ -38,11 +38,11 @@ pub(in super::super) fn preflight(
 
 fn supported(work: &Work) -> Result<()> {
     match work {
-        Work::Pattern(_) => bail!("pattern history is unsupported"),
+        Work::Pattern(own) => pattern::supported(own),
         Work::Move(by) => steady(by),
-        Work::Boolean { op, tool } => match tool {
+        Work::Boolean { tool, .. } => match tool {
             Operand::Shape(shape) => turned::supported(shape),
-            Operand::Mechanical(_) => bail!("{}", op.extrusion_limit()),
+            Operand::Mechanical(own) => mechanical::supported(own),
             Operand::Prism { .. } => Ok(()),
             Operand::Construction(plan) => {
                 for step in &plan.then {
