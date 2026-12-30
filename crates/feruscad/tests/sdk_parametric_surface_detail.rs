@@ -5,21 +5,28 @@
 mod archive_helper;
 use archive_helper::*;
 
-#[path = "sdk_parametric_core/fixtures.rs"]
-#[allow(dead_code, reason = "this suite only exercises surface details")]
-mod fixtures;
+#[path = "sdk_parametric_core/surface_detail.rs"]
+mod surface_detail;
 
 use feruscad::{
     Angle, Direction, Drawing, Font, Grip, GripEnd, GripPattern, HeightMap, Inlay, InlayLip, Loop,
-    Name, OpenEnds, ParamScope, Plane, Point2, Solid, Texture, TextureSpan, mm,
+    Name, OpenEnds, ParamScope, Plane, Point2, Point3, Solid, Texture, TextureSpan, mm,
 };
 use feruscad_files::parametric::surface_detail::{
     AlongSkin, HeightRows, InlayHold, SkinReach, SkinSource, SurfaceDetail, TextureOpen,
     TextureSide,
 };
 use feruscad_files::parametric::{Formula, ParametricModel, SurfaceSolid};
-use fixtures::surface_detail::{KINDS, above, driver, log, post, replay, same, side, waves};
-use fixtures::{at, capture};
+use surface_detail::{KINDS, above, driver, log, post, replay, same, side, waves};
+
+fn at(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(mm(x), mm(y), mm(z))
+}
+
+fn capture(solid: &Solid) -> ParametricModel {
+    let made = solid.to_parametric(&Name::new("test-part").unwrap());
+    made.unwrap().into_complete().unwrap()
+}
 
 fn plate(width: f64, height: f64) -> Drawing {
     Loop::rectangle(mm(width), mm(height)).unwrap().drawing()
