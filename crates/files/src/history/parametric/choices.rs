@@ -1,6 +1,5 @@
 //! Authored choices stay separate from the active arithmetic graph.
 use super::{BTreeMap, BTreeSet, Formula, FormulaError, Key, Parameters};
-use crate::history::parametric::{ModelError, ParametricModel, formula_error};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Choice {
@@ -104,6 +103,15 @@ impl Parameters {
             .map(|(k, c)| (k, c.variants.as_slice(), c.selected.as_str()))
     }
 
+    pub(super) fn select(&mut self, name: &Key, selected: &str) -> Result<(), FormulaError> {
+        let choice = self.choices.get_mut(name);
+        let choice = choice
+            .filter(|c| c.variants.iter().any(|v| v == selected))
+            .ok_or_else(|| FormulaError::Choice(name.clone(), "unknown selection"))?;
+        choice.selected = selected.into();
+        Ok(())
+    }
+
     /// Current label of a choice.
     pub fn selected(&self, key: &Key) -> Option<&str> {
         self.choices.get(key).map(|c| c.selected.as_str())
@@ -183,33 +191,11 @@ impl Parameters {
                     "inconsistent active formula",
                 ));
             }
+            // the value of an inactive arm belongs to a selection that is not solved here
             for (_, formula) in b.arms.iter().flatten() {
-                self.as_kind(formula, dimension)?;
+                self.expect_dimension(formula, dimension)?;
             }
         }
         Ok(())
-    }
-}
-
-impl ParametricModel {
-    /// Switch a choice, re-solve the equations, and invalidate previous verdicts.
-    pub fn with_choice(&self, name: &Key, selected: &str) -> Result<Self, ModelError> {
-        let mut own = self.own.clone();
-        let p = &mut own.parameters;
-        let choice = p
-            .choices
-            .get_mut(name)
-            .filter(|c| c.variants.iter().any(|v| v == selected))
-            .ok_or_else(|| {
-                formula_error(
-                    name.as_str(),
-                    FormulaError::Choice(name.clone(), "unknown selection"),
-                )
-            })?;
-        choice.selected = selected.into();
-        own.parameters = p
-            .resolved(p.formulas.clone())
-            .map_err(|e| formula_error(name.as_str(), e))?;
-        self.changed(own, &format!("{name} = {selected}"))
     }
 }

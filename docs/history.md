@@ -72,6 +72,7 @@ It is meant for programs that read or write CAD files. For your own parts, a [`.
   sketches explicitly refuse non-XY planes in strict mode instead of placing the extrusion on XY
 - Steps refer to the faces they work on by name, never by index. With `with_parameter` and `rebuild`, a hole in the middle of a plate stays there,
   a fillet stays on its edge, and a pin that is mated to the hole moves with it
+- `with_edits` changes several parameters and choices at once and solves the equations only for the final values
 - Each parameter, body, sketch, step, occurrence, mate, requirement and output has an ID in addition to its name. The ID survives edits and renames,
   and is never reused. STEP files include the IDs of the parts and occurrences
 - **Any edit invalidates all answers.** A requirement that held becomes `invalidated`, with the change that caused it. `rebuild` re-measures what it can

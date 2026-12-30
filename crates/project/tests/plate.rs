@@ -18,7 +18,7 @@ use feruscad_files::{FcstdCache, read_fcstd};
 use feruscad_kernel::{FaceName, v2, v3};
 use feruscad_lang::{
     Job, capture,
-    parametric::{Error, lower},
+    parametric::{Error, lower, lower_part},
     source::Source,
 };
 use feruscad_project::{
@@ -929,4 +929,40 @@ fn a_saved_drill_head_cuts_the_same_hole_as_the_sdk() {
             }
         }
     }
+}
+
+#[test]
+fn a_fixed_choice_round_trips() {
+    let text = r#"//! Plate with two heights
+/// Use the tall plate
+input tall: Bool = false
+fn build() -> Result<Design> {
+    let outline = rectangle(width: 20mm, height: 9mm)?
+    design(parts: [part("plate", if tall { outline.extrude(8mm)? } else { outline.extrude(3mm)? })?])
+}"#;
+    let model = lower_part(&Source::new("two.fcad", text), key("two"), key("plate"))
+        .unwrap()
+        .into_complete()
+        .unwrap_err()
+        .into_partial_model();
+    let entry: FileName = "two.fcad".parse().unwrap();
+    let project = Project::new(ProjectParts {
+        sources: Sources::new(entry.clone(), [(entry, text.as_bytes().to_vec())]).unwrap(),
+        model,
+        imports: Default::default(),
+        metadata: Default::default(),
+    })
+    .unwrap();
+    let saved = reopen(&project);
+    let transfers = saved.model().transfers();
+    let [fixed] = transfers.as_slice() else {
+        panic!("{transfers:?}")
+    };
+    assert_eq!(
+        (fixed.what, fixed.outcome),
+        (IntentKind::Choices, Outcome::Fixed)
+    );
+    assert!(fixed.is_fixed_choice());
+    assert!(saved.model().with_choice(&key("tall"), "false").is_ok());
+    assert!(saved.model().with_choice(&key("tall"), "true").is_err());
 }

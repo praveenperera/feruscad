@@ -41,6 +41,7 @@ fn fit_class(name: &str) -> Option<(&'static str, Fit)> {
     })
 }
 
+#[derive(Clone)]
 pub(super) enum Rule {
     Hole(Formula),
     Gap(&'static str),
@@ -50,7 +51,7 @@ pub(super) enum Rule {
 
 impl Lower<'_> {
     pub(super) fn printer_rule(&mut self, node: &Node) -> Option<Value> {
-        let (rule, equation) = match node.call() {
+        let rule = match node.call() {
             "hole" | "hole_compensation" => {
                 // A 2 mm reference stays positive throughout the IR's allowed
                 // compensation range, including negative allowances.
@@ -59,11 +60,7 @@ impl Lower<'_> {
                 } else {
                     Formula::mm(2.)
                 };
-                let allowance = self.printer.hole(feruscad::mm(0.)).in_mm();
-                (
-                    Rule::Hole(nominal.clone()),
-                    nominal + Formula::mm(allowance),
-                )
+                Rule::Hole(nominal)
             }
             "gap" => {
                 let k = self.gap_key(node.arg(1)?)?;
@@ -71,12 +68,7 @@ impl Lower<'_> {
             }
             _ => return None,
         };
-        let k = self.derived(
-            node.span,
-            &format!("printer_{}", node.call()),
-            rule,
-            equation,
-        );
+        let k = self.derived(node.span, &format!("printer_{}", node.call()), rule);
         let value = Formula::of(&k);
         let value = if node.call() == "hole_compensation" {
             value - Formula::mm(2.)
@@ -87,29 +79,46 @@ impl Lower<'_> {
     }
 
     pub(super) fn gap_key(&mut self, arg: &Node) -> Option<Key> {
-        let (rule, fit) = match &arg.kind {
+        let rule = match &arg.kind {
             Kind::Choice(k) => {
                 let choice = self.choices.get(k)?;
                 if !choice.fit {
                     return None;
                 }
-                (Rule::FitGap(k.clone()), fit_class(&choice.selected)?.1)
+                fit_class(&choice.selected)?;
+                Rule::FitGap(k.clone())
             }
             _ => {
-                let (name, fit) = fit_class(if let Kind::Text(text) = &arg.kind {
+                let (name, _) = fit_class(if let Kind::Text(text) = &arg.kind {
                     text
                 } else {
                     arg.call()
                 })?;
-                (Rule::Gap(name), fit)
+                Rule::Gap(name)
             }
         };
-        Some(self.derived(
-            arg.span,
-            "printer_gap",
-            rule,
-            Formula::mm(self.printer.gap(fit).in_mm()),
-        ))
+        Some(self.derived(arg.span, "printer_gap", rule))
+    }
+
+    /// The equation of a rule for the current printer and selections
+    pub(super) fn equation(&self, rule: &Rule) -> Formula {
+        let gap = |label: &str| {
+            let (_, fit) = fit_class(label).expect("a rule has a known fit");
+            Formula::mm(self.printer.gap(fit).in_mm())
+        };
+        match rule {
+            Rule::Hole(nominal) => {
+                nominal.clone() + Formula::mm(self.printer.hole(feruscad::mm(0.)).in_mm())
+            }
+            Rule::Gap(name) => gap(name),
+            Rule::FitGap(choice) => gap(&self.choices[choice].selected),
+            Rule::Lookup(choice, arms) => {
+                let selected = &self.choices[choice].selected;
+                let mut active = arms.iter().filter(|(label, _)| label == selected);
+                let (_, formula) = active.next().expect("a table has every label");
+                formula.clone()
+            }
+        }
     }
 
     pub(super) fn solve(&self, formulas: Vec<(Key, Formula)>) -> Result<Parameters, FormulaError> {
@@ -150,8 +159,12 @@ impl Lower<'_> {
             Parameters::for_printer(if hole { rows.clone() } else { vec![] }, printer, rules)?
         };
         for (k, c) in &self.choices {
-            if needed.contains(k) || self.scope.includes(&super::Owner::Binding(c.span)) {
-                parameters = parameters.with_choice(k.clone(), c.labels.clone(), &c.selected)?;
+            let owner = super::Owner::Binding(c.span);
+            if needed.contains(k)
+                || self.scope.includes(&owner)
+                || (c.pinned && self.scope.retains_loss(&owner))
+            {
+                parameters = parameters.with_choice(k.clone(), c.domain(), &c.selected)?;
             }
         }
         let mut ordinary = vec![];

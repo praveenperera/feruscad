@@ -1,6 +1,6 @@
 //! Solid arrays and the affine subset of list comprehensions and folds.
 use super::{
-    Binary, CardinalAxis, Expr, ExprKind, Formula, Key, Kind, Lower, Node, Parameters,
+    Binary, Bounds, CardinalAxis, Expr, ExprKind, Formula, Key, Kind, Lower, Node, Parameters,
     PlannedDirection, Resolved, Series, Span, Statement, Target, Value, axis_step, bare, expand,
 };
 use crate::{
@@ -136,20 +136,19 @@ impl Integers {
     }
 }
 
-type Bounds = [i64; 2];
-
 impl Node {
-    fn bounds(&self) -> Option<Bounds> {
-        match self.kind {
-            Kind::Whole(n) => Some([n, n]),
-            Kind::Integer(_, range) => Some(range),
+    pub(super) fn bounds(&self) -> Option<Bounds> {
+        match &self.kind {
+            Kind::Whole(n) => Some(Bounds::new([*n, *n])),
+            Kind::Integer(_, bounds) => Some(bounds.clone()),
             _ => None,
         }
     }
 
-    fn count(&self) -> Option<(Formula, i64)> {
-        let [lo, hi] = self.bounds()?;
-        (lo >= 1 && hi <= MAX).then_some((self.scalar()?, hi))
+    fn count(&self) -> Option<(Formula, Bounds)> {
+        let bounds = self.bounds()?;
+        let [lo, hi] = bounds.hull();
+        (lo >= 1 && hi <= MAX).then_some((self.scalar()?, bounds))
     }
 
     fn layout(&self) -> Option<&PatternLayout> {
@@ -178,24 +177,11 @@ impl Node {
     }
 }
 
-// Bounds prove both exact integer arithmetic in f64 and the placement budget.
-fn arithmetic(a: Bounds, op: Binary, b: Bounds) -> Option<Bounds> {
-    let mut range = [i64::MAX, i64::MIN];
-    for x in a {
-        for y in b {
-            let z = match op {
-                Binary::Add => x.checked_add(y)?,
-                Binary::Subtract => x.checked_sub(y)?,
-                Binary::Multiply => x.checked_mul(y)?,
-                _ => return None,
-            };
-            if z.unsigned_abs() > 1 << 53 {
-                return None;
-            }
-            range = [range[0].min(z), range[1].max(z)];
-        }
+impl Bounds {
+    fn fits_pattern(&self, other: &Self) -> bool {
+        let copies = self.combine(Binary::Multiply, other);
+        copies.is_some_and(|copies| copies.hull()[1] <= MAX)
     }
-    Some(range)
 }
 
 fn axis(node: &Node) -> Option<([Formula; 3], PlannedDirection)> {
@@ -210,7 +196,7 @@ fn zero() -> [Formula; 3] {
 }
 
 fn explicit(node: &Node) -> Option<PatternLayout> {
-    let (count, max) = node.arg(1)?.count()?;
+    let (count, most) = node.arg(1)?.count()?;
     let centered = |i| match node.arg(i) {
         None => Some(false),
         Some(v) => v.truth(),
@@ -222,8 +208,8 @@ fn explicit(node: &Node) -> Option<PatternLayout> {
             centered: centered(3)?,
         },
         "grid" => {
-            let (rows, n) = node.arg(2)?.count()?;
-            if max * n > MAX {
+            let (rows, most_rows) = node.arg(2)?.count()?;
+            if !most.fits_pattern(&most_rows) {
                 return None;
             }
             PatternLayout::Grid {
@@ -351,8 +337,8 @@ impl Affine {
         self.delta.iter().any(Option::is_some)
     }
     fn combine(self, op: Binary, b: Self) -> Option<Self> {
-        let bounds = match (self.bounds, b.bounds) {
-            (Some(x), Some(y)) if op != Binary::Divide => Some(arithmetic(x, op, y)?),
+        let bounds = match (&self.bounds, &b.bounds) {
+            (Some(x), Some(y)) if op != Binary::Divide => Some(x.combine(op, y)?),
             _ => None,
         };
         let mut delta = [None, None];
@@ -407,15 +393,14 @@ fn directed(dir: &Node, len: &Node) -> Option<Kind> {
             .enumerate()
             .map(|(i, base)| {
                 let delta = steps.each_ref().map(|v| v.as_ref().map(|s| s[i].clone()));
-                Value::new(Node {
-                    instance: 0,
-                    span: len.span,
-                    kind: Kind::Affine(Box::new(Affine {
+                Value::new(Node::synthetic(
+                    len.span,
+                    Kind::Affine(Box::new(Affine {
                         base,
                         delta,
                         bounds: None,
                     })),
-                })
+                ))
             })
             .collect(),
     ))
@@ -461,11 +446,7 @@ pub(super) fn negate(value: &Node) -> Option<Kind> {
     if matches!(value.kind, Kind::Whole(_)) {
         return None;
     }
-    let one = Node {
-        instance: 0,
-        span: value.span,
-        kind: Kind::Whole(-1),
-    };
+    let one = Node::synthetic(value.span, Kind::Whole(-1));
     binary(value, Binary::Multiply, &one)
 }
 
@@ -488,7 +469,7 @@ struct Range {
     start: Formula,
     bounds: Bounds,
     count: Formula,
-    max: i64,
+    copies: Bounds,
 }
 
 impl Range {
@@ -496,8 +477,9 @@ impl Range {
         let from = start.bounds()?;
         let to = end.bounds()?;
         let extra = i64::from(inclusive);
-        let span = arithmetic(to, Binary::Subtract, from)?;
-        let [min, max] = arithmetic(span, Binary::Add, [extra; 2])?;
+        let span = to.combine(Binary::Subtract, &from)?;
+        let copies = span.combine(Binary::Add, &Bounds::new([extra; 2]))?;
+        let [min, max] = copies.hull();
         if min < 1 || max > MAX {
             return None;
         }
@@ -510,9 +492,9 @@ impl Range {
         }
         Some(Self {
             start: start.scalar()?,
-            bounds: [from[0], to[1].checked_sub(1 - extra)?],
+            bounds: Bounds::new([from.hull()[0], to.hull()[1].checked_sub(1 - extra)?]),
             count,
-            max,
+            copies,
         })
     }
 
@@ -524,7 +506,7 @@ impl Range {
             Kind::Affine(Box::new(Affine {
                 base: self.start.clone(),
                 delta,
-                bounds: Some(self.bounds),
+                bounds: Some(self.bounds.clone()),
             })),
         )
     }
@@ -602,7 +584,7 @@ impl Lower<'_> {
             && step.state.is_none()
             && start.integer() == Some(0)
             && !inclusive
-            && end.bounds()?[0] >= 2
+            && end.bounds()?.hull()[0] >= 2
         {
             let mut pair = vec![];
             let odd =
@@ -613,7 +595,7 @@ impl Lower<'_> {
                     Kind::Affine(Box::new(Affine {
                         base: Formula::number(i as f64),
                         delta: [Some(Formula::number(2.)), None],
-                        bounds: Some(outer.bounds),
+                        bounds: Some(outer.bounds.clone()),
                     })),
                 );
                 let range = Range {
@@ -692,7 +674,7 @@ impl Lower<'_> {
                 return None;
             }
             let range = Range::new(&self.expr(from), &self.expr(to), *with_end)?;
-            if range.max * outer.max > MAX {
+            if !range.copies.fits_pattern(&outer.copies) {
                 return None;
             }
             let Target::Name(index) = &next.target else {
@@ -971,10 +953,6 @@ impl Lower<'_> {
             })
             .collect();
         // Keep the call identity when a let-bound tool becomes the seed.
-        Some(Value::new(Node {
-            span: node.span,
-            instance: node.instance,
-            kind: Kind::Call(name, args),
-        }))
+        Some(Value::new(node.with_kind(Kind::Call(name, args))))
     }
 }

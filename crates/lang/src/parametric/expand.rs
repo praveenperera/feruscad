@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::{Binary, Block, Expr, Kind, Lower, Node, Series, Site, Span, Statement, Target, Value};
+use super::{
+    Binary, Block, Expr, Kind, Lower, Node, Series, Site, Span, Statement, Target, Value,
+    provenance::Switches,
+};
 use crate::syntax::{For, Function};
 use feruscad_files::parametric::{Formula, FormulaExpr};
 
 const MAX_SERIES: usize = 2048;
 const MAX_ROUNDS: usize = 16_384;
+const MAX_VISITS: usize = 600_000;
 pub(super) const MAX_ITEMS: usize = 8192;
 
 struct Frame {
@@ -38,9 +42,22 @@ pub(super) struct Expansion {
     frames: Vec<Frame>,
     helpers: Vec<Span>,
     origins: BTreeMap<Site, PartOrigin>,
-    rounds: usize,
-    visits: usize,
+    pub(super) rounds: usize,
+    visits: Visits,
     instance: usize,
+    /// The labels that the arms around the current expression need, from the outside in
+    pub(super) arms: Vec<(super::Key, Vec<String>)>,
+    /// What the current expression read that a switch decided
+    pub(super) operands: Vec<Value>,
+}
+
+/// The work for the selected values, and for the others that they are compared with. A selection
+/// that is too large to follow then leaves the captured one alone
+#[derive(Default)]
+struct Visits {
+    selected: usize,
+    others: usize,
+    is_other: bool,
 }
 
 struct PartOrigin {
@@ -68,9 +85,16 @@ impl Expansion {
     }
 
     pub(super) fn visit(&mut self) -> bool {
-        self.visits += 1;
-        self.visits <= 600_000
+        let visits = &mut self.visits;
+        let used = if visits.is_other {
+            &mut visits.others
+        } else {
+            &mut visits.selected
+        };
+        *used += 1;
+        *used <= MAX_VISITS
     }
+
     pub(super) fn local(&self, name: Span) -> Option<Value> {
         self.frames
             .iter()
@@ -281,11 +305,13 @@ impl Lower<'_> {
         super::Parameters::new(formulas).unwrap_or_default()
     }
 
-    pub(super) fn reach_origin(&mut self, site: Site) {
+    pub(super) fn reach_origin(&mut self, part: &Node) {
         let super::Scope::Part { evaluated, .. } = &mut self.scope else {
             return;
         };
-        if let Some(origin) = self.expansion.origins.get(&site) {
+        let switches = part.chosen_by.iter().filter_map(|k| self.choices.get(k));
+        evaluated.extend(switches.map(|choice| choice.span));
+        if let Some(origin) = self.expansion.origins.get(&part.site()) {
             evaluated.extend(origin.binding);
             let mut roots = Vec::with_capacity(1 + origin.conditions.len());
             roots.push(origin.enclosing);
@@ -303,8 +329,7 @@ impl Lower<'_> {
         };
         Rc::new(Node {
             instance: self.expansion.instance,
-            span,
-            kind,
+            ..Node::synthetic(span, kind)
         })
     }
 
@@ -401,7 +426,7 @@ impl Lower<'_> {
             "floor" | "ceil" | "round" if matches!(a.kind, Kind::Whole(_) | Kind::Integer(..)) => {
                 return Some(match &a.kind {
                     Kind::Whole(n) => Kind::Whole(*n),
-                    Kind::Integer(f, bounds) => Kind::Integer(f.clone(), *bounds),
+                    Kind::Integer(f, bounds) => Kind::Integer(f.clone(), bounds.clone()),
                     _ => unreachable!(),
                 });
             }
@@ -511,9 +536,24 @@ impl Lower<'_> {
                 return None;
             }
             value.calls(&mut self.calls, &self.active);
+            let value = self.spread(&binding.target, value)?;
             bind(self.expansion.frames.last_mut()?, &binding.target, value)?;
         }
         Some(())
+    }
+
+    /// The value that names take apart, with the switches of the list on each item
+    fn spread(&mut self, target: &Target, value: Value) -> Option<Value> {
+        if value.chosen_by.is_empty() || !matches!(target, Target::Parts(..)) {
+            return Some(value);
+        }
+        let switches = value.chosen_by.clone();
+        let items = value.items()?.to_vec();
+        let items = items
+            .into_iter()
+            .map(|item| self.decided(item, &switches))
+            .collect();
+        Some(Rc::new(value.with_kind(Kind::Items(items))))
     }
 
     pub(super) fn with_local<T>(
@@ -530,16 +570,28 @@ impl Lower<'_> {
         result
     }
 
+    /// Lower what another selection takes, on its own budget
+    pub(super) fn unselected<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
+        let is_other = std::mem::replace(&mut self.expansion.visits.is_other, true);
+        let value = lower(self);
+        self.expansion.visits.is_other = is_other;
+        value
+    }
+
     pub(super) fn unroll(&mut self, step: &For, span: Span) -> Option<Value> {
+        // the switches that decide how often the loop runs
+        let mut rounds = Switches::new();
         let values = match &step.source {
             Series::Range { from, to, with_end } => {
                 let start = self.expr(from);
                 let end = self.expr(to);
+                rounds.extend(start.chosen_by.iter().chain(&end.chosen_by).cloned());
                 if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
                 {
-                    return self
+                    let result = self
                         .lift(step, span, &start, &end, *with_end)
-                        .or_else(|| self.list_cases(step, span, to, &end));
+                        .or_else(|| self.list_cases(step, span, to, &end))?;
+                    return Some(self.decided(result, &rounds));
                 }
                 let start = start.integer()?;
                 let end = end.integer()?.checked_add(i64::from(*with_end))?;
@@ -549,11 +601,13 @@ impl Lower<'_> {
                 }
                 (start..end)
                     .map(|n| self.node(span, Kind::Whole(n)))
+                    .map(|n| n.with_switches(&rounds))
                     .collect()
             }
             Series::List(expr) => {
                 let list = self.expr(expr);
                 list.calls(&mut self.calls, &self.active);
+                rounds.extend(list.chosen_by.iter().cloned());
                 list.items()?.to_vec()
             }
         };
@@ -570,29 +624,38 @@ impl Lower<'_> {
         }
         let mut items = Vec::new();
         for value in values {
+            // an item that a switch leaves out leaves out its round as well
+            let round = value.chosen_by.clone();
+            let value = self.spread(&step.target, value)?;
             let mut frame = Frame::new(span);
             bind(&mut frame, &step.target, value)?;
             if let (Some((name, _)), Some(previous)) = (&step.state, &state) {
                 frame.locals.insert(name.span, previous.clone());
             }
             self.expansion.frames.push(frame);
-            let guard = step
-                .guard
-                .as_ref()
-                .map_or(Some(true), |expr| self.expr(expr).truth());
-            let result = if guard == Some(true) {
+            let guard = step.guard.as_ref().map(|expr| {
+                let test = self.expr(expr);
+                self.settle(test, expr.span)
+            });
+            let is_taken = guard.as_ref().map_or(Some(true), |test| test.truth());
+            let result = if is_taken == Some(true) {
                 self.block_value(&step.body)
             } else {
                 None
             };
             self.expansion.frames.pop();
-            if !guard? {
+            let guard = guard.map(|test| test.chosen_by.clone()).unwrap_or_default();
+            rounds.extend(guard.iter().cloned());
+            if !is_taken? {
+                state = state.map(|kept| self.decided(kept, &guard));
                 continue;
             }
             let result = result?;
             if matches!(result.kind, Kind::Unknown) {
                 return None;
             }
+            let result = self.decided_over(result, &guard, state.as_ref());
+            let result = self.decided(result, &round);
             if state.is_some() {
                 result.calls(&mut self.calls, &self.active);
                 state = Some(result);
@@ -600,7 +663,13 @@ impl Lower<'_> {
                 items.push(result);
             }
         }
-        Some(state.unwrap_or_else(|| self.node(span, Kind::Items(items))))
+        Some(match state {
+            Some(last) => self.decided(last, &rounds),
+            None => {
+                let list = self.node(span, Kind::Items(items));
+                list.with_switches(&rounds)
+            }
+        })
     }
 }
 

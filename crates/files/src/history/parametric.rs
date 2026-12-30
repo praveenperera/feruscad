@@ -46,7 +46,7 @@ pub use feature::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
     PlannedDrillHead, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
 };
-pub use formula::{Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
+pub use formula::{Edit, Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
 pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane, PlannedTransform};
 pub use intent::{
     Check, Checker, Limit, Measurement, PlannedInsertStep, PlannedRequirement, Purpose, Status,
@@ -726,13 +726,30 @@ impl ParametricModel {
 
     /// The model with another number or equation for a parameter
     pub fn with_parameter(&self, name: &Key, formula: Formula) -> Result<Self, ModelError> {
-        let change = format!("{name} = {formula}");
-        let parameters = self.own.parameters.with(name, formula);
+        self.with_edits(&[Edit::Parameter(name.clone(), formula)])
+    }
+
+    /// Switch a choice, re-solve the equations, and invalidate previous verdicts.
+    pub fn with_choice(&self, name: &Key, selected: &str) -> Result<Self, ModelError> {
+        self.with_edits(&[Edit::Choice(name.clone(), selected.into())])
+    }
+
+    /// The model after several changes at once
+    ///
+    /// The equations are solved only for the final values, so an equation may have no value after
+    /// some of the changes alone
+    pub fn with_edits(&self, edits: &[Edit]) -> Result<Self, ModelError> {
+        if edits.is_empty() {
+            return Ok(self.clone());
+        }
+        let names: Vec<_> = edits.iter().map(|edit| edit.name().as_str()).collect();
+        let changes: Vec<_> = edits.iter().map(Edit::to_string).collect();
+        let parameters = self.own.parameters.edited(edits);
         let own = ModelParts {
-            parameters: parameters.map_err(|why| formula_error(name.as_str(), why))?,
+            parameters: parameters.map_err(|why| formula_error(&names.join(", "), why))?,
             ..self.own.clone()
         };
-        self.changed(own, &change)
+        self.changed(own, &changes.join(", "))
     }
 
     /// The model with another name for a parameter, which all equations and sizes follow. It keeps

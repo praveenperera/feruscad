@@ -80,6 +80,24 @@ Capture reports a loss if the selection refers to a shared name. A tuple binding
 also hides earlier values of its names. Capture reports parts that need those
 unsupported values.
 
+A `Bool` input becomes a choice between `false` and `true`. An `if` that selects
+sizes, points or records of sizes becomes a table, so both branches stay editable.
+An `if` that selects different solids, part lists or loops keeps the branch of the
+input's default. Its choice then has only that value, and the capture reports one
+loss of kind `Choices` with outcome `Fixed` that names the input. `with_choice`
+refuses the other value. The remaining inputs stay editable, and strict FreeCAD
+export accepts the part. A part selected with `lower_part` reports this loss only
+if it reads the input or if the input chose between parts that were built before.
+This includes a part taken from a list whose items or order the input decides, such as
+a loop that skips a round. A requirement that only one value asks for is reported as
+omitted from such a part, and so is a size check on a part that the input chose.
+
+A table of whole numbers can set the count of `row`, `grid` and `circle`. Only the
+selected formula of a table is evaluated. The others need the same units, but may
+divide by a size that is zero until their value is selected. The same holds for a table
+inside a branch of another table. The number of copies is checked for each combination
+of selections, so `20 x 2` or `2 x 20` copies count as 40.
+
 Capture reports a loss when a `let` binding discards a call that can fail.
 For example, a separate `verify()?` can reject a design even if the returned
 design has no requirements. Put the requirements on the design you return

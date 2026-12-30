@@ -378,6 +378,7 @@ impl Rebuilt {
             note.outcome.is_loss()
                 && match note.what {
                     IntentKind::Verdicts | IntentKind::Requirements => false,
+                    IntentKind::Choices => !note.is_fixed_choice(),
                     IntentKind::Places | IntentKind::Mates => {
                         matches!(scope, ConstructionScope::Assembly)
                     }

@@ -83,6 +83,8 @@ pub enum IntentKind {
     Sketches,
     /// Named sizes and the equations between them
     Equations,
+    /// Which values of a choice the model can take
+    Choices,
     /// What holds the parts of an assembly together
     Mates,
     /// What the part has to do and how it is made
@@ -100,6 +102,7 @@ impl IntentKind {
             Self::Features => "features",
             Self::Sketches => "sketches",
             Self::Equations => "equations",
+            Self::Choices => "choices",
             Self::Mates => "mates",
             Self::Requirements => "requirements",
             Self::Verdicts => "verdicts",
@@ -120,4 +123,12 @@ pub struct Transfer {
     pub outcome: Outcome,
     /// Why, for a person
     pub why: String,
+}
+
+impl Transfer {
+    /// Whether the model has only the selected value of a choice, while its other inputs still
+    /// drive every step
+    pub fn is_fixed_choice(&self) -> bool {
+        self.what == IntentKind::Choices && self.outcome == Outcome::Fixed
+    }
 }

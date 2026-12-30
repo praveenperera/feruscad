@@ -222,11 +222,11 @@ fn choice_override_drives_cad_and_missing_switch_reports_override() {
     let model = MODEL
         .replace(
             "fn build()",
-            "/// Optional setting\ninput lid: Bool = false\nfn build()",
+            "/// Optional note\ninput note: Text = \"plain\" in 1..=20\nfn build()",
         )
-        .replace("    let stock", "    let _setting = lid\n    let stock");
-    let folder = Folder::new("lid", &[("model.fcad", &model)]);
-    let args = ["--set", "lid=true", "--fcstd", "part.FCStd"];
+        .replace("    let stock", "    let _setting = note\n    let stock");
+    let folder = Folder::new("note", &[("model.fcad", &model)]);
+    let args = ["--set", "note=engraved", "--fcstd", "part.FCStd"];
     let (code, text) = folder.told(
         &[
             &["export", "model.fcad", "--json", "--cad-history", "strict"][..],
@@ -235,7 +235,7 @@ fn choice_override_drives_cad_and_missing_switch_reports_override() {
         .concat(),
     );
     assert_eq!(code, 1, "{text}");
-    let reason = "no CAD parameter for lid";
+    let reason = "no CAD parameter for note";
     assert_has(&text, &["cad_history_refused", reason]);
     assert!(!folder.0.join("part.FCStd").exists());
     let report = export(&folder, &args);
@@ -390,5 +390,193 @@ fn fixed_stock_keeps_the_later_hole_editable() {
         );
         let body = solid(&folder, file["path"].as_str().unwrap());
         assert!(!body.contains(feruscad_kernel::v3(30., 15., 4.)));
+    }
+}
+
+const KIT: &str = r#"//! Printed bracket kit
+/// Plate width
+input width: Length = 60mm in 40mm..=100mm
+/// Use the thick plate
+input heavy: Bool = false
+/// Show the kit with its cover
+input assembled: Bool = false
+fn build() -> Result<Design> {
+    let height = if heavy { 9mm } else { 5mm }
+    let stock = rectangle(width, height: 30mm, at: (width / 2, 15mm))?.extrude(height)?
+    let plate = part("plate", stock)?
+    let cover = part("cover", rectangle(width, height: 20mm, at: (width / 2, 50mm))?.extrude(2mm)?)?
+    if assembled { design(parts: [plate, cover]) } else { design(parts: [plate]) }
+}"#;
+
+#[test]
+fn a_switch_drives_sizes_in_a_strict_fusion_part() {
+    let folder = Folder::new("switch-kit", &[("model.fcad", KIT)]);
+    for (heavy, width, height) in [("false", 60., 5.), ("true", 90., 9.)] {
+        let heavy = format!("heavy={heavy}");
+        let width_set = format!("width={width}mm");
+        let report = export(
+            &folder,
+            &[
+                "--cad-history",
+                "strict",
+                "--set",
+                &heavy,
+                "--set",
+                &width_set,
+                "--f3d",
+                "part.f3d",
+            ],
+        );
+        let file = &report["export"]["cad"][0];
+        assert_eq!(file["editability"], "editable_history", "{file}");
+        let bounds = solid(&folder, "part.f3d").bounds();
+        assert!((bounds.size().x - width).abs() < 1e-4, "{bounds:?}");
+        assert!((bounds.size().y - 30.).abs() < 1e-4, "{bounds:?}");
+        assert!((bounds.size().z - height).abs() < 1e-4, "{bounds:?}");
+    }
+}
+
+#[test]
+fn strict_history_refuses_a_part_list_other_than_the_captured_one() {
+    let folder = Folder::new("switch-list", &[("model.fcad", KIT)]);
+    let (code, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--json",
+        "--cad-history",
+        "strict",
+        "--set",
+        "assembled=true",
+        "--fcstd",
+        "part.FCStd",
+    ]);
+    assert_eq!(code, 1, "{text}");
+    assert_has(
+        &text,
+        &[
+            "cad_history_refused",
+            "cannot apply --set assembled",
+            "only assembled = false is captured",
+        ],
+    );
+    assert!(!folder.0.join("part.FCStd").exists());
+}
+
+const TALL: &str = r#"//! Plate with two heights
+/// Plate width
+input width: Length = 60mm in 40mm..=100mm
+/// Use the tall plate
+input tall: Bool = false
+fn build() -> Result<Design> {
+    let outline = rectangle(width, height: 30mm, at: (width / 2, 15mm))?
+    BUILD
+}"#;
+
+#[test]
+fn a_switch_between_solids_keeps_editable_history_at_its_default() {
+    for (name, build) in [
+        (
+            "tall-solid",
+            "design(parts: [part(\"plate\", if tall { outline.extrude(9mm)? } else { outline.extrude(5mm)? })?])",
+        ),
+        (
+            "tall-part",
+            "let low = part(\"plate\", outline.extrude(5mm)?)?\n    let high = part(\"plate\", outline.extrude(9mm)?)?\n    design(parts: [if tall { high } else { low }])",
+        ),
+    ] {
+        let model = TALL.replace("BUILD", build);
+        let folder = Folder::new(name, &[("model.fcad", &model)]);
+        let strict = [
+            "--cad-history",
+            "strict",
+            "--cad-part",
+            "plate",
+            "--set",
+            "width=90mm",
+            "--fcstd",
+            "part.FCStd",
+            "--f3d",
+            "part.f3d",
+        ];
+        let report = export(&folder, &strict);
+        let document = &report["export"]["fcstd_history"];
+        assert_eq!(document["editability"], "editable_history", "{document}");
+        let transfers = document["transfers"].as_array().unwrap();
+        let fixed: Vec<_> = transfers
+            .iter()
+            .filter(|t| t["outcome"] == "fixed")
+            .map(|t| t["property"].as_str().unwrap())
+            .collect();
+        assert_eq!(fixed, ["choices"], "{document}");
+        assert_eq!(
+            report["export"]["cad"][0]["editability"],
+            "editable_history"
+        );
+        let size = solid(&folder, "part.f3d").bounds().size();
+        assert!((size.x - 90.).abs() < 1e-4 && (size.z - 5.).abs() < 1e-4);
+
+        for output in [["--fcstd", "tall.FCStd"], ["--f3d", "tall.f3d"]] {
+            let (code, text) = folder.told(
+                &[
+                    &["export", "model.fcad", "--json", "--set", "tall=true"][..],
+                    &["--cad-history", "strict", "--cad-part", "plate"],
+                    &output,
+                ]
+                .concat(),
+            );
+            assert_eq!(code, 1, "{text}");
+            assert_has(
+                &text,
+                &[
+                    "cad_history_refused",
+                    "cannot apply --set tall",
+                    "only tall = false is captured",
+                ],
+            );
+            assert!(!folder.0.join(output[1]).exists());
+        }
+    }
+}
+
+#[test]
+fn inputs_set_together_are_solved_together() {
+    const SHIM: &str = r#"//! Shim
+FIRST
+SECOND
+fn build() -> Result<Design> {
+    let height = if thin { 8mm * (1mm / divisor) } else { 5mm }
+    design(parts: [part("shim", rectangle(width: 60mm, height: 30mm, at: (30mm, 15mm))?.extrude(height)?)?])
+}"#;
+    let thin = "/// Use the thin shim\ninput thin: Bool = false";
+    let divisor = "/// Divisor\ninput divisor: Length = 0mm in 0mm..=4mm";
+    for (name, first, second) in [
+        ("switch-first", thin, divisor),
+        ("size-first", divisor, thin),
+    ] {
+        let model = SHIM.replace("FIRST", first).replace("SECOND", second);
+        let folder = Folder::new(name, &[("model.fcad", &model)]);
+        let strict = [
+            "--cad-history",
+            "strict",
+            "--set",
+            "thin=true",
+            "--set",
+            "divisor=2mm",
+            "--fcstd",
+            "part.FCStd",
+            "--f3d",
+            "part.f3d",
+        ];
+        let report = export(&folder, &strict);
+        assert_eq!(
+            report["export"]["fcstd_history"]["editability"],
+            "editable_history"
+        );
+        assert_eq!(
+            report["export"]["cad"][0]["editability"],
+            "editable_history"
+        );
+        let size = solid(&folder, "part.f3d").bounds().size();
+        assert!((size.z - 4.).abs() < 1e-4, "{size:?}");
     }
 }

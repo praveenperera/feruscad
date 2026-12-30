@@ -218,6 +218,20 @@ impl Formula {
         self.0.cancels(&|_| None)
     }
 
+    /// The dimension of the result, which no value of a parameter can change
+    pub fn dimension(
+        &self,
+        known: &impl Fn(&Key) -> Option<Dimension>,
+    ) -> Result<Dimension, FormulaError> {
+        self.0.dimension(known)
+    }
+
+    /// The same with another formula for each operand that could leave it without a value, such as
+    /// a divisor that reaches zero
+    pub fn with_operands(&self, replace: &mut impl FnMut(Self) -> Self) -> Self {
+        Self(self.0.with_operands(replace))
+    }
+
     // the original offset stays in the depth equation. This term only supplies
     // bounds for a center written as (floor + half_height) - half_height
     pub(super) fn translated_origin(&self) -> Self {
@@ -336,6 +350,48 @@ impl FormulaExpr {
                     && matches!(b.as_ref(), Self::Value(q) if q.value.is_finite() && q.value != 0.)
             }
             Self::Both(a, _, b) => a.total() && b.total(),
+        }
+    }
+
+    fn with_operands(&self, replace: &mut impl FnMut(Formula) -> Formula) -> Self {
+        let mut replaced = |of: &Self, is_safe: bool| {
+            let of = of.with_operands(replace);
+            Box::new(if is_safe { of } else { replace(Formula(of)).0 })
+        };
+        let literal = |of: &Self| match of {
+            Self::Value(q) if q.value.is_finite() => Some(q.value),
+            _ => None,
+        };
+        match self {
+            Self::Value(_) | Self::Parameter(_) => self.clone(),
+            Self::Negative(of) => Self::Negative(replaced(of, true)),
+            Self::Absolute(of) => Self::Absolute(replaced(of, true)),
+            Self::Squared(of) => Self::Squared(replaced(of, true)),
+            Self::Sin(of) => Self::Sin(replaced(of, true)),
+            Self::Cos(of) => Self::Cos(replaced(of, true)),
+            Self::Tan(of) => Self::Tan(replaced(
+                of,
+                literal(of).is_some_and(|v| Angle::degrees(v).tan().is_finite()),
+            )),
+            Self::PositiveLength(of) => {
+                Self::PositiveLength(replaced(of, literal(of).is_some_and(|v| v > 0.)))
+            }
+            Self::Sqrt(of) => Self::Sqrt(replaced(of, of.is_never_negative())),
+            Self::Both(a, FormulaOp::Over, b) => Self::Both(
+                replaced(a, true),
+                FormulaOp::Over,
+                replaced(b, literal(b).is_some_and(|v| v != 0.)),
+            ),
+            Self::Both(a, sign, b) => Self::Both(replaced(a, true), *sign, replaced(b, true)),
+        }
+    }
+
+    fn is_never_negative(&self) -> bool {
+        match self {
+            Self::Value(q) => q.value >= 0.,
+            Self::Absolute(_) | Self::Squared(_) => true,
+            Self::Both(a, FormulaOp::Plus, b) => a.is_never_negative() && b.is_never_negative(),
+            _ => false,
         }
     }
 
@@ -490,6 +546,53 @@ impl FormulaExpr {
         }
     }
 
+    fn dimension(
+        &self,
+        known: &impl Fn(&Key) -> Option<Dimension>,
+    ) -> Result<Dimension, FormulaError> {
+        let refused = |why: QuantityError| FormulaError::Math {
+            formula: self.to_string(),
+            why,
+        };
+        let alike = |own: Dimension, needs: Dimension| {
+            let unit = Quantity::new(1., own);
+            let checked = unit.expect(needs);
+            checked.map(|_| needs).map_err(|why| refused(why.into()))
+        };
+        match self {
+            Self::Value(own) if own.value.is_finite() => Ok(own.dimension),
+            Self::Value(_) => Err(refused(QuantityError::NotFinite)),
+            Self::Parameter(name) => {
+                known(name).ok_or_else(|| FormulaError::Unknown { name: name.clone() })
+            }
+            Self::Negative(of) | Self::Absolute(of) => of.dimension(known),
+            Self::PositiveLength(of) => alike(of.dimension(known)?, Dimension::LENGTH),
+            Self::Sin(of) | Self::Cos(of) | Self::Tan(of) => {
+                alike(of.dimension(known)?, Dimension::ANGLE)?;
+                Ok(Dimension::NONE)
+            }
+            Self::Squared(of) => {
+                let own = of.dimension(known)?;
+                own.times(own).map_err(|why| refused(why.into()))
+            }
+            Self::Sqrt(of) => {
+                let own = of.dimension(known)?;
+                own.root().ok_or(FormulaError::NoRoot(own))
+            }
+            Self::Both(a, sign, b) => {
+                let (a, b) = (a.dimension(known)?, b.dimension(known)?);
+                match sign {
+                    FormulaOp::Plus
+                    | FormulaOp::Minus
+                    | FormulaOp::Minimum
+                    | FormulaOp::Maximum => alike(b, a),
+                    FormulaOp::Times => a.times(b).map_err(|why| refused(why.into())),
+                    FormulaOp::Over => a.over(b).map_err(|why| refused(why.into())),
+                }
+            }
+        }
+    }
+
     /// How strongly it holds together, for brackets
     fn rank(&self) -> u8 {
         match self {
@@ -616,6 +719,32 @@ impl Neg for Formula {
 
     fn neg(self) -> Self {
         Self(FormulaExpr::Negative(Box::new(self.0)))
+    }
+}
+
+/// Another value for an input of a model
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// A number or an equation for a parameter
+    Parameter(Key, Formula),
+    /// The label that a choice selects
+    Choice(Key, String),
+}
+
+impl Edit {
+    /// The input that it changes
+    pub fn name(&self) -> &Key {
+        let (Self::Parameter(name, _) | Self::Choice(name, _)) = self;
+        name
+    }
+}
+
+impl fmt::Display for Edit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parameter(name, formula) => write!(f, "{name} = {formula}"),
+            Self::Choice(name, selected) => write!(f, "{name} = {selected}"),
+        }
     }
 }
 
@@ -757,9 +886,32 @@ impl Parameters {
         Ok(value as i32)
     }
 
-    /// The same with another formula for a parameter that is there. It has to stay a length, an
-    /// angle or whatever it is, as its places need that
-    pub(super) fn with(&self, name: &Key, formula: Formula) -> Result<Self, FormulaError> {
+    /// The same after all edits, which are solved once. A parameter has to stay a length, an angle
+    /// or whatever it is, as its places need that
+    pub(super) fn edited(&self, edits: &[Edit]) -> Result<Self, FormulaError> {
+        let mut next = self.clone();
+        let mut formulas: BTreeMap<&Key, &Formula> = BTreeMap::new();
+        for edit in edits {
+            match edit {
+                Edit::Choice(name, selected) => next.select(name, selected)?,
+                Edit::Parameter(name, formula) => {
+                    self.is_editable(name)?;
+                    formulas.insert(name, formula);
+                }
+            }
+        }
+        let rows = self.formulas.iter().map(|(name, own)| {
+            let formula = formulas.get(name).copied().unwrap_or(own);
+            (name.clone(), formula.clone())
+        });
+        let next = next.resolved(rows.collect())?;
+        for (name, formula) in formulas {
+            next.as_kind(formula, self.value(name)?.dimension)?;
+        }
+        Ok(next)
+    }
+
+    fn is_editable(&self, name: &Key) -> Result<(), FormulaError> {
         if self.bindings.contains_key(name) || self.choices.contains_key(name) {
             return Err(FormulaError::Choice(
                 name.clone(),
@@ -771,16 +923,7 @@ impl Parameters {
                 "edit the nominal dimension or profile of a derived parameter",
             ));
         }
-        let was = self.value(name)?.dimension;
-        let mut formulas = self.formulas.clone();
-        for own in &mut formulas {
-            if own.0 == *name {
-                own.1 = formula.clone();
-            }
-        }
-        let next = self.resolved(formulas)?;
-        next.as_kind(&formula, was)?;
-        Ok(next)
+        self.value(name).map(drop)
     }
 
     /// Names and formulas in the order in which they were given
@@ -829,6 +972,22 @@ impl Parameters {
             formula: formula.to_string(),
             why,
         })
+    }
+
+    /// Checks the units of a formula without its value
+    pub(super) fn expect_dimension(
+        &self,
+        formula: &Formula,
+        needs: Dimension,
+    ) -> Result<(), FormulaError> {
+        let known = |name: &Key| Some(self.values.get(name)?.value.dimension);
+        let own = Quantity::new(1., formula.dimension(&known)?);
+        own.expect(needs)
+            .map(drop)
+            .map_err(|why| FormulaError::Kind {
+                formula: formula.to_string(),
+                why,
+            })
     }
 
     /// The same with another name for a parameter, which all formulas follow

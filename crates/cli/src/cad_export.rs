@@ -10,7 +10,7 @@ use feruscad_exchange::{
     write_solidworks_fixed,
 };
 use feruscad_files::parametric::{
-    self, Formula, HistoryMode, IntentKind, Key, ModelError, ParametricModel, Rebuilt,
+    self, Edit, Formula, HistoryMode, IntentKind, Key, ModelError, Parameters, Rebuilt,
 };
 use feruscad_files::{
     FcstdModel, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
@@ -373,33 +373,36 @@ fn history_loss(name: &str, reason: &'static str, detail: String) -> Vec<Transfe
     }]
 }
 
-fn apply_input(
-    model: &ParametricModel,
-    name: &str,
-    value: &InputValue,
-) -> Result<ParametricModel, String> {
+fn edit_of(parameters: &Parameters, name: &str, value: &InputValue) -> Result<Edit, String> {
     let key = name.parse::<Key>().map_err(|e| e.to_string())?;
-    let parameters = model.parameters();
     // value() also recognizes choices, which are absent from formulas().
     if parameters.value(&key).is_err() {
         return Err(format!("no CAD parameter for {key} in the captured scope"));
     }
+    let choose = |label: &str| {
+        let mut choices = parameters.choices();
+        let (_, labels, _) = choices
+            .find(|(name, _, _)| **name == key)
+            .ok_or_else(|| format!("{key} is not a choice in the captured scope"))?;
+        if !labels.iter().any(|own| own == label) {
+            return Err(format!("only {key} = {} is captured", labels.join(", ")));
+        }
+        Ok(Edit::Choice(key.clone(), label.into()))
+    };
+    let edit = |formula| Ok(Edit::Parameter(key.clone(), formula));
     match value {
-        InputValue::Quantity(q) => model.with_parameter(&key, Formula::value(*q)),
+        InputValue::Quantity(q) => edit(Formula::value(*q)),
         InputValue::Count(n) => {
             // Shared IR stores bounded integers as dimensionless formulas with i32 bounds.
             let count = i32::try_from(*n)
                 .map_err(|_| format!("{key}={n} exceeds the CAD integer range"))?;
-            model.with_parameter(&key, Formula::number(f64::from(count)))
+            edit(Formula::number(f64::from(count)))
         }
-        InputValue::Choice(label) => model.with_choice(&key, label),
-        InputValue::Switch(on) if parameters.selected(&key).is_some() => {
-            model.with_choice(&key, if *on { "true" } else { "false" })
-        }
-        InputValue::Switch(on) => model.with_parameter(&key, Formula::number(f64::from(*on))),
-        _ => return Err(format!("unsupported CAD input type for {key}")),
+        InputValue::Choice(label) => choose(label),
+        InputValue::Switch(on) if parameters.selected(&key).is_some() => choose(&on.to_string()),
+        InputValue::Switch(on) => edit(Formula::number(f64::from(*on))),
+        _ => Err(format!("unsupported CAD input type for {key}")),
     }
-    .map_err(|e| e.to_string())
 }
 
 fn capture(
@@ -439,7 +442,7 @@ fn capture(
             let only_non_shape = partial.omissions().iter().all(|t| match t.what {
                 IntentKind::Requirements => true,
                 IntentKind::Places | IntentKind::Mates => selected.is_some(),
-                _ => false,
+                _ => t.is_fixed_choice(),
             });
             let notes: Vec<_> = partial.omissions().iter().map(omission).collect();
             (partial.into_partial_model(), notes, only_non_shape)
@@ -465,6 +468,8 @@ fn capture(
         Err(Error::Formula(error)) => return Err(loss("capture_failed", error.to_string())),
     };
     // the verified build has already resolved precedence and converted units
+    let refused = |names: &str, why: String| failed(format!("cannot apply --set {names}: {why}"));
+    let mut edits = Vec::new();
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
         if selected.is_some()
             && usable
@@ -476,15 +481,20 @@ fn capture(
         {
             continue;
         }
-        match apply_input(&model, input.name(), input.value()) {
-            Ok(updated) => model = updated,
+        match edit_of(model.parameters(), input.name(), input.value()) {
+            Ok(edit) => edits.push(edit),
             Err(why) => {
-                notes.extend(failed(format!(
-                    "cannot apply --set {}: {why}",
-                    input.name()
-                )));
+                notes.extend(refused(input.name(), why));
                 return Err(notes);
             }
+        }
+    }
+    match model.with_edits(&edits) {
+        Ok(edited) => model = edited,
+        Err(why) => {
+            let names: Vec<_> = edits.iter().map(|edit| edit.name().as_str()).collect();
+            notes.extend(refused(&names.join(", "), why.to_string()));
+            return Err(notes);
         }
     }
     if !usable {
@@ -850,14 +860,19 @@ fn build() -> Result<Design> {
             },
         )
         .unwrap();
-        let model = super::apply_input(&model, "fit", &InputValue::Choice("Snug".into())).unwrap();
-        let model = super::apply_input(&model, "lid", &InputValue::Switch(false)).unwrap();
-        let model = super::apply_input(&model, "enabled", &InputValue::Switch(true)).unwrap();
-        let parameters = model.parameters();
+        let edit = |name, value| super::edit_of(model.parameters(), name, &value);
+        let edits = [
+            edit("fit", InputValue::Choice("Snug".into())).unwrap(),
+            edit("lid", InputValue::Switch(false)).unwrap(),
+            edit("enabled", InputValue::Switch(true)).unwrap(),
+        ];
+        let edited = model.with_edits(&edits).unwrap();
+        let parameters = edited.parameters();
         assert_eq!(parameters.selected(&key("fit")), Some("Snug"));
         assert_eq!(parameters.selected(&key("lid")), Some("false"));
         assert_eq!(parameters.value(&key("enabled")).unwrap().value, 1.);
-        assert!(super::apply_input(&model, "enabled", &InputValue::Count(i64::MAX)).is_err());
+        assert!(edit("enabled", InputValue::Count(i64::MAX)).is_err());
+        assert!(edit("fit", InputValue::Choice("Loud".into())).is_err());
     }
 
     #[test]

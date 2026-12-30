@@ -1,15 +1,38 @@
 //! Choice tables and calibrated requirements.
 use super::{
-    BTreeMap, BTreeSet, Check, Error, Expr, Formula, Key, Kind, Lower, Node, PlannedDirection,
-    Span, Value, axis_step, key, printer::Rule,
+    BTreeMap, BTreeSet, Binary, Bounds, Check, Error, Expr, Formula, IntentKind, Key, Kind, Lower,
+    Node, Outcome, Owner, PlannedDirection, Scope, Site, Span, Value, axis_step, key,
+    printer::Rule, provenance::Switches,
 };
-use crate::syntax::{Arm, ExprKind, Pattern, PatternKind};
+use crate::syntax::{Arm, Block, ExprKind, Pattern, PatternKind};
+use feruscad_units::{Dimension, Quantity};
 
 pub(super) struct Choice {
     pub span: Span,
     pub labels: Vec<String>,
     pub selected: String,
     pub fit: bool,
+    pub pinned: bool,
+}
+
+impl Choice {
+    pub(super) fn domain(&self) -> Vec<String> {
+        if self.pinned {
+            vec![self.selected.clone()]
+        } else {
+            self.labels.clone()
+        }
+    }
+}
+
+struct Checkpoint {
+    notes: usize,
+    formulas: usize,
+    rules: BTreeMap<Key, Rule>,
+    parameter_names: BTreeSet<Key>,
+    calls: BTreeMap<Site, (&'static str, Owner)>,
+    pinned: Vec<bool>,
+    rounds: usize,
 }
 
 // Selection must keep inputs used only by inactive arms as well.
@@ -39,7 +62,10 @@ impl Lower<'_> {
         value: &Node,
     ) -> Option<Value> {
         let e = super::bare(expr);
-        if !matches!(e.kind, ExprKind::Match { .. }) || e.span != value.span || name.is_nothing() {
+        if !matches!(e.kind, ExprKind::Match { .. } | ExprKind::If { .. })
+            || e.span != value.span
+            || name.is_nothing()
+        {
             return None;
         }
         let f = value.scalar()?;
@@ -55,7 +81,12 @@ impl Lower<'_> {
         *k = new.clone();
         self.rules.insert(new.clone(), rule);
         self.parameter_names.insert(new.clone());
-        Some(self.node(e.span, Kind::Scalar(Formula::of(&new))))
+        let table = Formula::of(&new);
+        let kind = match &value.kind {
+            Kind::Integer(_, bounds) => Kind::Integer(table, bounds.clone()),
+            _ => Kind::Scalar(table),
+        };
+        Some(self.node(e.span, kind).with_switches(&value.chosen_by))
     }
 
     pub(super) fn lookup(&mut self, value: &Expr, arms: &[Arm], span: Span) -> Option<Value> {
@@ -64,7 +95,10 @@ impl Lower<'_> {
             for arm in arms {
                 match &arm.pattern.kind {
                     PatternKind::Text(label) if label != s => continue,
-                    PatternKind::Any | PatternKind::Text(_) => return Some(self.expr(&arm.value)),
+                    PatternKind::Any | PatternKind::Text(_) => {
+                        let value = self.expr(&arm.value);
+                        return Some(self.decided(value, &input.chosen_by));
+                    }
                     _ => return None,
                 }
             }
@@ -74,7 +108,14 @@ impl Lower<'_> {
             return None;
         };
         let labels = self.choices.get(choice)?.labels.clone();
-        let rows: Vec<_> = arms.iter().map(|arm| self.expr(&arm.value)).collect();
+        let rows: Vec<_> = arms
+            .iter()
+            .map(|arm| {
+                let selected = labels.iter().filter(|label| accepts(&arm.pattern, label));
+                let selected = selected.cloned().collect();
+                self.in_arm(choice, selected, |s| s.expr(&arm.value))
+            })
+            .collect();
         let values = labels
             .iter()
             .map(|label| {
@@ -82,7 +123,182 @@ impl Lower<'_> {
                 Some(rows[index].clone())
             })
             .collect::<Option<Vec<_>>>()?;
-        self.columns(span, choice, &labels, &values)
+        let table = self.columns(span, choice, &labels, &values)?;
+        Some(self.decided(table, &input.chosen_by))
+    }
+
+    /// Lower an arm, whose equations have to stay solvable while another label is selected
+    fn in_arm<T>(
+        &mut self,
+        choice: &Key,
+        labels: Vec<String>,
+        lower: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.expansion.arms.push((choice.clone(), labels));
+        let value = lower(self);
+        self.expansion.arms.pop();
+        value
+    }
+
+    pub(super) fn branch(
+        &mut self,
+        condition: &Expr,
+        then: &Block,
+        otherwise: Option<&Block>,
+        span: Span,
+    ) -> Option<Value> {
+        let test = self.expr(condition);
+        let value = match &test.kind {
+            Kind::Truth(true) => self.scoped_branch(then, condition.span)?,
+            Kind::Truth(false) => self.scoped_branch(otherwise?, condition.span)?,
+            Kind::Switch(choice, on) => {
+                self.switched(choice, *on, condition.span, [Some(then), otherwise], span)?
+            }
+            _ => return None,
+        };
+        Some(self.decided(value, &test.chosen_by))
+    }
+
+    fn switched(
+        &mut self,
+        choice: &Key,
+        on: bool,
+        condition: Span,
+        [then, otherwise]: [Option<&Block>; 2],
+        span: Span,
+    ) -> Option<Value> {
+        if let Some(known) = self.arm_bool(choice) {
+            let branch = if known == on { then? } else { otherwise? };
+            let value = self.scoped_branch(branch, condition)?;
+            return Some(self.decided(value, &Switches::from([choice.clone()])));
+        }
+        let selected = self.switched_on(choice)?;
+        let (active, inactive) = if selected == on {
+            (then, otherwise)
+        } else {
+            (otherwise, then)
+        };
+        let labels = [selected, !selected].map(|label| label.to_string());
+        let active = self.in_arm(choice, vec![labels[0].clone()], |s| {
+            s.scoped_branch(active?, condition)
+        })?;
+        let mut other = None;
+        let is_tabular = active.is_tabular();
+        if let Some(inactive) = inactive
+            && (is_tabular || matches!(self.scope, Scope::Part { .. }))
+        {
+            let before = self.checkpoint();
+            other = self.unselected(|s| {
+                s.in_arm(choice, vec![labels[1].clone()], |s| {
+                    s.scoped_branch(inactive, condition)
+                })
+            });
+            if is_tabular && let Some(other) = &other {
+                let values = [active.clone(), other.clone()];
+                if let Some(table) = self.columns(span, choice, &labels, &values) {
+                    return Some(table);
+                }
+            }
+            self.roll_back(before);
+        }
+        self.pin(choice, span);
+        Some(self.decided_over(active, &Switches::from([choice.clone()]), other.as_ref()))
+    }
+
+    pub(super) fn resolved_switch(&mut self, value: Value) -> Value {
+        let Kind::Switch(choice, on) = &value.kind else {
+            return value;
+        };
+        let Some(known) = self.arm_bool(choice) else {
+            return value;
+        };
+        let mut switches = value.chosen_by.clone();
+        switches.insert(choice.clone());
+        let truth = self.node(value.span, Kind::Truth(known == *on));
+        self.decided(truth, &switches)
+    }
+
+    fn arm_bool(&self, choice: &Key) -> Option<bool> {
+        let (_, labels) = self
+            .expansion
+            .arms
+            .iter()
+            .rev()
+            .find(|(k, _)| k == choice)?;
+        let [label] = labels.as_slice() else {
+            return None;
+        };
+        label.parse().ok()
+    }
+
+    fn switched_on(&self, choice: &Key) -> Option<bool> {
+        self.choices.get(choice)?.selected.parse().ok()
+    }
+
+    /// Resolve a switch where the IR has no field that could follow it
+    pub(super) fn settle(&mut self, value: Value, at: Span) -> Value {
+        let value = self.resolved_switch(value);
+        let Kind::Switch(choice, on) = &value.kind else {
+            return value;
+        };
+        let Some(selected) = self.switched_on(choice) else {
+            return value;
+        };
+        self.pin(choice, at);
+        let mut switches = value.chosen_by.clone();
+        switches.insert(choice.clone());
+        let truth = self.node(value.span, Kind::Truth(selected == *on));
+        self.decided(truth, &switches)
+    }
+
+    fn pin(&mut self, name: &Key, at: Span) {
+        let Some(choice) = self.choices.get_mut(name) else {
+            return;
+        };
+        if std::mem::replace(&mut choice.pinned, true) {
+            return;
+        }
+        let why = format!(
+            "line {}: only {name} = {} is captured because the model's structure depends on it",
+            self.source.place(at.start).line,
+            choice.selected
+        );
+        let owner = Owner::Binding(choice.span);
+        self.transfer(owner, IntentKind::Choices, Outcome::Fixed, why);
+    }
+
+    pub(super) fn drop_unselectable_arms(&mut self) {
+        for rule in self.rules.values_mut() {
+            if let Rule::Lookup(choice, arms) = rule
+                && let Some(choice) = self.choices.get(choice).filter(|c| c.pinned)
+            {
+                arms.retain(|(label, _)| *label == choice.selected);
+            }
+        }
+    }
+
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            notes: self.notes.len(),
+            formulas: self.formulas.len(),
+            rules: self.rules.clone(),
+            parameter_names: self.parameter_names.clone(),
+            calls: self.calls.clone(),
+            pinned: self.choices.values().map(|c| c.pinned).collect(),
+            rounds: self.expansion.rounds,
+        }
+    }
+
+    fn roll_back(&mut self, before: Checkpoint) {
+        self.notes.truncate(before.notes);
+        self.formulas.truncate(before.formulas);
+        self.rules = before.rules;
+        self.parameter_names = before.parameter_names;
+        self.calls = before.calls;
+        self.expansion.rounds = before.rounds;
+        for (choice, pinned) in self.choices.values_mut().zip(before.pinned) {
+            choice.pinned = pinned;
+        }
     }
 
     fn columns(
@@ -135,26 +351,37 @@ impl Lower<'_> {
                     .zip(values)
                     .map(|(label, v)| Some((label.clone(), v.scalar()?)))
                     .collect::<Option<Vec<_>>>()?;
-                Kind::Scalar(self.table(span, choice, arms)?)
+                let table = self.table(span, choice, arms)?;
+                let bounds = values.iter().map(|v| v.bounds());
+                match bounds.collect::<Option<Vec<_>>>() {
+                    Some(arms) => {
+                        Kind::Integer(table, Bounds::table(choice, labels.iter().zip(arms)))
+                    }
+                    None => Kind::Scalar(table),
+                }
             }
         };
-        Some(self.node(span, kind))
+        let mut switches: Switches = values
+            .iter()
+            .flat_map(|v| v.chosen_by.iter().cloned())
+            .collect();
+        switches.remove(choice);
+        Some(self.node(span, kind).with_switches(&switches))
     }
 
     fn table(&mut self, span: Span, choice: &Key, arms: Vec<(String, Formula)>) -> Option<Formula> {
-        let selected = &self.choices.get(choice)?.selected;
-        let active = arms.iter().find(|(label, _)| label == selected)?.1.clone();
-        let name = self.derived(span, "lookup", Rule::Lookup(choice.clone(), arms), active);
+        self.choices.get(choice)?;
+        let name = self.derived(span, "lookup", Rule::Lookup(choice.clone(), arms));
         Some(Formula::of(&name))
     }
 
-    pub(super) fn derived(
-        &mut self,
-        span: Span,
-        prefix: &str,
-        rule: Rule,
-        equation: Formula,
-    ) -> Key {
+    pub(super) fn derived(&mut self, span: Span, prefix: &str, rule: Rule) -> Key {
+        let rule = self.solvable(span, rule);
+        self.install(span, prefix, rule)
+    }
+
+    fn install(&mut self, span: Span, prefix: &str, rule: Rule) -> Key {
+        let equation = self.equation(&rule);
         let mut n = self.rules.len();
         loop {
             let k = key(&format!("{prefix}_{n}"));
@@ -165,6 +392,62 @@ impl Lower<'_> {
             }
             n += 1;
         }
+    }
+
+    /// An equation of an arm is solved for every selection, so what could stop it, such as a
+    /// divisor of zero, takes its value only while all arms around it are selected
+    fn solvable(&mut self, span: Span, rule: Rule) -> Rule {
+        if self.expansion.arms.is_empty() {
+            return rule;
+        }
+        let mut in_arms = |formula: Formula| self.while_selected(span, formula);
+        match rule {
+            Rule::Hole(nominal) if !nominal.is_fixed() => {
+                let nominal = nominal.with_operands(&mut in_arms);
+                Rule::Hole(in_arms(nominal))
+            }
+            Rule::Lookup(choice, arms) => {
+                let arms = arms
+                    .into_iter()
+                    .map(|(label, f)| (label, f.with_operands(&mut in_arms)))
+                    .collect();
+                Rule::Lookup(choice, arms)
+            }
+            other => other,
+        }
+    }
+
+    fn while_selected(&mut self, span: Span, formula: Formula) -> Formula {
+        // any value that a divisor, a root, an angle and a hole all accept
+        const IDLE: f64 = 2.;
+        let Some(dimension) = self.dimension(&formula) else {
+            return formula;
+        };
+        let idle = Formula::value(Quantity::new(IDLE, dimension));
+        let mut value = formula;
+        for (choice, selected) in self.expansion.arms.clone() {
+            let Some(own) = self.choices.get(&choice) else {
+                continue;
+            };
+            let arm = |label: &String| {
+                let is_selected = selected.contains(label);
+                let value = if is_selected { &value } else { &idle };
+                (label.clone(), value.clone())
+            };
+            let arms = own.labels.iter().map(arm).collect();
+            value = Formula::of(&self.install(span, "selected", Rule::Lookup(choice, arms)));
+        }
+        value
+    }
+
+    fn dimension(&self, formula: &Formula) -> Option<Dimension> {
+        let mut known: BTreeMap<&Key, Dimension> = BTreeMap::new();
+        for (_, name, own) in &self.formulas {
+            if let Ok(dimension) = own.dimension(&|k| known.get(k).copied()) {
+                known.insert(name, dimension);
+            }
+        }
+        formula.dimension(&|k| known.get(k).copied()).ok()
     }
 
     pub(super) fn fit_requirement(&mut self, item: &Node, between: [Key; 2]) -> Option<()> {
@@ -226,6 +509,39 @@ pub(super) enum Clearance {
 }
 
 impl Node {
+    fn is_tabular(&self) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![self];
+        while let Some(value) = pending.pop() {
+            if !seen.insert(std::ptr::from_ref(value)) {
+                continue;
+            }
+            match &value.kind {
+                Kind::Items(items) => pending.extend(items.iter().map(AsRef::as_ref)),
+                Kind::Record(fields) => pending.extend(fields.values().map(AsRef::as_ref)),
+                _ if value.scalar().is_some() => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub(super) fn switch(&self, op: Binary, other: &Node) -> Option<Kind> {
+        let ((Kind::Switch(choice, on), Kind::Truth(known))
+        | (Kind::Truth(known), Kind::Switch(choice, on))) = (&self.kind, &other.kind)
+        else {
+            return None;
+        };
+        let same = |same| Kind::Switch(choice.clone(), *on == same);
+        Some(match (op, known) {
+            (Binary::Equal, _) => same(*known),
+            (Binary::NotEqual, _) => same(!known),
+            (Binary::And, true) | (Binary::Or, false) => same(true),
+            (Binary::And, false) | (Binary::Or, true) => Kind::Truth(*known),
+            _ => return None,
+        })
+    }
+
     // Only two placed parts and one straight move from the assembled position.
     pub(super) fn slide(&self) -> Option<([&Node; 2], [Formula; 3])> {
         let mut motion = self.arg(0)?;

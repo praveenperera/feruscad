@@ -1582,6 +1582,7 @@ fn is_allowed(own: f64, limit: Limit, most: f64, slack: f64) -> bool {
 #[cfg(test)]
 mod capture_tests {
     use super::{Formula, Key, Limit, Parameters, is_allowed};
+    use crate::parametric::Edit;
 
     #[test]
     fn scalar_guards_do_not_borrow_manufacturing_slack() {
@@ -1602,7 +1603,7 @@ mod capture_tests {
         assert_eq!(params.value_of(&gap).unwrap().value, 4.);
         assert_eq!(
             params
-                .with(&x, Formula::mm(5.))
+                .edited(&[Edit::Parameter(x.clone(), Formula::mm(5.))])
                 .unwrap()
                 .value_of(&gap)
                 .unwrap()

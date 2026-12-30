@@ -1,5 +1,6 @@
 //! Lower a checked FerusCAD build into editable model steps.
 mod advanced;
+mod bounds;
 mod choices;
 mod expand;
 mod gears;
@@ -10,6 +11,7 @@ mod motion;
 pub(crate) mod pattern;
 mod printer;
 mod profiles2d;
+mod provenance;
 mod references;
 mod shapes;
 mod sketch;
@@ -17,6 +19,7 @@ mod solid;
 mod surfaces;
 pub(crate) mod wave2e;
 
+use bounds::Bounds;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
@@ -330,16 +333,25 @@ struct Node {
     instance: usize,
     span: Span,
     kind: Kind,
+    /// The switches that decide this value. For a list or a record, those that decide where its
+    /// items are, as each item has its own
+    chosen_by: provenance::Switches,
+    /// Whether it or an item in it has such a switch
+    is_decided: bool,
+    holds_part: bool,
 }
 
+#[derive(Clone)]
 enum Kind {
     Whole(i64),
-    Integer(Formula, [i64; 2]),
+    Integer(Formula, Bounds),
     Affine(Box<pattern::Affine>),
     Wave(bool, Box<pattern::Affine>, Option<Formula>),
     Layout(Box<feruscad_files::parametric::PatternLayout>),
     Truth(bool),
     Choice(Key),
+    /// Whether a true or false choice has this value
+    Switch(Key, bool),
     Record(BTreeMap<Rc<str>, Value>),
     Scalar(Formula),
     Extent(Site, Measurement),
@@ -363,16 +375,39 @@ impl Resolved {
     fn unknown(span: Span) -> Self {
         Self {
             written: span,
-            value: Rc::new(Node {
-                instance: 0,
-                span,
-                kind: Kind::Unknown,
-            }),
+            value: Rc::new(Node::synthetic(span, Kind::Unknown)),
         }
     }
 }
 
 impl Node {
+    fn synthetic(span: Span, kind: Kind) -> Self {
+        Self {
+            instance: 0,
+            span,
+            is_decided: kind.is_decided(),
+            holds_part: Self::holds_part(&kind),
+            kind,
+            chosen_by: BTreeSet::new(),
+        }
+    }
+
+    fn with_kind(&self, kind: Kind) -> Self {
+        Self {
+            instance: self.instance,
+            ..Self::synthetic(self.span, kind)
+        }
+        .with_chosen_by(self.chosen_by.clone())
+    }
+
+    fn with_chosen_by(self, chosen_by: provenance::Switches) -> Self {
+        Self {
+            is_decided: !chosen_by.is_empty() || self.kind.is_decided(),
+            chosen_by,
+            ..self
+        }
+    }
+
     fn site(&self) -> Site {
         Site {
             span: self.span,
@@ -492,6 +527,9 @@ impl Node {
                 _ => expand::compare(a, op, b).map_or(Kind::Unknown, Kind::Truth),
             };
         }
+        if let Some(kind) = self.switch(op, other) {
+            return kind;
+        }
         if let Some(kind) = pattern::binary(self, op, other) {
             return kind;
         }
@@ -518,13 +556,7 @@ impl Node {
             Kind::Items(
                 coords
                     .into_iter()
-                    .map(|f| {
-                        Rc::new(Node {
-                            instance: 0,
-                            span: self.span,
-                            kind: Kind::Scalar(f),
-                        })
-                    })
+                    .map(|f| Rc::new(Node::synthetic(self.span, Kind::Scalar(f))))
                     .collect(),
             )
         };
@@ -887,19 +919,23 @@ impl Lower<'_> {
     }
 
     fn loss_why(&mut self, owner: Owner, what: IntentKind, why: String) {
+        self.transfer(owner, what, Outcome::Unsupported, why);
+    }
+
+    fn transfer(&mut self, owner: Owner, what: IntentKind, outcome: Outcome, why: String) {
         self.notes.push((
             owner,
             Transfer {
                 what,
                 of: ItemId::Model,
                 origin: Origin::Authored,
-                outcome: Outcome::Unsupported,
+                outcome,
                 why,
             },
         ));
     }
 
-    fn expr(&mut self, expr: &Expr) -> Value {
+    fn lowered(&mut self, expr: &Expr) -> Value {
         let e = bare(expr);
         let syntax = self.syntax;
         if !self.expansion.visit() {
@@ -918,10 +954,10 @@ impl Lower<'_> {
             ExprKind::Name(n) => {
                 if let Some(declaration) = self.syntax.declaration(n.span) {
                     if let Some(value) = self.expansion.local(declaration) {
-                        return value;
+                        return self.resolved_switch(value);
                     }
                     if let Some(definition) = self.definitions.get(&declaration) {
-                        return definition.value.clone();
+                        return self.resolved_switch(definition.value.clone());
                     }
                     return Resolved::unknown(e.span).value;
                 }
@@ -959,22 +995,18 @@ impl Lower<'_> {
                 )
             }
             ExprKind::Bool(b) => Kind::Truth(*b),
-            ExprKind::Unary(Unary::Not, x) => self
-                .expr(x)
-                .truth()
-                .map_or(Kind::Unknown, |v| Kind::Truth(!v)),
+            ExprKind::Unary(Unary::Not, x) => match &self.expr(x).kind {
+                Kind::Truth(v) => Kind::Truth(!v),
+                Kind::Switch(choice, on) => Kind::Switch(choice.clone(), !on),
+                _ => Kind::Unknown,
+            },
             ExprKind::If {
                 condition,
                 then,
                 otherwise,
             } => {
-                let branch = match self.expr(condition).truth() {
-                    Some(true) => Some(then),
-                    Some(false) => otherwise.as_ref(),
-                    None => None,
-                };
-                return branch
-                    .and_then(|b| self.scoped_branch(b, condition.span))
+                return self
+                    .branch(condition, then, otherwise.as_ref(), e.span)
                     .unwrap_or_else(|| Resolved::unknown(e.span).value);
             }
             ExprKind::Block(block) => {
@@ -1138,9 +1170,12 @@ impl Lower<'_> {
                         slots
                             .into_iter()
                             .map(|s| {
-                                s.map(|v| Resolved {
-                                    written: v.span,
-                                    value: self.expr(v),
+                                s.map(|v| {
+                                    let value = self.expr(v);
+                                    Resolved {
+                                        written: v.span,
+                                        value: self.settle(value, v.span),
+                                    }
                                 })
                             })
                             .collect(),
@@ -1248,15 +1283,21 @@ impl Lower<'_> {
         let name = match &b.target {
             Target::Name(name) => name,
             Target::Parts(names, _) => {
+                let owner = if names.iter().all(|name| name.is_nothing()) {
+                    Owner::Global
+                } else {
+                    Owner::Binding(span)
+                };
+                let previous = std::mem::replace(&mut self.active, owner.clone());
                 let value = self.expr(&b.value);
+                self.active = previous;
                 if let Some(items) = value.items().filter(|xs| {
                     xs.len() == names.len() && xs.iter().all(|x| !matches!(x.kind, Kind::Unknown))
                 }) {
                     value.calls(&mut self.calls, &Owner::Binding(span));
                     for (name, item) in names.iter().zip(items) {
-                        let value = self
-                            .named_lookup(&b.value, name, item)
-                            .unwrap_or_else(|| item.clone());
+                        let item = self.decided(item.clone(), &value.chosen_by);
+                        let value = self.named_lookup(&b.value, name, &item).unwrap_or(item);
                         self.definitions.insert(
                             name.span,
                             Resolved {
@@ -1267,9 +1308,7 @@ impl Lower<'_> {
                     }
                     return;
                 }
-                let mut owner = Owner::Global;
                 for name in names.iter().filter(|name| !name.is_nothing()) {
-                    owner = Owner::Binding(span);
                     self.definitions.insert(name.span, Resolved::unknown(span));
                 }
                 self.omitted(owner, IntentKind::Equations, span);
@@ -1295,11 +1334,8 @@ impl Lower<'_> {
                     suffix += 1;
                 }
                 self.formulas.push((span, k.clone(), f));
-                v = Rc::new(Node {
-                    instance: 0,
-                    span: b.value.span,
-                    kind: Kind::Scalar(Formula::of(&k)),
-                });
+                let named = Node::synthetic(b.value.span, Kind::Scalar(Formula::of(&k)));
+                v = Rc::new(named.with_chosen_by(v.chosen_by.clone()));
             } else {
                 self.omitted(owner.clone(), IntentKind::Equations, span);
             }
@@ -1413,9 +1449,33 @@ impl Lower<'_> {
                         labels: labels.iter().map(|(label, _)| label.to_string()).collect(),
                         selected: input.default.clone(),
                         fit: input.ty == "Fit",
+                        pinned: false,
                     },
                 );
                 let value = self.node(span, Kind::Choice(k.clone()));
+                self.definitions.insert(
+                    span,
+                    Resolved {
+                        written: span,
+                        value,
+                    },
+                );
+                continue;
+            }
+            if let Ok(k) = &key
+                && let crate::check::InputKind::Truth = &input.kind
+            {
+                self.choices.insert(
+                    k.clone(),
+                    choices::Choice {
+                        span,
+                        labels: [false, true].map(|on| on.to_string()).into(),
+                        selected: input.default.clone(),
+                        fit: false,
+                        pinned: false,
+                    },
+                );
+                let value = self.node(span, Kind::Switch(k.clone(), true));
                 self.definitions.insert(
                     span,
                     Resolved {
@@ -1454,15 +1514,17 @@ impl Lower<'_> {
                 span,
                 Resolved {
                     written: span,
-                    value: Rc::new(Node {
-                        instance: 0,
+                    value: Rc::new(Node::synthetic(
                         span,
-                        kind: if integer.is_some() {
-                            Kind::Integer(left.clone(), [lo.value as i64, hi.value as i64])
+                        if integer.is_some() {
+                            Kind::Integer(
+                                left.clone(),
+                                Bounds::new([lo.value as i64, hi.value as i64]),
+                            )
                         } else {
                             Kind::Scalar(left.clone())
                         },
-                    }),
+                    )),
                 },
             );
             for (limit, end) in [(Limit::GreaterOrEqual, lo), (Limit::LessOrEqual, hi)] {
@@ -1522,6 +1584,7 @@ impl Lower<'_> {
         } else {
             BTreeMap::new()
         };
+        self.drop_unselectable_arms();
         let mut used: BTreeSet<_> = self
             .parts
             .parts
@@ -1562,7 +1625,9 @@ impl Lower<'_> {
         if let Some(design) = &design {
             self.design_requirements(design, &captured, &mut checks);
             for guard in std::mem::take(&mut self.guards) {
-                if let Some(check) = guard.check(&captured)
+                if self.keeps_switches_of(&guard.left)
+                    && self.keeps_switches_of(&guard.right)
+                    && let Some(check) = guard.check(&captured)
                     && keep_check(&check, &mut checks)
                 {
                     guard.left.calls(&mut seen, &Owner::Global);

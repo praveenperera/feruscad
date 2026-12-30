@@ -6,6 +6,7 @@ use super::{
 use crate::syntax::For;
 use feruscad_files::parametric::{PlannedLoop, PlannedSketch};
 
+#[derive(Clone)]
 pub(super) struct Lists {
     pub(super) driver: Formula,
     pub(super) low: i64,
@@ -20,16 +21,17 @@ impl Lower<'_> {
         to: &Expr,
         end: &Node,
     ) -> Option<Value> {
-        let Kind::Integer(driver, [low, high]) = &end.kind else {
+        let Kind::Integer(driver, bounds) = &end.kind else {
             return None;
         };
+        let [low, high] = bounds.hull();
         let ExprKind::Name(n) = &bare(to).kind else {
             return None;
         };
         let result = bare(step.body.result.as_ref()?);
         let flattened =
             matches!(&result.kind,ExprKind::Method{name,..} if name.text.as_ref()=="flat");
-        if high.checked_sub(*low)? > 7
+        if high.checked_sub(low)? > 7
             || step.guard.is_some()
             || step.state.is_some()
             || !(flattened || matches!(result.kind, ExprKind::List(_) | ExprKind::For(_)))
@@ -38,7 +40,7 @@ impl Lower<'_> {
         }
         let declaration = self.syntax.declaration(n.span)?;
         let mut cases = vec![];
-        for count in *low..=*high {
+        for count in low..=high {
             let local = self.node(declaration, Kind::Whole(count));
             let result = self.with_local(declaration, local, |s| s.unroll(step, span))?;
             cases.push(result.items()?.to_vec());
@@ -47,7 +49,7 @@ impl Lower<'_> {
             span,
             Kind::Lists(Lists {
                 driver: driver.clone(),
-                low: *low,
+                low,
                 cases,
             }),
         ))

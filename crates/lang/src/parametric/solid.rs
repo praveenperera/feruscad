@@ -508,7 +508,13 @@ impl Lower<'_> {
         captured: &BTreeMap<Site, Key>,
         checks: &mut super::CheckParams,
     ) {
-        for list in [design.arg(1), design.arg(2)].into_iter().flatten() {
+        let lists = [design.arg(1), design.arg(2)].into_iter().flatten();
+        for chosen in std::iter::once(design).chain(lists.clone()) {
+            if !self.keeps(&chosen.chosen_by) {
+                self.other_requirements(chosen);
+            }
+        }
+        for list in lists {
             let Some(items) = list.items() else {
                 self.outside(list);
                 continue;
@@ -521,6 +527,21 @@ impl Lower<'_> {
         }
     }
 
+    /// Report the checks that only another selection asks for, which the capture never sees
+    fn other_requirements(&mut self, chosen: &Node) {
+        let switches: Vec<_> = chosen
+            .chosen_by
+            .iter()
+            .filter_map(|switch| Some(format!("{switch} = {}", self.choices.get(switch)?.selected)))
+            .collect();
+        let why = format!(
+            "line {}: only the requirements for {} are captured",
+            self.source.place(chosen.span.start).line,
+            switches.join(", ")
+        );
+        self.loss_why(Owner::Global, IntentKind::Requirements, why);
+    }
+
     pub(super) fn target(&self, node: &Node, captured: &BTreeMap<Site, Key>) -> Option<Key> {
         // An omitted mate can change the final location of any connected part.
         if self.notes.iter().any(|(_, n)| n.what == IntentKind::Mates) {
@@ -530,6 +551,9 @@ impl Lower<'_> {
         // body selector, an uncaptured sibling or a namesake cannot stand in.
 
         node.any_part_raw_and_key()?;
+        if !self.keeps_switches_of(node) {
+            return None;
+        }
         let part = captured.get(&node.site())?;
         if self.parts.occurrences.is_empty() {
             return Some(part.clone());
@@ -597,6 +621,9 @@ impl Lower<'_> {
         captured: &BTreeMap<Site, Key>,
         checks: &mut super::CheckParams,
     ) -> Option<()> {
+        if !self.keeps_switches_of(item) {
+            return None;
+        }
         if item.call() == "fit_of" {
             let parts = [
                 self.target(item.arg(0)?, captured)?,
@@ -726,7 +753,7 @@ impl Lower<'_> {
             if let Some((_, name)) = item.any_part_raw_and_key()
                 && self.scope.includes(&Owner::Part(name))
             {
-                self.reach_origin(item.site());
+                self.reach_origin(item);
             }
             let mut owner = Owner::Global;
             if let Some((raw, name)) = item.part_raw_and_key() {

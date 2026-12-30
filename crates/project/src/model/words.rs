@@ -46,7 +46,7 @@ words! {
     }
     /// A kind of knowledge
     IntentWord for IntentKind {
-        Geometry, Places, Features, Sketches, Equations, Mates, Requirements, Verdicts,
+        Geometry, Places, Features, Sketches, Equations, Choices, Mates, Requirements, Verdicts,
     }
     /// What a requirement is about
     PurposeWord for Purpose { Functional, Manufacturing }

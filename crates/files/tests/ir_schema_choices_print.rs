@@ -382,3 +382,208 @@ fn invalid_manufacturing() {
         );
     }
 }
+
+fn ratio(selected: &str) -> Parameters {
+    let sized = |zero, one| vec![("zero".into(), zero), ("one".into(), one)];
+    Parameters::default()
+        .with_choice(key("mode"), labels(&["zero", "one"]), selected)
+        .unwrap()
+        .with_lookup(key("factor"), key("mode"), sized(mm(0.), mm(2.)))
+        .unwrap()
+        .with_lookup(
+            key("height"),
+            key("mode"),
+            sized(mm(5.), mm(8.) * (mm(1.) / of("factor"))),
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_arm_is_solved_only_with_its_own_selection() {
+    for selected in ["zero", "one"] {
+        let mut model = ParametricModel::new(
+            key("shim"),
+            ModelParts {
+                parameters: ratio(selected),
+                parts: vec![slab("shim", mm(9.), of("height"), mm(0.))],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (label, height) in [("one", 4.), ("zero", 5.), ("one", 4.)] {
+            model = model.with_choice(&key("mode"), label).unwrap();
+            let top = model.rebuild().unwrap().parts()[0].bounds().high.z;
+            assert!((top - height).abs() < 1e-9, "{selected} {label}: {top}");
+        }
+    }
+}
+
+#[test]
+fn edits_made_together_are_solved_together() {
+    let sized = vec![
+        ("zero".into(), mm(5.)),
+        ("one".into(), mm(8.) * (mm(1.) / of("bottom"))),
+    ];
+    let model = ParametricModel::new(
+        key("shim"),
+        ModelParts {
+            parameters: Parameters::new(vec![(key("bottom"), mm(0.))])
+                .unwrap()
+                .with_choice(key("mode"), labels(&["zero", "one"]), "zero")
+                .unwrap()
+                .with_lookup(key("height"), key("mode"), sized)
+                .unwrap(),
+            parts: vec![slab("shim", mm(9.), of("height"), mm(0.))],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let one = Edit::Choice(key("mode"), "one".into());
+    let bottom = |size| Edit::Parameter(key("bottom"), mm(size));
+    assert!(model.with_edits(std::slice::from_ref(&one)).is_err());
+    assert!(model.with_edits(&[one.clone(), bottom(0.)]).is_err());
+    for edits in [[one.clone(), bottom(2.)], [bottom(2.), one.clone()]] {
+        let edited = model.with_edits(&edits).unwrap();
+        let top = edited.rebuild().unwrap().parts()[0].bounds().high.z;
+        assert!((top - 4.).abs() < 1e-9, "{edits:?}: {top}");
+    }
+    let unknown = Edit::Parameter(key("missing"), mm(1.));
+    assert!(model.with_edits(&[bottom(2.), unknown]).is_err());
+}
+
+#[test]
+fn only_operands_that_can_stop_an_equation_are_replaced() {
+    let replaced = |formula: Formula| {
+        let mut found = vec![];
+        formula.with_operands(&mut |operand| {
+            found.push(operand.to_string());
+            of("safe")
+        });
+        found
+    };
+    let nested = mm(1.) / (of("a") - of("b") / of("c"));
+    assert_eq!(
+        replaced(nested),
+        [
+            of("c").to_string(),
+            (of("a") - of("b") / of("safe")).to_string()
+        ]
+    );
+    assert_eq!(replaced(of("a").sqrt()), [of("a").to_string()]);
+    assert_eq!(replaced(of("a").tan()), [of("a").to_string()]);
+    assert_eq!(replaced(of("a").positive_length()), [of("a").to_string()]);
+    for safe in [
+        of("a") / Formula::number(4.),
+        (of("a").squared() + of("b").squared()).sqrt(),
+        of("a") * of("b") - of("c").abs(),
+    ] {
+        assert_eq!(replaced(safe), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn an_inactive_arm_needs_the_right_units_and_known_names() {
+    let arm = |inactive: Formula| {
+        ratio("zero").with_lookup(
+            key("size"),
+            key("mode"),
+            vec![("zero".into(), mm(5.)), ("one".into(), inactive)],
+        )
+    };
+    for wrong in [
+        mm(2.).squared(),
+        Formula::number(2.),
+        mm(2.) + Formula::degrees(3.),
+        mm(2.).min(Formula::number(3.)),
+        mm(2.) * mm(3.).sin(),
+        mm(2.) * mm(3.).sqrt(),
+        mm(2.).squared().positive_length(),
+        mm(f64::NAN),
+        of("missing"),
+        of("height") / of("factor"),
+    ] {
+        let text = wrong.to_string();
+        assert!(arm(wrong).is_err(), "{text}");
+    }
+    for right in [
+        mm(-2.).abs(),
+        (of("height") * of("factor")).sqrt(),
+        -of("height") * Formula::degrees(9.).cos(),
+        mm(2.).max(of("factor")).positive_length(),
+    ] {
+        let text = right.to_string();
+        assert!(arm(right).is_ok(), "{text}");
+    }
+
+    let model = ParametricModel::new(
+        key("shim"),
+        ModelParts {
+            parameters: arm(mm(1.) / Formula::number(0.)).unwrap(),
+            parts: vec![slab("shim", mm(9.), of("size"), mm(0.))],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        model.with_choice(&key("mode"), "one"),
+        Err(ModelError::Formula {
+            why: FormulaError::Math { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn strict_freecad_accepts_a_fixed_choice_but_no_fixed_steps() {
+    let model = ParametricModel::new(
+        key("shim"),
+        ModelParts {
+            parameters: ratio("one"),
+            parts: vec![slab("shim", mm(9.), of("height"), mm(0.))],
+            occurrences: vec![Occurrence {
+                name: key("shim"),
+                part: key("shim"),
+                place: feruscad_kernel::Placement::STILL,
+                is_held: false,
+            }],
+            outputs: vec![PlannedOutput {
+                name: key("native"),
+                format: OutputFormat::FreeCad,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (what, outcome, is_accepted) in [
+        (IntentKind::Choices, Outcome::Fixed, true),
+        (IntentKind::Choices, Outcome::Unsupported, false),
+        (IntentKind::Features, Outcome::Fixed, false),
+        (IntentKind::Geometry, Outcome::Fixed, false),
+        (IntentKind::Sketches, Outcome::Fixed, false),
+        (IntentKind::Equations, Outcome::Fixed, false),
+    ] {
+        let note = Transfer {
+            what,
+            of: ItemId::Model,
+            origin: Origin::Authored,
+            outcome,
+            why: "only one = true".into(),
+        };
+        let built = model.clone().with_note(note.clone()).unwrap();
+        let written = built
+            .rebuild()
+            .unwrap()
+            .write_with_history(&key("native"), HistoryMode::Strict);
+        match written {
+            Ok(file) => {
+                assert!(is_accepted, "{note:?}");
+                assert!(file.transfers.contains(&note));
+            }
+            Err(OutputError::History(why)) => {
+                assert!(!is_accepted, "{note:?}: {why}");
+                assert_eq!(why, note.why);
+            }
+            Err(other) => panic!("{other}"),
+        }
+    }
+}

@@ -76,11 +76,7 @@ impl Node {
             if play < 0. {
                 return None;
             }
-            let [lo, hi] = match teeth.kind {
-                Kind::Whole(n) => [n, n],
-                Kind::Integer(_, range) => range,
-                _ => return None,
-            };
+            let [lo, hi] = teeth.bounds()?.hull();
             if lo < 4 || hi > 128 || hi - lo > 48 {
                 return None;
             }

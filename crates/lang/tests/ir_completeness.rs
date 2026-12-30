@@ -218,6 +218,8 @@ impl Omission {
             .filter(|span| source.place(span.start).line == line)
             .collect();
         let span = match candidates.as_slice() {
+            // a fixed selection names its input instead of quoting the source
+            [] if transfer.outcome == Outcome::Fixed => None,
             [] => panic!("{}: unmatched {transfer:?}", source.name()),
             [only] => Some(*only),
             // an input name can also appear in its default file path
