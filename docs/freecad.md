@@ -43,6 +43,32 @@ Use `--cad-history strict` to stop if any part would lose editable construction.
 Use `--cad-part NAME` to export one part in its own coordinates. Without this option
 the document includes the whole design. See the [command guide](command.md#editable-freecad-documents-and-cad-parts).
 
+## Assemblies and joints
+
+An assembly with mates becomes a FreeCAD `Assembly` with a `Joints` group. If you change a size in `Parameters` and recompute, FreeCAD
+moves the parts by solving the joints again.
+
+| in the model | in FreeCAD |
+|---|---|
+| a part in `held` | a grounded joint |
+| two flat faces in contact | a distance joint of 0 mm |
+| two flat faces with a gap | a distance joint, with an expression if the gap depends on an input |
+| two round faces on one axis | a cylindrical joint, which leaves the part free to turn and slide |
+| an angle between two flat faces | an angle joint, with an expression if the angle depends on an input |
+| a `place` that depends on an input | an expression on the placement of the part |
+| any other part | a fixed placement, which is only numbers |
+
+The joints are numbered in the order of the mates, such as `mate_1`. They refer to whole bodies, not to numbered faces. Each side has its own coordinate system on
+the mated face, and expressions move it when a size changes.
+
+Strict export refuses an assembly if FreeCAD cannot keep one of its mates or driven places:
+
+- a distance or contact between a flat face and an axis, or a distance between two axes
+- an angle of 180°, which the FreeCAD solver does not reach
+- a face whose position has no clear formula, such as a side that an input tilts
+- a mate without a chain of joints to a held part
+- a place that depends on an input, on a part that its mates leave free to move
+
 ## Numeric features and fixed surfaces
 
 If editable history is unavailable, the default `--cad-history allow-fixed` keeps the
@@ -197,6 +223,14 @@ the reader keeps completed objects and reports `Fault(Limit)` on pending caches.
 invalid document structure and oversized archives or XML stop the read.
 
 ## Checked with FreeCAD itself
+
+`crates/files/tests/fcstd_assembly_joints.rs` opens an assembly, changes four inputs, solves the joints again and compares every part with
+the places in FerusCAD. It repeats this after saving and reopening the file. It passed with FreeCAD 1.0.2. Later versions were not tested.
+`FREECAD_PYTHON` names a Python that can import the FreeCAD modules, including those in `Mod/Assembly`:
+
+```sh
+FREECAD_PYTHON=python3 cargo test -p feruscad-files --test fcstd_assembly_joints
+```
 
 `crates/feruscad/tests/fcstd.rs` opens documents in headless FreeCAD. It recomputes them, inspects every sketch and solid, changes
 dimensions as a user would, and compares the new volumes and bounding boxes with the exact ones:

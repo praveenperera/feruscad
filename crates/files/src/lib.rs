@@ -36,9 +36,10 @@ pub use dxf::{
 };
 pub use error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 pub use fcstd::{
-    FcstdBody, FcstdBodyReport, FcstdCache, FcstdFile, FcstdForm, FcstdModel, FcstdObject,
-    FcstdPaint, FcstdPart, FcstdRead, FcstdReadError, FcstdShapeError, FcstdWriteError, read_fcstd,
-    read_fcstd_within, write_fcstd,
+    FcstdAssemblyReport, FcstdBody, FcstdBodyReport, FcstdCache, FcstdFile, FcstdForm,
+    FcstdJointType, FcstdModel, FcstdObject, FcstdPaint, FcstdPart, FcstdRead, FcstdReadError,
+    FcstdRelationship, FcstdRelationshipKind, FcstdRelationshipSource, FcstdShapeError,
+    FcstdUnsupportedRelationship, FcstdWriteError, read_fcstd, read_fcstd_within, write_fcstd,
 };
 pub use glb::{
     Glb, GlbFile, GlbPart, GlbPlacement, GlbWriteError, read_glb, read_glb_instances,

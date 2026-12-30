@@ -2,6 +2,7 @@
 
 use feruscad_kernel::{Affine, Color, Placement, V3, v3};
 
+use super::joint::Joint;
 use crate::history::sketch::Sketched;
 use crate::history::{Finish, PrimitiveKind};
 
@@ -111,6 +112,16 @@ pub(super) enum Kind {
         origin: Id,
         children: Vec<Id>,
     },
+    /// `Assembly::AssemblyObject`, which holds parts and the joints between them
+    Assembly {
+        origin: Id,
+        children: Vec<Id>,
+    },
+    /// The folder in which an assembly looks for its joints
+    JointGroup(Vec<Id>),
+    Joint(Joint),
+    /// Keeps a part from moving
+    Ground(Id),
     /// `PartDesign::Body`: features on top of each other. `tip` is the last one
     Body {
         origin: Id,
@@ -312,6 +323,17 @@ impl Objects {
         &self.entries[id.0]
     }
 
+    pub(super) fn at(&self, row: usize) -> Option<&Object> {
+        self.entries.get(row)
+    }
+
+    /// Puts more objects into an assembly
+    pub(super) fn enclose(&mut self, assembly: Id, more: impl IntoIterator<Item = Id>) {
+        if let Kind::Assembly { children, .. } = &mut self.entries[assembly.0].kind {
+            children.extend(more);
+        }
+    }
+
     /// All from the one with this number on
     pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Id> {
         (first..self.entries.len()).map(Id)
@@ -358,6 +380,10 @@ impl Object {
     fn is_feature(&self) -> bool {
         match self.kind {
             Kind::Group { .. }
+            | Kind::Assembly { .. }
+            | Kind::JointGroup(_)
+            | Kind::Joint(_)
+            | Kind::Ground(_)
             | Kind::Body { .. }
             | Kind::Origin(_)
             | Kind::Datum(_)

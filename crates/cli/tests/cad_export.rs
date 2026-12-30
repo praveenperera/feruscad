@@ -1750,7 +1750,7 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn freecad_keeps_a_local_definition_but_refuses_to_fix_an_assembly_mate() {
+fn freecad_keeps_an_assembly_mate_as_a_joint_and_a_local_definition_without_it() {
     let model = r#"//! Mated plates
 fn build() -> Result<Design> {
     let a = rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?.named("stock")?
@@ -1781,28 +1781,26 @@ fn build() -> Result<Design> {
         .unwrap();
     assert_eq!(part.label, "lid");
     assert_eq!(part.place.map().origin.z, 0.);
-    let (exit, text) = folder.told(&[
-        "export",
-        "model.fcad",
-        "--fcstd",
-        "model.FCStd",
-        "--cad-history",
-        "strict",
-    ]);
-    assert_eq!(exit, 1, "{text}");
-    assert_has(
-        &text,
-        &[
-            "error[cad_history_refused]",
-            "mates would become fixed placements",
-            "--cad-history allow-fixed",
-        ],
-    );
-    assert_eq!(fs::read(folder.0.join("model.FCStd")).unwrap(), bytes);
+    let (report, bytes) = editable_document(&folder, &["--cad-history", "strict"]);
+    let transfers = report["export"]["fcstd_history"]["transfers"].as_array();
+    let mut mates = (transfers.unwrap().iter()).filter(|t| t["property"] == "mates");
+    assert_eq!(mates.next().unwrap()["outcome"], "translated");
+    assert_eq!(mates.next(), None);
+    let saved = read_fcstd(&bytes).unwrap();
+    let kinds = ["Assembly::AssemblyObject", "Assembly::JointGroup"];
+    let count = |kind: &str| saved.objects.iter().filter(|o| o.kind == kind).count();
+    assert_eq!(kinds.map(count), [1, 1]);
+    let scripted: Vec<_> = (saved.objects.iter())
+        .filter(|o| o.kind == "App::FeaturePython")
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(scripted, ["base grounded", "mate_1"]);
+    let lid = saved.objects.iter().find(|o| o.label == "lid").unwrap();
+    assert_eq!(lid.place.map().origin.z, 6.);
 }
 
 #[test]
-fn freecad_whole_design_keeps_filament_and_supports_but_refuses_place() {
+fn freecad_whole_design_keeps_filament_supports_and_places() {
     let model = r#"//! Two-part design with non-placement part options
 /// Plate thickness
 input thick: Length = 4mm in 2mm..=8mm
@@ -1872,28 +1870,15 @@ fn build() -> Result<Design> {
     design(parts: [part("plate", s, place: (thick, 0mm, 0mm))?])
 }
 "#;
-    let placed_dir = Folder::new(
-        "cad-freecad-placed-part",
-        &[("model.fcad", placed_model), ("model.FCStd", "keep")],
-    );
-    let (exit, text) = placed_dir.told(&[
-        "export",
-        "model.fcad",
-        "--fcstd",
-        "model.FCStd",
-        "--cad-history",
-        "strict",
-    ]);
-    assert_eq!(exit, 1, "{text}");
+    let placed_dir = Folder::new("cad-freecad-placed-part", &[("model.fcad", placed_model)]);
+    let (_, placed_bytes) = editable_document(&placed_dir, &["--cad-history", "strict"]);
+    let placed = read_fcstd(&placed_bytes).unwrap();
+    let part = placed.objects.iter().find(|o| o.kind == "App::Part");
+    assert_eq!(part.unwrap().place.map().origin.x, 4.);
     assert_has(
-        &text,
-        &[
-            "error[cad_history_refused]",
-            "places",
-            "--cad-history allow-fixed",
-        ],
+        &xml(&placed_bytes, "Document.xml"),
+        &["path=\".Placement\"", "(Parameters.p_thick) * 1 mm"],
     );
-    assert_eq!(fs::read(placed_dir.0.join("model.FCStd")).unwrap(), b"keep");
 
     // Selecting the part itself still exports in local coordinates with a places note
     let (local_report, _) = editable_document(

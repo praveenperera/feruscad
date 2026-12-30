@@ -11,7 +11,9 @@ use feruscad_kernel::{Affine, Budget, Placement, Solid, check_budget, v3};
 use thiserror::Error;
 use zip::ZipArchive;
 
-use super::object::{Kind, Objects};
+use super::document::Names;
+use super::joint::{StoredJoint, is_near};
+use super::object::{Id, Kind, Objects};
 use crate::ImportError;
 use crate::history::{Origin, Outcome};
 use crate::xml::{Element, Step, Walk};
@@ -428,7 +430,16 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
         } => Some((id.row(), e)),
         _ => None,
     });
+    let names = Names::of(expected);
+    let mut joints: HashMap<usize, StoredJoint> = HashMap::new();
     let actual = records(text, |row, property, element| {
+        let scripted = expected.at(row).map(|own| &own.kind);
+        if let (Some(property), Some(Kind::Joint(_) | Kind::Ground(_))) = (property, scripted) {
+            let stored = joints.entry(row).or_default();
+            stored
+                .take(property, element, |own| placement(own).ok())
+                .map_err(|_| Document)?;
+        }
         match (property, element.name()) {
             (Some("Geometry"), "Ellipse") => {
                 let (owner, e) = ellipses.next().ok_or(Document)?;
@@ -486,7 +497,29 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
     {
         return Err(Document);
     }
-    for (record, (_, object)) in actual.iter().zip(expected.all()) {
+    for (record, (id, object)) in actual.iter().zip(expected.all()) {
+        let is_in = |all: &[Id]| {
+            all.iter().all(|child| {
+                actual[child.row()].object.parent == Some(id.row())
+                    || actual[child.row()].object.groups.contains(&id.row())
+            })
+        };
+        let joint = || joints.get(&id.row())?.record().ok();
+        let name_of = |id| names.get(id).to_owned();
+        let is_kept = match &object.kind {
+            Kind::Joint(own) => joint().is_some_and(|read| read.is(own, name_of)),
+            Kind::Ground(part) => {
+                joint().is_some_and(|read| read.grounds(names.get(*part), object.place))
+            }
+            Kind::Group { children, .. } | Kind::Assembly { children, .. } => {
+                is_near(record.object.place, object.place) && is_in(children)
+            }
+            Kind::JointGroup(children) => is_in(children),
+            _ => true,
+        };
+        if !is_kept {
+            return Err(Document);
+        }
         if let Some(surface) = &object.cache {
             let file = record.file.as_deref().ok_or(Document)?;
             if zip.entry(file, BYTES)?.as_deref() != Some(surface.text.as_bytes()) {

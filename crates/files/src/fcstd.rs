@@ -9,9 +9,11 @@ pub(crate) mod authored;
 mod brep;
 mod document;
 mod edges;
+mod joint;
 mod object;
 mod plan;
 mod read;
+mod relationships;
 mod ride;
 mod shape;
 mod tools;
@@ -30,9 +32,14 @@ use self::plan::Planner;
 use crate::history::sketch::Sketched;
 use crate::history::{FixedReason, History};
 use crate::{PartName, StepWriteError};
+pub use joint::FcstdJointType;
 pub use read::{
     FcstdCache, FcstdObject, FcstdRead, FcstdReadError, FcstdShapeError, read_fcstd,
     read_fcstd_within,
+};
+pub use relationships::{
+    FcstdAssemblyReport, FcstdRelationship, FcstdRelationshipKind, FcstdRelationshipSource,
+    FcstdUnsupportedRelationship,
 };
 
 /// The parts of a FreeCAD document
@@ -156,6 +163,24 @@ pub struct FcstdFile {
     pub bytes: Vec<u8>,
     /// Every body, in the order of the file
     pub bodies: Vec<FcstdBodyReport>,
+    /// What holds the parts at their places
+    pub assembly: FcstdAssemblyReport,
+}
+
+/// A part in the document, with the object of each of its bodies
+struct Grouped {
+    group: Id,
+    roots: Vec<Id>,
+}
+
+impl Grouped {
+    /// Its body, if it has just one
+    fn single_root(&self) -> Option<Id> {
+        match self.roots.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
 }
 
 /// Why a model cannot be written as a FreeCAD document
@@ -183,14 +208,40 @@ pub enum FcstdWriteError {
 /// The same model always gives the same bytes. Fails with `Empty` without any body, and with
 /// `Surface` for a finished surface with a wall that is too thin for a CAD program
 pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
-    assemble(model, &mut Planner::default(), |planner, _, own| {
+    let mut planner = Planner::default();
+    let assembled = assemble(model, &mut planner, |planner, _, own| {
         planner
             .body(own)
             .map_err(|source| FcstdWriteError::Surface {
                 body: own.name.clone(),
                 source,
             })
+    })?;
+    assembled.enclose(model, &mut planner);
+    Ok(FcstdFile {
+        bytes: archive(&model.name, &planner)?,
+        bodies: assembled.bodies,
+        assembly: FcstdAssemblyReport {
+            fixed_placements: model.parts.iter().map(|own| own.name.clone()).collect(),
+            ..FcstdAssemblyReport::default()
+        },
     })
+}
+
+/// The parts of a document before anything encloses them
+struct Assembled {
+    parts: Vec<Grouped>,
+    bodies: Vec<FcstdBodyReport>,
+}
+
+impl Assembled {
+    /// Puts several parts into one group with the name of the document
+    fn enclose(&self, model: &FcstdModel, planner: &mut Planner) {
+        if self.parts.len() > 1 {
+            let groups = self.parts.iter().map(|own| own.group).collect();
+            planner.group(model.name.to_string(), Placement::STILL, groups);
+        }
+    }
 }
 
 // both writers use the same assembly tree, paint and counts from the emitted objects
@@ -198,18 +249,20 @@ fn assemble<E: From<FcstdWriteError>>(
     model: &FcstdModel,
     planner: &mut Planner,
     mut body: impl FnMut(&mut Planner, &FcstdPart, &FcstdBody) -> Result<plan::Planned, E>,
-) -> Result<FcstdFile, E> {
+) -> Result<Assembled, E> {
     let mut reports = Vec::new();
-    let mut groups: Vec<Id> = Vec::new();
+    let mut groups = Vec::new();
     for part in &model.parts {
         if part.bodies.is_empty() {
             return Err(FcstdWriteError::Empty.into());
         }
         let mut children = Vec::with_capacity(part.bodies.len());
+        let mut roots = Vec::with_capacity(part.bodies.len());
         for own in &part.bodies {
             let first = planner.objects.len();
             let planned = body(planner, part, own)?;
             children.extend(planned.members);
+            roots.push(planned.root);
             let sketches = || planner.objects.sketches_from(first);
             let (curved_faces, planar_faces) = planner
                 .objects
@@ -237,17 +290,16 @@ fn assemble<E: From<FcstdWriteError>>(
                 lost_colors: matches!(own.paint, FcstdPaint::Faces { .. }),
             });
         }
-        groups.push(planner.group(part.name.to_string(), part.place, children));
+        groups.push(Grouped {
+            group: planner.group(part.name.to_string(), part.place, children),
+            roots,
+        });
     }
-    match groups.len() {
-        0 => return Err(FcstdWriteError::Empty.into()),
-        1 => {}
-        _ => {
-            planner.group(model.name.to_string(), Placement::STILL, groups);
-        }
+    if groups.is_empty() {
+        return Err(FcstdWriteError::Empty.into());
     }
-    Ok(FcstdFile {
-        bytes: archive(&model.name, planner)?,
+    Ok(Assembled {
+        parts: groups,
         bodies: reports,
     })
 }

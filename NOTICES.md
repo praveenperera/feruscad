@@ -17,3 +17,10 @@ No reference model is included.
 
 Autodesk, Fusion and Inventor identify file formats. Autodesk, NIST and
 the cadmpeg contributors do not endorse or certify this conversion.
+
+## FreeCAD assembly joints
+
+The records and property names for FreeCAD joints adapt the `cadmpeg-codec-freecad` crate of
+[cadmpeg](https://github.com/cadmpeg/cadmpeg/tree/71c68fb86c24df517affbbd4332b94ee3fc9c56c)
+by the cadmpeg contributors under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+FerusCAD changed them to also write joints, to read them from a stream and to refuse incomplete ones.

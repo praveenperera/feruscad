@@ -758,12 +758,23 @@ storage units and supply millimetres at the consuming dimensions. Sketch constra
 pockets retain their individual position formulas. A through pocket cuts on the specified side only. A blind pocket
 keeps its length even if it reaches through the current stock.
 
-`write_with_history(output, HistoryMode::Strict)` refuses a lost construction step, an unplaced definition, fixed
-mates or a format without editable history. Requirements and their verdicts stay in FerusCAD. The default policy
+`write_with_history(output, HistoryMode::Strict)` refuses a lost construction step, an unplaced definition, a mate
+or driven place that FreeCAD cannot keep, or a format without editable history. Requirements and their verdicts stay in FerusCAD. The default policy
 checks a fixed prefix by reading its B-Rep and comparing body count, topology, bounds and volume. Later features
 can use independent planes. A lost or ambiguous face or edge forces a new fixed prefix. If the intermediate check
 fails, the writer checks the final body and refuses a failed check. The transfer report identifies each loss.
-Occurrences share the same parameters, with separate FreeCAD bodies and static placements.
+Occurrences share the same parameters, with separate FreeCAD bodies.
+
+A model with mates becomes an `Assembly::AssemblyObject`. Each mate is a joint object, and each held occurrence a grounded one.
+A place that parameters drive becomes an expression on the whole placement, also without mates. `FcstdAssemblyReport` lists these
+relationships apart from fixed placements, which are only numbers, and from what FreeCAD cannot keep. Strict mode refuses the last group.
+
+- Joints refer to a whole body and carry their own frames (`Detach1`, `Detach2`). Only FreeCAD can number the faces that its features make.
+  Expressions move each frame with the sketch and lengths behind its face. The writer checks each formula against the rebuilt solid.
+  If no formula fits, or two different ones do, the mate counts as unsupported
+- A joint object exists only if a chain of joints leads from it to a grounded part, because the solver ignores all others
+- `check_authored` reads the joints back from the bytes of the archive and compares their families, references, frames, values, formulas
+  and groups. It does not solve them. `crates/files/tests/fcstd_assembly_joints.rs` does that in FreeCAD if `FREECAD_PYTHON` is set
 
 - Each `Solid` of the SDK carries a `History` beside its mesh: ready-made shapes, extruded and turned drawings, Booleans, moves, rounds and
   chamfers. The language calls the SDK, so it has the same. A step without a description is `Step::Fixed` with its surface and its name.

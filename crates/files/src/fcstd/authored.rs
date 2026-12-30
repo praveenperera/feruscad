@@ -1,24 +1,33 @@
 //! Write authored constraints and dimensions before considering fixed geometry.
 //! Strict mode rejects any step that would need a fixed solid.
 
+mod connector;
+mod relations;
 mod sketch;
 mod solid;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use feruscad_kernel::{FacePart, Placement, Solid};
 
+use self::connector::{Source, Steps};
+use self::relations::Relating;
 use super::object::{Depth as Cut, Id, Kind, Objects, Seams};
 use super::shape::Shape;
-use super::{FcstdFile, FcstdModel, FcstdPaint, Planner, archive, assemble, brep, read};
+use super::{
+    FcstdAssemblyReport, FcstdFile, FcstdModel, FcstdPaint, Grouped, Planner, archive, assemble,
+    brep, read,
+};
 use crate::PartName;
 use crate::history::parametric::ConstructionScope;
 use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
     Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, Operand, OutputError,
-    Parameters, PatternLayout, PlannedAdvancedOp, PlannedBody, PlannedDrillHead, PlannedLoop,
-    PlannedPlane, PlannedShapeOp, PlannedTransform, Rebuilt, RebuiltBody, Support, Work,
+    Parameters, PatternLayout, PlacedPart, PlannedAdvancedOp, PlannedBody, PlannedDrillHead,
+    PlannedLoop, PlannedPlane, PlannedShapeOp, PlannedTransform, Rebuilt, RebuiltBody, Support,
+    Work,
 };
 
 type Bindings = Vec<(String, String)>;
@@ -795,6 +804,23 @@ impl Body {
         })
     }
 
+    /// What mates can know about the faces of the body
+    fn source_of<'a>(&self, plan: Cow<'a, PlannedBody>, built: &'a RebuiltBody) -> Source<'a> {
+        let first = self.report.losses.len();
+        let is_native = matches!(self.editable.as_slice(), [(_, Feature::Part(_), _)]);
+        let steps = if first == built.steps.len() || connector::is_still(&plan) {
+            Steps::Still
+        } else if is_native || self.mirror.is_some() {
+            Steps::Opaque
+        } else {
+            Steps::Driven {
+                plan: Box::new(plan),
+                first,
+            }
+        };
+        Source { built, steps }
+    }
+
     fn emit(&self, objects: &mut Objects) -> Result<Id, OutputError> {
         let id = self.source(objects)?;
         let id = match &self.mirror {
@@ -961,7 +987,8 @@ pub(crate) fn editable(
             }
         }
     }
-    let file = assemble(assembly, &mut planner, |planner, part, own| {
+    let mut sources = HashMap::new();
+    let assembled = assemble(assembly, &mut planner, |planner, part, own| {
         let label = &part.name;
         let ((body_plan, body_rebuilt), place) = verified[&(label, &own.name)];
         let place_matches = match scope {
@@ -978,19 +1005,69 @@ pub(crate) fn editable(
                 "{label}: individual face colors would be lost"
             )));
         }
+        let extrusions = body_plan.extrusion_plan(model.parameters(), body_rebuilt);
         let body = Body::plan(
-            &body_plan.extrusion_plan(model.parameters(), body_rebuilt),
+            &extrusions,
             body_rebuilt,
             model.parameters(),
             HistoryMode::Strict,
             false,
         )?;
+        if part.bodies.len() == 1 {
+            let row = row_of(built, label, keys)?;
+            sources.insert(
+                built.placed()[row].part,
+                body.source_of(extrusions, body_rebuilt),
+            );
+        }
         let first = planner.objects.len();
         let root = body.emit(&mut planner.objects)?;
         Ok(planner.planned(own, first, root, Vec::new()))
     })?;
+    let report = match scope {
+        ConstructionScope::Definition => {
+            assembled.enclose(assembly, &mut planner);
+            FcstdAssemblyReport {
+                fixed_placements: assembly.parts.iter().map(|own| own.name.clone()).collect(),
+                ..FcstdAssemblyReport::default()
+            }
+        }
+        ConstructionScope::Assembly => {
+            let rows = assembly.parts.iter();
+            let rows = rows.map(|part| row_of(built, &part.name, keys));
+            let rows = rows.collect::<Result<Vec<_>, _>>()?;
+            let relating = Relating {
+                built,
+                mode: HistoryMode::Strict,
+                sources,
+            };
+            let parts: Vec<(usize, &Grouped)> = rows.into_iter().zip(&assembled.parts).collect();
+            let related = relating.relate(&assembly.name.to_string(), &parts, &mut planner)?;
+            if related.assembly.is_none() {
+                assembled.enclose(assembly, &mut planner);
+            }
+            related.report
+        }
+    };
+    let file = FcstdFile {
+        bytes: archive(&assembly.name, &planner)?,
+        bodies: assembled.bodies,
+        assembly: report,
+    };
     check_history(&file.bytes, &planner.objects)?;
     Ok(file)
+}
+
+/// The row of the only place of a verified part
+fn row_of(
+    built: &Rebuilt,
+    label: &PartName,
+    keys: &HashMap<PartName, Key>,
+) -> Result<usize, OutputError> {
+    let key = keys.get(label);
+    let is_own = |own: &PlacedPart| Some(&built.model().parts()[own.part].name) == key;
+    let row = built.placed().iter().position(is_own);
+    row.ok_or_else(|| OutputError::History(format!("{label}: no unique rebuilt definition")))
 }
 
 fn check_history(bytes: &[u8], objects: &Objects) -> Result<(), OutputError> {
@@ -999,24 +1076,28 @@ fn check_history(bytes: &[u8], objects: &Objects) -> Result<(), OutputError> {
 }
 
 pub(crate) type PartReports = Vec<Option<Vec<Report>>>;
-pub(crate) fn write(
-    built: &Rebuilt,
-    mode: HistoryMode,
-) -> Result<(Vec<u8>, PartReports), OutputError> {
+
+/// A finished document with what became of each part and of what holds them
+pub(crate) struct Written {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) parts: PartReports,
+    pub(crate) assembly: FcstdAssemblyReport,
+}
+
+pub(crate) fn write(built: &Rebuilt, mode: HistoryMode) -> Result<Written, OutputError> {
     write_archive(built, mode, false)
 }
 
-fn write_archive(
-    built: &Rebuilt,
-    mode: HistoryMode,
-    retry: bool,
-) -> Result<(Vec<u8>, PartReports), OutputError> {
+fn write_archive(built: &Rebuilt, mode: HistoryMode, retry: bool) -> Result<Written, OutputError> {
     let model = built.model();
     let mut planner = Planner::default();
     variables(&mut planner.objects, built)?;
     let mut reports = Vec::new();
+    let mut sources = HashMap::new();
+    let mut grouped = Vec::with_capacity(built.placed().len());
     for (row, (plan, part)) in model.parts().iter().zip(built.parts()).enumerate() {
-        let mut places = built.placed().iter().filter(|p| p.part == row).peekable();
+        let places = built.placed().iter().enumerate();
+        let mut places = places.filter(|(_, own)| own.part == row).peekable();
         if places.peek().is_none() {
             if mode == HistoryMode::Strict {
                 return Err(OutputError::History(format!(
@@ -1038,6 +1119,8 @@ fn write_archive(
                     plan.name
                 ))
             })?;
+            let steps = Steps::Still;
+            sources.insert(row, Source { built: body, steps });
             planned_bodies.push((
                 &plan.name,
                 Body {
@@ -1049,24 +1132,25 @@ fn write_archive(
             ));
         }
         for (body_plan, body_rebuilt) in plan.bodies().zip(part.bodies()) {
-            let planned = Body::plan(
-                &body_plan.extrusion_plan(model.parameters(), body_rebuilt),
-                body_rebuilt,
-                model.parameters(),
-                mode,
-                retry,
-            )?;
+            let extrusions = body_plan.extrusion_plan(model.parameters(), body_rebuilt);
+            let planned = Body::plan(&extrusions, body_rebuilt, model.parameters(), mode, retry)?;
+            if !plan.is_multi_body() {
+                sources.insert(row, planned.source_of(extrusions, body_rebuilt));
+            }
             planned_bodies.push((&body_plan.name, planned));
         }
-        for place in places {
+        for (placed, place) in places {
             let mut body_ids = Vec::with_capacity(planned_bodies.len());
+            let mut roots = Vec::with_capacity(planned_bodies.len());
             for (body_name, body) in &planned_bodies {
                 let first = planner.objects.len();
                 let id = body.emit(&mut planner.objects)?;
                 planner.objects.name(id, body_name.to_string());
                 body_ids.extend(planner.members(first, id));
+                roots.push(id);
             }
-            planner.group(place.name.to_string(), place.place, body_ids);
+            let group = planner.group(place.name.to_string(), place.place, body_ids);
+            grouped.push((placed, Grouped { group, roots }));
         }
         reports.push(Some(
             planned_bodies.into_iter().map(|(_, b)| b.report).collect(),
@@ -1075,6 +1159,13 @@ fn write_archive(
     if built.placed().is_empty() {
         return Err(super::FcstdWriteError::Empty.into());
     }
+    let relating = Relating {
+        built,
+        mode,
+        sources,
+    };
+    let parts: Vec<(usize, &Grouped)> = grouped.iter().map(|(row, own)| (*row, own)).collect();
+    let related = relating.relate(model.name().as_str(), &parts, &mut planner)?;
     let bytes = archive(&model.name().as_str().parse()?, &planner)?;
     if let Err(error) = check_history(&bytes, &planner.objects) {
         if mode == HistoryMode::AllowFixed
@@ -1093,15 +1184,21 @@ fn write_archive(
         }
         return Err(error);
     }
-    Ok((bytes, reports))
+    Ok(Written {
+        bytes,
+        parts: reports,
+        assembly: related.report,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fcstd::joint::{Connector, Joint, Relation};
     use crate::fcstd::object::Seams;
+    use crate::history::PrimitiveKind;
     use crate::history::sketch::Sketched;
-    use feruscad_kernel::{Drawing, Loop, Profile, v2};
+    use feruscad_kernel::{Drawing, Loop, Placement, Profile, v2, v3};
     use std::io::{Cursor, Read, Write};
     use zip::write::SimpleFileOptions;
     use zip::{ZipArchive, ZipWriter};
@@ -1251,6 +1348,114 @@ mod tests {
             assert!(
                 read::check_authored(&broken, &planner.objects).is_err(),
                 "check_authored unexpectedly accepted corrupted {case}"
+            );
+        }
+    }
+
+    /// Two parts in an assembly: a grounded one, and one that a formula keeps away from it
+    fn joined() -> Planner {
+        let mut planner = Planner::default();
+        planner
+            .objects
+            .add_hidden(Kind::Variables(vec![("p_gap".into(), 3.0)]));
+        let place = Placement::shift(v3(1., 2., 3.)).unwrap();
+        let paths = ["base", "lid"].map(|name| {
+            let block = Kind::Primitive(PrimitiveKind::Block {
+                size: v3(4., 5., 6.),
+            });
+            let body = planner.objects.add_placed(block, Placement::STILL);
+            [planner.group(name.into(), place, vec![body]), body]
+        });
+        let [base, lid] = paths;
+        let assembly = planner.assembly("pair".into(), vec![base[0], lid[0]]);
+        let ground = planner.objects.add_placed(Kind::Ground(base[0]), place);
+        let connector = |path, height| Connector {
+            path,
+            place: Placement::shift(v3(0., 0., height)).unwrap(),
+        };
+        let joint = planner.objects.add_hidden(Kind::Joint(Joint {
+            assembly,
+            relation: Relation::Distance(3.),
+            connectors: Box::new([connector(base, 6.), connector(lid, 7.)]),
+        }));
+        let formula = "(Parameters.p_gap) * 1 mm".to_owned();
+        planner
+            .objects
+            .bind(joint, vec![("Distance".into(), formula)]);
+        let members = vec![ground, joint];
+        let folder = planner
+            .objects
+            .add_hidden(Kind::JointGroup(members.clone()));
+        planner
+            .objects
+            .enclose(assembly, [folder].into_iter().chain(members));
+        planner
+    }
+
+    #[test]
+    fn check_authored_rejects_joints_that_changed() {
+        let planner = joined();
+        let bytes = archive(&"pair".parse().unwrap(), &planner).unwrap();
+        read::check_authored(&bytes, &planner.objects).expect("the joints read back");
+        // the first occurrence after each heading changes
+        let cases = [
+            ("Activated", r#"value="true""#, r#"value="false""#),
+            (
+                "JointType",
+                r#"<Integer value="5""#,
+                r#"<Integer value="6""#,
+            ),
+            ("JointType", r#"value="Screw""#, r#"value="Bolt""#),
+            ("Distance", r#"value="3""#, r#"value="4""#),
+            ("Distance", "PropertyLength", "PropertyFloat"),
+            ("Detach1", r#"value="true""#, r#"value="false""#),
+            ("Offset2", r#"Pz="0""#, r#"Pz="1""#),
+            ("Placement1", r#"Pz="6""#, r#"Pz="5""#),
+            ("Placement2", r#"Pz="7""#, r#"Pz="8""#),
+            ("Reference1", r#"name="Assembly""#, r#"name="Part""#),
+            ("Reference1", r#""Part."#, r#""Part001."#),
+            ("Reference2", r#""Part001."#, r#""Part."#),
+            (
+                "Reference2",
+                r#"type="App::PropertyXLinkSubHidden""#,
+                r#"type="App::PropertyLink""#,
+            ),
+            ("ObjectToGround", r#"value="Part""#, r#"value="Part001""#),
+            ("ObjectToGround", r#"Pz="3""#, r#"Pz="0""#),
+            (
+                "ObjectToGround",
+                r#"class="GroundedJoint""#,
+                r#"class="Joint""#,
+            ),
+            ("JointType", r#"class="Joint""#, r#"class="Other""#),
+            ("JointType", r#"path=".Distance""#, r#"path=".Angle""#),
+            ("JointType", "Parameters.p_gap", "Parameters.p_other"),
+        ];
+        for (heading, before, after) in cases {
+            let broken = replace_document_xml(&bytes, |xml| {
+                let start = xml
+                    .find(&format!(r#"<Property name="{heading}""#))
+                    .unwrap_or_else(|| panic!("no {heading}"));
+                let (head, tail) = xml.split_at(start);
+                assert!(tail.contains(before), "{heading}: no {before}");
+                format!("{head}{}", tail.replacen(before, after, 1))
+            });
+            assert!(
+                read::check_authored(&broken, &planner.objects).is_err(),
+                "{heading}: {before} became {after}"
+            );
+        }
+        for lost in [
+            r#"<Link value="Joint"/>"#,
+            r#"<Link value="GroundedJoint"/>"#,
+        ] {
+            let broken = replace_document_xml(&bytes, |xml| {
+                let start = xml.rfind(lost).unwrap();
+                format!("{}{}", &xml[..start], &xml[start + lost.len()..])
+            });
+            assert!(
+                read::check_authored(&broken, &planner.objects).is_err(),
+                "{lost}"
             );
         }
     }
