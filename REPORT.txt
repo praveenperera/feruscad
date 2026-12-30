@@ -1,0 +1,76 @@
+W3B-4: text, font and drawing inputs, bounds() and enum match in the Shared IR
+Base: origin/master 746bd112
+
+RESULT
+  Lower completely (into_complete):
+    models/nameplate.fcad, models/ladder/name-tag.fcad,
+    models/sensorbox.fcad, models/ladder/fish-jar.fcad
+  Lowers with one omission, STANDARD_NOZZLE.check_drawing (lane W3B-3):
+    models/label.fcad
+  examples/ has the same nameplate, sensorbox and label.
+  Each is compared with a fresh .fcad build at its defaults and after edits
+  of texts, sizes, files and choices, and again after .fcadproj is reopened.
+
+WHAT CHANGED
+  files    Parameters hold texts, fonts and SVG files as checked inputs.
+           Rules draw text, center, move and combine drawings, and take
+           their bounds and the size of capitals, with the kernel's own font
+           and drawing code. Edit::Text and Edit::File edit the inputs.
+           A part can have one definition per label of a choice. Dependencies
+           reach bounds, sketches, parts and requirements, and an incremental
+           rebuild shares what an edit leaves alone.
+           FreeCAD export names the values that are fixed in the file.
+  project  Round trip of all of it. Bad bytes, hidden characters, circles,
+           missing labels and stale stored values are refused on load.
+  lang     Lowers the above, `match` between parts, FRONT.moved/GROUND.moved
+           punches, countersunk holes, loops of slots with round ends, and
+           shells that stay open at the top after a chamfer.
+
+EDITS OUTSIDE THE FILES NAMED IN THE TASK (small hooks)
+  files    feature.rs, incremental.rs, rebuild.rs, surfaces.rs,
+           fcstd/authored.rs (one line, the FreeCAD notes)
+           fcstd/read.rs: no change in behavior. clippy 1.100 refuses the old
+           match arm on master too, so -D warnings could not pass. The fix is
+           the same text as in cloud/w3b-checks-benchmarks-r2.
+  project  text/surfaces.rs
+  lang     surfaces.rs, wave2e.rs, printer.rs, provenance.rs
+
+CHECKS
+  Pass: fmt, clippy -D warnings, cargo check of feruscad, exchange and cli,
+    git diff --check, ir_schema_text_inputs 14, ir_incremental_rebuild 10,
+    text_inputs_project 31, ir_w3b_text_diff 10
+  Every test binary: files 27 of 27, project 14 of 14, lang 17 of 21
+  The 4 others in lang have one failing test each:
+    ir_switches_diff      an_unknown_tuple_value_belongs_to_its_readers
+    ir_w2e_advanced_diff  unrepresentable_options_and_list_members_are_reported
+    ir_w2f_wave2e_diff    unsupported_options_and_trailing_steps_are_reported
+      These three fail on origin/master in the same way.
+    ir_completeness       every_model_and_selection_matches_the_reviewed_baseline
+      Caused by this branch. baseline.md is off limits and needs a refresh:
+      nameplate and sensorbox report fewer omissions. They stay partial there
+      because that test lowers without a reader for font files.
+
+TO DO WHEN MERGING
+  proofs/history/stamps.txt: 56 functions and files need a new comparison.
+    The code that Kani extracts is byte-identical to that of master.
+  Trial merges with the lanes as pushed today compile. checks-benchmarks-r2,
+    freeform-topo and curves-sweep-split have no conflicts. surface-detail has
+    two: read.rs (the same clippy fix, take either) and the start of
+    wave_part in lang wave2e.rs (keep both). Their tests were not run merged.
+
+LIMITS
+  Reported as unsupported: drawing.turned, interpolated text ("No. {n}"),
+    conditions on a text, combined drawings inside a match arm, and a match
+    between drawings or solids. A match between parts or numbers works.
+  All arms of a part need one name and one place.
+  A switched part that starts from an imported solid cannot be saved.
+  STEP, SOLIDWORKS, Fusion and Inventor write a small switched tag as a fixed
+    solid and list its rows as fixed. The last three refuse the Inlaid one, as
+    it has two named bodies. They do not name the text or font input itself.
+    Checked by hand, with no test for it in this branch.
+  The CLI's CAD export reads no font files, so these models do not lower
+    there yet. crates/cli was off limits.
+  The lid of fish-jar matches in volume, bounds and center, but not in its
+    number of faces: master already rebuilds its inner thread as a loft.
+  The .fcadproj round trips are in crates/project/tests, since feruscad-lang
+    does not depend on feruscad-project.
