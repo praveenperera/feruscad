@@ -987,6 +987,62 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn overriding_an_unrelated_non_key_sibling_input_keeps_strict_part_export() {
+    let model = r#"//! Sibling non-key input
+/// Gap on the sibling part only
+input _gap: Length = 3mm in 1mm..=6mm
+fn build() -> Result<Design> {
+    let other = rectangle(width: 12mm, height: 10mm, at: (24mm, 0mm))?.extrude(_gap)?
+    let pin = rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(5mm)?
+    design(parts: [part("other", other)?, part("pin", pin)?])
+}"#;
+    let folder = Folder::new("cad-nonkey-sibling", &[("model.fcad", model)]);
+    let report = export(
+        &folder,
+        &[STRICT_PIN, &["_gap=4mm", "--ipt", "pin.IPT"]].concat(),
+    );
+    assert_eq!(
+        report["export"]["cad"][0]["editability"],
+        "editable_history"
+    );
+    assert_eq!(reopen(&folder, "pin.IPT").bounds().unwrap().size().z, 5.);
+}
+
+#[test]
+fn single_part_uncaptured_override_refuses_consistently_across_formats() {
+    let model = r#"//! Single part with unused switch
+/// Optional setting
+input lid: Bool = false
+fn build() -> Result<Design> {
+    let _setting = lid
+    let plate = rectangle(width: 12mm, height: 10mm, at: (6mm, 5mm))?.extrude(4mm)?
+    design(parts: [part("plate", plate)?])
+}"#;
+    let folder = Folder::new("cad-single-part-override", &[("model.fcad", model)]);
+    for (flag, file) in [
+        ("--fcstd", "plate.FCStd"),
+        ("--ipt", "plate.IPT"),
+        ("--sldprt", "plate.SLDPRT"),
+        ("--f3d", "plate.f3d"),
+    ] {
+        let (code, text) = folder.told(&[
+            "export",
+            "model.fcad",
+            "--json",
+            "--cad-history",
+            "strict",
+            "--set",
+            "lid=true",
+            flag,
+            file,
+        ]);
+        assert_eq!(code, 1, "{flag}: {text}");
+        assert_has(&text, &["cad_history_refused", "no CAD parameter for lid"]);
+        assert!(!folder.0.join(file).exists(), "{flag} wrote {file}");
+    }
+}
+
+#[test]
 fn omitted_drivers_and_unknown_design_changes_block_strict_history() {
     for (global, binding, why) in [
         (

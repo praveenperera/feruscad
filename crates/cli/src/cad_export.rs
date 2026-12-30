@@ -467,11 +467,13 @@ fn capture(
     // the verified build has already resolved precedence and converted units
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
         if selected.is_some()
+            && design.parts().len() > 1
             && usable
             && input
                 .name()
                 .parse::<Key>()
-                .is_ok_and(|key| model.parameters().value(&key).is_err())
+                .ok()
+                .is_none_or(|key| model.parameters().value(&key).is_err())
         {
             continue;
         }
