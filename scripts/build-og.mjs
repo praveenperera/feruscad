@@ -55,7 +55,8 @@ const route = (source, target, line, before, after = before, tones = ["steel", "
 
 const CARDS = {
   home: {
-    layout: "split", title: ["Parametric CAD", "for 3D printing"], lines: ["Write parts in code", "Export 3MF and STEP"],
+    layout: "split", title: ["CAD that", "coding agents", "can write"],
+    lines: ["Describe a part. Get an editable", "model with fit and print checks."],
     parts: [{ art: GEARBOX, box: [686, 76, 440, 478] }],
   },
   agents: {
