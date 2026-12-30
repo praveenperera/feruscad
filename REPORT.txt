@@ -1,0 +1,188 @@
+Editable Fusion export of compression_spring
+============================================
+
+Base:   origin/feat/editable-fusion-shades-s6 (34816e46c)
+Branch: cloud/fusion-spring-coil, also pushed as cloud/fusion-spring-coil-ready
+
+`compression_spring` now exports as a strict, editable .f3d with a native Coil.
+S1 to S4, the negative controls and O6 pass offline. There were 0 native Fusion
+runs, so do Gate A and Gate B below before anyone relies on these files.
+
+
+READ FIRST: the coil is not the same solid as the source
+---------------------------------------------------------
+
+A Coil of Fusion has one pitch from end to end. The source has a closed dead turn
+at each end, and the coil lacks both. The flat ends are ground at the same height.
+
+  Case                     Source mm3  File mm3   Volume   Outline   Active turns
+  S1, length 18 (4 turns)     123.05     86.61   -29.6 %   0.0056        0.0068
+  S1, length 23               123.78     85.45   -31.0 %   0.0010        0.0068
+  S2, fixed and driven        123.05     86.61   -29.6 %   0.0056        0.0068
+  S3, coil = outer - wire     149.98    105.40   -29.7 %   0.0069        0.0082
+  S4, near coil-bind          121.45    112.98    -7.0 %   0.0008        0.0069
+
+The last two columns are the largest distance in mm of the outline as seen from
+above, and of the turns between the dead ones. Both sides are drawn with facets.
+
+- Height: the writer fails unless both ends agree within 0.000001 mm
+- Active turns: the writer fails above 0.02 mm
+- Volume: not held to a limit. Each export states both volumes in the `dead_turns`
+  transfer (Approximated). A closed end needs other steps, see "Ways on"
+- Once these checks pass, the file is compared with the solid of the coil and not
+  with the source. `editability` is EditableHistory in spite of the volume, so a
+  caller who needs the mass or the seat of the end turns has to read the transfer
+
+
+How the file is built
+---------------------
+
+  Sketch   a circle, radius 0.5 * coil + wire
+  Extrude  a round block, height = 1.9 * wire + (turns - 0.5) * pitch
+  Coil     Intersect with the block, by Revolution and Height
+           diameter = coil, section = wire, height as above, revolutions = height / pitch
+  Move     one for each fixed motion after the spring
+
+The block's two flat ends grind the wire, so no trimming cuts are needed. That is 3
+steps, or 4 with one motion. A shift along the axis that follows a parameter adds a
+plane and a second sketch, as the format library only extrudes sketches on the ground.
+
+The Coil starts at a fixed angle, 360 deg * (1.25 - 0.95 * wire / pitch) now, which puts
+its turns on those of the source. No size of a Coil drives that angle. After an edit
+of wire or pitch the wire can stand turned around the axis from the one of the source.
+
+
+Acceptance cases
+----------------
+
+S1  pitch = (length - 1.9 * wire) / (turns - 0.5), length = 14 mm + stroke. Changing stroke
+    from 4 to 9 mm changes height and pitch. The constants k = 1.9 and n = 0.5 are those
+    of the kernel, and a test holds them. Edits of length, wire, outer width and turns
+    were also replayed in the recipe and compared with a rebuild of the source
+S2  90 deg about X, then a fixed or a driven translation. The fixed one has 5 steps with two
+    Moves, the driven one 6. A driven way ACROSS the axis is refused, because a Coil keeps
+    the place of its axis. A rotation that follows a parameter is refused too
+S3  coil_diameter = outer - wire
+S4  pitch 1.05 mm with a wire of 1 mm. The requirement fails in the source, does not block the
+    export, and is not needed by the file
+
+Refused with a message: pitch below the wire, no turns, a coil of 0, a coil as wide as the
+wire, a negative wire, less than one revolution at the pitch, anything but a motion after a
+spring, and a spring as part of a combination.
+
+
+Thin wires: some sizes are refused
+----------------------------------
+
+Strict export was tried once over these sizes, outside the test suite (wire / coil / turns / length in mm):
+
+  exported  1/9/4/18  1/9/6/18  1/9/10/25  1/10/8/40  1/20/5/30  2/16/5/40  3/24/6/60  1.2/10.8/5.5/20
+            0.8/7/7/12  0.8/8/8/32  0.5/4.5/4/9  0.3/3/10/15  0.25/2.25/4/4.5
+  refused   0.5/5/8/20  0.5/6/5/15  0.4/4/6/12
+
+The refused ones say "a curved surface would become facets", and no file is written. The cause is
+NEAR_END = 0.5 mm in crates/files/src/brep/exact/crossing.rs. It skips border points that near the end of
+an edge, which is a whole turn of the border on a wire this thin. With 0.1 mm all three exported. That
+trial is not in this branch, as the constant is shared by every STEP and CAD export. It needs its own
+change and a run of the export tests.
+
+
+O6: weighted surfaces
+---------------------
+
+No reference shows weights in `exact_spl_sur`. structure/spline.rs gives such a surface the same
+shape and parameters without weights, within 0.000001 mm. The fixed path (`AllowFixed` and
+`write_fusion_fixed`) now stores all free-form faces in this form, and a fixed spring passes
+readback with the surfaces of the source and no facets.
+
+- This goes beyond springs: fixed parts with an elliptical wall, a loft or a sweep used to be
+  refused for Fusion and now export. Five tests in parametric_ir_wave2d.rs pinned that refusal
+  (through tests/shared/free_form.rs). They now require a file that passes readback
+- Limit: a fixed spring depends on the exact exporter closing the source solid. With wire 1 and
+  length 18, coil 9 works at 4 and 8 turns and coil 12 at 4, but coil 9 at 5 and 6 turns does not.
+  Those are refused with "curved surface would become facets". They never fall back to facets
+
+
+Files outside of the list for this lane
+---------------------------------------
+
+None of the forbidden files, Cargo.toml or Cargo.lock changed. These were neither listed nor
+forbidden, so look at them when merging:
+
+- crates/kernel/src/spring.rs: round wire with OPEN GROUND ends only. The start of the profile
+  turns by less than 45 deg, so that no seam of the wire meets a ground end at almost no angle.
+  Without this, coils near coil-bind became facets. The shape is the same within the facets, but
+  such springs get other mesh points. Closed springs do not change
+- crates/exchange/src/exact.rs: `matches_by` compares surfaces by their places
+- fusion/writer.rs, lower.rs, named.rs, readback/bindings.rs, structure/kernel.rs, structure/solid.rs
+- fusion/writer/model/mechanical.rs, model/preflight.rs, model/recomputed.rs, and the new
+  model/recomputed/springs.rs
+- tests/shared/free_form.rs, tests/parametric_ir_bridge.rs, tests/parametric_ir_wave2d.rs
+- DESIGN.md, docs/command.md, docs/convert.md
+
+
+Native Fusion checks: 0 runs so far
+-----------------------------------
+
+Make the files with
+  mkdir -p /tmp/springs && FUSION_SAMPLES=/tmp/springs cargo test -p feruscad-exchange \
+    --all-features --test fusion_editable_spring
+
+What no reference file confirms, so look here first if something fails:
+- a Coil with the operation Intersect. The references have the word for other operations
+- a rotation in the matrix of a Coil, which is how the start angle is stored
+- the frame of the Coil's plane in version 14, which is what the format library writes for
+  sketches. References of coils have 14 or 16
+- a wire stored without weights, and a Coil on an offset plane
+
+Gate A, for s1-stroke-4, s2-fixed, s2-driven, s3, s4 and o6-fixed:
+ 1. The file opens without a warning and shows one body
+ 2. The timeline has 3, 5, 6, 3, 3 steps, and one base feature in o6-fixed. No step is red or yellow
+ 3. Edit the Coil: Revolution and Height, Intersect, section Circular, taper 0 deg, clockwise or not so that
+    the wire is RIGHT-handed (it rises counterclockwise as seen from above)
+ 4. Measure: s1-stroke-4 is 18 mm high and 10 mm wide with about 86.6 mm3
+ 5. Compute All. Height, width, volume and hand stay the same. The body must not vanish
+ 6. Save, close and open again
+
+Gate B, on s1-stroke-4 under Change Parameters. Undo each edit before the next one. Each time all
+steps recompute, one body is left, and both ends are flat:
+
+  Edit                         Height   Coil pitch   Revolutions   Outer width
+  (none)                       18 mm    4.6 mm       3.913         10 mm
+  stroke      4 mm -> 9 mm     23 mm    6.0286 mm    3.815         10 mm
+  length      -> 30 mm (rise)  30 mm    8.0286 mm    3.737         10 mm
+  coil_pitch  -> 3 mm          12.4 mm  3 mm         4.133         10 mm
+  wire        1 mm -> 1.2 mm   18 mm    4.4914 mm    4.008         10.2 mm
+  coil        9 mm -> 12 mm    18 mm    4.6 mm       3.913         13 mm
+  turns       4 -> 6           18 mm    2.9273 mm    6.149         10 mm
+
+ - s2-driven: after stroke 4 -> 9 the spring lies along Y and its end has moved with the stroke
+ - s3: outer 12 -> 16 mm changes the coil to 15 mm
+ - s4: length 5.575 -> 5 mm is closer than coil-bind. The turns overlap, and that Fusion does not
+   stop it is expected, as the requirement is not in the file
+
+
+Ways on
+-------
+
+- Thin wires: make NEAR_END in crates/files follow the size of the edge, see above
+- Closed ends: join a flat ring or a second Coil with the pitch of the closed turn at each end. The
+  earlier prototype shows that these joins rarely give exact edges
+- A phase that follows the pitch needs a native test of what drives the start of a Coil
+
+
+Checks
+------
+
+cargo fmt --all -- --check                                                   passes
+cargo clippy -p feruscad-exchange --all-targets, --all-features and
+  --no-default-features, with -D warnings                                    FAIL on the base
+  Clippy 1.100 stops at collapsible_match in crates/files/src/fcstd/read.rs:471, which this lane
+  does not touch. Without -D warnings both runs reach crates/exchange and give 0 warnings there
+cargo test -p feruscad-exchange --all-features                               passes (466 tests)
+cargo test -p feruscad-kernel                                                passes, for the kernel change
+feruscad-files, -lang and feruscad: the test files with springs              pass (files, iges,
+  ir_schema_mechanical, language, ir_w2c_shapes_mech_diff, limits, sdk_parametric_mechanical, _parity)
+git diff --check origin/feat/editable-fusion-shades-s6..HEAD                 clean
+
+No #[allow] was added. Tests and clippy ran without debug info (CARGO_PROFILE_DEV_DEBUG=0).
