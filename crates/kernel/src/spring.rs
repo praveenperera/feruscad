@@ -15,7 +15,8 @@ use crate::profile::Profile;
 use crate::solid::Solid;
 use crate::sweep::{SweepError, SweepFrame, SweepOptions, sweep, sweep_round_tube};
 use crate::tolerance::{REACH, SPECK, Tolerance};
-use crate::vector::{ORIGIN, v3};
+use crate::trig::{atan2, sin_cos};
+use crate::vector::{ORIGIN, V3, v3};
 use crate::wire::{Hand, SpaceCurve, Wire};
 use coil::{CoilStretch, SpringKnot, coil_curves, touching_pitch};
 
@@ -253,6 +254,32 @@ impl Spring {
         Err(Tangled.into())
     }
 
+    /// The way up at the start of a round wire that is cut flat at both ends
+    ///
+    /// The seams along the wire turn around it on their way. Where one is at the bottom or top of the
+    /// wire as that comes out of a cut, it meets the cut at almost no angle, and no exact face has such
+    /// a border. So each end takes half of the turn, which is less than an eighth of a full one there
+    fn evened(&self) -> Result<Direction, SweepError> {
+        const STEPS: u32 = 2000;
+        let square = |to: V3, way: V3| (to - way * to.dot(way)).unit();
+        let first = self.path.tangent(0.0)?.vector();
+        let start = square(Direction::Z.vector(), first);
+        let (mut way, mut up) = (first, start);
+        for step in 1..=STEPS {
+            way = self
+                .path
+                .tangent(f64::from(step) / f64::from(STEPS))?
+                .vector();
+            up = square(up, way);
+        }
+        let upright = square(Direction::Z.vector(), way);
+        let turn = atan2(upright.cross(up).dot(way), upright.dot(up));
+        // there are two seams, on opposite sides
+        let half = -(turn - PI * (turn / PI).round()) / 2.0;
+        let (sin, cos) = sin_cos(half);
+        Ok(Direction::new(start * cos + first.cross(start) * sin)?)
+    }
+
     fn built(&self, tolerance: Tolerance) -> Result<Solid, SweepError> {
         let WireSize { width, height } = self.wire.size()?;
         // round wire need not stand upright, and a hook has no way that is up
@@ -262,6 +289,11 @@ impl Spring {
                 SweepFrame::Steady
             } else {
                 SweepFrame::Upright(Direction::Z)
+            },
+            up: if is_free && self.is_ground {
+                self.evened()?
+            } else {
+                Direction::Z
             },
             tolerance,
             ..SweepOptions::default()
