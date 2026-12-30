@@ -52,6 +52,8 @@ enum Fault {
     About(&'static str, BTreeSet<String>),
     Refused(String),
     Unprintable,
+    /// Parts of an assembly that are too close to each other
+    Crowded,
 }
 
 fn about<'a>(what: &'static str, parts: impl IntoIterator<Item = &'a str>) -> Fault {
@@ -80,6 +82,7 @@ fn fault(check: &Check, reason: &str) -> Fault {
                 AssemblyCheck::Fastener(own) => on("screw", &own.stack[..1]),
                 AssemblyCheck::MassAtMost { part, .. } => on("mass", std::slice::from_ref(part)),
                 AssemblyCheck::Nozzle { .. } => Fault::Unprintable,
+                AssemblyCheck::ClearanceAll { .. } => Fault::Crowded,
                 AssemblyCheck::Solids(_) | AssemblyCheck::Mesh { .. } => refused(),
             },
         },
@@ -121,6 +124,7 @@ fn compare_with_new_build(built: &Rebuilt, source: &Source, sizes: &[(String, St
             let is_told = |own: &Fault| match own {
                 Fault::Refused(own) => why.contains(own),
                 Fault::Unprintable => true,
+                Fault::Crowded => why.contains("too_close") || why.contains("overlap"),
                 // a thread out of reach is refused before there is a report
                 Fault::About(what, _) => *what == "screw" && why.contains("out_of_range"),
             };

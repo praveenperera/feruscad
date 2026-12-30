@@ -307,7 +307,7 @@ impl ModelParts {
                 self.check_body(own.name.as_str(), tool)?;
             }
             self.check_sizes(&own.name.to_string(), own.check.sizes())?;
-            own.check.check_values(&own.name, &self.parameters)?;
+            own.check.check_values(&own.name, self)?;
             if let Check::Formula { left, right, .. } = &own.check {
                 let of = own.name.to_string();
                 let quantity = self.parameters.value_of(left);

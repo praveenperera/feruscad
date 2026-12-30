@@ -65,6 +65,12 @@ pub(super) enum AssemblyText {
         pressed: Vec<[Name; 2]>,
     },
     Fastener(Box<InstallText>),
+    ClearanceAll {
+        members: Vec<Name>,
+        least: FormulaText,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        touching: Vec<[Name; 2]>,
+    },
     MassAtMost {
         part: Name,
         limit: FormulaText,
@@ -267,7 +273,11 @@ fn mesh_text(mesh: &PlannedMesh) -> Written<Box<[GearText; 2]>> {
 
 fn mesh(gears: [GearText; 2]) -> Read<PlannedMesh> {
     let mesh = PlannedMesh::new(pair(gears, GearText::gear)?);
-    mesh.ok_or_else(|| ModelReadError::Text("a mesh has two single gears".into()))
+    mesh.ok_or_else(|| {
+        ModelReadError::Text(
+            "a mesh has two gears on the xy plane, and none of them is of a planetary train".into(),
+        )
+    })
 }
 
 impl AssemblyText {
@@ -307,6 +317,15 @@ impl AssemblyText {
                 pressed: names_of_pairs(pressed),
             },
             AssemblyCheck::Fastener(own) => Self::Fastener(Box::new(InstallText::of(own)?)),
+            AssemblyCheck::ClearanceAll {
+                members,
+                least,
+                touching,
+            } => Self::ClearanceAll {
+                members: names(members),
+                least: FormulaText::of(least)?,
+                touching: names_of_pairs(touching),
+            },
             AssemblyCheck::MassAtMost {
                 part,
                 limit,
@@ -385,6 +404,15 @@ impl AssemblyText {
                 pressed: pairs_of_keys(pressed),
             },
             Self::Fastener(own) => AssemblyCheck::Fastener(Box::new(own.install()?)),
+            Self::ClearanceAll {
+                members,
+                least,
+                touching,
+            } => AssemblyCheck::ClearanceAll {
+                members: keys(members),
+                least: least.formula()?,
+                touching: pairs_of_keys(touching),
+            },
             Self::MassAtMost {
                 part,
                 limit,

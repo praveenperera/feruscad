@@ -4,6 +4,7 @@
 //! They follow the rules and the tolerances of the SDK, so that a rebuild gives the verdict that a new
 //! build of the design would give
 
+mod clearance;
 mod fastener;
 mod fits;
 mod look;
@@ -24,10 +25,13 @@ use feruscad_units::Dimension;
 
 use super::rebuild::is_allowed;
 use super::{
-    Check, Formula, Key, Limit, ModelError, MotionCheck, Parameters, PlannedBody, PlannedGear,
-    PlannedGearKind, PlannedLean, PlannedMechanical, PlannedPlane, PlannedSketch, Rebuilt, Sized,
-    Travel,
+    Check, Formula, Key, Limit, ModelError, ModelParts, MotionCheck, Parameters, PlannedBody,
+    PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical, PlannedSketch, PlannedUndercut,
+    Rebuilt, Sized, Travel,
 };
+
+/// How many modules of its flanks a gear may lose to its feet, which is only rounding
+const UNDERCUT: f64 = 1e-9;
 
 /// How a part is held by another one that it shares its walls with
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +43,8 @@ pub enum HeldFit {
         /// How far the overlap may be off
         within: Formula,
     },
-    /// One part has the size of its seat in the other one, so that the two touch
+    /// One part has the size of its seat in the other one, so that the two touch. At least one of them
+    /// is a reference, as printed parts of the same size do not go together
     Seat,
 }
 
@@ -78,18 +83,16 @@ pub struct PlannedMesh([PlannedMechanical; 2]);
 
 impl PlannedMesh {
     /// The first gear stays at the origin, and the second one may be a ring around it. None for a
-    /// member of a planetary train, whose teeth follow from the whole train
+    /// gear that is not on the ground, or for a member of a planetary train, whose teeth follow from
+    /// the whole train
     pub fn new(gears: [PlannedGear; 2]) -> Option<Self> {
-        let is_single =
-            |gear: &PlannedGear| !matches!(gear.kind, PlannedGearKind::Planetary { .. });
-        gears.iter().all(is_single).then(|| {
-            Self(gears.map(|gear| {
-                PlannedMechanical::Gear(Box::new(PlannedGear {
-                    on: PlannedPlane::xy(),
-                    ..gear
-                }))
-            }))
-        })
+        let is_single = |gear: &PlannedGear| {
+            gear.on.is_canonical_xy() && !matches!(gear.kind, PlannedGearKind::Planetary { .. })
+        };
+        gears
+            .iter()
+            .all(is_single)
+            .then(|| Self(gears.map(|gear| PlannedMechanical::Gear(Box::new(gear)))))
     }
 
     /// Both gears, each on the ground
@@ -122,6 +125,13 @@ impl PlannedMesh {
         let [(first, thin), (second, thick)] = gears.as_slice() else {
             return Err("a mesh has two single gears".into());
         };
+        let turns_back =
+            |gear: &PlannedGear| matches!(gear.tooth.lean, PlannedLean::Herringbone { .. });
+        if self.gears().any(turns_back) && thin != thick {
+            return Err(format!(
+                "teeth that turn back at half the thickness need gears that are as thick, and these have {thin} and {thick} mm"
+            ));
+        }
         let mesh = k::mesh_gears(first, second, thin.min(*thick)).map_err(text)?;
         if mesh.tip_cut > 0. {
             return Err(format!(
@@ -173,6 +183,12 @@ fn geometry(gear: &PlannedGear, parameters: &Parameters) -> Result<(GearGeometry
         ..GearSpec::new(value(teeth)? as usize, value(&tooth.module)?)
     };
     let geometry = GearGeometry::new(spec, kind).map_err(text)?;
+    if tooth.undercut == PlannedUndercut::Refused && geometry.undercut() > UNDERCUT {
+        return Err(format!(
+            "{} teeth are so few that their feet lose a part of the flanks",
+            spec.teeth
+        ));
+    }
     Ok((geometry, value(&gear.thickness)?))
 }
 
@@ -226,6 +242,15 @@ pub enum AssemblyCheck {
     },
     /// A screw with all that has to hold around it
     Fastener(Box<PlannedInstall>),
+    /// Every two parts keep a distance from each other
+    ClearanceAll {
+        /// The parts
+        members: Vec<Key>,
+        /// The least distance
+        least: Formula,
+        /// These may meet, and not overlap
+        touching: Vec<[Key; 2]>,
+    },
     /// The part is no heavier, without hollows
     MassAtMost {
         /// The part
@@ -289,14 +314,35 @@ impl Check {
         self.assembly().map_or_else(Vec::new, AssemblyCheck::tools)
     }
 
-    /// Looks at what a list of sizes cannot tell, such as whether teeth are counted in whole numbers
-    pub(super) fn check_values(&self, by: &Key, parameters: &Parameters) -> Result<(), ModelError> {
+    /// Looks at what names and a list of sizes cannot tell, such as whether teeth are counted in whole
+    /// numbers
+    pub(super) fn check_values(&self, by: &Key, model: &ModelParts) -> Result<(), ModelError> {
         match self.assembly() {
             Some(AssemblyCheck::Mesh { mesh, .. } | AssemblyCheck::MeshClearance { mesh, .. }) => {
-                mesh.check(by, parameters)
+                mesh.check(by, &model.parameters)
+            }
+            Some(AssemblyCheck::Held {
+                between,
+                fit: HeldFit::Seat,
+            }) if !between.iter().any(|name| model.is_reference(name)) => {
+                Err(ModelError::InvalidShape {
+                    feature: by.clone(),
+                    why: "a seat needs a reference part, as printed parts of the same size do not go together",
+                })
             }
             _ => Ok(()),
         }
+    }
+}
+
+impl ModelParts {
+    /// Whether nobody prints this placed part
+    fn is_reference(&self, name: &Key) -> bool {
+        let placed = self.occurrences.iter().find(|own| own.name == *name);
+        let part = placed.map_or(name, |own| &own.part);
+        self.parts
+            .iter()
+            .any(|own| own.name == *part && own.reference)
     }
 }
 
@@ -340,6 +386,7 @@ impl AssemblyCheck {
             Self::Play { .. } => "play",
             Self::Joined { motion, .. } => motion.label(),
             Self::Fastener(_) => "screw",
+            Self::ClearanceAll { .. } => "clearance between all parts",
             Self::MassAtMost { .. } => "mass",
             Self::Solids(_) => "measures of solids",
             Self::Mesh { .. } => "gear mesh",
@@ -360,6 +407,7 @@ impl AssemblyCheck {
             } => moving.iter().chain(obstacles).collect(),
             Self::Joined { motion, .. } => motion.placed(),
             Self::Fastener(own) => own.stack.iter().chain(&own.around).collect(),
+            Self::ClearanceAll { members, .. } => members.iter().collect(),
             Self::MassAtMost { part, .. } => vec![part],
             Self::Solids(all) => once(all.iter().flat_map(SolidCompare::parts)),
             Self::Mesh { .. } | Self::Nozzle { .. } => Vec::new(),
@@ -411,6 +459,19 @@ impl AssemblyCheck {
                 Ok(())
             }
             Self::Fastener(own) => own.check(by),
+            Self::ClearanceAll { members, .. } if members.is_empty() => {
+                bad("a clearance needs parts that keep it")
+            }
+            Self::ClearanceAll {
+                members, touching, ..
+            } => {
+                let is_pair =
+                    |[a, b]: &[Key; 2]| a != b && members.contains(a) && members.contains(b);
+                if !touching.iter().all(is_pair) {
+                    return bad("only two of the parts that keep a clearance may touch");
+                }
+                Ok(())
+            }
             Self::Solids(all) if all.is_empty() => bad("nothing is measured"),
             Self::Solids(all) => all.iter().try_for_each(|own| own.check(by)),
             Self::Nozzle { test, .. } => test.check(by),
@@ -437,6 +498,7 @@ impl AssemblyCheck {
             }
             Self::Joined { motion, .. } => motion.sizes(),
             Self::Fastener(own) => own.sizes(),
+            Self::ClearanceAll { least, .. } => vec![Sized::length("least", least)],
             Self::MassAtMost { limit, density, .. } => vec![
                 Sized {
                     dimension: Dimension::MASS,
@@ -487,6 +549,7 @@ impl AssemblyCheck {
             }
             Self::Joined { motion, .. } => motion.formulas_mut(),
             Self::Fastener(own) => own.formulas_mut(),
+            Self::ClearanceAll { least, .. } => vec![least],
             Self::MassAtMost { limit, density, .. } => vec![limit, density],
             Self::Solids(all) => all
                 .iter_mut()
@@ -533,6 +596,11 @@ impl Rebuilt {
             } => self.play(moving, obstacles, pressed, way, limit),
             AssemblyCheck::Joined { motion, pressed } => self.motion_with_joined(motion, pressed),
             AssemblyCheck::Fastener(own) => self.fastener(own),
+            AssemblyCheck::ClearanceAll {
+                members,
+                least,
+                touching,
+            } => self.clearance_of_all(members, least, touching),
             AssemblyCheck::MassAtMost {
                 part,
                 limit,

@@ -12,7 +12,7 @@ pub fn mm(value: f64) -> Formula {
     Formula::mm(value)
 }
 
-fn quantity(value: f64, dimension: Dimension) -> Quantity {
+pub fn quantity(value: f64, dimension: Dimension) -> Quantity {
     Quantity { value, dimension }
 }
 
@@ -51,7 +51,7 @@ fn drawing(
     .unwrap()
 }
 
-fn rectangle(x: f64, width: Formula, hole: Option<Formula>) -> PlannedSketch {
+pub fn rectangle(x: f64, width: Formula, hole: Option<Formula>) -> PlannedSketch {
     let outline = |center| PlannedLoop::RoundedRectangle {
         center,
         width,
@@ -61,7 +61,7 @@ fn rectangle(x: f64, width: Formula, hole: Option<Formula>) -> PlannedSketch {
     drawing(x, outline, hole)
 }
 
-fn pad(name: &str, sketch: PlannedSketch, height: Formula, z: Formula) -> PlannedBody {
+pub fn pad(name: &str, sketch: PlannedSketch, height: Formula, z: Formula) -> PlannedBody {
     PlannedBody {
         name: key(name),
         first: FirstFeature {
@@ -151,7 +151,7 @@ pub fn install() -> PlannedInstall {
     }
 }
 
-fn grip() -> PlannedGrip {
+pub fn grip() -> PlannedGrip {
     let outline = |center| PlannedLoop::Circle {
         center,
         radius: mm(18.),
@@ -283,6 +283,15 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
             [("bore", 1.8), ("bore", 1.3)],
         ),
         (
+            "spaced",
+            AssemblyCheck::ClearanceAll {
+                members: ["base", "lid", "roof"].map(key).to_vec(),
+                least: of("apart"),
+                touching: vec![pair("lid", "base")],
+            },
+            [("tall", 7.), ("apart", 15.)],
+        ),
+        (
             "light",
             AssemblyCheck::MassAtMost {
                 part: key("lid"),
@@ -353,6 +362,7 @@ pub fn parts() -> ModelParts {
         ("overlap", 0.2),
         ("plug_height", 3.),
         ("room", 1.),
+        ("apart", 14.),
         ("bore", 1.25),
         ("wall", 1.6),
         ("sink", 0.),
@@ -363,6 +373,9 @@ pub fn parts() -> ModelParts {
     ];
     let numbers = [("pairs", 1.)];
     let slack = (key("slack"), Formula::degrees(0.));
+    let mut base = slab("base", 0., None, mm(10.), mm(0.));
+    // a seat needs a part that nobody prints
+    base.reference = true;
     let all = sizes.map(|(name, value)| (key(name), mm(value)));
     let all = all
         .into_iter()
@@ -370,7 +383,7 @@ pub fn parts() -> ModelParts {
     ModelParts {
         parameters: Parameters::new(all.chain([slack]).collect()).unwrap(),
         parts: vec![
-            slab("base", 0., None, mm(10.), mm(0.)),
+            base,
             slab("lid", 0., None, of("tall"), of("lift")),
             // the lid is 5 mm high at first, and the plug stays where that puts it
             slab("plug", 0., None, of("plug_height"), mm(15.) - of("overlap")),

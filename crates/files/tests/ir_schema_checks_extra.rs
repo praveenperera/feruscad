@@ -6,7 +6,11 @@ mod fixture;
 use std::collections::BTreeSet;
 
 use feruscad_files::parametric::*;
-use fixture::{checks, edited, install, key, mm, model, needs, nozzle, parts, sweep};
+use feruscad_units::Dimension;
+use fixture::{
+    checks, edited, grip, install, key, mm, model, needs, nozzle, of, pad, parts, quantity,
+    rectangle, sweep,
+};
 
 fn status_of(built: &Rebuilt, name: &str) -> Status {
     built.model().status(&key(name)).unwrap().clone()
@@ -22,6 +26,38 @@ fn with(check: AssemblyCheck) -> Result<ParametricModel, ModelError> {
             ..parts()
         },
     )
+}
+
+/// Why the only check of a model does not hold. Empty if it does
+fn failure(own: ModelParts, check: AssemblyCheck) -> String {
+    let requirements = vec![needs("own", check)];
+    let model = ParametricModel::new(
+        key("assembly"),
+        ModelParts {
+            requirements,
+            ..own
+        },
+    );
+    match status_of(&model.unwrap().rebuild().unwrap(), "own") {
+        Status::Measured => String::new(),
+        Status::Failed { reason, .. } => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn grams(value: f64) -> Formula {
+    Formula::fixed(quantity(value * 1e-6, Dimension::MASS))
+}
+
+/// A part named "pair" of two slabs of 16 x 16 x 10 mm, which share a half of each
+fn doubled(reference: bool) -> ModelParts {
+    let slab = |name: &str, z| pad(name, rectangle(100., mm(16.), None), mm(10.), mm(z));
+    let bodies = vec![slab("low", 0.), slab("high", 5.)];
+    let mut part = PlannedPart::new_bodies(key("pair"), bodies).unwrap();
+    part.reference = reference;
+    let mut own = parts();
+    own.parts.push(part);
+    own
 }
 
 #[track_caller]
@@ -72,7 +108,7 @@ fn an_edit_affects_all_checks_that_depend_on_it() {
     let placed_lid = [
         "seated", "pressed", "stopped", "roomy", "locked", "free", "glued", "swept",
     ];
-    let expected: [(&str, &[&str]); 12] = [
+    let expected: [(&str, &[&str]); 13] = [
         ("lift", &placed_lid),
         ("overlap", &["pressed", "glued", "swept"]),
         ("plug_height", &["pressed", "glued", "swept"]),
@@ -85,13 +121,14 @@ fn an_edit_affects_all_checks_that_depend_on_it() {
         ("relief", &["raised"]),
         ("pitch", &["grippy"]),
         ("slack", &["glued"]),
+        ("apart", &["spaced"]),
     ];
     for (size, all) in expected {
         let affected = model.affected_by(&key(size)).unwrap().requirements;
         let mut wanted: BTreeSet<Key> = all.iter().copied().map(key).collect();
         if size == "lift" {
             // these measure the lid as well
-            wanted.extend([key("light"), key("whole")]);
+            wanted.extend(["light", "whole", "spaced"].map(key));
         }
         assert_eq!(
             affected.into_iter().collect::<BTreeSet<_>>(),
@@ -125,13 +162,14 @@ fn an_incremental_rebuild_gives_the_same_verdicts() {
 
 #[test]
 fn all_named_parts_have_to_be_there() {
-    let of: [(&str, &[&str]); 9] = [
+    let of: [(&str, &[&str]); 10] = [
         ("seated", &["lid", "base"]),
         ("pressed", &["plug", "lid"]),
         ("stopped", &["lid", "base", "roof"]),
         ("glued", &["lid", "plug"]),
         ("swept", &["base", "lid", "plug", "roof"]),
         ("screwed", &["cover", "post", "base", "roof"]),
+        ("spaced", &["base", "lid", "roof"]),
         ("light", &["lid"]),
         ("whole", &["base", "lid"]),
         ("running", &["ledge", "roof"]),
@@ -263,4 +301,251 @@ fn teeth_are_whole_and_belong_to_single_gears() {
         ..fixture::gear(12.)
     };
     assert!(PlannedMesh::new([sun, fixture::gear(30.)]).is_none());
+}
+
+#[test]
+fn a_seat_needs_a_part_that_nobody_prints() {
+    let seats = |a, b| AssemblyCheck::Held {
+        between: [key(a), key(b)],
+        fit: HeldFit::Seat,
+    };
+    assert!(with(seats("lid", "base")).is_ok());
+    assert!(with(seats("base", "lid")).is_ok());
+    refuse(seats("lid", "plug"));
+
+    // an occurrence has the role of its part, whatever its own name is
+    let placed = |name, part| Occurrence {
+        name: key(name),
+        part: key(part),
+        place: feruscad_kernel::Placement::STILL,
+        is_held: true,
+    };
+    let with_places = |a, b| {
+        ParametricModel::new(
+            key("assembly"),
+            ModelParts {
+                occurrences: vec![
+                    placed("first", "lid"),
+                    placed("base", "plug"),
+                    placed("third", "base"),
+                ],
+                requirements: vec![needs("own", seats(a, b))],
+                ..parts()
+            },
+        )
+    };
+    assert!(with_places("first", "third").is_ok());
+    assert!(with_places("first", "base").is_err());
+}
+
+#[test]
+fn a_mesh_follows_the_rules_of_its_gears() {
+    let contact = |gears| AssemblyCheck::Mesh {
+        mesh: PlannedMesh::new(gears).unwrap(),
+        measure: MeshMeasure::Contact,
+        limit: Limit::AtLeast,
+        size: Formula::number(1.),
+    };
+    let leaning = |teeth, hand, lean: fn(Formula, _) -> PlannedLean, thickness| {
+        let own = fixture::gear(teeth);
+        PlannedGear {
+            thickness: mm(thickness),
+            tooth: PlannedTooth {
+                lean: lean(Formula::degrees(20.), hand),
+                ..own.tooth
+            },
+            ..own
+        }
+    };
+    let turning = |by, hand| PlannedLean::Herringbone { by, hand };
+    let helical = |by, hand| PlannedLean::Helical { by, hand };
+    let pair = |lean: fn(Formula, _) -> PlannedLean, thickness| {
+        [
+            leaning(18., feruscad_kernel::GearHand::Left, lean, 6.),
+            leaning(30., feruscad_kernel::GearHand::Right, lean, thickness),
+        ]
+    };
+    assert_eq!(failure(parts(), contact(pair(turning, 6.))), "");
+    let told = failure(parts(), contact(pair(turning, 8.)));
+    assert!(told.contains("as thick"), "{told}");
+    assert_eq!(failure(parts(), contact(pair(helical, 8.))), "");
+
+    let few = |undercut| {
+        let own = fixture::gear(10.);
+        PlannedGear {
+            tooth: PlannedTooth {
+                undercut,
+                ..own.tooth
+            },
+            ..own
+        }
+    };
+    let told = failure(
+        parts(),
+        contact([few(PlannedUndercut::Refused), fixture::gear(30.)]),
+    );
+    assert!(told.contains("lose a part of the flanks"), "{told}");
+    let told = failure(
+        parts(),
+        contact([fixture::gear(30.), few(PlannedUndercut::Refused)]),
+    );
+    assert!(told.contains("lose a part of the flanks"), "{told}");
+    let allowed = contact([few(PlannedUndercut::Allowed), fixture::gear(30.)]);
+    assert_eq!(failure(parts(), allowed), "");
+
+    let raised = PlannedGear {
+        on: PlannedPlane::xy_offset(mm(1.)),
+        ..fixture::gear(18.)
+    };
+    assert!(PlannedMesh::new([raised, fixture::gear(30.)]).is_none());
+}
+
+#[test]
+fn a_mass_counts_what_the_bodies_of_a_reference_share_once() {
+    let light = |limit| AssemblyCheck::MassAtMost {
+        part: key("pair"),
+        limit: grams(limit),
+        density: Formula::fixed(quantity(1e-9, Dimension::DENSITY)),
+    };
+    // 16 x 16 x 15 mm as one, and 16 x 16 x 10 mm twice
+    let (whole, sum) = (3.84, 5.12);
+    for (reference, mass) in [(true, whole), (false, sum)] {
+        assert_eq!(failure(doubled(reference), light(mass + 0.01)), "");
+        let told = failure(doubled(reference), light(mass - 0.01));
+        assert!(told.contains("weighs"), "{told}");
+    }
+
+    let relieved = |relief| {
+        let mut own = doubled(false);
+        let settings = PlannedPrintSettings {
+            first_layer_relief: Some(mm(relief)),
+            ..PlannedPrintSettings::default()
+        };
+        own.parts.last_mut().unwrap().print_settings = Some(settings);
+        own
+    };
+    // what the relief takes away only helps
+    assert_eq!(failure(relieved(0.2), light(sum + 0.01)), "");
+    let told = failure(relieved(0.2), light(sum - 0.01));
+    assert!(told.contains("nobody can tell"), "{told}");
+    let told = failure(relieved(0.), light(sum - 0.01));
+    assert!(told.contains("are allowed"), "{told}");
+}
+
+#[test]
+fn a_part_of_two_bodies_measures_the_sum_of_their_volumes() {
+    let pair = || SolidTerm::Part(key("pair"));
+    let volume = |own: f64| Formula::fixed(quantity(own, Dimension::VOLUME));
+    let is = |left, limit, right| {
+        let right = SolidMeasure::Size(right);
+        AssemblyCheck::Solids(vec![SolidCompare { left, limit, right }])
+    };
+    let sum = is(
+        SolidMeasure::Volume(pair()),
+        Limit::GreaterOrEqual,
+        volume(5119.),
+    );
+    assert_eq!(failure(doubled(false), sum), "");
+    let high = is(
+        SolidMeasure::High(pair(), BoxAxis::Z),
+        Limit::Equal,
+        mm(15.),
+    );
+    assert_eq!(failure(doubled(false), high), "");
+    // whatever moves is one solid first, and what the bodies share counts once in it
+    let shift = PlannedTransform::Translate([mm(1.), mm(0.), mm(0.)]);
+    let moved = SolidTerm::Moved(Box::new(pair()), shift);
+    let moved = is(
+        SolidMeasure::Volume(moved),
+        Limit::LessOrEqual,
+        volume(3841.),
+    );
+    assert_eq!(failure(doubled(false), moved), "");
+}
+
+#[test]
+fn play_looks_at_its_limit_and_its_axis_first() {
+    let turn = |x, limit| AssemblyCheck::Play {
+        moving: vec![key("lid")],
+        obstacles: vec![key("plug")],
+        pressed: vec![[key("lid"), key("plug")]],
+        way: Travel::Around(
+            [mm(x), mm(0.), mm(0.)],
+            PlannedDirection::Cardinal(CardinalAxis::PosZ),
+        ),
+        limit,
+    };
+    let at_most = |own| PlayLimit::AtMost(Formula::degrees(own));
+    assert_eq!(failure(parts(), turn(0., at_most(1.))), "");
+    let told = failure(parts(), turn(0., at_most(360.)));
+    assert!(told.contains("0 to 360 degrees"), "{told}");
+    assert_eq!(failure(parts(), turn(-1e6, at_most(1.))), "");
+    let told = failure(parts(), turn(-1.1e6, at_most(1.)));
+    assert!(told.contains("more than 1 km away"), "{told}");
+}
+
+#[test]
+fn a_clearance_of_all_parts_names_the_pair_that_breaks_it() {
+    let spaced = |members: &[&str], least, touching: &[[&str; 2]]| AssemblyCheck::ClearanceAll {
+        members: members.iter().copied().map(key).collect(),
+        least,
+        touching: touching.iter().map(|own| own.map(key)).collect(),
+    };
+    let all = ["base", "lid", "roof"];
+    let lid_on_base = [["base", "lid"]];
+    assert_eq!(failure(parts(), spaced(&all, mm(15.), &lid_on_base)), "");
+    let told = failure(parts(), spaced(&all, mm(15.1), &lid_on_base));
+    assert!(told.contains("lid and roof are only 15 mm apart"), "{told}");
+    let told = failure(parts(), spaced(&all, mm(1.), &[]));
+    assert!(told.contains("base and lid"), "{told}");
+    // the plug is 0.2 mm deep in the lid, and no pair may overlap
+    let pressed = ["lid", "plug"];
+    let told = failure(parts(), spaced(&pressed, mm(0.), &[pressed]));
+    assert!(told.contains("lid and plug share"), "{told}");
+    let told = failure(parts(), spaced(&all, mm(-1.), &lid_on_base));
+    assert!(told.contains("no clearance"), "{told}");
+    assert_eq!(failure(parts(), spaced(&["base"], mm(1.), &[])), "");
+
+    refuse(spaced(&[], mm(1.), &[]));
+    refuse(spaced(&["base", "base"], mm(1.), &[]));
+    refuse(spaced(&["base", "nowhere"], mm(1.), &[]));
+    refuse(spaced(&["base", "lid"], mm(1.), &[["base", "roof"]]));
+    refuse(spaced(&["base", "lid"], mm(1.), &[["base", "base"]]));
+    refuse(spaced(&all, Formula::degrees(1.), &lid_on_base));
+}
+
+/// Sizes that only a solid of a check has still make its verdict old
+#[test]
+fn a_size_within_a_tool_affects_its_check() {
+    let body = |name: &str| pad(name, rectangle(0., of("bore"), None), of("wall"), mm(0.));
+    let measure = SolidCompare {
+        left: SolidMeasure::Volume(SolidTerm::Tool(Box::new(body("gauge")))),
+        limit: Limit::AtLeast,
+        right: SolidMeasure::Volume(SolidTerm::Part(key("base"))),
+    };
+    let grip = PlannedGrip {
+        blank: body("blank"),
+        ..grip()
+    };
+    let grip = nozzle(NozzleTest::Grip(Box::new(grip)));
+    let other = AssemblyCheck::Held {
+        between: [key("lid"), key("base")],
+        fit: HeldFit::Seat,
+    };
+    let own = ModelParts {
+        requirements: vec![
+            needs("gauged", AssemblyCheck::Solids(vec![measure])),
+            needs("held", grip),
+            needs("other", other),
+        ],
+        ..parts()
+    };
+    let model = ParametricModel::new(key("assembly"), own).unwrap();
+    // the first one is in a sketch, and the second one is a height
+    for size in ["bore", "wall"] {
+        let affected = model.affected_by(&key(size)).unwrap().requirements;
+        assert_eq!(affected, BTreeSet::from(["gauged", "held"].map(key)));
+    }
+    let affected = model.affected_by(&key("pitch")).unwrap().requirements;
+    assert_eq!(affected, BTreeSet::from([key("held")]));
 }

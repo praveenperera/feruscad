@@ -1,6 +1,6 @@
 //! Comparisons of what solids measure, with tools that are there for nothing else
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use feruscad_kernel::{self as k, Bounds, Solid};
 use feruscad_units::Dimension;
@@ -9,7 +9,7 @@ use super::super::frame::FrameError;
 use super::super::rebuild::is_allowed;
 use super::super::{
     FirstWork, Formula, Key, Limit, ModelError, Parameters, PlannedBody, PlannedTransform, Rebuilt,
-    Sized,
+    RebuiltPart, Sized,
 };
 use super::{body_sizes, text};
 
@@ -248,10 +248,34 @@ impl SolidCompare {
     }
 }
 
+/// A part where it was made
+struct Modeled<'a> {
+    name: &'a Key,
+    part: &'a RebuiltPart,
+    /// All bodies as one, for the first who needs that. Its volume and its box do not
+    whole: OnceLock<Result<Arc<Solid>, String>>,
+}
+
+impl Modeled<'_> {
+    fn whole(&self) -> Result<Arc<Solid>, String> {
+        let join = || match self.part.single_body() {
+            Some(body) => Ok(Arc::clone(&body.solid)),
+            None => {
+                let bodies = self.part.bodies().map(|own| own.solid.as_ref());
+                let whole = Solid::join_all(&bodies.collect::<Vec<_>>());
+                whole
+                    .map(Arc::new)
+                    .map_err(|e| format!("{}: {e}", self.name))
+            }
+        };
+        self.whole.get_or_init(join).clone()
+    }
+}
+
 /// The solids that several comparisons need, each made once
 struct Made<'a> {
     parameters: &'a Parameters,
-    parts: Vec<(&'a Key, Arc<Solid>)>,
+    parts: Vec<Modeled<'a>>,
     tools: Vec<(&'a PlannedBody, Arc<Solid>)>,
 }
 
@@ -263,8 +287,14 @@ impl<'a> Made<'a> {
             tools: Vec::new(),
         };
         for name in all.iter().flat_map(SolidCompare::parts) {
-            if !made.parts.iter().any(|(own, _)| *own == name) {
-                made.parts.push((name, built.modeled(name)?));
+            if made.part(name).is_err() {
+                let placed = built.placed().iter().find(|own| own.name == *name);
+                let placed = placed.ok_or_else(|| format!("no placed part {name}"))?;
+                made.parts.push(Modeled {
+                    name,
+                    part: &built.parts()[placed.part],
+                    whole: OnceLock::new(),
+                });
             }
         }
         for body in all.iter().flat_map(SolidCompare::tools) {
@@ -276,13 +306,14 @@ impl<'a> Made<'a> {
         Ok(made)
     }
 
+    fn part(&self, name: &Key) -> Result<&Modeled<'a>, String> {
+        let own = self.parts.iter().find(|own| own.name == name);
+        own.ok_or_else(|| format!("no placed part {name}"))
+    }
+
     fn solid(&self, term: &SolidTerm) -> Result<Arc<Solid>, String> {
         match term {
-            SolidTerm::Part(name) => {
-                let own = self.parts.iter().find(|(own, _)| *own == name);
-                let own = own.ok_or_else(|| format!("no placed part {name}"))?;
-                Ok(Arc::clone(&own.1))
-            }
+            SolidTerm::Part(name) => self.part(name)?.whole(),
             SolidTerm::Tool(body) => {
                 let own = self.tools.iter().find(|(own, _)| **own == **body);
                 let own = own.ok_or_else(|| format!("nobody made {}", body.name))?;
@@ -304,14 +335,25 @@ impl<'a> Made<'a> {
         }
     }
 
+    /// The volume of all bodies of a part, also where they share some of it
+    fn volume(&self, term: &SolidTerm) -> Result<f64, String> {
+        match term {
+            SolidTerm::Part(name) => Ok(self.part(name)?.part.volume()),
+            _ => self.solid(term).map(|own| own.volume()),
+        }
+    }
+
     fn bounds(&self, term: &SolidTerm) -> Result<Bounds, String> {
-        self.solid(term).map(|own| own.bounds())
+        match term {
+            SolidTerm::Part(name) => Ok(self.part(name)?.part.bounds()),
+            _ => self.solid(term).map(|own| own.bounds()),
+        }
     }
 
     fn value(&self, measure: &SolidMeasure, dimension: Dimension) -> Result<f64, String> {
         Ok(match measure {
             SolidMeasure::Size(own) => self.parameters.as_kind(own, dimension).map_err(text)?,
-            SolidMeasure::Volume(own) => self.solid(own)?.volume(),
+            SolidMeasure::Volume(own) => self.volume(own)?,
             SolidMeasure::Low(own, axis) => axis.of(self.bounds(own)?.low),
             SolidMeasure::High(own, axis) => axis.of(self.bounds(own)?.high),
             SolidMeasure::Sum(both) => {
@@ -345,21 +387,6 @@ impl<'a> Made<'a> {
 }
 
 impl Rebuilt {
-    /// All bodies of a placed part where the part was made
-    fn modeled(&self, name: &Key) -> Result<Arc<Solid>, String> {
-        let placed = self.placed().iter().find(|own| own.name == *name);
-        let placed = placed.ok_or_else(|| format!("no placed part {name}"))?;
-        let part = &self.parts()[placed.part];
-        match part.single_body() {
-            Some(body) => Ok(Arc::clone(&body.solid)),
-            None => {
-                let bodies: Vec<&Solid> = part.bodies().map(|own| own.solid.as_ref()).collect();
-                let whole = Solid::join_all(&bodies);
-                whole.map(Arc::new).map_err(|e| format!("{name}: {e}"))
-            }
-        }
-    }
-
     pub(super) fn compare_solids(&self, all: &[SolidCompare]) -> Result<(), String> {
         let made = Made::of(self, all)?;
         k::in_parallel(all, |own| made.holds(own))

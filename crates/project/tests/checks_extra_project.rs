@@ -148,17 +148,40 @@ fn at(model: &Value, name: &str) -> String {
     format!("/requirements/{row}/check/motion/assembly")
 }
 
+/// The files of a project with the text of its model
+fn taken_apart(model: ParametricModel) -> (zipped::Files, Value) {
+    let bytes = save_project_bytes(&project(model)).unwrap().bytes;
+    let files = zipped::unzipped(&bytes);
+    let text = serde_json::from_slice(&files["model.json"]).unwrap();
+    (files, text)
+}
+
+/// Why a project does not open with another text for its model. Empty if it opens
+fn refusal(files: &zipped::Files, text: &Value) -> String {
+    let mut files = files.clone();
+    files.insert("model.json".into(), serde_json::to_vec(text).unwrap());
+    zipped::relist(&mut files, "model.json");
+    match open_project_bytes(&zipped::zipped(&files)) {
+        Ok(_) => String::new(),
+        Err(why) => format!("{why:?}"),
+    }
+}
+
+/// Puts a value where one is, or a new field into an object
+fn put(text: &mut Value, path: &str, value: Value) {
+    let (parent, name) = path.rsplit_once('/').unwrap();
+    let parent = text.pointer_mut(parent);
+    let parent = parent.unwrap_or_else(|| panic!("no parent of {path}"));
+    match parent {
+        Value::Array(rows) => rows[name.parse::<usize>().unwrap()] = value,
+        own => own[name] = value,
+    }
+}
+
 #[test]
 fn malformed_checks_do_not_open() {
-    let bytes = save_project_bytes(&project(model())).unwrap().bytes;
-    let files = zipped::unzipped(&bytes);
-    let text: Value = serde_json::from_slice(&files["model.json"]).unwrap();
-    let opens = |text: &Value| {
-        let mut files = files.clone();
-        files.insert("model.json".into(), serde_json::to_vec(text).unwrap());
-        zipped::relist(&mut files, "model.json");
-        open_project_bytes(&zipped::zipped(&files)).is_ok()
-    };
+    let (files, text) = taken_apart(model());
+    let opens = |text: &Value| refusal(&files, text).is_empty();
     assert!(opens(&text));
 
     for (name, _, _) in checks() {
@@ -178,6 +201,8 @@ fn malformed_checks_do_not_open() {
     let swaps = [
         ("seated", "/seats/between/0", gone.clone()),
         ("seated", "/seats/between/0", json!("base")),
+        // both of these print
+        ("seated", "/seats/between", json!(["lid", "plug"])),
         ("pressed", "/press/between", json!(["plug"])),
         ("stopped", "/play/moving", json!([])),
         ("stopped", "/play/obstacles/0", gone.clone()),
@@ -193,6 +218,20 @@ fn malformed_checks_do_not_open() {
         ("screwed", "/fastener/size", json!("m7")),
         ("screwed", "/fastener/stack", json!([])),
         ("screwed", "/fastener/hold", json!("glue")),
+        ("spaced", "/clearance_all/members", json!([])),
+        ("spaced", "/clearance_all/members/0", gone.clone()),
+        ("spaced", "/clearance_all/members/2", json!("lid")),
+        ("spaced", "/clearance_all/touching/0/0", gone.clone()),
+        // it is in the design, and not one of the members
+        ("spaced", "/clearance_all/touching/0/0", json!("plug")),
+        ("spaced", "/clearance_all/touching/0", json!(["lid", "lid"])),
+        ("spaced", "/clearance_all/touching/0", json!(["lid"])),
+        // angles are no lengths
+        (
+            "spaced",
+            "/clearance_all/least",
+            json!([{"parameter": "slack"}]),
+        ),
         ("light", "/mass_at_most/part", gone),
         ("whole", "/solids", json!([])),
         ("toothed", "/mesh/measure", json!("noise")),
@@ -219,4 +258,117 @@ fn malformed_checks_do_not_open() {
     );
     zipped::relist(&mut files, "model.json");
     assert!(open_project_bytes(&zipped::zipped(&files)).is_err());
+}
+
+fn number(value: f64) -> Value {
+    json!([{"value": {"amount": value}}])
+}
+
+fn length(value: f64) -> Value {
+    json!([{"value": {"amount": value, "length": 1}}])
+}
+
+/// The body of a tool that measures, and the one that a grip is cut into
+const BODIES: [(&str, &str); 2] = [
+    ("whole", "/solids/0/right/difference/0/volume/tool"),
+    ("grippy", "/nozzle/test/grip/blank"),
+];
+
+#[test]
+fn solids_of_checks_have_whole_patterns() {
+    let (files, text) = taken_apart(model());
+    for (name, body) in BODIES {
+        let with_count = |count: Value| {
+            let mut text = text.clone();
+            let step = [length(0.), length(0.), length(0.)];
+            let layout = json!({"linear": {"count": count, "step": step, "centered": false}});
+            let work = json!({"pattern": {"layout": layout, "op": "body"}});
+            let step = json!({"name": "copies", "origin": "authored", "work": work});
+            let then = at(&text, name) + body + "/then";
+            put(&mut text, &then, json!([step]));
+            refusal(&files, &text)
+        };
+        assert_eq!(with_count(number(1.)), "", "{name}");
+        for count in [0., -1., 2.5, 1e9] {
+            let told = with_count(number(count));
+            assert!(!told.is_empty(), "{name} with {count} copies");
+        }
+        assert!(!with_count(length(2.)).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn solids_of_checks_are_not_imported() {
+    let (files, text) = taken_apart(model());
+    for (name, body) in BODIES {
+        let mut text = text.clone();
+        let work = format!("{}{body}/first/work", at(&text, name));
+        let digest = feruscad_project::Digest::of(b"").to_string();
+        put(
+            &mut text,
+            &work,
+            json!({"imported": {"sha256": digest, "reader": "mesh"}}),
+        );
+        let told = refusal(&files, &text);
+        assert!(told.contains("NoSolid"), "{name}: {told}");
+    }
+}
+
+#[test]
+fn gears_and_drawings_of_checks_have_no_place() {
+    let (files, text) = taken_apart(model());
+    let refused = |name: &str, path: &str, value: Value| {
+        let mut text = text.clone();
+        let path = at(&text, name) + path;
+        put(&mut text, &path, value);
+        refusal(&files, &text)
+    };
+    let drawing = "/nozzle/test/drawing/offset";
+    let told = refused("drawn", drawing, length(1.));
+    assert!(told.contains("no offset"), "{told}");
+
+    let train = json!({
+        "sun_teeth": number(12.), "planet_teeth": number(12.), "planets": number(3.),
+        "sun_shift": number(0.), "planet_shift": number(0.), "gives_way": "ring_tips",
+    });
+    let raised = json!({"canonical": {"plane": "xy", "offset": length(1.)}});
+    for (name, gears) in [
+        ("toothed", "/mesh/gears"),
+        ("running", "/mesh_clearance/gears"),
+    ] {
+        for row in 0..2 {
+            for (field, value) in [
+                ("on", json!("xz")),
+                ("on", raised.clone()),
+                (
+                    "kind",
+                    json!({"planetary": {"train": train, "member": "sun"}}),
+                ),
+            ] {
+                let told = refused(name, &format!("{gears}/{row}/{field}"), value.clone());
+                assert!(told.contains("two gears on the xy plane"), "{told}");
+            }
+            let flat = json!({"canonical": {"plane": "xy", "offset": null}});
+            let told = refused(name, &format!("{gears}/{row}/on"), flat);
+            assert_eq!(told, "", "{name}");
+        }
+    }
+}
+
+#[test]
+fn measures_that_nest_too_deep_do_not_open() {
+    let (files, text) = taken_apart(model());
+    let with_depth = |depth: usize| {
+        let mut text = text.clone();
+        let base = json!({"part": "base"});
+        let shift = json!({"translate": [length(0.), length(0.), length(0.)]});
+        let deep = (0..depth).fold(base, |own, _| json!({"moved": [own, shift]}));
+        let path = at(&text, "whole") + "/solids/1/left/difference/1/low/0";
+        put(&mut text, &path, deep);
+        refusal(&files, &text)
+    };
+    // the difference, the coordinate and the part are three of 24
+    assert_eq!(with_depth(21), "");
+    let told = with_depth(22);
+    assert!(told.contains("nested too deep"), "{told}");
 }

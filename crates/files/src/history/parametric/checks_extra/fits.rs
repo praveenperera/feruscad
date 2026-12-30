@@ -6,11 +6,23 @@ use feruscad_kernel::{
 use feruscad_units::Dimension;
 
 use super::super::fits::{GAP_WITHIN, TOUCH, tidy};
-use super::super::{Formula, Key, Rebuilt, Travel};
+use super::super::{Formula, Key, Rebuilt, RebuiltPart, Travel};
 use super::{HeldFit, PlayLimit, text};
 
 /// The densest known material has about 22.6 g/cm³, and the SDK refuses more than 100 g/cm³
 const MOST_DENSITY: f64 = 1e-7;
+
+/// How far the volume of a part may be off in mm³, as every face can move by its own error
+fn volume_error(part: &RebuiltPart) -> f64 {
+    let of_body = |solid: &Solid| -> f64 {
+        solid
+            .places()
+            .zip(solid.face_numbers())
+            .map(|([a, b, c], &face)| (b - a).cross(c - a).len() / 2. * solid.grid_error(face))
+            .sum()
+    };
+    part.bodies().map(|own| of_body(&own.solid)).sum()
+}
 
 /// How two parts sit in relation to each other
 enum Relation {
@@ -169,6 +181,13 @@ impl Rebuilt {
                 )
             })
         };
+        if let Travel::Around(through, _) = way {
+            for own in through {
+                if self.length(own)?.abs() > REACH {
+                    return Err("the axis that it turns around is more than 1 km away".into());
+                }
+            }
+        }
         let stop = |ratio| self.stop(moving, obstacles, pressed, way, ratio);
         let no_farther = |stop: Option<(f64, &Key)>, most: f64| match stop {
             Some((far, _)) if far <= most => Ok(()),
@@ -179,7 +198,10 @@ impl Rebuilt {
             None => Err(format!("nothing stops {}", moving[0])),
         };
         match limit {
-            PlayLimit::AtMost(most) => no_farther(stop(1.)?, count(most)?),
+            PlayLimit::AtMost(most) => {
+                let most = count(most)?;
+                no_farther(stop(1.)?, most)
+            }
             PlayLimit::Locked(most) => {
                 let most = count(most)?;
                 no_farther(stop(1.)?, most)?;
@@ -261,15 +283,39 @@ impl Rebuilt {
         }
         let placed = self.placed().iter().find(|own| own.name == *name);
         let placed = placed.ok_or_else(|| format!("no placed part {name}"))?;
-        let mass = self.parts()[placed.part].volume() * density;
-        if mass <= limit {
-            Ok(())
+        let part = &self.parts()[placed.part];
+        let planned = &self.model().parts()[placed.part];
+        // the bodies of a part that nobody prints may be in each other, and what they share counts once
+        let volume = if planned.reference && part.is_multi_body() {
+            self.whole(name)?.solid.volume()
         } else {
-            Err(format!(
-                "{name} weighs {} g, and {} g are allowed",
-                tidy(mass * 1e6),
-                tidy(limit * 1e6)
-            ))
+            part.volume()
+        };
+        let grams = |own: f64| own * 1e6;
+        let limit = grams(limit);
+        let mass = grams(volume * density);
+        let error = grams(volume_error(part) * density);
+        if mass + error <= limit {
+            return Ok(());
         }
+        let settings = planned.print_settings.as_ref();
+        let relief = match settings.and_then(|own| own.first_layer_relief.as_ref()) {
+            Some(relief) => self.length(relief)?,
+            None => 0.,
+        };
+        let (found, allowed) = (tidy(mass), tidy(limit));
+        // without its first layer cut back the part is only an upper limit for what prints
+        Err(if relief > 0. {
+            format!(
+                "{name} weighs up to {found} g, and nobody can tell whether the relief of its first layer takes enough for {allowed} g"
+            )
+        } else if mass - error > limit {
+            format!("{name} weighs {found} g, and {allowed} g are allowed")
+        } else {
+            format!(
+                "{name} weighs {found} g and may be off by {} g, so nobody can tell whether it keeps to {allowed} g",
+                tidy(error)
+            )
+        })
     }
 }
