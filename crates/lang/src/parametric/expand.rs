@@ -487,7 +487,7 @@ impl Lower<'_> {
                 });
             }
             "floor" | "ceil" | "round" if measured => return None,
-            "floor" | "ceil" if self.constants().value_of(&a.scalar()?).is_err() => {
+            "floor" | "ceil" if self.constant(&a.scalar()?).is_none() => {
                 let number = a.scalar()?;
                 self.whole(if name == "floor" {
                     number.floor()
@@ -499,7 +499,7 @@ impl Lower<'_> {
             | "round" => {
                 use feruscad_trig::{acos, asin, atan, atan2, exp, ln, pow};
                 let p = self.constants();
-                let x = p.value_of(&a.scalar()?).ok()?.value;
+                let x = self.constant(&a.scalar()?)?;
                 let mut other = || Some(p.value_of(&self.expr(args.get(1)?).scalar()?).ok()?.value);
                 let value = match name {
                     "asin" => asin(x).to_degrees(),
@@ -658,6 +658,10 @@ impl Lower<'_> {
                     let result = self
                         .lift(step, span, &start, &end, *with_end)
                         .or_else(|| self.list_cases(step, span, to, &end))?;
+                    return Some(self.decided(result, &rounds));
+                }
+                if end.call() == "pieces_for" && !with_end {
+                    let result = self.even_seams(step, span, [&start, &end], to)?;
                     return Some(self.decided(result, &rounds));
                 }
                 let start = start.integer()?;

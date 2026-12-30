@@ -459,6 +459,8 @@ impl Lower<'_> {
         part: &mut PlannedPart,
         owner: &Owner,
     ) -> Option<Placement> {
+        let plain = item.split_settings();
+        let item = plain.as_ref().unwrap_or(item);
         part.reference = item.call() == "reference";
         let place = if part.reference {
             if item.extra(3) {
@@ -773,13 +775,16 @@ impl Lower<'_> {
                 }
                 let body = item.argument(1)?;
                 self.reach(body.written);
-                if let Some(mut part) = body
-                    .value
-                    .body(name.clone())
-                    .map(|body| PlannedPart::from_body(name.clone(), body))
-                    .or_else(|| body.value.wave_part(name.clone()))
-                    .or_else(|| body.value.surface_part(name))
-                {
+                let lowered = if item.call() == "split_part" {
+                    item.split_part(&name)
+                } else {
+                    body.value
+                        .body(name.clone())
+                        .map(|body| PlannedPart::from_body(name.clone(), body))
+                        .or_else(|| body.value.wave_part(name.clone()))
+                        .or_else(|| body.value.surface_part(name))
+                };
+                if let Some(mut part) = lowered {
                     let place = self.settings(item, &mut part, &owner);
                     if place.is_some() {
                         captured.insert(item.site(), part.name.clone());
@@ -845,10 +850,6 @@ impl Lower<'_> {
                     continue;
                 }
                 continue;
-            } else if item.call() == "split"
-                && let Some((_, name)) = item.arg(0).and_then(Node::text_part_key)
-            {
-                owner = Owner::Part(name);
             }
             self.omitted(owner.clone(), IntentKind::Features, item.span);
             self.omitted(owner, IntentKind::Sketches, item.span);

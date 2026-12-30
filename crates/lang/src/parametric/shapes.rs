@@ -141,6 +141,20 @@ impl Node {
     }
 
     fn revolve(&self) -> Option<PlannedShape> {
+        let (on, axis_origin, axis_dir, angle) = self.revolve_frame()?;
+        Some(PlannedShape::Revolve {
+            on,
+            sketch: self.arg(0)?.profile_sketch()?,
+            axis_origin,
+            axis_dir,
+            angle,
+        })
+    }
+
+    /// The plane, the axis in it, and the angle
+    pub(super) fn revolve_frame(
+        &self,
+    ) -> Option<(PlannedPlane, [Formula; 2], [Formula; 2], Formula)> {
         let on = match self.arg(3) {
             Some(p) => p.plane()?,
             None => PlannedPlane::xy(),
@@ -174,19 +188,18 @@ impl Node {
         if !is_zero(&dir[k]) {
             return None;
         }
-        Some(PlannedShape::Revolve {
+        Some((
             on,
-            sketch: self.arg(0)?.profile_sketch()?,
-            axis_origin: [
+            [
                 point[i].clone() - origin[i].clone(),
                 point[j].clone() - origin[j].clone(),
             ],
-            axis_dir: [dir[i].clone(), dir[j].clone()],
-            angle: match self.arg(2) {
+            [dir[i].clone(), dir[j].clone()],
+            match self.arg(2) {
                 Some(a) => a.scalar()?,
                 None => Formula::degrees(360.),
             },
-        })
+        ))
     }
 
     pub(super) fn move_work(&self) -> Option<Work> {

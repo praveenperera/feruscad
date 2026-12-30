@@ -2,6 +2,7 @@
 use super::{Formula, FormulaError, Key, Kind, Lower, Node, Parameters, Value};
 use crate::host::Registry;
 use feruscad::{Fault, FaultCode, Fit, Printer};
+use feruscad_files::parametric::PrinterDerived;
 
 pub(super) fn register(all: &mut Registry) {
     all.function(
@@ -47,6 +48,8 @@ pub(super) enum Rule {
     Gap(&'static str),
     FitGap(Key),
     Lookup(Key, Vec<(String, Formula)>),
+    FirstLayer,
+    BedRoom,
 }
 
 impl Lower<'_> {
@@ -66,6 +69,7 @@ impl Lower<'_> {
                 let k = self.gap_key(node.arg(1)?)?;
                 return Some(self.node(node.span, Kind::Scalar(Formula::of(&k))));
             }
+            "first_layer" | "layer_height" => Rule::FirstLayer,
             _ => return None,
         };
         let k = self.derived(node.span, &format!("printer_{}", node.call()), rule);
@@ -111,6 +115,8 @@ impl Lower<'_> {
                 nominal.clone() + Formula::mm(self.printer.hole(feruscad::mm(0.)).in_mm())
             }
             Rule::Gap(name) => gap(name),
+            Rule::FirstLayer => Formula::mm(self.printer.first_layer().in_mm()),
+            Rule::BedRoom => Formula::mm(self.bed_room()),
             Rule::FitGap(choice) => gap(&self.choices[choice].selected),
             Rule::Lookup(choice, arms) => {
                 let selected = &self.choices[choice].selected;
@@ -127,6 +133,7 @@ impl Lower<'_> {
         let mut needed = std::collections::BTreeSet::new();
         let mut calibrated = false;
         let mut hole = false;
+        let mut room = None;
         for (key, formula) in formulas {
             match self.rules.get(&key) {
                 Some(Rule::Hole(nominal)) => {
@@ -134,6 +141,11 @@ impl Lower<'_> {
                     rules.push((key, Parameters::hole(nominal.clone())));
                 }
                 Some(Rule::Gap(name)) => rules.push((key, Parameters::gap(name)?)),
+                Some(Rule::FirstLayer) => rules.push((key, PrinterDerived::FirstLayer)),
+                Some(Rule::BedRoom) => {
+                    room = Some(self.bed_room());
+                    rules.push((key, PrinterDerived::BedRoom));
+                }
                 rule => {
                     if let Some(Rule::Lookup(choice, _) | Rule::FitGap(choice)) = rule {
                         needed.insert(choice);
@@ -147,12 +159,15 @@ impl Lower<'_> {
             Parameters::default()
         } else {
             let p = self.printer;
-            let printer = Parameters::calibration(
+            let mut printer = Parameters::calibration(
                 p.nozzle().in_mm(),
                 p.first_layer().in_mm(),
                 p.hole(feruscad::mm(0.)).in_mm(),
                 [Fit::Press, Fit::Snug, Fit::Sliding, Fit::Loose].map(|f| p.gap(f).in_mm()),
             )?;
+            if let Some(room) = room {
+                printer = printer.with_bed_room(room)?;
+            }
 
             // Hole diameters can themselves depend on choice tables. Solve that
             // graph together, then verify and restore its active bindings.

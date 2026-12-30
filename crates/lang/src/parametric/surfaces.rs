@@ -54,7 +54,7 @@ impl Node {
         self.arg(1)?.direction()
     }
 
-    fn wire_section(&self) -> Option<WireSection<[Formula; 3]>> {
+    pub(super) fn wire_section(&self) -> Option<WireSection<[Formula; 3]>> {
         if self.extra(1) {
             return None;
         }
@@ -137,7 +137,11 @@ impl Node {
         }
     }
 
-    fn surface_expr(&self, depth: usize, names: &mut FeatureNames) -> Option<SurfaceSolid> {
+    pub(super) fn surface_expr(
+        &self,
+        depth: usize,
+        names: &mut FeatureNames,
+    ) -> Option<SurfaceSolid> {
         let next = depth.checked_sub(1)?;
         let sub =
             |i, names: &mut FeatureNames| Some(Box::new(self.arg(i)?.surface_expr(next, names)?));
@@ -191,10 +195,15 @@ impl Node {
                     },
                 }
             }
-            "filled" if !self.extra(1) => SurfaceSolid::Surface {
-                surface: self.arg(0)?.surface()?,
-                wall: None,
-            },
+            "filled"
+                if !self.extra(1)
+                    && let Some(surface) = self.arg(0).and_then(Node::surface) =>
+            {
+                SurfaceSolid::Surface {
+                    surface,
+                    wall: None,
+                }
+            }
             "with_thickness" if !self.extra(3) => {
                 let side = match self.arg(2)?.call() {
                     "Back" => SurfaceSide::Back,
@@ -229,6 +238,9 @@ impl Node {
             }
             _ if let Some(stock) = self.operand(key("stock"), names) => {
                 SurfaceSolid::Stock(Box::new(stock))
+            }
+            _ if let Some(curved) = self.curved_solid(next, names) => {
+                SurfaceSolid::Curved(Box::new(curved))
             }
             "split_front" | "split_back" => SurfaceSolid::Split {
                 base: sub(0, names)?,
