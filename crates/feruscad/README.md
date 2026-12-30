@@ -35,6 +35,18 @@ even chamfers. Use `SolvedSketch::polygon` or `SolvedSketch::with_holes` to
 keep the pins and rules. The model replaces dashes in names with underscores
 and assigns keys to unnamed features.
 
+Joint halves, separate hinge pins, pocket cutters, snap tongues, windows and
+latch arms keep their generator dimensions. Outputs of the same joint share
+those dimensions. Joins and cuts on a half run in order before the model
+selects its resting or bent shape. For a lap, select the wall by feature
+name or with `faces().facing(direction)`.
+
+Use `Part::placed_solid()` to work with the union of named bodies at the
+part placement. `Part::loose_pins(&printer)` returns individual split pins
+in part coordinates. Editing a pin changes its diameter or depth at the
+original seam location. Run the split again to choose new pin locations or
+change the holes in the pieces.
+
 Plain through drills follow changes to the stock dimensions. A plain blind hole keeps
 its depth from the outer surface of a block, cylinder, extrusion or imported
 solid. Capture rejects a plain blind hole if it cannot trace the mouth to that

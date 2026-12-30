@@ -3,7 +3,7 @@
 use feruscad_kernel as kernel;
 use feruscad_units::{Angle, Force, Length, Pressure};
 
-use super::JointPair;
+use super::{JointPair, Output, Spec};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, Result};
 use crate::name::Name;
@@ -13,6 +13,7 @@ use crate::report::{Answer, AnswerKey, Basis, Limits, Subject, Verdict};
 use crate::require::Requirement;
 use crate::solid::Solid;
 use crate::text::tidy;
+use std::sync::Arc;
 
 /// The sizes that a latch has to be given, and those of the lid that it holds
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +97,7 @@ pub struct SnapLatch {
     /// The least and the most force that may open it
     limits: [Force; 2],
     pub(super) made: kernel::SnapLatch,
+    pub(super) spec: Arc<Spec<f64>>,
 }
 
 /// The forces of a latch that a part has
@@ -193,7 +195,7 @@ impl SnapLatchOptions {
     /// Makes the latch
     pub fn make(&self) -> Result<SnapLatch> {
         let kind = "snap latch";
-        let made = kernel::snap_latch(kernel::SnapLatchSpec {
+        let spec = kernel::SnapLatchSpec {
             length: self.sizes.length.in_mm(),
             thickness: self.sizes.thickness.in_mm(),
             height: self.sizes.height.in_mm(),
@@ -208,12 +210,19 @@ impl SnapLatchOptions {
             tab: self.tab.in_mm(),
             least_force: self.least_force.in_newtons(),
             most_force: self.most_force.in_newtons(),
-        });
+        };
+        let made = kernel::snap_latch(spec);
+        let spec = Arc::new(Spec::snap_latch(spec));
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapLatch {
-            arm: Source::Latch.make(made.arm.clone()),
-            pulled: Source::Latch.make(made.pulled.clone()),
-            joint: JointPair::from_joint(kind, made.joint.clone()),
+            arm: Source::Latch
+                .make(made.arm.clone())
+                .joint_output(&spec, Output::Arm),
+            pulled: Source::Latch
+                .make(made.pulled.clone())
+                .joint_output(&spec, Output::Pulled),
+            spec: spec.clone(),
+            joint: JointPair::from_joint(kind, made.joint.clone(), spec),
             force: Force::newtons(made.force),
             tab_force: Force::newtons(made.tab_force),
             hold: Force::newtons(made.hold),

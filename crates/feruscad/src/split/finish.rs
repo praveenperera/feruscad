@@ -211,7 +211,15 @@ impl Finish<'_> {
             let filament = self.whole.filament.cloned();
             let body = Body::plain(
                 item.name(),
-                Transform::Pin.apply(self.whole.solid, solid),
+                Transform::Pin.apply(self.whole.solid, solid).joinery(
+                    crate::parametric::JoineryRecipe::Pin {
+                        on: self.whole.seams[cutter.number - 1].plane().0,
+                        at: pin.at,
+                        diameter: Length::mm(tool.diameter()),
+                        depth: Length::mm(tool.depth()),
+                    },
+                    &[self.whole.solid],
+                ),
                 filament,
             );
             for piece in [back, front] {

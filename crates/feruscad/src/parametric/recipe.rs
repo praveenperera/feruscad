@@ -16,6 +16,7 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FaceOrigin {
+    Facing(crate::Direction, Angle),
     Named(FaceName),
     Flat,
     Geometric,
@@ -404,6 +405,12 @@ impl From<BlockRecord> for SolidRecipe {
 }
 
 impl SolidRecipe {
+    pub fn has_joinery(&self) -> bool {
+        self.steps(
+            |r| matches!(r,Self::Wave{source,..} if matches!(**source,super::Wave::Joinery(_))),
+        )
+        .any(|is_joint| is_joint)
+    }
     pub fn boolean(base: &Solid, op: Boolean, tools: &[Solid]) -> Self {
         Self::Boolean {
             base: base.recipe().clone(),

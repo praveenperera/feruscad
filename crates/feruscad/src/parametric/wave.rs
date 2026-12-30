@@ -9,6 +9,7 @@ use feruscad_files::parametric::{PlannedEdgeFilter, PlannedPart as P, PlannedSke
 
 #[derive(Debug)]
 pub(crate) enum Wave {
+    Joinery(crate::parametric::JoineryRecipe),
     Polyhedron(Vec<V3>, Vec<Vec<usize>>),
     PointHull(Vec<V3>),
     Relief(ReliefGrid),
@@ -96,7 +97,8 @@ impl Wave {
             Self::Frame(points, _, r) => {
                 ScopeTag::all(points.iter().map(DimPoint3::tag)).with(r.tag())
             }
-            Self::Polyhedron(..)
+            Self::Joinery(_)
+            | Self::Polyhedron(..)
             | Self::PointHull(_)
             | Self::Relief(_)
             | Self::Voxel(..)
@@ -150,12 +152,21 @@ pub(super) fn applies(mut r: &Recipe) -> bool {
     while let Recipe::Named { base, .. } = r {
         r = base
     }
-    matches!(r, Recipe::Wave { .. } | Recipe::Edit { .. })
+    matches!(r, Recipe::Wave { .. } | Recipe::Edit { .. }) || r.has_joinery()
 }
 
 impl Plan<'_> {
-    fn operand(&mut self, r: &Recipe, name: &Key) -> Result<Operand> {
-        let body = self.body(r, name.clone(), &mut Names::default())?;
+    pub(super) fn operand(&mut self, r: &Recipe, name: &Key) -> Result<Operand> {
+        self.named_operand(r, name, &mut Names::default())
+    }
+
+    pub(super) fn named_operand(
+        &mut self,
+        r: &Recipe,
+        name: &Key,
+        names: &mut Names,
+    ) -> Result<Operand> {
+        let body = self.body(r, name.clone(), names)?;
         if matches!(body.first.work, FirstWork::Imported(_)) {
             return Err(Error::unsupported(
                 "imported stock cannot be a kernel operand",
@@ -210,9 +221,12 @@ impl Plan<'_> {
                 .map(|row| row.iter().copied().map(Formula::mm).collect())
                 .collect()
         };
-        let first = if let Recipe::Wave { source, tools } = root {
+        let first = if root.has_joinery() {
+            P::joinery(Box::new(self.joinery(root, &name)?))
+        } else if let Recipe::Wave { source, tools } = root {
             let sizes = &mut *self.sizes;
             match &**source {
+                Wave::Joinery(_) => unreachable!(),
                 Wave::Polyhedron(points, faces) => {
                     P::polyhedron(points.iter().copied().map(point).collect(), faces.clone())
                 }

@@ -1,6 +1,7 @@
 //! A parametric model in JSON, and the way back to one that is checked
 
 mod advanced;
+mod joinery;
 mod mechanical;
 mod motion;
 mod profiles2d;

@@ -324,7 +324,10 @@ impl Draft {
                     self.lose(
                         About::Model,
                         IntentKind::Features,
-                        "Wave 2E construction requires a single-body part",
+                        format!(
+                            "{}: this construction requires a single-body part",
+                            told(body)
+                        ),
                     );
                     return Ok(());
                 }

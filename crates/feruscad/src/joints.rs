@@ -7,6 +7,9 @@ mod pockets;
 mod slides;
 mod snaps;
 
+use feruscad_files::parametric::joinery::{Output, Spec};
+use std::sync::Arc;
+
 use feruscad_kernel::{self as kernel, JointHalf, PartMove};
 use feruscad_units::{Angle, Length};
 
@@ -15,6 +18,7 @@ use crate::fault::{Fault, Result};
 use crate::gears::in_place;
 use crate::motion::{Drive, Motion};
 use crate::operation::{Source, Transform};
+use crate::parametric::{JoineryRecipe, JointAction};
 use crate::place::{Direction, Move};
 use crate::solid::Solid;
 
@@ -45,6 +49,7 @@ pub struct JointPair {
     /// What the faults call it
     kind: &'static str,
     made: kernel::Joint,
+    spec: Arc<Spec<f64>>,
     first: Solid,
     second: Solid,
 }
@@ -207,16 +212,22 @@ impl JointPair {
     fn of(
         kind: &'static str,
         made: std::result::Result<kernel::Joint, kernel::JointError>,
+        spec: Spec<f64>,
     ) -> Result<Self> {
-        made.map(|made| Self::from_joint(kind, made))
+        made.map(|made| Self::from_joint(kind, made, Arc::new(spec)))
             .map_err(|e| Fault::of_joint(kind, e))
     }
 
-    fn from_joint(kind: &'static str, made: kernel::Joint) -> Self {
+    fn from_joint(kind: &'static str, made: kernel::Joint, spec: Arc<Spec<f64>>) -> Self {
         Self {
             kind,
-            first: Source::Joint.named(made.first().clone(), kind),
-            second: Source::Joint.named(made.second().clone(), kind),
+            first: Source::Joint
+                .named(made.first().clone(), kind)
+                .joint_output(&spec, Output::First),
+            second: Source::Joint
+                .named(made.second().clone(), kind)
+                .joint_output(&spec, Output::Second),
+            spec,
             made,
         }
     }
@@ -244,7 +255,9 @@ impl JointPair {
     /// The third part, such as the pin of a hinge
     pub fn extra(&self) -> Option<JointExtra> {
         self.made.extra().map(|e| JointExtra {
-            solid: Source::Joint.named(e.solid.clone(), self.kind),
+            solid: Source::Joint
+                .named(e.solid.clone(), self.kind)
+                .joint_output(&self.spec, Output::Extra),
             place: Move(e.place.map()),
             way_in: e.way_in.as_ref().map(JointTravel::of),
         })
@@ -294,64 +307,41 @@ impl JointPair {
     pub fn forced(&self) -> Option<[Solid; 2]> {
         let forced = self.made.forced()?;
         Some([
-            Transform::BentJoint.apply(&self.first, forced.first.clone()),
-            Transform::BentJoint.apply(&self.second, forced.second.clone()),
+            Transform::BentJoint
+                .apply(&self.first, forced.first.clone())
+                .joinery(JoineryRecipe::Bend, &[&self.first]),
+            Transform::BentJoint
+                .apply(&self.second, forced.second.clone())
+                .joinery(JoineryRecipe::Bend, &[&self.second]),
         ])
     }
 
     /// Adds your own part to the half that stays. It has to overlap that half, the way it prints
     pub fn join_first(&self, part: &Solid) -> Result<Self> {
-        self.changed(
-            JointHalf::First,
-            part,
-            Transform::JointJoin,
-            kernel::Joint::join,
-        )
+        self.changed(JointHalf::First, part, JointAction::Join)
     }
 
     /// Adds your own part to the half that moves. It has to overlap that half, the way it prints
     pub fn join_second(&self, part: &Solid) -> Result<Self> {
-        self.changed(
-            JointHalf::Second,
-            part,
-            Transform::JointJoin,
-            kernel::Joint::join,
-        )
+        self.changed(JointHalf::Second, part, JointAction::Join)
     }
 
     /// Cuts a shape out of the half that stays, such as a hole for a screw
     pub fn cut_first(&self, shape: &Solid) -> Result<Self> {
-        self.changed(
-            JointHalf::First,
-            shape,
-            Transform::JointCut,
-            kernel::Joint::cut,
-        )
+        self.changed(JointHalf::First, shape, JointAction::Cut)
     }
 
     /// Cuts a shape out of the half that moves
     pub fn cut_second(&self, shape: &Solid) -> Result<Self> {
-        self.changed(
-            JointHalf::Second,
-            shape,
-            Transform::JointCut,
-            kernel::Joint::cut,
-        )
+        self.changed(JointHalf::Second, shape, JointAction::Cut)
     }
 
-    fn changed(
-        &self,
-        half: JointHalf,
-        part: &Solid,
-        operation: Transform,
-        by: impl FnOnce(
-            &kernel::Joint,
-            JointHalf,
-            &kernel::Solid,
-        ) -> std::result::Result<kernel::Joint, kernel::ShapeError>,
-    ) -> Result<Self> {
-        let made =
-            by(&self.made, half, part.kernel()).map_err(|e| Fault::of_shape(self.kind, e))?;
+    fn changed(&self, half: JointHalf, part: &Solid, action: JointAction) -> Result<Self> {
+        let (operation, result) = match action {
+            JointAction::Join => (Transform::JointJoin, self.made.join(half, part.kernel())),
+            JointAction::Cut => (Transform::JointCut, self.made.cut(half, part.kernel())),
+        };
+        let made = result.map_err(|e| Fault::of_shape(self.kind, e))?;
         let mut pair = Self {
             made,
             ..self.clone()
@@ -362,7 +352,8 @@ impl JointPair {
         };
         *owner = operation
             .on(owner, [part])
-            .named(pair.made.half(half).clone(), self.kind);
+            .named(pair.made.half(half).clone(), self.kind)
+            .joinery(JoineryRecipe::Change(action), &[owner, part]);
         Ok(pair)
     }
 
@@ -382,7 +373,11 @@ impl JointPair {
         let first = Transform::WithLatch
             .on(&self.first, [&latch.arm])
             .with(&place.map())
-            .named(made.first().clone(), self.kind);
+            .named(made.first().clone(), self.kind)
+            .joinery(
+                JoineryRecipe::Latch(place, latch.spec.clone()),
+                &[&self.first, &latch.arm],
+            );
         Ok(Self {
             made,
             first,

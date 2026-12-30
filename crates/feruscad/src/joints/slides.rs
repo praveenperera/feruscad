@@ -4,7 +4,7 @@
 use feruscad_kernel::{self as kernel, Hand};
 use feruscad_units::{Angle, Length};
 
-use super::JointPair;
+use super::{JointPair, Spec};
 use crate::fault::Result;
 
 /// The sizes that a rail has to be given
@@ -44,14 +44,16 @@ impl DovetailOptions {
 
     /// Makes the rail and the slider
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::dovetail(kernel::DovetailSpec {
+        let spec = kernel::DovetailSpec {
             length: self.sizes.length.in_mm(),
             neck: self.sizes.neck.in_mm(),
             height: self.sizes.height.in_mm(),
             wall: self.wall.in_mm(),
             clearance: self.clearance.in_mm(),
-        });
-        JointPair::of("dovetail", made)
+        };
+        let made = kernel::dovetail(spec);
+        let spec = Spec::dovetail(spec);
+        JointPair::of("dovetail", made, spec)
     }
 }
 
@@ -94,15 +96,17 @@ impl BoltLatchOptions {
 
     /// Makes the housing with its bolt, and the keeper
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::bolt_latch(kernel::BoltLatchSpec {
+        let spec = kernel::BoltLatchSpec {
             travel: self.sizes.travel.in_mm(),
             width: self.sizes.width.in_mm(),
             height: self.sizes.height.in_mm(),
             apart: self.apart.in_mm(),
             wall: self.wall.in_mm(),
             clearance: self.clearance.in_mm(),
-        });
-        JointPair::of("bolt latch", made)
+        };
+        let made = kernel::bolt_latch(spec);
+        let spec = Spec::bolt_latch(spec);
+        JointPair::of("bolt latch", made, spec)
     }
 }
 
@@ -149,7 +153,7 @@ impl BayonetOptions {
 
     /// Makes the plug and the cap
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::bayonet(kernel::BayonetSpec {
+        let spec = kernel::BayonetSpec {
             diameter: self.sizes.diameter.in_mm(),
             grip: self.sizes.grip.in_mm(),
             height: self.sizes.height.in_mm(),
@@ -157,8 +161,10 @@ impl BayonetOptions {
             turn: self.turn.in_degrees(),
             wall: self.wall.in_mm(),
             clearance: self.clearance.in_mm(),
-        });
-        JointPair::of("bayonet", made)
+        };
+        let made = kernel::bayonet(spec);
+        let spec = Spec::bayonet(spec);
+        JointPair::of("bayonet", made, spec)
     }
 }
 
@@ -204,14 +210,16 @@ impl ScrewLidOptions {
 
     /// Makes the neck and the lid
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::screw_lid(kernel::ScrewLidSpec {
+        let spec = kernel::ScrewLidSpec {
             diameter: self.sizes.diameter.in_mm(),
             height: self.sizes.height.in_mm(),
             pitch: self.pitch.in_mm(),
             wall: self.wall.in_mm(),
             clearance: self.clearance.in_mm(),
             hand: self.hand,
-        });
-        JointPair::of("screw lid", made)
+        };
+        let made = kernel::screw_lid(spec);
+        let spec = Spec::screw_lid(spec);
+        JointPair::of("screw lid", made, spec)
     }
 }

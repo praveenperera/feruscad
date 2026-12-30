@@ -3,10 +3,11 @@
 use feruscad_kernel as kernel;
 use feruscad_units::Length;
 
-use super::JointPair;
+use super::{JointPair, Output, Spec};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::operation::Source;
 use crate::solid::Solid;
+use std::sync::Arc;
 
 /// A pocket for a bought part, and a block around it
 #[derive(Clone, Debug)]
@@ -27,12 +28,16 @@ impl Pocket {
     fn of(
         kind: &'static str,
         made: std::result::Result<kernel::Pocket, kernel::JointError>,
+        spec: Spec<f64>,
     ) -> Result<Self> {
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
-        let joint = JointPair::from_joint(kind, made.joint);
+        let spec = Arc::new(spec);
+        let joint = JointPair::from_joint(kind, made.joint, spec.clone());
         Ok(Self {
             top: joint.first().bounds().high().z,
-            cutter: Source::PocketTool.make(made.cutter),
+            cutter: Source::PocketTool
+                .make(made.cutter)
+                .joint_output(&spec, Output::Cutter),
             joint,
         })
     }
@@ -76,15 +81,17 @@ impl InsertOptions {
 
     /// Makes the pocket
     pub fn make(&self) -> Result<Pocket> {
-        let made = kernel::insert_pocket(kernel::InsertSpec {
+        let spec = kernel::InsertSpec {
             diameter: self.sizes.diameter.in_mm(),
             length: self.sizes.length.in_mm(),
             hole: self.sizes.hole.in_mm(),
             thread: self.sizes.thread.in_mm(),
             spare: self.spare.in_mm(),
             wall: self.wall.in_mm(),
-        });
-        Pocket::of("insert pocket", made)
+        };
+        let made = kernel::insert_pocket(spec);
+        let spec = Spec::insert_pocket(spec);
+        Pocket::of("insert pocket", made, spec)
     }
 }
 
@@ -179,7 +186,7 @@ impl NutOptions {
 
     /// Makes the pocket
     pub fn make(&self) -> Result<Pocket> {
-        let made = kernel::nut_pocket(kernel::NutSpec {
+        let spec = kernel::NutSpec {
             shape: match self.sizes.shape {
                 NutShape::Hex => kernel::NutShape::Hex,
                 NutShape::Square => kernel::NutShape::Square,
@@ -195,8 +202,10 @@ impl NutOptions {
                 NutWay::Across => kernel::NutWay::Across,
                 NutWay::Along => kernel::NutWay::Along,
             },
-        });
-        Pocket::of("nut pocket", made)
+        };
+        let made = kernel::nut_pocket(spec);
+        let spec = Spec::nut_pocket(spec);
+        Pocket::of("nut pocket", made, spec)
     }
 }
 
@@ -266,7 +275,12 @@ impl BearingOptions {
     /// Makes a seat that is open at the top. A ledge carries the outer ring, and something else has
     /// to hold the bearing down
     pub fn seat(&self) -> Result<Pocket> {
-        Pocket::of("bearing seat", kernel::bearing_seat(self.spec()))
+        let spec = self.spec();
+        Pocket::of(
+            "bearing seat",
+            kernel::bearing_seat(spec),
+            Spec::bearing(spec, false),
+        )
     }
 
     /// Makes the seat in a housing that comes apart along the shaft, which lies level along y
@@ -275,9 +289,11 @@ impl BearingOptions {
     /// the seat. Screws have to keep both together. The middle of the bearing is halfway along the
     /// first half and at its top
     pub fn split_seat(&self) -> Result<Pocket> {
+        let spec = self.spec();
         Pocket::of(
             "split bearing seat",
-            kernel::split_bearing_seat(self.spec()),
+            kernel::split_bearing_seat(spec),
+            Spec::bearing(spec, true),
         )
     }
 }

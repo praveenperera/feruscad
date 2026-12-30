@@ -169,7 +169,10 @@ impl FaceFinder {
     /// Faces that look along a direction, up to an angle off
     #[must_use]
     pub fn facing_up_to(self, way: Direction, off: Angle) -> Self {
-        Self(self.0.facing(way.0, off.in_degrees()), None)
+        Self(
+            self.0.facing(way.0, off.in_degrees()),
+            narrowed(self.1, FaceOrigin::Facing(way, off)),
+        )
     }
 
     /// Faces that look along a direction or against it

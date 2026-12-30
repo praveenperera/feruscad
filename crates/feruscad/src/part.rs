@@ -839,12 +839,37 @@ impl Part {
         }
     }
 
+    /// The union of the named bodies at the part placement, before splitting for print.
+    pub fn placed_solid(&self) -> Result<Solid> {
+        Ok(self.placed_result(self.placed_whole()?))
+    }
+
+    /// Nominal loose pins in part coordinates, in the order used by [Self::pin].
+    /// Each pin retains its seam frame and center found during splitting.
+    pub fn loose_pins(&self, printer: &Printer) -> Result<Vec<Solid>> {
+        Ok(self
+            .pieces(printer)?
+            .pieces
+            .into_iter()
+            .filter(|piece| matches!(piece.item.which(), crate::item::Which::Pin(_)))
+            .map(|piece| piece.nominal[0].solid().clone())
+            .collect())
+    }
+
     pub(crate) fn placed_result(&self, output: impl Into<Arc<feruscad_kernel::Solid>>) -> Solid {
         let bodies = self.bodies();
         Transform::Part
             .on(bodies[0].solid(), bodies[1..].iter().map(Body::solid))
             .with(&self.place())
             .finish(output)
+            .joinery(
+                crate::parametric::JoineryRecipe::Part {
+                    part: self.name().clone(),
+                    bodies: bodies.iter().map(|b| b.name().clone()).collect(),
+                    place: self.place().0,
+                },
+                &bodies.iter().map(Body::solid).collect::<Vec<_>>(),
+            )
     }
 
     /// The cuts through it, if it is split

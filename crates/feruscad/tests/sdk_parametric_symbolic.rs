@@ -563,6 +563,12 @@ fn inputs_and_parameters_of_a_design_stay_the_same() {
     );
 }
 
+fn ball_without_recipe(x: Length) -> Part {
+    let sphere = Solid::sphere(mm(3.0), (x, ZERO, ZERO)).unwrap();
+    let stock = Solid::from(sphere.kernel().clone());
+    Part::new("ball", &stock).unwrap()
+}
+
 #[test]
 fn whatever_the_model_cannot_hold_is_named() {
     let [(scope, a), _] = two_scopes();
@@ -582,14 +588,7 @@ fn whatever_the_model_cannot_hold_is_named() {
         .unwrap()
         .with_color(Color::rgb(9, 9, 9))
         .unwrap();
-    let ball = Part::new(
-        "ball",
-        &Solid::sphere(mm(3.0), (mm(30.0), ZERO, ZERO))
-            .unwrap()
-            .simplified()
-            .unwrap(),
-    )
-    .unwrap();
+    let ball = ball_without_recipe(mm(30.0));
     let plain = Part::new("plain", &block(50.0))
         .unwrap()
         .with_place((ZERO, mm(2.0), ZERO))
@@ -714,14 +713,7 @@ fn parts_of_many_bodies_are_in_the_model_and_seams_are_named() {
     );
     assert!((model.rebuild().unwrap().parts()[0].volume() - 250.0).abs() < 1e-9);
 
-    let ball = Part::new(
-        "ball",
-        &Solid::sphere(mm(3.0), (ZERO, ZERO, ZERO))
-            .unwrap()
-            .simplified()
-            .unwrap(),
-    )
-    .unwrap();
+    let ball = ball_without_recipe(ZERO);
     let error = design(vec![ball], vec![], vec![])
         .to_parametric()
         .unwrap_err();

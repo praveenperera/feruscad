@@ -25,6 +25,7 @@ struct BodyRecipe {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Source {
     Surface(Box<surfaces::SolidText>),
+    Joinery(Box<joinery::JoineryText>),
     Polyhedron {
         points: Vec<[FormulaText; 3]>,
         faces: Vec<Vec<usize>>,
@@ -308,6 +309,8 @@ impl BodyRecipe {
                 solid,
                 feruscad_files::parametric::MAX_SURFACE_DEPTH,
             )?))
+        } else if let Some((body,)) = value.as_joinery() {
+            Source::Joinery(Box::new(joinery::JoineryText::of(body, MAX_TOOL_DEPTH)?))
         } else if let Some((points, faces)) = value.as_polyhedron() {
             Source::Polyhedron {
                 points: each(points, point_text)?,
@@ -559,6 +562,7 @@ impl BodyRecipe {
             Source::Surface(s) => PlannedPart::surface_solid(Box::new(
                 s.solid(feruscad_files::parametric::MAX_SURFACE_DEPTH)?,
             )),
+            Source::Joinery(text) => PlannedPart::joinery(Box::new(text.body(MAX_TOOL_DEPTH)?)),
             Source::Polyhedron { points, faces } => {
                 PlannedPart::polyhedron(each(points, point)?, faces)
             }

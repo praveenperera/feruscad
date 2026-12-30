@@ -1,6 +1,21 @@
 //! Editable SDK construction, geometry and explicit losses.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "sdk_parametric_core/archive_helper.rs"]
+mod archive_helper;
 #[path = "sdk_parametric_core/fixtures.rs"]
 mod fixtures;
+#[path = "sdk_parametric_core/joinery_tests.rs"]
+mod joinery_tests;
+#[cfg(not(target_arch = "wasm32"))]
+use archive_helper::*;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn joinery_round_trips_through_project_files() {
+    for &kind in fixtures::joinery::KINDS {
+        fixtures::joinery::replay(kind, reopen);
+    }
+}
 
 use std::collections::BTreeSet;
 

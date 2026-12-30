@@ -4,8 +4,11 @@ use super::*;
 use crate::parametric::{PlannedPart, Support};
 use k::Id;
 
+#[path = "joinery.rs"]
+pub mod joinery;
 #[path = "wave2h.rs"]
 mod wave2h;
+use joinery::Joinery;
 use wave2h::{check_relief, relief_formulas};
 
 pub type PlannedLattice = k::LatticeSurface;
@@ -41,6 +44,7 @@ features! { PlannedSampling {
 
 features! { Wave2EShape {
     Surface surface_solid as_surface_solid { solid:Box<super::surfaces::SurfaceSolid> }
+    JoineryBody joinery as_joinery { body:Box<Joinery> }
 Polyhedron polyhedron as_polyhedron { points:Vec<[Formula;3]>, faces:Vec<Vec<usize>> }
 PointHull point_hull as_point_hull { points:Vec<[Formula;3]> }
 Relief relief as_relief { heights:Vec<Vec<Formula>>, width:Option<Formula>, depth:Option<Formula>, scale_z:Formula, base:Formula }
@@ -114,6 +118,7 @@ impl Wave2EBody {
                 out.extend(rules(profile));
                 vec![]
             }
+            JoineryBody { body } => body.operands(),
             Stock { operand } => vec![operand],
             ExtrudeTo { target, sketch, .. } => {
                 out.extend(rules(sketch));
@@ -197,6 +202,7 @@ impl Wave2EBody {
                 all.extend([period, lattice_wall, shell_wall]);
                 all.extend(sampling.formulas_mut());
             }
+            JoineryBody { body } => all.extend(body.formulas_mut()),
             Stock { operand } => all.extend(operand.formulas_mut()),
             RoundedPipe {
                 points,
@@ -500,6 +506,7 @@ impl Build<'_> {
                     self.sampling(sampling)?,
                 )
                 .map_err(|e| self.failure(e)),
+            JoineryBody { body } => self.joinery(body, states),
             Stock { operand } => Ok((*self.input(operand, states)?).clone()),
             RoundedPipe {
                 points,
@@ -933,6 +940,12 @@ impl Wave2EBody {
                     positive(shell_wall)?;
                 }
                 sampling.resolve(p, name)?;
+            }
+            JoineryBody { body } => {
+                body.check(&model, name)?;
+                for operand in body.operands() {
+                    input(operand)?;
+                }
             }
             Stock { operand } => input(operand)?,
             RoundedPipe {

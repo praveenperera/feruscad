@@ -3,10 +3,11 @@
 use feruscad_kernel as kernel;
 use feruscad_units::{Angle, Length};
 
-use super::JointPair;
+use super::{JointPair, Output, Spec};
 use crate::fault::{Fault, Result};
 use crate::operation::Source;
 use crate::solid::Solid;
+use std::sync::Arc;
 
 /// The sizes that a snap fit has to be given, and what its material takes
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +55,7 @@ impl SnapFitOptions {
 
     /// Makes the beam and its housing
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::snap_fit(kernel::SnapFitSpec {
+        let spec = kernel::SnapFitSpec {
             length: self.sizes.length.in_mm(),
             thickness: self.sizes.thickness.in_mm(),
             width: self.sizes.width.in_mm(),
@@ -63,8 +64,10 @@ impl SnapFitOptions {
             clearance: self.clearance.in_mm(),
             lead: self.lead.in_degrees(),
             wall: self.wall.in_mm(),
-        });
-        JointPair::of("snap fit", made)
+        };
+        let made = kernel::snap_fit(spec);
+        let spec = Spec::snap_fit(spec);
+        JointPair::of("snap fit", made, spec)
     }
 }
 
@@ -107,15 +110,17 @@ impl SnapRingOptions {
 
     /// Makes the plug and the cap
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::snap_ring(kernel::SnapRingSpec {
+        let spec = kernel::SnapRingSpec {
             diameter: self.sizes.diameter.in_mm(),
             grip: self.sizes.grip.in_mm(),
             height: self.sizes.height.in_mm(),
             allowed_strain: self.sizes.allowed_strain,
             clearance: self.clearance.in_mm(),
             wall: self.wall.in_mm(),
-        });
-        JointPair::of("snap ring", made)
+        };
+        let made = kernel::snap_ring(spec);
+        let spec = Spec::snap_ring(spec);
+        JointPair::of("snap ring", made, spec)
     }
 }
 
@@ -187,7 +192,7 @@ impl SnapTongueOptions {
     /// Makes the tongue and the window
     pub fn make(&self) -> Result<SnapTongue> {
         let kind = "snap tongue";
-        let made = kernel::snap_tongue(kernel::SnapTongueSpec {
+        let spec = kernel::SnapTongueSpec {
             length: self.sizes.length.in_mm(),
             thickness: self.sizes.thickness.in_mm(),
             width: self.sizes.width.in_mm(),
@@ -198,12 +203,18 @@ impl SnapTongueOptions {
             gap: self.gap.in_mm(),
             land: self.land.in_mm(),
             lead: self.lead.in_degrees(),
-        });
+        };
+        let made = kernel::snap_tongue(spec);
+        let spec = Arc::new(Spec::snap_tongue(spec));
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapTongue {
-            tongue: Source::Snap.make(made.tongue),
-            window: Source::Snap.make(made.window),
-            joint: JointPair::from_joint(kind, made.joint),
+            tongue: Source::Snap
+                .make(made.tongue)
+                .joint_output(&spec, Output::Tongue),
+            window: Source::Snap
+                .make(made.window)
+                .joint_output(&spec, Output::Window),
+            joint: JointPair::from_joint(kind, made.joint, spec),
             swing: Length::mm(made.swing),
         })
     }
@@ -254,7 +265,7 @@ impl BallJointOptions {
 
     /// Makes the socket and the ball
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::ball_joint(kernel::BallJointSpec {
+        let spec = kernel::BallJointSpec {
             ball: self.sizes.ball.in_mm(),
             stem: self.sizes.stem.in_mm(),
             grip: self.sizes.grip.in_mm(),
@@ -263,7 +274,9 @@ impl BallJointOptions {
             wall: self.wall.in_mm(),
             fingers: self.fingers,
             clearance: self.clearance.in_mm(),
-        });
-        JointPair::of("ball joint", made)
+        };
+        let made = kernel::ball_joint(spec);
+        let spec = Spec::ball_joint(spec);
+        JointPair::of("ball joint", made, spec)
     }
 }

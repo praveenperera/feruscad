@@ -3,8 +3,9 @@
 use feruscad_kernel as kernel;
 use feruscad_units::{Angle, Length};
 
-use super::JointPair;
+use super::{JointPair, Spec};
 use crate::fault::Result;
+use feruscad_files::parametric::joinery::Barrel;
 
 /// The sizes that a hinge has to be given
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,18 +96,34 @@ impl HingeOptions {
     /// Makes the hinge in one print, with cones in place of a pin. The clearance has to be 0.2 mm or
     /// more, as less would fuse
     pub fn print_in_place(&self) -> Result<JointPair> {
-        JointPair::of("hinge", kernel::print_in_place_hinge(self.spec()))
+        let spec = self.spec();
+        JointPair::of(
+            "hinge",
+            kernel::print_in_place_hinge(spec),
+            Spec::hinge(spec, Barrel::InPlace),
+        )
     }
 
     /// Makes both leaves and a pin that stays in, which is the third part
     pub fn with_pin(&self, held: HingePin) -> Result<JointPair> {
-        JointPair::of("hinge", kernel::pin_hinge(self.spec(), Some(held.made())))
+        let spec = self.spec();
+        let held = held.made();
+        JointPair::of(
+            "hinge",
+            kernel::pin_hinge(spec, Some(held)),
+            Spec::hinge(spec, Barrel::Pin(Some(held.into()))),
+        )
     }
 
     /// Makes both leaves and a pin that needs glue, or a drop of melted filament. The check says
     /// nothing about whether it stays in
     pub fn with_glued_pin(&self) -> Result<JointPair> {
-        JointPair::of("hinge", kernel::pin_hinge(self.spec(), None))
+        let spec = self.spec();
+        JointPair::of(
+            "hinge",
+            kernel::pin_hinge(spec, None),
+            Spec::hinge(spec, Barrel::Pin(None)),
+        )
     }
 }
 
@@ -170,7 +187,7 @@ impl FlatHingeOptions {
 
     /// Makes both bars, at the angle at which they print
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::flat_hinge(kernel::FlatHingeSpec {
+        let spec = kernel::FlatHingeSpec {
             pin: self.sizes.pin.in_mm(),
             neck: self.sizes.neck.in_mm(),
             width: self.sizes.width.in_mm(),
@@ -182,8 +199,10 @@ impl FlatHingeOptions {
             grip: self.grip.in_mm(),
             wall: self.wall.in_mm(),
             clearance: self.clearance.in_mm(),
-        });
-        JointPair::of("flat hinge", made)
+        };
+        let made = kernel::flat_hinge(spec);
+        let spec = Spec::flat_hinge(spec);
+        JointPair::of("flat hinge", made, spec)
     }
 }
 
@@ -233,7 +252,7 @@ impl BoxHingeOptions {
 
     /// Makes both halves, and the pin as the third part
     pub fn make(&self) -> Result<JointPair> {
-        let made = kernel::box_hinge(kernel::BoxHingeSpec {
+        let spec = kernel::BoxHingeSpec {
             length: self.sizes.length.in_mm(),
             height: self.sizes.height.in_mm(),
             lid: self.sizes.lid.in_mm(),
@@ -242,7 +261,9 @@ impl BoxHingeOptions {
             wall: self.wall.in_mm(),
             knuckles: self.knuckles,
             clearance: self.clearance.in_mm(),
-        });
-        JointPair::of("box hinge", made)
+        };
+        let made = kernel::box_hinge(spec);
+        let spec = Spec::box_hinge(spec);
+        JointPair::of("box hinge", made, spec)
     }
 }

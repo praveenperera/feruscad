@@ -174,7 +174,7 @@ impl Plan<'_> {
                 Recipe::Imported(stock) => {
                     if depth > 0 {
                         return Err(Error::unsupported(
-                            "imported stock cannot be a Boolean tool or hull input",
+                            "imported stock cannot be a nested operand",
                         ));
                     }
                     for name in stock.face_names() {
@@ -290,7 +290,9 @@ impl Plan<'_> {
                     NameScope::Selected(FaceOrigin::Named(face)) => {
                         format!("{name}: the model has no separate alias for {face}")
                     }
-                    NameScope::Selected(FaceOrigin::Geometric | FaceOrigin::Flat) => {
+                    NameScope::Selected(
+                        FaceOrigin::Geometric | FaceOrigin::Facing(..) | FaceOrigin::Flat,
+                    ) => {
                         format!("{name}: a geometric face selection has no persistent reference")
                     }
                     NameScope::Whole | NameScope::New(_) => {
@@ -924,5 +926,7 @@ fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
         .ok_or_else(|| Error::unsupported("axis is not parallel to a principal axis"))
 }
 
+#[path = "joinery.rs"]
+pub(crate) mod joinery;
 #[path = "wave.rs"]
 pub(crate) mod wave;

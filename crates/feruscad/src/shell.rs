@@ -62,7 +62,7 @@ impl Solid {
         let open = open.into();
         let names = match &open.1 {
             FaceOrigin::Named(face) => Some(vec![face.clone()]),
-            FaceOrigin::Geometric | FaceOrigin::Flat => None,
+            FaceOrigin::Geometric | FaceOrigin::Facing(..) | FaceOrigin::Flat => None,
         };
         self.shelled(open, names, thickness.into())
     }

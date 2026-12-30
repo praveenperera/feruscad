@@ -118,14 +118,11 @@ impl PinTool {
 
     /// A pin of its own, which reaches into both pieces
     pub(super) fn loose_pin(&self, at: V2) -> std::result::Result<kernel::Solid, ShapeError> {
-        let edge = self.edge();
-        self.shape(
-            at,
-            &[
-                (self.radius - edge, -self.depth),
-                (self.radius, edge - self.depth),
-            ],
-        )
+        feruscad_files::parametric::joinery::loose_pin(at, self.diameter(), self.depth)
+    }
+
+    pub(super) fn diameter(&self) -> f64 {
+        self.radius * 2.
     }
 
     /// A pin that grows out of the piece behind the plane

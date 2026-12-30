@@ -1,3 +1,6 @@
+#[path = "joinery.rs"]
+pub mod joinery;
+
 use feruscad::{
     Direction, FaceName, Loop, Name, OperationKind, Plane, Point3, PunchOptions, Solid, Wire,
     degrees, mm,
@@ -340,6 +343,10 @@ fn advanced_kernel(kind: OperationKind, size: f64) -> Option<feruscad_kernel::So
 }
 
 pub fn edit_and_replay(kind: OperationKind) {
+    if joinery::KINDS.contains(&kind) {
+        joinery::replay(kind, Clone::clone);
+        return;
+    }
     if WAVE_H.contains(&kind) {
         wave_h_replay(kind, Clone::clone);
         return;
