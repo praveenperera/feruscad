@@ -88,6 +88,7 @@ impl Formula {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Binding {
     choice: Key,
 }
@@ -198,8 +199,8 @@ mod assembly {
             pub(super) fn placement_driven(&self, _: &BTreeSet) -> bool {
                 false
             }
-            pub(super) fn driven_recipes(&self, _: &BTreeSet) -> Vec<(&Key, &Key)> {
-                Vec::new()
+            pub(super) fn driven_recipes(&self, _: &BTreeSet) -> [(&Key, &Key); 0] {
+                []
             }
             pub(super) fn bodies(&self) -> [&Self; 1] {
                 [self]
@@ -258,7 +259,7 @@ mod assembly {
     }
     impl Motion {
         fn placed(&self) -> Vec<&Key> {
-            self.parts.iter().collect()
+            vec![&self.parts[0], &self.parts[1]]
         }
     }
     enum Check {
@@ -297,17 +298,18 @@ mod assembly {
     }
     impl Check {
         fn formulas(&self) -> Vec<&Formula> {
-            match self {
-                Self::Motion(m) => vec![&m.limit],
-                Self::AssemblyOrder { steps, .. } => vec![&steps[0].distance],
+            let limit = match self {
+                Self::Motion(m) => &m.limit,
+                Self::AssemblyOrder { steps, .. } => &steps[0].distance,
                 Self::Clearance { limit, .. }
                 | Self::RestsOn { limit, .. }
                 | Self::Measured { limit, .. }
                 | Self::Diameter { limit, .. }
                 | Self::Distance { limit, .. }
-                | Self::Formula { limit } => vec![limit],
+                | Self::Formula { limit } => limit,
                 Self::Outside => unreachable!(),
-            }
+            };
+            vec![limit]
         }
     }
     struct Requirement {

@@ -402,21 +402,36 @@ impl ModelParts {
     ///
     /// A held one stays, so it passes nothing on to the others that it is mated with
     fn displaced_by(&self, mates: &BTreeSet<Key>) -> BTreeSet<Key> {
-        let is_free = |name: &&Key| {
-            let mut all = self.occurrences.iter();
-            all.any(|own| own.name == **name && !own.is_held)
+        let is_free = |name: &Key| {
+            self.occurrences
+                .iter()
+                .any(|own| own.name == *name && !own.is_held)
         };
-        let ends = |mate: &PlannedMate| [mate.stays.of.clone(), mate.moves.of.clone()];
-        let changed = self.mates.iter().filter(|own| mates.contains(&own.name));
         let mut found: BTreeSet<Key> = BTreeSet::new();
-        let mut open: Vec<Key> = changed.flat_map(ends).collect();
-        while let Some(name) = open.pop() {
-            if is_free(&&name) && found.insert(name.clone()) {
-                let beside = self.mates.iter().map(ends);
-                open.extend(beside.filter(|both| both.contains(&name)).flatten());
+        for mate in &self.mates {
+            if mates.contains(&mate.name) {
+                for name in [&mate.stays.of, &mate.moves.of] {
+                    if is_free(name) {
+                        found.insert(name.clone());
+                    }
+                }
             }
         }
-        found
+        loop {
+            let before = found.len();
+            for mate in &self.mates {
+                let (a, b) = (&mate.stays.of, &mate.moves.of);
+                if found.contains(a) && is_free(b) {
+                    found.insert(b.clone());
+                }
+                if found.contains(b) && is_free(a) {
+                    found.insert(a.clone());
+                }
+            }
+            if found.len() == before {
+                return found;
+            }
+        }
     }
 
     fn formulas_mut(&mut self) -> impl Iterator<Item = &mut Formula> {
@@ -926,7 +941,11 @@ impl ParametricModel {
         let parameters = own.parameters.driven_by(parameter);
         let mut found = Affected::default();
         let mut moved_faces = BTreeMap::new();
+        let mut placed_parts = BTreeSet::new();
         for part in &own.parts {
+            if part.placement_driven(&parameters) {
+                placed_parts.insert(part.name.clone());
+            }
             for (body, step) in part.driven_recipes(&parameters) {
                 found
                     .features
@@ -970,17 +989,12 @@ impl ParametricModel {
             let mut all = own.occurrences.iter();
             all.find(|own| own.name == *occurrence).map(|own| &own.part)
         };
-        let placement_driven = |name: &Key| {
-            let key = part_of(name).unwrap_or(name);
-            own.parts
-                .iter()
-                .any(|part| part.name == *key && part.placement_driven(&parameters))
-        };
         let mates = own.mates.iter().filter(|mate| {
             is_driven(mate.sizes().iter().map(|own| own.formula).collect())
                 || [&mate.stays, &mate.moves].into_iter().any(|side| {
-                    placement_driven(&side.of)
-                        || part_of(&side.of).is_some_and(|part| is_moved(part, &side.face))
+                    let part = part_of(&side.of);
+                    placed_parts.contains(part.unwrap_or(&side.of))
+                        || part.is_some_and(|part| is_moved(part, &side.face))
                 })
         });
         let mates: BTreeSet<Key> = mates.map(|own| own.name.clone()).collect();
@@ -988,9 +1002,8 @@ impl ParametricModel {
         let is_reshaped = |part: &Key| found.features.iter().any(|(owner, _, _)| owner == part);
         // a name is an occurrence, or a part in a model without any
         let is_placed_anew = |name: &Key| {
-            placement_driven(name)
-                || displaced.contains(name)
-                || is_reshaped(part_of(name).unwrap_or(name))
+            let part = part_of(name).unwrap_or(name);
+            placed_parts.contains(part) || displaced.contains(name) || is_reshaped(part)
         };
         let requirements = own.requirements.iter().filter(|own| {
             is_driven(own.check.formulas())
