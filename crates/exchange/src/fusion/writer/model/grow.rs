@@ -69,7 +69,7 @@ pub(in super::super) struct Milestone {
 }
 
 /// A part of a motion that is written in one way
-enum Motion<'a> {
+pub(super) enum Motion<'a> {
     /// A shift that follows sizes
     Shift(&'a [Formula; 3]),
     /// A turn around an axis through the origin that follows sizes
@@ -211,7 +211,7 @@ impl<'a> Translation<'a> {
     }
 
     /// What the motions that follow sizes do from before a motion on
-    fn before(&mut self, left: &Driven, motion: &Motion<'_>) -> Result<Driven> {
+    pub(super) fn before(&mut self, left: &Driven, motion: &Motion<'_>) -> Result<Driven> {
         match motion {
             Motion::Shift(by) => left.after_shift(&self.way(by)?),
             Motion::Spin(axis, angle) => left.after_spin(Spin::new(*axis, self.expr(angle)?)),
@@ -259,7 +259,7 @@ impl<'a> Translation<'a> {
         Ok(motions)
     }
 
-    fn flat(&self, by: &'a PlannedTransform, parts: &mut Vec<Motion<'a>>) -> Result<()> {
+    pub(super) fn flat(&self, by: &'a PlannedTransform, parts: &mut Vec<Motion<'a>>) -> Result<()> {
         match by {
             PlannedTransform::ShapeOp(_) => bail!("shape operations are unsupported"),
             PlannedTransform::Translate(by) if by.iter().all(|own| own.is_fixed()) => {

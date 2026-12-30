@@ -5,6 +5,7 @@
 //! again. A package and a segment write back the same bytes when nothing changed, and a stream
 //! writes its records in the form that Fusion opens
 
+pub mod assembly;
 pub mod bytes;
 pub mod design;
 pub mod held;
