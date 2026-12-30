@@ -405,6 +405,9 @@ function update() {
     drawPlan();
     setText(byId("drill-note"), `Hole prints at ${lengthText(plan.hole, unit)} for clearance`);
     setText(byId("more-note"), `${lengthText(plan.thickness, unit)} thick, ${lengthText(plan.lipDepth, unit)} lip`);
+  } else {
+    setText(byId("drill-note"), "");
+    setText(byId("more-note"), "");
   }
   byId("plan-panel").dataset.stale = String(!plan);
   startBuild();

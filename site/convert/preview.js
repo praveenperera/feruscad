@@ -142,9 +142,17 @@ function drawingImage(bytes) {
     shape.setAttribute("stroke", "#1c1f26");
   }
   // a line on the edge of the page is half outside of it; pad by the larger axis so thin strips stay unclipped
-  const box = svg.documentElement.viewBox.baseVal;
-  const pad = Math.max(box.width, box.height) * EDGE;
-  svg.documentElement.setAttribute("viewBox", [box.x - pad, box.y - pad, box.width + 2 * pad, box.height + 2 * pad].join(" "));
+  const root = svg.documentElement;
+  const box = root.viewBox.baseVal;
+  if (box.width > 0 || box.height > 0) {
+    const pad = Math.max(box.width, box.height) * EDGE;
+    const width = box.width + 2 * pad;
+    const height = box.height + 2 * pad;
+    const px = 1000 / Math.max(width, height);
+    root.setAttribute("viewBox", [box.x - pad, box.y - pad, width, height].join(" "));
+    root.setAttribute("width", String(width * px));
+    root.setAttribute("height", String(height * px));
+  }
   return new XMLSerializer().serializeToString(svg);
 }
 

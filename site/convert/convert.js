@@ -23,6 +23,8 @@ let worker;
 let formats;
 let current;
 let phase;
+let planSeq = 0;
+let refocusPlan = null;
 
 function element(name, content) {
   return Object.assign(document.createElement(name), { textContent: content });
@@ -82,6 +84,7 @@ function initialTarget(pair) {
 function restart(reason, replacement) {
   const command = reason === "crash" && current?.command;
   worker?.terminate();
+  refocusPlan = null;
   clearResults();
   current = null;
   formats = null;
@@ -110,6 +113,7 @@ function restart(reason, replacement) {
         text("status", "Loading Inventor and Fusion 360 support…");
         break;
       case "unavailable": {
+        refocusPlan = null;
         const command = current?.command || (current?.file
           ? destination(current.file.name, { target: { format: initialTarget(formats.find(pair => pair.source === "ipt")) } }, current.unit).command
           : null);
@@ -146,7 +150,7 @@ function restart(reason, replacement) {
 
 function open(file, unit = null) {
   if (!file) return;
-  refocusItems = false;
+  refocusPlan = null;
   if (current?.handle) send("close", { handle: current.handle });
   clearResults();
   const previous = current?.file === file ? byId("target").value : null;
@@ -296,11 +300,11 @@ function checkAvailable() {
   }
 }
 
-function whole() {
+function whole(refocus = false) {
   checkAvailable();
   current.selection = { kind: "whole" };
   byId("whole").hidden = true;
-  update();
+  update(refocus);
 }
 
 function subset() {
@@ -311,7 +315,8 @@ function subset() {
   update();
 }
 
-function update() {
+function update(refocus = false) {
+  planSeq += 1;
   const format = byId("target").value;
   byId("looks").hidden = format !== "svg";
   const target = format === "svg" ? { format, look: byId("look").value } : { format };
@@ -321,6 +326,7 @@ function update() {
   current.output = output;
   current.command = current.needsUnit || current.hideCommand ? null : format && command;
   showCommand(current.command);
+  refocusPlan = refocus && handle ? planSeq : null;
   if (!handle) return state("refused", current.refusal);
   clearResults();
   state("planning", "Checking selection…");
@@ -360,7 +366,17 @@ function showChanges(transfers) {
   return review.length;
 }
 
-function showReport({ report, message, artifact, preview: buffer, preview_format, preview_error }) {
+function restoreItemsFocus() {
+  const shouldRefocus = refocusPlan === planSeq;
+  refocusPlan = null;
+  if (!shouldRefocus) return;
+  const active = document.activeElement;
+  if (!active || active === document.body || active === byId("whole") || byId("items").contains(active)) {
+    byId("items").querySelector("input:enabled")?.focus();
+  }
+}
+
+function showReport({ op, report, message, artifact, preview: buffer, preview_format, preview_error }) {
   clearResults();
   byId("plan").hidden = false;
   byId("report").href = localUrl(JSON.stringify(report, null, 2), "application/json");
@@ -387,18 +403,12 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
     };
     text("summary", "No output was written.");
     state("refused", reasons[report.code] || message);
-    if (refocusItems) {
-      refocusItems = false;
-      byId("items").querySelector("input:enabled")?.focus();
-    }
+    if (op === "plan") restoreItemsFocus();
     return;
   }
   if (!written) {
     state("planned", count > 0 ? "Plan ready. Review what changes, then convert." : "Plan ready. Convert to get your file.");
-    if (refocusItems) {
-      refocusItems = false;
-      byId("items").querySelector("input:enabled")?.focus();
-    }
+    if (op === "plan") restoreItemsFocus();
     return;
   }
   state("written", "Converted and checked. Ready to download.");
@@ -422,19 +432,16 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
 }
 
 byId("convert").onclick = () => {
+  refocusPlan = null;
   state("converting", "Converting and verifying output…");
   send("convert", current.job);
 };
 byId("cancel").onclick = () => restart("cancel");
-let refocusItems = false;
 
-byId("whole").onclick = () => {
-  refocusItems = true;
-  whole();
-};
+byId("whole").onclick = () => whole(true);
 byId("available").onclick = () => { checkAvailable(); subset(); };
 byId("unit").onchange = e => open(current.file, e.target.value || null);
-for (const id of ["target", "look", "repair"]) byId(id).onchange = update;
+for (const id of ["target", "look", "repair"]) byId(id).onchange = () => update();
 byId("copy").onclick = async () => {
   try {
     await navigator.clipboard.writeText(byId("command").textContent);
