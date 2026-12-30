@@ -532,7 +532,11 @@ impl Step<'_> {
     /// The kernel lets a mouth lie in the open when the tool meets the solid further down, or on
     /// stock that the shaft takes away. So the cut has to show that the head begins at the mouth. Its
     /// wall or cone has the full radius there, and is out of the reach of the shaft
-    fn check_head(&self, made: &Solid, drill: &DrillOptions) -> Result<(), RebuildError> {
+    pub(super) fn check_head(
+        &self,
+        made: &Solid,
+        drill: &DrillOptions,
+    ) -> Result<(), RebuildError> {
         if drill.head == DrillHead::Plain {
             return Ok(());
         }
@@ -588,7 +592,7 @@ impl Step<'_> {
 
     /// The head with its sizes of now. The drill refuses one that is no wider than the hole, that goes
     /// deeper than it, or whose cone is too flat or too steep
-    fn drill_head(
+    pub(super) fn drill_head(
         &self,
         parameters: &Parameters,
         head: &PlannedDrillHead,

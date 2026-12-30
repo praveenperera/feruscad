@@ -75,7 +75,10 @@ impl Parameters {
         variants: Vec<String>,
         selected: &str,
     ) -> Result<Self, FormulaError> {
-        if self.choices.contains_key(&name) || self.values.contains_key(&name) {
+        if self.choices.contains_key(&name)
+            || self.values.contains_key(&name)
+            || self.drawn.has_input(&name)
+        {
             return Err(FormulaError::Twice { name });
         }
         let mut labels = BTreeSet::new();

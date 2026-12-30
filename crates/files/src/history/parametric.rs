@@ -48,6 +48,10 @@ pub use feature::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
     PlannedDrillHead, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
 };
+pub use formula::text_inputs::{
+    ContentError, ContentInput, ContentKind, DrawingInput, DrawnBound, DrawnRule, DrawnSolid,
+    FaceWork, FontInput, PlannedDrawing, Reference, TextInput, Words,
+};
 pub use formula::{Edit, Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
 pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane, PlannedTransform};
 pub use intent::{
@@ -321,6 +325,7 @@ impl ModelParts {
 
     fn check_part(&self, part: &PlannedPart) -> Result<(), ModelError> {
         unique(part.body_names())?;
+        part.check_arms(&self.parameters)?;
         part.check_print(&self.parameters)?;
         for print in part.print.iter().chain(&part.place) {
             print.check_rigid(&part.name)?;
@@ -761,8 +766,12 @@ impl ParametricModel {
         let names: Vec<_> = edits.iter().map(|edit| edit.name().as_str()).collect();
         let changes: Vec<_> = edits.iter().map(Edit::to_string).collect();
         let parameters = self.own.parameters.edited(edits);
+        let parameters = parameters.map_err(|why| formula_error(&names.join(", "), why))?;
+        let parts = self.own.parts.iter().cloned();
+        let parts = parts.map(|part| part.switched(&parameters));
         let own = ModelParts {
-            parameters: parameters.map_err(|why| formula_error(&names.join(", "), why))?,
+            parts: parts.collect::<Result<_, _>>()?,
+            parameters,
             ..self.own.clone()
         };
         self.changed(own, &changes.join(", "))

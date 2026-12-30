@@ -44,6 +44,7 @@ fn fit_class(name: &str) -> Option<(&'static str, Fit)> {
 #[derive(Clone)]
 pub(super) enum Rule {
     Hole(Formula),
+    Drawn(feruscad_files::parametric::DrawnRule),
     Gap(&'static str),
     FitGap(Key),
     Lookup(Key, Vec<(String, Formula)>),
@@ -60,6 +61,10 @@ impl Lower<'_> {
                 } else {
                     Formula::mm(2.)
                 };
+                // the holes are known before the drawings
+                if self.follows_drawing(&nominal) {
+                    return None;
+                }
                 Rule::Hole(nominal)
             }
             "gap" => {
@@ -118,13 +123,16 @@ impl Lower<'_> {
                 let (_, formula) = active.next().expect("a table has every label");
                 formula.clone()
             }
+            Rule::Drawn(rule) => super::text_inputs::placeholder(rule),
         }
     }
 
     pub(super) fn solve(&self, formulas: Vec<(Key, Formula)>) -> Result<Parameters, FormulaError> {
+        let (formulas, waiting) = self.split_drawn(formulas);
         let mut rows = vec![];
         let mut rules = vec![];
-        let mut needed = std::collections::BTreeSet::new();
+        let waiting_choices = self.waiting_choices(&waiting);
+        let mut needed: std::collections::BTreeSet<_> = waiting_choices.iter().collect();
         let mut calibrated = false;
         let mut hole = false;
         for (key, formula) in formulas {
@@ -190,10 +198,11 @@ impl Lower<'_> {
                 None => parameters.with_fit_gap(key, choice)?,
             };
         }
-        if hole {
-            parameters.restore_choice_rules(bindings)
+        let parameters = if hole {
+            parameters.restore_choice_rules(bindings)?
         } else {
-            parameters.with_equations(ordinary)
-        }
+            parameters.with_equations(ordinary)?
+        };
+        self.with_drawn(parameters, waiting)
     }
 }

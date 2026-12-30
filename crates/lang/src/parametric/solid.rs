@@ -143,7 +143,7 @@ impl Node {
         Some(())
     }
 
-    fn drill_head(&self) -> Option<PlannedDrillHead> {
+    pub(super) fn drill_head(&self) -> Option<PlannedDrillHead> {
         let Some(head) = self.arg(5) else {
             return Some(PlannedDrillHead::Plain);
         };
@@ -456,7 +456,7 @@ impl Lower<'_> {
         Some(body)
     }
 
-    fn settings(
+    pub(super) fn settings(
         &mut self,
         item: &Node,
         part: &mut PlannedPart,
@@ -764,6 +764,10 @@ impl Lower<'_> {
         }
         let mut raw_parts: BTreeMap<Key, &str> = BTreeMap::new();
         for item in parts.items()? {
+            if matches!(item.kind, Kind::Arms(..)) {
+                self.switched_part(item, &mut raw_parts, &held, captured);
+                continue;
+            }
             if let Some((_, name)) = item.any_part_raw_and_key()
                 && self.scope.includes(&Owner::Part(name))
             {
@@ -903,7 +907,7 @@ impl Lower<'_> {
         Some(())
     }
 
-    fn lower_multi_body_part(
+    pub(super) fn lower_multi_body_part(
         &mut self,
         part_name: Key,
         part_node: &Node,

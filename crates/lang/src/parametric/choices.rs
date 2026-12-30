@@ -39,6 +39,7 @@ pub(super) struct Checkpoint {
 pub(super) fn dependencies(rules: &BTreeMap<Key, Rule>, name: &Key, f: &Formula) -> BTreeSet<Key> {
     match rules.get(name) {
         Some(Rule::Lookup(_, arms)) => arms.iter().flat_map(|(_, f)| f.parameters()).collect(),
+        Some(Rule::Drawn(rule)) => rule.needs(),
         _ => f.parameters(),
     }
 }
@@ -311,6 +312,9 @@ impl Lower<'_> {
         if !self.expansion.visit() {
             return None;
         }
+        if let Some(parts) = self.part_arms(span, choice, labels, values) {
+            return Some(parts);
+        }
         let kind = match &values.first()?.kind {
             Kind::Items(items) => {
                 let mut result = vec![];
@@ -422,6 +426,18 @@ impl Lower<'_> {
         }
     }
 
+    pub(super) fn is_in_arm(&self) -> bool {
+        !self.expansion.arms.is_empty()
+    }
+
+    pub(super) fn while_in_arms(&mut self, span: Span, formula: Formula) -> Formula {
+        if self.is_in_arm() {
+            self.while_selected(span, formula)
+        } else {
+            formula
+        }
+    }
+
     fn while_selected(&mut self, span: Span, formula: Formula) -> Formula {
         // any value that a divisor, a root, an angle and a hole all accept
         const IDLE: f64 = 2.;
@@ -511,6 +527,21 @@ impl Lower<'_> {
 pub(super) enum Clearance {
     Fit([Key; 2], Key, Option<[Formula; 3]>),
     Slide([Key; 2], [Formula; 3], Formula),
+}
+
+impl Clearance {
+    pub(super) fn parameters(&self) -> BTreeSet<Key> {
+        match self {
+            Self::Fit(_, gap, pulled) => {
+                let pulled = pulled.iter().flatten().flat_map(Formula::parameters);
+                pulled.chain([gap.clone()]).collect()
+            }
+            Self::Slide(_, travel, gap) => {
+                let sizes = travel.iter().chain([gap]);
+                sizes.flat_map(Formula::parameters).collect()
+            }
+        }
+    }
 }
 
 impl Node {

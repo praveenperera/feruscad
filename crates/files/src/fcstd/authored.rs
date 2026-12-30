@@ -125,6 +125,7 @@ fn export_comment(built: &Rebuilt) -> String {
             "Choice {key} = {selected:?} at export. Change in FerusCAD and re-export."
         ));
     }
+    notes.extend(parameters.drawn_notes());
     for (name, _) in parameters.formulas() {
         if let Some((choice, arms)) = parameters.choice_rule(name) {
             let rule = if arms.is_some() {

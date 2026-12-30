@@ -105,6 +105,9 @@ impl Node {
     }
 
     pub(super) fn wave_part(&self, name: Key) -> Option<Part> {
+        if let Some(part) = self.drawn_part(&name) {
+            return Some(part);
+        }
         let body = self.wave_body(MAX_SURFACE_DEPTH, None)?;
         Part::from_recipes(name.clone(), vec![(name, body)]).ok()
     }

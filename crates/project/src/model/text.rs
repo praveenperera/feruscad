@@ -11,6 +11,7 @@ mod profiles2d;
 mod shapes;
 mod surface_detail;
 mod surfaces;
+mod text_inputs;
 mod wave2e;
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
@@ -50,6 +51,10 @@ pub(super) struct ModelText {
     printer: Option<PrinterText>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     choices: Vec<ChoiceText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    contents: Vec<text_inputs::ContentText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    drawn: Vec<text_inputs::DrawnText>,
     parameters: Vec<ParameterText>,
     parts: Vec<PartText>,
     occurrences: Vec<OccurrenceText>,
@@ -138,6 +143,8 @@ struct PartText {
     then: Option<Vec<StepText>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bodies: Option<Vec<BodyText>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arms: Option<Box<text_inputs::ArmsText>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -863,6 +870,12 @@ impl ModelText {
                     selected: selected.into(),
                 })
                 .collect(),
+            contents: model
+                .parameters()
+                .contents()
+                .map(text_inputs::ContentText::of)
+                .collect(),
+            drawn: each(model.parameters().drawn_rules(), text_inputs::DrawnText::of)?,
             parameters: each(
                 model
                     .parameters()
@@ -939,6 +952,11 @@ impl ModelText {
         let mut bindings = Vec::new();
         // Bound dependency depth for future edits too, including inactive arms.
         let mut alternatives = BTreeMap::new();
+        let contents = each(self.contents, text_inputs::ContentText::content)?;
+        let drawn = each(self.drawn, text_inputs::DrawnText::rule)?;
+        for (name, rule) in &drawn {
+            alternatives.insert(name.clone(), rule.needs());
+        }
         let parameters = each(self.parameters, |own| {
             if let Some(rule) = own.rule {
                 let (choice, arms) = match rule {
@@ -992,7 +1010,9 @@ impl ModelText {
         for c in self.choices {
             parameters = parameters.with_choice(c.name.0, c.variants, &c.selected)?;
         }
-        parameters = parameters.restore_choice_rules(bindings)?;
+        parameters = parameters
+            .restore_choice_rules(bindings)?
+            .restore_drawn(contents, drawn)?;
         for (name, bounds) in integers {
             parameters = parameters.with_integer(&name, bounds)?;
         }
@@ -1155,6 +1175,7 @@ impl PartText {
     ) -> Written<Self> {
         let place = own.place.as_ref().map(TransformText::of).transpose()?;
         let reference = own.reference;
+        let arms = text_inputs::ArmsText::of(own, remaining)?;
         let manufacturing = mechanical::ManufacturingText::of(own)?;
         let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
@@ -1170,6 +1191,7 @@ impl PartText {
                 first: None,
                 then: None,
                 bodies: None,
+                arms,
             });
         }
         if let Some(body) = own.single_body()
@@ -1187,6 +1209,7 @@ impl PartText {
                 first: Some(body.first),
                 then: Some(body.then),
                 bodies: None,
+                arms,
             })
         } else {
             Ok(Self {
@@ -1202,6 +1225,7 @@ impl PartText {
                 bodies: Some(each(own.bodies(), |body| {
                     BodyText::of(body, Some(&own.name), solids, remaining)
                 })?),
+                arms,
             })
         }
     }
@@ -1241,7 +1265,10 @@ impl PartText {
         part.reference = self.reference;
         part.place = self.place.map(TransformText::motion).transpose()?;
         part.print = self.print.map(TransformText::motion).transpose()?;
-        Ok(part)
+        match self.arms {
+            Some(arms) => arms.part(part, remaining),
+            None => Ok(part),
+        }
     }
 }
 

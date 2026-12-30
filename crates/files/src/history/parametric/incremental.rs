@@ -31,6 +31,7 @@ impl Inputs<'_> {
     fn unchanged(&self, key: &Key) -> bool {
         matches!((self.old.value(key), self.new.value(key)), (Ok(a), Ok(b))
             if a.dimension == b.dimension && a.value.to_bits() == b.value.to_bits())
+            && self.old.drawing(key) == self.new.drawing(key)
     }
 
     fn check_unchanged(&self, name: &Key, check: &super::Check) -> bool {

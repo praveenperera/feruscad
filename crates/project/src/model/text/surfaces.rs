@@ -1,5 +1,6 @@
 use super::motion::TrainText;
 use super::shapes::{point, point_text};
+use super::text_inputs::DrawnSolidText;
 use super::*;
 use feruscad_files::parametric::{
     PlannedSection, PlannedSurface, SurfaceEdges, SurfaceEnd, SurfaceFinish, SurfaceSide,
@@ -13,13 +14,13 @@ pub(super) struct Section {
     sketch: SketchText,
 }
 impl Section {
-    fn of(s: &PlannedSection) -> Written<Self> {
+    pub(super) fn of(s: &PlannedSection) -> Written<Self> {
         Ok(Self {
             on: PlaneText::of(&s.on)?,
             sketch: SketchText::of(&s.sketch)?,
         })
     }
-    fn section(self) -> Read<PlannedSection> {
+    pub(super) fn section(self) -> Read<PlannedSection> {
         let (sketch, offset) = self.sketch.sketch()?;
         Ok(PlannedSection {
             on: self.on.plane(offset)?,
@@ -88,6 +89,7 @@ pub(super) enum SolidText {
         normal: DirectionText,
         wall: FormulaText,
     },
+    Drawn(Box<DrawnSolidText>),
     Blend {
         base: Box<RawValue>,
         tool: Box<RawValue>,
@@ -155,7 +157,7 @@ pub(super) enum SolidText {
 }
 impl SolidText {
     pub(super) fn of(body: &SurfaceSolid, remaining: usize) -> Written<Self> {
-        let sub = |s| -> Written<_> {
+        let sub = |s: &SurfaceSolid| -> Written<_> {
             let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
             to_raw_value(&Self::of(s, next)?).map_err(|e| NotPortable::Text(e.to_string()))
         };
@@ -200,6 +202,7 @@ impl SolidText {
                 normal: DirectionText::of(normal)?,
                 wall: FormulaText::of(wall)?,
             },
+            SurfaceSolid::Drawn(own) => Self::Drawn(Box::new(DrawnSolidText::of(own, sub)?)),
             SurfaceSolid::Blend {
                 base,
                 tool,
@@ -362,6 +365,7 @@ impl SolidText {
                 normal: normal.direction()?,
                 wall: wall.formula()?,
             },
+            Self::Drawn(own) => SurfaceSolid::Drawn(Box::new(own.solid(sub)?)),
             Self::Blend {
                 base,
                 tool,

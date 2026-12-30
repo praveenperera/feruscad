@@ -244,7 +244,7 @@ impl Node {
             },
             "shell" if !self.extra(3) => SurfaceSolid::OpenShell {
                 base: sub(0, names)?,
-                normal: self.arg(1)?.flat_normal()?,
+                normal: self.arg(1)?.flat_normal().or_else(|| self.open_end())?,
                 wall: self.arg(2)?.length()?,
             },
             "blend" if !self.extra(5) => {
@@ -262,6 +262,9 @@ impl Node {
                     radius: self.arg(2)?.length()?,
                     cell: self.arg(4)?.length()?,
                 }
+            }
+            _ if let Some(own) = self.drawn_solid(|names| sub(0, names), names) => {
+                SurfaceSolid::Drawn(Box::new(own))
             }
             "extrude_to" if !self.extra(4) => SurfaceSolid::ExtrudeTo {
                 section: Box::new(PlannedSection {
