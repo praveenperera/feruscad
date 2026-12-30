@@ -27,7 +27,8 @@ impl Node {
         ) {
             return self.shape(names).map(Operand::Shape);
         }
-        Some(Operand::Construction(Box::new(self.chain(name, names)?)))
+        let body = super::freeform_topo::nested(self.chain(name, names)?)?;
+        Some(Operand::Construction(Box::new(body)))
     }
 
     pub(super) fn shape(&self, names: &mut FeatureNames) -> Option<PlannedShape> {

@@ -116,6 +116,9 @@ impl Node {
                     | "raised"
                     | "engraved"
                     | "pierced"
+                    | "move_feature"
+                    | "resize_feature"
+                    | "change_edge"
             ) {
                 break;
             }
@@ -239,6 +242,11 @@ impl Node {
                     _ => return None,
                 }
             }
+            _ if (!edits.is_empty() || self.surface_body().is_none())
+                && let Some(body) = source.freeform_body() =>
+            {
+                Part::freeform(body)
+            }
             _ if !edits.is_empty() => Part::stock(source.operand(key("stock"), &mut names)?),
             _ => return None,
         };
@@ -285,6 +293,9 @@ impl Node {
                         op.arg(3)?.length()?,
                         op.arg(4)?.arg(0)?.length()?,
                     )
+                }
+                "move_feature" | "resize_feature" | "change_edge" => {
+                    Part::freeform_step(op.feature_edit()?)
                 }
                 "without_faces" | "remove_faces" => Part::remove_faces(op.selected_faces(&first)?),
                 "raised" | "engraved" | "pierced" => {

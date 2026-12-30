@@ -3,6 +3,7 @@ mod advanced;
 mod bounds;
 mod choices;
 mod expand;
+mod freeform_topo;
 mod gears;
 mod interval;
 mod lattice;
@@ -358,6 +359,7 @@ enum Kind {
     Extent(Site, Measurement),
     Text(String),
     Font(Vec<u8>),
+    Given(freeform_topo::Given),
     Items(Vec<Value>),
     Lists(lists::Lists),
     Call(&'static str, Vec<Option<Resolved>>),
@@ -605,8 +607,8 @@ impl Node {
                 .direction()
                 .zip(other.length())
                 .or_else(|| other.direction().zip(self.length()));
-            if let Some((PlannedDirection::Cardinal(axis), len)) = scaled {
-                return wrap(axis_step(axis, len).into());
+            if let Some((way, len)) = scaled {
+                return wrap(freeform_topo::along(&way, len).into());
             }
         }
         Kind::Unknown
@@ -622,10 +624,10 @@ impl Node {
     fn coords<const N: usize>(&self) -> Option<[Formula; N]> {
         if N == 3
             && self.call() == "step"
-            && let Some(PlannedDirection::Cardinal(axis)) = self.arg(0).and_then(Node::direction)
+            && let Some(way) = self.arg(0).and_then(Node::direction)
             && let Some(len) = self.arg(1).and_then(Node::length)
         {
-            let step = axis_step(axis, len);
+            let step = freeform_topo::along(&way, len);
             return step.into_iter().collect::<Vec<_>>().try_into().ok();
         }
         self.items()?
@@ -947,6 +949,10 @@ impl Lower<'_> {
                 .inline(helper, args, e.span)
                 .unwrap_or_else(|| Resolved::unknown(e.span).value);
         }
+        if let Some(shown) = freeform_topo::printed(e) {
+            self.told_print(e.span);
+            return self.expr(shown);
+        }
         if let Some((name, args)) = syntax.builtin(e).or_else(|| expand::additional_builtin(e)) {
             let kind = self.builtin(name, &args).unwrap_or(Kind::Unknown);
             return self.node(e.span, kind);
@@ -1201,6 +1207,9 @@ impl Lower<'_> {
             }
         };
         let node = self.node(e.span, kind);
+        if let Some(answer) = self.measured_on_file(&node) {
+            return answer;
+        }
         match node.call() {
             "shell"
                 if node.arg(1).and_then(Node::cap_direction).is_some()
@@ -1508,6 +1517,22 @@ impl Lower<'_> {
                 );
                 continue;
             }
+            if input.ty == "File"
+                && let Ok(bytes) = (self.read)(crate::FileName::OfModel(&input.default))
+            {
+                let name = input.default.as_str().into();
+                let bytes = bytes.into();
+                let given = freeform_topo::Given::File { name, bytes };
+                let value = self.node(span, Kind::Given(given));
+                self.definitions.insert(
+                    span,
+                    Resolved {
+                        written: span,
+                        value,
+                    },
+                );
+                continue;
+            }
             let integer = key.as_ref().ok().and_then(|k| integers.input(input, k));
             let values = values.or(integer);
             let (Ok(k), Some([value, lo, hi])) = (key, values) else {
@@ -1578,6 +1603,8 @@ impl Lower<'_> {
                     } else if may_return_design(e) {
                         // an early return of a design can replace the returned shape
                         self.loss(IntentKind::Features, e.span);
+                    } else if freeform_topo::only_prints(e) {
+                        self.told_print(e.span);
                     } else {
                         self.loss(IntentKind::Requirements, e.span);
                     }

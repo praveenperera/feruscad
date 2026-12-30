@@ -423,6 +423,7 @@ impl Lower<'_> {
                         .collect(),
                 )
             }
+            "ok_or" if matches!(a.kind, Kind::Direction(_) | Kind::Scalar(_)) => a.kind.clone(),
             "sin" => Kind::Scalar(a.scalar()?.sin()),
             "cos" => Kind::Scalar(a.scalar()?.cos()),
             "tan" => Kind::Scalar(a.scalar()?.tan()),
@@ -594,8 +595,13 @@ impl Lower<'_> {
 
     pub(super) fn bind_locals(&mut self, block: &Block) -> Option<()> {
         for stmt in &block.statements {
-            let Statement::Let(binding) = stmt else {
-                return None;
+            let binding = match stmt {
+                Statement::Let(binding) => binding,
+                Statement::Do(e) if super::freeform_topo::only_prints(e) => {
+                    self.told_print(e.span);
+                    continue;
+                }
+                Statement::Do(_) => return None,
             };
             let (value, measured) = self.measured(&binding.value);
             if matches!(value.kind, Kind::Unknown) {
