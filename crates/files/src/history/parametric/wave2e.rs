@@ -4,10 +4,13 @@ use super::*;
 use crate::parametric::{PlannedPart, Support};
 use k::Id;
 
+#[path = "freeform_topo.rs"]
+pub mod freeform_topo;
 #[path = "joinery.rs"]
 pub mod joinery;
 #[path = "wave2h.rs"]
 mod wave2h;
+use freeform_topo::{FreeformBody, FreeformEdit, Planned};
 use joinery::Joinery;
 use wave2h::{check_relief, relief_formulas};
 
@@ -45,6 +48,7 @@ features! { PlannedSampling {
 features! { Wave2EShape {
     Surface surface_solid as_surface_solid { solid:Box<super::surfaces::SurfaceSolid> }
     JoineryBody joinery as_joinery { body:Box<Joinery> }
+    Freeform freeform as_freeform { body:Box<FreeformBody<Planned>> }
 Polyhedron polyhedron as_polyhedron { points:Vec<[Formula;3]>, faces:Vec<Vec<usize>> }
 PointHull point_hull as_point_hull { points:Vec<[Formula;3]> }
 Relief relief as_relief { heights:Vec<Vec<Formula>>, width:Option<Formula>, depth:Option<Formula>, scale_z:Formula, base:Formula }
@@ -65,6 +69,7 @@ Infill infill as_infill { base:Operand, kind:PlannedLattice, period:Formula, lat
     PlanetaryGears planetary_gears as_planetary_gears { sun:Formula, planet:Formula, planets:Formula, module:Formula, thickness:Formula, backlash:Formula }
 }}
 features! { Wave2EOp {
+    FreeformStep freeform_step as_freeform_step { edit:Box<FreeformEdit<Planned>> }
 AnyShell any_shell as_any_shell { open:Vec<FaceName>, thickness:Formula, cell:Option<Formula> }
 AnyHollow any_hollow as_any_hollow { thickness:Formula, cell:Option<Formula> }
 AnyShellAround any_shell_around as_any_shell_around { open:Vec<FaceName>, thickness:Formula, cell:Option<Formula> }
@@ -111,6 +116,11 @@ impl Wave2EBody {
                 solid.inputs(&self.name, &mut out, &mut inputs);
                 inputs
             }
+            Freeform { body } => {
+                let mut inputs = vec![];
+                body.inputs(&self.name, &mut out, &mut inputs);
+                inputs
+            }
             RoundedPipe { profile, .. }
             | Roof {
                 sketch: profile, ..
@@ -150,6 +160,7 @@ impl Wave2EBody {
         let mut all = Vec::new();
         match &mut self.first {
             Surface { solid } => all.extend(solid.formulas_mut()),
+            Freeform { body } => all.extend(body.formulas_mut()),
             Polyhedron { points, .. } | PointHull { points } => {
                 all.extend(points.iter_mut().flatten())
             }
@@ -265,6 +276,7 @@ impl Wave2EBody {
         use Wave2EOp::*;
         for (_, op) in &mut self.then {
             match op {
+                FreeformStep { edit } => all.extend(edit.formulas_mut()),
                 AnyShell {
                     thickness, cell, ..
                 }
@@ -432,6 +444,7 @@ impl Build<'_> {
         let t = Tolerance::STANDARD;
         match shape {
             Surface { solid } => self.surface_solid(solid, states),
+            Freeform { body } => self.freeform(body, states),
             Polyhedron { points, faces } => {
                 const FLAT_ENOUGH_MM: f64 = 0.001;
                 let points = points_of(points)?.into_iter().collect();
@@ -618,6 +631,7 @@ impl Build<'_> {
         let t = Tolerance::STANDARD;
         let cell_size = |cell: &Option<Formula>| cell.as_ref().map(|f| self.value(f)).transpose();
         match op {
+            FreeformStep { edit } => self.freeform_edit(edit, solid),
             AnyShell {
                 open,
                 thickness,
@@ -784,8 +798,12 @@ impl Wave2EShape {
         let mut sketches = vec![];
         let made = Build { step, parameters }.source(self, &mut sketches)?;
         let solid = Arc::new(made.named(step.name.as_str()).map_err(step.lost())?);
+        let why = match self {
+            Self::Freeform { body } if body.seed().is_some() => FixedReason::Imported,
+            _ => FixedReason::Step("kernel shape"),
+        };
         Ok(Growing {
-            history: History::fixed(solid.clone(), FixedReason::Step("kernel shape")),
+            history: History::fixed(solid.clone(), why),
             solid,
             sketches,
             tools: Default::default(),
@@ -793,6 +811,10 @@ impl Wave2EShape {
     }
 }
 impl Wave2EOp {
+    fn is_feature_edit(&self) -> bool {
+        matches!(self, Self::FreeformStep { edit } if matches!(**edit, FreeformEdit::Feature { .. }))
+    }
+
     pub(in crate::history::parametric) fn apply(
         &self,
         step: &Step<'_>,
@@ -811,6 +833,16 @@ impl Wave2EOp {
                 {
                     made
                 }
+                // the kernel keeps the names of the faces that a feature edit moves
+                Err(e)
+                    if self.is_feature_edit()
+                        && matches!(
+                            e.kind,
+                            k::FaceNameErrorKind::NotAnEdit | k::FaceNameErrorKind::NoNewFace
+                        ) =>
+                {
+                    made
+                }
                 Err(e)
                     if matches!(
                         self,
@@ -820,6 +852,7 @@ impl Wave2EOp {
                             | Self::AnyOffset { .. }
                             | Self::VoxelOffset { .. }
                             | Self::VoxelShell { .. }
+                            | Self::FreeformStep { .. }
                             | Self::Simplify {}
                             | Self::FewerTriangles { .. }
                     ) && matches!(
@@ -838,6 +871,35 @@ impl Wave2EOp {
 }
 
 impl Wave2EBody {
+    /// The solid from a file that this body starts from.
+    pub(in crate::history::parametric) fn imported(&self) -> Option<&Arc<Solid>> {
+        match &self.first {
+            Wave2EShape::Freeform { body } => body.imported(),
+            _ => None,
+        }
+    }
+
+    pub(in crate::history::parametric) fn imported_mut(&mut self) -> Option<&mut Arc<Solid>> {
+        match &mut self.first {
+            Wave2EShape::Freeform { body } => body.imported_mut(),
+            _ => None,
+        }
+    }
+
+    /// Whether some of it came as finished faces, which no parameter changes.
+    pub(in crate::history::parametric) fn has_fixed_faces(&self) -> bool {
+        matches!(&self.first, Wave2EShape::Freeform { body } if body.has_fixed_faces())
+    }
+
+    fn seed_names(&self) -> Vec<String> {
+        let seed = match &self.first {
+            Wave2EShape::Freeform { body } => body.seed(),
+            _ => None,
+        };
+        let names = seed.into_iter().flat_map(|solid| solid.face_names());
+        names.map(|name| name.to_string()).collect()
+    }
+
     pub(in crate::history::parametric) fn check(&self, p: &Parameters) -> Result<(), ModelError> {
         use Wave2EShape::*;
         let model = ModelParts {
@@ -877,6 +939,7 @@ impl Wave2EBody {
         };
         match &self.first {
             Surface { solid } => solid.check(&model, name, &input)?,
+            Freeform { body } => body.check(&model, name, &input)?,
             Polyhedron { points, .. } | PointHull { points } => {
                 if points.len() < 4 {
                     return Err(bad("a solid needs four points"));
@@ -1061,7 +1124,14 @@ impl Wave2EBody {
             }
             Ok::<_, ModelError>(())
         };
-        let mut known = std::collections::BTreeSet::from([name.as_str()]);
+        let brought = self.seed_names();
+        let mut known: std::collections::BTreeSet<&str> =
+            brought.iter().map(String::as_str).collect();
+        let own = std::iter::once(name).chain(self.then.iter().map(|(key, _)| key));
+        if let Some(name) = own.into_iter().find(|key| known.contains(key.as_str())) {
+            return Err(ModelError::Twice { name: name.clone() });
+        }
+        known.insert(name.as_str());
         for (key, op) in &self.then {
             let bad = |why| ModelError::InvalidShape {
                 feature: key.clone(),
@@ -1087,6 +1157,7 @@ impl Wave2EBody {
                 }
             };
             match op {
+                FreeformStep { edit } => edit.check(&model, key)?,
                 AnyShell {
                     open,
                     thickness,

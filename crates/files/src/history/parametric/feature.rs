@@ -510,6 +510,30 @@ impl PlannedPart {
         self.bodies.iter_mut()
     }
 
+    /// The solids from files, each with its body and the step that starts from it
+    pub fn imported_solids(&self) -> impl Iterator<Item = (&Key, &Key, &Arc<Solid>)> {
+        let bodies = self.bodies().filter_map(|body| match &body.first.work {
+            FirstWork::Imported(solid) => Some((&body.name, &body.first.name, solid)),
+            FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
+        });
+        let recipes = self.recipes();
+        bodies.chain(recipes.filter_map(|(name, body)| Some((name, &body.name, body.imported()?))))
+    }
+
+    /// The solids from files, to put others in their place
+    pub fn imported_solids_mut(&mut self) -> impl Iterator<Item = (Key, Key, &mut Arc<Solid>)> {
+        let bodies = self.bodies.iter_mut();
+        let bodies = bodies.filter_map(|body| match &mut body.first.work {
+            FirstWork::Imported(solid) => Some((body.name.clone(), body.first.name.clone(), solid)),
+            FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
+        });
+        let recipes = self.wave.iter_mut().filter_map(|(name, body)| {
+            let first = body.name.clone();
+            Some((name.clone(), first, body.imported_mut()?))
+        });
+        bodies.chain(recipes)
+    }
+
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         self.print
             .iter_mut()

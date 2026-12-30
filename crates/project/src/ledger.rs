@@ -177,6 +177,24 @@ impl Items {
                     });
                 }
             }
+            for (body, recipe) in own.recipes() {
+                let part = own.name.clone();
+                let body_opt = (*body != part).then(|| body.clone());
+                names.push(match body_opt.clone() {
+                    None => ItemName::Part(part.clone()),
+                    Some(body) => ItemName::Body {
+                        part: part.clone(),
+                        body,
+                    },
+                });
+                let steps = std::iter::once(&recipe.name);
+                let steps = steps.chain(recipe.then.iter().map(|(step, _)| step));
+                names.extend(steps.map(|step| ItemName::Feature {
+                    part: part.clone(),
+                    body: body_opt.clone(),
+                    step: step.clone(),
+                }));
+            }
         }
         let occurrences = model.occurrences().iter().map(|own| own.name.clone());
         names.extend(occurrences.map(ItemName::Occurrence));

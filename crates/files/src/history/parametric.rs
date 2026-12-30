@@ -12,7 +12,7 @@
 
 mod assembly;
 pub use shapes::advanced::{PlannedAdvancedOp, PlannedAdvancedShape, PlannedEdgeFilter};
-pub use shapes::wave2e::joinery;
+pub use shapes::wave2e::{freeform_topo, joinery};
 mod feature;
 mod fits;
 mod formula;
@@ -461,6 +461,12 @@ impl Ids {
                         m.sketch.is_some(),
                     ));
                 }
+            }
+            for (name, body) in part.recipes() {
+                body_keys.push((part.name.clone(), name.clone()));
+                let steps = std::iter::once(&body.name).chain(body.then.iter().map(|(key, _)| key));
+                let steps = steps.map(|step| (part.name.clone(), name.clone(), step.clone()));
+                members.extend(steps.map(|id| (id, false)));
             }
         }
         let steps = members.iter().map(|(id, _)| id.clone());
@@ -917,10 +923,16 @@ impl ParametricModel {
     /// verdicts that a change took away, and the [notes](Self::with_note)
     pub fn transfers(&self) -> Vec<Transfer> {
         let imported = self.own.parts.iter().flat_map(|part| {
-            part.bodies().filter_map(|body| {
+            let bodies = part.bodies().filter_map(|body| {
                 let is_imported = body.first.origin() == Origin::Imported;
-                let id = self.feature_id(&part.name, &body.name, &body.first.name)?;
-                is_imported.then_some(ItemId::Feature(id))
+                is_imported.then_some((&body.name, &body.first.name))
+            });
+            let recipes = part
+                .recipes()
+                .filter_map(|(name, body)| body.has_fixed_faces().then_some((name, &body.name)));
+            bodies.chain(recipes).filter_map(|(body, first)| {
+                let id = self.feature_id(&part.name, body, first)?;
+                Some(ItemId::Feature(id))
             })
         });
         let imported = imported.flat_map(|of| {

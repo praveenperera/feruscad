@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
-    FirstWork, FormulaError, IntentKind, ItemId, Key, ModelError, ModelParts, Origin, Outcome,
+    FormulaError, IntentKind, ItemId, Key, ModelError, ModelParts, Origin, Outcome,
     ParametricModel, PlannedPart, Rebuilt, SketchPlanError, Status, Transfer,
 };
 use feruscad_kernel::{PlacementError, Solid};
@@ -156,10 +156,8 @@ fn part_imports_of(
 
 fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = ((&Key, &Key), &Arc<Solid>)> {
     parts.iter().flat_map(|own| {
-        own.bodies().filter_map(move |body| match &body.first.work {
-            FirstWork::Imported(solid) => Some(((&own.name, &body.name), solid)),
-            FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
-        })
+        let all = own.imported_solids();
+        all.map(move |(body, _, solid)| ((&own.name, body), solid))
     })
 }
 
@@ -514,21 +512,14 @@ pub fn with_portable_solids(
     let mut lost = Vec::new();
     for own in &mut parts {
         let part_name = own.name.clone();
-        for body in own.bodies_mut() {
-            let FirstWork::Imported(solid) = &mut body.first.work else {
-                continue;
-            };
+        for (body, step, solid) in own.imported_solids_mut() {
             let part = || NotPortable::Solid {
                 part: part_name.clone(),
             };
             let plain = Arc::new(solid::plain(solid).map_err(|_| part())?);
             if plain != *solid {
                 *solid = plain;
-                lost.push((
-                    part_name.clone(),
-                    body.name.clone(),
-                    body.first.name.clone(),
-                ));
+                lost.push((part_name.clone(), body, step));
             }
         }
     }

@@ -54,14 +54,14 @@ fn refused(why: impl fmt::Display) -> NoSolid {
 }
 
 /// Where the solid of a part is in the archive, and how to read it
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SolidText {
     pub(super) sha256: Digest,
     pub(super) reader: ReaderText,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum ReaderText {
     /// Triangles with the names of their faces
@@ -73,7 +73,7 @@ pub(super) enum ReaderText {
     },
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum FacetsText {
     Standard,
