@@ -154,7 +154,7 @@ impl Wheel {
         })
     }
 
-    /// The roll at which the involute is at a radius that is not inside of the base circle
+    /// The roll at which the involute is at a radius, or 0 inside of the base circle
     fn roll_at(&self, radius: &Expr) -> Result<Expr> {
         let ratio = radius.clone() / self.base.clone();
         let zero = number(0.0)?;
@@ -510,23 +510,14 @@ impl Translation<'_> {
     fn ring_space(&mut self, name: &str, wheel: &Wheel) -> Result<Space> {
         let label = |part: &str| format!("{name}_{part}");
         let one = number(1.0)?;
-        let (tip, base) = (self.length_now(&wheel.tip)?, self.length_now(&wheel.base)?);
         // below its base circle, a tooth of a ring goes straight to the middle
-        let start = if tip > base {
-            self.noted(
-                wheel.roll_at(&wheel.tip)? * number(EARLY)?,
-                &label("flank_start"),
-            )?
-        } else {
-            number(0.0)?
-        };
+        let start = self.noted(
+            wheel.roll_at(&wheel.tip)? * number(EARLY)?,
+            &label("flank_start"),
+        )?;
         let flank = self.noted_spot(wheel.involute(start.clone())?, &label("flank"))?;
-        let lowest = if tip > base {
-            &flank.radius
-        } else {
-            &wheel.tip
-        };
-        let hole = lowest.clone() - wheel.module.clone() * number(INTO_HOLE)?;
+        let lowest = flank.radius.clone().or(Extreme::Least, wheel.tip.clone());
+        let hole = lowest - wheel.module.clone() * number(INTO_HOLE)?;
         let first = Spot {
             radius: self.noted(hole, &label("hole_radius"))?,
             turn: flank.turn.clone(),

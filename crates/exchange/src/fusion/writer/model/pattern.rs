@@ -17,6 +17,9 @@ use crate::Outcome;
 
 const FULL_TURN: f64 = 360.0;
 
+/// The radius of the circle that only shows the axis of a pattern, in mm
+const AXIS_RADIUS: f64 = 1.0;
+
 /// Something round that looks the same after a turn around an upright line
 enum Round<'a> {
     Ball {
@@ -278,9 +281,14 @@ impl<'a> Translation<'a> {
         };
         let laid = Laid::beside(&Way::default(), frame.driven.spin(), &leaf, frame)?
             .ok_or_eyre("a rotation that follows parameters tilts the ring")?;
+        // a radius below 0 puts the copies on the other side
         let far = self.travel(ring.radius)?;
-        let size = far.formula().cloned().ok_or_eyre("a ring has a radius")?;
-        let size = self.generated(size, &format!("{name}_ring_radius"))?;
+        let far = match far.formula().cloned() {
+            Some(own) => Shift::of(Expr::Size(
+                self.generated(own, &format!("{name}_ring_radius"))?,
+            ))?,
+            None => far,
+        };
         let mut sketch = Sketch::default();
         let [x, y] = &hub;
         let center = sketch.point(x.mm(&self.recipe)?, y.mm(&self.recipe)?);
@@ -291,15 +299,14 @@ impl<'a> Translation<'a> {
             [x, y],
             &format!("{name}_ring"),
         )?;
-        let circle = sketch.guide(Curve::Circle {
-            center,
-            radius: self.recipe.length(size)?,
-        });
-        sketch.rules([Rule::Radius(circle, size)]);
+        let size = self.generated(
+            Expr::amount(AXIS_RADIUS, Kind::Length)?,
+            &format!("{name}_axis_radius"),
+        )?;
+        let circle = self.ringed(&mut sketch, center, size, Sketch::guide)?;
         let [cos, sin] =
             [Function::Cos, Function::Sin].map(|own| spread.start.clone().through(own));
-        let own = Shift::of(Expr::Size(size))?;
-        let way = [own.scaled(&cos)?, own.scaled(&sin)?];
+        let way = [far.scaled(&cos)?, far.scaled(&sin)?];
         let middle = self.beyond(&mut sketch, &laid, center, way, &format!("{name}_first"))?;
         Ok(Seed {
             sketch,
@@ -314,7 +321,7 @@ impl<'a> Translation<'a> {
 impl Seed {
     /// The box around all copies
     fn extent(&self, radius: &Shift, span: Span) -> Result<Extent> {
-        let far = self.far.plus(radius)?;
+        let far = self.far.size()?.plus(radius)?;
         let [x, y] = self.hub.each_ref().map(|own| Span::beside(own, &far));
         Ok(Extent([Some(x?), Some(y?), Some(span)]))
     }

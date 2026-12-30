@@ -15,6 +15,7 @@ use feruscad_files::parametric::{Boolean, Origin};
 use feruscad_kernel::{Placement, trig};
 
 use super::formula::{Formula, Kind, NameError, ParameterName};
+use super::range::Range;
 use super::solve::solved;
 
 /// What counts as nothing, in mm or degrees
@@ -1096,33 +1097,21 @@ impl Recipe {
         )
     }
 
-    /// Whether an edit of one size by up to [`USUAL_EDIT`] takes a formula to 0 or past it
+    /// Whether edits of its sizes by up to [`USUAL_EDIT`] each can take a formula to 0 or past it
     fn is_close_to_a_side(&self, formula: &Formula) -> Result<bool> {
         let (now, _) = self.value("of a place", formula)?;
-        let used = self.used_by(formula);
-        let mut roots = used
-            .iter()
-            .filter(|&&id| self.named(id).formula.is_fixed())
-            .flat_map(|&id| [1.0 - USUAL_EDIT, 1.0 + USUAL_EDIT].map(|part| (id, part)));
-        Ok(roots.any(|(root, part)| {
-            let mut values: BTreeMap<SizeId, f64> = BTreeMap::new();
-            for &id in &used {
-                let own = self.named(id);
-                let of = |id: SizeId| (values[&id], self.named(id).kind);
-                let value = if id == root {
-                    own.value * part
-                } else if let Ok((value, _)) = own.formula.value(&of) {
-                    value
-                } else {
-                    return false;
-                };
-                values.insert(id, value);
-            }
-            let of = |id: SizeId| (values[&id], self.named(id).kind);
-            formula
-                .value(&of)
-                .is_ok_and(|(then, _)| then * now.signum() < SPECK)
-        }))
+        let mut ranges: BTreeMap<SizeId, Range> = BTreeMap::new();
+        for id in self.used_by(formula) {
+            let own = self.named(id);
+            let range = if own.formula.is_fixed() {
+                Range::around(own.value, USUAL_EDIT)
+            } else {
+                own.formula.range(&|id| ranges[&id])
+            };
+            ranges.insert(id, range);
+        }
+        let range = formula.range(&|id| ranges[&id]);
+        Ok(range.leaves_side_of(now, SPECK))
     }
 
     /// The sizes that a formula follows, also through other sizes. Each comes after those it uses

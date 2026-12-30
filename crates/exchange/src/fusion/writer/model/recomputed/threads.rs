@@ -2,8 +2,12 @@
 
 use super::super::super::verify::close;
 use super::super::gear::FIT;
+use super::super::grow::Chain;
+use super::super::place::Frame;
+use super::super::{EdgeName, Translation};
 use super::*;
 use feruscad_files::parametric::{PlannedMechanical, PlannedPlane, PlannedThreadProfile};
+use feruscad_kernel::FaceName;
 
 fn number(own: f64) -> Formula {
     Formula::number(own)
@@ -200,9 +204,44 @@ fn a_nut_and_a_bolt_follow_the_sizes_of_their_plate() {
 }
 
 #[test]
+fn no_step_refers_to_a_wall_of_a_thread() {
+    let above = PlannedPlane::xy_offset(of("thick"));
+    let steps = vec![boolean(Boolean::Join, rod(above, false, profile(true)))];
+    let model = part(plate_of_40(), steps, sizes(&[("thick", mm(9.))]));
+    let rebuilt = model.rebuild().unwrap();
+    let (_, built) = rebuilt.extrusions(&key("part")).unwrap();
+    let chain = Chain {
+        plan: model.parts()[0].single_body().unwrap(),
+        built: &built,
+        prefix: 0,
+        stage: None,
+    };
+    let mut work = Translation::new(&model).unwrap();
+    let grown = work.grow(&chain, Frame::default()).unwrap();
+
+    let (plate, screw) = (FaceName::feature("plate"), FaceName::feature("screw"));
+    for allowed in [plate.side(0, 4), plate.end(), screw.start(), screw.end()] {
+        work.refuse_thread_wall(&allowed).unwrap();
+    }
+    for refused in [screw.side(0, 10), screw.side(9, 10), screw.clone()] {
+        let edge = EdgeName([screw.end(), refused.clone()]);
+        let why = work.corners(&chain, &grown, &[edge], 1).unwrap_err();
+        assert!(why.to_string().contains("a wall of the thread screw"));
+
+        let state = &built.sketches[0];
+        let why = work.laid(&grown, &Support::Face(refused), state);
+        let why = why.unwrap_err().to_string();
+        assert!(why.contains("a wall of the thread screw"), "{why}");
+    }
+}
+
+#[test]
 fn every_edge_of_a_flank_has_its_curve_over_the_face() {
     use cadmpeg_ir::Codec;
-    use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+    use cadmpeg_ir::eval::admission::EvaluationAdmission::Standard;
+    use cadmpeg_ir::eval::decode::{curve_point_solved, pcurve_uv, surface_point_solved};
+    use cadmpeg_ir::geometry::{CurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry};
+    use cadmpeg_ir::topology::Sense;
 
     let model = alone(rod(PlannedPlane::xy(), false, profile(true)));
     let built = model.rebuild().unwrap();
@@ -211,7 +250,7 @@ fn every_edge_of_a_flank_has_its_curve_over_the_face() {
     let bytes = &mut std::io::Cursor::new(&file.bytes);
     let read = cadmpeg_codec_f3d::F3dCodec.decode(bytes, &options).unwrap();
     let g = &read.ir().geometry;
-    let mut count = 0;
+    let (mut count, mut widest) = (0, 0f64);
     for coedge in &g.coedges {
         let ring = g.loops.iter().find(|own| own.id == coedge.owner_loop);
         let face = g.faces.iter().find(|own| own.id == ring.unwrap().face);
@@ -225,8 +264,37 @@ fn every_edge_of_a_flank_has_its_curve_over_the_face() {
         };
         let is_smooth = matches!(solved, SolvedSurfaceGeometry::Nurbs(_));
         assert_eq!(coedge.pcurves.len(), usize::from(is_smooth));
+        for own in &coedge.pcurves {
+            let pcurve = g.pcurves.iter().find(|other| other.id == own.pcurve);
+            let pcurve = pcurve.unwrap();
+            let edge = g.edges.iter().find(|own| own.id == coedge.edge).unwrap();
+            let curve = edge.carrier.curve().unwrap();
+            let curve = g.curves.iter().find(|own| own.id == *curve).unwrap();
+            let curve = match &curve.geometry {
+                CurveGeometry::Solved(own) => own,
+                other => other.solved_cache().unwrap(),
+            };
+            let [from, to] = edge.carrier.param_range().unwrap().get();
+            let [start, end] = pcurve.range_of(own).unwrap();
+            // a use that runs against its edge counts down from 0
+            let is_against = coedge.sense == Sense::Reversed;
+            for part in 0..=100 {
+                let part = f64::from(part) / 100.;
+                let uv = pcurve_uv(
+                    Standard,
+                    &pcurve.geometry,
+                    (end - start).mul_add(part, start),
+                );
+                let uv = uv.unwrap();
+                let on = surface_point_solved(Standard, solved, uv.get().u, uv.get().v).unwrap();
+                let part = if is_against { 1. - part } else { part };
+                let at = curve_point_solved(Standard, curve, (to - from).mul_add(part, from));
+                widest = widest.max(on.get().distance(at.unwrap().get()));
+            }
+        }
         count += usize::from(is_smooth);
     }
+    assert!(widest < 1e-4, "a curve is {widest} mm off its edge");
     assert!(count > 100, "{count} uses of edges are on flanks");
 }
 

@@ -567,6 +567,17 @@ fn places_between_two_sizes_go_to_both_sides() {
     assert_same("low", &model, "low", &[-64., -62., -58.]);
 }
 
+#[test]
+fn a_place_that_crosses_zero_between_its_sizes_goes_to_both_sides() {
+    let aside = (of("width") - mm(11.)).abs() - mm(0.5);
+    let model = part(
+        slab([aside, mm(3.)], mm(0.)),
+        vec![],
+        vec![("width", mm(10.))],
+    );
+    assert_same("dip", &model, "width", &[10., 11., 10.7, 11.5, 13.]);
+}
+
 fn spun(axis: CardinalAxis, angle: Formula) -> PlannedFeature {
     step(
         "spun",

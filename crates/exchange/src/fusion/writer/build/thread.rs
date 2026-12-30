@@ -16,8 +16,11 @@ use feruscad_kernel::{
 use super::super::recipe::{Arc, Curve, PointId, Sketch};
 use super::{END, FIRST_SWEPT_WALL, MadeBy, Numbered, SPECK, START, pocket_loop};
 
-/// How far an arc may be from the flank that it follows, in mm
-const OFF: f64 = 0.02;
+/// How far an arc of the section may be from the thread that stands for the sweep, in mm
+const THREAD_CHORD: f64 = 0.02;
+
+/// How many parts of each arc are compared with the thread
+const PARTS: usize = 8;
 
 /// An arc of the outline around the middle of the thread
 #[derive(Clone, Copy)]
@@ -38,6 +41,7 @@ struct Section {
     middle: [f64; 2],
     crest: Band,
     root: Band,
+    arcs: Vec<Band>,
     /// The places in the outline of the first arcs after the crest, counterclockwise and clockwise
     flanks: [usize; 2],
 }
@@ -69,6 +73,7 @@ impl Section {
             middle: crest.arc.center,
             crest,
             root,
+            arcs: arcs.iter().map(|own| own.1).collect(),
             flanks: [0; 2],
         };
         let mut nearest = [PI; 2];
@@ -77,14 +82,12 @@ impl Section {
                 continue;
             }
             let Band { place, arc } = *band;
-            let ends = [arc.from, arc.to].map(|angle| {
-                let (sin, cos) = sin_cos(angle);
-                [
-                    arc.radius.mul_add(cos, arc.center[0]),
-                    arc.radius.mul_add(sin, arc.center[1]),
-                ]
-            });
-            for (at, off) in [(ends[0], SPECK), (arc.middle(), OFF), (ends[1], SPECK)] {
+            let ends = [arc.from, arc.to].map(|angle| on_arc(&arc, angle));
+            for (at, off) in [
+                (ends[0], SPECK),
+                (arc.middle(), THREAD_CHORD),
+                (ends[1], SPECK),
+            ] {
                 let far = section.off_flank(at);
                 ensure!(far < off, "an arc is {far} mm off the flank of a thread");
             }
@@ -123,6 +126,40 @@ impl Section {
         let (outer, inner) = (self.crest.arc.radius, self.root.arc.radius);
         (radius - (inner - outer).mul_add(part, outer)).abs()
     }
+
+    /// Checks that a thread has this section at half of its height, where the sweep has turned by
+    /// half of its angle
+    fn is_cut_from(&self, thread: &Solid, height: f64, degrees: f64) -> Result<()> {
+        let [x, y] = self.middle;
+        let (sin, cos) = sin_cos((0.5 * degrees).to_radians());
+        let near = thread.nearby();
+        for Band { arc, .. } in &self.arcs {
+            for part in 0..=PARTS {
+                let angle = (arc.to - arc.from).mul_add(part as f64 / PARTS as f64, arc.from);
+                let [right, up] = on_arc(arc, angle);
+                let (right, up) = (right - x, up - y);
+                let at = v3(
+                    right.mul_add(cos, -up * sin) + x,
+                    right.mul_add(sin, up * cos) + y,
+                    height,
+                );
+                let far = near.nearest(at).distance_to(at);
+                ensure!(
+                    far < THREAD_CHORD,
+                    "an arc of the section is {far} mm off the thread"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn on_arc(arc: &Arc, angle: f64) -> [f64; 2] {
+    let (sin, cos) = sin_cos(angle);
+    [
+        arc.radius.mul_add(cos, arc.center[0]),
+        arc.radius.mul_add(sin, arc.center[1]),
+    ]
 }
 
 /// Which side of the ridge a flank is on
@@ -169,6 +206,7 @@ pub(super) fn swept(
     };
     let turn = Affine::turn(section.phase().to_degrees(), upright()?);
     let thread = threaded_rod(size, &options)?.moved(turn.then(Affine::shift(from)))?;
+    section.is_cut_from(&thread, f64::midpoint(from.z, to.z), degrees)?;
 
     let count = sketch.curves().count();
     let name = |own: Part| {

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use cadmpeg_ir::eval::admission::EvaluationAdmission::Standard;
-use cadmpeg_ir::eval::decode::{curve_point_solved, nurbs_surface_point};
+use cadmpeg_ir::eval::decode::{curve_point_solved, nurbs_surface_point, pcurve_uv};
 use cadmpeg_ir::eval::{
     curve_tangent_solved, nurbs_surface_parameter_and_point_near_point, nurbs_surface_partials,
 };
@@ -16,7 +16,10 @@ use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use cadmpeg_ir::geometry::nurbs::{
     NurbsCurve, NurbsPoleGrid, NurbsPoles3, NurbsSurface, NurbsSurfaceAxis,
 };
-use cadmpeg_ir::geometry::pcurve::trace::{TraceLimits, TraceNode, parameter_rate, spline, trace};
+use cadmpeg_ir::geometry::pcurve::trace::{
+    Trace, TraceLimits, TraceNode, parameter_rate, spline, trace,
+};
+use cadmpeg_ir::geometry::pcurve::{PcurveGeometry, PcurveNurbs};
 use cadmpeg_ir::math::{Point2, Point3, Vector3};
 use eyre::{OptionExt, Result, bail, ensure, eyre};
 use feruscad_kernel::trig::sin_cos;
@@ -32,8 +35,11 @@ const GAP: f64 = 1e-6;
 /// How far an edge may be off a face beside it, in cm
 const OFF: f64 = 1e-4;
 
-/// How many parts of an edge are looked at first
-const PARTS: usize = 4;
+/// How many places of each span of a finished curve are compared with its edge
+const CHECKS: usize = 8;
+
+/// How many parts of an edge are looked at first, in one try after another
+const PARTS: [usize; 4] = [4, 16, 64, 256];
 
 /// The curve of an edge in cm
 enum Curve {
@@ -289,16 +295,7 @@ impl Smooth {
 
     /// The curve over the surface below a use of an edge, from the curve of the edge and its range
     pub fn pcurve(&self, curve: &[Token], range: [f64; 2], is_reversed: bool) -> Result<Entity> {
-        let curve = Curve::of(curve)?;
-        let mut nodes = self.nodes(&curve, range)?;
-        if is_reversed {
-            nodes.reverse();
-            for node in &mut nodes {
-                node.t = -node.t;
-                node.tangent = node.tangent.map(|own| Point2::new(-own.u, -own.v));
-            }
-        }
-        let own = spline(&nodes).ok_or_eyre("an edge has no curve over a face")?;
+        let own = self.fitted(&Curve::of(curve)?, range, is_reversed)?;
         let name = |text: &str| Token::Name(text.to_owned());
         let mut entity = vec![
             name("pcurve"),
@@ -336,31 +333,87 @@ impl Smooth {
         Ok(entity)
     }
 
-    fn nodes(&self, curve: &Curve, [from, to]: [f64; 2]) -> Result<Vec<TraceNode>> {
+    /// A spline over the surface that stays below a curve all the way
+    ///
+    /// The trace looks at a few places of each span only, so the finished spline is measured, and
+    /// drawn again from more parts if it strays between them
+    fn fitted(&self, curve: &Curve, range: [f64; 2], is_reversed: bool) -> Result<PcurveNurbs> {
+        let mut least = f64::INFINITY;
+        for parts in PARTS {
+            let Trace { mut nodes, off } = self.nodes(curve, range, parts)?;
+            if is_reversed {
+                nodes.reverse();
+                for node in &mut nodes {
+                    node.t = -node.t;
+                    node.tangent = node.tangent.map(|own| Point2::new(-own.u, -own.v));
+                }
+            }
+            let nurbs = spline(&nodes).ok_or_eyre("an edge has no curve over a face")?;
+            let own = PcurveGeometry::Nurbs {
+                nurbs: nurbs.clone(),
+            };
+            let apart = self.apart(curve, &own, &nodes, is_reversed)?;
+            if apart <= 2.0 * GAP + off {
+                return Ok(nurbs);
+            }
+            least = least.min(apart);
+        }
+        bail!("a curve over a face stays {least} cm off its edge");
+    }
+
+    /// The widest gap in space between an edge and the finished curve below it
+    fn apart(
+        &self,
+        curve: &Curve,
+        fitted: &PcurveGeometry,
+        nodes: &[TraceNode],
+        is_reversed: bool,
+    ) -> Result<f64> {
+        let mut widest: f64 = 0.0;
+        for ends in nodes.windows(2) {
+            for part in 0..=CHECKS {
+                let part = part as f64 / CHECKS as f64;
+                let t = (ends[1].t - ends[0].t).mul_add(part, ends[0].t);
+                let uv = pcurve_uv(Standard, fitted, t);
+                let uv = uv.map_err(|e| eyre!("a curve over a face ends before {t}: {e:?}"))?;
+                let t = if is_reversed { -t } else { t };
+                widest = widest.max(self.gap(curve, t, uv.get())?);
+            }
+        }
+        Ok(widest)
+    }
+
+    /// How far a place of the surface is from a place of a curve
+    fn gap(&self, curve: &Curve, t: f64, uv: Point2) -> Result<f64> {
+        let on = nurbs_surface_point(Standard, &self.surface, uv.u, uv.v);
+        let on = on.map_err(|e| eyre!("a curve leaves its face at {uv:?}: {e:?}"))?;
+        Ok(on.get().distance(curve.at(t)?.0))
+    }
+
+    /// The places of the surface below a curve, close enough together for a spline through them
+    fn nodes(&self, curve: &Curve, [from, to]: [f64; 2], parts: usize) -> Result<Trace> {
         ensure!(from < to, "an edge has no length");
-        let mut nodes: Vec<TraceNode> = Vec::with_capacity(PARTS + 1);
-        for part in 0..=PARTS {
-            let t = if part == PARTS {
+        let mut nodes: Vec<TraceNode> = Vec::with_capacity(parts + 1);
+        let mut widest: f64 = 0.0;
+        for part in 0..=parts {
+            let t = if part == parts {
                 to
             } else {
-                (to - from).mul_add(part as f64 / PARTS as f64, from)
+                (to - from).mul_add(part as f64 / parts as f64, from)
             };
-            nodes.push(self.node(curve, t, nodes.last().map(|own| own.uv))?.0);
+            let (node, off) = self.node(curve, t, nodes.last().map(|own| own.uv))?;
+            nodes.push(node);
+            widest = widest.max(off);
         }
         let limits = TraceLimits {
             gap: GAP,
             depth: 10,
             nodes: 1000,
         };
-        let gap = |t: f64, uv: Point2| -> Result<f64> {
-            let on = nurbs_surface_point(Standard, &self.surface, uv.u, uv.v);
-            let on = on.map_err(|e| eyre!("a curve leaves its face at {uv:?}: {e:?}"))?;
-            Ok(on.get().distance(curve.at(t)?.0))
-        };
         let found = trace::<eyre::Report>(
             &nodes,
             limits,
-            |span, part| gap(span.parameter(part), span.point(part)),
+            |span, part| self.gap(curve, span.parameter(part), span.point(part)),
             |span| {
                 Ok(Some(self.node(
                     curve,
@@ -369,7 +422,10 @@ impl Smooth {
                 )?))
             },
         )?;
-        Ok(found.nodes)
+        Ok(Trace {
+            off: widest.max(found.off),
+            ..found
+        })
     }
 
     /// The place of the surface below a place of a curve, and how far apart both are

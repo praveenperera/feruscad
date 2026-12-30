@@ -548,15 +548,21 @@ The same feature writes F3D parts.
   one intersected with a prism that has the angle
 - Balls and upright cylinders that a step cuts or joins on a ring become a circular pattern. Its count and angle are
   equations, and the copies have to stay within one turn. Other tools are refused, as the copies of the source do
-  not turn and those of Fusion do. Linear and grid patterns and copies of a whole body are refused too
+  not turn and those of Fusion do. A radius below 0 puts the copies on the other side of the axis. Linear and grid patterns and copies of a whole body are refused too
 - Straight external, internal and planetary gears are a round blank and one cut between two teeth that a circular
   pattern repeats. Equations give the places of the involute and of the foot, and arcs go through these places. The
   gear is within 0.03 mm of the source. The parts of the outline stay as they are now: whether the feet are undercut
-  or have a flat. The writer refuses teeth that wind around the axis, and planets whose feet a search hollows
+  or have a flat. The writer refuses teeth that wind around the axis, and planets whose feet a search hollows. The
+  teeth of a planetary ring end at `tip_cut` or where the flanks of the planets start, as in the source. How much of
+  the feet the tips may pass has no formula, so the writer searches it for the sizes now, and the
+  `tips_give_way_to_planets` transfer reports the number that the file keeps
 - A threaded rod or a thread cutter is a sketch of the section that a Sweep turns along the edge of a small core.
   The number of turns is an equation, and cones cut the lead-ins. The rod is within 0.03 mm of the source. The
   file stores the flanks as spline faces (`exact_spl_sur`) with a curve over the face for each edge, in the form that
   the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
+- No reference shows how Fusion names the walls of a Sweep of several arcs. Until a native run confirms that, a
+  sketch or a finish that refers to any face of a thread other than its two ends is refused. Joins, cuts and
+  intersections of a whole thread need no such name and are supported
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
 - The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
@@ -571,8 +577,10 @@ The same feature writes F3D parts.
   that stays fixed: a round body as a Revolve, and a rectangle with sides along the axis of the rotation as an
   extrusion along that axis. All other outlines that tilt with a parameter are refused
 - A position has a sign, and a dimension of a sketch does not. A place that is 0 now, that follows an angle, or that
-  an edit of one size by up to a quarter takes past 0, is measured from a helping point. That lies on the negative
-  side by the size of the offset and 1 mm more, so its dimension stays above 0 and the place can go to both sides
+  edits of its sizes by up to a quarter each can take to 0 or past it, is measured from a helping point. That lies on
+  the negative side by the size of the offset and 1 mm more, so its dimension stays above 0 and the place can go to
+  both sides. `range.rs` finds the bounds of the place for all such edits together, so a zero between two sizes that
+  are both far from it counts too, as in `abs(width - 11 mm) - 0.5 mm`
 - `named.rs` gives each parameter its name in the file. A source name that is a constant, function, operator or
   unit of Fusion, such as `floor`, gets the ending `_value`, or `_value_2` if that is taken. The definition, all
   formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer reports it

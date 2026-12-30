@@ -326,3 +326,51 @@ fn teeth_that_wind_around_the_axis_are_refused() {
         "{refused}"
     );
 }
+
+fn ring(teeth: [f64; 2]) -> (PlannedTooth, PlannedGearKind) {
+    let tooth = PlannedTooth {
+        undercut: PlannedUndercut::Allowed,
+        tip_cut: of("cut"),
+        ..tooth()
+    };
+    let [sun_teeth, planet_teeth] = teeth.map(number);
+    let train = PlannedTrain {
+        sun_teeth,
+        planet_teeth,
+        planets: number(3.),
+        sun_shift: of("sun_aside"),
+        planet_shift: number(0.),
+        gives_way: GivesWay::RingTips,
+    };
+    let member = PlannedTrainMember::Ring { rim: mm(3.) };
+    (tooth, PlannedGearKind::Planetary { train, member })
+}
+
+fn assert_ring(teeth: [f64; 2], [cut, aside]: [f64; 2], edits: &[(&str, &[f64])]) {
+    let (tooth, kind) = ring(teeth);
+    let own = sizes(&[
+        ("play", mm(0.1)),
+        ("cut", number(cut)),
+        ("sun_aside", number(aside)),
+    ]);
+    let model = part(geared(PlannedPlane::xy(), tooth, kind), vec![], own);
+    assert_gear(&format!("ring with {cut} off"), &model, edits);
+}
+
+#[test]
+fn ring_tips_are_cut_as_asked_or_as_the_planets_need() {
+    // the planets need 0.49 modules, unless the ring has lost 0.21 or more already
+    let cuts: &[f64] = &[0., 0.1, 0.18, 0.25, 0.4, 0.6];
+    for cut in [0., 0.3, 0.6] {
+        assert_ring([15., 12.], [cut, 0.], &[("cut", cuts), ("size", &[1.5])]);
+    }
+}
+
+#[test]
+fn ring_tips_give_way_once_a_shift_makes_them_press() {
+    // the planets need 0.12 modules, and 0.06 beside a sun that is shifted by 0.2
+    for aside in [0., 0.2] {
+        let edits: &[(&str, &[f64])] = &[("sun_aside", &[0., 0.2]), ("cut", &[0., 0.09, 0.3])];
+        assert_ring([18., 18.], [0.09, aside], edits);
+    }
+}
