@@ -52,39 +52,37 @@
     <div>
       <div class="gen-intro">
         <h1>Cabinet pull drill guide<span>.</span></h1>
-        <p>Drill the holes for every knob or pull in the same place. The lip hooks over the edge of a drawer or door, and the notches line up with your center line.</p>
+        <p>Drill matching holes for every knob and pull. The lip hooks over the drawer or door edge, and the notches line up with your center line.</p>
       </div>
     </div>
 
     <form id="controls" class="gen-controls" novalidate autocomplete="off">
-      <fieldset class="gen-card">
+      <fieldset class="gen-card dg-pattern">
         <legend class="is-spoken">Hole pattern</legend>
-        <div class="gen-head">
-          <h2>Hole pattern</h2>
-          <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
-            <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
-            <label><input type="radio" name="unit" value="in"><span>in</span></label>
-          </div>
-        </div>
         <div class="dg-group">
-          <span id="pulls-label" class="gen-field-name">Hole spacing, center to center</span>
-          <div id="pulls" class="dg-chips" role="radiogroup" aria-labelledby="pulls-label"></div>
-          <p id="pulls-note" class="gen-note" hidden>These are metric pulls with their usual inch names. For an exact inch size, choose Custom.</p>
+          <div class="dg-label">
+            <span id="pulls-label" class="dg-name">Hole spacing</span>
+            <span class="dg-cue">center to center</span>
+            <div class="gen-segments is-units dg-quiet" role="radiogroup" aria-label="Units">
+              <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
+              <label><input type="radio" name="unit" value="in"><span>in</span></label>
+            </div>
+          </div>
+          <div id="pulls" class="dg-strip" role="radiogroup" aria-labelledby="pulls-label"></div>
+          <p id="pulls-note" class="gen-note" hidden>For 64, 96, 128, 160 and 192 mm pulls. Use Custom for exact inches.</p>
           <div id="custom-spacing" class="dg-size" hidden>
             <span class="gen-unit"><input id="spacing" type="text" autocomplete="off" spellcheck="false" aria-label="Custom hole spacing" aria-describedby="spacing-note"><i></i></span>
             <p id="spacing-note" class="gen-note"></p>
           </div>
         </div>
         <div class="dg-group">
-          <label class="gen-field-name" for="offset">Edge offset</label>
-          <div class="dg-size">
-            <span class="gen-unit"><input id="offset" type="text" autocomplete="off" spellcheck="false" aria-describedby="offset-note"><i></i></span>
-            <p id="offset-note" class="gen-note"></p>
-          </div>
+          <label class="dg-name" for="offset">Edge offset</label>
+          <span class="gen-unit"><input id="offset" type="text" autocomplete="off" spellcheck="false" aria-describedby="offset-note"><i></i></span>
+          <p id="offset-note" class="gen-note">Edge to hole center</p>
         </div>
         <div class="dg-group">
-          <span id="drills-label" class="gen-field-name">Drill bit</span>
-          <div id="drills" class="dg-chips" role="radiogroup" aria-labelledby="drills-label"></div>
+          <span id="drills-label" class="dg-name">Drill bit</span>
+          <div id="drills" class="dg-strip" role="radiogroup" aria-labelledby="drills-label" aria-describedby="drill-note"></div>
           <div id="custom-drill" class="dg-size" hidden>
             <span class="gen-unit"><input id="drill" type="text" autocomplete="off" spellcheck="false" aria-label="Custom drill bit" aria-describedby="drill-range"><i></i></span>
             <p id="drill-range" class="gen-note"></p>
@@ -93,18 +91,15 @@
         </div>
       </fieldset>
 
-      <fieldset class="gen-card">
-        <legend class="is-spoken">Printer bed</legend>
-        <div class="gen-head dg-bed">
-          <h2>Printer bed</h2>
-          <div class="gen-segments" role="radiogroup" aria-label="Printer bed">
-            <label><input type="radio" name="bed" value="256"><span>256 mm</span></label>
-            <label><input type="radio" name="bed" value="180"><span>180 mm</span></label>
-          </div>
+      <div class="dg-row dg-bed">
+        <span id="bed-label" class="dg-name">Printer bed</span>
+        <div class="gen-segments dg-quiet" role="radiogroup" aria-labelledby="bed-label">
+          <label><input type="radio" name="bed" value="256"><span>256 mm</span></label>
+          <label><input type="radio" name="bed" value="180"><span>180 mm</span></label>
         </div>
-      </fieldset>
+      </div>
 
-      <details id="more" class="gen-card gen-more is-late">
+      <details id="more" class="gen-more dg-row is-late">
         <summary>Guide dimensions <small id="more-note"></small></summary>
         <div class="gen-more-body">
           <div class="gen-fields three">
@@ -134,7 +129,7 @@
       <div class="gen-views">
         <div class="gen-tabs-row">
           <div class="tabs" role="tablist" aria-label="Views">
-            <button type="button" role="tab" id="plan-tab" class="only-narrow" aria-controls="plan-panel" data-view="plan">Diagram</button>
+            <button type="button" role="tab" id="plan-tab" aria-controls="plan-panel" data-view="plan">Diagram</button>
             <button type="button" role="tab" id="model-tab" aria-controls="model-panel" data-view="model">3D</button>
             <button type="button" role="tab" id="checks-tab" aria-controls="checks-panel" data-view="checks">Checks</button>
             <button type="button" role="tab" id="code-tab" aria-controls="code-panel" data-view="code">Code</button>
@@ -168,14 +163,14 @@
     </section>
   </div>
 
-  <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="gen-dock-go">View diagram</span></a>
+  <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="gen-dock-go">View diagram <span id="dock-arrow" aria-hidden="true">↓</span></span></a>
 
   <section class="gen-guide" aria-labelledby="guide-heading">
     <h2 id="guide-heading">Print and use</h2>
     <div class="gen-guide-grid">
       <div><h3>Print</h3><p>Print it as it comes, plate down and without supports. PLA or PETG works. Use four or more walls so the plastic around the holes is solid.</p></div>
       <div><h3>Line up</h3><p>Draw a center line on the wood, longer than the guide. Hook the lip over the edge, line up the bottom notch with the line, and clamp the guide. On a door, hook it over the side edge away from the hinges.</p></div>
-      <div><h3>Drill</h3><p>Try it on scrap wood first, and clamp scrap behind the hole to prevent splinters. Go slowly and keep the bit square. A printed hole wears with use, so for many holes fit steel drill bushings: choose Custom and enter their outside diameter less 0.3 mm.</p></div>
+      <div><h3>Drill</h3><p>Try it on scrap wood first, and clamp scrap behind the hole to prevent splinters. Go slowly and keep the bit square. A printed hole wears with use, so for many holes fit steel drill bushings: choose Custom and enter their outside diameter less 0.3 mm (0.012 in).</p></div>
     </div>
   </section>
 </main>

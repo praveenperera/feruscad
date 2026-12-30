@@ -40,15 +40,16 @@ export const FIELDS = {
   lipThickness: { id: "lip-thickness", label: "Lip thickness", min: 3, max: 8, start: { mm: "4", in: "0.16" } },
 };
 
+/** `label` is what the button shows, and `name` is what a screen reader says */
 export const PULLS = [
-  { id: "knob", label: { mm: "Knob", in: "Knob" }, detail: { mm: "1 hole", in: "1 hole" } },
+  { id: "knob", label: { mm: "Knob", in: "Knob" }, name: { mm: "Knob, 1 hole", in: "Knob, 1 hole" } },
   ...[[64, "2-1/2"], [96, "3-3/4"], [128, "5"], [160, "6-5/16"], [192, "7-9/16"]].map(([size, trade]) => ({
     id: String(size),
     spacing: units(size),
-    label: { mm: `${size} mm`, in: `${trade} in` },
-    detail: { mm: `${trade} in`, in: `${size} mm` },
+    label: { mm: String(size), in: trade },
+    name: { mm: `${size} mm`, in: `${trade} in, ${size} mm pull` },
   })),
-  { id: "custom", label: { mm: "Custom", in: "Custom" }, detail: { mm: "your size", in: "your size" } },
+  { id: "custom", label: { mm: "Custom", in: "Custom" }, name: { mm: "Custom", in: "Custom" } },
 ];
 const DEFAULT_PULL = "96";
 

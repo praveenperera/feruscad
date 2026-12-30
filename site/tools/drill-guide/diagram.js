@@ -9,7 +9,7 @@ const TITLE = 22;
 /** The board in the side view, and how far it goes on below the guide */
 const BOARD = units(19);
 const BOARD_BELOW = units(9);
-const LARGEST_SCALE = 3.2 / 100;
+const LARGEST_SCALE = 3.8 / 100;
 /** Views stand side by side from this width on, and one above the other below it */
 const SIDE_BY_SIDE = 520;
 

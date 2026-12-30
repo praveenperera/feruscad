@@ -1,6 +1,4 @@
-import { mm } from "./config.js";
-
-const rounded = (value) => String(Math.round(value * 100) / 100);
+import { mm, sizeText, units } from "./config.js";
 
 function readLines(text) {
   return text.split("\n").flatMap((line) => {
@@ -19,7 +17,7 @@ function inWords({ kind, detail }) {
 }
 
 /** What the checks of a build found: first what is wrong, then what was measured */
-export function readChecks(summary, plan) {
+export function readChecks(summary, plan, unit) {
   const lines = readLines(summary.check_text ?? "");
   const holds = (kind) => {
     const own = lines.filter((line) => line.kind === kind);
@@ -41,7 +39,7 @@ export function readChecks(summary, plan) {
   const [part] = summary.parts ?? [];
   const measures = part
     ? [
-      { title: "Guide", size: `${part.bounds_mm.map(rounded).join(" × ")} mm` },
+      { title: "Guide", size: `${part.bounds_mm.map((own) => sizeText(units(own), unit)).join(" × ")} ${unit}` },
       { title: "Volume", size: `${Math.round(part.volume_mm3 / 1000)} cm³ if solid` },
     ]
     : [];

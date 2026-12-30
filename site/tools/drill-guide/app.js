@@ -6,7 +6,7 @@ import {
 } from "./config.js";
 import { drawDiagram } from "./diagram.js";
 import { fcadSource } from "./fcad.js";
-import { HOLE_CLEARANCE, fileName, planGuide } from "./guide.js";
+import { fileName, planGuide } from "./guide.js";
 
 const BUILD_DELAY_MS = 120;
 const PROGRESS_DELAY_MS = 320;
@@ -29,13 +29,10 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-function chip(name, value, label, detail) {
+function choice(group, value, label, name = label) {
   const own = document.createElement("label");
-  const input = Object.assign(document.createElement("input"), { type: "radio", name, value });
-  const words = document.createElement("span");
-  words.textContent = label;
-  if (detail) words.append(Object.assign(document.createElement("small"), { textContent: detail }));
-  own.append(input, words);
+  const input = Object.assign(document.createElement("input"), { type: "radio", name: group, value, ariaLabel: name });
+  own.append(input, Object.assign(document.createElement("span"), { textContent: label }));
   return own;
 }
 
@@ -47,10 +44,10 @@ function drillChoice() {
   return DRILLS[unit].find((text) => readLength(text, unit) === length) ?? "custom";
 }
 
-function drawChips() {
+function drawPresets() {
   const { unit } = form;
-  byId("pulls").replaceChildren(...PULLS.map((own) => chip("pull", own.id, own.label[unit], own.detail[unit])));
-  byId("drills").replaceChildren(...DRILLS[unit].map((text) => chip("drill", text, `${text} ${unit}`)), chip("drill", "custom", "Custom"));
+  byId("pulls").replaceChildren(...PULLS.map((own) => choice("pull", own.id, own.label[unit], own.name[unit])));
+  byId("drills").replaceChildren(...DRILLS[unit].map((text) => choice("drill", text, text, `${text} ${unit}`)), choice("drill", "custom", "Custom"));
 }
 
 function drawChoices() {
@@ -70,14 +67,13 @@ function drawUnit() {
   for (const words of document.querySelectorAll(".gen-unit i")) words.textContent = unit;
   // a fraction needs the slash, which a phone leaves out of its number keys
   for (const { id } of Object.values(FIELDS)) byId(id).inputMode = unit === "mm" ? "decimal" : "text";
-  byId("spacing-note").textContent = `${rangeText(FIELDS.spacing, unit)}. ${unit === "mm" ? "A 3 in pull is 76.2 mm." : "Fractions such as 3-1/2 work."}`;
+  byId("spacing-note").textContent = `${rangeText(FIELDS.spacing, unit)}. ${unit === "mm" ? "3 in is 76.2 mm." : "Fractions such as 3-1/2 work."}`;
   byId("pulls-note").hidden = unit === "mm";
-  byId("offset-note").textContent = "From the top or side edge to the center of the holes";
   byId("drill-range").textContent = rangeText(FIELDS.drill, unit);
 }
 
 function drawForm() {
-  drawChips();
+  drawPresets();
   drawUnit();
   drawTexts();
   drawChoices();
@@ -226,7 +222,7 @@ async function runBuild(source, ownPlan, bedMm, bedKey) {
     });
     if (own !== request) return;
     if (result.ok) accept(result, source, viewerHtml, ownPlan, bedKey);
-    else fail(readChecks(result.summary, ownPlan).problems, result.summary.check_text);
+    else fail(readChecks(result.summary, ownPlan, form.unit).problems, result.summary.check_text);
   } catch (error) {
     if (error instanceof SupersededError || own !== request) return;
     fail([publicError(error)], "");
@@ -312,7 +308,7 @@ function drawFit() {
 function drawPlan() {
   const { clientWidth: width } = byId("plan");
   if (!plan || width === 0) return;
-  const height = wide.matches ? Math.min(400, Math.max(250, innerHeight * 0.36)) : 520;
+  const height = wide.matches ? byId("plan").clientHeight : 520;
   drawDiagram(byId("plan"), plan, form.unit, { width, height });
 }
 
@@ -322,7 +318,7 @@ function drawChecks() {
   const isOwn = build.kind === "ready" || (build.kind === "building" && byId("results").dataset.busy !== "true");
   const found = build.kind === "failed"
     ? { problems: build.messages, warnings: [], facts: [], measures: [] }
-    : isOwn && checked ? readChecks(checked.summary, checked.plan) : null;
+    : isOwn && checked ? readChecks(checked.summary, checked.plan, form.unit) : null;
   const log = build.kind === "failed" ? build.log : checked?.summary.check_text;
   const tab = byId("checks-tab");
   if (found?.problems.length || found?.warnings.length) tab.dataset.alert = "true";
@@ -406,23 +402,19 @@ function update() {
   if (["thickness", "lipDepth", "lipThickness"].some((key) => bad.has(FIELDS[key].id))) byId("more").open = true;
   if (plan) {
     drawPlan();
-    setText(byId("drill-note"), `The printed hole is ${lengthText(plan.hole, unit)} wide, ${lengthText(HOLE_CLEARANCE, unit)} more than the bit, so the bit can turn.`);
+    setText(byId("drill-note"), `Hole prints at ${lengthText(plan.hole, unit)} for clearance`);
     setText(byId("more-note"), `${lengthText(plan.thickness, unit)} thick, ${lengthText(plan.lipDepth, unit)} lip`);
   }
   byId("plan-panel").dataset.stale = String(!plan);
   startBuild();
 }
 
-/* ---- tabs. A narrow window has a tab for the diagram, which a wide one shows all the time */
-
-let view = "plan";
+/* ---- tabs */
 
 function selectView(next) {
-  view = next;
-  const shown = wide.matches && next === "plan" ? "model" : next;
-  byId("results").dataset.view = shown;
+  byId("results").dataset.view = next;
   for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
-    const isShown = tab.dataset.view === shown;
+    const isShown = tab.dataset.view === next;
     tab.setAttribute("aria-selected", String(isShown));
     tab.tabIndex = isShown ? 0 : -1;
   }
@@ -471,8 +463,7 @@ for (const tab of tabs) {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (!step) return;
     event.preventDefault();
-    const usable = tabs.filter((own) => own.offsetParent !== null);
-    const next = usable[(usable.indexOf(tab) + step + usable.length) % usable.length];
+    const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
     selectView(next.dataset.view);
     next.focus();
   });
@@ -504,15 +495,18 @@ byId("dock").addEventListener("click", (event) => {
   byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 });
 new IntersectionObserver(([seen]) => { byId("dock").hidden = seen.isIntersecting; }).observe(byId("results"));
+// with everything above the window counted as seen, only results further down are not
+new IntersectionObserver(([seen]) => {
+  byId("dock-arrow").textContent = seen.isIntersecting ? "↑" : "↓";
+}, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
 
-wide.addEventListener("change", () => {
-  selectView(view);
-  drawPlan();
-});
-let planWidth = 0;
-new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width === planWidth) return;
-  planWidth = entry.contentRect.width;
+wide.addEventListener("change", drawPlan);
+let planRoom = "";
+new ResizeObserver(([{ contentRect: { width, height } }]) => {
+  // on a narrow window the drawing sets its own height
+  const room = wide.matches ? `${width} ${height}` : String(width);
+  if (room === planRoom) return;
+  planRoom = room;
   drawPlan();
 }).observe(byId("plan"));
 document.fonts.ready.then(drawPlan);

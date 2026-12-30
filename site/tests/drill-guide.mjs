@@ -193,7 +193,7 @@ for (const [label, changes] of CASES) {
   if (!engine) continue;
   const { summary, threemfBytes } = buildInEngine(source, label, plan.bed);
   assert.equal(assertHoles(modelOf(threemfBytes), plan, label), changes.pull === "knob" ? 1 : 2);
-  const checks = readChecks(summary, plan);
+  const checks = readChecks(summary, plan, "mm");
   assert.deepEqual([checks.problems, checks.warnings, checks.facts.length], [[], [], 5], label);
   assert.equal(checks.facts[0], `Fits a ${mm(plan.bed)} × ${mm(plan.bed)} mm bed${plan.placement === "diagonal" ? " when it lies diagonally" : ""}`);
 }
@@ -375,6 +375,14 @@ async function assertFrame(page, viewport, label) {
   }
 }
 
+/** The views share one place, so only the one of the selected tab shows */
+async function assertOneView(page, view, label) {
+  const shown = await page.locator(".gen-panel").evaluateAll((all) =>
+    all.filter((own) => getComputedStyle(own).visibility === "visible").map((own) => own.id));
+  assert.deepEqual(shown, [`${view}-panel`], `${label}: views on screen`);
+  assert.equal(await page.locator(".gen-tabs-row [aria-selected=true]").getAttribute("id"), `${view}-tab`, `${label}: selected tab`);
+}
+
 const pageChecks = [];
 const check = (name, run) => pageChecks.push({ name, run });
 
@@ -391,6 +399,7 @@ for (const viewport of VIEWPORTS) {
       assert.equal(await page.locator("#fit-word").textContent(), "Fits a 256 mm bed");
       assert.equal(await page.locator("#fit-size").textContent(), "117.3 × 52.65 × 24 mm");
       await assertDiagram(page, label);
+      await assertOneView(page, "plan", label);
       await assertFrame(page, viewport, label);
       if (engine) await settled(page);
       if (viewport.isPhone) {
@@ -401,12 +410,14 @@ for (const viewport of VIEWPORTS) {
       if (engine) {
         await page.click("#model-tab");
         await modelShown(page);
+        await assertOneView(page, "model", label);
         await page.locator("#model-view").scrollIntoViewIfNeeded();
         await page.waitForTimeout(400);
         assert.ok(await colorsInModel(page) > 12, `${label}: the 3D view shows a model`);
         if (viewport.isPhone) await page.locator("#fit").evaluate((own) => own.scrollIntoView());
         await shot(page, "3d");
         await page.click("#checks-tab");
+        await assertOneView(page, "checks", label);
         assert.equal(await page.locator(".check-badge").textContent(), "All checks passed");
         assert.match(await page.locator("#checks").innerText(), /117\.3 × 52\.65 × 24 mm/);
         await page.click("#check-details summary");
@@ -415,8 +426,9 @@ for (const viewport of VIEWPORTS) {
         await page.click("#check-details summary");
         await shot(page, "checks");
         await page.click("#code-tab");
+        await assertOneView(page, "code", label);
         assert.match(await page.locator("#code").innerText(), /fn build\(\) -> Result<Design>/);
-        await page.click(viewport.width >= 1248 ? "#model-tab" : "#plan-tab");
+        await page.click("#plan-tab");
       }
       await openDimensions(page);
       await assertFrame(page, viewport, `${label} with all fields`);
@@ -496,14 +508,26 @@ check("edits, units and problems", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[0]);
   const problems = () => page.locator("#fit-problems li").allTextContents();
   const pressed = (name) => page.locator(`input[name="${name}"]:checked`).getAttribute("value");
+  const presets = (id) => page.locator(`#${id} label`).allTextContents();
+  const names = (id) => page.locator(`#${id} input`).evaluateAll((all) => all.map((own) => own.getAttribute("aria-label")));
+
+  assert.deepEqual(await presets("pulls"), ["Knob", "64", "96", "128", "160", "192", "Custom"]);
+  assert.deepEqual(await names("pulls"), ["Knob, 1 hole", "64 mm", "96 mm", "128 mm", "160 mm", "192 mm", "Custom"]);
+  assert.deepEqual(await presets("drills"), ["4", "4.5", "5", "5.5", "6", "Custom"]);
+  assert.equal(await page.locator("#drill-note").textContent(), "Hole prints at 5.3 mm for clearance");
+  assert.equal(await page.locator("#pulls-note").isVisible(), false);
 
   await choose(page, "unit", "in");
+  assert.deepEqual(await presets("pulls"), ["Knob", "2-1/2", "3-3/4", "5", "6-5/16", "7-9/16", "Custom"]);
+  assert.equal((await names("pulls"))[2], "3-3/4 in, 96 mm pull");
+  assert.deepEqual(await presets("drills"), ["5/32", "11/64", "3/16", "7/32", "1/4", "Custom"]);
+  assert.equal(await shownSize(page, "spacing"), "3.78 in", "a preset keeps its exact metric spacing");
   assert.equal(await page.inputValue("#offset"), "1-1/2");
   assert.equal(await pressed("drill"), "3/16");
   assert.deepEqual([await shownSize(page, "offset"), await shownSize(page, "drill")], ["1-1/2 in", "3/16 in"]);
   assert.equal(await page.locator("#fit-size").textContent(), "4.609 × 2.074 × 0.95 in");
-  assert.equal(await page.locator("#drill-note").textContent(), "The printed hole is 0.199 in wide, 0.012 in more than the bit, so the bit can turn.");
-  assert.equal(await page.locator("#pulls-note").isVisible(), true);
+  assert.equal(await page.locator("#drill-note").textContent(), "Hole prints at 0.199 in for clearance");
+  assert.equal(await page.locator("#pulls-note").innerText(), "For 64, 96, 128, 160 and 192 mm pulls. Use Custom for exact inches.");
   await page.fill("#offset", "2 1/4");
   assert.equal(await shownSize(page, "offset"), "2-1/4 in");
   await choose(page, "unit", "mm");
@@ -577,6 +601,7 @@ if (engine) check("files of every preset", async () => {
   await page.reload();
   await choose(page, "unit", "in");
   await assertFilesMatch(page, { unit: "in" }, "pull-drill-guide-96mm-offset-38.1mm");
+  assert.equal(await page.locator(".check-part-dims").first().textContent(), await page.locator("#fit-size").textContent());
   // many edits in a row end with the files of the last one
   for (const offset of ["2", "2.1", "2.2", "2.25"]) {
     await page.fill("#offset", offset);
@@ -615,6 +640,11 @@ check("dock and tabs", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[2]);
   await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Fits a 256 mm bed/);
+  assert.equal(await page.locator("#dock-arrow").textContent(), "↓", "the diagram is further down");
+  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
+  await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.waitForSelector("#dock:not([hidden])");
   await page.click("#dock");
   await page.waitForSelector("#dock[hidden]", { state: "attached" });
   await page.locator("#plan-tab").focus();
