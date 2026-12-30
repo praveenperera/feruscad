@@ -1,0 +1,65 @@
+W3B-5: curves, arc-through, sweep-between, split and seam in the shared IR
+
+WHAT CHANGED
+- files: SurfaceSolid::Curved(CurvedSolid) with curved outlines (line, 3-point arc,
+  tangent arc, cubic Bezier, round), composite wires, sweeps between stations, wire
+  lofts, control rings, thread ridges, tool lists, finishes of edges in a box, and
+  split parts. Printer rules FirstLayer and BedRoom, and Parameters::pieces.
+- project: .fcadproj text for all of it. Malformed structures fail on load.
+- lang: lowering for the above, `match` on Result, `if x { None } else { Some(..) }`,
+  even seams from printer.pieces_for, and list tools.
+- New code is in the three curves_split.rs modules and the three new test files.
+
+COMPLETE NOW (whole models 65 -> 74 of 94, part selections 46 -> 58 of 191)
+- models: duct, channel, bassinet, calibration, ladder/bike-fender, ladder/screw-jar
+- examples: duct, channel, bassinet
+- Revolved, extruded and shelled .curve() and .arc(through:) profiles.
+- Compared with baseline.md, 31 rows changed. All are gains.
+- vase, picture-vase and scale-ring are still not Complete. They also need textures,
+  inlays and whole_skin_at. The outlines of vase and picture-vase are tested without
+  their decoration.
+
+CHECKS
+- cargo fmt, git diff --check, cargo check of feruscad, exchange and cli: pass.
+- ir_schema_curves_split 13, ir_incremental_rebuild 10, curves_split_project 8,
+  ir_w3b_curves_split_diff 16: all pass.
+- All other files and project suites: pass.
+- CLIPPY FAILS as written, on crates/files/src/fcstd/read.rs:471
+  (clippy::collapsible_match, stable 1.100.1). That file is the same as on master and
+  is not in this lane. With only that lint allowed on the command line, all three
+  crates pass with -D warnings.
+
+LANG TESTS THAT FAIL
+These files are not in this lane, so they are unchanged.
+- Fail on origin/master as well:
+    ir_switches_diff::an_unknown_tuple_value_belongs_to_its_readers
+    ir_w2e_advanced_diff::unrepresentable_options_and_list_members_are_reported
+    ir_w2f_wave2e_diff::unsupported_options_and_trailing_steps_are_reported
+- Pass on master, and expect a loss that is gone now:
+    ir_w2c_profiles2d_diff::unsupported_curve_is_not_a_line   (.curve())
+    ir_w2c_profiles2d_diff::channel_sector                    (channel)
+    ir_w2c_shapes_mech_diff::unsupported_real_constructions_are_disclosed (bike-fender)
+    ir_w2h_corpus_diff::changing_section_counts_keep_the_omission (screw-jar)
+    ir_w2i_sweep2_diff::unsupported_options_disclose_loss     (left-hand thread_ridge)
+- ir_completeness: baseline.md needs the 31 promoted rows.
+
+FOR THE INTEGRATION
+- proofs/history/stamps.txt is out of date for printer.rs, surfaces.rs and
+  mechanical.rs, and FILES in stamps.rs has no curves_split.rs. The anchors and
+  signatures for Kani are unchanged.
+- Hookups outside the listed files: files mechanical.rs, project text/surfaces.rs, and
+  lang parametric.rs, choices.rs, expand.rs, provenance.rs, shapes.rs, surfaces.rs.
+- Round trips of the lowered models are in the project tests, because feruscad-lang has
+  no dev-dependency on feruscad-project.
+
+EDGE CASES
+- The solid of a split part stays whole in the IR, as in Part::bodies(). It cuts no
+  pieces and no pins. Rebuilt::split gives the planes, joints and most_reach.
+- A split has at most 20 seams, as in the SDK. Only the whole solid of a part with one
+  body can have seams.
+- A model with a piece count needs a printer with a known bed. with_printer refuses
+  others.
+- Reported as losses: sweep_between with frame, twist or size, control weights, knots
+  and column ends, loft pulls and guides, joint gaps that are no fit class, turned
+  planes in listed seams, print turns of single pieces, seams(..), uneven seams, and
+  counts that depend on a rounding error.
