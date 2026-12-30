@@ -129,12 +129,8 @@ enum Source {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
-<<<<<<< HEAD
     Detail(Box<surface_detail::DetailText>),
-||||||| 746bd1126
-=======
     Freeform(Box<freeform_topo::EditText>),
->>>>>>> e3d7c33db
     AnyShell {
         open: Vec<FaceText>,
         thickness: FormulaText,
@@ -606,11 +602,7 @@ impl BodyRecipe {
             edits,
         })
     }
-    pub(super) fn decode(
-        self,
-        solid: Option<&Arc<Solid>>,
-        remaining: usize,
-    ) -> Read<Wave2EBody> {
+    pub(super) fn decode(self, solid: Option<&Arc<Solid>>, remaining: usize) -> Read<Wave2EBody> {
         let read_sampling = SamplingText::sampling;
         let value = self.source;
         let source = match value {

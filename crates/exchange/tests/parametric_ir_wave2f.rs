@@ -282,6 +282,8 @@ fn calibrated_choice_drives_editable_plate() {
     m.least_contact = Some(mm(3.).squared());
     m.most_reach = Some(mm(6.));
     m.body_gap = Some(mm(1.));
+    m.least_width = Some(mm(0.4));
+    m.auto_relief = true;
     let mut lid = plate();
     if let FirstWork::Pad { on, .. } = &mut lid {
         *on = PlannedPlane::xy_offset(Formula::of(&key("thickness")) + Formula::of(&key("gap")));
@@ -357,6 +359,8 @@ fn calibrated_choice_drives_editable_plate() {
                 "least_contact",
                 "most_reach",
                 "body_gap",
+                "least_width",
+                "auto_relief",
             ] {
                 assert!(rules.contains(field));
             }

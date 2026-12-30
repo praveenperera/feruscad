@@ -1,3 +1,5 @@
+#[path = "freeform_topo.rs"]
+pub mod freeform_topo;
 #[path = "joinery.rs"]
 pub mod joinery;
 #[path = "surface_detail.rs"]
@@ -351,6 +353,10 @@ pub fn edit_and_replay(kind: OperationKind) {
     }
     if surface_detail::KINDS.contains(&kind) {
         surface_detail::replay(kind, Clone::clone);
+        return;
+    }
+    if freeform_topo::KINDS.contains(&kind) {
+        freeform_topo::replay(kind, Clone::clone);
         return;
     }
     if WAVE_H.contains(&kind) {

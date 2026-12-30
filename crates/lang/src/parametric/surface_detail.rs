@@ -159,7 +159,7 @@ impl Node {
                     place: if is_along {
                         InlayPlace::Along(made.projection(5)?)
                     } else {
-                        InlayPlace::On(on(names)?)
+                        InlayPlace::On(Box::new(on(names)?))
                     },
                     depth: made.arg(3)?.length()?,
                     hold: match made.arg(4) {

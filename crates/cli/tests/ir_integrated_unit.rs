@@ -105,7 +105,6 @@ fn main() {
         sdk_patterns();
         sdk_profiles();
         sdk_shapes();
-        partial_corpus();
         range_check_is_invalidated();
         snap_cover_is_complete_with_live_clearance();
         explicit_omission_survives_edits_and_reopen();
@@ -682,50 +681,24 @@ fn moved_and_printed_part() {
     assert_sdk_integrated_roundtrip(make(cases[0]), ["width", "turn", "lift"], &cases, make);
 }
 
-fn replay_fcad(path: &str, changes: Edits<'_>, retained: &[&str]) {
+fn replay_fcad(path: &str, changes: Edits<'_>) {
     let file = std::path::Path::new(env!("FERUSCAD_ROOT")).join(path);
     let source = Source::new(path, std::fs::read_to_string(file).unwrap());
-    let capture = lower(&source, key("design")).unwrap().into_complete();
-    let model = if retained.is_empty() {
-        capture.unwrap()
-    } else {
-        let partial = capture.unwrap_err();
-        assert!(
-            partial
-                .omissions()
-                .iter()
-                .any(|note| note.what == IntentKind::Requirements
-                    && note.outcome == Outcome::Unsupported)
-        );
-        let notes = partial.omissions().to_vec();
-        let model = partial.into_partial_model();
-        assert_eq!(model.transfers(), notes);
-        model
-    };
-    let notes = model.transfers().to_vec();
-    assert_eq!(notes.is_empty(), retained.is_empty());
+    let model = lower(&source, key("design"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert!(model.transfers().is_empty());
     let initial = nominal(model, &source);
     let after = edited(initial.model(), changes).rebuild().unwrap();
     for (built, edits) in [(&initial, &[][..]), (&after, changes)] {
         eprintln!("{path} {edits:?}");
-        assert_eq!(built.model().transfers(), notes);
+        assert!(built.model().transfers().is_empty());
         let fresh = match evaluate(&source, initial.model(), edits).take_result() {
             BuildOutcome::Design(design) => design,
             other => panic!("{path} {edits:?}: {other:?}"),
         };
-        if retained.is_empty() {
-            assert_geometry(built, &fresh);
-        } else {
-            assert_eq!(built.parts().len(), retained.len());
-            for &name in retained {
-                let part = fresh
-                    .parts()
-                    .iter()
-                    .find(|p| p.name().as_str() == name)
-                    .unwrap();
-                assert_part_geometry(built, part);
-            }
-        }
+        assert_geometry(built, &fresh);
         if path.ends_with("/mechanical.fcad") {
             let thick = built
                 .model()
@@ -770,7 +743,6 @@ fn wave_2c_fcad_features() {
         replay_fcad(
             &format!("crates/lang/tests/ir_completeness/{fixture}.fcad"),
             edits,
-            &[],
         );
     }
 }
@@ -787,17 +759,13 @@ fn wave_2c_corpus() {
         ("models/ladder/parts-tray.fcad", "columns", 4.),
         ("models/ladder/pipe-saddle.fcad", "pipe", 30.),
         ("models/ladder/scalloped-knob.fcad", "grooves", 6.),
+        ("models/ladder/screw-jar.fcad", "turns", 2.),
         ("models/ladder/wall-plate.fcad", "apart", 80.),
         ("site/demos/drawer-organizer/model.fcad", "cols", 4.),
         ("site/demos/phone-stand/model.fcad", "width", 84.),
     ] {
-        replay_fcad(path, &[(input, value)], &[]);
+        replay_fcad(path, &[(input, value)]);
     }
-}
-
-#[cfg_attr(test, test)]
-fn partial_corpus() {
-    replay_fcad("models/ladder/screw-jar.fcad", &[("turns", 2.0)], &["jar"]);
 }
 
 fn sdk_design(parts: Vec<Part>) -> Design {
@@ -1103,7 +1071,7 @@ fn wave_2f_and_2h_fcad_corpus() {
             ("models/ladder/lock-clamp.fcad", "handle", 65.),
             ("models/ladder/ball-mount.fcad", "stem", 36.),
         ] {
-            scope.spawn(move || replay_fcad(path, &[(input, value)], &[]));
+            scope.spawn(move || replay_fcad(path, &[(input, value)]));
         }
         let panel = include_str!("../../../models/ladder/lattice-panel.fcad")
             .replace("cells: Int = 4 in 2..=6", "cells: Int = 2 in 2..=3");

@@ -226,6 +226,8 @@ fn malformed_checks_do_not_open() {
         ("spaced", "/clearance_all/touching/0/0", json!("plug")),
         ("spaced", "/clearance_all/touching/0", json!(["lid", "lid"])),
         ("spaced", "/clearance_all/touching/0", json!(["lid"])),
+        // the key is no part
+        ("spaced", "/clearance_all/tools/0/name", json!("lid")),
         // angles are no lengths
         (
             "spaced",

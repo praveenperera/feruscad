@@ -67,6 +67,8 @@ pub(super) enum AssemblyText {
     Fastener(Box<InstallText>),
     ClearanceAll {
         members: Vec<Name>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<BodyText>,
         least: FormulaText,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         touching: Vec<[Name; 2]>,
@@ -319,10 +321,12 @@ impl AssemblyText {
             AssemblyCheck::Fastener(own) => Self::Fastener(Box::new(InstallText::of(own)?)),
             AssemblyCheck::ClearanceAll {
                 members,
+                tools,
                 least,
                 touching,
             } => Self::ClearanceAll {
                 members: names(members),
+                tools: each(tools, tool_text)?,
                 least: FormulaText::of(least)?,
                 touching: names_of_pairs(touching),
             },
@@ -406,10 +410,12 @@ impl AssemblyText {
             Self::Fastener(own) => AssemblyCheck::Fastener(Box::new(own.install()?)),
             Self::ClearanceAll {
                 members,
+                tools,
                 least,
                 touching,
             } => AssemblyCheck::ClearanceAll {
                 members: keys(members),
+                tools: each(tools, tool)?,
                 least: least.formula()?,
                 touching: pairs_of_keys(touching),
             },

@@ -172,13 +172,29 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn edges_beside_flat_faces_and_left_handed_ridges() {
+    compare(
+        r#"//! Rims and ridges
+/// Height
+input h: Length = 8mm in 6mm..=12mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 20mm, height: 15mm)?.extrude(h)?
+    design(parts: [
+        part("rims", stock.chamfer(edges().beside(faces().flat()), size: 1mm)?)?,
+        part("ridge", thread_ridge(radius: 8mm, pitch: 3mm, height: h, hand: .Left)?)?,
+    ])
+}"#,
+        "h",
+        9.,
+    );
+}
+
+#[test]
 fn unrepresentable_options_and_list_members_are_reported() {
     for expression in [
         "stock.fillet(edges().along(Z).closed(), radius: 1mm)?",
-        "stock.chamfer(edges().beside(faces().flat()), size: 1mm)?",
         "stock.shell_around(open: faces().flat().facing(Z), wall: 1mm)?",
         "circle(radius: 3mm)?.sweep(line, wall: .Inside(1mm))?",
-        "thread_ridge(radius: 8mm, pitch: 3mm, height: 6mm, hand: .Left)?",
         "join_all([stock].concat([circle(radius: 3mm)?.sweep(line, frame: .Bending)?]))?",
     ] {
         let source = Source::new(

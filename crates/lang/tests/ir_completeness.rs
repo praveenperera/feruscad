@@ -14,12 +14,12 @@ use std::path::Path;
 
 use feruscad::{ConstructionClass, Design, Part, Point3, PointIn, Printer, mm};
 use feruscad_files::parametric::{
-    FirstWork, Formula, IntentKind, Key, ModelError, Operand, Outcome, ParametricModel, Rebuilt,
-    Status, StepOrigin, Transfer, Work,
+    FirstWork, Formula, IntentKind, Key, ModelError, Operand, Origin, Outcome, ParametricModel,
+    Rebuilt, Status, StepOrigin, Transfer, Work,
 };
 use feruscad_lang::{
     BuildOutcome, FileName, Job, capture,
-    parametric::{Capture, Error, lower, lower_part, part_key},
+    parametric::{Capture, Error, lower_part_with_context, lower_with_context, part_key},
     source::{Source, Span},
 };
 use feruscad_units::Quantity;
@@ -32,17 +32,29 @@ fn root() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-fn evaluate(source: &Source, sizes: &[(String, String)]) -> Design {
+fn beside(source: &Source) -> impl Fn(FileName<'_>) -> std::io::Result<Vec<u8>> {
     let path = root().join(source.name());
+    move |file| match file {
+        FileName::OfModel(name) => std::fs::read(path.parent().unwrap().join(name)),
+        FileName::OfCaller(_) => panic!("no file overrides in the baseline"),
+    }
+}
+
+fn lower(source: &Source, name: Key) -> Result<Capture, Error> {
+    lower_with_context(source, name, &Printer::unmeasured(), &beside(source))
+}
+
+fn lower_part(source: &Source, name: Key, part: Key) -> Result<Capture, Error> {
+    lower_part_with_context(source, name, part, &Printer::unmeasured(), &beside(source))
+}
+
+fn evaluate(source: &Source, sizes: &[(String, String)]) -> Design {
     let mut outcome = capture::run(&Job {
         source,
         sizes,
         printer: Printer::unmeasured(),
         limits: Default::default(),
-        read: &|file| match file {
-            FileName::OfModel(name) => std::fs::read(path.parent().unwrap().join(name)),
-            FileName::OfCaller(_) => panic!("no file overrides in the baseline"),
-        },
+        read: &beside(source),
     })
     .unwrap_or_else(|errors| panic!("{}: {errors:?}", source.name()));
     match outcome.take_result() {
@@ -193,12 +205,22 @@ struct Omission {
     kind: IntentKind,
     outcome: Outcome,
     span: Option<Span>,
-    line: usize,
+    /// Finished faces from a file have no line
+    line: Option<usize>,
     text: String,
 }
 
 impl Omission {
     fn parse(source: &Source, transfer: &Transfer) -> Self {
+        if transfer.origin == Origin::Imported {
+            return Self {
+                kind: transfer.what,
+                outcome: transfer.outcome,
+                span: None,
+                line: None,
+                text: transfer.why.clone(),
+            };
+        }
         // lower exposes the line and verbatim fragment, without byte offsets
         let (line, text) = transfer
             .why
@@ -210,7 +232,7 @@ impl Omission {
                     source.name()
                 )
             });
-        let line = line.parse().unwrap();
+        let line: usize = line.parse().unwrap();
         let candidates: Vec<_> = source
             .text()
             .match_indices(text)
@@ -235,7 +257,7 @@ impl Omission {
             kind: transfer.what,
             outcome: transfer.outcome,
             span,
-            line,
+            line: Some(line),
             text: text.to_owned(),
         }
     }
@@ -412,7 +434,17 @@ fn measure(source: &Source, expected: &[Part], capture: Result<Capture, Error>) 
         },
         Ok(Capture::Partial(partial)) => {
             let notes = partial.omissions().to_vec();
-            let rebuilt = partial.into_partial_model().rebuild().unwrap();
+            let model = partial.into_partial_model();
+            if notes.iter().all(|note| note.origin == Origin::Imported) {
+                return match replay(&model, expected) {
+                    Replay::Editable(rebuilt) => {
+                        verify_edits(source, &rebuilt);
+                        Fidelity::PartialEditableIr(losses(&notes))
+                    }
+                    Replay::FixedOnly(_) => Fidelity::GenuineFixedOnly,
+                };
+            }
+            let rebuilt = model.rebuild().unwrap();
             compare_retained(source, expected, &rebuilt, &notes);
             Fidelity::PartialEditableIr(losses(&notes))
         }

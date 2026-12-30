@@ -1,12 +1,21 @@
 //! Inspect the authored plan before extrusion lowering. A failed stage must
 //! not hide later operations, secondary sections or nested tool histories.
 use super::{Origin, ParametricTarget, Transfer, omitted};
+use feruscad_files::parametric::freeform_topo::{
+    FeatureChange, FreeformBody, FreeformEdit, Planned,
+};
+use feruscad_files::parametric::joinery::{Change, Joinery};
+use feruscad_files::parametric::surface_detail::{
+    DetailSide, InlayPlace, PlannedDrawing, SkinSource, SurfaceDetail,
+};
 use feruscad_files::parametric::{
-    Depth, FirstWork, Formula, Key, Operand, Origin as Source, PatternLayout, PatternOp,
-    PlannedAdvancedOp as AdvancedOp, PlannedAdvancedShape as AdvancedShape, PlannedBody,
-    PlannedDrillHead, PlannedEdgeFilter, PlannedGear, PlannedGearKind, PlannedLoop,
-    PlannedMechanical, PlannedPart, PlannedProfile2d as Profile, PlannedShape as Shape,
-    PlannedShapeOp as Op, PlannedSketch, PlannedTooth, PlannedTrainMember, PlannedTransform, Work,
+    CurvedSolid, Depth, DrawnSolid, FaceWork, FirstWork, Formula, Key, Operand, Origin as Source,
+    PatternLayout, PatternOp, PlannedAdvancedOp as AdvancedOp,
+    PlannedAdvancedShape as AdvancedShape, PlannedBody, PlannedDrillHead, PlannedEdgeFilter,
+    PlannedGear, PlannedGearKind, PlannedLoop, PlannedMechanical, PlannedPart,
+    PlannedProfile2d as Profile, PlannedShape as Shape, PlannedShapeOp as Op, PlannedSketch,
+    PlannedSurface, PlannedTooth, PlannedTrainMember, PlannedTransform, SurfaceFinish,
+    SurfaceSolid, SweepOutline, Wave2EBody, Work,
 };
 use feruscad_kernel::GivesWay;
 
@@ -15,15 +24,14 @@ pub(crate) fn history_losses(part: &PlannedPart, target: ParametricTarget) -> Ve
     for body in part.bodies() {
         construction(body, target, &mut losses);
     }
-    wave_construction(part, target, &mut losses);
+    for (_, body) in part.recipes() {
+        recipe(body, target, &mut losses);
+    }
     losses
 }
 
 // The kernel recipe types expose public views through PlannedPart.
-fn wave_construction(part: &PlannedPart, target: ParametricTarget, losses: &mut Vec<Transfer>) {
-    let Some(body) = part.wave2e_body() else {
-        return;
-    };
+fn recipe(body: &Wave2EBody, target: ParametricTarget, losses: &mut Vec<Transfer>) {
     let mut first = Feature {
         key: &body.name,
         origin: Origin::Authored,
@@ -31,61 +39,38 @@ fn wave_construction(part: &PlannedPart, target: ParametricTarget, losses: &mut 
         losses,
     };
     let shape = &body.first;
-    let kind = if let Some((operand,)) = shape.as_stock() {
-        first.tool(operand);
-        "stock"
-    } else if let Some((_, _, profile)) = shape.as_rounded_pipe() {
-        first.sketch(profile);
-        "rounded_pipe"
-    } else if let Some((_, sketch, target, _)) = shape.as_extrude_to() {
-        first.sketch(sketch);
-        first.tool(target);
-        "extrude_to"
-    } else if let Some((left, right)) = shape.as_minkowski() {
-        first.tool(left);
-        first.tool(right);
-        "minkowski"
-    } else if shape.as_bar().is_some() {
-        "bar"
-    } else if shape.as_frame().is_some() {
-        "frame"
-    } else if let Some((sketch, _)) = shape.as_roof() {
-        first.sketch(sketch);
-        "roof"
-    } else if shape.as_gear_drive().is_some() {
-        "gear_drive"
-    } else if shape.as_step_drive().is_some() {
-        "step_drive"
-    } else if shape.as_planetary_gears().is_some() {
-        "planetary_gears"
-    } else if shape.as_polyhedron().is_some() {
-        "polyhedron"
-    } else if shape.as_point_hull().is_some() {
-        "point_hull"
-    } else if shape.as_relief().is_some() {
-        "relief"
-    } else if let Some((left, right, ..)) = shape.as_voxel_join() {
-        first.tool(left);
-        first.tool(right);
-        "voxel_join"
-    } else if let Some((base, tool, ..)) = shape.as_voxel_cut() {
-        first.tool(base);
-        first.tool(tool);
-        "voxel_cut"
-    } else if let Some((left, right, ..)) = shape.as_voxel_common() {
-        first.tool(left);
-        first.tool(right);
-        "voxel_common"
-    } else if let Some((base, ..)) = shape.as_lattice() {
-        first.tool(base);
-        "lattice"
-    } else if let Some((base, ..)) = shape.as_infill() {
-        first.tool(base);
-        "infill"
+    if let Some((solid,)) = shape.as_surface_solid() {
+        first.surface(solid, "shape");
+    } else if let Some((body,)) = shape.as_joinery() {
+        first.joinery(body, "shape");
+    } else if let Some((body,)) = shape.as_freeform() {
+        first.freeform(body);
     } else {
-        "unknown_kernel_shape"
-    };
-    first.kind("shape", kind);
+        if let Some((sketch, _)) = shape.as_roof() {
+            first.sketch(sketch);
+        } else if let Some((_, _, sketch)) = shape.as_rounded_pipe() {
+            first.sketch(sketch);
+        } else if let Some((_, sketch, end, _)) = shape.as_extrude_to() {
+            first.sketch(sketch);
+            first.tool(end);
+        }
+        let single = [
+            shape.as_stock().map(|(base,)| base),
+            shape.as_lattice().map(|(base, ..)| base),
+            shape.as_infill().map(|(base, ..)| base),
+        ];
+        let pairs = [
+            shape.as_minkowski(),
+            shape.as_voxel_join().map(|(a, b, _)| (a, b)),
+            shape.as_voxel_cut().map(|(a, b, _)| (a, b)),
+            shape.as_voxel_common().map(|(a, b, _)| (a, b)),
+        ];
+        let pairs = pairs.into_iter().flatten().flat_map(|(a, b)| [a, b]);
+        for tool in single.into_iter().flatten().chain(pairs) {
+            first.tool(tool);
+        }
+        first.kind("shape", shape.kind());
+    }
     for (key, op) in &body.then {
         let mut feature = Feature {
             key,
@@ -93,49 +78,36 @@ fn wave_construction(part: &PlannedPart, target: ParametricTarget, losses: &mut 
             target,
             losses,
         };
-        let kind = if op.as_split().is_some() {
-            "split"
-        } else if let Some((rounds,)) = op.as_fillet_each() {
+        if let Some((detail,)) = op.as_detail() {
+            feature.detail(detail);
+            continue;
+        }
+        if let Some((edit,)) = op.as_freeform_step() {
+            feature.kind(
+                "shape_operation",
+                match &**edit {
+                    FreeformEdit::Feature { change, .. } => match change {
+                        FeatureChange::Move { .. } => "move_feature",
+                        FeatureChange::Resize { .. } => "resize_feature",
+                        FeatureChange::Sharp {}
+                        | FeatureChange::Round { .. }
+                        | FeatureChange::Chamfer { .. } => "change_edge",
+                    },
+                    FreeformEdit::VoxelRepair { .. } => "voxel_repair",
+                },
+            );
+            continue;
+        }
+        if let Some((rounds,)) = op.as_fillet_each() {
             for (filters, _) in rounds {
                 feature.filters(filters);
             }
-            "fillet_each"
         } else if let Some((filter, _)) = op.as_varying_fillet() {
             feature.filters(filter);
-            "varying_fillet"
         } else if let Some((filter, ..)) = op.as_uneven_chamfer() {
             feature.filters(filter);
-            "uneven_chamfer"
-        } else if op.as_remove_faces().is_some() {
-            "remove_faces"
-        } else if op.as_raised().is_some() {
-            "raised"
-        } else if op.as_engraved().is_some() {
-            "engraved"
-        } else if op.as_pierced().is_some() {
-            "pierced"
-        } else if op.as_any_shell().is_some() {
-            "any_shell"
-        } else if op.as_any_hollow().is_some() {
-            "any_hollow"
-        } else if op.as_any_shell_around().is_some() {
-            "any_shell_around"
-        } else if op.as_any_offset().is_some() {
-            "any_offset"
-        } else if op.as_voxel_offset().is_some() {
-            "voxel_offset"
-        } else if op.as_voxel_shell().is_some() {
-            "voxel_shell"
-        } else if op.as_simplify().is_some() {
-            "simplify"
-        } else if op.as_fewer_triangles().is_some() {
-            "fewer_triangles"
-        } else if op.as_relief_cut().is_some() {
-            "relief_cut"
-        } else {
-            "unknown_kernel_operation"
-        };
-        feature.kind("shape_operation", kind);
+        }
+        feature.kind("shape_operation", op.kind());
     }
 }
 
@@ -207,6 +179,246 @@ impl Feature<'_> {
             origin: self.origin,
             ..omitted(self.key, property, reason).detail(detail)
         });
+    }
+
+    fn surface(&mut self, solid: &SurfaceSolid, category: &'static str) {
+        const INNER: &str = "shape_operand";
+        let kind = match solid {
+            SurfaceSolid::Stock(stock) => {
+                self.tool(stock);
+                "stock"
+            }
+            SurfaceSolid::Body(body) => return recipe(body, self.target, self.losses),
+            SurfaceSolid::Curved(curved) => match &**curved {
+                CurvedSolid::Revolve { .. } => "curved_revolve",
+                CurvedSolid::Extrude { .. } => "curved_extrude",
+                CurvedSolid::Sweep(sweep) => {
+                    for station in sweep.stations() {
+                        if let SweepOutline::Sketch(sketch) = &station.outline {
+                            self.sketch(sketch);
+                        }
+                    }
+                    "station_sweep"
+                }
+                CurvedSolid::Loft(_) => "wire_loft",
+                CurvedSolid::Controls(_) => "control_surface",
+                CurvedSolid::Ridge { .. } => "thread_ridge",
+                CurvedSolid::Tools(list) => {
+                    for solid in std::iter::once(list.base()).chain(list.tools()) {
+                        self.surface(solid, INNER);
+                    }
+                    "tool_list"
+                }
+                CurvedSolid::FinishWithin { base, .. } => {
+                    self.surface(base, INNER);
+                    "finish_within"
+                }
+                CurvedSolid::Split { whole, .. } => {
+                    self.surface(whole, INNER);
+                    "split_seams"
+                }
+            },
+            SurfaceSolid::Drawn(drawn) => match &**drawn {
+                DrawnSolid::Extrude { .. } => "drawing_extrude",
+                DrawnSolid::OnFace { base, work, .. } => {
+                    self.surface(base, INNER);
+                    match work {
+                        FaceWork::Raised(_) => "raised",
+                        FaceWork::Engraved(_) => "engraved",
+                        FaceWork::Pierced => "pierced",
+                    }
+                }
+                DrawnSolid::Punch { base, section, .. } => {
+                    self.surface(base, INNER);
+                    self.sketch(&section.sketch);
+                    "punch"
+                }
+                DrawnSolid::Drill { base, .. } => {
+                    self.surface(base, INNER);
+                    "drill"
+                }
+            },
+            SurfaceSolid::Split { base, .. } => {
+                self.surface(base, INNER);
+                "split"
+            }
+            SurfaceSolid::ExtrudeTo {
+                section, target, ..
+            } => {
+                self.sketch(&section.sketch);
+                self.surface(target, INNER);
+                "extrude_to"
+            }
+            SurfaceSolid::Sweep { section, .. } => {
+                self.sketch(&section.sketch);
+                "sweep"
+            }
+            SurfaceSolid::OpenShell { base, .. } => {
+                self.surface(base, INNER);
+                "open_shell"
+            }
+            SurfaceSolid::Blend { base, tool, .. } => {
+                self.surface(base, INNER);
+                self.surface(tool, INNER);
+                "blend"
+            }
+            SurfaceSolid::Moved { base, .. } => {
+                self.surface(base, INNER);
+                "move"
+            }
+            SurfaceSolid::Worm { .. } => "worm",
+            SurfaceSolid::Gear { .. } => "gear_drive",
+            SurfaceSolid::Bar { .. } => "bar",
+            SurfaceSolid::ShapedExtrude { section, .. } => {
+                self.sketch(&section.sketch);
+                "shaped_extrude"
+            }
+            SurfaceSolid::Surface { surface, .. } => {
+                if let PlannedSurface::Loft { sections, .. } = surface {
+                    for section in sections {
+                        self.sketch(&section.sketch);
+                    }
+                }
+                "free_surface"
+            }
+            SurfaceSolid::Boolean { base, tool, .. } => {
+                self.surface(base, INNER);
+                self.surface(tool, INNER);
+                "boolean"
+            }
+            SurfaceSolid::Pattern { base, seed, .. } => {
+                self.surface(base, INNER);
+                self.surface(seed, INNER);
+                "pattern"
+            }
+            SurfaceSolid::Finish { base, finish, .. } => {
+                self.surface(base, INNER);
+                match finish {
+                    SurfaceFinish::Fillet => "fillet",
+                    SurfaceFinish::Chamfer => "chamfer",
+                }
+            }
+            SurfaceSolid::Drill { base, .. } => {
+                self.surface(base, INNER);
+                "drill"
+            }
+        };
+        self.kind(category, kind);
+    }
+
+    fn joinery(&mut self, body: &Joinery, category: &'static str) {
+        const INNER: &str = "shape_operand";
+        let kind = match body {
+            Joinery::Stock(stock) => {
+                self.tool(stock);
+                "stock"
+            }
+            Joinery::Part { bodies, .. } => {
+                for (_, body) in bodies {
+                    self.joinery(body, INNER);
+                }
+                "part"
+            }
+            Joinery::Pin { stock, .. } => {
+                self.joinery(stock, INNER);
+                "pin"
+            }
+            Joinery::Lap { stock, .. } => {
+                self.joinery(stock, INNER);
+                "lap"
+            }
+            Joinery::Joint { changes, .. } => {
+                for change in changes {
+                    match change {
+                        Change::Join(body) | Change::Cut(body) => self.joinery(body, INNER),
+                        Change::Latch { .. } => self.kind(INNER, "latch"),
+                    }
+                }
+                "joint"
+            }
+            Joinery::Move { stock, .. } => {
+                self.joinery(stock, INNER);
+                "move"
+            }
+            Joinery::Boolean { base, tool, .. } => {
+                self.joinery(base, INNER);
+                self.joinery(tool, INNER);
+                "boolean"
+            }
+        };
+        self.kind(category, kind);
+    }
+
+    fn freeform(&mut self, body: &FreeformBody<Planned>) {
+        let (sketches, stocks) = body.sketches_and_stocks();
+        for sketch in sketches {
+            self.sketch(sketch);
+        }
+        for stock in stocks {
+            self.tool(stock);
+        }
+        let kind = match body {
+            FreeformBody::Stock { .. } => "stock",
+            FreeformBody::ShapedExtrude { .. } => "shaped_extrude",
+            FreeformBody::Surface { .. } => "free_surface",
+            FreeformBody::Implicit { .. } => "implicit",
+            FreeformBody::TrimFrame { .. } => "trim_frame",
+            FreeformBody::VoxelRepair { .. } => "voxel_repair",
+        };
+        self.kind("shape", kind);
+    }
+
+    fn detail(&mut self, detail: &SurfaceDetail) {
+        let kind = match detail {
+            SurfaceDetail::Drawn { side, .. } => match side {
+                DetailSide::Raised => "raised",
+                DetailSide::Engraved => "engraved",
+            },
+            SurfaceDetail::Pierced { .. } => "pierced",
+            SurfaceDetail::Along { side, .. } => match side {
+                DetailSide::Raised => "raised_along",
+                DetailSide::Engraved => "engraved_along",
+            },
+            SurfaceDetail::Grip { .. } => "grip",
+            SurfaceDetail::Texture { .. } => "texture",
+            SurfaceDetail::Inlay { .. } => "inlay",
+        };
+        let (drawing, on) = match detail {
+            SurfaceDetail::Drawn { drawing, on, .. } | SurfaceDetail::Pierced { drawing, on } => {
+                (Some(drawing), Some(on))
+            }
+            SurfaceDetail::Along { drawing, .. } => (Some(drawing), None),
+            SurfaceDetail::Grip { on, .. } | SurfaceDetail::Texture { on, .. } => (None, Some(on)),
+            SurfaceDetail::Inlay { drawing, place, .. } => (
+                Some(drawing),
+                match place {
+                    InlayPlace::On(on) => Some(&**on),
+                    InlayPlace::Along(_) => None,
+                },
+            ),
+        };
+        if let Some(drawing) = drawing {
+            self.drawing(drawing);
+        }
+        if let Some(SkinSource::Solid(solid)) = on.map(|on| &on.of) {
+            self.surface(solid, "shape_operand");
+        }
+        self.kind("shape_operation", kind);
+    }
+
+    fn drawing(&mut self, drawing: &PlannedDrawing) {
+        match drawing {
+            PlannedDrawing::Sketch(sketch) => self.sketch(sketch),
+            PlannedDrawing::Text(_) => {}
+            PlannedDrawing::Combined { drawings, .. } => {
+                for drawing in drawings {
+                    self.drawing(drawing);
+                }
+            }
+            PlannedDrawing::Moved { drawing, .. } | PlannedDrawing::Centered(drawing) => {
+                self.drawing(drawing)
+            }
+        }
     }
 
     // Keep the category codes consumed by existing clients alongside the

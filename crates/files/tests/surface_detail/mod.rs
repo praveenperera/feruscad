@@ -1,3 +1,4 @@
+use feruscad_files::parametric::surface_detail::PlannedDrawing;
 use feruscad_files::parametric::surface_detail::*;
 use feruscad_files::parametric::*;
 use feruscad_kernel::{TextAlign, v2};
@@ -248,7 +249,7 @@ pub fn model() -> ParametricModel {
             post(),
             vec![SurfaceDetail::Inlay {
                 drawing: rectangle(mm(6.), mm(5.)),
-                place: InlayPlace::On(front(SkinReach::Face)),
+                place: InlayPlace::On(Box::new(front(SkinReach::Face))),
                 depth: of("lip") * 1.5,
                 hold: InlayHold::Lip {
                     width: mm(0.4),

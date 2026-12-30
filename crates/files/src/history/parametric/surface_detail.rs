@@ -351,7 +351,7 @@ pub enum TextureSide {
 #[derive(Clone, Debug, PartialEq)]
 pub enum InlayPlace {
     /// On a skin.
-    On(PlannedSkin),
+    On(Box<PlannedSkin>),
     /// On a plane, from where it falls onto the part.
     Along(PlannedProjection),
 }
@@ -580,8 +580,8 @@ impl SurfaceDetail {
             Self::Drawn { on, .. }
             | Self::Pierced { on, .. }
             | Self::Grip { on, .. }
-            | Self::Texture { on, .. }
-            | Self::Inlay {
+            | Self::Texture { on, .. } => Some(on),
+            Self::Inlay {
                 place: InlayPlace::On(on),
                 ..
             } => Some(on),

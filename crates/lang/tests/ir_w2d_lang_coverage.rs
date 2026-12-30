@@ -286,7 +286,7 @@ fn sensor_enclosure() {
 }
 
 #[test]
-fn printer_dimensions_and_changing_branches_stay_unsupported() {
+fn printer_dimensions_and_changing_branches_are_kept() {
     let source = Source::new(
         "dynamic.fcad",
         r#"//! Dynamic inputs
@@ -303,18 +303,10 @@ fn build() -> Result<Design> {
     let Capture::Partial(p) = lower(&source, part_key("model").unwrap()).unwrap() else {
         panic!("expected losses")
     };
-    assert!(
-        !p.omissions().iter().any(|o| o.why.contains("printer.hole")),
-        "{:?}",
-        p.omissions()
-    );
-    for call in ["asin(", "if d >"] {
-        assert!(
-            p.omissions().iter().any(|o| o.why.contains(call)),
-            "{:?}",
-            p.omissions()
-        );
-    }
+    let [only] = p.omissions() else {
+        panic!("{:?}", p.omissions())
+    };
+    assert!(only.why.contains("asin(d / 6mm)"), "{}", only.why);
 }
 
 #[test]

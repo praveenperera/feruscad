@@ -5,7 +5,8 @@ use crate::{Origin, Outcome, Refusal, Transfer, brep::BrepJob};
 use feruscad_files::parametric::{Formula, Parameters};
 
 use feruscad_files::parametric::{
-    Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart, Rebuilt, Status,
+    Check, HistoryMode, Key, Manufacturing, Origin as Source, ParametricModel, PlannedPart,
+    Rebuilt, Status,
 };
 
 /// Available part writers for a parametric rebuild.
@@ -215,17 +216,33 @@ pub(crate) fn local_intent(
             "Support policy, piece count, brim and first-layer relief are not transferred",
         ));
     }
-    let m = &part.manufacturing;
+    let Manufacturing {
+        filaments,
+        least_width,
+        auto_supports,
+        auto_brim,
+        brim,
+        plate,
+        spot,
+        most_overhang,
+        least_contact,
+        most_reach,
+        body_gap,
+        auto_relief,
+    } = &part.manufacturing;
     let rules: Vec<_> = [
-        (m.auto_supports, "auto_supports"),
-        (m.auto_brim, "auto_brim"),
-        (m.brim.is_some(), "brim"),
-        (m.plate.is_some(), "plate"),
-        (m.spot.is_some(), "spot"),
-        (m.most_overhang.is_some(), "most_overhang"),
-        (m.least_contact.is_some(), "least_contact"),
-        (m.most_reach.is_some(), "most_reach"),
-        (m.body_gap.is_some(), "body_gap"),
+        (!filaments.is_empty(), "filaments"),
+        (least_width.is_some(), "least_width"),
+        (*auto_supports, "auto_supports"),
+        (*auto_brim, "auto_brim"),
+        (brim.is_some(), "brim"),
+        (plate.is_some(), "plate"),
+        (spot.is_some(), "spot"),
+        (most_overhang.is_some(), "most_overhang"),
+        (least_contact.is_some(), "least_contact"),
+        (most_reach.is_some(), "most_reach"),
+        (body_gap.is_some(), "body_gap"),
+        (*auto_relief, "auto_relief"),
     ]
     .into_iter()
     .filter_map(|(set, name)| set.then_some(name))

@@ -749,6 +749,13 @@ fn clearance_between_all_parts_of_an_assembly() {
         r#"    let stack = rigid_group("stack", parts: [base, lid, bar])?
     stack.check_clearance(least: least, touching: [pair(base, lid)])?
     design(parts: [base, lid, bar])"#,
+        // a key stands on the lid and another one beside the bar, and the design has neither
+        r#"    let post = part("post", box(width: 2mm, depth: 2mm, height: 2mm, center: (0mm, 0mm, 9mm))?)?
+    let foot = (0mm, 0mm, 0mm)
+    let tool = cylinder(radius: 1mm, height: 8mm, at: foot)?.moved(turn(90deg, around: X))?
+    let probe = reference("probe", tool, place: (15mm + 2.2 * gap, 0mm, 4mm))?
+    assembly("all", parts: [base, lid, bar, post, probe])?.check_clearance(least: least, touching: [pair(base, lid), pair("post", "lid")])?
+    design(parts: [base, lid, bar])"#,
     ];
     for body in bodies {
         let source = design(&beside(body));
@@ -762,6 +769,44 @@ fn clearance_between_all_parts_of_an_assembly() {
         ] {
             let found = edited(&source, &own, edit);
             assert_eq!(found, faults.into_iter().collect(), "{body}");
+        }
+    }
+}
+
+/// Only the key that turns the screw changes, which is no part of the design
+#[test]
+fn a_tool_of_a_clearance_check_follows_its_sizes() {
+    let source = |tool: &str| {
+        format!(
+            r#"let thick = 3mm
+let reach = 20mm
+fn build() -> Result<Design> {{
+    let plate = part("plate", box(width: 20mm, depth: 20mm, height: 4mm, center: (0mm, 0mm, 2mm))?)?
+    let roof = part("roof", box(width: 20mm, depth: 20mm, height: 4mm, center: (0mm, 0mm, 32mm))?)?
+    let key = {tool}
+    let all = assembly("all", parts: [plate, roof, key])?
+    all.check_clearance(least: 0.5mm, touching: [pair(key, plate)])?
+    design(parts: [plate, roof])
+}}"#
+        )
+    };
+    let tools = [
+        r#"part("key", cylinder(radius: thick, height: reach, at: (0mm, 0mm, 4mm))?)?"#,
+        r#"part("key", cylinder(radius: thick, height: reach, at: (0mm, 0mm, 0mm))?, place: Z * 4mm)?"#,
+        r#"reference("key", cylinder(radius: thick, height: reach, at: (0mm, 0mm, 0mm))?, place: Z * 4mm)?"#,
+    ];
+    for tool in tools {
+        let source = source(tool);
+        let (keeps, breaks) = (Edit("reach", 25.), Edit("reach", 26.));
+        check_design(&source, keeps, breaks, vec![Fault::Crowded]);
+        let model = complete(&design(&source));
+        assert_eq!(model.parts().len(), 2);
+        let [(only, _)] = model.requirements().collect::<Vec<_>>()[..] else {
+            panic!("one requirement")
+        };
+        for size in ["reach", "thick"] {
+            let affected = model.affected_by(&key(size)).unwrap();
+            assert_eq!(affected.requirements, BTreeSet::from([only.name.clone()]));
         }
     }
 }
@@ -803,8 +848,10 @@ fn clearances_that_the_model_cannot_ask_for_are_told() {
     let lost = [
         // it moves the parts away from where the design has them
         r#"assembly("all", parts: [base, bar], place: (1mm, 0mm, 0mm))?.check_clearance(least: least)?"#,
-        // this part is not in the design
-        r#"assembly("all", parts: [base, part("post", box(width: 2mm, depth: 2mm, height: 2mm, center: (0mm, 0mm, 40mm))?)?])?.check_clearance(least: least)?"#,
+        // another version of a part that the design has
+        r#"assembly("all", parts: [base, part("bar", box(width: 2mm, depth: 2mm, height: 2mm, center: (0mm, 0mm, 40mm))?)?])?.check_clearance(least: least)?"#,
+        // no part of the design is in it
+        r#"assembly("all", parts: [part("post", box(width: 2mm, depth: 2mm, height: 2mm, center: (0mm, 0mm, 40mm))?)?])?.check_clearance(least: least)?"#,
         r#"assembly("all", parts: [base, bar])?.check_inter_group_clearance(least: least)?"#,
     ];
     for check in lost {

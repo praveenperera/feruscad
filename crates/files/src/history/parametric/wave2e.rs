@@ -32,6 +32,10 @@ macro_rules! features {
             )+
         }
         impl $ty {
+            /// The name of the constructor.
+            pub fn kind(&self)->&'static str {
+                match self { $( Self::$variant { .. }=>stringify!($make) ),+ }
+            }
             $(
             #[doc=concat!("Borrow the inputs of ",stringify!($variant),".")]
             #[allow(clippy::type_complexity)]

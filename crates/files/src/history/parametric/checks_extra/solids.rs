@@ -171,6 +171,14 @@ fn one_kind(a: Option<Dimension>, b: Option<Dimension>) -> Result<Option<Dimensi
     }
 }
 
+/// A solid that only a check has comes from its own sizes, and not from a file
+pub(super) fn check_tool(body: &PlannedBody, by: &Key) -> Result<(), ModelError> {
+    match body.first.work {
+        FirstWork::Imported(_) => Err(ModelError::ImportedTool(by.clone())),
+        _ => Ok(()),
+    }
+}
+
 impl SolidCompare {
     fn terms(&self) -> impl Iterator<Item = &SolidTerm> {
         self.left.terms().into_iter().chain(self.right.terms())
@@ -212,9 +220,7 @@ impl SolidCompare {
         for own in self.terms() {
             match own {
                 SolidTerm::Moved(_, motion) => motion.check_rigid(by)?,
-                SolidTerm::Tool(body) if matches!(body.first.work, FirstWork::Imported(_)) => {
-                    return Err(ModelError::ImportedTool(by.clone()));
-                }
+                SolidTerm::Tool(body) => check_tool(body, by)?,
                 _ => {}
             }
         }

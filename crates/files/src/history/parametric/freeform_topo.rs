@@ -1109,23 +1109,30 @@ impl FreeformBody<Planned> {
         }
     }
 
+    /// Every drawing and every nested solid in it.
+    pub fn sketches_and_stocks(&self) -> (Vec<&PlannedSketch>, Vec<&Operand>) {
+        let mut leaves = vec![];
+        self.leaves(&mut leaves);
+        let mut all = (vec![], vec![]);
+        for leaf in leaves {
+            match leaf {
+                Leaf::Sketch(sketch) => all.0.push(sketch),
+                Leaf::Stock(stock) => all.1.push(stock),
+            }
+        }
+        all
+    }
+
     pub(super) fn inputs<'a>(
         &'a self,
         name: &'a Key,
         rules: &mut Vec<Constraint<'a>>,
         inputs: &mut Vec<&'a Operand>,
     ) {
-        let mut leaves = vec![];
-        self.leaves(&mut leaves);
-        for leaf in leaves {
-            match leaf {
-                Leaf::Sketch(sketch) => {
-                    let own = sketch.rules().iter();
-                    rules.extend(own.map(|rule| (name, Origin::Authored, rule)));
-                }
-                Leaf::Stock(stock) => inputs.push(stock),
-            }
-        }
+        let (sketches, stocks) = self.sketches_and_stocks();
+        let own = sketches.into_iter().flat_map(PlannedSketch::rules);
+        rules.extend(own.map(|rule| (name, Origin::Authored, rule)));
+        inputs.extend(stocks);
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {

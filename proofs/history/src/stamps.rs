@@ -18,13 +18,23 @@ pub const FILES: &[&str] = &[
     "history/parametric.rs",
     "history/parametric/advanced.rs",
     "history/parametric/assembly.rs",
+    "history/parametric/checks_extra.rs",
+    "history/parametric/checks_extra/clearance.rs",
+    "history/parametric/checks_extra/fastener.rs",
+    "history/parametric/checks_extra/fits.rs",
+    "history/parametric/checks_extra/look.rs",
+    "history/parametric/checks_extra/nozzle.rs",
+    "history/parametric/checks_extra/solids.rs",
     "history/parametric/choices.rs",
+    "history/parametric/curves_split.rs",
     "history/parametric/feature.rs",
     "history/parametric/fits.rs",
     "history/parametric/formula.rs",
     "history/parametric/frame.rs",
+    "history/parametric/freeform_topo.rs",
     "history/parametric/incremental.rs",
     "history/parametric/intent.rs",
+    "history/parametric/joinery.rs",
     "history/parametric/key.rs",
     "history/parametric/mechanical.rs",
     "history/parametric/mechanical/gears.rs",
@@ -36,8 +46,11 @@ pub const FILES: &[&str] = &[
     "history/parametric/rebuild.rs",
     "history/parametric/shapes.rs",
     "history/parametric/sketch.rs",
+    "history/parametric/surface_detail.rs",
     "history/parametric/surfaces.rs",
+    "history/parametric/text_inputs.rs",
     "history/parametric/wave2e.rs",
+    "history/parametric/wave2h.rs",
     "history/similarity.rs",
     "history/sketch.rs",
     "history/sketch/freedom.rs",
@@ -51,7 +64,24 @@ fn stamp(text: &str) -> u64 {
     })
 }
 
+fn unlisted(root: &Path, dir: &str) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root.join(dir))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = format!("{dir}/{}", name.to_string_lossy());
+        if entry.file_type()?.is_dir() {
+            found.extend(unlisted(root, &path)?);
+        } else if path.ends_with(".rs") && !FILES.contains(&path.as_str()) {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
 fn stamps(root: &Path) -> Result<String> {
+    let unlisted = unlisted(root, "history")?;
+    ensure!(unlisted.is_empty(), "no stamps for {unlisted:?}");
     let mut now = String::new();
     for file in FILES {
         let text = fs::read_to_string(root.join(file))?;

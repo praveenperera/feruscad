@@ -113,8 +113,8 @@ fn an_edit_affects_all_checks_that_depend_on_it() {
         ("overlap", &["pressed", "glued", "swept"]),
         ("plug_height", &["pressed", "glued", "swept"]),
         ("room", &["swept"]),
-        ("bore", &["screwed"]),
-        ("wall", &["screwed"]),
+        ("bore", &["screwed", "spaced"]),
+        ("wall", &["screwed", "spaced"]),
         ("sink", &["whole"]),
         ("backlash", &["toothed", "paired", "running"]),
         ("stroke", &["drawn"]),
@@ -488,6 +488,7 @@ fn play_looks_at_its_limit_and_its_axis_first() {
 fn a_clearance_of_all_parts_names_the_pair_that_breaks_it() {
     let spaced = |members: &[&str], least, touching: &[[&str; 2]]| AssemblyCheck::ClearanceAll {
         members: members.iter().copied().map(key).collect(),
+        tools: vec![],
         least,
         touching: touching.iter().map(|own| own.map(key)).collect(),
     };
@@ -505,6 +506,31 @@ fn a_clearance_of_all_parts_names_the_pair_that_breaks_it() {
     let told = failure(parts(), spaced(&all, mm(-1.), &lid_on_base));
     assert!(told.contains("no clearance"), "{told}");
     assert_eq!(failure(parts(), spaced(&["base"], mm(1.), &[])), "");
+
+    let with_tools = |least, tools: &[(&str, f64)], touching: &[[&str; 2]]| {
+        let tool = |&(name, z): &(&str, f64)| pad(name, rectangle(0., mm(2.), None), mm(2.), mm(z));
+        let AssemblyCheck::ClearanceAll { members, .. } = spaced(&["base"], mm(1.), &[]) else {
+            unreachable!()
+        };
+        AssemblyCheck::ClearanceAll {
+            members,
+            tools: tools.iter().map(tool).collect(),
+            least,
+            touching: touching.iter().map(|own| own.map(key)).collect(),
+        }
+    };
+    let far = [("key", 100.), ("driver", 110.)];
+    assert_eq!(failure(parts(), with_tools(mm(8.), &far, &[])), "");
+    let told = failure(parts(), with_tools(mm(8.1), &far, &[]));
+    assert!(told.contains("key and driver are only 8 mm"), "{told}");
+    let near = [("key", 100.), ("driver", 102.)];
+    let told = failure(parts(), with_tools(mm(1.), &near, &[]));
+    assert!(told.contains("key and driver"), "{told}");
+    let bound = [["key", "driver"]];
+    assert_eq!(failure(parts(), with_tools(mm(1.), &near, &bound)), "");
+    refuse(with_tools(mm(1.), &[("base", 100.)], &[]));
+    refuse(with_tools(mm(1.), &[("key", 100.), ("key", 110.)], &[]));
+    refuse(with_tools(mm(1.), &far, &[["key", "lid"]]));
 
     refuse(spaced(&[], mm(1.), &[]));
     refuse(spaced(&["base", "base"], mm(1.), &[]));

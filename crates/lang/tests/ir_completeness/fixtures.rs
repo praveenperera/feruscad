@@ -766,6 +766,7 @@ fn build() -> Result<Design> {{
                     | "least_width"
                     | "body_gap"
                     | "brim"
+                    | "relief"
             ) {
                 let model = result.unwrap().into_complete().unwrap();
                 let m = &model.parts()[0].manufacturing;
@@ -785,6 +786,7 @@ fn build() -> Result<Design> {{
                         0.3
                     ),
                     "brim" => assert_eq!(m.brim, Some(false)),
+                    "relief" => assert!(m.auto_relief),
                     _ => unreachable!(),
                 }
                 assert!(matches!(
@@ -1342,7 +1344,7 @@ fn build() -> Result<Design> {{
         .iter()
         .find(|loss| loss.kind == IntentKind::Sketches)
         .unwrap();
-    assert_eq!(bolt.line, 3);
+    assert_eq!(bolt.line, Some(3));
     assert_eq!(bolt.span, None);
     let part = losses
         .iter()
@@ -1564,49 +1566,6 @@ fn build() -> Result<Design> {{
         if body.contains("second") {
             let other = strict(&source, "second");
             assert!(other.model().parameters().value(&key("w")).is_err());
-        }
-    }
-}
-
-#[test]
-fn unsupported_checks_survive_discarded_elements_and_fold_initializers() {
-    for binding in [
-        "let pair = (checked_width(w)?, 20mm)\n    let width = pair.y",
-        "let width = for (_, x) in [(checked_width(w)?, 5mm)] with _s = 1mm { x }",
-        "let width = for _i in 0..1 with _s = checked_width(w)? { 5mm }",
-    ] {
-        let source = Source::new(
-            "checks.fcad",
-            format!(
-                r#"//! Checked width
-/// Width
-input w: Length = 10mm in 5mm..=15mm
-fn checked_width(x: Length) -> Result<Length> {{
-    ensure(x >= 8mm, "too narrow")?
-    Ok(x)
-}}
-fn build() -> Result<Design> {{
-    {binding}
-    design(parts: [part("sample",rectangle(width: width, height: 10mm)?.extrude(5mm)?)?])
-}}"#
-            ),
-        );
-        let _ = evaluate(&source, &[]);
-        for result in [
-            lower(&source, key("model")),
-            lower_part(&source, key("model"), key("sample")),
-        ] {
-            let losses = match result {
-                Ok(Capture::Partial(partial)) => partial.omissions().to_vec(),
-                Err(Error::Model(ModelError::Empty, notes)) => notes,
-                other => panic!("{binding} {other:?}"),
-            };
-            assert!(
-                losses
-                    .iter()
-                    .any(|note| note.why.contains("checked_width(w)")),
-                "{binding} {losses:?}"
-            );
         }
     }
 }

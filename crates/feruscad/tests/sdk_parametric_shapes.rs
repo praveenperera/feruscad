@@ -372,7 +372,7 @@ fn unsupported_options_cannot_become_complete_models() {
         .unwrap()
         .simplified()
         .unwrap();
-    check(Solid::hull(&[stock, tool]).unwrap(), "simplify");
+    check(Solid::hull(&[stock, tool]).unwrap(), "without a simplify");
 }
 
 #[test]

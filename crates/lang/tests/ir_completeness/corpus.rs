@@ -11,7 +11,7 @@ use feruscad_lang::{json::Json, source::Source};
 use super::{Fidelity, Omission, evaluate, key, lower, lower_part, measure, root};
 
 // byte positions move with unrelated edits above the loss
-type Loss<'a> = (usize, IntentKind, Outcome, &'a str);
+type Loss<'a> = (Option<usize>, IntentKind, Outcome, &'a str);
 
 impl Omission {
     fn identity(&self) -> Loss<'_> {
@@ -102,7 +102,7 @@ impl Fidelity {
                 Json::Object(vec![
                     ("kind", gap.kind.as_str().into()),
                     ("outcome", gap.outcome.as_str().into()),
-                    ("line", gap.line.into()),
+                    ("line", gap.line.map_or(Json::Null, Into::into)),
                     (
                         "start_byte",
                         gap.span
@@ -256,9 +256,10 @@ fn report(models: &[Model]) -> String {
         if !index.is_empty() {
             writeln!(details, "\n### `{}`\n\n```text", model.path).unwrap();
             for ((line, kind, outcome, excerpt), id) in index {
+                let place = line.map_or("file".to_owned(), |line| format!("L{line}"));
                 writeln!(
                     details,
-                    "{id}  L{line}  {}  {}  {}",
+                    "{id}  {place}  {}  {}  {}",
                     kind.as_str(),
                     outcome.as_str(),
                     Json::from(excerpt)
@@ -324,10 +325,12 @@ fn every_model_and_selection_matches_the_reviewed_baseline() {
             .collect::<Vec<_>>()
     };
     let mut models = thread::scope(|scope| {
-        let other = scope.spawn(worker);
-        let mut models = worker();
-        models.extend(other.join().unwrap());
-        models
+        let count = thread::available_parallelism().map_or(2, |all| all.get().clamp(2, 6));
+        let workers: Vec<_> = (0..count).map(|_| scope.spawn(worker)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
     });
     models.sort_by(|a, b| a.path.cmp(&b.path));
     let content: Vec<_> = models

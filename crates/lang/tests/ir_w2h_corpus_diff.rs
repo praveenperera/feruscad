@@ -270,21 +270,17 @@ fn tube_clamp() {
 }
 
 #[test]
-fn changing_section_counts_keep_the_omission() {
-    let jar = include_str!("../../../models/ladder/screw-jar.fcad");
-    let spring = include_str!("../../../models/ladder/spring-button.fcad")
+fn a_changing_spring_section_count_keeps_the_omission() {
+    let text = include_str!("../../../models/ladder/spring-button.fcad")
         .replace("14mm - 1.5mm * turns", "stop - 1.5mm * turns");
-    for (name, text) in [("jar", jar), ("spring", spring.as_str())] {
-        let source = Source::new(name, text);
-        let partial = lower(&source, key("model"))
-            .unwrap()
-            .into_complete()
-            .unwrap_err();
-        assert!(
-            partial
-                .omissions()
-                .iter()
-                .any(|note| note.what == feruscad_files::parametric::IntentKind::Features)
-        );
-    }
+    let partial = lower(&Source::new("spring", text), key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|note| note.what == feruscad_files::parametric::IntentKind::Features)
+    );
 }

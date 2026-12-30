@@ -158,7 +158,7 @@ impl Heights {
 
 struct Plan<'a, 'b> {
     lower: &'a Lower<'b>,
-    constants: Option<Parameters>,
+    constants: Option<Rc<Parameters>>,
     slots: BTreeMap<Span, usize>,
     taken: usize,
     steps: usize,

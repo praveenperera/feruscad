@@ -286,6 +286,12 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
             "spaced",
             AssemblyCheck::ClearanceAll {
                 members: ["base", "lid", "roof"].map(key).to_vec(),
+                tools: vec![pad(
+                    "key",
+                    rectangle(80., of("bore"), None),
+                    of("wall"),
+                    mm(0.),
+                )],
                 least: of("apart"),
                 touching: vec![pair("lid", "base")],
             },

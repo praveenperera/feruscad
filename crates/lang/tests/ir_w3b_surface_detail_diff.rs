@@ -5,7 +5,7 @@ use feruscad_files::parametric::surface_detail::{
     SkinReach, SkinSource, SurfaceDetail, TextureOpen, TextureReach, TextureSide,
 };
 use feruscad_files::parametric::{
-    Formula, Key, Outcome, ParametricModel, Rebuilt, SurfaceSolid, Transfer,
+    CurvedSolid, Formula, Key, Outcome, ParametricModel, Rebuilt, SurfaceSolid, Transfer,
 };
 use feruscad_lang::{
     BuildOutcome, FileName, Job, capture,
@@ -141,7 +141,7 @@ let radius = 18mm
 fn build() -> Result<Design> {
     let letters = font.draw("VOL", size, align: .Center)?.centered()?
     let blank = cylinder(radius, height: 26mm, at: (0mm, 0mm, 0mm))?
-        .cut(cylinder(radius: 3mm, height: 14mm, at: (0mm, 0mm, -1mm))?)?
+        .cut(cylinder(radius: 3.2mm, height: 14mm, at: (0mm, 0mm, -1mm))?)?
     let grip = blank.gripped(on: blank.skin_at(at: front_at(17mm), up: Z)?, length: band)?
     let knob = grip.solid.raised(letters, on: blank.skin_at(at: front_at(5mm), up: Z)?, height: stick)?
     design(parts: [part("knob", knob)?])
@@ -338,10 +338,10 @@ fn build() -> Result<Design> {{
 #[test]
 fn a_picture_too_large_for_formulas_is_told() {
     let head = "input dark: Number = 0.4 in 0.1..=0.8";
-    let lost = omissions(&lit(300, 200, head, "dark * (c % 2) + (1 - dark) * up"));
+    let lost = omissions(&lit(400, 200, head, "dark * (c % 2) + (1 - dark) * up"));
     assert!(
         lost.iter()
-            .any(|own| own.outcome == Outcome::Unsupported && own.why.contains("for r in 0..300")),
+            .any(|own| own.outcome == Outcome::Unsupported && own.why.contains("for r in 0..400")),
         "{lost:#?}"
     );
 
@@ -420,12 +420,22 @@ fn under_cuts(model: &ParametricModel) -> (usize, usize) {
     let (solid,) = body.first.as_surface_solid().unwrap();
     let mut solid = &**solid;
     let mut cuts = 0;
-    while let SurfaceSolid::Boolean { base, .. } = solid {
-        solid = base;
-        cuts += 1;
-    }
-    let SurfaceSolid::Body(own) = solid else {
-        panic!("{solid:?}")
+    let own = loop {
+        solid = match solid {
+            SurfaceSolid::Boolean { base, .. } => {
+                cuts += 1;
+                base
+            }
+            SurfaceSolid::Curved(own) => {
+                let CurvedSolid::Tools(list) = &**own else {
+                    panic!("{own:?}")
+                };
+                cuts += list.tools().len();
+                list.base()
+            }
+            SurfaceSolid::Body(own) => break own,
+            other => panic!("{other:?}"),
+        };
     };
     let is_detail = own.then.iter().filter(|(_, op)| op.as_detail().is_some());
     (cuts, is_detail.count())
@@ -647,7 +657,7 @@ fn ladder_scale_ring() {
         include_str!("../../../models/ladder/scale-ring.fcad"),
     );
     let model = replays(&source, &[&[("deep", "0.8mm", Formula::mm(0.8))]]);
-    assert_eq!(under_cuts(&model), (1, 36));
+    assert_eq!(under_cuts(&model), (72, 36));
 }
 
 /// The model without its name as an input and its questions to a nozzle, which are no geometry

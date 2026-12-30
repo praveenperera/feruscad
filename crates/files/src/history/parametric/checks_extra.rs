@@ -246,9 +246,12 @@ pub enum AssemblyCheck {
     ClearanceAll {
         /// The parts
         members: Vec<Key>,
+        /// Solids beside them that the model has no part for, such as a key that has to reach a screw.
+        /// Their names are as unique as those of the parts
+        tools: Vec<PlannedBody>,
         /// The least distance
         least: Formula,
-        /// These may meet, and not overlap
+        /// These may meet, and not overlap. Each is one of the parts or solids
         touching: Vec<[Key; 2]>,
     },
     /// The part is no heavier, without hollows
@@ -463,10 +466,21 @@ impl AssemblyCheck {
                 bad("a clearance needs parts that keep it")
             }
             Self::ClearanceAll {
-                members, touching, ..
+                members,
+                tools,
+                touching,
+                ..
             } => {
+                let mut names: Vec<_> = members.iter().collect();
+                for tool in tools {
+                    solids::check_tool(tool, by)?;
+                    if names.contains(&&tool.name) {
+                        return bad("a clearance has two solids of the same name");
+                    }
+                    names.push(&tool.name);
+                }
                 let is_pair =
-                    |[a, b]: &[Key; 2]| a != b && members.contains(a) && members.contains(b);
+                    |[a, b]: &[Key; 2]| a != b && names.contains(&a) && names.contains(&b);
                 if !touching.iter().all(is_pair) {
                     return bad("only two of the parts that keep a clearance may touch");
                 }
@@ -498,7 +512,11 @@ impl AssemblyCheck {
             }
             Self::Joined { motion, .. } => motion.sizes(),
             Self::Fastener(own) => own.sizes(),
-            Self::ClearanceAll { least, .. } => vec![Sized::length("least", least)],
+            Self::ClearanceAll { least, tools, .. } => {
+                let mut all = vec![Sized::length("least", least)];
+                all.extend(tools.iter().flat_map(body_sizes));
+                all
+            }
             Self::MassAtMost { limit, density, .. } => vec![
                 Sized {
                     dimension: Dimension::MASS,
@@ -549,7 +567,11 @@ impl AssemblyCheck {
             }
             Self::Joined { motion, .. } => motion.formulas_mut(),
             Self::Fastener(own) => own.formulas_mut(),
-            Self::ClearanceAll { least, .. } => vec![least],
+            Self::ClearanceAll { least, tools, .. } => {
+                let mut all = vec![least];
+                all.extend(tools.iter_mut().flat_map(PlannedBody::formulas_mut));
+                all
+            }
             Self::MassAtMost { limit, density, .. } => vec![limit, density],
             Self::Solids(all) => all
                 .iter_mut()
@@ -575,6 +597,7 @@ impl AssemblyCheck {
 
     fn tools(&self) -> Vec<&PlannedBody> {
         match self {
+            Self::ClearanceAll { tools, .. } => tools.iter().collect(),
             Self::Solids(all) => all.iter().flat_map(SolidCompare::tools).collect(),
             Self::Nozzle { test, .. } => test.tools(),
             _ => Vec::new(),
@@ -598,9 +621,10 @@ impl Rebuilt {
             AssemblyCheck::Fastener(own) => self.fastener(own),
             AssemblyCheck::ClearanceAll {
                 members,
+                tools,
                 least,
                 touching,
-            } => self.clearance_of_all(members, least, touching),
+            } => self.clearance_of_all(members, tools, least, touching),
             AssemblyCheck::MassAtMost {
                 part,
                 limit,

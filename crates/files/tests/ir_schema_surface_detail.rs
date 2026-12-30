@@ -1,6 +1,7 @@
 //! Surface details against direct kernel calls, what they depend on, and what they refuse.
 mod surface_detail;
 
+use feruscad_files::parametric::surface_detail::PlannedDrawing;
 use feruscad_files::parametric::surface_detail::*;
 use feruscad_files::parametric::*;
 use feruscad_kernel::{self as k, Affine2, Direction, Plane, PlaneName, Solid, v2, v3};
@@ -281,7 +282,7 @@ impl Drivers {
             texture(TextureReach::Width(self.next())),
             texture(TextureReach::Around(self.next())),
             inlay(
-                InlayPlace::On(self.skin()),
+                InlayPlace::On(Box::new(self.skin())),
                 InlayHold::Lip {
                     width: self.next(),
                     below: self.next(),
@@ -483,12 +484,12 @@ fn bad_details_are_no_models() {
             "starts at 1",
         ),
         (
-            inlaid(InlayPlace::On(face()), InlayHold::Gap(mm(1.))),
+            inlaid(InlayPlace::On(Box::new(face())), InlayHold::Gap(mm(1.))),
             "above its floor",
         ),
         (
             inlaid(
-                InlayPlace::On(face()),
+                InlayPlace::On(Box::new(face())),
                 InlayHold::Lip {
                     width: mm(0.),
                     below: mm(0.5),

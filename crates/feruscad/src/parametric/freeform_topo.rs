@@ -430,16 +430,18 @@ pub(super) fn is_import(mut recipe: &Recipe) -> bool {
 /// An input of a step, with the solids whose recipes it refers to
 /// Why a step cannot go on from this one
 pub(super) fn no_stock(recipe: &Recipe, otherwise: &str) -> Error {
+    use crate::parametric::{Edit, Wave};
     let is_freeform = match recipe {
-        Recipe::Wave { source, .. } => matches!(**source, crate::parametric::Wave::Freeform(_)),
-        Recipe::Edit { edit, .. } => matches!(**edit, crate::parametric::Edit::Freeform(_)),
-        _ => false,
+        Recipe::Wave { source, .. } => matches!(**source, Wave::Freeform(_)),
+        Recipe::Edit { edit, .. } => matches!(**edit, Edit::Freeform(_)),
+        _ => return Error::unsupported(otherwise),
     };
     Error::unsupported(if is_freeform {
         "only edits of its faces and features can follow a free-form solid, a repair or a feature \
          edit"
     } else {
-        otherwise
+        "a hull, a blend and a pattern take solids of plain features, without a simplify, a split, \
+         a lattice or a surface detail in them"
     })
 }
 

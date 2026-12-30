@@ -143,7 +143,7 @@ fn closure() {
 }
 
 mod assembly {
-    use super::{formula_error, BTreeSet, Formula, FormulaExpr, Key, ModelError, Parameters};
+    use super::{BTreeSet, Formula, FormulaExpr, Key, ModelError, Parameters, formula_error};
 
     include!(concat!(env!("OUT_DIR"), "/assembly.rs"));
 

@@ -162,7 +162,7 @@ fn block_prints(block: &Block) -> bool {
 }
 
 /// Fixed numbers for the questions about a file
-struct Fixed(Parameters);
+struct Fixed(std::rc::Rc<Parameters>);
 
 impl Fixed {
     fn number(&self, size: &Formula) -> Option<f64> {

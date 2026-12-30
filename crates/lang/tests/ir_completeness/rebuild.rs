@@ -1,7 +1,8 @@
 use super::{check_edit, evaluate, fixtures::strict, key};
 use feruscad::Printer;
 use feruscad_files::parametric::{
-    Check, Formula, Limit, ModelParts, ParametricModel, PlannedRequirement, Purpose, Status,
+    Check, Formula, IntentKind, Limit, ModelParts, ParametricModel, PlannedRequirement, Purpose,
+    Status,
 };
 use feruscad_kernel::{FaceName, v3};
 use feruscad_lang::{
@@ -124,14 +125,38 @@ fn build() -> Result<Design> {
 }"#,
     );
     assert!(refused(&source, "w", "6mm").contains("too narrow"));
-    check_loss(&source, "checked_width(w)");
+    let whole = lower(&source, key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap()
+        .with_parameter(&key("w"), Formula::mm(6.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let (_, narrow) = whole
+        .model()
+        .requirements()
+        .find(|(own, _)| own.reason == "too narrow")
+        .unwrap();
+    assert!(matches!(narrow, Status::Failed { .. }), "{narrow:?}");
     let pin = lower_part(&source, key("model"), key("pin"))
         .unwrap()
         .into_complete()
-        .unwrap_err()
-        .into_partial_model();
-    assert_eq!(pin.parameters().value(&key("w")).unwrap().value, 10.);
-    assert_eq!(pin.requirements().len(), 2);
+        .unwrap_err();
+    assert!(
+        pin.omissions()
+            .iter()
+            .any(|own| { own.what == IntentKind::Requirements && own.why.contains("x >= 8mm") }),
+        "{:?}",
+        pin.omissions()
+    );
+    // no size of the pin comes from the width
+    assert!(
+        pin.into_partial_model()
+            .parameters()
+            .value(&key("w"))
+            .is_err()
+    );
 }
 
 fn stock_height(solid: &str) -> Source {

@@ -59,7 +59,7 @@ pub use intent::{
 };
 pub use key::{Key, KeyError};
 pub use mechanical::{
-    PlannedFilament, PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical,
+    Manufacturing, PlannedFilament, PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical,
     PlannedPrintSettings, PlannedSupports, PlannedThreadProfile, PlannedTooth, PlannedTrain,
     PlannedTrainMember, PlannedUndercut,
 };

@@ -50,8 +50,9 @@ the Lean model and Rust agree.
 
 ## 3. What stays open
 
-- The public edits change or rename a parameter, add or remove a later feature, or add a named output. There are no separate edits for
-  sketches, occurrences, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict. The only
+- The public edits change or rename a parameter, select a label of a choice, replace a text, a font or a drawing, add or remove a later
+  feature, or add a named output. Another label can also bring in another definition of a part. There are no separate edits for sketches,
+  occurrences, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict. The only
   closed status is `Measured`. An outside answer can give `Claimed` or `Failed` for an outside check.
 - The dependency model assumes the input edges. It does not prove that every geometry reference was
   collected, that the assembly solver moves exactly the reported occurrences, or that recursion fits the stack.
@@ -86,7 +87,8 @@ A pattern of ellipses uses `Parameters::with_integer` on a derived count. A two-
 feature name to test body-specific IDs and dependencies through a sphere, a resize and an edge filter.
 Formula tests distinguish exact count conversion from relative slack and the length and angle allowances.
 
-`stamps` compares function and file hashes with [the list](stamps.txt), including the limits around the functions.
+`stamps` compares function and file hashes with [the list](stamps.txt), including the limits around the functions. It covers
+every file under `history` and refuses one without a stamp.
 After comparing a change with the models, use `cargo run -- stamps --write` to record it. A stamp only detects change.
 
 `faults` first requires the unchanged proofs to pass. It then makes [one change](src/faults.rs) at a time in a

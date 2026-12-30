@@ -329,3 +329,65 @@ fn altered_values_fail_even_with_a_new_digest() {
         ));
     }
 }
+
+#[test]
+fn a_spring_and_the_relief_of_its_part_survive_a_file() {
+    let make = |auto_relief: bool| {
+        let [wire, turns] = [Formula::mm(1.), Formula::number(5.)];
+        let room = Formula::parameter(key("room"));
+        let mut part = PlannedPart::single(
+            key("spring"),
+            FirstFeature {
+                name: key("coil"),
+                work: FirstWork::Mechanical(PlannedMechanical::Spring {
+                    on: PlannedPlane::xy(),
+                    pitch: PlannedMechanical::spring_pitch(&wire, &turns, room),
+                    wire_diameter: wire,
+                    coil_diameter: Formula::mm(9.),
+                    turns,
+                }),
+            },
+            vec![],
+        );
+        part.manufacturing.auto_relief = auto_relief;
+        let model = ParametricModel::new(
+            key("design"),
+            ModelParts {
+                parts: vec![part],
+                parameters: Parameters::new(vec![(key("room"), Formula::mm(20.))]).unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let entry = "main.fcad".parse().unwrap();
+        let files = [("main.fcad".parse().unwrap(), vec![])];
+        Project::new(ProjectParts {
+            model,
+            sources: Sources::new(entry, files).unwrap(),
+            imports: Default::default(),
+            metadata: Default::default(),
+        })
+        .unwrap()
+    };
+
+    for auto_relief in [false, true] {
+        let original = make(auto_relief);
+        let bytes = save_project_bytes(&original).unwrap().bytes;
+        let back = open_project_bytes(&bytes).unwrap().project;
+        assert_eq!(back.model().parts(), original.model().parts());
+        assert_eq!(
+            back.model().parts()[0].manufacturing.auto_relief,
+            auto_relief
+        );
+        assert_eq!(save_project_bytes(&back).unwrap().bytes, bytes);
+        for room in [20., 26.5] {
+            let edited = back
+                .model()
+                .with_parameter(&key("room"), Formula::mm(room))
+                .unwrap();
+            let rebuilt = edited.rebuild().unwrap();
+            let solid = &rebuilt.parts()[0].single_body().unwrap().solid;
+            assert!((solid.bounds().size().z - room).abs() < 1e-6);
+        }
+    }
+}

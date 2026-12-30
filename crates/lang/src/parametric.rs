@@ -511,6 +511,9 @@ impl Node {
         }
     }
 
+    fn is_unknown(&self) -> bool {
+        matches!(self.kind, Kind::Unknown)
+    }
     fn site(&self) -> Site {
         Site {
             span: self.span,
@@ -1603,16 +1606,25 @@ impl Lower<'_> {
             };
             Some((self.expr(left), limit, self.expr(right)))
         };
-        if let Some((left, limit, right)) = comparison() {
-            self.guards.push(Guard {
-                span: e.span,
-                reason: text,
-                left,
-                limit,
-                right,
-                chosen_by: BTreeSet::new(),
-            });
-        } else if self.guard_value(e, &text).is_none() {
+        let is_kept = match comparison() {
+            Some((left, _, right)) if left.is_unknown() || right.is_unknown() => {
+                self.look_behind(e);
+                false
+            }
+            Some((left, limit, right)) => {
+                self.guards.push(Guard {
+                    span: e.span,
+                    reason: text.clone(),
+                    left,
+                    limit,
+                    right,
+                    chosen_by: BTreeSet::new(),
+                });
+                true
+            }
+            None => self.guard_value(e, &text).is_some(),
+        };
+        if !is_kept {
             self.loss(IntentKind::Requirements, e.span);
             if matches!(self.scope, Scope::Design) {
                 self.require(text, Check::Outside);
@@ -1866,17 +1878,15 @@ impl Lower<'_> {
                     }
                 } else {
                     self.loss(IntentKind::Requirements, guard.span);
+                    guard.left.calls(&mut self.unchecked, &Owner::Global);
+                    guard.right.calls(&mut self.unchecked, &Owner::Global);
                     if matches!(self.scope, Scope::Design) {
                         self.require(guard.reason, Check::Outside);
                     }
                 }
             }
-<<<<<<< HEAD
             self.hold_pressed_parts(design, &captured);
-||||||| 746bd1126
-=======
             self.spring_requirements(&mut seen, &mut checks);
->>>>>>> 56092590c
             self.discarded(&seen);
         }
         let raw_formulas = std::mem::take(&mut self.formulas);

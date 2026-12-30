@@ -429,7 +429,11 @@ fn build() -> Result<Design> {
 
 #[test]
 fn an_assembly_that_is_only_checked_loses_no_feature() {
-    let source = Source::new(
+    let probe = "box(width: 1mm, depth: 1mm, height: 4mm, center: (15mm, 0mm, 2mm))?";
+    // the model takes solids of a check from plain features alone
+    let lost = format!("{probe}.simplified()?");
+    let source = |probe: &str| {
+        Source::new(
         "stack.fcad",
         r#"//! Two plates
 /// Gap between the plates
@@ -440,21 +444,26 @@ fn build() -> Result<Design> {
     let low = part("low", box(width: 20mm, depth: 10mm, height: 2mm, center: (0mm, 0mm, 1mm))?)?
     let high = part("high", box(width: 20mm, depth: 10mm, height: 2mm, center: (0mm, 0mm, 3mm + gap))?)?
     if together {
-        let probe = part("probe", box(width: 1mm, depth: 1mm, height: 4mm, center: (15mm, 0mm, 2mm))?)?
+        let probe = part("probe", PROBE)?
         let stack = assembly("stack", [low, high, probe])?
         stack.check_clearance(least: 0.4mm)?
         design(parts: [low, high])
     } else { design(parts: [low]) }
-}"#,
-    );
+}"#.replace("PROBE", probe),
+    )
+    };
     let on = [("together", "true")];
+    let whole = source(probe);
+    let kept = pinned(start(&whole, &on), "together = true");
+    compare(&whole, &kept, &on);
+    let source = source(&lost);
     let partial = partial(start(&source, &on));
     let lost: Vec<_> = partial
         .omissions()
         .iter()
         .map(|l| (l.what, l.why.as_str()))
         .collect();
-    let [(IntentKind::Requirements, check), (IntentKind::Choices, _)] = lost[..] else {
+    let [(IntentKind::Choices, _), (IntentKind::Requirements, check)] = lost[..] else {
         panic!("{lost:?}")
     };
     assert!(check.contains("check_clearance"), "{check}");
@@ -475,22 +484,49 @@ fn omissions(capture: Result<Capture, Error>) -> Vec<(IntentKind, String)> {
     losses.into_iter().map(|l| (l.what, l.why)).collect()
 }
 
-#[test]
-fn a_lost_check_in_a_loop_is_one_loss() {
-    let source = Source::new(
+fn ledges(check: &str) -> Source {
+    Source::new(
         "ledges.fcad",
-        r#"//! Tray with two ledges
+        format!(
+            r#"//! Tray with two ledges
 /// Tray width
 input width: Length = 40mm in 30mm..=60mm
-fn build() -> Result<Design> {
+/// How far apart the ledges are
+input apart: Length = 20mm in 10mm..=40mm
+fn build() -> Result<Design> {{
     let tray = box(width, depth: 30mm, height: 4mm, center: (0mm, 0mm, 2mm))?
-    for y in [-10mm, 10mm] {
+    for y in [-apart / 2, apart / 2] {{
         let ledge = box(width: 8mm, depth: 2mm, height: 2mm, center: (0mm, y, 2mm))?
-        ensure(tray.common(ledge)?.volume() >= ledge.volume() - 0.01mm3, "a ledge is missing")?
-    }
+        ensure({check}, "a ledge is missing")?
+    }}
     design(parts: [part("tray", tray)?])
-}"#,
+}}"#
+        ),
+    )
+}
+
+#[test]
+fn a_check_in_a_loop_measures_every_row() {
+    let source = ledges("tray.common(ledge)?.volume() >= ledge.volume() - 0.01mm3");
+    let verdicts = |model: &ParametricModel| -> Vec<Status> {
+        let rebuilt = model.rebuild().unwrap();
+        let own = rebuilt.model().requirements();
+        own.filter(|(own, _)| own.reason == "a ledge is missing")
+            .map(|(_, status)| status.clone())
+            .collect()
+    };
+    let model = complete(&source);
+    assert_eq!(verdicts(&model), [Status::Measured, Status::Measured]);
+    let beyond = verdicts(&at(&model, &[("apart", 32.)]));
+    assert!(
+        matches!(beyond[..], [Status::Failed { .. }, Status::Failed { .. }]),
+        "{beyond:?}"
     );
+}
+
+#[test]
+fn a_lost_check_in_a_loop_is_one_loss() {
+    let source = ledges("floor(tray.common(ledge)?.volume() / 1mm3 + 0.5) >= 32");
     let losses = omissions(start(&source, &[]));
     let [(IntentKind::Requirements, check)] = &losses[..] else {
         panic!("{losses:?}")

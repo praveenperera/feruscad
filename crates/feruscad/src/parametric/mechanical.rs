@@ -466,6 +466,7 @@ pub(super) fn manufacturing(
     let m = &mut planned.manufacturing;
     m.auto_supports = o.auto_supports;
     m.auto_brim = o.brim == Some(Brim::Auto);
+    m.auto_relief = o.relief == Some(Relief::ByPrinter);
     m.brim = match o.brim {
         Some(Brim::Off) => Some(false),
         Some(Brim::On) => Some(true),
@@ -491,12 +492,12 @@ pub(super) fn represented(settings: Option<&PlannedPrintSettings>, name: &str) -
             | "most_reach"
             | "supports"
             | "brim"
+            | "relief"
     ) {
         return true;
     }
     settings.is_some_and(|s| match name {
         "pieces" => s.pieces.is_some(),
-        "relief" => s.first_layer_relief.is_some(),
         _ => false,
     })
 }

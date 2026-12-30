@@ -225,7 +225,7 @@ fn an_unknown_tuple_value_belongs_to_its_readers() {
 /// Plate width
 input width: Length = 40mm in 30mm..=60mm
 fn build() -> Result<Design> {
-    let (count, gap): (Int, Length) = (floor(width / 7mm), 2mm)
+    let (count, gap): (Number, Length) = (asin(width / 90mm) / 1deg, 2mm)
     let plate = part("plate", rectangle(width, height: 24mm)?.extrude(4mm)?)?
     let peg = part("peg", circle(radius: gap)?.extrude(count * 1mm)?)?
     design(parts: [plate, peg])
@@ -235,7 +235,7 @@ fn build() -> Result<Design> {
     compare(&source, &plate, &[], &["plate"]);
     let error = lower_part(&source, key("model"), key("peg")).unwrap_err();
     assert!(
-        format!("{error:?}").contains("floor(width / 7mm)"),
+        format!("{error:?}").contains("asin(width / 90mm)"),
         "{error:?}"
     );
 }

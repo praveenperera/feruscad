@@ -3,7 +3,7 @@ use feruscad::Printer;
 use feruscad_files::parametric::{Formula, Key, ParametricModel};
 use feruscad_lang::{
     BuildOutcome, Job, capture,
-    parametric::{Capture, Error, lower, part_key},
+    parametric::{lower, part_key},
     source::Source,
 };
 
@@ -165,22 +165,15 @@ fn build() -> Result<Design> {{
     }
 }
 
-fn omitted(text: &str) {
-    match lower(&Source::new("unsupported.fcad", text), key("model")) {
-        Err(Error::Model(_, notes)) => assert!(!notes.is_empty()),
-        Ok(Capture::Partial(p)) => assert!(!p.omissions().is_empty()),
-        other => panic!("expected explicit omissions: {other:?}"),
-    }
-}
-
 #[test]
-fn unsupported_curve_is_not_a_line() {
-    omitted(
+fn a_curve_between_lines() {
+    complete(
         r#"//! Curved outline
 fn build() -> Result<Design> {
     let outline = path(from: (0mm, 0mm))?.curve(leave: (2mm, -4mm), arrive: (8mm, -4mm), to: (10mm, 0mm))?.line((5mm, 5mm))?.close()?
     design(parts: [part("curve", outline.extrude(3mm)?)?])
 }"#,
+        &[],
     );
 }
 
@@ -236,8 +229,6 @@ fn cable_organizer_fixed_pattern() {
 #[test]
 fn channel_sector() {
     let text = include_str!("../../../examples/channel.fcad");
-    omitted(text);
-    // Keep the actual sector helper and inputs, before printer-dependent splitting.
     let inputs = text.split("/// Dovetails").next().unwrap();
     let helper = &text[text.find("fn sector(").unwrap()..];
     complete(

@@ -268,7 +268,7 @@ impl Plan<'_> {
                         texture: Box::new(planned_texture(texture, skin, sizes)?),
                     },
                     DetailWork::Inlay(drawing, inlay, piece) => {
-                        planned_inlay(drawing, InlayPlace::On(on), inlay, *piece, sizes)?
+                        planned_inlay(drawing, InlayPlace::On(Box::new(on)), inlay, *piece, sizes)?
                     }
                 })
             }

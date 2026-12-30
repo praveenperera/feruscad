@@ -6,14 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use feruscad_files::parametric::{
     AssemblyCheck, BoxAxis, Check, Drive, Formula, GripRunOut, HeldFit, IntentKind, Key, Limit,
     Measurement, MeshMeasure, MotionCheck, MotionStock, MotionTest, NozzleTest, Parameters,
-    PlannedDirection, PlannedGrip, PlannedGripPattern, PlannedInstall, PlannedMesh, PlannedNozzle,
-    PlannedPart, PlannedPrintedFace, PlannedScrew, PlannedTransform, PlayLimit, ScrewHold,
-    ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool, SolidCompare, SolidMeasure,
-    SolidTerm, Travel,
+    PlannedBody, PlannedDirection, PlannedFeature, PlannedGrip, PlannedGripPattern, PlannedInstall,
+    PlannedMesh, PlannedNozzle, PlannedPart, PlannedPrintedFace, PlannedScrew, PlannedTransform,
+    PlayLimit, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool, SolidCompare,
+    SolidMeasure, SolidTerm, StepOrigin, Travel, Work,
 };
 
 use super::choices::Clearance;
 use super::expand::{self, Frame};
+use super::freeform_topo;
 use super::printer::Rule;
 use super::{
     Binary, Expr, ExprKind, Guard, Kind, Lower, Node, Owner, Resolved, Scope, Series, Site, Span,
@@ -64,9 +65,25 @@ enum Pressed {
 /// A part of an assembly that keeps a clearance
 struct Member<'a> {
     name: &'a str,
-    placed: Key,
+    own: CheckedSolid,
     /// The outermost rigid group that it is in, by the row of the first part of that
     bound: Option<usize>,
+}
+
+enum CheckedSolid {
+    /// A placed part of the model
+    Placed(Key),
+    /// One that the design does not have
+    Tool(Box<PlannedBody>),
+}
+
+impl Member<'_> {
+    fn key(&self) -> &Key {
+        match &self.own {
+            CheckedSolid::Placed(own) => own,
+            CheckedSolid::Tool(own) => &own.name,
+        }
+    }
 }
 
 fn seen_from_right(limit: Limit) -> Limit {
@@ -462,6 +479,7 @@ impl Lower<'_> {
             left,
             limit: Limit::Equal,
             right,
+            chosen_by: Default::default(),
         });
     }
 
@@ -484,6 +502,11 @@ impl Lower<'_> {
         let (name, _) = syntax.call(call)?;
         STATEMENTS.contains(&name).then_some(())?;
         let left = self.expr(call);
+        if matches!(name, "check_drawing" | "check_relief" | "check_grip")
+            && left.nozzle_test().is_none()
+        {
+            return None;
+        }
         let reason = self.source.slice(call.span).to_owned();
         self.wants(call.span, left, &reason);
         Some(())
@@ -862,11 +885,11 @@ impl Lower<'_> {
         }
         for part in whole.arg(1)?.items()? {
             let (name, _) = part.any_part_raw_and_key()?;
-            all.push(Member {
-                name,
-                placed: self.target(part, captured)?,
-                bound,
-            });
+            let own = match self.target(part, captured) {
+                Some(placed) => CheckedSolid::Placed(placed),
+                None => CheckedSolid::Tool(Box::new(self.tool_of_check(part)?)),
+            };
+            all.push(Member { name, own, bound });
         }
         let groups = whole.arg(2).map_or(Some(&[][..]), Node::items)?;
         groups
@@ -899,7 +922,7 @@ impl Lower<'_> {
         }
         let mut members = Vec::new();
         self.members(whole, captured, None, &mut members)?;
-        if members.is_empty() || is_repeated(members.iter().map(|own| &own.placed)) {
+        if is_repeated(members.iter().map(Member::key)) {
             return None;
         }
         let mut touching = Vec::new();
@@ -916,8 +939,8 @@ impl Lower<'_> {
                 return None;
             }
             let (a, b) = (named(0)?, named(1)?);
-            if a.placed != b.placed {
-                touching.push([a.placed.clone(), b.placed.clone()]);
+            if a.key() != b.key() {
+                touching.push([a.key().clone(), b.key().clone()]);
             }
         }
         // the check of a group is about how its own parts go together, and does not let them touch
@@ -926,15 +949,60 @@ impl Lower<'_> {
                 let bound = members[row + 1..]
                     .iter()
                     .filter(|b| a.bound.is_some() && a.bound == b.bound);
-                touching.extend(bound.map(|b| [a.placed.clone(), b.placed.clone()]));
+                touching.extend(bound.map(|b| [a.key().clone(), b.key().clone()]));
             }
+        }
+        let (mut placed, mut tools) = (Vec::new(), Vec::new());
+        for member in members {
+            match member.own {
+                CheckedSolid::Placed(own) => placed.push(own),
+                CheckedSolid::Tool(own) => tools.push(*own),
+            }
+        }
+        // a check of nothing but solids that no design has says nothing about the model
+        if placed.is_empty() {
+            return None;
         }
         let own = AssemblyCheck::ClearanceAll {
             least: item.arg(1)?.length()?,
-            members: members.into_iter().map(|own| own.placed).collect(),
+            members: placed,
+            tools,
             touching,
         };
         Some(own.into())
+    }
+
+    /// A part that a check looks at and the design leaves out, such as a key that has to reach a screw.
+    /// One that the design has under the same name could be another version of it
+    fn tool_of_check(&self, part: &Node) -> Option<PlannedBody> {
+        let place = match part.call() {
+            "part" => 4,
+            "reference" => 2,
+            _ => return None,
+        };
+        let name = part.part_name()?;
+        let is_known = self.parts.parts.iter().any(|own| own.name == name)
+            || self.parts.occurrences.iter().any(|own| own.name == name);
+        if is_known
+            || !self.has_every_part()
+            || !self.parts.mates.is_empty()
+            || !self.keeps_switches_of(part)
+        {
+            return None;
+        }
+        let mut body = freeform_topo::nested(part.arg(1)?.body(name)?)?;
+        if let Some(by) = part.arg(place) {
+            let is_free = |name: &Key| {
+                *name != body.first.name && body.then.iter().all(|step| step.name != *name)
+            };
+            let name = (0..).map(|n| key(&format!("place_{n}"))).find(is_free)?;
+            body.then.push(PlannedFeature {
+                name,
+                work: Work::Move(folded_motion(by.motion()?)),
+                origin: StepOrigin::Authored,
+            });
+        }
+        Some(body)
     }
 
     /// How far a part goes among all others needs every one of them

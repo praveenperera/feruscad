@@ -5,6 +5,9 @@ mod common;
 use PlannedPart as P;
 use common::*;
 use feruscad_exchange::{Outcome, ParametricEditability, ParametricExportError, export_parametric};
+use feruscad_files::parametric::freeform_topo as free;
+use feruscad_files::parametric::joinery::Joinery;
+use feruscad_files::parametric::surface_detail as detail;
 use feruscad_files::parametric::*;
 use feruscad_kernel::{FaceName, LatticeSurface};
 
@@ -56,25 +59,30 @@ fn check(part: P, expected: &[(&str, &str)]) {
 fn heights() -> Vec<Vec<Formula>> {
     vec![vec![mm(0.), mm(1.)], vec![mm(0.5), mm(0.)]]
 }
-fn cube() -> Operand {
-    let sketch = PlannedSketch::new(
+fn square(size: f64) -> PlannedSketch {
+    PlannedSketch::new(
         vec![],
         vec![],
         PlannedLoop::Profile2d(Box::new(PlannedProfile2d::Path {
             start: xy(0., 0.),
-            segments: [xy(8., 0.), xy(8., 8.), xy(0., 8.)]
+            segments: [xy(size, 0.), xy(size, size), xy(0., size)]
                 .map(|[x, y]| PlannedSegment2d::LineTo { x, y })
                 .to_vec(),
             closed: true,
         })),
         vec![],
     )
-    .unwrap();
+    .unwrap()
+}
+fn cube() -> Operand {
     Operand::Prism {
         on: PlannedPlane::xy(),
-        sketch,
+        sketch: square(8.),
         height: mm(8.),
     }
+}
+fn shift() -> PlannedTransform {
+    PlannedTransform::Translate([5., 5., 5.].map(mm))
 }
 
 #[test]
@@ -203,6 +211,89 @@ fn stock_operations() {
             ),
             &[("stock", "stock"), ("edit", kind)],
         );
+    }
+}
+
+#[test]
+fn nested_recipes_name_every_solid_and_detail() {
+    let stock = || Box::new(SurfaceSolid::Stock(Box::new(cube())));
+    let cut = SurfaceSolid::Boolean {
+        base: stock(),
+        op: Boolean::Cut,
+        tool: Box::new(SurfaceSolid::Moved {
+            base: stock(),
+            by: shift(),
+        }),
+    };
+    let window = detail::SurfaceDetail::Drawn {
+        drawing: detail::PlannedDrawing::Sketch(Box::new(square(2.))),
+        on: detail::PlannedSkin {
+            of: detail::SkinSource::Current,
+            at: [0., 4., 3.].map(mm),
+            up: PlannedDirection::Cardinal(CardinalAxis::PosZ),
+            reach: detail::SkinReach::Face,
+        },
+        side: detail::DetailSide::Engraved,
+        depth: mm(1.),
+    };
+    check(
+        P::wave2e(
+            key("part"),
+            key("base"),
+            P::surface_solid(Box::new(cut)),
+            vec![(key("window"), P::detail(Box::new(window)))],
+        ),
+        &[
+            ("base", "boolean"),
+            ("base", "move"),
+            ("base", "stock"),
+            ("base", "path"),
+            ("window", "engraved"),
+            ("window", "path"),
+        ],
+    );
+}
+
+#[test]
+fn joinery_and_freeform_bodies() {
+    let stock = || Box::new(Joinery::Stock(Box::new(cube())));
+    let joined = Joinery::Boolean {
+        base: stock(),
+        op: Boolean::Join,
+        tool: Box::new(Joinery::Move {
+            stock: stock(),
+            by: shift(),
+        }),
+    };
+    let tapered = free::FreeformBody::ShapedExtrude {
+        section: free::Section(PlannedSection {
+            on: PlannedPlane::xy(),
+            sketch: square(8.),
+        }),
+        height: free::Positive(mm(6.)),
+        twist: free::Turn(Formula::degrees(0.)),
+        end_scale: free::Number(Formula::number(0.5)),
+        eased: false,
+        taper: free::Turn(Formula::degrees(0.)),
+        back: free::Distance(mm(0.)),
+    };
+    let cases: [(_, &[(&str, &str)]); 2] = [
+        (
+            P::joinery(Box::new(joined)),
+            &[
+                ("base", "boolean"),
+                ("base", "move"),
+                ("base", "stock"),
+                ("base", "path"),
+            ],
+        ),
+        (
+            P::freeform(Box::new(tapered)),
+            &[("base", "shaped_extrude"), ("base", "path")],
+        ),
+    ];
+    for (shape, expected) in cases {
+        check(P::wave2e(key("part"), key("base"), shape, vec![]), expected);
     }
 }
 

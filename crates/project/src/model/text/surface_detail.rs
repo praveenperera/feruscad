@@ -420,7 +420,7 @@ impl DetailText {
             } => SurfaceDetail::Inlay {
                 drawing: drawn(drawing)?,
                 place: match place {
-                    PlaceText::On(on) => InlayPlace::On(skin(on)?),
+                    PlaceText::On(on) => InlayPlace::On(Box::new(skin(on)?)),
                     PlaceText::Along(by) => InlayPlace::Along(by.projection()?),
                 },
                 depth: depth.formula()?,

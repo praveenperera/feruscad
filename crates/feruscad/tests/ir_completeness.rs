@@ -19,8 +19,8 @@ enum SdkStatus {
 
 fn status(kind: OperationKind) -> SdkStatus {
     use OperationKind::*;
-    let (rank, reason) = match kind {
-        Import => return SdkStatus::GenuineFixedInput,
+    match kind {
+        Import | Kernel => SdkStatus::GenuineFixedInput,
         Block | Cylinder | Extrude | Join | Cut | Common | Drill | Pocket | Boss | Punch
         | Fillet | Chamfer | Move | Row | Grid | Circle | ThreadedRod | ThreadCutter | Gear
         | Spring | Cone | Sphere | Torus | Revolve | Loft | Pipe | Hull | Mirror | Resize
@@ -32,20 +32,11 @@ fn status(kind: OperationKind) -> SdkStatus {
         | VoxelCommon | VoxelOffset | VoxelShell | Infill | Lattice | AnyShell | AnyHollow
         | AnyOffset | AnyShellAround | Simplify | FewerTriangles | Part | Lap | Pin | Joint
         | Snap | PocketTool | Latch | BentJoint | JointJoin | JointCut | WithLatch
-        | RaisedAlong | EngravedAlong | Texture | Inlay | Grip => {
-            return SdkStatus::ReplayableInSharedIr;
+        | RaisedAlong | EngravedAlong | Texture | Inlay | Grip | ShapedExtrude | FreeSurface
+        | Implicit | TrimFrame | MoveFeature | ResizeFeature | ChangeEdge | VoxelRepair => {
+            SdkStatus::ReplayableInSharedIr
         }
-        Kernel | VoxelRepair => (2, "source stock lacks a shared parametric definition"),
-        MoveFeature => (3, "frame or displacement lacks a live reference"),
-        ShapedExtrude | FreeSurface | Implicit | TrimFrame => {
-            (10, "sections, guides or walls need typed replay")
-        }
-        ResizeFeature | ChangeEdge => (
-            11,
-            "face and edge selections need replay across topology changes",
-        ),
-    };
-    SdkStatus::TrackedSdkGap { rank, reason }
+    }
 }
 
 #[test]
@@ -56,7 +47,12 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
     for &kind in OperationKind::ALL {
         assert!(seen.insert(kind), "duplicate {kind:?}");
         match status(kind) {
-            SdkStatus::GenuineFixedInput => assert_eq!(kind, OperationKind::Import),
+            SdkStatus::GenuineFixedInput => {
+                assert!(matches!(
+                    kind,
+                    OperationKind::Import | OperationKind::Kernel
+                ))
+            }
             SdkStatus::TrackedSdkGap { rank, reason } => {
                 assert!(
                     (2..=11).contains(&rank) && !reason.trim().is_empty(),
@@ -73,7 +69,7 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
     // Headed drills and rounded profiles extend Drill and Extrude. Fits and insertion
     // orders are requirements. None adds another solid operation kind.
     let fixed = seen.len() - replayable - gaps;
-    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 92, 9, 1));
+    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 100, 0, 2));
 }
 
 fn expect_construction(solid: &Solid, kind: OperationKind, class: ConstructionClass) {

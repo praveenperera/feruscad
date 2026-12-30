@@ -1,9 +1,9 @@
 //! Replay once-lowered models against independent evaluations at each edit.
 use feruscad::{Brim, Design, Part, Printer, Relief, Supports, mm};
-use feruscad_files::parametric::{Formula, IntentKind, ModelError, PlannedSupports, Rebuilt};
+use feruscad_files::parametric::{Formula, IntentKind, PlannedSupports, Rebuilt};
 use feruscad_lang::{
     BuildOutcome, Job, capture,
-    parametric::{Capture, Error, lower, part_key},
+    parametric::{Capture, lower, part_key},
     source::Source,
 };
 
@@ -205,7 +205,7 @@ fn calibrated_bracket() {
 }
 
 #[test]
-fn unsupported_real_constructions_are_disclosed() {
+fn vented_shell_gears_and_filter_wheel() {
     compare(
         include_str!("../../../models/ladder/vented-shell.fcad"),
         "length",
@@ -225,22 +225,6 @@ fn unsupported_real_constructions_are_disclosed() {
         .unwrap()
         .into_complete()
         .unwrap();
-    {
-        let name = "bike-fender";
-        let text = include_str!("../../../models/ladder/bike-fender.fcad");
-        let source = Source::new(name, text);
-        let losses = match lower(&source, part_key("model").unwrap()) {
-            Err(Error::Model(ModelError::Empty, losses)) => losses,
-            Ok(Capture::Partial(p)) => p.omissions().to_vec(),
-            other => panic!("{name}: {other:?}"),
-        };
-        assert!(
-            losses
-                .iter()
-                .any(|t| t.outcome.is_loss() && t.what == IntentKind::Features),
-            "{name}"
-        );
-    }
 }
 
 #[test]

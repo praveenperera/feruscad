@@ -193,14 +193,25 @@ fn selected_classic_part_retains_active_printer_rules() {
 }
 
 #[test]
+fn moved_bars_and_first_layers() {
+    compare(
+        r#"//! Bars and layers
+/// Length of the bar
+input h: Length = 10mm in 7mm..=10mm
+fn build() -> Result<Design> {
+    let rod = bar((0mm,0mm,0mm),(0mm,0mm,h),radius: 1mm)
+    design(parts: [
+        part("rod", rod.solid()?.moved(X * h)?)?,
+        part("dot", circle(radius: printer.first_layer())?.extrude(h)?)?,
+    ])
+}"#,
+    );
+}
+
+#[test]
 fn unsupported_options_and_trailing_steps_are_reported() {
     for (expression, fragment) in [
         ("frame([rod],ball: 3mm)?", "ball: 3mm"),
-        ("rod.solid()?.moved(X * 1mm)?", "moved("),
-        (
-            "circle(radius: printer.first_layer())?.extrude(4mm)?",
-            "printer.first_layer()",
-        ),
         (
             "circle(radius: printer.nozzle)?.extrude(4mm)?",
             "printer.nozzle",
