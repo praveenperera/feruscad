@@ -1,0 +1,103 @@
+W3B-3: assembly checks in the shared IR
+=======================================
+
+Result
+------
+These whole models went from Partial to Complete:
+  models/benchmarks/filter-wheel.fcad            30 requirements
+  models/benchmarks/geared-drive-housing.fcad    44 requirements
+  models/benchmarks/gusseted-motor-bracket.fcad  35 requirements
+All of their requirements are measured on rebuild and hold at the default
+sizes. Over the corpus, whole models went from 65 to 68 Complete and from 6 to
+3 Partial. None of the 285 model and part selections fell into a lower class.
+
+knob.fcad and label.fcad are still not captured. check_relief and check_grip
+of the knob lower now. Its check_drawing, and all of the label, wait for text
+and raised letters from the sibling lanes.
+
+Changes
+-------
+files    history/parametric/checks_extra.rs and checks_extra/*.rs
+         AssemblyCheck: Held (press, seat), Play, Joined, Fastener, MassAtMost,
+         Solids, Mesh, MeshClearance, Nozzle. The rules and tolerances are
+         ported from the SDK, which this crate cannot depend on
+project  model/text/checks_extra.rs
+         Text for every variant. Unknown fields and words, parts that are not
+         there, sizes of a wrong kind and impossible gears are refused on load
+lang     parametric/checks_extra.rs
+         Lowering of methods and functions, of ensure with measured solids,
+         and of check statements, also in loops and helpers
+
+AssemblyCheck sits inside of MotionCheck, so intent.rs did not change.
+Check::placed and Check::geometry report the parts and sizes of the new checks
+through the motion arm that they had before.
+
+A press fit of the design now holds its two parts together in every motion and
+play, as in the SDK. Before this a motion with such a pair failed on rebuild.
+
+Files outside of the listed hookups
+-----------------------------------
+- files: motion.rs (one variant and its arms, joined pairs in a sweep), fits.rs
+  and rebuild.rs (visibility only)
+- project: text/motion.rs (one variant, visibility)
+- lang: solid.rs, motion.rs, expand.rs (hookup, visibility, two small helpers).
+  references.rs needed no change
+- files: fcstd/read.rs. An older condition fails clippy of the current stable
+  toolchain with -D warnings. It was rewritten without a change in behavior
+- files/tests/checks_extra/mod.rs is a fixture that two test files share
+- ir_reqs_holes_diff.rs and ir_w2c_shapes_mech_diff.rs expected that seats(a,b)
+  and the filter wheel are not supported. Those expectations were updated
+
+Left for the owners of protected files
+--------------------------------------
+- crates/lang/tests/ir_completeness/baseline.md: its corpus test FAILS until
+  the three gains are promoted
+- proofs/history/stamps.txt: the stamps check FAILS for parametric.rs, fits.rs,
+  motion.rs and rebuild.rs. The code that the Kani harness extracts differs
+  only by pub(super) in front of is_allowed. The tests of proofs/history pass.
+  Kani and Lean were not run
+
+Tests
+-----
+Passed:
+  cargo fmt --all -- --check
+  cargo clippy --locked -p feruscad-files -p feruscad-project
+    -p feruscad-lang --all-targets -- -D warnings
+  ir_schema_checks_extra (7), ir_incremental_rebuild (10)
+  checks_extra_project (5), ir_w3b_checks_diff (10)
+  cargo check --locked -p feruscad -p feruscad-exchange -p feruscad-cli
+  git diff --check origin/master..HEAD
+  All other tests of the three crates, except for the baseline above and:
+
+Failed before this work too, with the same errors on origin/master:
+  ir_switches_diff      an_unknown_tuple_value_belongs_to_its_readers
+  ir_w2e_advanced_diff  unrepresentable_options_and_list_members_are_reported
+  ir_w2f_wave2e_diff    unsupported_options_and_trailing_steps_are_reported
+
+ir_w3b_checks_diff makes each edit in the model and in the source, and compares
+the solids and verdicts with a new SDK build. It covers 17 edits of the
+benchmarks and 161 edits of seven screw setups, with verdicts of both kinds. It
+also checks that no verdict changes unless affected_by names the requirement,
+and that an incremental rebuild agrees with a full one.
+
+The round trip of the benchmarks through .fcadproj is in checks_extra_project.
+feruscad-lang does not depend on feruscad-project, and Cargo.toml was not to be
+changed.
+
+Edge cases and limits
+---------------------
+- An opened project has no verdicts until it is rebuilt, as before
+- These stay disclosed losses: a press fit without an overlap (the printer
+  decides it), round_hole: true, || and ! over measured solids, check loops with
+  state, and loops or plays that depend on a switch or an open class of a fit
+- Holes from insert.hole(..) are still not captured as geometry. The insert as
+  a medium of check_fastener is
+- Common solids that share nothing fail the check, as the SDK refuses them
+- mass_at_most weighs the modeled solid. It leaves out the first layer relief
+  and the volume error that the SDK takes into account, so a verdict right at
+  the limit can differ
+- seats of two parts that both print is refused by the SDK while it builds. The
+  model does not repeat that rule
+- Measures and solids nest at most 24 deep
+- A selected part still lists the checks of its assembly as losses. A loop is
+  now listed once for each round, so some of these lists got longer
