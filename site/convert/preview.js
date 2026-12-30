@@ -131,7 +131,7 @@ function raster(face, { width, height, data }, depth, paint, offset) {
   }
 }
 
-const EDGE = .01;
+const EDGE = .015;
 
 // the writer uses physical widths for machining. Only the image copy uses screen pixels
 function drawingImage(bytes) {
@@ -141,10 +141,10 @@ function drawingImage(bytes) {
     shape.setAttribute("stroke-width", "2");
     shape.setAttribute("stroke", "#1c1f26");
   }
-  // a line on the edge of the page is half outside of it
+  // a line on the edge of the page is half outside of it; pad by the larger axis so thin strips stay unclipped
   const box = svg.documentElement.viewBox.baseVal;
-  const [side, above] = [box.width * EDGE, box.height * EDGE];
-  svg.documentElement.setAttribute("viewBox", [box.x - side, box.y - above, box.width + 2 * side, box.height + 2 * above].join(" "));
+  const pad = Math.max(box.width, box.height) * EDGE;
+  svg.documentElement.setAttribute("viewBox", [box.x - pad, box.y - pad, box.width + 2 * pad, box.height + 2 * pad].join(" "));
   return new XMLSerializer().serializeToString(svg);
 }
 

@@ -24,7 +24,7 @@ export async function assertAgentPrompt(page, tool, label) {
 
   const text = await prompt.textContent();
   for (const words of [SKILL, `https://feruscad.com/tools/${tool}/starter.fcad`, "My request (replace this with your own):", "ask me before you install",
-    "save it as ", "feruscad check ", "feruscad look ", "feruscad export ", "edited .fcad file", "printable .3mf file"]) {
+    "save it as ", "feruscad check ", "feruscad test ", "feruscad look ", "feruscad export ", "edited .fcad file", "printable .3mf file"]) {
     assert.ok(text.includes(words), `${label}: the prompt has "${words}"`);
   }
   const room = await prompt.evaluate((own) => ({ inner: own.scrollWidth - own.clientWidth, right: own.getBoundingClientRect().right - document.documentElement.clientWidth }));

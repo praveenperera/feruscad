@@ -203,7 +203,7 @@ with `site/build-downloads.sh` to test the extra CAD formats and their return af
 
 Production uses Cloudflare Workers static assets on `feruscad.com` and `www.feruscad.com`.
 Build the converter from the same revision as the site. Stage the committed HTML, CSS, JavaScript,
-icon, fonts with their license, agent guides and demos together with `convert/feruscad_wasm.wasm.gz`,
+icon, fonts with their license, agent guides, `tools/*/starter.fcad` starters, and demos together with `convert/feruscad_wasm.wasm.gz`,
 `convert/feruscad_wasm_cadmpeg.wasm.gz`, and `demos/feruscad_model.wasm.gz`.
 Exclude raw `.wasm` files. The build checks the [25 MiB limit per static asset](https://developers.cloudflare.com/workers/platform/limits/#static-assets).
 Keep the directory layout and leave out build scripts, dotfiles and this README.

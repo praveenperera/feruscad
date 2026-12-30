@@ -385,7 +385,10 @@ function diagramRoom() {
 function drawMore() {
   const more = byId("more");
   if (shape?.isSteep || more.querySelector("[aria-invalid=true]")) more.open = true;
-  if (!shape) return;
+  if (!shape) {
+    byId("more-note").textContent = "";
+    return;
+  }
   const collars = [...new Set(ENDS.map((key) => shape[key].collar))];
   const [first, last] = collars.map((collar) => numberText(collar, form.unit));
   byId("more-note").textContent = `${last ? `${first} and ${last}` : first} ${form.unit} collars, ${shown(shape.wall)} wall`;

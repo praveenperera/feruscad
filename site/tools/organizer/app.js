@@ -503,6 +503,8 @@ function update() {
     drawLegend(byId("legend"), layout.plan, parsed.config.objects);
     byId("plan-margin").textContent = marginText(layout.plan);
     setText(byId("more-note"), `${mm(layout.plan.height)} mm high, ${mm(parsed.config.wall)} mm walls`);
+  } else {
+    setText(byId("more-note"), "");
   }
   if (["tray-wall", "tray-floor", "tray-clearance", "tray-height"].some((id) => bad.has(id))) byId("more").open = true;
   const unfit = new Set((layout?.problems ?? []).flatMap((own) => own.objects));

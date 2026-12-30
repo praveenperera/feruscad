@@ -68,8 +68,8 @@
   .gen .obj :is(input[type=text], input[type=number]) { border-color: var(--line); border-radius: 0; }
   .gen .obj :is(.obj-size input) { margin-left: -1px; width: calc(100% + 1px); }
   .obj + .obj { margin-top: -1px; }
-  .gen .obj input:is(:hover, :focus-visible, [aria-invalid=true]) { position: relative; z-index: 1; border-color: var(--bar); }
-  .gen .obj input[aria-invalid=true], .gen .obj.is-unfit input[type=text] { position: relative; z-index: 1; border-color: var(--t-bad); }
+  .gen .obj :is(input[type=text], input[type=number]):is(:hover, :focus-visible, [aria-invalid=true]) { position: relative; z-index: 1; border-color: var(--bar); }
+  .gen .obj :is(input[type=text], input[type=number])[aria-invalid=true], .gen .obj.is-unfit input[type=text] { position: relative; z-index: 1; border-color: var(--t-bad); }
   .gen .obj:first-child input[type=text] { border-top-left-radius: var(--radius-m); }
   .gen .obj:last-child input[type=text] { border-bottom-left-radius: var(--radius-m); }
   .gen .obj:first-child label:nth-child(5) input { border-top-right-radius: var(--radius-m); }

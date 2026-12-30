@@ -146,6 +146,7 @@ function restart(reason, replacement) {
 
 function open(file, unit = null) {
   if (!file) return;
+  refocusItems = false;
   if (current?.handle) send("close", { handle: current.handle });
   clearResults();
   const previous = current?.file === file ? byId("target").value : null;
@@ -242,9 +243,20 @@ function opened(data) {
   whole();
 }
 
+function groupBy(items, keyOf) {
+  const groups = new Map();
+  for (const item of items) {
+    const key = keyOf(item);
+    const list = groups.get(key);
+    if (list) list.push(item);
+    else groups.set(key, [item]);
+  }
+  return groups;
+}
+
 /** The name of each item, with its ID when another one has the same name */
 function namesOf(items) {
-  const uses = Map.groupBy(items, ({ name }) => name);
+  const uses = groupBy(items, ({ name }) => name);
   return new Map(items.map(({ id, name }) => [id, !name ? id : uses.get(name).length > 1 ? `${name} (${id})` : name]));
 }
 
@@ -321,7 +333,7 @@ const losses = new Set(["unsupported", "missing", "fixed", "invalidated"]);
 
 /** One entry for all items with the same change */
 function changesOf(transfers) {
-  const same = Map.groupBy(transfers, ({ item, ...change }) => JSON.stringify(change));
+  const same = groupBy(transfers, ({ item, ...change }) => JSON.stringify(change));
   return [...same.values()].map(group => ({ ...group[0], items: group.map(({ item }) => current?.names?.get(item) ?? item) }));
 }
 
@@ -374,9 +386,21 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
       repair_required: 'Review the geometry repairs in the conversion plan, then check "Accept listed geometry repairs" above the Convert button to continue.',
     };
     text("summary", "No output was written.");
-    return state("refused", reasons[report.code] || message);
+    state("refused", reasons[report.code] || message);
+    if (refocusItems) {
+      refocusItems = false;
+      byId("items").querySelector("input:enabled")?.focus();
+    }
+    return;
   }
-  if (!written) return state("planned", count > 0 ? "Plan ready. Review what changes, then convert." : "Plan ready. Convert to get your file.");
+  if (!written) {
+    state("planned", count > 0 ? "Plan ready. Review what changes, then convert." : "Plan ready. Convert to get your file.");
+    if (refocusItems) {
+      refocusItems = false;
+      byId("items").querySelector("input:enabled")?.focus();
+    }
+    return;
+  }
   state("written", "Converted and checked. Ready to download.");
   const download = byId("download");
   download.href = localUrl(artifact, "application/octet-stream");
@@ -402,9 +426,11 @@ byId("convert").onclick = () => {
   send("convert", current.job);
 };
 byId("cancel").onclick = () => restart("cancel");
+let refocusItems = false;
+
 byId("whole").onclick = () => {
+  refocusItems = true;
   whole();
-  byId("items").querySelector("input:enabled")?.focus();
 };
 byId("available").onclick = () => { checkAvailable(); subset(); };
 byId("unit").onchange = e => open(current.file, e.target.value || null);
