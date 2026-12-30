@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{
-    Binary, Block, Expr, Kind, Lower, Node, Series, Site, Span, Statement, Target, Value,
+    Binary, Binding, Block, Expr, Kind, Lower, Node, Series, Site, Span, Statement, Target, Value,
     provenance::Switches,
 };
 use crate::syntax::{For, Function};
@@ -13,14 +13,14 @@ const MAX_ROUNDS: usize = 16_384;
 const MAX_VISITS: usize = 600_000;
 pub(super) const MAX_ITEMS: usize = 8192;
 
-struct Frame {
+pub(super) struct Frame {
     expression: Span,
     condition: Option<Span>,
     locals: BTreeMap<Span, Value>,
 }
 
 impl Frame {
-    fn new(expression: Span) -> Self {
+    pub(super) fn new(expression: Span) -> Self {
         Self {
             expression,
             condition: None,
@@ -39,7 +39,7 @@ impl Frame {
 
 #[derive(Default)]
 pub(super) struct Expansion {
-    frames: Vec<Frame>,
+    pub(super) frames: Vec<Frame>,
     helpers: Vec<Span>,
     origins: BTreeMap<Site, PartOrigin>,
     pub(super) rounds: usize,
@@ -126,6 +126,13 @@ impl Expansion {
         *used <= MAX_VISITS
     }
 
+    /// Counts rounds of a loop, unless they are too many
+    pub(super) fn take_rounds(&mut self, count: usize) -> Option<()> {
+        (count <= MAX_SERIES.min(MAX_ROUNDS - self.rounds)).then_some(())?;
+        self.rounds += count;
+        Some(())
+    }
+
     pub(super) fn local(&self, name: Span) -> Option<Value> {
         self.frames
             .iter()
@@ -165,7 +172,7 @@ impl Node {
     }
 }
 
-fn bind(frame: &mut Frame, target: &Target, value: Value) -> Option<()> {
+pub(super) fn bind(frame: &mut Frame, target: &Target, value: Value) -> Option<()> {
     match target {
         Target::Name(n) => {
             frame.locals.insert(n.span, value);
@@ -615,16 +622,20 @@ impl Lower<'_> {
                 }
                 Statement::Do(_) => return None,
             };
-            let (value, measured) = self.bound_value(binding);
-            if matches!(value.kind, Kind::Unknown) {
-                return None;
-            }
-            value.calls(&mut self.calls, &self.active);
-            let value = self.spread(&binding.target, value)?;
-            self.expansion.record_target(&binding.target, measured);
-            bind(self.expansion.frames.last_mut()?, &binding.target, value)?;
+            self.bind_local(binding)?;
         }
         Some(())
+    }
+
+    pub(super) fn bind_local(&mut self, binding: &Binding) -> Option<()> {
+        let (value, measured) = self.bound_value(binding);
+        if matches!(value.kind, Kind::Unknown) {
+            return None;
+        }
+        value.calls(&mut self.calls, &self.active);
+        let value = self.spread(&binding.target, value)?;
+        self.expansion.record_target(&binding.target, measured);
+        bind(self.expansion.frames.last_mut()?, &binding.target, value)
     }
 
     /// The value that names take apart, with the switches of the list on each item

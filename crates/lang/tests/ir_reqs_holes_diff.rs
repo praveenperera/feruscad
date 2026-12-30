@@ -360,7 +360,6 @@ fn build() -> Result<Design> {
 fn unsupported_checks_remain_open() {
     for call in [
         "press(a,b)",
-        "seats(a,b)",
         "clearance(a,b,gap: .Sliding)",
         "clearance(a,b,gap: wanted,round_hole: true)",
         "clearance(a,b,gap: wanted,along: X)",

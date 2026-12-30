@@ -1,6 +1,7 @@
 //! Lower a checked FerusCAD build into editable model steps.
 mod advanced;
 mod bounds;
+mod checks_extra;
 mod choices;
 mod expand;
 mod freeform_topo;
@@ -507,6 +508,7 @@ impl Node {
                         .sqrt(),
                 )
             }
+            Kind::Call("teeth", _) => self.arg(0)?.tooth_count(),
             Kind::Call("box_gap", _) => self.box_gap(),
             Kind::Call("volume", _) => self.arg(0)?.volume(),
             _ => None,
@@ -984,6 +986,7 @@ impl Lower<'_> {
                     "GROUND" => Kind::Call("GROUND", vec![]),
                     "FRONT" => Kind::Call("FRONT", vec![]),
                     "SIDE" => Kind::Call("SIDE", vec![]),
+                    "STANDARD_NOZZLE" => Kind::Call("STANDARD_NOZZLE", vec![]),
                     _ => Kind::Unknown,
                 }
             }
@@ -1090,18 +1093,23 @@ impl Lower<'_> {
                 let a = self.expr(left);
                 let b = self.expr(right);
                 match a.binary(*operator, &b) {
-                    Kind::Unknown
-                        if matches!(
-                            operator,
-                            Binary::Less | Binary::More | Binary::AtLeast | Binary::AtMost
-                        ) =>
-                    {
-                        self.bounded_comparison(&a, *operator, &b)
-                            .map_or(Kind::Unknown, Kind::Truth)
-                    }
-                    Kind::Unknown => self
-                        .along_whole_skin(&a, *operator, &b)
-                        .unwrap_or(Kind::Unknown),
+                    Kind::Unknown => matches!(
+                        operator,
+                        Binary::Less | Binary::More | Binary::AtLeast | Binary::AtMost
+                    )
+                    .then(|| self.bounded_comparison(&a, *operator, &b))
+                    .flatten()
+                    .map(Kind::Truth)
+                    .or_else(|| self.along_whole_skin(&a, *operator, &b))
+                    .or_else(|| {
+                        let side = |written: &Expr, value| Resolved {
+                            written: written.span,
+                            value,
+                        };
+                        let sides = [side(left, a), side(right, b)];
+                        checks_extra::measured_binary(*operator, sides)
+                    })
+                    .unwrap_or(Kind::Unknown),
                     kind => kind,
                 }
             }
@@ -1138,12 +1146,12 @@ impl Lower<'_> {
                     self.omitted(self.active.clone(), IntentKind::Equations, e.span);
                     return Resolved::unknown(e.span).value;
                 }
-                if v.call() == "mesh" && matches!(name.text.as_ref(), "center_distance" | "place") {
-                    let field = if name.text.as_ref() == "place" {
-                        "mesh_place"
-                    } else {
-                        "mesh_distance"
-                    };
+                let field = match name.text.as_ref() {
+                    "place" if v.call() == "mesh" => Some("mesh_place"),
+                    "center_distance" if v.call() == "mesh" => Some("mesh_distance"),
+                    other => v.mesh_field(other),
+                };
+                if let Some(field) = field {
                     return self.node(
                         e.span,
                         Kind::Call(
@@ -1178,7 +1186,16 @@ impl Lower<'_> {
                 if let Some(value) = axis.and_then(|i| v.items()?.get(i)) {
                     return value.clone();
                 }
-                axis.and_then(|i| v.component(i)).unwrap_or(Kind::Unknown)
+                let corner = axis.and_then(|i| v.corner(i));
+                axis.and_then(|i| v.component(i))
+                    .or_else(|| {
+                        let of = Resolved {
+                            written: target.span,
+                            value: v,
+                        };
+                        corner.map(|name| Kind::Call(name, vec![Some(of)]))
+                    })
+                    .unwrap_or(Kind::Unknown)
             }
             _ => {
                 if let Some((name, slots)) = syntax.call(e) {
@@ -1362,10 +1379,7 @@ impl Lower<'_> {
         // an extent needs the finished solid, so it cannot be a parameter equation
         if let Some(table) = self.named_lookup(&b.value, name, &v) {
             v = table;
-        } else if self.syntax.real(&b.value)
-            && !matches!(v.kind, Kind::Extent(..))
-            && !v.is_along_skin()
-        {
+        } else if self.syntax.real(&b.value) && !v.is_measure() && !v.is_along_skin() {
             if let (Ok(k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
                 let k = self.parameter(k, name.span, span, f);
                 let named = Node::synthetic(b.value.span, Kind::Scalar(Formula::of(&k)));
@@ -1461,7 +1475,7 @@ impl Lower<'_> {
                 limit,
                 right,
             });
-        } else {
+        } else if self.guard_value(e, &text).is_none() {
             self.loss(IntentKind::Requirements, e.span);
             if matches!(self.scope, Scope::Design) {
                 self.require(text, Check::Outside);
@@ -1610,26 +1624,14 @@ impl Lower<'_> {
                 Statement::Do(e) => {
                     let call = bare(e);
                     if let Some(guard) = syntax.guard(call.span) {
-                        let message = match &call.kind {
-                            ExprKind::Call { arguments, .. }
-                            | ExprKind::Method { arguments, .. } => {
-                                arguments.last().and_then(|a| {
-                                    if let Kind::Text(s) = &self.expr(&a.value).kind {
-                                        Some(s.clone())
-                                    } else {
-                                        None
-                                    }
-                                })
-                            }
-                            _ => None,
-                        };
+                        let message = self.guard_message(call);
                         self.guard(guard, message.as_deref());
                     } else if may_return_design(e) {
                         // an early return of a design can replace the returned shape
                         self.loss(IntentKind::Features, e.span);
                     } else if freeform_topo::only_prints(e) {
                         self.told_print(e.span);
-                    } else {
+                    } else if self.check_statement(e).is_none() {
                         self.loss(IntentKind::Requirements, e.span);
                     }
                 }
@@ -1686,12 +1688,14 @@ impl Lower<'_> {
             for guard in std::mem::take(&mut self.guards) {
                 if self.keeps_switches_of(&guard.left)
                     && self.keeps_switches_of(&guard.right)
-                    && let Some(check) = guard.check(&captured)
-                    && keep_check(&check, &mut checks)
+                    && let Some(found) = self.guard_checks(&guard, design, &captured)
+                    && found.iter().all(|check| keep_check(check, &mut checks))
                 {
                     guard.left.calls(&mut seen, &Owner::Global);
                     guard.right.calls(&mut seen, &Owner::Global);
-                    self.require(guard.reason, check);
+                    for check in found {
+                        self.require(guard.reason.clone(), check);
+                    }
                 } else {
                     self.loss(IntentKind::Requirements, guard.span);
                     if matches!(self.scope, Scope::Design) {
@@ -1699,6 +1703,7 @@ impl Lower<'_> {
                     }
                 }
             }
+            self.hold_pressed_parts(design, &captured);
             self.discarded(&seen);
         }
         let raw_formulas = std::mem::take(&mut self.formulas);

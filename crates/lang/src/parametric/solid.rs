@@ -270,7 +270,7 @@ impl Node {
         Some(labels.into_iter())
     }
 
-    fn body(&self, name: Key) -> Option<PlannedBody> {
+    pub(super) fn body(&self, name: Key) -> Option<PlannedBody> {
         self.chain(name, &mut FeatureNames::new(self)?)
     }
 
@@ -563,7 +563,11 @@ impl Lower<'_> {
         let place = places.next()?;
         places.next().is_none().then(|| place.name.clone())
     }
-    fn placed_check(&self, item: &Node, captured: &BTreeMap<Site, Key>) -> Option<Check> {
+    pub(super) fn placed_check(
+        &self,
+        item: &Node,
+        captured: &BTreeMap<Site, Key>,
+    ) -> Option<Check> {
         let target = |node| self.target(node, captured);
         match item.call() {
             // Only an exact length has no dependency on the caller's printer.
@@ -669,6 +673,15 @@ impl Lower<'_> {
                 );
             }
             self.require(self.source.slice(item.span).into(), check);
+            return Some(());
+        }
+        if let Some(all) = self.assembly_checks(item, captured) {
+            if !all.iter().all(|check| super::keep_check(check, checks)) {
+                return None;
+            }
+            for check in all {
+                self.require(self.source.slice(item.span).into(), check);
+            }
             return Some(());
         }
         let part = captured.get(&item.arg(0)?.site())?;

@@ -11,6 +11,8 @@
 //! Surface recipes keep the section sketches or point grid and the finishing operations.
 
 mod assembly;
+mod checks_extra;
+pub use checks_extra::*;
 pub use shapes::advanced::{PlannedAdvancedOp, PlannedAdvancedShape, PlannedEdgeFilter};
 pub use shapes::wave2e::{freeform_topo, joinery, surface_detail};
 mod feature;
@@ -301,7 +303,11 @@ impl ModelParts {
             for name in own.check.placed() {
                 self.check_placed(name, &own.name)?;
             }
+            for tool in own.check.tools() {
+                self.check_body(own.name.as_str(), tool)?;
+            }
             self.check_sizes(&own.name.to_string(), own.check.sizes())?;
+            own.check.check_values(&own.name, self)?;
             if let Check::Formula { left, right, .. } = &own.check {
                 let of = own.name.to_string();
                 let quantity = self.parameters.value_of(left);

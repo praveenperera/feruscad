@@ -1,3 +1,4 @@
+use super::checks_extra::AssemblyText;
 use super::shapes::{point, point_text};
 use super::*;
 use feruscad_files::parametric::{
@@ -63,13 +64,13 @@ pub(super) enum TravelText {
     Around([FormulaText; 3], DirectionText),
 }
 impl TravelText {
-    fn of(t: &Travel) -> Written<Self> {
+    pub(super) fn of(t: &Travel) -> Written<Self> {
         Ok(match t {
             Travel::Along(d) => Self::Along(DirectionText::of(d)?),
             Travel::Around(p, d) => Self::Around(point_text(p)?, DirectionText::of(d)?),
         })
     }
-    fn travel(self) -> Read<Travel> {
+    pub(super) fn travel(self) -> Read<Travel> {
         Ok(match self {
             Self::Along(d) => Travel::Along(d.direction()?),
             Self::Around(p, d) => Travel::Around(point(p)?, d.direction()?),
@@ -117,6 +118,7 @@ pub(super) enum MotionText {
         limit: LimitWord,
         size: FormulaText,
     },
+    Assembly(Box<AssemblyText>),
 }
 impl MotionText {
     pub(super) fn of(check: &MotionCheck) -> Written<Self> {
@@ -177,6 +179,7 @@ impl MotionText {
                 limit: (*limit).into(),
                 size: FormulaText::of(size)?,
             },
+            MotionCheck::Assembly(own) => Self::Assembly(Box::new(AssemblyText::of(own)?)),
         })
     }
     pub(super) fn check(self) -> Read<MotionCheck> {
@@ -235,6 +238,7 @@ impl MotionText {
                 limit: limit.into(),
                 size: size.formula()?,
             },
+            Self::Assembly(own) => MotionCheck::Assembly(Box::new(own.check()?)),
         })
     }
 }

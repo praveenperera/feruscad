@@ -18,7 +18,7 @@ use super::{
 };
 
 /// Parts that come free after a move this short only touch, in mm
-const TOUCH: f64 = 0.001;
+pub(super) const TOUCH: f64 = 0.001;
 
 /// Per-side fit tolerance in mm, shared with the SDK.
 pub(super) const GAP_WITHIN: f64 = 0.02;
@@ -35,7 +35,7 @@ const DEEP: f64 = 0.02;
 const HEAD_ON: f64 = 0.1;
 
 /// Rounds a length in mm to what is worth telling
-fn tidy(x: f64) -> f64 {
+pub(super) fn tidy(x: f64) -> f64 {
     (x * 1e6).round() / 1e6 + 0.0
 }
 
@@ -199,18 +199,23 @@ impl Rebuilt {
             along: Direction::new(by).map_err(text)?,
             ratio: 1.,
         };
-        let sweep = Motion::new(0., by.len())
+        let mut sweep = Motion::new(0., by.len())
             .map_err(text)?
             .with_part(fixed.as_str(), self.whole(fixed)?.solid, &[])
             .map_err(text)?
             .with_part(moving.as_str(), self.whole(moving)?.solid, &[slide])
             .map_err(text)?;
+        if self.model().is_pressed(fixed, moving) {
+            sweep = sweep
+                .with_joined(fixed.as_str(), moving.as_str())
+                .map_err(text)?;
+        }
         sweep
             .check_clearance(self.length(gap)?, SLIDE_ERROR)
             .map_err(text)
     }
 
-    fn clearance(
+    pub(super) fn clearance(
         &self,
         [first, second]: &[Key; 2],
         gap: &Formula,

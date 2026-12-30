@@ -90,7 +90,10 @@ pub enum PatternLayout {
 impl ParametricModel {
     /// Validate even literal pattern counts before accepting a project, without building solids.
     pub fn check_pattern_counts(&self) -> Result<(), FormulaError> {
-        for body in self.parts().iter().flat_map(|part| part.bodies()) {
+        let bodies = self.parts().iter().flat_map(|part| part.bodies());
+        // a requirement can have solids of its own
+        let tools = self.requirements().flat_map(|(own, _)| own.check.tools());
+        for body in bodies.chain(tools) {
             body.check_pattern_counts(self.parameters())?;
         }
         Ok(())

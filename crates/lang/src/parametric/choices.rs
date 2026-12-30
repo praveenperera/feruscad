@@ -25,7 +25,7 @@ impl Choice {
     }
 }
 
-struct Checkpoint {
+pub(super) struct Checkpoint {
     notes: usize,
     formulas: usize,
     rules: BTreeMap<Key, Rule>,
@@ -277,7 +277,7 @@ impl Lower<'_> {
         }
     }
 
-    fn checkpoint(&self) -> Checkpoint {
+    pub(super) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             notes: self.notes.len(),
             formulas: self.formulas.len(),
@@ -289,7 +289,7 @@ impl Lower<'_> {
         }
     }
 
-    fn roll_back(&mut self, before: Checkpoint) {
+    pub(super) fn roll_back(&mut self, before: Checkpoint) {
         self.notes.truncate(before.notes);
         self.formulas.truncate(before.formulas);
         self.rules = before.rules;
@@ -369,7 +369,12 @@ impl Lower<'_> {
         Some(self.node(span, kind).with_switches(&switches))
     }
 
-    fn table(&mut self, span: Span, choice: &Key, arms: Vec<(String, Formula)>) -> Option<Formula> {
+    pub(super) fn table(
+        &mut self,
+        span: Span,
+        choice: &Key,
+        arms: Vec<(String, Formula)>,
+    ) -> Option<Formula> {
         self.choices.get(choice)?;
         let name = self.derived(span, "lookup", Rule::Lookup(choice.clone(), arms));
         Some(Formula::of(&name))
