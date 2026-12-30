@@ -31,14 +31,14 @@ impl Node {
     /// Whether a list or a call holds a part, which can be taken out later
     pub(super) fn holds_part(kind: &Kind) -> bool {
         match kind {
-            Kind::Call("part" | "part_of_bodies", _) => true,
+            Kind::Call("part" | "split_part" | "part_of_bodies", _) => true,
             Kind::Call(_, args) => args.iter().flatten().any(|arg| arg.value.holds_part),
             _ => kind.members().any(|value| value.holds_part),
         }
     }
 
     pub(super) fn is_part(&self) -> bool {
-        matches!(self.call(), "part" | "part_of_bodies")
+        matches!(self.call(), "part" | "split_part" | "part_of_bodies")
     }
 
     pub(super) fn with_switches(self: Rc<Self>, switches: &Switches) -> Value {

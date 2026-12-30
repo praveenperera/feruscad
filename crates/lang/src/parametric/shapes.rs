@@ -142,6 +142,20 @@ impl Node {
     }
 
     fn revolve(&self) -> Option<PlannedShape> {
+        let (on, axis_origin, axis_dir, angle) = self.revolve_frame()?;
+        Some(PlannedShape::Revolve {
+            on,
+            sketch: self.arg(0)?.profile_sketch()?,
+            axis_origin,
+            axis_dir,
+            angle,
+        })
+    }
+
+    /// The plane, the axis in it, and the angle
+    pub(super) fn revolve_frame(
+        &self,
+    ) -> Option<(PlannedPlane, [Formula; 2], [Formula; 2], Formula)> {
         let on = match self.arg(3) {
             Some(p) => p.plane()?,
             None => PlannedPlane::xy(),
@@ -151,12 +165,7 @@ impl Node {
         if x.is_some() {
             return None;
         }
-        let [i, j, k] = match normal {
-            PlannedDirection::Cardinal(CardinalAxis::PosZ) => [0, 1, 2],
-            PlannedDirection::Cardinal(CardinalAxis::NegY) => [0, 2, 1],
-            PlannedDirection::Cardinal(CardinalAxis::PosX) => [1, 2, 0],
-            _ => return None,
-        };
+        let [i, j, k] = sketch_axes(&normal)?;
         let axis = self.arg(1)?;
         let (point, dir) = if axis.call() == "axis" {
             (axis.arg(0)?.coords::<3>()?, axis.arg(1)?.direction()?)
@@ -175,19 +184,18 @@ impl Node {
         if !is_zero(&dir[k]) {
             return None;
         }
-        Some(PlannedShape::Revolve {
+        Some((
             on,
-            sketch: self.arg(0)?.profile_sketch()?,
-            axis_origin: [
+            [
                 point[i].clone() - origin[i].clone(),
                 point[j].clone() - origin[j].clone(),
             ],
-            axis_dir: [dir[i].clone(), dir[j].clone()],
-            angle: match self.arg(2) {
+            [dir[i].clone(), dir[j].clone()],
+            match self.arg(2) {
                 Some(a) => a.scalar()?,
                 None => Formula::degrees(360.),
             },
-        })
+        ))
     }
 
     pub(super) fn move_work(&self) -> Option<Work> {
@@ -275,6 +283,16 @@ impl Node {
             _ => return None,
         })
     }
+}
+
+/// The world axes of sketch x and y and of the normal
+pub(super) fn sketch_axes(normal: &PlannedDirection) -> Option<[usize; 3]> {
+    Some(match normal {
+        PlannedDirection::Cardinal(CardinalAxis::PosZ) => [0, 1, 2],
+        PlannedDirection::Cardinal(CardinalAxis::NegY) => [0, 2, 1],
+        PlannedDirection::Cardinal(CardinalAxis::PosX) => [1, 2, 0],
+        _ => return None,
+    })
 }
 
 impl super::Lower<'_> {

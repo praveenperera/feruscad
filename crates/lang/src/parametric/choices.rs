@@ -35,6 +35,12 @@ pub(super) struct Checkpoint {
     rounds: usize,
 }
 
+impl Checkpoint {
+    pub(super) fn formulas(&self) -> usize {
+        self.formulas
+    }
+}
+
 // Selection must keep inputs used only by inactive arms as well.
 pub(super) fn dependencies(rules: &BTreeMap<Key, Rule>, name: &Key, f: &Formula) -> BTreeSet<Key> {
     match rules.get(name) {
@@ -44,7 +50,7 @@ pub(super) fn dependencies(rules: &BTreeMap<Key, Rule>, name: &Key, f: &Formula)
     }
 }
 
-fn accepts(pattern: &Pattern, label: &str) -> bool {
+pub(super) fn accepts(pattern: &Pattern, label: &str) -> bool {
     match &pattern.kind {
         PatternKind::Any | PatternKind::Name(_) => true,
         PatternKind::Case { case, parts, .. } => parts.is_empty() && case.text.as_ref() == label,
@@ -92,6 +98,10 @@ impl Lower<'_> {
 
     pub(super) fn lookup(&mut self, value: &Expr, arms: &[Arm], span: Span) -> Option<Value> {
         let input = self.expr(value);
+        if let Some(arm) = super::curves_split::known_arm(&input, arms) {
+            let value = self.expr(arm);
+            return Some(self.decided(value, &input.chosen_by));
+        }
         if let Kind::Text(s) = &input.kind {
             for arm in arms {
                 match &arm.pattern.kind {
@@ -124,12 +134,14 @@ impl Lower<'_> {
                 Some(rows[index].clone())
             })
             .collect::<Option<Vec<_>>>()?;
-        let table = self.columns(span, choice, &labels, &values)?;
+        let table = self
+            .alternatives(span, choice, &labels, &values)
+            .or_else(|| self.columns(span, choice, &labels, &values))?;
         Some(self.decided(table, &input.chosen_by))
     }
 
     /// Lower an arm, whose equations have to stay solvable while another label is selected
-    fn in_arm<T>(
+    pub(super) fn in_arm<T>(
         &mut self,
         choice: &Key,
         labels: Vec<String>,
@@ -173,6 +185,9 @@ impl Lower<'_> {
             let value = self.scoped_branch(branch, condition)?;
             return Some(self.decided(value, &Switches::from([choice.clone()])));
         }
+        if let Some(value) = self.optional_arms(choice, on, [then, otherwise], span) {
+            return Some(value);
+        }
         let selected = self.switched_on(choice)?;
         let (active, inactive) = if selected == on {
             (then, otherwise)
@@ -184,7 +199,7 @@ impl Lower<'_> {
             s.scoped_branch(active?, condition)
         })?;
         let mut other = None;
-        let is_tabular = active.is_tabular();
+        let is_tabular = active.is_tabular() || active.is_joint();
         if let Some(inactive) = inactive
             && (is_tabular || matches!(self.scope, Scope::Part { .. }))
         {
@@ -196,7 +211,10 @@ impl Lower<'_> {
             });
             if is_tabular && let Some(other) = &other {
                 let values = [active.clone(), other.clone()];
-                if let Some(table) = self.columns(span, choice, &labels, &values) {
+                if let Some(table) = self
+                    .alternatives(span, choice, &labels, &values)
+                    .or_else(|| self.columns(span, choice, &labels, &values))
+                {
                     return Some(table);
                 }
             }

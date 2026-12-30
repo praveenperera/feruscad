@@ -3,6 +3,7 @@ mod advanced;
 mod bounds;
 mod checks_extra;
 mod choices;
+mod curves_split;
 mod expand;
 mod freeform_topo;
 mod gears;
@@ -695,7 +696,7 @@ impl Node {
         }
     }
     fn part_raw_and_key(&self) -> Option<(&str, Key)> {
-        (matches!(self.call(), "part" | "reference")).then_some(())?;
+        (matches!(self.call(), "part" | "split_part" | "reference")).then_some(())?;
         self.arg(0)?.text_part_key()
     }
     fn part_of_bodies_raw_and_key(&self) -> Option<(&str, Key)> {
@@ -1011,7 +1012,10 @@ impl Lower<'_> {
                 }
             }
             ExprKind::Match { value, arms } => {
-                if let Some(v) = self.lookup(value, arms, e.span) {
+                if let Some(v) = self
+                    .fallible(value, arms)
+                    .or_else(|| self.lookup(value, arms, e.span))
+                {
                     return v;
                 }
                 self.omitted(self.active.clone(), IntentKind::Equations, e.span);
@@ -1121,6 +1125,7 @@ impl Lower<'_> {
                     .flatten()
                     .map(Kind::Truth)
                     .or_else(|| self.along_whole_skin(&a, *operator, &b))
+                    .or_else(|| self.along(e.span, [&a, &b], *operator))
                     .or_else(|| {
                         let side = |written: &Expr, value| Resolved {
                             written: written.span,
@@ -1231,6 +1236,10 @@ impl Lower<'_> {
                             .is_some_and(|s| s.contains("from: Angle"))
                     {
                         "turn_motion"
+                    } else if name == "split"
+                        && syntax.signature(e).is_some_and(|s| s.contains("seams:"))
+                    {
+                        "split_part"
                     } else {
                         name
                     };
@@ -1263,7 +1272,7 @@ impl Lower<'_> {
                         .scalar()
                         .map_or(Kind::Unknown, |x| Kind::Scalar(x.squared()))
                 } else {
-                    Kind::Unknown
+                    self.own_case(e).unwrap_or(Kind::Unknown)
                 }
             }
         };
@@ -1298,7 +1307,7 @@ impl Lower<'_> {
                 .scalar()
                 .map(|f| self.node(e.span, Kind::Scalar(f)))
                 .unwrap_or(node),
-            "hole" | "gap" | "hole_compensation"
+            "hole" | "gap" | "hole_compensation" | "first_layer" | "layer_height"
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) =>
             {
                 if let Some(value) = self.printer_rule(&node) {
@@ -1307,14 +1316,14 @@ impl Lower<'_> {
                 self.omitted(self.active.clone(), IntentKind::Equations, node.span);
                 node
             }
-            "nozzle" | "layer_height" | "first_layer" | "first_layer_spread" | "bed"
-            | "pieces_for"
+            "pieces_for" if let Some(count) = self.pieces_for(&node) => count,
+            "nozzle" | "first_layer_spread" | "bed" | "pieces_for"
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) =>
             {
                 self.omitted(self.active.clone(), IntentKind::Equations, node.span);
                 node
             }
-            "part" | "part_of_bodies" | "reference" => {
+            "part" | "split_part" | "part_of_bodies" | "reference" => {
                 self.expansion.record_part(node.site(), &self.active);
                 node
             }
@@ -1405,7 +1414,11 @@ impl Lower<'_> {
         // an extent needs the finished solid, so it cannot be a parameter equation
         if let Some(table) = self.named_lookup(&b.value, name, &v) {
             v = table;
-        } else if self.syntax.real(&b.value) && !v.is_measure() && !v.is_along_skin() {
+        } else if self.syntax.real(&b.value)
+            && !v.is_measure()
+            && !v.is_along_skin()
+            && !v.is_along_wire()
+        {
             if let (Ok(k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
                 let k = self.parameter(k, name.span, span, f);
                 let named = Node::synthetic(b.value.span, Kind::Scalar(Formula::of(&k)));

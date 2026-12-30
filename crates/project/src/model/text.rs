@@ -2,6 +2,7 @@
 
 mod advanced;
 mod checks_extra;
+mod curves_split;
 mod freeform_topo;
 mod gears;
 mod joinery;
@@ -24,7 +25,7 @@ use feruscad_files::parametric::{
     PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
     PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPattern,
     PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, PlannedTransform,
-    Support, Work,
+    PrinterDerived, Support, Work,
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,8 @@ struct PrinterText {
     snug: f64,
     sliding: f64,
     loose: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bed_room: Option<f64>,
     rules: Vec<(Name, PrinterRuleText)>,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,6 +83,8 @@ struct PrinterText {
 enum PrinterRuleText {
     Hole { nominal: FormulaText },
     Gap { fit: String },
+    FirstLayer,
+    BedRoom,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -154,7 +159,7 @@ struct FirstText {
     work: FirstWorkText,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum DirectionText {
     Cardinal(AxisWord),
@@ -841,10 +846,10 @@ impl ModelText {
                                 PrinterRuleText::Hole {
                                     nominal: FormulaText::of(nominal)?,
                                 }
+                            } else if let Some(fit) = rule.fit() {
+                                PrinterRuleText::Gap { fit: fit.into() }
                             } else {
-                                PrinterRuleText::Gap {
-                                    fit: rule.fit().expect("gap").into(),
-                                }
+                                curves_split::printer_rule_text(rule)?
                             };
                             rules.push((name.into(), value));
                         }
@@ -857,6 +862,7 @@ impl ModelText {
                         snug: profile.snug,
                         sliding: profile.sliding,
                         loose: profile.loose,
+                        bed_room: profile.bed_room,
                         rules,
                     })
                 })
@@ -982,17 +988,23 @@ impl ModelText {
             Ok::<_, ModelReadError>((own.name.0, own.formula.formula()?))
         })?;
         let mut parameters = if let Some(p) = self.printer {
-            let printer = Parameters::calibration(
+            let mut printer = Parameters::calibration(
                 p.nozzle,
                 p.layer_height,
                 p.hole_compensation,
                 [p.press, p.snug, p.sliding, p.loose],
             )?;
+            if let Some(room) = p.bed_room {
+                printer = printer.with_bed_room(room)?;
+            }
             let rules = each(p.rules, |(name, rule)| {
                 let value = match rule {
                     PrinterRuleText::Hole { nominal } => Parameters::hole(nominal.formula()?),
                     PrinterRuleText::Gap { fit } => Parameters::gap(&fit)?,
+                    PrinterRuleText::FirstLayer => PrinterDerived::FirstLayer,
+                    PrinterRuleText::BedRoom => PrinterDerived::BedRoom,
                 };
+                printer.supports(&value)?;
                 Ok::<_, ModelReadError>((name.0, value))
             })?;
             let mut all = parameters.clone();

@@ -1,3 +1,4 @@
+use super::curves_split::CurvedText;
 use super::motion::TrainText;
 use super::shapes::{point, point_text};
 use super::text_inputs::DrawnSolidText;
@@ -68,6 +69,7 @@ pub(super) enum Surface {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum SolidText {
+    Curved(Box<CurvedText>),
     Split {
         base: Box<RawValue>,
         plane: Box<PlaneText>,
@@ -167,6 +169,7 @@ impl SolidText {
                 let text = wave2e::BodyRecipe::of(own, None, next)?;
                 Self::Body(to_raw_value(&text).map_err(|e| NotPortable::Text(e.to_string()))?)
             }
+            SurfaceSolid::Curved(c) => Self::Curved(Box::new(CurvedText::of(c, remaining)?)),
             SurfaceSolid::Stock(o) => Self::Stock(Box::new(OperandText::of(o, MAX_TOOL_DEPTH)?)),
             SurfaceSolid::Split {
                 base,
@@ -330,6 +333,7 @@ impl SolidText {
                     .map_err(|e| ModelReadError::Text(e.to_string()))?;
                 SurfaceSolid::Body(Box::new(own.decode(None, next)?))
             }
+            Self::Curved(c) => SurfaceSolid::Curved(Box::new(c.solid(remaining)?)),
             Self::Stock(o) => SurfaceSolid::Stock(Box::new(o.operand(MAX_TOOL_DEPTH)?)),
             Self::Split {
                 base,

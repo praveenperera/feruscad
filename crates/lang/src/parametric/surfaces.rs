@@ -57,7 +57,7 @@ impl Node {
         self.arg(1)?.direction()
     }
 
-    fn wire_section(&self) -> Option<WireSection<[Formula; 3]>> {
+    pub(super) fn wire_section(&self) -> Option<WireSection<[Formula; 3]>> {
         if self.extra(1) {
             return None;
         }
@@ -198,10 +198,15 @@ impl Node {
                     },
                 }
             }
-            "filled" if !self.extra(1) => SurfaceSolid::Surface {
-                surface: self.arg(0)?.surface()?,
-                wall: None,
-            },
+            "filled"
+                if !self.extra(1)
+                    && let Some(surface) = self.arg(0).and_then(Node::surface) =>
+            {
+                SurfaceSolid::Surface {
+                    surface,
+                    wall: None,
+                }
+            }
             "with_thickness" if !self.extra(3) => {
                 let side = match self.arg(2)?.call() {
                     "Back" => SurfaceSide::Back,
@@ -237,6 +242,10 @@ impl Node {
             _ if let Some(stock) = self.operand(key("stock"), names) => {
                 SurfaceSolid::Stock(Box::new(stock))
             }
+            _ if let Some(curved) = self.curved_solid(next, names) => {
+                SurfaceSolid::Curved(Box::new(curved))
+            }
+            _ if let Some(prism) = self.turned_prism() => SurfaceSolid::Stock(Box::new(prism)),
             "split_front" | "split_back" => SurfaceSolid::Split {
                 base: sub(0, names)?,
                 plane: self.arg(1)?.plane()?,

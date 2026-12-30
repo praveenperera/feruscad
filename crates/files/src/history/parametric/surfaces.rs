@@ -3,6 +3,10 @@ use super::*;
 use crate::parametric::{Boolean, DrawnSolid, PlannedDirection, PlannedMotionTrain, TrainMember};
 use serde::{Deserialize, Serialize};
 
+#[path = "curves_split.rs"]
+mod curves_split;
+pub use curves_split::*;
+
 /// Boundary condition at a loft section.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceEnd {
@@ -111,6 +115,7 @@ impl<P> WireSection<P> {
 #[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "fields follow the kernel operations")]
 pub enum SurfaceSolid {
+    Curved(Box<CurvedSolid>),
     Stock(Box<Operand>),
     Split {
         base: Box<Self>,
@@ -230,7 +235,11 @@ impl SurfaceSolid {
             Self::Drawn(own) => [own.base(), None],
             _ => [None, None],
         };
-        pair.into_iter().flatten()
+        let listed = match self {
+            Self::Curved(curved) => curved.children(),
+            _ => vec![],
+        };
+        pair.into_iter().flatten().chain(listed)
     }
     pub(super) fn inputs<'a>(
         &'a self,
@@ -252,6 +261,10 @@ impl SurfaceSolid {
             Self::Body(body) => rules.extend(body.constraints()),
             _ => (),
         }
+        if let Self::Curved(curved) = self {
+            let rows = curved.sketches().into_iter().flat_map(|s| s.rules());
+            rules.extend(rows.map(|r| (name, Origin::Authored, r)));
+        }
         for child in self.children() {
             child.inputs(name, rules, inputs);
         }
@@ -261,6 +274,7 @@ impl SurfaceSolid {
         let sections: &mut [PlannedSection] = match self {
             Self::Stock(o) => return o.formulas_mut(),
             Self::Body(body) => return body.formulas_mut(),
+            Self::Curved(curved) => return curved.formulas_mut(),
             Self::Split { base, plane, .. } => {
                 all.extend(base.formulas_mut());
                 all.extend(plane.formulas_mut());
@@ -416,6 +430,7 @@ impl SurfaceSolid {
         match self {
             Self::Stock(o) => input(o)?,
             Self::Body(body) => body.check(&model.parameters)?,
+            Self::Curved(curved) => curved.check(model, name)?,
             Self::Split { plane, .. } => sizes.extend(plane.sizes()),
             Self::OpenShell { normal, wall, .. } => {
                 sizes.extend(normal.sizes());
@@ -742,6 +757,7 @@ impl Build<'_> {
             }
             Stock(o) => Ok(Arc::unwrap_or_clone(self.input(o, states)?)),
             Body(body) => self.grown_solid(body, states),
+            Curved(curved) => self.curved_solid(curved, states),
             Moved { base, by } => self
                 .surface_solid(base, states)?
                 .moved(
