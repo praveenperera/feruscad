@@ -36,26 +36,38 @@ const down = (from, to, x) => `M${x} ${from}V${to}M${x - 4} ${from}h8M${x - 4} $
 
 /** The side of the guide that lies against the wood, which is the top while it prints. `at` is the point where the center line meets the edge of the drawer or door */
 function topView(plan, at, scale, unit, gutter) {
-  const { width, front, lipThickness, holes, hole, offset, drill, hasNotch, pull } = plan;
+  const { width, front, lipThickness, holes, hole, offset, drill, hasNotch, pull, stop, sleeve, diameter } = plan;
   const x = (own) => at.x + own * scale;
   const y = (own) => at.y - own * scale;
   const [left, right, top, bottom] = [x(-width / 2), x(width / 2), y(lipThickness), y(-front)];
   const cut = CORNER_CUT * scale;
   const notch = { half: NOTCH.half * scale, depth: NOTCH.depth * scale };
-  const vee = hasNotch ? `H${at.x + notch.half}L${at.x} ${bottom - notch.depth}L${at.x - notch.half} ${bottom}` : "";
+  const middle = x(plan.center);
+  const vee = hasNotch ? `H${middle + notch.half}L${middle} ${bottom - notch.depth}L${middle - notch.half} ${bottom}` : "";
   const group = svg("g", { "data-view": "top" });
   group.append(
     text(left, at.top, "Side facing the wood", "dg-title"),
     rule(`M${left} ${top}H${right}V${bottom - cut}L${right - cut} ${bottom}${vee}H${left + cut}L${left} ${bottom - cut}Z`, "dg-plate"),
     svg("rect", { x: left, y: top, width: right - left, height: at.y - top, class: "dg-lip" }),
   );
-  if (hasNotch) group.append(svg("rect", { x: at.x - notch.half, y: top, width: 2 * notch.half, height: at.y - top, class: "dg-notch" }));
+  if (hasNotch) group.append(svg("rect", { x: middle - notch.half, y: top, width: 2 * notch.half, height: at.y - top, class: "dg-notch" }));
+  const insideLeft = left + (stop?.left ? lipThickness * scale : 0);
+  const insideRight = right - (stop?.right ? lipThickness * scale : 0);
+  const end = bottom - units(4) * scale;
+  for (const [active, edge, inside] of [[stop?.left, left, insideLeft], [stop?.right, right, insideRight]]) {
+    if (!active) continue;
+    group.append(
+      svg("rect", { x: Math.min(edge, inside), y: at.y, width: lipThickness * scale, height: end - at.y, class: "dg-lip dg-stop" }),
+      rule(`M${inside} ${at.y}V${end}`, "dg-edge"),
+    );
+  }
   group.append(
-    rule(`M${left} ${at.y}H${right}`, "dg-edge"),
-    rule(`M${at.x} ${top - 5}V${bottom + 6}`, "dg-center"),
+    rule(`M${insideLeft} ${at.y}H${insideRight}`, "dg-edge"),
+    rule(`M${middle} ${top - 5}V${bottom + 6}`, "dg-center"),
   );
   for (const own of holes) {
     const center = { cx: x(own), cy: y(-offset) };
+    if (sleeve) group.append(svg("circle", { ...center, r: (diameter / 2) * scale, class: "dg-cut dg-seat" }));
     group.append(svg("circle", { ...center, r: (hole / 2) * scale, class: "dg-hole", "data-hole": "" }));
     group.append(rule(`M${center.cx - 3} ${center.cy}h6M${center.cx} ${center.cy - 3}v6`));
   }
@@ -67,7 +79,20 @@ function topView(plan, at, scale, unit, gutter) {
     group.append(
       rule(`M${first} ${holeY - 5}V${line}M${last} ${holeY - 5}V${line}`, "dg-reach"),
       rule(across(first, last, line)),
-      size(at.x, line - 11, lengthText(pull.spacing, unit), "spacing"),
+      size(middle, line - 11, lengthText(pull.spacing, unit), "spacing"),
+    );
+  }
+  if (stop) {
+    const edge = stop.left ? insideLeft : insideRight;
+    const nearest = x(stop.left ? holes[0] : holes.at(-1));
+    const line = top - (pull.kind === "bar" ? 44 : 14);
+    const label = lengthText(stop.distance, unit);
+    const half = widthOf(label, SIZE_FONT) / 2 + 4;
+    const position = Math.max(left, Math.min(right, (nearest + edge) / 2));
+    group.append(
+      rule(`M${edge} ${at.y}V${line}M${nearest} ${holeY - 5}V${line}`, "dg-reach"),
+      rule(across(edge, nearest, line)),
+      size(Math.max(half, position), line - 11, label, "side-offset"),
     );
   }
   const side = left - 15;
@@ -75,10 +100,10 @@ function topView(plan, at, scale, unit, gutter) {
     rule(`M${left - 3} ${at.y}H${side}M${x(holes[0]) - 5} ${holeY}H${side}`, "dg-reach"),
     rule(down(at.y, holeY, side)),
     size(side - 11, (at.y + holeY) / 2, lengthText(offset, unit), "offset", upright(side - 11, (at.y + holeY) / 2)),
-    rule(`M${x(holes.at(-1)) + (hole / 2) * scale + 1} ${holeY}H${right + 9}`),
+    rule(`M${x(holes.at(-1)) + (diameter / 2) * scale + 1} ${holeY}H${right + 9}`),
     size(right + 13, holeY - LINE / 2, lengthText(drill, unit), "drill", { "text-anchor": "start" }),
     text(right + 13, holeY + LINE / 2, "drill bit", "plan-soft", { "text-anchor": "start" }),
-    text(at.x, bottom + 15, hasNotch ? "Center notch" : "Center", "plan-soft"),
+    text(Math.max(40, middle), bottom + 15, hasNotch ? "Center notch" : "Center", "plan-soft"),
     rule(across(left, right, bottom + gutter - 19)),
     size(at.x, bottom + gutter - 7, lengthText(width, unit), "width"),
   );
@@ -87,7 +112,7 @@ function topView(plan, at, scale, unit, gutter) {
 
 /** The guide on a drawer or door, cut through a hole. `at` is the corner between plate and lip */
 function sideView(plan, at, scale, unit) {
-  const { front, lipThickness, thickness, lipDepth, hole, offset } = plan;
+  const { front, lipThickness, thickness, lipDepth, hole, offset, sleeve, diameter } = plan;
   const x = (own) => at.x + own * scale;
   const y = (own) => at.y - own * scale;
   const [face, top, bottom, end] = [x(-thickness), y(lipThickness), y(-front), x(lipDepth)];
@@ -97,12 +122,14 @@ function sideView(plan, at, scale, unit) {
   const half = (hole / 2) * scale;
   const beside = Math.max(end, boardBack) + 8;
   const group = svg("g", { "data-view": "side" });
+  const shoulder = sleeve ? x(-sleeve.depth) : at.x;
+  const outer = diameter / 2 * scale;
   group.append(
     text(face - 24, at.top, "On the drawer or door", "dg-title"),
     svg("rect", { x: at.x, y: at.y, width: boardBack - at.x, height: boardEnd - at.y, class: "dg-board" }),
     rule(`M${at.x} ${boardEnd}V${at.y}H${boardBack}V${boardEnd}`, "dg-board-line"),
     rule(`M${face} ${top}H${end}V${at.y}H${at.x}V${bottom}H${face}Z`, "dg-cut"),
-    svg("rect", { x: face, y: holeY - half, width: at.x - face, height: 2 * half, class: "dg-hole" }),
+    rule(`M${face} ${holeY - half}H${shoulder}V${holeY - outer}H${at.x}V${holeY + outer}H${shoulder}V${holeY + half}H${face}Z`, "dg-hole"),
     rule(`M${face - 24} ${holeY}H${boardBack}`, "dg-center"),
     rule(`M${face - 24} ${holeY}H${face - 5}m-5 -4l5 4l-5 4`, "dg-drill"),
     rule(`M${at.x} ${boardEnd}V${at.y}H${end}`, "dg-edge"),
@@ -114,6 +141,10 @@ function sideView(plan, at, scale, unit) {
     text(beside, Math.max(holeY, at.y + 18), "Drawer", "plan-soft", { "text-anchor": "start" }),
     text(beside, Math.max(holeY, at.y + 18) + LINE, "front", "plan-soft", { "text-anchor": "start" }),
   );
+  if (sleeve) group.append(
+    size(at.x, boardEnd + 45, `Seat Ø${lengthText(diameter, unit)}`, "seat"),
+    size(at.x, boardEnd + 60, `${lengthText(sleeve.depth, unit)} deep`, "seat-depth"),
+  );
   return group;
 }
 
@@ -123,17 +154,18 @@ export function drawDiagram(host, plan, unit, room) {
   const isWide = room.width >= SIDE_BY_SIDE;
   const left = 36;
   const right = 18 + Math.max(widthOf(lengthText(drill, unit), SIZE_FONT), widthOf("drill bit", LABEL_FONT));
-  const head = TITLE + 38;
+  const sideHead = TITLE + 38;
+  const head = sideHead + (plan.stop && pull.kind === "bar" ? 30 : 0);
   const foot = 48;
-  const side = { left: 28, right: 58, width: thickness + Math.max(BOARD, lipDepth), height: depth + BOARD_BELOW, foot: 34 };
+  const side = { left: 28, right: 58, width: thickness + Math.max(BOARD, lipDepth), height: depth + BOARD_BELOW, foot: plan.sleeve ? 70 : 34 };
   const gap = isWide ? 18 : 16;
 
   const byWidth = isWide
     ? (room.width - left - right - gap - side.left - side.right) / (width + side.width)
     : Math.min((room.width - left - right) / width, (room.width - side.left - side.right) / side.width);
   const byHeight = isWide
-    ? (room.height - head - foot) / side.height
-    : (room.height - 2 * head - gap - foot - side.foot) / (depth + side.height);
+    ? (room.height - head - Math.max(foot, side.foot)) / side.height
+    : (room.height - head - sideHead - gap - foot - side.foot) / (depth + side.height);
   const scale = Math.min(byWidth, byHeight, LARGEST_SCALE);
 
   const used = isWide ? left + right + gap + side.left + side.right + (width + side.width) * scale : left + right + width * scale;
@@ -146,10 +178,10 @@ export function drawDiagram(host, plan, unit, room) {
     : Math.max(side.left, (room.width - side.width * scale + side.left - side.right) / 2);
   const onSide = {
     x: sideStart + thickness * scale,
-    y: sideTop + head + lipThickness * scale,
+    y: sideTop + (isWide ? head : sideHead) + lipThickness * scale,
     top: sideTop + 8,
   };
-  const sideHeight = head + side.height * scale + side.foot;
+  const sideHeight = (isWide ? head : sideHead) + side.height * scale + side.foot;
   const height = Math.max(topHeight, sideTop + sideHeight);
 
   const spaced = pull.kind === "bar" ? `two holes ${lengthText(pull.spacing, unit)} apart` : "one hole";

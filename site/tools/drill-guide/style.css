@@ -22,10 +22,28 @@
 .dg-hatch-line { stroke: var(--bar); stroke-width: 1; opacity: .7; }
 .dg-drill { fill: none; stroke: var(--mark); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
+#corners, #modes { width: min(15rem, 68%); }
+#corners span, #modes span { padding-inline: var(--space-4); }
+#stop-fields, #sleeve-fields { padding-bottom: var(--space-16); }
+#stop-fields label { grid-template-columns: 1fr 8rem; align-items: center; }
+#prompt { max-height: 32rem; overflow: auto; }
+.dg-imprint { margin-left: auto; max-width: 40%; }
+#imprint { display: block; height: 1rem; max-width: 100%; fill: currentColor; }
+
 @media (min-width: 78rem) { .plan { display: grid; align-items: center; height: 100%; } }
-@media (max-width: 77.99rem) { .gen-more.is-late { border-width: 1px 0 0; } }
+@media (max-width: 77.99rem) {
+  .gen-more.is-late { border-width: 1px 0 0; }
+  #controls input { scroll-margin-bottom: 4rem; }
+  .gen-bench:has(input[type=text]:focus) .gen-dock { visibility: hidden; }
+}
 @media (max-width: 49rem) {
   .dg-pattern { grid-template-columns: minmax(0, 1fr); }
   #pulls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #pulls label:last-child { grid-column: span 2; }
+  #stop-fields label { grid-template-columns: 1fr; }
+  .gen-tabs-row { padding-inline: var(--space-12); gap: var(--space-8); }
+  .gen-tabs-row:has(#retry:not([hidden])) { flex-wrap: wrap; }
+  #sleeve-fields .gen-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gen-downloads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gen-downloads .primary { grid-column: 1 / -1; }
 }

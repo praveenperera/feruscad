@@ -1,7 +1,6 @@
 import { mm, units } from "./config.js";
+import { labelFor } from "./label.js";
 
-/** Added to the drill bit, so that it turns in a printed hole */
-export const HOLE_CLEARANCE = units(0.3);
 /** Plastic around each hole */
 export const RIM = units(8);
 /** A shorter guide rocks on the edge of the drawer */
@@ -15,33 +14,38 @@ function placeOn(bed, width, depth) {
   return (width + depth) * Math.SQRT1_2 <= bed ? "diagonal" : "none";
 }
 
-function widestSpacing(bed, depth, hole) {
-  const width = Math.max(bed, Math.floor(bed * Math.SQRT2) - depth);
-  return Math.floor((width - hole - 2 * RIM) / units(1)) * units(1);
-}
-
-/** All sizes of the guide. The edge of the drawer or door meets the lip at 0, and the holes lie `offset` in front of it */
 export function planGuide(config) {
-  const { pull, offset, drill, lipThickness, thickness, lipDepth, bed } = config;
-  const hole = drill + HOLE_CLEARANCE;
-  const holes = pull.kind === "knob" ? [0] : [-pull.spacing / 2, pull.spacing / 2];
-  const width = pull.kind === "knob" ? LEAST_WIDTH : Math.max(LEAST_WIDTH, pull.spacing + hole + 2 * RIM);
-  const front = offset + hole / 2 + RIM;
+  const { pull, offset, diameter, lipThickness, thickness, lipDepth, bed, stop } = config;
+  const spacing = pull.kind === "bar" ? pull.spacing : 0;
+  const free = Math.max((LEAST_WIDTH - spacing) / 2, diameter / 2 + RIM);
+  const left = stop?.left ? stop.distance + lipThickness : free;
+  const right = stop?.right ? stop.distance + lipThickness : free;
+  const width = left + spacing + right;
+  const center = (left - right) / 2;
+  const holes = spacing ? [center - spacing / 2, center + spacing / 2] : [center];
+  const front = offset + diameter / 2 + RIM;
   const depth = front + lipThickness;
+  const maxWidth = Math.max(bed, Math.floor(bed * Math.SQRT2) - depth);
+  const margin = (stopped) => stopped ? stop.distance + lipThickness : diameter / 2 + RIM;
+  const remaining = maxWidth - margin(stop?.left) - margin(stop?.right);
   return {
     ...config,
-    hole,
     holes,
     width,
+    center,
     front,
     depth,
     height: thickness + lipDepth,
     placement: placeOn(bed, width, depth),
-    widestSpacing: widestSpacing(bed, depth, hole),
+    widestSpacing: Math.floor(remaining / units(1)) * units(1),
+    label: labelFor(config, width),
   };
 }
 
-export function fileName({ pull, offset }) {
+export function fileName({ pull, offset, stop, sleeve, label }) {
   const kind = pull.kind === "knob" ? "knob" : `${mm(pull.spacing)}mm`;
-  return `pull-drill-guide-${kind}-offset-${mm(offset)}mm`;
+  const side = !stop ? "" : stop.left && stop.right ? "both" : stop.left ? "left" : "right";
+  const corner = stop ? `-${side}-${mm(stop.distance)}mm` : "";
+  const seat = sleeve ? `-sleeve-${mm(sleeve.outer)}x${mm(sleeve.depth)}mm` : "";
+  return `pull-drill-guide-${kind}-offset-${mm(offset)}mm${corner}${seat}${label.kind === "engraved" ? "-label" : ""}`;
 }

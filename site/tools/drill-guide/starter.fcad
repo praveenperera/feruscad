@@ -38,10 +38,14 @@ let bed = 256mm
 
 fn build() -> Result<Design> {
     let hole = drill + clearance
-    let width = max(least_width, spacing + hole + 2 * rim)
-    let front = edge_offset + hole / 2 + rim
-    require edge_offset - hole / 2 >= 4mm, "the holes are too close to the lip"
-    require spacing - hole >= rim, "the holes are too close together"
+    let diameter = hole
+    let left = max((least_width - spacing) / 2, diameter / 2 + rim)
+    let right = max((least_width - spacing) / 2, diameter / 2 + rim)
+    let width = left + spacing + right
+    let middle = (left - right) / 2
+    let front = edge_offset + diameter / 2 + rim
+    require edge_offset - diameter / 2 >= 4mm, "the holes are too close to the lip"
+    require spacing - diameter >= 4mm, "the holes are too close together"
     require max(width, front + lip_thickness) <= bed, "the guide does not fit on the printer bed"
 
     // the edge of the drawer or door meets the lip at y = 0
@@ -51,12 +55,12 @@ fn build() -> Result<Design> {
     let end = faces().facing(Z).at((0mm, lip_thickness / 2, thickness + lip_depth))
     let body = body.chamfer(edges().beside(end), size: 0.6mm)?
 
-    let body = for x in [-spacing / 2, spacing / 2] with body = body {
+    let body = for x in [middle - spacing / 2, middle + spacing / 2] with body = body {
         // the bit enters through the face on the bed, where a small cone leads it in
         let head = DrillHead.Countersink(radius: hole / 2 + 0.5mm, angle: 60deg)
         body.drill(at: (x, -edge_offset, 0mm), way: Z, radius: hole / 2, head)?
     }
-    let body = if center_notch { notched(body, front)? } else { body }
+    let body = if center_notch { notched(body, front, middle)? } else { body }
     design(parts: [part("drill-guide", body)?])
 }
 
@@ -67,13 +71,13 @@ fn plate(width: Length, front: Length) -> Result<Loop> {
 }
 
 /// Cuts a V into the free edge of the plate and another into the end of the lip
-fn notched(body: Solid, front: Length) -> Result<Solid> {
+fn notched(body: Solid, front: Length, middle: Length) -> Result<Solid> {
     let v = [(-5.33mm, -1mm), (5.33mm, -1mm), (0mm, 3mm)]
     let top = thickness + lip_depth
     let below = plane(at: (0mm, 0mm, -1mm), facing: Z)?
     let behind = FRONT.moved((0mm, lip_thickness + 1mm, 0mm))?
-    let in_plate = polygon(for (x, y) in v { (x, y - front) })?.extrude(thickness + 2mm, on: below)?
-    let in_lip = polygon(for (x, y) in v { (x, top - y) })?.extrude(lip_thickness + 2mm, on: behind)?
+    let in_plate = polygon(for (x, y) in v { (x + middle, y - front) })?.extrude(thickness + 2mm, on: below)?
+    let in_lip = polygon(for (x, y) in v { (x + middle, top - y) })?.extrude(lip_thickness + 2mm, on: behind)?
     body.cut_all([in_plate, in_lip])
 }
 

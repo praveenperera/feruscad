@@ -13,12 +13,14 @@ import { loadModelWasm } from "../demos/model-worker.js";
 import { assertAgentPrompt, assertStarter } from "./agent-prompt.mjs";
 import { readChecks } from "../tools/drill-guide/checks.js";
 import {
-  FIELDS, PULLS, entryLength, entryText, keepLength, lengthText, mm, parseConfig, rangeText, readLength, startForm, units,
+  FIELDS, PULLS, entryText, keepLength, lengthText, mm, parseConfig, rangeText, readLength, startForm, typedEntry, units,
 } from "../tools/drill-guide/config.js";
 import { fcadSource } from "../tools/drill-guide/fcad.js";
 import { fileName, planGuide } from "../tools/drill-guide/guide.js";
 
 const PATH = "/tools/drill-guide/";
+const LANES = Number(process.env.LANES ?? 2);
+assert.ok(Number.isInteger(LANES) && LANES > 0);
 const SITE_DIR = resolve("site");
 const ENGINE = join(SITE_DIR, "demos", "feruscad_model.wasm.gz");
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : "";
@@ -28,7 +30,7 @@ const passed = (name) => console.log(`ok ${name}`);
 
 /* ---- sizes */
 
-const typed = (text) => ({ kind: "typed", text });
+const typed = (text) => typedEntry(text, "mm");
 
 function planOf(changes = {}) {
   const parsed = parseConfig({ ...startForm(), ...changes });
@@ -45,6 +47,10 @@ for (const [text, unit, length] of [
 assert.equal(lengthText(units(38.1), "in"), "1-1/2 in");
 assert.equal(lengthText(units(96), "in"), "3.78 in");
 assert.equal(lengthText(units(4.7625), "in"), "3/16 in");
+for (let length = 0; length <= units(224); length++) {
+  const text = entryText({ kind: "size", length }, "in");
+  assert.equal(readLength(text, "in"), length, `${text} in round-trips to ${mm(length)} mm`);
+}
 for (const field of Object.values(FIELDS)) {
   for (const unit of ["mm", "in"]) {
     for (const end of rangeText(field, unit).match(/[\d.]+/g)) {
@@ -54,10 +60,10 @@ for (const field of Object.values(FIELDS)) {
   }
 }
 {
-  const kept = keepLength(typed("41.3"), "mm");
-  assert.equal(entryText(kept, FIELDS.offset, "in"), "1.626");
-  assert.equal(entryLength(keepLength(kept, "in"), FIELDS.offset, "mm"), 4130, "a typed size survives both changes of the unit");
-  assert.deepEqual(keepLength(typed("oops"), "mm"), typed("oops"));
+  const kept = keepLength(typed("41.3"));
+  assert.equal(entryText(kept, "in"), "1.626");
+  assert.equal(keepLength(kept).length, 4130, "a typed size survives both changes of the unit");
+  assert.deepEqual(keepLength(typed("oops")), typed("oops"));
 }
 passed("lengths in millimeters and inches");
 
@@ -70,8 +76,8 @@ passed("lengths in millimeters and inches");
   assert.deepEqual([knob.holes, knob.width], [[0], 6000]);
   assert.equal(fileName(knob), "pull-drill-guide-knob-offset-38mm");
   const inch = planOf({ unit: "in", pull: "custom" });
-  assert.deepEqual([inch.pull.spacing, inch.offset, inch.drill], [7620, 3810, 476]);
-  assert.equal(fileName(inch), "pull-drill-guide-76.2mm-offset-38.1mm");
+  assert.deepEqual([inch.pull.spacing, inch.offset, inch.drill], [7620, 3800, 500]);
+  assert.equal(fileName(inch), "pull-drill-guide-76.2mm-offset-38mm");
   const small = (pull, more = {}) => planOf({ pull, bed: "180", ...more });
   assert.deepEqual(["128", "160", "192"].map((pull) => small(pull).placement), ["straight", "diagonal", "none"]);
   for (const offset of ["15", "38", "90"]) {
@@ -82,6 +88,13 @@ passed("lengths in millimeters and inches");
   }
   const largest = planOf({ pull: "custom", spacing: typed("224"), offset: typed("120"), drill: typed("10"), lipThickness: typed("8") });
   assert.equal(largest.placement, "straight", "every size fits the 256 mm bed");
+  assert.deepEqual(planOf({ corner: "left" }).holes, [-3532.5, 6067.5]);
+  assert.deepEqual(planOf({ corner: "right" }).holes, [-6067.5, 3532.5]);
+  assert.equal(planOf({ corner: "both" }).width, units(168));
+  assert.equal(planOf({ mode: "sleeve" }).diameter, units(9.9));
+  assert.equal(planOf({ hasLabel: true }).label.text, "96×38  5");
+  assert.equal(planOf({ pull: "custom", spacing: typed("24.35"), offset: typed("33.4"), hasLabel: true }).label.text, "24.35×33.4");
+  assert.equal(planOf({ hasLabel: true, mode: "sleeve", offset: typed("15") }).label.kind, "skipped");
 }
 {
   const { ok, problems } = parseConfig({
@@ -131,10 +144,27 @@ function assertHoles(model, plan, label) {
   near(back - front, plan.depth, "depth");
   near(top - bottom, plan.height, "height");
   const edge = back - plan.lipThickness / 100;
+  const onPlate = (z) => Math.abs(z - bottom - plan.thickness / 100) < 0.02;
+  const fences = points.filter(([, y, z]) => y < edge - 1 && z > bottom + plan.thickness / 100 + 1);
+  for (const [side, axis, sign, nearest] of [["left", left, 1, plan.holes[0]], ["right", right, -1, plan.holes.at(-1)]]) {
+    const inside = axis + sign * plan.lipThickness / 100;
+    const found = fences.filter(([x]) => Math.abs(x - inside) < 0.02);
+    assert.equal(found.length > 0, Boolean(plan.stop?.[side]), `${label}: ${side} stop`);
+    if (found.length) near(sign * ((left + right) / 2 + nearest / 100 - inside), plan.stop.distance, "stop to hole");
+  }
+  const engraving = points.filter(([, y, z]) => Math.abs(z - bottom - 0.6) < 0.01 && y < edge - 1 && y > edge - plan.offset / 100 + plan.diameter / 200 + 1);
+  assert.equal(engraving.length > 3, plan.label.kind === "engraved", `${label}: 0.6 mm recessed label`);
   const radius = plan.hole / 200;
   const inHoles = plan.holes.map((hole) => {
     const [x, y] = [(left + right) / 2 + hole / 100, edge - plan.offset / 100];
     const reach = points.map((point) => Math.hypot(point[0] - x, point[1] - y));
+    if (plan.sleeve) {
+      const seat = points.filter((_, i) => Math.abs(reach[i] - plan.diameter / 200) < 0.01);
+      assert.ok(seat.filter(([, , z]) => onPlate(z)).length >= 12, `${label}: flush seat`);
+      const floor = Math.min(...seat.map(([, , z]) => z)) - bottom;
+      near(floor, plan.thickness - plan.sleeve.depth, "seat floor");
+      assert.ok(floor >= 1.99);
+    }
     assert.ok(Math.min(...reach) > radius - 0.02, `${label}: something stands in the hole`);
     const rim = reach.filter((own) => own < radius + 0.02).length;
     assert.ok(rim >= 24, `${label}: a round hole at ${mm(hole)}, found ${rim} points`);
@@ -156,8 +186,8 @@ function assertSpacing(source) {
 
 const ends = (end) => Object.fromEntries(Object.entries(FIELDS).map(([key, field]) => [key, typed(String(field[end]))]));
 const CASES = [];
-for (const { id } of PULLS) {
-  for (const unit of ["mm", "in"]) {
+for (const unit of ["mm", "in"]) {
+  for (const id of ["knob", ...PULLS[unit], "custom"]) {
     for (const hasNotch of [true, false]) CASES.push([`${id} in ${unit}${hasNotch ? "" : " without notch"}`, { pull: id, unit, hasNotch }]);
   }
 }
@@ -170,17 +200,38 @@ for (const hasNotch of [true, false]) {
   CASES.push([`diagonal${notch}`, { pull: "160", bed: "180", hasNotch }]);
 }
 CASES.push(["small bed", { pull: "128", bed: "180" }]);
+for (const corner of ["left", "right", "both"]) {
+  CASES.push([`${corner} stop`, { corner, sideOffset: typed("27.5") }]);
+  CASES.push([`${corner} knob with sleeve`, { pull: "knob", corner, mode: "sleeve", hasLabel: true }]);
+}
+CASES.push(
+  ["diagonal stops", { pull: "128", bed: "180", corner: "both", hasLabel: true }],
+  ["custom sleeve", { corner: "right", mode: "sleeve", outer: typed("12"), press: typed("0.15"), seatDepth: typed("8") }],
+  ["engraved sleeve", { mode: "sleeve", hasLabel: true }],
+  ["engraved decimals", { pull: "custom", spacing: typed("123.45"), offset: typed("67.89"), drill: typed("10"), hasLabel: true }],
+  ["small label", { pull: "custom", spacing: typed("24.35"), offset: typed("33.4"), hasLabel: true }],
+  ["skipped label", { pull: "custom", spacing: typed("24"), offset: typed("15"), mode: "sleeve", hasLabel: true }],
+);
 
-function buildInEngine(source, label, bed = null) {
-  const side = bed ? Number(mm(bed)) : null;
+function assertStep(bytes) {
+  const file = Buffer.from(bytes).toString("utf8");
+  assert.ok(bytes.length > 1000);
+  assert.match(file, /^ISO-10303-21;\s*HEADER;/);
+  assert.match(file, /DATA;[\s\S]+MANIFOLD_SOLID_BREP\(/);
+  assert.match(file, /ENDSEC;\s*END-ISO-10303-21;\s*$/);
+}
+
+function buildInEngine(source, label, bed) {
+  const side = Number(mm(bed));
   const preview = engine.preview(
-    side ? { name: "pull-drill-guide", bed_mm: [side, side, side] } : { name: "pull-drill-guide" },
+    { name: "pull-drill-guide", include_step: true, bed_mm: [side, side, side] },
     source,
   );
   assert.ok(preview.ok, `${label}: ${preview.summary.errors}\n${source}`);
   const result = engine.finish(preview.build);
   assert.ok(result.ok, `${label}: ${result.summary.check_text}`);
   assert.deepEqual(result.summary.warnings, [], label);
+  assertStep(result.stepBytes);
   return result;
 }
 
@@ -190,6 +241,7 @@ for (const [label, changes] of CASES) {
   assertSpacing(source);
   assert.equal(source.includes("input spacing"), changes.pull !== "knob", label);
   assert.ok(source.includes(`input center_notch: Bool = ${plan.hasNotch}`), label);
+  assert.equal(source.includes("STANDARD_NOZZLE.check_drawing"), plan.label.kind === "engraved", label);
   assert.ok(source.includes(`input edge_offset: Length = ${mm(plan.offset)}mm in 15mm..=120mm`), label);
   if (!engine) continue;
   const { summary, threemfBytes } = buildInEngine(source, label, plan.bed);
@@ -204,6 +256,16 @@ if (engine) {
   const refused = engine.preview({ name: "pull-drill-guide" }, fcadSource(planOf()).replace("let bed = 256mm", "let bed = 100mm"));
   assert.equal(refused.ok, false, "the program itself refuses a guide that is wider than the bed");
   assert.match(JSON.stringify(refused.summary.errors), /does not fit on the printer bed/);
+  const sleeve = fcadSource(planOf({ mode: "sleeve", corner: "left" }));
+  for (const [change, expected] of [
+    [{ sleeve_length: "9mm" }, /leave 2 mm under the sleeve/],
+    [{ sleeve_od: "7mm" }, /1 mm shoulder/],
+    [{ sleeve_od: "18mm", side_offset: "10mm" }, /too close to the stop/],
+  ]) {
+    const bad = engine.preview({ name: "guide", overrides: change }, sleeve);
+    assert.equal(bad.ok, false);
+    assert.match(JSON.stringify(bad.summary.errors), expected);
+  }
 }
 
 if (process.env.FERUSCAD_BIN) {
@@ -223,7 +285,7 @@ if (process.env.FERUSCAD_BIN) {
     }
   };
   try {
-    await Promise.all([work(), work(), work(), work()]);
+    await Promise.all(Array.from({ length: LANES }, work));
   } finally {
     rmSync(folder, { recursive: true });
   }
@@ -273,7 +335,7 @@ const browser = await chromium.launch({
 });
 
 const WAIT_MS = 20_000;
-const PAGES_AT_ONCE = 5;
+
 const VIEWPORTS = [
   { name: "desktop", width: 1440, height: 900 },
   { name: "tablet", width: 1024, height: 768 },
@@ -295,6 +357,7 @@ async function openPage({ width, height, isPhone = false }, { colorScheme = "lig
   page.on("response", (response) => {
     if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
   });
+  if (!engine) await page.route("**/feruscad_model.wasm.gz", (route) => route.abort());
   await before?.(page);
   await page.goto(ORIGIN + PATH);
   return { page, errors, close: () => context.close() };
@@ -434,6 +497,35 @@ for (const viewport of VIEWPORTS) {
       await openDimensions(page);
       await assertFrame(page, viewport, `${label} with all fields`);
       await shot(page, "full", { fullPage: true });
+      await choose(page, "mode", "sleeve");
+      await choose(page, "corner", "left");
+      await page.check("#label");
+      if (engine) await settled(page);
+      await assertDiagram(page, `${label} with stop and sleeve`);
+      await assertFrame(page, viewport, `${label} with stop and sleeve`);
+      await page.evaluate(() => scrollTo(0, 0));
+      await shot(page, "configured", { fullPage: true });
+      if (viewport.isPhone) {
+        await page.locator("#fit").evaluate((own) => own.scrollIntoView());
+        await page.waitForSelector("#dock[hidden]", { state: "attached" });
+      }
+      await shot(page, "sleeve");
+      if (engine && SCREENSHOT_DIR && viewport.name === "desktop") {
+        await page.click("#model-tab");
+        await modelShown(page);
+        await page.locator("#model-view").scrollIntoViewIfNeeded();
+        await page.waitForTimeout(400);
+        await shot(page, "corner-3d");
+        const box = await page.locator("#model-view").boundingBox();
+        await page.mouse.move(box.x + 500, box.y + 345);
+        await page.mouse.down();
+        await page.mouse.move(box.x + 140, box.y + 115, { steps: 10 });
+        await page.mouse.up();
+        await page.mouse.move(box.x + 350, box.y + 225);
+        for (let i = 0; i < 5; i++) await page.mouse.wheel(0, -220);
+        await page.waitForTimeout(250);
+        await shot(page, "engraving");
+      }
       assert.deepEqual(errors, [], label);
       await close();
     });
@@ -446,12 +538,16 @@ for (const viewport of VIEWPORTS) {
       };
       for (const unit of ["mm", "in"]) {
         await choose(page, "unit", unit);
-        for (const { id, spacing } of PULLS) {
+        for (const id of ["knob", ...PULLS[unit], "custom"]) {
+          const spacing = readLength(id, unit);
           await choose(page, "pull", id);
           assert.equal(await page.locator("#plan [data-hole]").count(), id === "knob" ? 1 : 2, `${label}: holes of ${id}`);
           if (spacing) assert.equal(await shownSize(page, "spacing"), lengthText(spacing, unit));
           await assertDiagram(page, `${label}: ${id} in ${unit}`);
-          if (unit === "in" && id === "96") await shot(page, "inches", { fullPage: true });
+          if (unit === "in" && id === "5" && SCREENSHOT_DIR) {
+            if (engine) await settled(page);
+            await shot(page, "inches", { fullPage: true });
+          }
         }
       }
       await choose(page, "unit", "mm");
@@ -475,7 +571,7 @@ for (const viewport of VIEWPORTS) {
   }
 }
 
-const DOWNLOADS = ["get-3mf", "get-fcad"];
+const DOWNLOADS = ["get-3mf", "get-step", "get-fcad"];
 async function assertDownloads(page, isEnabled, label) {
   for (const id of DOWNLOADS) {
     assert.equal(await page.locator(`#${id}`).getAttribute("aria-disabled"), isEnabled ? null : "true", `${label}: ${id}`);
@@ -502,7 +598,12 @@ async function assertFilesMatch(page, changes, name) {
   assert.equal(threemf.name, `${name}.3mf`);
   const model = modelOf(threemf.bytes);
   assertHoles(model, plan, name);
-  assert.equal(modelOf(Buffer.from(buildInEngine(shown, name, plan.bed).threemfBytes)), model, `${name}: the .3mf holds the shape of the .fcad`);
+  const step = await download(page, "get-step");
+  assert.equal(step.name, `${name}.step`);
+  assertStep(step.bytes);
+  const rebuilt = buildInEngine(shown, name, plan.bed);
+  assert.equal(modelOf(Buffer.from(rebuilt.threemfBytes)), model, `${name}: the .3mf holds the shape of the .fcad`);
+  assert.ok(step.bytes.equals(Buffer.from(rebuilt.stepBytes)), `${name}: STEP matches the model`);
 }
 
 check("edits, units and problems", async () => {
@@ -518,17 +619,35 @@ check("edits, units and problems", async () => {
   assert.equal(await page.locator("#drill-note").textContent(), "Hole prints at 5.3 mm for clearance");
   assert.equal(await page.locator("#pulls-note").isVisible(), false);
 
+  const starter = await page.textContent("#code");
   await choose(page, "unit", "in");
-  assert.deepEqual(await presets("pulls"), ["Knob", "2-1/2", "3-3/4", "5", "6-5/16", "7-9/16", "Custom"]);
-  assert.equal((await names("pulls"))[2], "3-3/4 in, 96 mm pull");
+  assert.equal(await page.textContent("#code"), starter);
+  assert.match(await page.textContent("#prompt"), /Display units: in/);
+  assert.ok((await page.textContent("#prompt")).includes(starter));
+  assert.deepEqual(await presets("pulls"), ["Knob", "2-1/2", "3", "4", "5", "6", "Custom"]);
+  assert.equal((await names("pulls"))[4], "5 in");
   assert.deepEqual(await presets("drills"), ["5/32", "11/64", "3/16", "7/32", "1/4", "Custom"]);
   assert.equal(await shownSize(page, "spacing"), "3.78 in", "a preset keeps its exact metric spacing");
-  assert.equal(await page.inputValue("#offset"), "1-1/2");
-  assert.equal(await pressed("drill"), "3/16");
-  assert.deepEqual([await shownSize(page, "offset"), await shownSize(page, "drill")], ["1-1/2 in", "3/16 in"]);
-  assert.equal(await page.locator("#fit-size").textContent(), "4.609 × 2.074 × 0.95 in");
-  assert.equal(await page.locator("#drill-note").textContent(), "Hole prints at 0.199 in for clearance");
-  assert.equal(await page.locator("#pulls-note").innerText(), "For 64, 96, 128, 160 and 192 mm pulls. Use Custom for exact inches.");
+  assert.equal(await page.inputValue("#offset"), "1.496");
+  assert.equal(await pressed("drill"), "custom");
+  assert.deepEqual([await shownSize(page, "offset"), await shownSize(page, "drill")], ["1.496 in", "0.197 in"]);
+  assert.equal(await page.locator("#fit-size").textContent(), "4.618 × 2.073 × 0.945 in");
+  assert.equal(await page.locator("#drill-note").textContent(), "Hole prints at 0.209 in for clearance");
+  assert.match(await page.locator("#pulls-note").innerText(), /96 mm/);
+  await choose(page, "unit", "mm");
+  assert.equal(await page.textContent("#code"), starter);
+  assert.equal(await pressed("pull"), "96");
+  await choose(page, "pull", "128");
+  await choose(page, "unit", "in");
+  assert.match(await page.textContent("#pulls-note"), /128 mm/);
+  assert.match(await page.textContent("#code"), /input spacing: Length = 128mm/);
+  await choose(page, "pull", "5");
+  const exact = await page.textContent("#code");
+  assert.match(exact, /input spacing: Length = 127mm/);
+  assert.match(await page.textContent("#pulls-note"), /127 mm/);
+  await choose(page, "pull", "custom");
+  await page.fill("#spacing", "5");
+  assert.equal(await page.textContent("#code"), exact);
   await page.fill("#offset", "2 1/4");
   assert.equal(await shownSize(page, "offset"), "2-1/4 in");
   await choose(page, "unit", "mm");
@@ -550,13 +669,15 @@ check("edits, units and problems", async () => {
   await page.check("#notch");
 
   await choose(page, "pull", "custom");
-  assert.equal(await page.inputValue("#spacing"), "76.2");
+  assert.equal(await page.inputValue("#spacing"), "127");
   await page.fill("#spacing", "300");
   assert.deepEqual(await problems(), ["Hole spacing is 300 mm. It can be 24 to 224 mm."]);
   assert.equal(await page.locator("#spacing").getAttribute("aria-invalid"), "true");
   assert.equal(await page.locator("#fit-word").textContent(), "Check the sizes");
   assert.equal(await page.locator("#plan-panel").getAttribute("data-stale"), "true");
   assert.doesNotMatch(await page.locator("#code").textContent(), /fn build/);
+  assert.match(await page.textContent("#prompt"), /300 mm apart[\s\S]*starter\.fcad/);
+  assert.doesNotMatch(await page.textContent("#prompt"), /fn build/);
   await assertDownloads(page, false, "out of range");
   await page.fill("#spacing", "100");
   assert.deepEqual(await problems(), []);
@@ -575,6 +696,104 @@ check("edits, units and problems", async () => {
   await choose(page, "bed", "256");
   assert.equal(await page.locator("#fit-word").textContent(), "Fits a 256 mm bed");
   assert.equal(await page.locator("#fit-notes li").count(), 0);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("sleeve shoulder, stop clearance and label space", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[2]);
+  await choose(page, "mode", "sleeve");
+  await page.fill("#outer", "7");
+  await assertDownloads(page, false, "thin shoulder");
+  assert.match(await page.innerText("#fit-problems"), /1 mm shoulder/);
+  await page.fill("#outer", "18");
+  await choose(page, "corner", "right");
+  await page.fill("#side-offset", "10");
+  assert.match(await page.innerText("#fit-problems"), /leave 4 mm/);
+  await page.fill("#side-offset", "20");
+  await page.fill("#seat-depth", "9");
+  assert.match(await page.innerText("#fit-problems"), /2 mm under the sleeve/);
+  assert.match(await page.textContent("#prompt"), /18 mm OD, 0.1 mm press-fit allowance, 9 mm seat depth[\s\S]*starter\.fcad/);
+  await page.fill("#seat-depth", "5");
+  await page.fill("#offset", "15");
+  await choose(page, "pull", "custom");
+  await page.fill("#spacing", "24");
+  await openDimensions(page);
+  await page.check("#label");
+  assert.match(await page.innerText("#fit-notes"), /without one/);
+  assert.doesNotMatch(await page.textContent("#code"), /fn engraved/);
+  if (engine) await settled(page);
+  await assertDiagram(page, "short guide");
+  await page.fill("#offset", "120");
+  await page.fill("#spacing", "224");
+  await choose(page, "corner", "both");
+  await page.fill("#side-offset", "120");
+  await choose(page, "unit", "in");
+  await assertDiagram(page, "long guide");
+  await assertFrame(page, VIEWPORTS[2], "long guide");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+if (engine) check("corner stops, live prompt, sleeves and engraved downloads", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  const verify = async (changes) => {
+    const name = fileName(planOf(changes));
+    await assertFilesMatch(page, changes, name);
+    assert.equal(await page.textContent(".check-badge"), "All checks passed");
+    const prompt = await page.textContent("#prompt");
+    assert.ok(prompt.includes(`2. Save the current model below as ${name}.fcad and edit it:`));
+    assert.ok(prompt.includes(await page.textContent("#code")));
+    assert.ok(prompt.includes(`feruscad test ${name}.fcad`));
+    assert.doesNotMatch(prompt, /starter\.fcad/);
+  };
+  await settled(page);
+  await page.evaluate(() => {
+    window.revoked = [];
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.revokeObjectURL = (url) => { window.revoked.push(url); revoke(url); };
+  });
+  const oldStep = await page.getAttribute("#get-step", "href");
+  await choose(page, "bed", "180");
+  await verify({ bed: "180" });
+  assert.ok(await page.evaluate((url) => window.revoked.includes(url), oldStep));
+  await choose(page, "pull", "128");
+  await choose(page, "corner", "both");
+  assert.equal(await page.innerText("#fit-word"), "Fits a 180 mm bed diagonally");
+  assert.equal(await page.locator(".dg-stop").count(), 2);
+  assert.equal(await shownSize(page, "side-offset"), "32 mm");
+  await verify({ bed: "180", pull: "128", corner: "both" });
+  await choose(page, "mode", "sleeve");
+  assert.equal(await page.innerText("#fit-word"), "Too large for a 180 mm bed");
+  await assertDownloads(page, false, "too wide with sleeve");
+  assert.match(await page.textContent("#prompt"), /Corner stop: both[\s\S]*starter\.fcad/);
+  await page.fill("#side-offset", "25");
+  await page.fill("#outer", "12");
+  await page.fill("#press", "0.15");
+  await page.fill("#seat-depth", "7");
+  const custom = { bed: "180", pull: "128", corner: "both", sideOffset: typed("25"), mode: "sleeve",
+    outer: typed("12"), press: typed("0.15"), seatDepth: typed("7") };
+  await verify(custom);
+  assert.equal(await shownSize(page, "seat"), "Seat Ø11.85 mm");
+  assert.equal(await shownSize(page, "seat-depth"), "7 mm deep");
+  await openDimensions(page);
+  await page.check("#label");
+  await verify({ ...custom, hasLabel: true });
+  assert.equal(await page.getAttribute("#imprint", "aria-label"), "128×38  5 mm");
+  assert.equal(await page.isVisible("#imprint"), true);
+  assert.match(await page.textContent("#prompt"), /128×38  5/);
+  const source = await page.textContent("#code");
+  await choose(page, "unit", "in");
+  assert.equal(await page.textContent("#code"), source);
+  await choose(page, "unit", "mm");
+  assert.equal(await page.textContent("#code"), source);
+  await page.uncheck("#label");
+  assert.equal(await page.isVisible("#imprint"), false);
+  await verify(custom);
+  await choose(page, "mode", "plain");
+  await choose(page, "unit", "in");
+  await choose(page, "pull", "5");
+  await verify({ unit: "in", pull: "5", bed: "180", corner: "both", sideOffset: typed("25 mm") });
   assert.deepEqual(errors, []);
   await close();
 });
@@ -601,19 +820,19 @@ if (engine) check("files of every preset", async () => {
   await assertFilesMatch(page, { ...custom, pull: "160", bed: "180", offset: typed("50.5") }, "pull-drill-guide-160mm-offset-50.5mm");
   await page.reload();
   await choose(page, "unit", "in");
-  await assertFilesMatch(page, { unit: "in" }, "pull-drill-guide-96mm-offset-38.1mm");
+  await assertFilesMatch(page, { unit: "in" }, "pull-drill-guide-96mm-offset-38mm");
   assert.equal(await page.locator(".check-part-dims").first().textContent(), await page.locator("#fit-size").textContent());
   // many edits in a row end with the files of the last one
   for (const offset of ["2", "2.1", "2.2", "2.25"]) {
     await page.fill("#offset", offset);
     await page.waitForTimeout(140);
   }
-  await assertFilesMatch(page, { unit: "in", offset: typed("2.25") }, "pull-drill-guide-96mm-offset-57.15mm");
+  await assertFilesMatch(page, { unit: "in", offset: typedEntry("2.25", "in") }, "pull-drill-guide-96mm-offset-57.15mm");
   await page.fill("#offset", "9");
   await settled(page, "blocked");
   await assertDownloads(page, false, "blocked");
   await page.fill("#offset", "2.25");
-  await assertFilesMatch(page, { unit: "in", offset: typed("2.25") }, "pull-drill-guide-96mm-offset-57.15mm");
+  await assertFilesMatch(page, { unit: "in", offset: typedEntry("2.25", "in") }, "pull-drill-guide-96mm-offset-57.15mm");
   assert.deepEqual(errors, []);
   await close();
 });
@@ -625,6 +844,10 @@ check("failed load and retry", async () => {
   });
   await settled(page, "failed");
   await assertDownloads(page, false, "offline");
+  await choose(page, "corner", "right");
+  await settled(page, "failed");
+  assert.ok((await page.textContent("#prompt")).includes(await page.textContent("#code")));
+  assert.match(await page.textContent("#prompt"), /Corner stop: right/);
   assert.equal(await page.locator("#build-status").innerText(), "Update failed");
   assertPublicCopy(await page.locator("#results").innerText(), "offline");
   assert.deepEqual(await page.locator("#fit-problems li").allTextContents(), ["The guide could not be built. Check your connection, then try again or reload the page."]);
@@ -675,7 +898,7 @@ check("dock and tabs", async () => {
 try {
   const waiting = [...pageChecks];
   const failures = [];
-  await Promise.all(Array.from({ length: PAGES_AT_ONCE }, async () => {
+  await Promise.all(Array.from({ length: LANES }, async () => {
     for (let own = waiting.shift(); own; own = waiting.shift()) {
       try {
         await own.run();

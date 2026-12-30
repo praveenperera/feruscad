@@ -3,11 +3,13 @@ import { copyOnPress } from "../copy.js";
 import { createViewer } from "./viewer.js";
 import { readChecks } from "./checks.js";
 import {
-  DRILLS, FIELDS, PULLS, START, entryLength, entryText, keepLength, lengthText, mm, parseConfig, rangeText, readLength, sizeText, startForm, units,
+  DRILLS, FIELDS, PULLS, entryText, keepLength, lengthText, mm, parseConfig, rangeText, readLength, sizeText, spacingEntry, startForm, typedEntry, units,
 } from "./config.js";
 import { drawDiagram } from "./diagram.js";
 import { fcadSource } from "./fcad.js";
 import { fileName, planGuide } from "./guide.js";
+import { drawLabel } from "./label.js";
+import { agentPrompt } from "./prompt.js";
 
 const BUILD_DELAY_MS = 120;
 const PROGRESS_DELAY_MS = 320;
@@ -22,9 +24,9 @@ const client = createModelClient({
   timeoutMs: BUILD_TIMEOUT_MS,
 });
 
-/* ---- the form. It holds entries, and only `parseConfig` reads them as lengths */
 
 const form = startForm();
+const defaultSource = fcadSource(planGuide(parseConfig(form).config));
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
@@ -41,26 +43,33 @@ function choice(group, value, label, name = label) {
 function drillChoice() {
   const { unit } = form;
   if (form.isDrillCustom) return "custom";
-  const length = entryLength(form.drill, FIELDS.drill, unit);
+  const { length } = form.drill;
   return DRILLS[unit].find((text) => readLength(text, unit) === length) ?? "custom";
 }
 
 function drawPresets() {
   const { unit } = form;
-  byId("pulls").replaceChildren(...PULLS.map((own) => choice("pull", own.id, own.label[unit], own.name[unit])));
+  byId("pulls").replaceChildren(choice("pull", "knob", "Knob", "Knob, 1 hole"),
+    ...PULLS[unit].map((size) => choice("pull", size, size, `${size} ${unit}`)), choice("pull", "custom", "Custom"));
   byId("drills").replaceChildren(...DRILLS[unit].map((text) => choice("drill", text, text, `${text} ${unit}`)), choice("drill", "custom", "Custom"));
 }
 
 function drawChoices() {
-  const chosen = { unit: form.unit, pull: form.pull, drill: drillChoice(), bed: form.bed };
+  const pull = form.pull === "knob" || PULLS[form.unit].includes(form.pull) ? form.pull : "custom";
+  const chosen = { ...form, pull, drill: drillChoice() };
   for (const radio of document.querySelectorAll('#controls input[type="radio"]')) radio.checked = radio.value === chosen[radio.name];
-  byId("custom-spacing").hidden = form.pull !== "custom";
+  byId("custom-spacing").hidden = pull !== "custom";
   byId("custom-drill").hidden = chosen.drill !== "custom";
+  byId("stop-fields").hidden = form.corner === "none";
+  byId("sleeve-fields").hidden = form.mode === "plain";
+  byId("label").checked = form.hasLabel;
   byId("notch").checked = form.hasNotch;
 }
 
 function drawTexts() {
-  for (const [key, field] of Object.entries(FIELDS)) byId(field.id).value = entryText(form[key], field, form.unit);
+  for (const [key, field] of Object.entries(FIELDS)) {
+    byId(field.id).value = entryText(key === "spacing" ? spacingEntry(form) : form[key], form.unit);
+  }
 }
 
 function drawUnit() {
@@ -69,7 +78,6 @@ function drawUnit() {
   // a fraction needs the slash, which a phone leaves out of its number keys
   for (const { id } of Object.values(FIELDS)) byId(id).inputMode = unit === "mm" ? "decimal" : "text";
   byId("spacing-note").textContent = `${rangeText(FIELDS.spacing, unit)}. ${unit === "mm" ? "3 in is 76.2 mm." : "Fractions such as 3-1/2 work."}`;
-  byId("pulls-note").hidden = unit === "mm";
   byId("drill-range").textContent = rangeText(FIELDS.drill, unit);
 }
 
@@ -81,7 +89,7 @@ function drawForm() {
 }
 
 function setUnit(unit) {
-  for (const key of Object.keys(FIELDS)) form[key] = keepLength(form[key], form.unit);
+  for (const key of Object.keys(FIELDS)) form[key] = keepLength(form[key]);
   form.unit = unit;
   drawForm();
 }
@@ -126,6 +134,7 @@ function drawBuild() {
   byId("results").dataset.build = build.kind;
   byId("results").setAttribute("aria-busy", String(isBuilding));
   setLink(byId("get-3mf"), build.kind === "ready" ? checked.files.threemf : null);
+  setLink(byId("get-step"), build.kind === "ready" ? checked.files.step : null);
   setLink(byId("get-fcad"), build.kind === "ready" ? checked.files.fcad : null);
 
   if (!isBuilding) {
@@ -180,6 +189,7 @@ function filesOf(result, source, own) {
     ({ url: URL.createObjectURL(new Blob([content], { type })), name: `${fileName(own)}.${ending}` });
   return {
     threemf: file(result.threemfBytes, "model/3mf", "3mf"),
+    step: result.stepBytes?.length ? file(result.stepBytes, "application/step", "step") : null,
     fcad: file(source, "text/plain;charset=utf-8", "fcad"),
   };
 }
@@ -190,7 +200,7 @@ function bedMmOf(own) {
 }
 
 function accept(result, source, viewerHtml, own, bedKey) {
-  if (checked) Object.values(checked.files).forEach((file) => URL.revokeObjectURL(file.url));
+  if (checked) Object.values(checked.files).forEach((file) => file && URL.revokeObjectURL(file.url));
   checked = { source, bedKey, viewerHtml, files: filesOf(result, source, own), summary: result.summary, plan: own };
   viewer.accept();
   build = { kind: "ready" };
@@ -211,6 +221,7 @@ async function runBuild(source, ownPlan, bedMm, bedKey) {
   try {
     const result = await client.rebuild({
       name: "pull-drill-guide",
+      includeStep: true,
       source,
       bedMm,
       onPreview: (preview) => {
@@ -223,7 +234,11 @@ async function runBuild(source, ownPlan, bedMm, bedKey) {
     });
     if (own !== request) return;
     if (result.ok) accept(result, source, viewerHtml, ownPlan, bedKey);
-    else fail(readChecks(result.summary, ownPlan, form.unit).problems, result.summary.check_text);
+    else {
+      const { problems } = readChecks(result.summary, ownPlan, form.unit);
+      setText(byId("prompt"), agentPrompt(form, ownPlan, null, problems));
+      fail(problems, result.summary.check_text);
+    }
   } catch (error) {
     if (error instanceof SupersededError || own !== request) return;
     fail([publicError(error)], "");
@@ -235,12 +250,15 @@ function startBuild() {
   stopBuild();
   if (!canBuild()) {
     build = { kind: "blocked" };
+    setText(byId("prompt"), agentPrompt(form, plan, null, outcome().problems));
     drawNoCode();
     drawBuild();
     drawChecks();
     return;
   }
   const source = fcadSource(plan);
+  const isDefault = form.unit === "mm" && form.pull !== "custom" && !form.isDrillCustom && source === defaultSource;
+  setText(byId("prompt"), agentPrompt(form, plan, isDefault ? null : source, []));
   const bedMm = bedMmOf(plan);
   const bedKey = bedMm.join(",");
   drawCode(source);
@@ -290,7 +308,7 @@ function outcome() {
       notes: [],
     };
   }
-  const notes = [];
+  const notes = plan.label.note ? [plan.label.note] : [];
   if (build.kind === "failed") return { word: "Not ready to print", size, problems: build.messages, notes };
   return { word: `Fits a ${bedName}${placement === "diagonal" ? " diagonally" : ""}`, size, problems: [], notes };
 }
@@ -401,9 +419,21 @@ function update() {
     else byId(id).removeAttribute("aria-invalid");
   }
   if (["thickness", "lipDepth", "lipThickness"].some((key) => bad.has(FIELDS[key].id))) byId("more").open = true;
+  const pitch = spacingEntry(form).length;
+  byId("pulls-note").hidden = unit === "mm" || form.pull === "knob" || pitch === null;
+  setText(byId("pulls-note"), pitch === units(128) ? "128 mm center to center. An exact 5 in pull measures 127 mm." : `${mm(pitch)} mm center to center`);
+  setText(byId("stop-note"), plan?.stop?.left && plan.stop.right
+    ? `Fits a panel ${lengthText(plan.width - 2 * plan.lipThickness, unit)} wide between stops.`
+    : "Left and right as shown from the wood side.");
+  setText(byId("seat-note"), plan?.sleeve
+    ? `Seat diameter ${lengthText(plan.diameter, unit)}. The allowance reduces the diameter for a tight fit.`
+    : "The allowance reduces the seat diameter for a tight fit.");
+  const sizes = form.pull === "knob" ? "Edge offset" : "Spacing × offset";
+  setText(byId("label-note"), plan?.label.note ?? `${sizes} and bit size in mm`);
+  drawLabel(byId("imprint"), plan?.label);
   if (plan) {
     drawPlan();
-    setText(byId("drill-note"), `Hole prints at ${lengthText(plan.hole, unit)} for clearance`);
+    setText(byId("drill-note"), plan.sleeve ? `Through hole Ø${lengthText(plan.hole, unit)}` : `Hole prints at ${lengthText(plan.hole, unit)} for clearance`);
     setText(byId("more-note"), `${lengthText(plan.thickness, unit)} thick, ${lengthText(plan.lipDepth, unit)} lip`);
   } else {
     setText(byId("drill-note"), "");
@@ -429,22 +459,26 @@ function selectView(next) {
 const CHOICES = {
   unit: setUnit,
   bed: (value) => { form.bed = value; },
-  pull: (value) => { form.pull = value; },
+  mode: (value) => { form.mode = value; },
+  corner: (value) => { form.corner = value; },
+  pull: (value) => {
+    if (value === "custom") form.spacing = spacingEntry(form);
+    form.pull = value;
+  },
   drill: (value) => {
     form.isDrillCustom = value === "custom";
-    const { unit } = form;
-    const length = value === "custom" ? entryLength(form.drill, FIELDS.drill, unit) : readLength(value, unit);
-    form.drill = value === FIELDS.drill.start[unit] ? START : { kind: "size", length };
+    if (!form.isDrillCustom) form.drill = { kind: "size", length: readLength(value, form.unit) };
   },
 };
 const CUSTOM_FIELDS = { pull: "spacing", drill: "drill" };
 
 byId("controls").addEventListener("change", ({ target }) => {
-  if (target.type === "checkbox") form.hasNotch = target.checked;
+  if (target.id === "notch") form.hasNotch = target.checked;
+  else if (target.id === "label") form.hasLabel = target.checked;
   else if (target.type === "radio") CHOICES[target.name](target.value);
   else return;
   drawChoices();
-  if (target.name === "drill") drawTexts();
+  if (target.name === "drill" || target.name === "pull") drawTexts();
   update();
 });
 byId("controls").addEventListener("submit", (event) => event.preventDefault());
@@ -454,7 +488,8 @@ byId("controls").addEventListener("click", ({ target, detail }) => {
 });
 for (const [key, { id }] of Object.entries(FIELDS)) {
   byId(id).addEventListener("input", () => {
-    form[key] = { kind: "typed", text: byId(id).value };
+    form[key] = typedEntry(byId(id).value, form.unit);
+    if (key === "spacing") form.pull = "custom";
     if (key === "drill") form.isDrillCustom = true;
     update();
   });
@@ -473,7 +508,7 @@ for (const tab of tabs) {
   });
 }
 
-for (const id of ["get-3mf", "get-fcad"]) {
+for (const id of ["get-3mf", "get-step", "get-fcad"]) {
   byId(id).addEventListener("click", (event) => {
     if (byId(id).getAttribute("aria-disabled") === "true") event.preventDefault();
   });

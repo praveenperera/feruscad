@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cabinet pull drill guide for 3D printing · FerusCAD</title>
-<meta name="description" content="Make a 3D printable drill guide for cabinet knobs and pulls. Set the hole spacing and edge offset, then download a .3mf for your slicer and an editable .fcad file.">
+<meta name="description" content="Make a 3D printable drill guide for cabinet knobs and pulls. Set the hole spacing and edge offset, then download .3mf, .step and editable .fcad files.">
 <link rel="canonical" href="https://feruscad.com/tools/drill-guide/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="FerusCAD">
@@ -78,7 +78,7 @@
             </div>
           </div>
           <div id="pulls" class="gen-strip" role="radiogroup" aria-labelledby="pulls-label pulls-cue"></div>
-          <p id="pulls-note" class="gen-note" hidden>For 64, 96, 128, 160 and 192 mm pulls. Use Custom for exact inches.</p>
+          <p id="pulls-note" class="gen-note" hidden></p>
           <div id="custom-spacing" class="dg-size" hidden>
             <span class="gen-unit"><input id="spacing" type="text" autocomplete="off" spellcheck="false" aria-label="Custom hole spacing" aria-describedby="spacing-note"><i></i></span>
             <p id="spacing-note" class="gen-note"></p>
@@ -100,6 +100,40 @@
         </div>
       </fieldset>
 
+      <div class="gen-row">
+        <div class="gen-choice">
+          <span id="corner-label" class="gen-name">Corner stop</span>
+          <div class="gen-segments" id="corners" role="radiogroup" aria-labelledby="corner-label">
+            <label><input type="radio" name="corner" value="none"><span>None</span></label>
+            <label><input type="radio" name="corner" value="left"><span>Left</span></label>
+            <label><input type="radio" name="corner" value="right"><span>Right</span></label>
+            <label><input type="radio" name="corner" value="both"><span>Both</span></label>
+          </div>
+        </div>
+        <div id="stop-fields" class="gen-group" hidden>
+          <label class="gen-field"><span>Side edge to nearest hole center</span><span class="gen-unit"><input id="side-offset" type="text" aria-describedby="stop-note"><i></i></span></label>
+          <p class="gen-note" id="stop-note"></p>
+        </div>
+      </div>
+
+      <div class="gen-row">
+        <div class="gen-choice">
+          <span id="mode-label" class="gen-name">Hole guide</span>
+          <div class="gen-segments" id="modes" role="radiogroup" aria-labelledby="mode-label">
+            <label><input type="radio" name="mode" value="plain"><span>Plain hole</span></label>
+            <label><input type="radio" name="mode" value="sleeve"><span>Metal sleeve</span></label>
+          </div>
+        </div>
+        <div id="sleeve-fields" class="gen-group" hidden>
+          <div class="gen-fields three">
+            <label class="gen-field"><span>Outer diameter</span><span class="gen-unit"><input id="outer" type="text"><i></i></span></label>
+            <label class="gen-field"><span>Press-fit allowance</span><span class="gen-unit"><input id="press" type="text" aria-describedby="seat-note"><i></i></span></label>
+            <label class="gen-field"><span>Sleeve length</span><span class="gen-unit"><input id="seat-depth" type="text"><i></i></span></label>
+          </div>
+          <p class="gen-note" id="seat-note"></p>
+        </div>
+      </div>
+
       <div class="gen-row gen-choice">
         <span id="bed-label" class="gen-name">Printer bed</span>
         <div class="gen-segments" role="radiogroup" aria-labelledby="bed-label">
@@ -112,12 +146,13 @@
         <summary>Guide dimensions <small id="more-note"></small></summary>
         <div class="gen-more-body">
           <div class="gen-fields three">
-            <label class="gen-field" for="thickness"><span>Guide thickness</span><span class="gen-unit"><input id="thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
-            <label class="gen-field" for="lip-depth"><span>Lip depth</span><span class="gen-unit"><input id="lip-depth" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
-            <label class="gen-field" for="lip-thickness"><span>Lip thickness</span><span class="gen-unit"><input id="lip-thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
+            <label class="gen-field"><span>Guide thickness</span><span class="gen-unit"><input id="thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
+            <label class="gen-field"><span>Lip depth</span><span class="gen-unit"><input id="lip-depth" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
+            <label class="gen-field"><span>Lip thickness</span><span class="gen-unit"><input id="lip-thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
           </div>
           <p class="gen-note">A thicker guide keeps the bit straighter. Lip depth is how far the lip reaches over the edge.</p>
           <label class="gen-check"><input id="notch" type="checkbox"><span>Center notch<small>V-notches in the plate and the lip, to line up with a pencil line</small></span></label>
+          <label class="gen-check"><input id="label" type="checkbox"><span>Recessed label<small id="label-note">Spacing, edge offset and bit size in mm</small></span><span class="dg-imprint" hidden><svg id="imprint" role="img" aria-label="Recessed label"><path fill-rule="evenodd"/></svg></span></label>
         </div>
       </details>
 
@@ -126,21 +161,7 @@
         <div class="gen-more-body gen-agent">
           <p class="gen-note">Paste it into Claude Code, Codex, Cursor or another coding agent. Change the request to fit your part.</p>
           <button type="button" id="copy-prompt" class="wb-btn wb-reset">Copy prompt</button>
-          <pre id="prompt" tabindex="0" aria-label="Prompt for an AI agent">Design a drill guide for cabinet pulls for 3D printing with FerusCAD.
-
-My request (replace this with your own):
-- The pull has two holes 128 mm apart, center to center.
-- The holes are 45 mm from the drawer edge, and I drill with a 5 mm bit.
-- Add a third hole midway between them, so the same guide works for knobs.
-- My printer bed is 256 × 256 mm.
-
-Steps:
-1. Read this skill and follow it: https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md
-If the feruscad command is missing, ask me before you install it.
-2. Download this working model, save it as pull-drill-guide.fcad and edit it: https://feruscad.com/tools/drill-guide/starter.fcad
-It is a plate for a 96 mm pull with a lip that hooks over the drawer edge. Keep everything my request does not change.
-3. Run "feruscad check pull-drill-guide.fcad", update any size tests in the file to match my request, and run "feruscad test pull-drill-guide.fcad". Fix every error, and fix or explain every warning. Then run "feruscad look pull-drill-guide.fcad" and check the picture against my request.
-4. Run "feruscad export pull-drill-guide.fcad". Give me the edited .fcad file and the printable .3mf file, with the final sizes and anything you assumed.</pre>
+          <pre id="prompt" tabindex="0" aria-label="Prompt for an AI agent"></pre>
         </div>
       </details>
     </form>
@@ -150,8 +171,9 @@ It is a plate for a 96 mm pull with a lip that hooks over the drawer edge. Keep 
         <p id="fit-line" role="status"><strong id="fit-word"></strong> <span id="fit-size"></span></p>
       </div>
       <div class="actions gen-downloads">
-        <a id="get-3mf" class="button primary" download="pull-drill-guide.3mf" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
-        <a id="get-fcad" class="button" download="pull-drill-guide.fcad" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .fcad<small>editable source</small></span></a>
+        <a id="get-3mf" class="button primary" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
+        <a id="get-step" class="button" role="link" aria-label="Download .step for CAD" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>.step<small>for CAD</small></span></a>
+        <a id="get-fcad" class="button" role="link" aria-label="Download .fcad editable source" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>.fcad<small>editable source</small></span></a>
       </div>
       <div class="gen-issues">
         <ul id="fit-problems" class="check-issues" hidden></ul>
@@ -201,8 +223,8 @@ It is a plate for a 96 mm pull with a lip that hooks over the drawer edge. Keep 
     <h2 id="guide-heading">Print and use</h2>
     <div class="gen-guide-grid">
       <div><h3>Print</h3><p>Print it as it comes, plate down and without supports. PLA or PETG works. Use four or more walls so the plastic around the holes is solid.</p></div>
-      <div><h3>Line up</h3><p>Draw a center line on the wood, longer than the guide. Hook the lip over the edge, line up the bottom notch with the line, and clamp the guide. On a door, hook it over the side edge away from the hinges.</p></div>
-      <div><h3>Drill</h3><p>Try it on scrap wood first, and clamp scrap behind the hole to prevent splinters. Go slowly and keep the bit square. A printed hole wears with use, so for many holes fit steel drill bushings: choose Custom and enter their outside diameter less 0.3 mm (0.012 in).</p></div>
+      <div><h3>Line up</h3><p>Hook the lip over the drawer edge or the side of the door away from the hinges. Slide the corner stop against the adjoining edge, or line up the notches with a pencil line. Clamp the guide in place.</p></div>
+      <div><h3>Drill</h3><p>For metal sleeves, choose a bore that fits your bit. Test the fit and press each sleeve flush from the wood side. Try the guide on scrap first. Clamp scrap behind the holes to prevent splinters and drill slowly.</p></div>
     </div>
   </section>
 </main>
