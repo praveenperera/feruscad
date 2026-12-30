@@ -14,6 +14,7 @@ use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{Boolean, Origin};
 use feruscad_kernel::{Placement, trig};
 
+use super::defect;
 use super::formula::{Formula, Kind, NameError, ParameterName};
 use super::range::Range;
 use super::solve::solved;
@@ -773,7 +774,7 @@ impl Recipe {
     /// States that the last size was not written by a person but comes from somewhere else
     pub fn last_size_is(&mut self, origin: Origin) -> Result<()> {
         let last = self.sizes.last_mut();
-        last.ok_or_eyre("the recipe has no size")?.origin = origin;
+        last.ok_or_else(|| defect("the recipe has no size"))?.origin = origin;
         Ok(())
     }
 
@@ -961,7 +962,9 @@ impl Recipe {
             }),
         ) = last
         else {
-            bail!("a pattern repeats a cut or an addition, and neither is right before it");
+            return Err(defect(
+                "a pattern repeats a cut or an addition, and neither is right before it",
+            ));
         };
         ensure!(
             matches!(

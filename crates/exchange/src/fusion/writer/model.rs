@@ -23,6 +23,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
+use super::defect;
 use super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::recipe::{
     Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch, Stated,
@@ -162,7 +163,7 @@ struct Drawing {
 impl Drawing {
     fn point(&self, name: &Key) -> Result<PointId> {
         let found = self.points.get(name).copied();
-        found.ok_or_else(|| eyre!("there is no point {name}"))
+        found.ok_or_else(|| defect(format!("there is no point {name}")))
     }
 
     /// The line between two points and whether it runs the other way. Points without a line between
@@ -534,7 +535,7 @@ impl<'a> Translation<'a> {
         let [x, y] = match from {
             Part::Origin => [0.0, 0.0],
             Part::Point(point) => sketch.place(point),
-            Part::Curve(_) => bail!("a signed distance starts at a point"),
+            Part::Curve(_) => return Err(defect("a signed distance starts at a point")),
         };
         let far = self.recipe.length(back)?.mm();
         let (datum, aligned) = match along {
@@ -543,7 +544,7 @@ impl<'a> Translation<'a> {
                 Rule::Level as fn(Part, Part) -> Rule,
             ),
             Along::Y => (sketch.point(x, y - far), Rule::Plumb as _),
-            Along::Shortest => bail!("a signed distance goes along an axis"),
+            Along::Shortest => return Err(defect("a signed distance goes along an axis")),
         };
         let datum = Part::Point(datum);
         sketch.rules([
@@ -717,7 +718,7 @@ impl Translation<'_> {
         let before = chain
             .built
             .stage_solid(index)
-            .ok_or_eyre("missing edge support")?;
+            .ok_or_else(|| defect("missing edge support"))?;
         let topology = before.topology()?;
         let sketch = self.recipe.sketch_of_body(grown.body());
         let levels = self.recipe.levels(grown.body())?;
@@ -783,7 +784,7 @@ impl Translation<'_> {
                     .formulas()
                     .iter()
                     .find(|(key, _)| key == k)
-                    .ok_or_else(|| eyre!("missing parameter {k}"))?;
+                    .ok_or_else(|| defect(format!("missing parameter {k}")))?;
                 let hole = crate::parametric::printer_hole(self.model.parameters(), k);
                 let expr = self
                     .expr(hole.as_ref().unwrap_or(formula))

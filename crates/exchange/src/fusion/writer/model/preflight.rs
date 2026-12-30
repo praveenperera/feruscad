@@ -1,12 +1,13 @@
 //! Finds steps that the file cannot hold before any of them is built
 
-use eyre::{OptionExt, Result, WrapErr, bail, eyre};
+use eyre::{Result, WrapErr, bail, eyre};
 use feruscad_files::parametric::{
     Depth, FirstWork, Key, Operand, ParametricModel, PlannedBody, PlannedFeature, PlannedLoop,
     PlannedPlane, PlannedSketch, PlannedTransform, RebuiltBody, Support, Work,
 };
 use feruscad_kernel::{Curve as Edge, Loop, PlaneName, Profile, v2};
 
+use super::super::defect;
 use super::grow::is_grounded;
 use super::outline::{is_one_simple_loop, plain};
 use super::{mechanical, pattern, turned};
@@ -107,7 +108,7 @@ fn apart(
             .sketches
             .iter()
             .find(|s| &s.feature == name)
-            .ok_or_eyre("missing solved sketch")
+            .ok_or_else(|| defect("missing solved sketch"))
     };
     let outline = |name: &Key, path: &PlannedLoop| -> Result<Loop> {
         let state = solved(name)?;
@@ -116,7 +117,7 @@ fn apart(
                 .places
                 .iter()
                 .find(|(k, _)| k == p)
-                .ok_or_eyre("missing solved point")?;
+                .ok_or_else(|| defect("missing solved point"))?;
             let at = state.plane.to_world(*local);
             Ok::<_, eyre::Report>(v2(at.x, at.y))
         };
@@ -135,7 +136,7 @@ fn apart(
     };
     let base_outline = || match &part.first.work {
         FirstWork::Pad { sketch, .. } => outline(&part.first.name, sketch.outline()),
-        _ => bail!("the first step is no pad"),
+        _ => return Err(defect("the first step is no pad")),
     };
     let mut base = None;
     let mut later: Vec<Cut> = Vec::new();

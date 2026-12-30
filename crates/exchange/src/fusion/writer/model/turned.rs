@@ -9,6 +9,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, Plane, V3, v3};
 
+use super::super::defect;
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{BodyId, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
 use super::grow::{Drawn, Grown, Travel};
@@ -214,7 +215,10 @@ impl Translation<'_> {
             (self.recipe.revolve(drawn, axis)?, level.mm(&self.recipe)?)
         } else {
             let body = self.holding(name, at, level, reach)?;
-            let level = level.formula().cloned().ok_or_eyre("a level is driven")?;
+            let level = level
+                .formula()
+                .cloned()
+                .ok_or_else(|| defect("a level is driven"))?;
             let level = self.stated(level, Kind::Length, "level")?;
             let drawn = self.recipe.sketch_at(sketch, Some(level))?;
             self.recipe.turned(body, drawn, axis, Boolean::Common)?;
@@ -245,7 +249,11 @@ impl Translation<'_> {
             let own = own.map(|own| Shift::of(own.through(Function::Abs)));
             far = far.plus(&own.transpose()?.unwrap_or_default())?;
         }
-        let expr = |own: &Shift| own.formula().cloned().ok_or_eyre("a block has a size");
+        let expr = |own: &Shift| {
+            own.formula()
+                .cloned()
+                .ok_or_else(|| defect("a block has a size"))
+        };
         let radius = self.generated(expr(&far)?, &format!("{name}_block_radius"))?;
         let height = expr(&far.times(2.0)?)?;
         let height = self.generated(height, &format!("{name}_block_height"))?;
@@ -341,7 +349,7 @@ impl Translation<'_> {
             height,
         } = taper;
         let Some(axis) = spindle.direction else {
-            bail!("a cone has an axis");
+            return Err(defect("a cone has an axis"));
         };
         let now = v3(0.0, 0.0, 0.0);
         let leaves = across(axis, &beside)?.into_iter().map(|normal| {
@@ -395,7 +403,7 @@ impl Translation<'_> {
             lines.push(sketch.curve(Curve::Line { start, end }));
         }
         let Some(&around) = lines.last() else {
-            bail!("a cone has sides");
+            return Err(defect("a cone has sides"));
         };
         let at = laid.at.clone();
         let body = self.spun(name, &bench, (sketch, around), (at, &reach), &beside)?;
@@ -428,7 +436,7 @@ impl Translation<'_> {
         let center = self.middle(&mut sketch, &bench.laid, name)?;
         let size = radius.formula().cloned();
         let Some(size) = size else {
-            bail!("a ball has a radius");
+            return Err(defect("a ball has a radius"));
         };
         let size = self.generated(size, &format!("{name}_radius"))?;
         let line = self.half_disc(&mut sketch, center, size)?;

@@ -96,9 +96,9 @@ pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<(Written, Shap
     // the engine finds exact edges between facets. Where faces meet at a small angle, only finer
     // facets show which edges are there
     for [chord, degrees] in FINER {
-        let written = drawn(recipe, milestones, Tolerance::new(chord, degrees)?);
-        if written.is_ok() {
-            return written;
+        match drawn(recipe, milestones, Tolerance::new(chord, degrees)?) {
+            Err(error) if error.downcast_ref::<Faceted>().is_some() => {}
+            written => return written,
         }
     }
     Err(coarse)

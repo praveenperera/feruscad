@@ -21,7 +21,7 @@ mod verify;
 mod write;
 
 use crate::{Origin, Outcome, Transfer};
-use eyre::{Result, ensure};
+use eyre::Result;
 use feruscad_files::{
     RoundFaces,
     parametric::{
@@ -79,10 +79,11 @@ pub enum FusionExportError {
     /// Parts of an assembly that the file cannot have as asked
     #[error("Fusion cannot have {} of the parts as asked: {}", .0.len(), listed(.0))]
     AssemblyRefused(Vec<RefusedPart>),
-    /// No exact encoding is available
+    /// No file was made. The value tells whether Fusion has no form for the design, whether the call
+    /// makes no sense or whether this writer has a defect
     #[error("F3D encoding failed: {0}")]
-    Encoding(String),
-    /// The written document or boundary did not match the source
+    Encoding(FusionEncodingError),
+    /// The written document or boundary did not match the source, which is a defect of this writer
     #[error("F3D readback failed: {0}")]
     Readback(String),
 }
@@ -109,21 +110,150 @@ fn listed(refused: &[RefusedPart]) -> String {
     refused.iter().map(of).collect::<Vec<_>>().join("; ")
 }
 
-/// Something that Fusion cannot store, or that this writer does not know how to say in its terms. The
-/// design itself is fine
+/// Whose fault it is that there is no file
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// Fusion cannot store the design, or this writer does not know how to say it in its terms. The
+    /// design itself is fine, and a fixed body can still hold it
+    Unsupported,
+    /// The caller asked for something that no design is
+    InvalidInput,
+    /// Something that this writer relies on does not hold
+    Internal,
+}
+
+/// Why nothing was encoded
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[error("{why}")]
+pub struct FusionEncodingError {
+    fault: Fault,
+    why: String,
+}
+
+impl FusionEncodingError {
+    /// Whether the text says this
+    pub fn contains(&self, words: &str) -> bool {
+        self.why.contains(words)
+    }
+}
+
+/// Words without a cause come from a check of what the caller asked for
+impl From<&str> for FusionEncodingError {
+    fn from(why: &str) -> Self {
+        Self {
+            fault: Fault::InvalidInput,
+            why: why.to_owned(),
+        }
+    }
+}
+
+impl FusionExportError {
+    fn fault(&self) -> Fault {
+        match self {
+            Self::StrictHistoryRefused { .. } | Self::AssemblyRefused(_) => Fault::Unsupported,
+            Self::UnknownPart(_) => Fault::InvalidInput,
+            Self::Encoding(own) => own.fault,
+            Self::Readback(_) => Fault::Internal,
+        }
+    }
+
+    /// Whether the design is fine and only has no form in Fusion that this writer knows
+    pub fn is_unsupported(&self) -> bool {
+        self.fault() == Fault::Unsupported
+    }
+
+    /// Whether the caller asked for something that is not there
+    pub fn is_invalid_input(&self) -> bool {
+        self.fault() == Fault::InvalidInput
+    }
+
+    /// Whether the writer has a defect, which no other mode hides
+    pub fn is_internal(&self) -> bool {
+        self.fault() == Fault::Internal
+    }
+}
+
+/// Marks a failure deep inside with whose fault it is
+///
+/// The steps that put a design into the terms of Fusion fail because they know no form for it, and
+/// mark only their own defects. Everywhere else, a failure without a mark is a defect
 #[derive(Debug, Error)]
-#[error("{0}")]
-struct Unsupported(String);
+#[error("{why}")]
+struct Marked {
+    fault: Fault,
+    why: String,
+}
 
 fn unsupported(why: impl Into<String>) -> eyre::Report {
-    Unsupported(why.into()).into()
+    let (fault, why) = (Fault::Unsupported, why.into());
+    Marked { fault, why }.into()
+}
+
+fn invalid(why: impl Into<String>) -> eyre::Report {
+    let (fault, why) = (Fault::InvalidInput, why.into());
+    Marked { fault, why }.into()
+}
+
+/// Something that the writer itself got wrong
+fn defect(why: impl Into<String>) -> eyre::Report {
+    let (fault, why) = (Fault::Internal, why.into());
+    Marked { fault, why }.into()
+}
+
+/// Whose fault a failure is, if something marked it
+fn marked(error: &eyre::Report) -> Option<Fault> {
+    // these name the reason by their type
+    if error.is::<formula::NameError>() || error.is::<lower::Faceted>() {
+        return Some(Fault::Unsupported);
+    }
+    error.downcast_ref::<Marked>().map(|own| own.fault)
+}
+
+fn fault_of(error: &eyre::Report) -> Fault {
+    marked(error).unwrap_or(Fault::Internal)
+}
+
+/// Why a part has no history
+enum Stopped {
+    /// Its steps have no form here, so its body can be stored
+    Unsupported(eyre::Report),
+    /// Anything else, which no fixed body may hide
+    Failed(Error),
+}
+
+impl Stopped {
+    /// A failure of the steps that put a design into the terms of Fusion
+    fn untranslated(error: eyre::Report) -> Self {
+        match marked(&error) {
+            Some(Fault::InvalidInput | Fault::Internal) => Self::Failed(encoding(error)),
+            Some(Fault::Unsupported) | None => Self::Unsupported(error),
+        }
+    }
+}
+
+impl From<eyre::Report> for Stopped {
+    fn from(error: eyre::Report) -> Self {
+        match fault_of(&error) {
+            Fault::Unsupported => Self::Unsupported(error),
+            Fault::InvalidInput | Fault::Internal => Self::Failed(encoding(error)),
+        }
+    }
+}
+
+impl From<Error> for Stopped {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
 }
 
 use FusionEditability::{CheckedFixedSolid, CheckedIntermediateSolid, EditableHistory};
 use FusionExportError as Error;
 
 fn encoding(error: eyre::Report) -> Error {
-    Error::Encoding(format!("{error:#}"))
+    Error::Encoding(FusionEncodingError {
+        fault: fault_of(&error),
+        why: format!("{error:#}"),
+    })
 }
 
 fn evidence(
@@ -229,21 +359,20 @@ pub fn write_fusion_fixed(
 
 fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, write::Written)> {
     let solids = solid.moved(world.map())?.bodies()?;
-    ensure!(!solids.is_empty(), "no bodies");
+    if solids.is_empty() {
+        return Err(invalid("no bodies"));
+    }
     for body in &solids {
-        ensure!(
-            body.topology()?
-                .faces()
-                .iter()
-                .all(|f| f.is_exact() || f.spline().is_some()),
-            "missing exact face"
-        );
+        let topology = body.topology()?;
+        let mut faces = topology.faces().iter();
+        if !faces.all(|f| f.is_exact() || f.spline().is_some()) {
+            return Err(unsupported("missing exact face"));
+        }
     }
     let step = lower::exchange(&solids, RoundFaces::Exact)?;
-    ensure!(
-        step.curved.facets == 0,
-        "curved surface would become facets"
-    );
+    if step.curved.facets != 0 {
+        return Err(unsupported("curved surface would become facets"));
+    }
     let mut ir = lower::decode(step, solids.len())?;
     lower::as_written(&mut ir)?;
     for (i, body) in ir.geometry.bodies.iter_mut().enumerate() {
@@ -369,10 +498,23 @@ fn write_part(
                     .collect(),
             });
         }
-        return Err(Error::Encoding(detail));
+        return Err(encoding(unsupported(detail)));
     }
     if planned.wave2e_body().is_some() {
-        if mode == HistoryMode::Strict && !losses.is_empty() {
+        // no step here makes such a body, whatever the list of losses says
+        if mode == HistoryMode::Strict {
+            if losses.is_empty() {
+                losses.push(
+                    evidence(
+                        key.as_str(),
+                        "history",
+                        Origin::Authored,
+                        Outcome::Unsupported,
+                        "kernel_recipe",
+                    )
+                    .detail("Fusion has no steps for a body that a kernel recipe makes"),
+                );
+            }
             return Err(Error::StrictHistoryRefused {
                 part: key.clone(),
                 reasons: losses,
@@ -411,13 +553,14 @@ fn write_part(
     };
     let (first, attempt) = match model::preflight(model, &cuts, part.built) {
         Ok(()) => (1, part.history(0, "")),
-        Err((prefix, why)) => (prefix, Err(why)),
+        Err((prefix, why)) => (prefix, Err(Stopped::untranslated(why))),
     };
     // everything before this stage is a stored body
     let mut stored = 0;
     let (mut out, recipe) = match attempt {
         Ok((out, recipe)) => (out, Some(recipe)),
-        Err(error) => {
+        Err(Stopped::Failed(error)) => return Err(error),
+        Err(Stopped::Unsupported(error)) => {
             let why = format!("{error:#}");
             let mut refusals: Vec<_> = name_refusal(&error).into_iter().collect();
             if mode == HistoryMode::Strict {
@@ -438,7 +581,8 @@ fn write_part(
                         replay = Some(history);
                         break;
                     }
-                    Err(failure) => {
+                    Err(Stopped::Failed(error)) => return Err(error),
+                    Err(Stopped::Unsupported(failure)) => {
                         prefix = next_prefix(&failure, tried);
                         if failure.downcast_ref::<model::NonBlockBase>().is_some() {
                             if !reported_non_block {
@@ -503,12 +647,13 @@ fn write_part(
 }
 
 impl Part<'_> {
-    fn history(&self, prefix: usize, why: &str) -> Result<(FusionExport, Recipe)> {
+    fn history(&self, prefix: usize, why: &str) -> Result<(FusionExport, Recipe), Stopped> {
         let model::Translated {
             recipe,
             milestones,
             assumptions,
-        } = model::translate(self.model, self.plan, self.built, prefix)?;
+        } = model::translate(self.model, self.plan, self.built, prefix)
+            .map_err(Stopped::untranslated)?;
         let (written, body) = write::write(&recipe, &milestones)?;
         let mut items = self.items(Some((&recipe, prefix)), why)?;
         items.extend(assumptions);
@@ -710,7 +855,7 @@ impl Part<'_> {
                 let affected = self
                     .model
                     .affected_by(name)
-                    .map_err(|e| Error::Encoding(e.to_string()))?;
+                    .map_err(|e| encoding(e.into()))?;
                 for (owner, owner_body, step) in affected.features {
                     if owner == *self.key && owner_body == part.name && fixed.contains(&step) {
                         lost = true;
@@ -858,6 +1003,34 @@ mod tests {
     }
 
     // Fusion 2707.1.38 opened a planetary sprocket whose edges and history end had this form, and refused it without them
+    #[test]
+    fn only_a_missing_form_leads_to_a_fixed_body() {
+        let why = |error: eyre::Report| match Stopped::untranslated(error) {
+            Stopped::Unsupported(_) => None,
+            Stopped::Failed(error) => Some(error),
+        };
+        // the translator says no with plain words, and marks its own defects
+        assert!(why(eyre::eyre!("a hull is unsupported")).is_none());
+        assert!(why(super::unsupported("a hull")).is_none());
+        assert!(
+            why(super::defect("lost a sketch").wrap_err("pad")).is_some_and(|e| e.is_internal())
+        );
+        assert!(why(super::invalid("no body")).is_some_and(|e| e.is_invalid_input()));
+
+        // everywhere else plain words mean a defect
+        for error in [
+            eyre::eyre!("missing record"),
+            super::defect("missing record"),
+        ] {
+            assert!(matches!(Stopped::from(error), Stopped::Failed(e) if e.is_internal()));
+        }
+        let marked = super::unsupported("a corner of four faces").wrap_err("fillet");
+        assert!(matches!(Stopped::from(marked), Stopped::Unsupported(_)));
+        assert!(super::encoding(super::unsupported("two bodies")).is_unsupported());
+        assert!(Error::Readback("no body".into()).is_internal());
+        assert!(Error::UnknownPart(key("pin")).is_invalid_input());
+    }
+
     #[test]
     fn fixed_solid_keeps_the_record_forms_that_fusion_opens() {
         let options = RoundOptions::default();

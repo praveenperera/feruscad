@@ -8,6 +8,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{V2, v2};
 
+use super::super::defect;
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule, Sketch};
 use super::super::solve::middle_of;
@@ -438,7 +439,7 @@ impl Translation<'_> {
             centers.push((center, stop.now));
         }
         let [(a, from), (b, to)] = centers[..] else {
-            bail!("a slot has two ends");
+            return Err(defect("a slot has two ends"));
         };
         let radius = self.half(width, &format!("{step}_half_width"))?;
         let way = to - from;

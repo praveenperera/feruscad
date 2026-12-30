@@ -10,6 +10,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, v3};
 
+use super::super::defect;
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{BodyId, PointId, Source};
 use super::outline::{is_one_simple_loop, plain};
@@ -115,14 +116,14 @@ impl<'a> Chain<'a> {
         let state = sketches.find(|own| own.feature == *step);
         Ok(Drawn {
             step,
-            state: state.ok_or_eyre("its sketch was not solved")?,
+            state: state.ok_or_else(|| defect("its sketch was not solved"))?,
             sketch,
         })
     }
 
     fn solid(&self, stage: usize) -> Result<&Arc<Solid>> {
         let solid = self.built.stage_solid(stage);
-        solid.ok_or_eyre("missing intermediate body")
+        solid.ok_or_else(|| defect("missing intermediate body"))
     }
 }
 
@@ -609,7 +610,7 @@ impl<'a> Translation<'a> {
                         let built = chain.built.tool(&step.name);
                         let own = Chain {
                             plan,
-                            built: built.ok_or_eyre("the tool was not rebuilt")?,
+                            built: built.ok_or_else(|| defect("the tool was not rebuilt"))?,
                             prefix: 0,
                             stage: Some(chain.stage.unwrap_or(index + 1)),
                         };

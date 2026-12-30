@@ -7,6 +7,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Plane, PlaneName};
 
+use super::super::defect;
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{Curve, CurveId, Part, PointId, Rule, Sketch, Stated};
 use super::grow::{Drawn, Grown, Travel};
@@ -136,7 +137,7 @@ impl<'a> Translation<'a> {
                 let size = radius
                     .formula()
                     .cloned()
-                    .ok_or_eyre("a ball has a radius")?;
+                    .ok_or_else(|| defect("a ball has a radius"))?;
                 let size = self.generated(size, &format!("{name}_radius"))?;
                 let line = self.half_disc(&mut seed.sketch, seed.middle, size)?;
                 let extent = seed.extent(&radius, Span::beside(&level, &radius)?)?;
@@ -160,7 +161,7 @@ impl<'a> Translation<'a> {
                 let state = sketches.find(|own| own.feature == *name);
                 let drawn = Drawn {
                     step: name,
-                    state: state.ok_or_eyre("its sketch was not solved")?,
+                    state: state.ok_or_else(|| defect("its sketch was not solved"))?,
                     sketch,
                 };
                 let plane = drawn.state.plane;
@@ -176,7 +177,7 @@ impl<'a> Translation<'a> {
                 let size = radius
                     .formula()
                     .cloned()
-                    .ok_or_eyre("a circle has a radius")?;
+                    .ok_or_else(|| defect("a circle has a radius"))?;
                 let size = self.generated(size, &format!("{name}_radius"))?;
                 let circle = Curve::Circle {
                     center: seed.middle,
