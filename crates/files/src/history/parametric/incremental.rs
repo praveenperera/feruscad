@@ -98,6 +98,11 @@ impl ParametricModel {
             .map(|p| &p.name)
             .eq(old.parts().iter().map(|p| &p.name));
         let placed = if same_indices
+            && self
+                .parts()
+                .iter()
+                .zip(old.parts())
+                .all(|(a, b)| (a.place.is_none() && b.place.is_none()) || reused.contains(&a.name))
             && self.occurrences() == old.occurrences()
             && self.mates() == old.mates()
             && self.mates().iter().all(|mate| {

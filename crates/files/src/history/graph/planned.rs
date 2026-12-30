@@ -203,6 +203,7 @@ fn check_text(check: &Check) -> String {
             let steps: String = steps.collect();
             format!("goes together from {}{steps}", base.join(" and "))
         }
+        Check::Motion(m) => m.label().into(),
         Check::Outside => "somebody outside has to say it".into(),
     }
 }

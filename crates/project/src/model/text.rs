@@ -2,8 +2,10 @@
 
 mod advanced;
 mod mechanical;
+mod motion;
 mod profiles2d;
 mod shapes;
+mod surfaces;
 mod wave2e;
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
@@ -112,6 +114,10 @@ struct BodyText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartText {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reference: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<TransformText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<Box<wave2e::RecipeText>>,
     name: Name,
@@ -577,6 +583,7 @@ pub(super) struct RequirementText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum CheckText {
+    Motion(Box<motion::MotionText>),
     FitOf {
         between: [Name; 2],
         fit_gap: Name,
@@ -1110,6 +1117,8 @@ impl PartText {
         solids: &mut BTreeMap<(Key, Key), SolidText>,
         remaining: usize,
     ) -> Written<Self> {
+        let place = own.place.as_ref().map(TransformText::of).transpose()?;
+        let reference = own.reference;
         let manufacturing = mechanical::ManufacturingText::of(own)?;
         let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
@@ -1119,6 +1128,8 @@ impl PartText {
                 print,
                 print_settings,
                 manufacturing,
+                reference,
+                place,
                 recipe: Some(Box::new(recipe)),
                 first: None,
                 then: None,
@@ -1133,6 +1144,8 @@ impl PartText {
                 print,
                 print_settings,
                 manufacturing,
+                reference,
+                place,
                 name: body.name,
                 recipe: None,
                 first: Some(body.first),
@@ -1145,6 +1158,8 @@ impl PartText {
                 print,
                 print_settings,
                 manufacturing,
+                reference,
+                place,
                 recipe: None,
                 first: None,
                 then: None,
@@ -1187,6 +1202,8 @@ impl PartText {
             settings.apply(&mut part)?;
         }
         part.print_settings = self.print_settings.map(PrintText::settings).transpose()?;
+        part.reference = self.reference;
+        part.place = self.place.map(TransformText::motion).transpose()?;
         part.print = self.print.map(TransformText::motion).transpose()?;
         Ok(part)
     }
@@ -1802,6 +1819,7 @@ impl RequirementText {
                     })
                 })?,
             },
+            Check::Motion(m) => CheckText::Motion(Box::new(motion::MotionText::of(m)?)),
             Check::Outside => CheckText::Outside,
         };
         Ok(Self {
@@ -1915,6 +1933,7 @@ impl RequirementText {
                     })
                 })?,
             },
+            CheckText::Motion(m) => Check::Motion(Box::new(m.check()?)),
             CheckText::Outside => Check::Outside,
         };
         Ok(PlannedRequirement {

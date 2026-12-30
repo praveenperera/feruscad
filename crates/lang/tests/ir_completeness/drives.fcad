@@ -6,9 +6,14 @@ fn build() -> Result<Design> {
     let rack = gear.gear_drive(teeth: 12, rim: 4mm)?
     let step = step_drive(steps: 6, distance: 6 * h, pin: 6mm, gap: 0.2mm)?
     let train = planetary_gears(sun_teeth: 18, planet_teeth: 18, planets: 3, module: 3mm, backlash: 0.2mm, thickness: h, rim: 2.25mm)?
+    let gears = planetary_gears(sun_teeth: 18, planet_teeth: 18, planets: 3, module: h / 5, backlash: 0.3mm, thickness: h, rim: 4mm)?
+    require gears.gap() > 0.05mm, "keep a running gap"
     design(parts: [
         part("rack", rack.solid()?)?,
         part("step", step.solid()?)?,
         part("train", train.solid()?)?,
+        part("sun", gears.sun().solid())?,
+        part("ring", gears.ring().solid(), place: gears.ring_place())?,
+        part("planet", gears.planet().solid(), place: X * gears.center_distance())?,
     ])
 }

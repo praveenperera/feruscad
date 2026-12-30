@@ -5,7 +5,8 @@ use super::{Binary, Block, Expr, Kind, Lower, Node, Series, Site, Span, Statemen
 use crate::syntax::{For, Function};
 use feruscad_files::parametric::{Formula, FormulaExpr};
 
-const MAX_ROUNDS: usize = 2048;
+const MAX_SERIES: usize = 2048;
+const MAX_ROUNDS: usize = 16_384;
 pub(super) const MAX_ITEMS: usize = 8192;
 
 struct Frame {
@@ -68,7 +69,7 @@ impl Expansion {
 
     pub(super) fn visit(&mut self) -> bool {
         self.visits += 1;
-        self.visits <= 100_000
+        self.visits <= 600_000
     }
     pub(super) fn local(&self, name: Span) -> Option<Value> {
         self.frames
@@ -543,7 +544,7 @@ impl Lower<'_> {
                 let start = start.integer()?;
                 let end = end.integer()?.checked_add(i64::from(*with_end))?;
                 let count = usize::try_from(end.checked_sub(start)?.max(0)).ok()?;
-                if count > MAX_ROUNDS - self.expansion.rounds {
+                if count > MAX_SERIES.min(MAX_ROUNDS - self.expansion.rounds) {
                     return None;
                 }
                 (start..end)
@@ -556,7 +557,7 @@ impl Lower<'_> {
                 list.items()?.to_vec()
             }
         };
-        if values.len() > MAX_ROUNDS - self.expansion.rounds {
+        if values.len() > MAX_SERIES.min(MAX_ROUNDS - self.expansion.rounds) {
             return None;
         }
         self.expansion.rounds += values.len();

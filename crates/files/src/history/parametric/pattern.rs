@@ -123,8 +123,24 @@ impl PlannedPattern {
     }
 
     pub(in super::super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        let mut all = self.layout.formulas_mut();
+        if let PatternOp::Cut(t) | PatternOp::Join(t) = &mut self.op {
+            all.extend(t.formulas_mut());
+        }
+        all
+    }
+    pub(in super::super) fn sizes(&self) -> Vec<Sized<'_>> {
+        let mut all = self.layout.sizes();
+        if let Some(tool) = self.tool() {
+            all.extend(tool.sizes());
+        }
+        all
+    }
+}
+impl PatternLayout {
+    pub(in super::super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         let mut all = Vec::new();
-        match self.layout.as_mut() {
+        match self {
             PatternLayout::Linear { count, step, .. } => {
                 all.push(count);
                 all.extend(step);
@@ -155,9 +171,6 @@ impl PlannedPattern {
                 all.extend(step_angle);
             }
         }
-        if let PatternOp::Cut(t) | PatternOp::Join(t) = &mut self.op {
-            all.extend(t.formulas_mut());
-        }
         all
     }
 
@@ -169,7 +182,7 @@ impl PlannedPattern {
             dimension: Dimension::NONE,
         };
         let mut all = Vec::new();
-        match self.layout.as_ref() {
+        match self {
             PatternLayout::Linear { count, step, .. } => {
                 all.push(number("count", count));
                 all.extend(step.iter().map(|f| Sized::length("step", f)));
@@ -201,12 +214,10 @@ impl PlannedPattern {
                 all.extend(step_angle.iter().map(|f| Sized::angle("step_angle", f)));
             }
         }
-        if let Some(tool) = self.tool() {
-            all.extend(tool.sizes());
-        }
         all
     }
-
+}
+impl PlannedPattern {
     pub(super) fn apply(
         &self,
         body: &mut Growing,
@@ -252,7 +263,7 @@ impl PlannedPattern {
 
 impl PatternLayout {
     // Bound the second factor by division before multiplying or allocating.
-    fn counts(&self, p: &Parameters) -> Result<(i32, i32), FormulaError> {
+    pub(in super::super) fn counts(&self, p: &Parameters) -> Result<(i32, i32), FormulaError> {
         let max = MAX_PATTERN_INSTANCES as i32;
         match self {
             Self::Linear { count, .. } | Self::Circular { count, .. } => {
@@ -265,7 +276,7 @@ impl PatternLayout {
         }
     }
 
-    fn maps(&self, p: &Parameters) -> Result<Vec<Affine>, FrameError> {
+    pub(in super::super) fn maps(&self, p: &Parameters) -> Result<Vec<Affine>, FrameError> {
         let length = |f: &Formula| p.as_kind(f, Dimension::LENGTH);
         let angle = |f| p.as_kind(f, Dimension::ANGLE);
         let vector = |[x, y, z]: &[Formula; 3]| -> Result<V3, FrameError> {

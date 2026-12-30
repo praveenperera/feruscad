@@ -763,6 +763,7 @@ fn build() -> Result<Design> {{
                     | "least_contact"
                     | "most_overhang"
                     | "most_reach"
+                    | "least_width"
                     | "body_gap"
                     | "brim"
             ) {
@@ -774,6 +775,7 @@ fn build() -> Result<Design> {{
                     "least_contact" => assert!(m.least_contact.is_some()),
                     "most_overhang" => assert!(m.most_overhang.is_some()),
                     "most_reach" => assert_eq!(m.most_reach, Some(Formula::mm(2.))),
+                    "least_width" => assert_eq!(m.least_width, Some(Formula::mm(1.))),
                     "body_gap" => assert_eq!(
                         model
                             .parameters()
@@ -1054,10 +1056,16 @@ fn sections_guides_and_shells_need_typed_replay() {
         "loft(",
         "loft([section(circle(radius: 4mm)?, on: GROUND), section(circle(radius: 2mm)?, on: plane(at: (0mm,0mm,6mm), facing: Z)?)], end: (0mm,0mm,9mm))?",
     );
-    shape_gap(
-        10,
-        ".shell(",
-        &format!("{STOCK}.shell(open: faces().flat().facing(Z), wall: 1mm)?"),
+    features(
+        r#"//! Open tray
+/// Side wall thickness
+input wall: Length = 1mm in 0.5mm..=2mm
+fn build() -> Result<Design> {
+    let block = rectangle(width: 30mm, height: 20mm)?.extrude(6mm)?
+    design(parts: [part("tray", block.shell(open: faces().flat().facing(Z), wall: wall)?)?])
+}"#,
+        "wall",
+        1.5,
     );
 }
 
@@ -1340,7 +1348,7 @@ fn build() -> Result<Design> {{
 #[should_panic(expected = "pin: placement changed")]
 fn a_siblings_placement_loss_cannot_hide_a_shifted_pin() {
     let source = pin_with(
-        r#"part("other", rectangle(width: 8mm, height: 6mm)?.extrude(3mm)?, place: (height,0mm,0mm))?, "#,
+        r#"part("other", rectangle(width: 8mm, height: 6mm)?.extrude(3mm)?, place: turn(30deg, around: direction((height, 1mm, 0mm))?))?, "#,
     );
     let design = evaluate(&source, &[]);
     let Capture::Partial(partial) = lower(&source, key("model")).unwrap() else {

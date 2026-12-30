@@ -23,6 +23,7 @@ enum Check {
     Clearance,
     RestsOn,
     AssemblyOrder,
+    Motion,
     Outside,
 }
 
@@ -95,6 +96,7 @@ fn external() {
         4 => Check::Clearance,
         5 => Check::RestsOn,
         6 => Check::AssemblyOrder,
+        7 => Check::Motion,
         _ => Check::Outside,
     };
     let outside = check == Check::Outside;

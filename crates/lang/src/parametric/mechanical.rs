@@ -159,6 +159,10 @@ impl Lower<'_> {
                     m.most_reach = value.length();
                     m.most_reach.is_some()
                 }
+                12 => {
+                    m.least_width = value.length();
+                    m.least_width.is_some()
+                }
                 15 => {
                     m.body_gap = value
                         .length()

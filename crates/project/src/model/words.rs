@@ -5,7 +5,7 @@
 
 use feruscad_files::StepSchema;
 use feruscad_files::parametric::{
-    CardinalAxis, IntentKind, Limit, Measurement, Origin, Outcome, PlannedCornerJoin,
+    Boolean, CardinalAxis, IntentKind, Limit, Measurement, Origin, Outcome, PlannedCornerJoin,
     ProfileBoolOp, Purpose, StepOrigin,
 };
 use feruscad_kernel::PlaneName;
@@ -35,6 +35,7 @@ macro_rules! words {
 }
 
 words! {
+    BooleanWord for Boolean { Join, Cut, Common }
     /// Where the knowledge about something comes from
     OriginWord for Origin { Authored, Imported, Inferred, Generated }
     /// Who came up with a step

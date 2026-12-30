@@ -911,7 +911,7 @@ impl PlannedBody {
 
 impl PlannedPart {
     fn built(&self, parameters: &Parameters) -> Result<RebuiltPart, RebuildError> {
-        let mut built_bodies = self.bodies().map(|body| {
+        let built_bodies = self.bodies().map(|body| {
             let owner = if self.is_multi_body() {
                 format!("{} of {}", body.name, self.name)
             } else {
@@ -919,7 +919,7 @@ impl PlannedPart {
             };
             body.built(&owner, parameters)
         });
-        let first_body = if let Some(body) = self.wave2e_body() {
+        let recipes = self.recipes().map(|(name, body)| {
             let owner = self.name.to_string();
             let step = Step {
                 part: &owner,
@@ -932,17 +932,17 @@ impl PlannedPart {
                 op.apply(&step, parameters, &mut growing)?;
                 steps.push(growing.stage());
             }
-            RebuiltBody {
-                name: self.name.clone(),
+            Ok(RebuiltBody {
+                name: name.clone(),
                 solid: growing.solid,
                 history: growing.history,
                 sketches: growing.sketches,
                 tools: growing.tools,
                 steps,
-            }
-        } else {
-            built_bodies.next().expect("PlannedPart is non-empty")?
-        };
+            })
+        });
+        let mut built_bodies = built_bodies.chain(recipes);
+        let first_body = built_bodies.next().expect("PlannedPart is non-empty")?;
         let extra_bodies = built_bodies.collect::<Result<Vec<_>, _>>()?;
         let print = self
             .print
@@ -1033,12 +1033,30 @@ impl ParametricModel {
             .enumerate()
             .map(|(row, own)| (&own.name, row))
             .collect();
+        let frames = self
+            .parts()
+            .iter()
+            .map(|part| {
+                part.place
+                    .as_ref()
+                    .map(|motion| motion.resolve(self.parameters()))
+                    .transpose()
+                    .map(|p| p.unwrap_or(Placement::STILL))
+                    .map_err(|e| {
+                        Step {
+                            part: part.name.as_str(),
+                            name: &part.name,
+                        }
+                        .frame(e)
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let occurrences = self.occurrences();
         if occurrences.is_empty() {
             let once = |(part, own): (usize, &RebuiltPart)| PlacedPart {
                 name: own.name.clone(),
                 part,
-                place: Placement::STILL,
+                place: frames[part],
                 freedom: 0,
             };
             return Ok(parts.iter().enumerate().map(once).collect());
@@ -1048,7 +1066,7 @@ impl ParametricModel {
             .map(|own| PlacedPart {
                 name: own.name.clone(),
                 part: rows[&own.part],
-                place: own.place,
+                place: frames[rows[&own.part]].then(own.place),
                 freedom: 0,
             })
             .collect();
@@ -1386,9 +1404,10 @@ impl Rebuilt {
         let check = &self.model.own.requirements[row].check;
         let checked = match check {
             Check::Outside => return None,
-            Check::Clearance { .. } | Check::RestsOn { .. } | Check::AssemblyOrder { .. } => {
-                self.fits(&self.model.own.requirements[row])?
-            }
+            Check::Motion(_)
+            | Check::Clearance { .. }
+            | Check::RestsOn { .. }
+            | Check::AssemblyOrder { .. } => self.fits(&self.model.own.requirements[row])?,
             Check::Formula { left, limit, right } => self.compared(left, *limit, right),
             Check::Measured {
                 part,
@@ -1490,7 +1509,7 @@ impl Rebuilt {
         }
     }
 
-    fn within(&self, measured: f64, limit: Limit, size: &Formula) -> Result<(), String> {
+    pub(super) fn within(&self, measured: f64, limit: Limit, size: &Formula) -> Result<(), String> {
         let size = self.model.parameters().as_kind(size, Dimension::LENGTH);
         let size = size.map_err(|e| e.to_string())?;
         if is_allowed(measured, limit, size, MEASURED) {

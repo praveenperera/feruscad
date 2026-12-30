@@ -6,12 +6,15 @@ mod gears;
 mod lattice;
 mod lists;
 mod mechanical;
+mod motion;
 pub(crate) mod pattern;
 mod printer;
 mod profiles2d;
+mod references;
 mod shapes;
 mod sketch;
 mod solid;
+mod surfaces;
 pub(crate) mod wave2e;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -272,6 +275,17 @@ struct Guard {
 
 impl Guard {
     fn check(&self, captured: &BTreeMap<Site, Key>) -> Option<Check> {
+        if self.left.call() == "gap"
+            && let Some(train) = self.left.arg(0)?.planned_train()
+        {
+            return Some(Check::Motion(Box::new(
+                feruscad_files::parametric::MotionCheck::GearGap {
+                    train,
+                    limit: self.limit,
+                    size: self.right.length()?,
+                },
+            )));
+        }
         let (of, measurement, limit, size) = match (&self.left.kind, &self.right.kind) {
             (Kind::Extent(of, axis), _) => (of, *axis, self.limit, self.right.scalar()?),
             (_, Kind::Extent(of, axis)) => {
@@ -617,7 +631,7 @@ impl Node {
         }
     }
     fn part_raw_and_key(&self) -> Option<(&str, Key)> {
-        (self.call() == "part").then_some(())?;
+        (matches!(self.call(), "part" | "reference")).then_some(())?;
         self.arg(0)?.text_part_key()
     }
     fn part_of_bodies_raw_and_key(&self) -> Option<(&str, Key)> {
@@ -821,9 +835,10 @@ fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
         Check::Measured { size, .. }
         | Check::Diameter { size, .. }
         | Check::Distance { size, .. } => checks.keep_measured(&size.parameters()),
-        Check::Clearance { .. } | Check::RestsOn { .. } | Check::AssemblyOrder { .. } => {
-            checks.keep_measured(&check.parameters())
-        }
+        Check::Motion(_)
+        | Check::Clearance { .. }
+        | Check::RestsOn { .. }
+        | Check::AssemblyOrder { .. } => checks.keep_measured(&check.parameters()),
         Check::Outside => true,
     }
 }
@@ -1109,6 +1124,15 @@ impl Lower<'_> {
             }
             _ => {
                 if let Some((name, slots)) = syntax.call(e) {
+                    let name = if name == "motion"
+                        && syntax
+                            .signature(e)
+                            .is_some_and(|s| s.contains("from: Angle"))
+                    {
+                        "turn_motion"
+                    } else {
+                        name
+                    };
                     Kind::Call(
                         name,
                         slots
@@ -1162,6 +1186,7 @@ impl Lower<'_> {
                 )
             }
             "sun" | "planet" | "ring" => self.train_member(&node).unwrap_or(node),
+            "screw_places" => self.motor_seats(&node).unwrap_or(node),
             "planet_places" => self.planet_places(&node).unwrap_or(node),
             "rounded" => self.rounded_cross(&node).unwrap_or(node),
             "frame" => self.lattice(&node).unwrap_or(node),
@@ -1189,7 +1214,7 @@ impl Lower<'_> {
                 self.omitted(self.active.clone(), IntentKind::Equations, node.span);
                 node
             }
-            "part" | "part_of_bodies" => {
+            "part" | "part_of_bodies" | "reference" => {
                 self.expansion.record_part(node.site(), &self.active);
                 node
             }

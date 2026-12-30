@@ -321,6 +321,10 @@ pub struct PlannedBody {
 pub struct PlannedPart {
     /// The name of the part
     pub name: Key,
+    /// Rigid transform applied before the occurrence frame.
+    pub place: Option<PlannedTransform>,
+    /// Reference stock is present in the assembly but is not printed.
+    pub reference: bool,
     /// Optional orientation for manufacturing, independent of assembly placement
     pub print: Option<PlannedTransform>,
     /// Authored manufacturing hints.
@@ -328,7 +332,7 @@ pub struct PlannedPart {
     /// Additional slicer policies, placement and manufacturing limits.
     pub manufacturing: super::mechanical::Manufacturing,
     bodies: Vec<PlannedBody>,
-    wave: Option<Box<Wave2EBody>>,
+    wave: Vec<(Key, Wave2EBody)>,
 }
 
 impl PlannedPart {
@@ -340,26 +344,59 @@ impl PlannedPart {
         then: Vec<(Key, Wave2EOp)>,
     ) -> Self {
         Self {
-            name,
+            name: name.clone(),
+            place: None,
+            reference: false,
             print: None,
             print_settings: None,
             manufacturing: Default::default(),
             bodies: vec![],
-            wave: Some(Box::new(Wave2EBody {
-                name: first_name,
-                first,
-                then,
-            })),
+            wave: vec![(
+                name,
+                Wave2EBody {
+                    name: first_name,
+                    first,
+                    then,
+                },
+            )],
         }
     }
     /// Kernel construction, for parts outside the classic body vocabulary.
     pub fn wave2e_body(&self) -> Option<&Wave2EBody> {
-        self.wave.as_deref()
+        self.wave.first().map(|(_, body)| body)
+    }
+
+    /// Named recipe bodies in assembly order.
+    pub fn recipes(&self) -> impl Iterator<Item = (&Key, &Wave2EBody)> {
+        self.wave.iter().map(|(k, b)| (k, b))
+    }
+
+    /// Construct a part from independently replayable kernel recipes.
+    pub fn from_recipes(
+        name: Key,
+        bodies: Vec<(Key, Wave2EBody)>,
+    ) -> Result<Self, super::ModelError> {
+        if bodies.is_empty() {
+            return Err(super::ModelError::EmptyBodies(name));
+        }
+        super::unique(bodies.iter().map(|(k, _)| k))?;
+        Ok(Self {
+            name,
+            place: None,
+            reference: false,
+            print: None,
+            print_settings: None,
+            manufacturing: Default::default(),
+            bodies: vec![],
+            wave: bodies,
+        })
     }
 
     /// A single-body part whose sole body shares the part's name
     pub fn single(name: Key, first: FirstFeature, then: Vec<PlannedFeature>) -> Self {
         Self {
+            place: None,
+            reference: false,
             print: None,
             print_settings: None,
             manufacturing: Default::default(),
@@ -369,7 +406,7 @@ impl PlannedPart {
                 then,
             }],
             name,
-            wave: None,
+            wave: vec![],
         }
     }
 
@@ -377,11 +414,13 @@ impl PlannedPart {
     pub fn from_body(name: Key, body: PlannedBody) -> Self {
         Self {
             name,
+            place: None,
+            reference: false,
             print: None,
             print_settings: None,
             manufacturing: Default::default(),
             bodies: vec![body],
-            wave: None,
+            wave: vec![],
         }
     }
 
@@ -402,11 +441,13 @@ impl PlannedPart {
         }
         Ok(Self {
             name,
+            place: None,
+            reference: false,
             print: None,
             print_settings: None,
             manufacturing: Default::default(),
             bodies: std::iter::once(first_body).chain(extra_bodies).collect(),
-            wave: None,
+            wave: vec![],
         })
     }
 
@@ -426,7 +467,7 @@ impl PlannedPart {
 
     /// Number of bodies in the part (always at least 1)
     pub fn body_count(&self) -> usize {
-        self.bodies.len() + usize::from(self.wave.is_some())
+        self.bodies.len() + self.wave.len()
     }
 
     /// Whether this part contains more than one named body
@@ -461,7 +502,7 @@ impl PlannedPart {
     pub fn body_names(&self) -> impl Iterator<Item = &Key> {
         self.bodies()
             .map(|own| &own.name)
-            .chain(self.wave.iter().map(|_| &self.name))
+            .chain(self.wave.iter().map(|(name, _)| name))
     }
 
     /// Mutable iterator over all bodies in their authored order
@@ -473,8 +514,13 @@ impl PlannedPart {
         self.print
             .iter_mut()
             .flat_map(PlannedTransform::formulas_mut)
+            .chain(
+                self.place
+                    .iter_mut()
+                    .flat_map(PlannedTransform::formulas_mut),
+            )
             .chain(self.manufacturing.formulas_mut())
-            .chain(self.wave.iter_mut().flat_map(|w| w.formulas_mut()))
+            .chain(self.wave.iter_mut().flat_map(|(_, w)| w.formulas_mut()))
             .chain(
                 self.print_settings
                     .iter_mut()
@@ -484,10 +530,32 @@ impl PlannedPart {
             .collect()
     }
 
+    pub(super) fn placement_driven(&self, parameters: &BTreeSet<Key>) -> bool {
+        self.place
+            .as_ref()
+            .is_some_and(|motion| !driving(motion.sizes(), None).is_disjoint(parameters))
+    }
+
+    pub(super) fn driven_recipes<'a>(
+        &'a self,
+        parameters: &BTreeSet<Key>,
+    ) -> Vec<(&'a Key, &'a Key)> {
+        self.recipes()
+            .filter_map(|(name, body)| {
+                let changed = body
+                    .clone()
+                    .formulas_mut()
+                    .into_iter()
+                    .any(|f| !f.parameters().is_disjoint(parameters));
+                changed.then_some((name, &body.name))
+            })
+            .collect()
+    }
+
     /// Direct parameter references in the bodies and their printing instructions.
     pub fn parameters(&self) -> BTreeSet<Key> {
         let mut keys = BTreeSet::new();
-        if let Some(w) = &self.wave {
+        for (_, w) in &self.wave {
             keys.extend(
                 w.clone()
                     .formulas_mut()
@@ -498,7 +566,7 @@ impl PlannedPart {
         for body in self.bodies() {
             body.collect_parameters(&mut keys);
         }
-        if let Some(print) = &self.print {
+        for print in self.print.iter().chain(&self.place) {
             keys.extend(driving(print.sizes(), None));
         }
         keys.extend(self.manufacturing.formulas().flat_map(Formula::parameters));
@@ -515,11 +583,9 @@ impl PlannedPart {
 
     /// Sketch equations across all bodies, with the name and provenance of each step
     pub fn constraints(&self) -> impl Iterator<Item = (&Key, Origin, &super::PlannedRule)> {
-        self.bodies().flat_map(PlannedBody::constraints).chain(
-            self.wave2e_body()
-                .into_iter()
-                .flat_map(Wave2EBody::constraints),
-        )
+        self.bodies()
+            .flat_map(PlannedBody::constraints)
+            .chain(self.recipes().flat_map(|(_, body)| body.constraints()))
     }
 }
 

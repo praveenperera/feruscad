@@ -90,6 +90,10 @@ impl PrintText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ManufacturingText {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    filaments: std::collections::BTreeMap<super::Name, feruscad_files::parametric::PlannedFilament>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    least_width: Option<FormulaText>,
     auto_supports: bool,
     auto_brim: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,6 +119,12 @@ impl ManufacturingText {
             return Ok(None);
         }
         Ok(Some(Self {
+            filaments: s
+                .filaments
+                .iter()
+                .map(|(k, v)| (k.into(), v.clone()))
+                .collect(),
+            least_width: s.least_width.as_ref().map(FormulaText::of).transpose()?,
             auto_supports: s.auto_supports,
             auto_brim: s.auto_brim,
             brim: s.brim,
@@ -132,6 +142,12 @@ impl ManufacturingText {
     }
     pub(super) fn apply(self, part: &mut super::PlannedPart) -> Read<()> {
         let s = &mut part.manufacturing;
+        s.filaments = self.filaments.into_iter().map(|(k, v)| (k.0, v)).collect();
+        s.least_width = self
+            .least_width
+            .as_ref()
+            .map(FormulaText::formula)
+            .transpose()?;
         s.auto_supports = self.auto_supports;
         s.auto_brim = self.auto_brim;
         s.brim = self.brim;

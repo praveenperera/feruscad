@@ -26,10 +26,26 @@ pub enum PlannedSupports {
     Everywhere,
 }
 
+/// Filament assigned to a specific named body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedFilament {
+    /// One-based extruder slot.
+    pub slot: u32,
+    /// Material label.
+    pub name: String,
+    /// Red, green and blue components.
+    pub rgb: [u8; 3],
+}
+
 /// Placement and limits beyond the original print settings.
 /// Explicit support policies, brim widths and piece counts use PlannedPrintSettings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Manufacturing {
+    /// Material assignments by body name.
+    pub filaments: std::collections::BTreeMap<super::Key, PlannedFilament>,
+    /// Minimum printable wall width.
+    pub least_width: Option<Formula>,
     /// Delegate support placement to the slicer.
     pub auto_supports: bool,
     /// Delegate the brim to the slicer.
@@ -57,6 +73,7 @@ impl Manufacturing {
             .flatten()
             .chain(&self.most_overhang)
             .chain(&self.least_contact)
+            .chain(&self.least_width)
             .chain(&self.most_reach)
             .chain(&self.body_gap)
     }
@@ -66,6 +83,7 @@ impl Manufacturing {
             .flatten()
             .chain(&mut self.most_overhang)
             .chain(&mut self.least_contact)
+            .chain(&mut self.least_width)
             .chain(&mut self.most_reach)
             .chain(&mut self.body_gap)
     }
@@ -76,6 +94,26 @@ impl Manufacturing {
             label,
             value,
         };
+        if part.reference
+            && (part.print.is_some() || part.print_settings.is_some() || self != &Self::default())
+        {
+            return Err(invalid("print instructions on a reference", 1.));
+        }
+        for (key, filament) in &self.filaments {
+            if !part.body_names().any(|name| name == key) {
+                return Err(ModelError::Missing {
+                    by: of.into(),
+                    name: key.to_string(),
+                });
+            }
+            if !(1..=32).contains(&filament.slot)
+                || filament.name.is_empty()
+                || filament.name.len() > 64
+                || filament.name.chars().any(char::is_control)
+            {
+                return Err(invalid("filament", filament.slot.into()));
+            }
+        }
         let settings = part.print_settings.as_ref();
         if self.auto_supports && settings.is_some_and(|s| s.supports.is_some()) {
             return Err(invalid("conflicting support policies", 2.));
@@ -110,6 +148,7 @@ impl Manufacturing {
         for (label, f, dimension) in [
             ("most_overhang", &self.most_overhang, Dimension::AREA),
             ("least_contact", &self.least_contact, Dimension::AREA),
+            ("least_width", &self.least_width, Dimension::LENGTH),
             ("most_reach", &self.most_reach, Dimension::LENGTH),
         ] {
             if let Some(f) = f {
@@ -294,7 +333,7 @@ primitives! {
 
 impl super::PlannedPart {
     pub(super) fn check_print(&self, p: &Parameters) -> Result<(), ModelError> {
-        if let Some(w) = self.wave2e_body() {
+        for (_, w) in self.recipes() {
             w.check(p)?;
         }
         self.manufacturing.check(self, p)?;

@@ -260,6 +260,29 @@ impl Node {
         Some(spec)
     }
 
+    pub(super) fn planned_train(&self) -> Option<feruscad_files::parametric::PlannedTrain> {
+        let spec = self.train(1.)?;
+        if self.arg(7).is_some() {
+            return None;
+        }
+        let bore = |i| match self.arg(i) {
+            Some(b) => Some(Some(b.length()?)),
+            None => Some(None),
+        };
+        Some(feruscad_files::parametric::PlannedTrain {
+            sun: spec.sun_teeth,
+            planet: spec.planet_teeth,
+            planets: spec.planets,
+            module: self.arg(3)?.length()?,
+            backlash: self.arg(4)?.length()?,
+            thickness: self.arg(5)?.length()?,
+            rim: self.arg(6)?.length()?,
+            sun_bore: bore(8)?,
+            planet_bore: bore(9)?,
+            inner_feet: self.arg(15).is_some(),
+        })
+    }
+
     pub(super) fn train_measure(&self) -> Option<Formula> {
         let d = self.arg(0)?;
         let layout = feruscad_kernel::planetary_layout(d.train(1.)?).ok()?;

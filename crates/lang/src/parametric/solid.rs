@@ -52,8 +52,6 @@ impl FeatureNames {
     }
 }
 
-// Occurrences store a concrete rigid frame. Only a placement built entirely
-// from constants survives arbitrary input edits without a Places omission.
 fn placement(motion: &PlannedTransform, parameters: &Parameters) -> Option<Placement> {
     let value = |f| parameters.value_of(f).ok().map(|q| q.value);
     match motion {
@@ -83,6 +81,7 @@ impl Node {
         while let Some(value) = pending.pop() {
             remaining = remaining.checked_sub(1)?;
             match value.call() {
+                "place" if value.arg(0)?.call() == "screw" => steps.extend(value.screw_place()?),
                 "place" | "ring_place" | "planet_position" => steps.extend(value.drive_place()?),
                 "mesh_place" => steps.extend(value.arg(0)?.mesh_place()?),
                 "turn" => value.turn(&mut steps)?,
@@ -324,6 +323,8 @@ impl Node {
                 height: base.pad_height(height),
                 origin,
             }
+        } else if let Some(work) = base.hardware(names, &mut then) {
+            work
         } else if let Some(work) = base.drive_component(names, &mut then) {
             work
         } else if let Some(m) = base.mechanical() {
@@ -460,37 +461,35 @@ impl Lower<'_> {
         part: &mut PlannedPart,
         owner: &Owner,
     ) -> Option<Placement> {
-        const PRINT: usize = 2;
-        const PLACE: usize = 4;
-        if let Some(print) = item.argument(PRINT) {
-            self.reach(print.written);
-            part.print = print.value.motion();
-        }
-        if !self.print_settings(item, part) || (item.arg(PRINT).is_some() && part.print.is_none()) {
-            self.omitted(owner.clone(), IntentKind::Requirements, item.span);
-        }
-        let Some(arg) = item.argument(PLACE) else {
+        part.reference = item.call() == "reference";
+        let place = if part.reference {
+            if item.extra(3) {
+                self.omitted(owner.clone(), IntentKind::Requirements, item.span);
+            }
+            2
+        } else {
+            if let Some(print) = item.argument(2) {
+                self.reach(print.written);
+                part.print = print.value.motion();
+            }
+            if !self.print_settings(item, part) || (item.arg(2).is_some() && part.print.is_none()) {
+                self.omitted(owner.clone(), IntentKind::Requirements, item.span);
+            }
+            4
+        };
+        let Some(arg) = item.argument(place) else {
             return Some(Placement::STILL);
         };
         self.reach(arg.written);
-        let motion = arg.value.motion();
-        if let Some(place) = motion
-            .as_ref()
-            .and_then(|m| placement(m, &self.constants()))
-        {
-            return Some(place);
+        let Some(motion) = arg.value.motion() else {
+            self.omitted(owner.clone(), IntentKind::Places, item.span);
+            return None;
+        };
+        if let Some(fixed) = placement(&motion, &self.constants()) {
+            return Some(fixed);
         }
-        self.omitted(owner.clone(), IntentKind::Places, item.span);
-        // Keep the original assembly and its insertion order in a partial
-        // capture even when the placement equation itself cannot be stored.
-        let defaults = Parameters::new(
-            self.formulas
-                .iter()
-                .map(|(_, k, f)| (k.clone(), f.clone()))
-                .collect(),
-        )
-        .ok()?;
-        placement(&motion?, &defaults)
+        part.place = Some(motion);
+        Some(Placement::STILL)
     }
 
     pub(super) fn design_parts(&mut self, design: &Node) -> BTreeMap<Site, Key> {
@@ -522,7 +521,7 @@ impl Lower<'_> {
         }
     }
 
-    fn target(&self, node: &Node, captured: &BTreeMap<Site, Key>) -> Option<Key> {
+    pub(super) fn target(&self, node: &Node, captured: &BTreeMap<Site, Key>) -> Option<Key> {
         // An omitted mate can change the final location of any connected part.
         if self.notes.iter().any(|(_, n)| n.what == IntentKind::Mates) {
             return None;
@@ -605,8 +604,9 @@ impl Lower<'_> {
             ];
             return self.fit_requirement(item, parts);
         }
-        if item.call() == "keeps_clear" {
-            let ([fixed, moving], travel) = item.slide()?;
+        if item.call() == "keeps_clear"
+            && let Some(([fixed, moving], travel)) = item.slide()
+        {
             let parts = [
                 self.target(fixed, captured)?,
                 self.target(moving, captured)?,
@@ -617,7 +617,10 @@ impl Lower<'_> {
             );
             return Some(());
         }
-        if let Some(check) = self.placed_check(item, captured) {
+        if let Some(check) = self
+            .placed_check(item, captured)
+            .or_else(|| self.motion_requirement(item, captured))
+        {
             if !super::keep_check(&check, checks) {
                 return None;
             }
@@ -749,7 +752,8 @@ impl Lower<'_> {
                     .value
                     .body(name.clone())
                     .map(|body| PlannedPart::from_body(name.clone(), body))
-                    .or_else(|| body.value.wave_part(name))
+                    .or_else(|| body.value.wave_part(name.clone()))
+                    .or_else(|| body.value.surface_part(name))
                 {
                     let place = self.settings(item, &mut part, &owner);
                     if place.is_some() {
@@ -816,7 +820,7 @@ impl Lower<'_> {
                     continue;
                 }
                 continue;
-            } else if matches!(item.call(), "reference" | "split")
+            } else if item.call() == "split"
                 && let Some((_, name)) = item.arg(0).and_then(Node::text_part_key)
             {
                 owner = Owner::Part(name);
@@ -886,6 +890,11 @@ impl Lower<'_> {
         let mut raw_bodies: BTreeMap<Key, &str> = BTreeMap::new();
         let mut planned_bodies = Vec::with_capacity(items.len());
         let mut extra_requirements = Vec::new();
+        let mut materials = BTreeMap::new();
+        let mut recipes = vec![];
+        let classic = items
+            .iter()
+            .all(|entry| entry.arg(1).and_then(|s| s.body(key("stock"))).is_some());
         for entry in items {
             if entry.call() != "body" {
                 self.omitted(owner.clone(), IntentKind::Features, part_node.span);
@@ -914,21 +923,41 @@ impl Lower<'_> {
                 self.omitted(owner.clone(), IntentKind::Sketches, entry.span);
                 return None;
             };
-            let Some(planned_body) = solid.value.body(body_key) else {
+            let captured = if classic {
+                solid
+                    .value
+                    .body(body_key.clone())
+                    .map(|body| planned_bodies.push(body))
+            } else {
+                solid
+                    .value
+                    .surface_body()
+                    .map(|body| recipes.push((body_key.clone(), body)))
+            };
+            if captured.is_none() {
                 self.omitted(owner.clone(), IntentKind::Features, part_node.span);
                 self.omitted(owner.clone(), IntentKind::Sketches, solid.value.span);
                 return None;
-            };
-            if entry.arg(2).is_some() {
-                extra_requirements.push(entry.span);
             }
-            planned_bodies.push(planned_body);
+            if let Some(material) = entry.argument(2) {
+                self.reach(material.written);
+                if let Some(filament) = material.value.filament() {
+                    materials.insert(body_key, filament);
+                } else {
+                    extra_requirements.push(entry.span);
+                }
+            }
         }
-        let Ok(part) = PlannedPart::new_bodies(part_name, planned_bodies) else {
+        let Ok(mut part) = (if classic {
+            PlannedPart::new_bodies(part_name, planned_bodies)
+        } else {
+            PlannedPart::from_recipes(part_name, recipes)
+        }) else {
             self.omitted(owner.clone(), IntentKind::Features, part_node.span);
             self.omitted(owner.clone(), IntentKind::Sketches, bodies_node.span);
             return None;
         };
+        part.manufacturing.filaments = materials;
         for span in extra_requirements {
             self.omitted(owner.clone(), IntentKind::Requirements, span);
         }

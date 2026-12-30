@@ -123,6 +123,8 @@ pub struct PlannedInsertStep {
 /// count as one
 #[derive(Clone, Debug, PartialEq)]
 pub enum Check {
+    /// A continuous drive, stop or mesh check.
+    Motion(Box<super::MotionCheck>),
     /// Compares two formulas
     Formula {
         /// What has a limit
@@ -204,6 +206,7 @@ pub enum Check {
 impl Check {
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
+            Self::Motion(m) => m.sizes(),
             // any kind can be compared with its own kind
             Self::Formula { .. } | Self::Outside => Vec::new(),
             Self::Measured {
@@ -263,6 +266,7 @@ impl Check {
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match self {
+            Self::Motion(m) => m.formulas_mut(),
             Self::Formula { left, right, .. } => vec![left, right],
             Self::Measured { size, .. }
             | Self::Diameter { size, .. }
@@ -295,6 +299,7 @@ impl Check {
     /// The placed parts that it compares, in their order
     pub(super) fn placed(&self) -> Vec<&Key> {
         match self {
+            Self::Motion(m) => m.placed(),
             Self::Clearance { between, .. } => between.iter().collect(),
             Self::RestsOn { upper, lower, .. } => vec![upper, lower],
             Self::AssemblyOrder { base, steps } => {
@@ -310,6 +315,9 @@ impl Check {
 
     /// Refuses a part that is compared with itself, and an order without a base or a step
     pub(super) fn check_placed(&self, by: &Key) -> Result<(), ModelError> {
+        if let Self::Motion(m) = self {
+            m.check(by)?;
+        }
         if let Self::AssemblyOrder { base, steps } = self {
             let empty = |what| ModelError::EmptyOrder {
                 by: by.clone(),
@@ -337,6 +345,7 @@ impl Check {
     /// An empty face list means the measurement depends on the whole part.
     pub(super) fn geometry(&self) -> Option<(&Key, &[FaceName])> {
         match self {
+            Self::Motion(_) => None,
             Self::Measured { part, .. } => Some((part, &[])),
             Self::Diameter { part, face, .. } => Some((part, std::slice::from_ref(face))),
             Self::Distance { part, between, .. } => Some((part, between)),

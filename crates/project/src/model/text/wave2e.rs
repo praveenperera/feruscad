@@ -6,6 +6,17 @@ use shapes::{point, point_text};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RecipeText {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<Name>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional: Vec<(Name, BodyRecipe)>,
+    name: Name,
+    source: Source,
+    edits: Vec<(Name, Edit)>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BodyRecipe {
     name: Name,
     source: Source,
     edits: Vec<(Name, Edit)>,
@@ -13,6 +24,7 @@ pub(super) struct RecipeText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Source {
+    Surface(Box<surfaces::SolidText>),
     Polyhedron {
         points: Vec<[FormulaText; 3]>,
         faces: Vec<Vec<usize>>,
@@ -253,11 +265,50 @@ impl From<LatticeText> for LatticeSurface {
 
 impl RecipeText {
     pub(super) fn of(part: &PlannedPart) -> Written<Option<Self>> {
-        let Some(body) = part.wave2e_body() else {
+        let mut recipes = part.recipes();
+        let Some((key, first)) = recipes.next() else {
             return Ok(None);
         };
+        let BodyRecipe {
+            name,
+            source,
+            edits,
+        } = BodyRecipe::of(first)?;
+        Ok(Some(Self {
+            body: (key != &part.name).then(|| key.into()),
+            name,
+            source,
+            edits,
+            additional: each(recipes, |(k, b)| -> Written<_> {
+                Ok((k.into(), BodyRecipe::of(b)?))
+            })?,
+        }))
+    }
+    pub(super) fn part(self, name: Key) -> Read<PlannedPart> {
+        let mut bodies = vec![(
+            self.body.map_or_else(|| name.clone(), |n| n.0),
+            BodyRecipe {
+                name: self.name,
+                source: self.source,
+                edits: self.edits,
+            }
+            .decode()?,
+        )];
+        for (k, b) in self.additional {
+            bodies.push((k.0, b.decode()?));
+        }
+        Ok(PlannedPart::from_recipes(name, bodies)?)
+    }
+}
+impl BodyRecipe {
+    fn of(body: &feruscad_files::parametric::Wave2EBody) -> Written<Self> {
         let value = &body.first;
-        let source = if let Some((points, faces)) = value.as_polyhedron() {
+        let source = if let Some((solid,)) = value.as_surface_solid() {
+            Source::Surface(Box::new(surfaces::SolidText::of(
+                solid,
+                feruscad_files::parametric::MAX_SURFACE_DEPTH,
+            )?))
+        } else if let Some((points, faces)) = value.as_polyhedron() {
             Source::Polyhedron {
                 points: each(points, point_text)?,
                 faces: faces.clone(),
@@ -484,13 +535,13 @@ impl RecipeText {
             };
             Ok::<_, NotPortable>((name.into(), edit))
         })?;
-        Ok(Some(Self {
+        Ok(Self {
             name: (&body.name).into(),
             source,
             edits,
-        }))
+        })
     }
-    pub(super) fn part(self, name: Key) -> Read<PlannedPart> {
+    fn decode(self) -> Read<feruscad_files::parametric::Wave2EBody> {
         let read_sampling = |s| -> Read<_> {
             Ok(match s {
                 SamplingText::Cell { size, padding } => PlannedPart::sampling_cell(
@@ -505,6 +556,9 @@ impl RecipeText {
         };
         let value = self.source;
         let source = match value {
+            Source::Surface(s) => PlannedPart::surface_solid(Box::new(
+                s.solid(feruscad_files::parametric::MAX_SURFACE_DEPTH)?,
+            )),
             Source::Polyhedron { points, faces } => {
                 PlannedPart::polyhedron(each(points, point)?, faces)
             }
@@ -759,6 +813,10 @@ impl RecipeText {
             };
             Ok::<_, ModelReadError>((name.0, edit))
         })?;
-        Ok(PlannedPart::wave2e(name, self.name.0, source, edits))
+        Ok(feruscad_files::parametric::Wave2EBody {
+            name: self.name.0,
+            first: source,
+            then: edits,
+        })
     }
 }

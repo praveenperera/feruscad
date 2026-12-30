@@ -4,7 +4,11 @@
 //! [`ParametricModel`] also keeps why the sizes are what they are: named parameters and their
 //! equations, sketches with rules, steps that name the faces they work on, mates, and what the parts
 //! have to do. After a change of one parameter, [`ParametricModel::rebuild`] makes everything anew
-//! that depends on it
+//! that depends on it.
+//!
+//! Parts retain their individual body recipes, filament assignments, print limits and
+//! placements. Motion checks use the rebuilt occurrences, including any driven placement.
+//! Surface recipes keep the section sketches or point grid and the finishing operations.
 
 mod assembly;
 pub use shapes::advanced::{PlannedAdvancedOp, PlannedAdvancedShape, PlannedEdgeFilter};
@@ -15,6 +19,10 @@ mod frame;
 mod intent;
 mod key;
 mod mechanical;
+mod motion;
+pub use motion::*;
+pub use shapes::surfaces::*;
+pub use shapes::wave2e::Wave2EBody;
 mod output;
 mod profiles2d;
 mod rebuild;
@@ -43,7 +51,7 @@ pub use intent::{
     Check, Checker, Limit, Measurement, PlannedInsertStep, PlannedRequirement, Purpose, Status,
 };
 pub use key::{Key, KeyError};
-pub use mechanical::{PlannedMechanical, PlannedPrintSettings, PlannedSupports};
+pub use mechanical::{PlannedFilament, PlannedMechanical, PlannedPrintSettings, PlannedSupports};
 pub(crate) use output::ConstructionScope;
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use profiles2d::{PlannedCornerJoin, PlannedProfile2d, PlannedSegment2d, ProfileBoolOp};
@@ -303,7 +311,7 @@ impl ModelParts {
     fn check_part(&self, part: &PlannedPart) -> Result<(), ModelError> {
         unique(part.body_names())?;
         part.check_print(&self.parameters)?;
-        if let Some(print) = &part.print {
+        for print in part.print.iter().chain(&part.place) {
             print.check_rigid(&part.name)?;
             self.check_sizes(part.name.as_str(), print.sizes())?;
         }
@@ -918,6 +926,11 @@ impl ParametricModel {
         let mut found = Affected::default();
         let mut moved_faces = BTreeMap::new();
         for part in &own.parts {
+            for (body, step) in part.driven_recipes(&parameters) {
+                found
+                    .features
+                    .insert((part.name.clone(), body.clone(), step.clone()));
+            }
             for body in part.bodies() {
                 moved_faces
                     .entry(&part.name)
@@ -956,18 +969,28 @@ impl ParametricModel {
             let mut all = own.occurrences.iter();
             all.find(|own| own.name == *occurrence).map(|own| &own.part)
         };
+        let placement_driven = |name: &Key| {
+            let key = part_of(name).unwrap_or(name);
+            own.parts
+                .iter()
+                .any(|part| part.name == *key && part.placement_driven(&parameters))
+        };
         let mates = own.mates.iter().filter(|mate| {
             is_driven(mate.sizes().iter().map(|own| own.formula).collect())
-                || [&mate.stays, &mate.moves]
-                    .into_iter()
-                    .any(|side| part_of(&side.of).is_some_and(|part| is_moved(part, &side.face)))
+                || [&mate.stays, &mate.moves].into_iter().any(|side| {
+                    placement_driven(&side.of)
+                        || part_of(&side.of).is_some_and(|part| is_moved(part, &side.face))
+                })
         });
         let mates: BTreeSet<Key> = mates.map(|own| own.name.clone()).collect();
         let displaced = own.displaced_by(&mates);
         let is_reshaped = |part: &Key| found.features.iter().any(|(owner, _, _)| owner == part);
         // a name is an occurrence, or a part in a model without any
-        let is_placed_anew =
-            |name: &Key| displaced.contains(name) || is_reshaped(part_of(name).unwrap_or(name));
+        let is_placed_anew = |name: &Key| {
+            placement_driven(name)
+                || displaced.contains(name)
+                || is_reshaped(part_of(name).unwrap_or(name))
+        };
         let requirements = own.requirements.iter().filter(|own| {
             is_driven(own.check.formulas())
                 || own.check.geometry().is_some_and(|(part, faces)| {

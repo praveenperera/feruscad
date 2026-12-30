@@ -27,6 +27,7 @@ enum Fixture {
     KernelShapes,
     SurfaceEdits,
     Drives,
+    Motion,
     Advanced,
     Fits,
 }
@@ -60,6 +61,7 @@ impl Fixture {
             Self::Shapes => fixtures::features(include_str!("shapes.fcad"), "r", 2.5),
             Self::KernelShapes => fixtures::features(include_str!("wave2e.fcad"), "h", 9.),
             Self::SurfaceEdits => fixtures::features(include_str!("edits.fcad"), "h", 9.),
+            Self::Motion => fixtures::features(include_str!("motion.fcad"), "h", 9.),
             Self::Drives => fixtures::features(include_str!("drives.fcad"), "h", 9.),
             Self::Fits => fixtures::features(include_str!("wave2f.fcad"), "h", 9.),
             Self::Advanced => fixtures::features(include_str!("advanced.fcad"), "width", 14.),
@@ -69,7 +71,7 @@ impl Fixture {
 }
 
 fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
-    // follow only dependencies of the returned design in straight-line fixtures
+    // Follow the returned design and the guards that must pass to reach it.
     capture::with_syntax(source, |syntax| {
         let (steps, result) = syntax.build();
         let mut bindings = BTreeMap::new();
@@ -87,6 +89,17 @@ fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
         }
         let mut exercised = BTreeSet::new();
         let mut todo = vec![result.unwrap()];
+        for step in steps {
+            if let Statement::Do(expression) = step {
+                let mut call = expression;
+                while let ExprKind::Try { value, .. } = &call.kind {
+                    call = value;
+                }
+                if let Some(condition) = syntax.guard(call.span) {
+                    todo.push(condition);
+                }
+            }
+        }
         while let Some(expr) = todo.pop() {
             match &expr.kind {
                 ExprKind::Name(name) => {
@@ -204,7 +217,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         "removed operations still classified: {table:#?}"
     );
     assert_eq!(counts, (1141, 30));
-    assert_eq!(verified.len(), 19);
+    assert_eq!(verified.len(), 20);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -214,8 +227,45 @@ use IrStatus::{Captured, PureOrMetadata, TrackedGap};
 // captured means a typed path exists. Restricted argument forms have separate gap fixtures
 const CLASSIFIED: &[(IrStatus, &[&str])] = &[
     (
+        Captured(Fixture::Motion),
+        &[
+            "stops_at(part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>",
+            "shell(solid: Solid, open: FaceChoice, wall: Length) -> Result<Solid>",
+            "stays_down(motion: TurnMotion, held: List<Member>, ways: List<WayUp>, climb: Length) -> Result<Requirement>",
+            "way_up(name: Text, up: Direction) -> WayUp",
+            "LineEnds.Ring",
+            "WallSide.Back",
+            "surface_through(rows: List<List<Point3>>, row_ends: Option<LineEnds>, column_ends: Option<LineEnds>) -> Result<FreeSurface>",
+            "with_thickness(surface: FreeSurface, wall: Length, side: WallSide) -> Result<Solid>",
+            "LoftEnd.Leaning(angle: Angle)",
+            "LoftEnd.Round(tip: Point3)",
+            "body(name: Text, solid: Solid, filament: Option<Filament>) -> Result<Body>",
+            "extrude_shaped(drawing: Drawing, height: Length, on: Option<Plane>, twist: Option<Angle>, end_scale: Option<Number>, eased: Option<Bool>, taper: Option<Angle>, back: Option<Length>) -> Result<Solid>",
+            "filament(slot: Int, name: Text, color: Color) -> Result<Filament>",
+            "filled(surface: FreeSurface) -> Result<Solid>",
+            "keeps_clear(motion: TurnMotion, gap: Length) -> Result<Requirement>",
+            "loft(outlines: List<Wire>, start: Option<LoftEnd>, end: Option<LoftEnd>, start_pull: Option<Number>, end_pull: Option<Number>, guides: Option<List<Wire>>, bulge: Option<Length>) -> Result<FreeSurface>",
+            "motion(from: Angle, to: Angle) -> Result<TurnMotion>",
+            "not_in_design(name: Text, solid: Solid) -> MotionPart",
+            "on(outline: Loop, plane: Plane) -> Wire",
+            "part_of_bodies(name: Text, bodies: List<Body>, print: Option<Move>, bed: Option<FaceName>, place: Option<Move>, plate: Option<Int>, spot: Option<Point2>, pieces: Option<Int>, least_contact: Option<Area>, most_overhang: Option<Area>, most_reach: Option<Length>, most_mid_air: Option<Int>, least_width: Option<Length>, supports: Option<Supports>, brim: Option<Brim>, body_gap: Option<Gap>, relief: Option<Relief>, filament: Option<Filament>) -> Result<Part>",
+            "reference(name: Text, solid: Solid, place: Option<Move>, color: Option<Color>) -> Result<Part>",
+            "slide_along(direction: Direction, per_turn: Length) -> TurnMove",
+            "turn_around(axis: Axis, ratio: Option<Number>) -> TurnMove",
+            "with_fixed(motion: TurnMotion, part: MotionPart) -> Result<TurnMotion>",
+            "with_part(motion: TurnMotion, part: Part, moves: Option<List<TurnMove>>) -> Result<TurnMotion>",
+            "with_touching(motion: TurnMotion, first: Member, second: Member, deep: Option<Length>) -> Result<TurnMotion>",
+        ],
+    ),
+    (
         Captured(Fixture::Drives),
         &[
+            "center_distance(gears: PlanetaryGears) -> Length",
+            "gap(gears: PlanetaryGears) -> Length",
+            "planet(gears: PlanetaryGears) -> Gear",
+            "ring(gears: PlanetaryGears) -> Gear",
+            "ring_place(gears: PlanetaryGears) -> Move",
+            "sun(gears: PlanetaryGears) -> Gear",
             "gear_drive(gear: Gear, teeth: Int, rim: Length) -> Result<GearDrive>",
             "planetary_gears(sun_teeth: Int, planet_teeth: Int, planets: Int, module: Length, backlash: Length, thickness: Length, rim: Length, lean: Option<ToothLean>, sun_bore: Option<Length>, planet_bore: Option<Length>, sun_shift: Option<Number>, planet_shift: Option<Number>, pressure_angle: Option<Angle>, measured: Option<ToothPlane>, tip_cut: Option<Number>, gives_way: Option<GivesWay>, undercut: Option<Undercut>, torque: Option<Torque>) -> Result<PlanetaryGears>",
             "solid(drive: GearDrive) -> Result<Solid>",
@@ -349,7 +399,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "resized(solid: Solid, x: Option<Length>, y: Option<Length>, z: Option<Length>, in_proportion: Option<Bool>) -> Result<Solid>",
             "revolve(drawing: Drawing, around: Axis, angle: Option<Angle>, on: Option<Plane>) -> Result<Solid>",
             "section(drawing: Drawing, on: Plane) -> Section",
-            "shell(solid: Solid, open: FaceChoice, wall: Length) -> Result<Solid>",
             "sphere(radius: Length, center: Point3) -> Result<Solid>",
             "stretch(x: Number, y: Number, z: Number, center: Point3) -> Move",
             "sweep(drawing: Drawing, path: Wire, frame: Option<SweepFrame>, up: Option<Direction>, twist: Option<SweepTwist>, size: Option<SweepSize>, wall: Option<SweepWall>) -> Result<Solid>",
@@ -578,7 +627,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "LatticeSurface.Gyroid",
             "LatticeSurface.SchwarzP",
             "Repaired.solid: Solid",
-            "body(name: Text, solid: Solid, filament: Option<Filament>) -> Result<Body>",
             "body_at(part: Part, inside: Point3) -> Result<FitSide>",
             "capsule(from: Point3, to: Point3, radius: Length) -> Result<Implicit>",
             "common(shape: Implicit, other: Implicit) -> Result<Implicit>",
@@ -604,7 +652,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "latticed(solid: Solid, lattice: Implicit, cell: Option<Length>) -> Result<Solid>",
             "moved(shape: Implicit, by: Move) -> Result<Implicit>",
             "offset(shape: Implicit, distance: Graded) -> Result<Implicit>",
-            "part_of_bodies(name: Text, bodies: List<Body>, print: Option<Move>, bed: Option<FaceName>, place: Option<Move>, plate: Option<Int>, spot: Option<Point2>, pieces: Option<Int>, least_contact: Option<Area>, most_overhang: Option<Area>, most_reach: Option<Length>, most_mid_air: Option<Int>, least_width: Option<Length>, supports: Option<Supports>, brim: Option<Brim>, body_gap: Option<Gap>, relief: Option<Relief>, filament: Option<Filament>) -> Result<Part>",
             "piece(part: Part, number: Int) -> Result<PartItem>",
             "pieces_for(printer: Printer, length: Length, joint: Joint) -> Result<Int>",
             "pin(part: Part, number: Int) -> Result<PartItem>",
@@ -812,14 +859,12 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "clearance_stack(name: Text, first: Part, second: Part, limits: StackLimits, tolerances: List<PartTolerance>, samples: Option<Int>, seed: Option<Int>) -> Result<GeometricStack>",
             "coaxial_stack(name: Text, first: Part, second: Part, axis: Axis, second_axis: Option<Axis>, most: Length, tolerances: List<PartTolerance>, samples: Option<Int>, seed: Option<Int>) -> Result<GeometricStack>",
             "edge_length(drawing: Drawing) -> Length",
-            "filament(slot: Int, name: Text, color: Color) -> Result<Filament>",
             "freedom(mated: Mated) -> Int",
             "freedom_of(mated: Mated, of: Member) -> Result<Int>",
             "grip(nozzle: Nozzle, grip: Gripped) -> GripPrint",
             "height(bounds: Bounds2) -> Length",
             "high(bounds: Bounds2) -> Point2",
             "inertia_around(balance: Balance, axis: Axis) -> Length^2 * Mass",
-            "keeps_clear(motion: TurnMotion, gap: Length) -> Result<Requirement>",
             "keeps_clear_with_play(parts: List<Part>, least: Length, play: List<PlayEnvelope>, touching: Option<List<MemberPair>>) -> Result<Requirement>",
             "legibility(nozzle: Nozzle, drawing: Drawing) -> Result<Legibility>",
             "load_displacement(shift: Point3, around: Option<Axis>, turn_least: Option<Angle>, turn_most: Option<Angle>) -> Result<PlaySource>",
@@ -831,11 +876,9 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "mass(solid: Solid, density: Density) -> Result<Mass>",
             "mass_at_most(part: Part, limit: Mass, density: Density) -> Result<Requirement>",
             "measured_variation(effect: PrintEffect, plus: Length, minus: Length) -> Result<Tolerance>",
-            "motion(from: Angle, to: Angle) -> Result<TurnMotion>",
             "move_group(group: RigidGroup, by: Move) -> Result<RigidGroup>",
             "moved(shape: Painted, by: Move) -> Result<Painted>",
             "nearest_to(solid: Solid, point: Point3) -> Result<Point3>",
-            "not_in_design(name: Text, solid: Solid) -> MotionPart",
             "painted(solid: Solid) -> Painted",
             "painted_body(name: Text, shape: Painted, filaments: List<Filament>) -> Result<Body>",
             "pair(first: Member, second: Member) -> MemberPair",
@@ -849,7 +892,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "print_directions(solid: Solid, printer: Printer, loads: Option<List<Direction>>, goals: Option<List<PrintGoal>>, overhang: Option<Angle>, least_contact: Option<Area>, least_lean: Option<Angle>, margin: Option<Length>) -> Result<PrintDirections>",
             "printer_tolerance(effect: PrintEffect) -> Tolerance",
             "pushed_turn(axis: Axis, per_turn: Length) -> SlideMove",
-            "reference(name: Text, solid: Solid, place: Option<Move>, color: Option<Color>) -> Result<Part>",
             "relief(nozzle: Nozzle, depth: Length, face: PrintedFace) -> ReliefPrint",
             "rigid_group(assembly: Assembly, of: Member) -> Result<RigidGroup>",
             "rigid_group(mated: Mated, of: Member) -> Result<RigidGroup>",
@@ -862,34 +904,26 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "shaft_clearance(axis: Axis, gap: Length, length: Option<Length>, tilt: Option<Angle>) -> Result<PlaySource>",
             "skips_rest(motion: SlideMotion, reason: Text) -> Result<Requirement>",
             "skips_rest(motion: TurnMotion, reason: Text) -> Result<Requirement>",
-            "slide_along(direction: Direction, per_turn: Length) -> TurnMove",
             "slide_clearance(moving: Part, still: Part, along: Direction, from: Length, to: Length, gap: Length) -> Result<Requirement>",
             "slides_free(part: Part, along: Direction, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>",
             "solid(shape: Painted) -> Solid",
             "stays_down(motion: SlideMotion, held: List<Member>, ways: List<WayUp>, climb: Length) -> Result<Requirement>",
-            "stays_down(motion: TurnMotion, held: List<Member>, ways: List<WayUp>, climb: Length) -> Result<Requirement>",
             "step_stack(name: Text, first: Part, second: Part, limits: StackLimits, along: Direction, tolerances: List<PartTolerance>, samples: Option<Int>, seed: Option<Int>) -> Result<GeometricStack>",
-            "stops_at(part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>",
             "texture(nozzle: Nozzle, texture: Textured, face: PrintedFace) -> TexturePrint",
             "tolerance_chain(name: Text, contributors: List<ToleranceContributor>, along: Option<Direction>) -> Result<ToleranceChain>",
             "tolerance_contributor(name: Text, nominal: Length, tolerance: Tolerance, of: Option<Part>, along: Option<Direction>, times: Option<Number>) -> Result<ToleranceContributor>",
             "tolerance_stack(chain: ToleranceChain, limits: StackLimits) -> Result<Requirement>",
             "tolerance_stack(stack: GeometricStack) -> Requirement",
-            "turn_around(axis: Axis, ratio: Option<Number>) -> TurnMove",
             "turn_clearance(moving: Part, still: Part, around: Axis, from: Angle, to: Angle, gap: Length) -> Result<Requirement>",
             "verify(design: Design) -> Result<Verified>",
-            "way_up(name: Text, up: Direction) -> WayUp",
             "width(bounds: Bounds2) -> Length",
             "with_color(shape: Painted, color: Color) -> Result<Painted>",
             "with_face_color(shape: Painted, faces: FaceChoice, color: Color) -> Result<Painted>",
-            "with_fixed(motion: TurnMotion, part: MotionPart) -> Result<TurnMotion>",
             "with_joined(motion: SlideMotion, first: Member, second: Member) -> Result<SlideMotion>",
             "with_joined(motion: TurnMotion, first: Member, second: Member) -> Result<TurnMotion>",
             "with_moving(motion: TurnMotion, part: MotionPart, moves: List<TurnMove>) -> Result<TurnMotion>",
-            "with_part(motion: TurnMotion, part: Part, moves: Option<List<TurnMove>>) -> Result<TurnMotion>",
             "with_rigid_group(design: Design, group: RigidGroup) -> Result<Design>",
             "with_touching(motion: SlideMotion, first: Member, second: Member, deep: Option<Length>) -> Result<SlideMotion>",
-            "with_touching(motion: TurnMotion, first: Member, second: Member, deep: Option<Length>) -> Result<TurnMotion>",
         ],
     ),
     (
@@ -1067,7 +1101,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "bevel_gears(teeth: Int, mate_teeth: Int, module: Length, tooth_length: Length, backlash: Length, shaft_angle: Option<Angle>, bore: Option<Length>, mate_bore: Option<Length>, base: Option<Length>, shift: Option<Number>, pressure_angle: Option<Angle>, root_clearance: Option<Number>) -> Result<BevelGears>",
             "bolt(size: MetricSize, length: Length, thread: Option<Length>) -> Result<Fastener>",
             "boss_diameter(insert: HeatSetInsert) -> Length",
-            "center_distance(gears: PlanetaryGears) -> Length",
             "clearance_hole(size: MetricSize, fit: Option<HoleFit>) -> Length",
             "cones(bevels: BevelGears) -> List<Angle>",
             "contact(drive: GearDrive) -> Number",
@@ -1081,7 +1114,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "first(drive: GearDrive) -> Solid",
             "follow(drive: GearDrive) -> Follow",
             "free_length(spring: Spring) -> Length",
-            "gap(gears: PlanetaryGears) -> Length",
             "gap(set: PlanetarySet) -> Length",
             "gears(set: PlanetarySet) -> PlanetaryGears",
             "halves(worm: WormGears) -> Result<List<Solid>>",
@@ -1107,7 +1139,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "place(drive: GearDrive) -> Move",
             "place(drive: StepDrive) -> Move",
             "place(screw: Fastener, at: Point3, into: Direction) -> Result<Move>",
-            "planet(gears: PlanetaryGears) -> Gear",
             "part(set: PlanetarySet, name: Text) -> Result<Part>",
             "planet_places(gears: PlanetaryGears) -> List<Move>",
             "planetary_set(sun_teeth: Int, planet_teeth: Int, planets: Int, module: Length, gap: Length, thickness: Length, rim: Length, lean: ToothLean, sun_bore: Option<Length>, planet_bore: Option<Length>, sun_shift: Option<Number>, planet_shift: Option<Number>, pressure_angle: Option<Angle>, measured: Option<ToothPlane>, tip_cut: Option<Number>, gives_way: Option<GivesWay>, undercut: Option<Undercut>, root_clearance: Option<Number>) -> Result<PlanetarySet>",
@@ -1116,9 +1147,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "rack(gear: Gear, teeth: Int, rim: Length) -> Result<GearDrive>",
             "reduction(gears: PlanetaryGears) -> Number",
             "reduction(worm: WormGears) -> Number",
-            "ring(gears: PlanetaryGears) -> Gear",
             "ring_around(gear: Gear, teeth: Int, rim: Length) -> Result<Gear>",
-            "ring_place(gears: PlanetaryGears) -> Move",
             "root_diameter(gear: Gear) -> Length",
             "screw(kind: FastenerKind, size: MetricSize, length: Length, thread: Option<Length>) -> Result<Fastener>",
             "screw_places(motor: NemaMotor) -> List<Point2>",
@@ -1138,7 +1167,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "solid_length(spring: StandardSpring) -> Length",
             "standard_spring(outer: Length, wire: Length, length: Length, turns: Number) -> Result<StandardSpring>",
             "stress(gears: PlanetaryGears) -> Option<TrainStress>",
-            "sun(gears: PlanetaryGears) -> Gear",
             "teeth(gear: Gear) -> Int",
             "thickness(washer: Washer) -> Length",
             "thread_flank_clearance(gap: Length, half_angle: Option<Angle>) -> Result<Length>",
@@ -1163,13 +1191,10 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "FrameBodies.One",
             "FrameBodies.Several",
             "LineEnds.Open",
-            "LineEnds.Ring",
             "LoftCourse.Smooth(bulge: Length)",
             "LoftEnd.Along(to: Direction)",
             "LoftEnd.Free",
-            "LoftEnd.Leaning(angle: Angle)",
             "LoftEnd.Point(tip: Point3)",
-            "LoftEnd.Round(tip: Point3)",
             "OpenEnds.Both",
             "OpenEnds.High",
             "OpenEnds.Low",
@@ -1199,7 +1224,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "SweepWall.Inside(wall: Length)",
             "SweepWall.Outside(wall: Length)",
             "SweepWall.Solid",
-            "WallSide.Back",
             "WallSide.Front",
             "WallSide.Middle",
             "WallWay.Exact",
@@ -1215,16 +1239,12 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "down_to(patch: FreePatch, floor: Plane) -> Result<Solid>",
             "down_to(surface: FreeSurface, floor: Plane) -> Result<Solid>",
             "end(wire: Wire) -> Point3",
-            "extrude_shaped(drawing: Drawing, height: Length, on: Option<Plane>, twist: Option<Angle>, end_scale: Option<Number>, eased: Option<Bool>, taper: Option<Angle>, back: Option<Length>) -> Result<Solid>",
             "filled(patch: FreePatch) -> Result<Solid>",
-            "filled(surface: FreeSurface) -> Result<Solid>",
             "is_closed(wire: Wire) -> Bool",
             "joined_wires(wires: List<Wire>) -> Result<Wire>",
             "lean(bar: Bar) -> Result<Angle>",
             "length(wire: Wire) -> Length",
-            "loft(outlines: List<Wire>, start: Option<LoftEnd>, end: Option<LoftEnd>, start_pull: Option<Number>, end_pull: Option<Number>, guides: Option<List<Wire>>, bulge: Option<Length>) -> Result<FreeSurface>",
             "moved(wire: Wire, by: Move) -> Result<Wire>",
-            "on(outline: Loop, plane: Plane) -> Wire",
             "on(path: Path, plane: Plane) -> Result<Wire>",
             "patch(outline: Wire, points: Option<List<Point3>>, guides: Option<List<Wire>>, facing: Option<Direction>) -> Result<FreePatch>",
             "reversed(wire: Wire) -> Wire",
@@ -1235,7 +1255,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "start(wire: Wire) -> Point3",
             "surface_from_controls(controls: List<List<Point3>>, degree_along: Option<Int>, degree_up: Option<Int>, weights: Option<List<List<Number>>>, row_ends: Option<LineEnds>, column_ends: Option<LineEnds>, knots_along: Option<List<Number>>, knots_up: Option<List<Number>>) -> Result<FreeSurface>",
             "surface_near(rows: List<List<Point3>>, within: Length, row_ends: Option<LineEnds>, column_ends: Option<LineEnds>) -> Result<FreeSurface>",
-            "surface_through(rows: List<List<Point3>>, row_ends: Option<LineEnds>, column_ends: Option<LineEnds>) -> Result<FreeSurface>",
             "swept_surface(outline: Loop, path: Wire, up: Option<Direction>, frame: Option<SweepFrame>, twist: Option<SweepTwist>, size: Option<SweepSize>) -> Result<FreeSurface>",
             "swept_surface(stops: List<DrawingAt>, path: Wire, up: Option<Direction>, frame: Option<SweepFrame>, twist: Option<SweepTwist>, size: Option<SweepSize>, bulge: Option<Length>) -> Result<FreeSurface>",
             "twist_at(part: Number, angle: Angle) -> TwistAt",
@@ -1246,7 +1265,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "wire_tangent_arc(from: Point3, leave: Direction, to: Point3) -> Result<Wire>",
             "wire_through(points: List<Point3>) -> Result<Wire>",
             "with_thickness(patch: FreePatch, wall: Length, side: WallSide) -> Result<Solid>",
-            "with_thickness(surface: FreeSurface, wall: Length, side: WallSide) -> Result<Solid>",
         ],
     ),
     (

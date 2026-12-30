@@ -186,6 +186,12 @@ mod assembly {
             pub(super) face: Option<FaceName>,
         }
         impl Part {
+            pub(super) fn placement_driven(&self, _: &BTreeSet) -> bool {
+                false
+            }
+            pub(super) fn driven_recipes(&self, _: &BTreeSet) -> Vec<(&Key, &Key)> {
+                Vec::new()
+            }
             pub(super) fn bodies(&self) -> [&Self; 1] {
                 [self]
             }
@@ -237,7 +243,17 @@ mod assembly {
         part: Key,
         distance: Formula,
     }
+    struct Motion {
+        parts: [Key; 2],
+        limit: Formula,
+    }
+    impl Motion {
+        fn placed(&self) -> Vec<&Key> {
+            self.parts.iter().collect()
+        }
+    }
     enum Check {
+        Motion(Motion),
         Clearance {
             between: [Key; 2],
             limit: Formula,
@@ -273,6 +289,7 @@ mod assembly {
     impl Check {
         fn formulas(&self) -> Vec<&Formula> {
             match self {
+                Self::Motion(m) => vec![&m.limit],
                 Self::AssemblyOrder { steps, .. } => vec![&steps[0].distance],
                 Self::Clearance { limit, .. }
                 | Self::RestsOn { limit, .. }
@@ -383,6 +400,10 @@ mod assembly {
                 lower: 7,
                 limit: bound,
             },
+            4 => Check::Motion(Motion {
+                parts: [7, 6],
+                limit: bound,
+            }),
             _ => Check::AssemblyOrder {
                 base: [7],
                 steps: [Insert {

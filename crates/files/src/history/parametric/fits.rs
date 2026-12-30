@@ -49,9 +49,9 @@ fn told(p: V3) -> String {
 }
 
 /// All bodies of a part at its final place
-struct Whole<'a> {
-    name: &'a Key,
-    solid: Arc<Solid>,
+pub(super) struct Whole<'a> {
+    pub(super) name: &'a Key,
+    pub(super) solid: Arc<Solid>,
 }
 
 /// What a part runs into on the way to its place
@@ -179,6 +179,7 @@ impl Rebuilt {
                 within,
             } => self.rests_on(upper, lower, down, within),
             Check::AssemblyOrder { base, steps } => self.goes_together(base, steps),
+            Check::Motion(check) => self.motion_check(check),
             Check::Formula { .. }
             | Check::Measured { .. }
             | Check::Diameter { .. }
@@ -344,7 +345,7 @@ impl Rebuilt {
         Ok(())
     }
 
-    fn whole<'a>(&self, name: &'a Key) -> Result<Whole<'a>, String> {
+    pub(super) fn whole<'a>(&self, name: &'a Key) -> Result<Whole<'a>, String> {
         let own = self.placed().iter().find(|own| own.name == *name);
         let own = own.ok_or_else(|| format!("no placed part {name}"))?;
         let part = &self.parts()[own.part];
@@ -362,12 +363,12 @@ impl Rebuilt {
         })
     }
 
-    fn length(&self, formula: &Formula) -> Result<f64, String> {
+    pub(super) fn length(&self, formula: &Formula) -> Result<f64, String> {
         let parameters = self.model().parameters();
         parameters.as_kind(formula, Dimension::LENGTH).map_err(text)
     }
 
-    fn direction(&self, planned: &PlannedDirection) -> Result<Direction, String> {
+    pub(super) fn direction(&self, planned: &PlannedDirection) -> Result<Direction, String> {
         planned
             .resolve(self.model().parameters())
             .map_err(|e| match e {

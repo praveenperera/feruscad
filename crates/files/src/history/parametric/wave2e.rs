@@ -40,6 +40,7 @@ features! { PlannedSampling {
 }}
 
 features! { Wave2EShape {
+    Surface surface_solid as_surface_solid { solid:Box<super::surfaces::SurfaceSolid> }
 Polyhedron polyhedron as_polyhedron { points:Vec<[Formula;3]>, faces:Vec<Vec<usize>> }
 PointHull point_hull as_point_hull { points:Vec<[Formula;3]> }
 Relief relief as_relief { heights:Vec<Vec<Formula>>, width:Option<Formula>, depth:Option<Formula>, scale_z:Formula, base:Formula }
@@ -80,9 +81,13 @@ ReliefCut relief_cut as_relief_cut { on:Support, heights:Vec<Vec<Formula>>, widt
 }}
 
 #[derive(Clone, Debug, PartialEq)]
+/// A kernel operation and ordered edits for one named body.
 pub struct Wave2EBody {
+    /// Identifier of the initial feature.
     pub name: Key,
+    /// Construction of the stock.
     pub first: Wave2EShape,
+    /// Later steps in authored order.
     pub then: Vec<(Key, Wave2EOp)>,
 }
 
@@ -97,6 +102,11 @@ impl Wave2EBody {
         };
         use Wave2EShape::*;
         let inputs = match &self.first {
+            Surface { solid } => {
+                let mut inputs = vec![];
+                solid.inputs(&self.name, &mut out, &mut inputs);
+                inputs
+            }
             RoundedPipe { profile, .. }
             | Roof {
                 sketch: profile, ..
@@ -134,6 +144,7 @@ impl Wave2EBody {
         use Wave2EShape::*;
         let mut all = Vec::new();
         match &mut self.first {
+            Surface { solid } => all.extend(solid.formulas_mut()),
             Polyhedron { points, .. } | PointHull { points } => {
                 all.extend(points.iter_mut().flatten())
             }
@@ -340,7 +351,7 @@ fn filter_formulas(filter: &mut PlannedEdgeFilter) -> Vec<&mut Formula> {
 }
 
 impl Build<'_> {
-    fn input(
+    pub(super) fn input(
         &self,
         tool: &Operand,
         states: &mut Vec<SketchState>,
@@ -414,6 +425,7 @@ impl Build<'_> {
         };
         let t = Tolerance::STANDARD;
         match shape {
+            Surface { solid } => self.surface_solid(solid, states),
             Polyhedron { points, faces } => {
                 const FLAT_ENOUGH_MM: f64 = 0.001;
                 let points = points_of(points)?.into_iter().collect();
@@ -857,6 +869,7 @@ impl Wave2EBody {
             }
         };
         match &self.first {
+            Surface { solid } => solid.check(&model, name, &input)?,
             Polyhedron { points, .. } | PointHull { points } => {
                 if points.len() < 4 {
                     return Err(bad("a solid needs four points"));

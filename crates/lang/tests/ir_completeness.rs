@@ -3,6 +3,8 @@
 mod corpus;
 #[path = "ir_completeness/fixtures.rs"]
 mod fixtures;
+#[path = "ir_completeness/motion_surfaces.rs"]
+mod motion_surfaces;
 #[path = "ir_completeness/rebuild.rs"]
 mod rebuild;
 #[path = "ir_completeness/registry.rs"]
