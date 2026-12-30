@@ -794,11 +794,39 @@ mod tests {
                 .filter(|record| name(record) == "intcurve-curve")
                 .collect();
             assert!(!curves.is_empty(), "the crossing bore has free-form edges");
+            let word = |text: &str| Token::Name(text.into());
+            let open = [
+                Token::Open,
+                word("exact_int_cur"),
+                Token::Int(23100),
+                Token::Choice(0),
+                word("nubs"),
+            ];
+            let close = [
+                Token::Real(0.0),
+                word("null_surface"),
+                word("null_surface"),
+                word("nullbs"),
+                word("nullbs"),
+                Token::Is(false),
+                Token::Is(false),
+                Token::Int(0),
+                Token::Int(0),
+                Token::Int(0),
+                Token::Int(0),
+                Token::Is(true),
+                Token::Real(1.0),
+                Token::Is(true),
+                Token::Real(0.0),
+                Token::Choice(0),
+                Token::Choice(0),
+                Token::Close,
+                Token::Is(false),
+                Token::Is(false),
+            ];
             for curve in curves {
-                assert_eq!(
-                    curve[6..8],
-                    [Token::Open, Token::Name("exact_int_cur".into())]
-                );
+                assert!(curve[6..].starts_with(&open), "{curve:?}");
+                assert!(curve.ends_with(&close), "{curve:?}");
             }
         }
     }

@@ -171,8 +171,9 @@ impl Stream {
         Ok(Self { head, entities })
     }
 
-    /// Writes the stream, unless Fusion would call the file corrupt
-    pub fn write(&self) -> Result<Vec<u8>> {
+    /// Writes the stream in the form that Fusion opens, or fails when a record has no such form
+    pub fn write(mut self) -> Result<Vec<u8>> {
+        self.normalize_for_fusion();
         for entity in &self.entities {
             check_entity(entity)?;
         }
@@ -232,7 +233,7 @@ impl Stream {
 
     /// Normalizes ASM 231+ records emitted by `cadmpeg-codec-f3d` to match native Autodesk Fusion
     /// `.smb`/`.smbh` streams so `SMIRestore::execute_restore` loads them without corruption errors
-    pub fn normalize_for_fusion(&mut self) {
+    fn normalize_for_fusion(&mut self) {
         self.join_history_end();
         for entity in &mut self.entities {
             normalize_entity(entity);
@@ -558,6 +559,8 @@ mod tests {
                     Token::Base("ASM".into()),
                     Token::Base("History".into()),
                     Token::Name("Section".into()),
+                ],
+                vec![
                     Token::Base("plane".into()),
                     Token::Name("surface".into()),
                     Token::Ref(-1),
@@ -567,6 +570,16 @@ mod tests {
                     Token::Way([0.0, 0.0, 1.0]),
                     Token::Way([1.0, 0.0, 0.0]),
                     Token::Is(false),
+                ],
+                vec![
+                    Token::Base("intcurve".into()),
+                    Token::Name("curve".into()),
+                    Token::Ref(-1),
+                    Token::Int(-1),
+                    Token::Ref(-1),
+                    Token::Is(false),
+                    Token::Name("nubs".into()),
+                    Token::Int(1),
                 ],
             ],
         };
@@ -594,6 +607,11 @@ mod tests {
         assert_eq!(stream.entities[4][9..], [const { Token::Is(false) }; 2]);
         assert_eq!(stream.entities[5].len(), 18);
         assert_eq!(stream.entities[5][14..], [const { Token::Is(false) }; 4]);
+        assert_eq!(stream.entities.len(), 7, "the mark joins the next record");
+        assert_eq!(
+            stream.entities[6][6..],
+            exact_curve([Token::Name("nubs".into()), Token::Int(1)])
+        );
     }
 
     #[test]

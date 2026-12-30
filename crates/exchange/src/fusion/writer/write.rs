@@ -184,12 +184,11 @@ pub(super) const DESIGN_MIGRATORS: &[(&str, u32)] =
 pub(super) const BROWSER_MIGRATORS: &[(&str, u32)] = &[("Application", 2), ("Server", 2)];
 pub(super) const ACT_MIGRATORS: &[(&str, u32)] = &[("Application", 1), ("Server", 1)];
 
-/// Normalizes ASM records and signs every stream of solids before packing
+/// Signs every stream of solids before packing
 pub(super) fn sign(package: &mut Package) -> Result<()> {
     for ending in [".smb", ".smbh"] {
         let name = one(package, ending)?.to_owned();
         let mut stream = Stream::read(package.get(&name)?)?;
-        stream.normalize_for_fusion();
         plain::sign(&mut stream.head);
         package.set(&name, stream.write()?)?;
     }
@@ -654,5 +653,130 @@ pub fn kind(step: &Step) -> &'static str {
         Step::Hole { .. } => "Hole",
         Step::Fillet { .. } => "Fillet",
         Step::Chamfer { .. } => "Chamfer",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        formula::Kind,
+        recipe::{Along, Part, Rule, Sketch},
+        structure::kernel::{Entity, Token, name},
+    };
+    use super::*;
+
+    fn slab() -> Result<Recipe> {
+        let mut recipe = Recipe::default();
+        let mut size = |name, mm| recipe.add_size(name, Formula::amount(mm, Kind::Length)?);
+        let [width, tall, height] = [size("width", 60.)?, size("tall", 40.)?, size("high", 6.)?];
+        let mut base = Sketch::default();
+        let [a, b, c, d] =
+            [[0., 0.], [60., 0.], [60., 40.], [0., 40.]].map(|[x, y]| base.point(x, y));
+        let [ab, bc, cd, da] = base.polygon([a, b, c, d]);
+        base.rules([
+            Rule::Coincident(Part::Origin, Part::Point(a)),
+            Rule::Horizontal(ab),
+            Rule::Vertical(bc),
+            Rule::Horizontal(cd),
+            Rule::Vertical(da),
+            Rule::Distance(Part::Point(a), Part::Point(b), Along::Shortest, width),
+            Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, tall),
+        ]);
+        let base = recipe.sketch(base)?;
+        recipe.extrude(base, height)?;
+        Ok(recipe)
+    }
+
+    /// Stores the first straight edge as a spline between the same ends, the way the format library does
+    fn bend_first_edge(stream: &mut Stream) -> Result<()> {
+        let is_straight = |e: &&mut Entity| name(e) == "straight-curve";
+        let edge = stream.entities.iter_mut().find(is_straight);
+        let edge = edge.ok_or_eyre("no straight edge")?;
+        let [
+            _,
+            _,
+            owner,
+            id,
+            next,
+            Token::Place(from),
+            Token::Way(way),
+            ..,
+        ] = edge.as_slice()
+        else {
+            bail!("another straight edge: {edge:?}");
+        };
+        let to = [0, 1, 2].map(|i| from[i] + way[i]);
+        let mut curve = vec![
+            Token::Base("intcurve".into()),
+            Token::Name("curve".into()),
+            owner.clone(),
+            id.clone(),
+            next.clone(),
+            Token::Is(false),
+            Token::Name("nubs".into()),
+            Token::Int(1),
+            Token::Choice(0),
+            Token::Int(2),
+            Token::Real(0.0),
+            Token::Int(1),
+            Token::Real(1.0),
+            Token::Int(1),
+        ];
+        curve.extend(from.iter().chain(&to).map(|&at| Token::Real(at)));
+        *edge = curve;
+        Ok(())
+    }
+
+    #[test]
+    fn editable_history_wraps_the_bare_splines_of_all_states() -> Result<()> {
+        let recipe = slab()?;
+        let shapes = states(&recipe, Tolerance::STANDARD)?;
+        let split = Split::of(&recipe)?;
+        let sizes = recipe.sizes().map(|(id, _)| id).collect();
+        let ir = lower(&recipe, &split.base, &sizes, &shapes[0])?;
+        let (bytes, _) = archive::library_file(&ir)?;
+        for is_bent_first in [true, false] {
+            let mut package = Package::read(&bytes)?;
+            let (_, segment) = Segment::of(&package, "Design")?;
+            let mut work = Work::open(&recipe, &split, segment, &package)?;
+            let straight = Stream::read(package.get(one(&package, ".smbh")?)?)?;
+            let mut bent = straight.clone();
+            bend_first_edge(&mut bent)?;
+            work.states = [&bent, &straight]
+                .map(Solid::named)
+                .into_iter()
+                .collect::<Result<_>>()?;
+            if !is_bent_first {
+                work.states.reverse();
+            }
+            work.finish(&mut package)?;
+
+            let read = |package: &Package, ending| -> Result<Vec<Entity>> {
+                Ok(Stream::read(package.get(one(package, ending)?)?)?.entities)
+            };
+            let finished = [".smb", ".smbh"].map(|ending| read(&package, ending));
+            for (entities, is_bent) in finished.iter().zip([!is_bent_first, true]) {
+                let entities = entities.as_ref().map_err(|e| eyre::eyre!("{e:#}"))?;
+                let curves = entities
+                    .iter()
+                    .filter(|e| name(e).ends_with("intcurve-curve"));
+                let curves: Vec<_> = curves.collect();
+                assert_eq!(curves.len(), usize::from(is_bent));
+                for curve in curves {
+                    let wrapper = [Token::Open, Token::Name("exact_int_cur".into())];
+                    assert!(curve.windows(2).any(|pair| pair == wrapper), "{curve:?}");
+                    assert!(curve.ends_with(&[Token::Close, Token::Is(false), Token::Is(false)]));
+                }
+            }
+            sign(&mut package)?;
+            for (ending, before) in [".smb", ".smbh"].into_iter().zip(finished) {
+                assert_eq!(
+                    read(&package, ending)?,
+                    before?,
+                    "signing changed the records"
+                );
+            }
+        }
+        Ok(())
     }
 }
