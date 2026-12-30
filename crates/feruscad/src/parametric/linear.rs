@@ -113,7 +113,8 @@ impl<'a> Equations<'a> {
             | FormulaExpr::Sin(_)
             | FormulaExpr::Cos(_)
             | FormulaExpr::Tan(_)
-            | FormulaExpr::Sqrt(_) => whole(formula),
+            | FormulaExpr::Sqrt(_)
+            | FormulaExpr::Floor(_) => whole(formula),
         }
     }
 

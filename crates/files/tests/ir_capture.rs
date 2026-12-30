@@ -27,6 +27,7 @@ fn every_formula_node_round_trips_through_the_public_view() {
             FormulaExpr::Tan(inner) => rebuild(inner).tan(),
             FormulaExpr::PositiveLength(inner) => rebuild(inner).positive_length(),
             FormulaExpr::Sqrt(inner) => rebuild(inner).sqrt(),
+            FormulaExpr::Floor(inner) => rebuild(inner).floor(),
             FormulaExpr::Squared(inner) => rebuild(inner).squared(),
             FormulaExpr::Both(left, op, right) => {
                 let left = rebuild(left);

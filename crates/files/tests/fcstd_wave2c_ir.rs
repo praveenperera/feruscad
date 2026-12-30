@@ -242,6 +242,15 @@ fn patterns_keep_all_copies() {
             },
             "circular pattern",
         ),
+        (
+            Ring {
+                count: driver(),
+                radius: mm(20.),
+                start_angle: Formula::degrees(0.),
+                step_angle: Formula::degrees(120.),
+            },
+            "circular pattern",
+        ),
     ] {
         let mut part = cases::part(PlannedShape::Sphere {
             center: [0.; 3].map(mm),
@@ -284,6 +293,7 @@ fn mechanical_and_print_settings() {
                 length: driver(),
                 clearance: mm(0.2),
                 left_hand: false,
+                profile: Default::default(),
             },
             "thread",
         ),
@@ -327,8 +337,11 @@ fn mechanical_and_print_settings() {
 fn spreadsheet_equations_drive_placement_and_dimensions() {
     let mm = Formula::mm;
     let mut plan = ModelParts {
-        parameters: Parameters::new(vec![(key("size"), mm(3.)), (key("height"), driver() * 2.)])
-            .unwrap(),
+        parameters: Parameters::new(vec![
+            (key("size"), mm(3.)),
+            (key("height"), (driver() / mm(2.)).floor() * mm(6.)),
+        ])
+        .unwrap(),
         outputs: vec![PlannedOutput {
             name: key("native"),
             format: OutputFormat::FreeCad,
@@ -352,7 +365,7 @@ fn spreadsheet_equations_drive_placement_and_dimensions() {
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
-    assert!(xml.contains(r#"content="=(p_size * 2)" alias="p_height""#));
+    assert!(xml.contains(r#"content="=(floor((p_size / 2)) * 6)" alias="p_height""#));
     assert!(xml.contains(r#"path=".Height" expression="(Parameters.p_height) * 1 mm""#));
 }
 

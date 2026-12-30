@@ -387,6 +387,23 @@ fn integer_equations_follow_edits_and_renames() {
 }
 
 #[test]
+fn a_ring_moves_its_copies_without_turning_them() {
+    let part = array(
+        3.,
+        PatternLayout::Ring {
+            count: var("n"),
+            radius: mm(10.),
+            start_angle: Formula::degrees(90.),
+            step_angle: Formula::degrees(90.),
+        },
+    );
+    let seed = prism(rounded(2., 2., 0., 0., 0.), 0., 2.);
+    let copies = [(0., 10.), (-10., 0.), (0., -10.)]
+        .map(|(x, y)| seed.moved(Affine::shift(v3(x, y, 0.))).unwrap());
+    compare(&part, Solid::join_all(&copies.each_ref()).unwrap());
+}
+
+#[test]
 fn offset_axis_and_explicit_pitch() {
     let part = array(
         3.,

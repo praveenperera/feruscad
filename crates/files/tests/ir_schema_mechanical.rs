@@ -101,6 +101,7 @@ fn threaded_rod_and_cutter() {
                 length: var("length"),
                 clearance: mm(0.2),
                 left_hand: true,
+                profile: Default::default(),
             }
         } else {
             PlannedMechanical::ThreadedRod {
@@ -110,6 +111,7 @@ fn threaded_rod_and_cutter() {
                 length: var("length"),
                 clearance: mm(0.2),
                 left_hand: false,
+                profile: Default::default(),
             }
         });
         for (pitch, length) in [(1.5, 6.), (2., 9.)] {
@@ -146,6 +148,77 @@ fn threaded_rod_and_cutter() {
         invalid(&plan, "pitch", mm(0.));
         invalid(&plan, "length", mm(-1.));
     }
+}
+
+#[test]
+fn thread_profile_drives_flats_depth_and_ends() {
+    let plan = model(PlannedMechanical::ThreadCutter {
+        on: PlannedPlane::xy(),
+        diameter: mm(12.),
+        pitch: mm(3.),
+        length: var("length"),
+        clearance: mm(0.2),
+        left_hand: false,
+        profile: PlannedThreadProfile {
+            crest: var("relief") / var("rise"),
+            root: num(0.3),
+            depth: Some(var("module")),
+            lead_in: false,
+        },
+    });
+    for name in ["relief", "rise", "module"] {
+        assert_eq!(plan.affected_by(&key(name)).unwrap().features.len(), 1);
+    }
+    let plan = plan
+        .with_parameter_renamed(&key("module"), &key("ridge"))
+        .unwrap();
+    for (rise, ridge) in [(1., 1.), (0.5, 1.4)] {
+        let edited = plan
+            .with_parameter(&key("rise"), mm(rise))
+            .unwrap()
+            .with_parameter(&key("ridge"), mm(ridge))
+            .unwrap();
+        let direct = k::thread_cutter(
+            k::ThreadSize {
+                diameter: 12.,
+                pitch: 3.,
+                length: 6.,
+                clearance: 0.2,
+            },
+            &k::ThreadOptions {
+                crest: 0.2 / rise,
+                root: 0.3,
+                depth: Some(ridge),
+                lead_in: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        compare(&edited, direct);
+    }
+    invalid(&plan, "ridge", mm(0.));
+    invalid(&plan, "rise", mm(0.1));
+    let flats = plan
+        .with_parameter(&key("rise"), mm(0.25))
+        .unwrap()
+        .rebuild();
+    assert!(matches!(flats, Err(RebuildError::Mechanical { .. })));
+}
+
+#[test]
+fn floor_gives_whole_numbers_of_plain_numbers_only() {
+    let p = Parameters::new(vec![(key("span"), mm(0.3)), (key("step"), mm(0.1))]).unwrap();
+    let ratio = || var("span") / var("step");
+    let value = |f: Formula| p.value_of(&f).unwrap().value;
+    assert_eq!(value(ratio().floor()), 2.);
+    assert_eq!(value(ratio().ceil()), 3.);
+    assert_eq!(value((-ratio()).floor()), -3.);
+    assert_eq!(value((-ratio()).ceil()), -2.);
+    assert_eq!(p.integer(&ratio().floor(), 1..=8), Ok(2));
+    assert!(matches!(
+        p.value_of(&var("span").floor()),
+        Err(FormulaError::Math { .. })
+    ));
 }
 
 fn gear(internal: bool) -> ParametricModel {

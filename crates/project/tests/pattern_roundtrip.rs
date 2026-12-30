@@ -167,6 +167,16 @@ fn layout_and_operand_equations_survive() {
             PatternOp::Join(Operand::Construction(Box::new(tool.clone()))),
         ));
     }
+    let ring = PatternLayout::Ring {
+        count: count.clone(),
+        radius: Formula::mm(3.),
+        start_angle: Formula::degrees(10.),
+        step_angle: Formula::degrees(360.) / count.clone(),
+    };
+    reopen(&project(
+        ring,
+        PatternOp::Join(Operand::Construction(Box::new(tool))),
+    ));
 }
 
 #[test]

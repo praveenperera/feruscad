@@ -100,7 +100,7 @@ A role has to match its folder. The other roles are `ledger`, `verifications`, `
 ```
 
 A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds and kelvin, with the exponents of its unit such as
-`"length": 1`. The operators are `plus`, `minus`, `times`, `over`, `minimum`, `maximum`, `negative`, `absolute`, `squared`, `sin`, `cos`, `tan`, `sqrt` and `positive_length`.
+`"length": 1`. The operators are `plus`, `minus`, `times`, `over`, `minimum`, `maximum`, `negative`, `absolute`, `squared`, `sin`, `cos`, `tan`, `sqrt`, `floor` and `positive_length`.
 The three trigonometric operations take an angle and return a number. A square root takes a
 nonnegative value with even unit exponents and halves each exponent. For example, the
 square root of an area is a length, and the square root of a squared angle is an angle.
@@ -117,6 +117,7 @@ of a finite cut or an explicit through cut. Requirements can also measure the fi
 An `axial` plane stores the origin and a vector normal for a cylinder between two points.
 Pad and prism heights are signed. The start cap stays on the sketch plane. A negative
 height puts the end cap on the opposite side of the plane from its normal.
+The unary `floor` operation takes a plain number and returns the next whole number at or below it.
 The unary `positive_length` operation preserves a length and rejects zero or negative values.
 Box and cylinder heights use it for both stock and Boolean tools.
 
@@ -124,6 +125,11 @@ A round pocket can store its depth as `{"drill": null}` for a hole through the e
 axis, or `{"drill": <formula>}` for a blind hole. The sketch must contain one circle.
 The drill points against the support normal. The through drill can start anywhere on
 the axis. A blind drill must enter the stock at the mouth, even after a change in pad direction.
+
+A `threaded_rod` or `thread_cutter` with other flats, depth or ends than an ISO thread has a `profile`:
+`{"crest": <formula>, "root": <formula>, "depth": <formula>, "lead_in": false}`. The flats are shares of
+the pitch. Without a `depth` the flanks meet at 60 degrees. A thread without a `profile` has a
+crest of 0.125, a root of 0.25 and a lead-in at both ends.
 
 A drill with a head is `{"headed_drill": {"depth": ..., "head": ...}}`. The depth is `null` or a
 formula as above, and has to be there. The head is one of these:

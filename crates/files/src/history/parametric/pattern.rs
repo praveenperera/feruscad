@@ -74,6 +74,17 @@ pub enum PatternLayout {
         /// Increment, defaulting to one turn divided by count.
         step_angle: Option<Formula>,
     },
+    /// Shifts from the center of a circle in the XY plane onto it. The copies do not turn.
+    Ring {
+        /// Number of copies.
+        count: Formula,
+        /// Radius of the circle.
+        radius: Formula,
+        /// Angle of the first copy, counterclockwise from X.
+        start_angle: Formula,
+        /// Increment.
+        step_angle: Formula,
+    },
 }
 
 impl ParametricModel {
@@ -170,6 +181,12 @@ impl PatternLayout {
                 all.extend(axis.formulas_mut());
                 all.extend(step_angle);
             }
+            PatternLayout::Ring {
+                count,
+                radius,
+                start_angle,
+                step_angle,
+            } => all.extend([count, radius, start_angle, step_angle]),
         }
         all
     }
@@ -213,6 +230,17 @@ impl PatternLayout {
                 all.push(Sized::angle("start_angle", start_angle));
                 all.extend(step_angle.iter().map(|f| Sized::angle("step_angle", f)));
             }
+            PatternLayout::Ring {
+                count,
+                radius,
+                start_angle,
+                step_angle,
+            } => all.extend([
+                number("count", count),
+                Sized::length("radius", radius),
+                Sized::angle("start_angle", start_angle),
+                Sized::angle("step_angle", step_angle),
+            ]),
         }
         all
     }
@@ -266,9 +294,9 @@ impl PatternLayout {
     pub(in super::super) fn counts(&self, p: &Parameters) -> Result<(i32, i32), FormulaError> {
         let max = MAX_PATTERN_INSTANCES as i32;
         match self {
-            Self::Linear { count, .. } | Self::Circular { count, .. } => {
-                Ok((p.integer(count, 1..=max)?, 1))
-            }
+            Self::Linear { count, .. }
+            | Self::Circular { count, .. }
+            | Self::Ring { count, .. } => Ok((p.integer(count, 1..=max)?, 1)),
             Self::Grid { cols, rows, .. } => {
                 let cols = p.integer(cols, 1..=max)?;
                 Ok((cols, p.integer(rows, 1..=max / cols)?))
@@ -341,6 +369,19 @@ impl PatternLayout {
                     .unwrap_or(360. / f64::from(count));
                 for i in 0..count {
                     maps.push(Affine::turn(start + f64::from(i) * delta, axis));
+                }
+            }
+            Self::Ring {
+                radius,
+                start_angle,
+                step_angle,
+                ..
+            } => {
+                let (radius, start, step) =
+                    (length(radius)?, angle(start_angle)?, angle(step_angle)?);
+                for i in 0..count {
+                    let outward = Affine::turn_z(start + f64::from(i) * step).x;
+                    maps.push(Affine::shift(outward * radius));
                 }
             }
         }

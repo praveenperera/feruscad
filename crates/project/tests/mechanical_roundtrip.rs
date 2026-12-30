@@ -29,6 +29,7 @@ fn project() -> Project {
         length: length(),
         clearance: mm(0.2),
         left_hand: true,
+        profile: Default::default(),
     };
     let features = [
         (
@@ -40,9 +41,27 @@ fn project() -> Project {
                 length: length(),
                 clearance: mm(0.2),
                 left_hand: true,
+                profile: Default::default(),
             },
         ),
         ("tool", cutter.clone()),
+        (
+            "screw",
+            ThreadedRod {
+                on: on(),
+                diameter: mm(16.),
+                pitch: mm(4.),
+                length: length() * 2.,
+                clearance: mm(0.3),
+                left_hand: false,
+                profile: PlannedThreadProfile {
+                    crest: num(0.18),
+                    root: (length() / mm(4.)).floor() * num(0.2),
+                    depth: Some(length() / num(5.)),
+                    lead_in: false,
+                },
+            },
+        ),
         (
             "pinion",
             ExternalGear {
@@ -199,6 +218,15 @@ fn reopen_edit_and_rebuild_every_body() {
             body.name
         );
     }
+}
+
+#[test]
+fn only_custom_threads_store_a_profile() {
+    let bytes = save_project_bytes(&project()).unwrap().bytes;
+    let model = String::from_utf8(unzipped(&bytes)["model.json"].clone()).unwrap();
+    assert_eq!(model.matches("\"left_hand\"").count(), 4);
+    assert_eq!(model.matches("\"profile\"").count(), 1);
+    assert_eq!(model.matches("\"floor\"").count(), 1);
 }
 
 #[test]

@@ -1040,10 +1040,17 @@ fn gears_threads_and_hardware_need_mechanical_parameters() {
         "gear(",
         "gear(teeth: 18, module: 2mm, backlash: 0.15mm, thickness: 10mm, bore: 6mm, shift: 0.2)?.solid()",
     );
-    shape_gap(
-        9,
-        "threaded_rod(",
-        "threaded_rod(diameter: 8mm, pitch: 1.25mm, length: 10mm, clearance: 0.1mm, lead_in: true)?",
+    features(
+        r#"//! Threads with their own profile
+/// Thread pitch
+input pitch: Length = 2mm in 1.5mm..=3mm
+fn build() -> Result<Design> {
+    let rod = threaded_rod(diameter: 12mm, pitch, length: 10mm, clearance: 0.1mm, crest: 0.2, root: 0.3, depth: pitch / 3, lead_in: true)?
+    let cutter = thread_cutter(diameter: 12mm, pitch, length: 10mm, clearance: 0.1mm, crest: 0.2, root: 0.3, depth: pitch / 3, lead_in: false)?
+    design(parts: [part("rod", rod)?, part("cutter", cutter)?])
+}"#,
+        "pitch",
+        2.5,
     );
     shape_gap(9, "bolt(", "bolt(.M6, 16mm)?.solid()?");
 }

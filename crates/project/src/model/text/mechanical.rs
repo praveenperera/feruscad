@@ -1,36 +1,82 @@
 //! Mechanical features use the same plane and formula encodings as pads.
 
-use feruscad_files::parametric::{PlannedMechanical, PlannedPrintSettings, PlannedSupports};
+use feruscad_files::parametric::{
+    PlannedMechanical, PlannedPrintSettings, PlannedSupports, PlannedThreadProfile,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{FormulaText, PlaneText, Read, Written};
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ThreadProfileText {
+    crest: FormulaText,
+    root: FormulaText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    depth: Option<FormulaText>,
+    lead_in: bool,
+}
+
+impl ThreadProfileText {
+    fn of(own: &PlannedThreadProfile) -> Written<Option<Self>> {
+        if *own == PlannedThreadProfile::default() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            crest: FormulaText::of(&own.crest)?,
+            root: FormulaText::of(&own.root)?,
+            depth: own.depth.as_ref().map(FormulaText::of).transpose()?,
+            lead_in: own.lead_in,
+        }))
+    }
+
+    fn profile(text: Option<Self>) -> Read<PlannedThreadProfile> {
+        let Some(own) = text else {
+            return Ok(PlannedThreadProfile::default());
+        };
+        Ok(PlannedThreadProfile {
+            crest: own.crest.formula()?,
+            root: own.root.formula()?,
+            depth: own.depth.as_ref().map(FormulaText::formula).transpose()?,
+            lead_in: own.lead_in,
+        })
+    }
+}
+
 // One list of fields for both directions, with no defaults for missing dimensions.
 macro_rules! mechanical_text {
-    ($($kind:ident { $($field:ident),+ $(; $flag:ident)? })+) => {
+    ($($kind:ident { $($field:ident),+ $(; $flag:ident, $profile:ident)? })+) => {
         #[derive(Debug, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case", deny_unknown_fields)]
         pub(super) enum MechanicalText {
-            $($kind { on: PlaneText, $($field: FormulaText,)+ $($flag: bool,)? },)+
+            $($kind {
+                on: PlaneText,
+                $($field: FormulaText,)+
+                $(
+                    $flag: bool,
+                    #[serde(default, skip_serializing_if = "Option::is_none")]
+                    $profile: Option<ThreadProfileText>,
+                )?
+            },)+
         }
 
         impl MechanicalText {
             pub(super) fn of(own: &PlannedMechanical) -> Written<Self> {
                 Ok(match own {
-                    $(PlannedMechanical::$kind { on, $($field,)+ $($flag,)? } => Self::$kind {
+                    $(PlannedMechanical::$kind { on, $($field,)+ $($flag, $profile,)? } => Self::$kind {
                         on: PlaneText::of(on)?,
                         $($field: FormulaText::of($field)?,)+
-                        $($flag: *$flag,)?
+                        $($flag: *$flag, $profile: ThreadProfileText::of($profile)?,)?
                     },)+
                 })
             }
 
             pub(super) fn mechanical(self) -> Read<PlannedMechanical> {
                 Ok(match self {
-                    $(Self::$kind { on, $($field,)+ $($flag,)? } => PlannedMechanical::$kind {
+                    $(Self::$kind { on, $($field,)+ $($flag, $profile,)? } => PlannedMechanical::$kind {
                         on: on.plane(None)?,
                         $($field: $field.formula()?,)+
-                        $($flag,)?
+                        $($flag, $profile: ThreadProfileText::profile($profile)?,)?
                     },)+
                 })
             }
@@ -39,8 +85,8 @@ macro_rules! mechanical_text {
 }
 
 mechanical_text! {
-    ThreadedRod { diameter, pitch, length, clearance; left_hand }
-    ThreadCutter { diameter, pitch, length, clearance; left_hand }
+    ThreadedRod { diameter, pitch, length, clearance; left_hand, profile }
+    ThreadCutter { diameter, pitch, length, clearance; left_hand, profile }
     ExternalGear { module, teeth, thickness, pressure_angle, clearance }
     InternalGear { module, teeth, thickness, rim, pressure_angle, clearance }
     Spring { wire_diameter, coil_diameter, turns, pitch }

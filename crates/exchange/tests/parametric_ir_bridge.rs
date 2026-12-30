@@ -264,6 +264,7 @@ fn thread() {
             length: mm(3.),
             clearance: mm(0.),
             left_hand: false,
+            profile: Default::default(),
         }),
         None,
         "mechanical",
@@ -279,6 +280,12 @@ fn mechanical_cutter_is_not_an_ordinary_hole() {
         length: mm(8.),
         clearance: mm(0.1),
         left_hand: false,
+        profile: PlannedThreadProfile {
+            crest: Formula::number(0.2),
+            root: Formula::number(0.2),
+            depth: Some(mm(1.)),
+            lead_in: false,
+        },
     };
     fixed(
         pad(circle(0., 0., 10.)),
@@ -364,6 +371,41 @@ fn print_settings_and_assembly_verdicts_do_not_follow_local_geometry() {
             assert!(file.transfers.iter().any(|t| t.item == name
                 && t.outcome == Outcome::Invalidated
                 && t.consequence.as_ref().unwrap().contains(detail)));
+        }
+    }
+}
+
+#[test]
+fn a_whole_number_never_becomes_a_native_constant() {
+    let mut input = parts(plate(), Some(drill(PlannedDrillHead::Plain)));
+    input.parameters = Parameters::new(vec![
+        (key("span"), mm(6.5)),
+        (
+            key("thickness"),
+            (Formula::of(&key("span")) / mm(1.)).floor() * mm(1.),
+        ),
+    ])
+    .unwrap();
+    let built = model(input).rebuild().unwrap();
+    assert_eq!(built.parts()[0].bounds().high.z, 6.);
+    for &(writer, format) in WRITERS {
+        let strict = export_parametric(&built, &key("part"), writer, HistoryMode::Strict);
+        let Err(ParametricExportError::StrictHistoryRefused { reasons, .. }) = strict else {
+            panic!("{writer:?} wrote a whole number that nothing drives")
+        };
+        if writer == Writer::Step {
+            loss(&reasons, "step_fixed_brep");
+        } else {
+            assert!(
+                reasons.iter().any(|t| t
+                    .consequence
+                    .as_deref()
+                    .is_some_and(|why| why.contains("floor"))),
+                "{writer:?}: {reasons:?}"
+            );
+        }
+        if let Some(file) = export_fixed(&built, (writer, format)) {
+            assert_ne!(file.editability, Editability::EditableHistory);
         }
     }
 }

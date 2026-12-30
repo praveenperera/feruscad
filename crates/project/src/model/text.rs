@@ -298,6 +298,12 @@ enum LayoutText {
         start_angle: FormulaText,
         step_angle: Option<FormulaText>,
     },
+    Ring {
+        count: FormulaText,
+        radius: FormulaText,
+        start_angle: FormulaText,
+        step_angle: FormulaText,
+    },
 }
 
 impl LayoutText {
@@ -340,6 +346,17 @@ impl LayoutText {
                 start_angle: FormulaText::of(start_angle)?,
                 step_angle: step_angle.as_ref().map(FormulaText::of).transpose()?,
             },
+            PatternLayout::Ring {
+                count,
+                radius,
+                start_angle,
+                step_angle,
+            } => Self::Ring {
+                count: FormulaText::of(count)?,
+                radius: FormulaText::of(radius)?,
+                start_angle: FormulaText::of(start_angle)?,
+                step_angle: FormulaText::of(step_angle)?,
+            },
         })
     }
 
@@ -381,6 +398,17 @@ impl LayoutText {
                 axis: axis.direction()?,
                 start_angle: start_angle.formula()?,
                 step_angle: step_angle.map(|f| f.formula()).transpose()?,
+            },
+            Self::Ring {
+                count,
+                radius,
+                start_angle,
+                step_angle,
+            } => PatternLayout::Ring {
+                count: count.formula()?,
+                radius: radius.formula()?,
+                start_angle: start_angle.formula()?,
+                step_angle: step_angle.formula()?,
             },
         })
     }

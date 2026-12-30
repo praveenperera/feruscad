@@ -52,7 +52,9 @@ pub use intent::{
     Check, Checker, Limit, Measurement, PlannedInsertStep, PlannedRequirement, Purpose, Status,
 };
 pub use key::{Key, KeyError};
-pub use mechanical::{PlannedFilament, PlannedMechanical, PlannedPrintSettings, PlannedSupports};
+pub use mechanical::{
+    PlannedFilament, PlannedMechanical, PlannedPrintSettings, PlannedSupports, PlannedThreadProfile,
+};
 pub(crate) use output::ConstructionScope;
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use profiles2d::{PlannedCornerJoin, PlannedProfile2d, PlannedSegment2d, ProfileBoolOp};

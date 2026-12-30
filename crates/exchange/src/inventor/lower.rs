@@ -114,6 +114,7 @@ impl<'a> Sizes<'a> {
             | FormulaExpr::Tan(_)
             | FormulaExpr::Sqrt(_) => bail!("trigonometry and square roots are unsupported"),
             FormulaExpr::Absolute(_) => bail!("absolute value has no Inventor binding"),
+            FormulaExpr::Floor(_) => bail!("floor has no Inventor binding"),
         })
     }
 

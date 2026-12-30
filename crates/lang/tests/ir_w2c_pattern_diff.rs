@@ -257,7 +257,7 @@ fn flanged_hub() {
     let case = Case::new(include_str!("../../../models/ladder/flanged-hub.fcad"));
     assert!(matches!(
         *case.patterns()[0].layout,
-        PatternLayout::Circular { .. }
+        PatternLayout::Ring { .. }
     ));
     for n in 3..=8 {
         case.compare(&[("screws", n.into())]);

@@ -103,6 +103,15 @@ For example, a separate `verify()?` can reject a design even if the returned
 design has no requirements. Put the requirements on the design you return
 to keep them in the model.
 
+`floor` and `ceil` of a number that follows from inputs stay editable, so an input can drive the
+count of a pattern, as in `let count = floor(width / spacing)`. The input ranges have to keep the
+count from 1 to 256. The number itself must come from arithmetic, `sqrt` and trigonometry. Capture
+reports a loss for `round` of such a number. It also reports a loss for all three of `hypot` or of a
+measured volume or distance. There the last digit can differ, and with it the whole number.
+
+A thread keeps its `crest`, `root`, `depth`, `hand` and `lead_in`. The first three can follow from
+inputs. Capture reports a loss if an input can change `lead_in` or `hand`.
+
 Quantity inputs, ranges, arithmetic, scalar
 comparisons joined by `&&`, simple bounds, box gaps and rectangular prism volumes
 remain editable. Use `Formula::view()` to read the expression tree without evaluating it.

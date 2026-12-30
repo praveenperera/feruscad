@@ -546,6 +546,8 @@ impl Lower<'_> {
                             | "box"
                             | "cone"
                             | "cylinder"
+                            | "sphere"
+                            | "polar"
                             | "circle"
                             | "polygon"
                             | "rectangle"
@@ -793,7 +795,7 @@ impl Lower<'_> {
             ));
         }
         let slot = match shape.call() {
-            "moved" | "circle" => 1,
+            "moved" | "circle" | "sphere" => 1,
             "cylinder" | "rectangle" => 2,
             "box" | "rounded_rectangle" | "cone" => 3,
             _ => return None,
@@ -809,28 +811,23 @@ impl Lower<'_> {
         } else {
             at.items()?
         };
-        // A cylinder about Z is invariant under rotation about its own
-        // axis. Never apply this shortcut to an oriented profile.
-        if shape.call() == "cylinder"
+        if tool.call() != "extrude"
             && inner.is_none()
+            && let [across, up, z] = coords
             && let (Kind::Wave(false, x, Some(r)), Kind::Wave(true, y, Some(s))) =
-                (&coords[0].kind, &coords[1].kind)
+                (&across.kind, &up.kind)
             && x == y
             && r == s
         {
-            let base = self.point(
-                at.span,
-                vec![r.clone(), Formula::mm(0.), coords[2].length()?],
-            );
+            let base = self.point(at.span, vec![Formula::mm(0.), Formula::mm(0.), z.length()?]);
             let seed = self.replace_arg(shape, slot, base)?;
             return Some((
                 seed,
-                PatternLayout::Circular {
+                PatternLayout::Ring {
                     count,
-                    origin: zero(),
-                    axis: PlannedDirection::Cardinal(CardinalAxis::PosZ),
+                    radius: r.clone(),
                     start_angle: x.base.clone(),
-                    step_angle: Some(x.delta[0].clone()?),
+                    step_angle: x.delta[0].clone()?,
                 },
             ));
         }

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{
@@ -49,6 +49,10 @@ pub(super) struct Expansion {
     pub(super) arms: Vec<(super::Key, Vec<String>)>,
     /// What the current expression read that a switch decided
     pub(super) operands: Vec<Value>,
+    // An SDK call can round differently than its formula. A floor turns that
+    // into another whole number, so it must not follow from such a value.
+    measured: bool,
+    measured_names: BTreeSet<Span>,
 }
 
 /// The work for the selected values, and for the others that they are compared with. A selection
@@ -82,6 +86,33 @@ impl Expansion {
                 conditions,
             },
         );
+    }
+
+    pub(super) fn measure(&mut self) {
+        self.measured = true;
+    }
+
+    pub(super) fn read(&mut self, name: Span) {
+        self.measured |= self.measured_names.contains(&name);
+    }
+
+    fn record(&mut self, name: Span, measured: bool) {
+        if measured {
+            self.measured_names.insert(name);
+        } else {
+            self.measured_names.remove(&name);
+        }
+    }
+
+    pub(super) fn record_target(&mut self, target: &Target, measured: bool) {
+        match target {
+            Target::Name(name) => self.record(name.span, measured),
+            Target::Parts(names, _) => {
+                for name in names {
+                    self.record(name.span, measured);
+                }
+            }
+        }
     }
 
     pub(super) fn visit(&mut self) -> bool {
@@ -173,7 +204,8 @@ pub(super) fn fits(formula: &Formula) -> bool {
             | FormulaExpr::Cos(x)
             | FormulaExpr::Tan(x)
             | FormulaExpr::PositiveLength(x)
-            | FormulaExpr::Sqrt(x) => visit(x, remaining, depth - 1),
+            | FormulaExpr::Sqrt(x)
+            | FormulaExpr::Floor(x) => visit(x, remaining, depth - 1),
         }
     }
     visit(formula.view(), &mut 4096, 128)
@@ -335,14 +367,35 @@ impl Lower<'_> {
 
     pub(super) fn polar(&mut self, node: &Node) -> Option<Value> {
         let r = node.arg(0)?.length()?;
+        if let Kind::Affine(angle) = &node.arg(1)?.kind {
+            let point = [false, true]
+                .map(|sin| self.node(node.span, Kind::Wave(sin, angle.clone(), Some(r.clone()))));
+            return Some(self.node(node.span, Kind::Items(point.into())));
+        }
         let a = node.arg(1)?.scalar()?;
         let x = self.node(node.span, Kind::Scalar(r.clone() * a.clone().cos()));
         let y = self.node(node.span, Kind::Scalar(r * a.sin()));
         Some(self.node(node.span, Kind::Items(vec![x, y])))
     }
 
+    /// The value, and whether an SDK measurement went into it
+    pub(super) fn measured(&mut self, expr: &Expr) -> (Value, bool) {
+        let before = std::mem::take(&mut self.expansion.measured);
+        let value = self.expr(expr);
+        let own = std::mem::replace(&mut self.expansion.measured, before);
+        self.expansion.measured |= own;
+        (value, own)
+    }
+
+    fn whole(&self, formula: Formula) -> Kind {
+        match self.whole_range(&formula) {
+            Some(range) => Kind::Integer(formula, super::Bounds::new(range)),
+            None => Kind::Scalar(formula),
+        }
+    }
+
     pub(super) fn builtin(&mut self, name: &str, args: &[&Expr]) -> Option<Kind> {
-        let a = self.expr(args.first()?);
+        let (a, measured) = self.measured(args.first()?);
         if let Some(kind) = super::pattern::builtin(name, &a) {
             return Some(kind);
         }
@@ -407,9 +460,12 @@ impl Lower<'_> {
                 Kind::Scalar(a.scalar()? / Formula::degrees(1.) * (std::f64::consts::PI / 180.))
             }
             "cubed" => Kind::Scalar(a.scalar()?.squared() * a.scalar()?),
-            "hypot" => Kind::Scalar(
-                (a.scalar()?.squared() + self.expr(args.get(1)?).scalar()?.squared()).sqrt(),
-            ),
+            "hypot" => {
+                self.expansion.measure();
+                Kind::Scalar(
+                    (a.scalar()?.squared() + self.expr(args.get(1)?).scalar()?.squared()).sqrt(),
+                )
+            }
             "clamp" => {
                 let low = self.expr(args.get(1)?);
                 let high = self.expr(args.get(2)?);
@@ -429,6 +485,15 @@ impl Lower<'_> {
                     Kind::Integer(f, bounds) => Kind::Integer(f.clone(), bounds.clone()),
                     _ => unreachable!(),
                 });
+            }
+            "floor" | "ceil" | "round" if measured => return None,
+            "floor" | "ceil" if self.constants().value_of(&a.scalar()?).is_err() => {
+                let number = a.scalar()?;
+                self.whole(if name == "floor" {
+                    number.floor()
+                } else {
+                    number.ceil()
+                })
             }
             "asin" | "acos" | "atan" | "atan2" | "exp" | "ln" | "pow" | "floor" | "ceil"
             | "round" => {
@@ -490,11 +555,12 @@ impl Lower<'_> {
         }
         let mut frame = Frame::new(caller);
         for (param, expr) in helper.parameters.iter().zip(args) {
-            let value = self.expr(expr);
+            let (value, measured) = self.measured(expr);
             if matches!(value.kind, Kind::Unknown) {
                 return None;
             }
             value.calls(&mut self.calls, &self.active);
+            self.expansion.record(param.name.span, measured);
             frame.locals.insert(param.name.span, value);
         }
         self.expansion.helpers.push(helper.name.span);
@@ -531,12 +597,13 @@ impl Lower<'_> {
             let Statement::Let(binding) = stmt else {
                 return None;
             };
-            let value = self.expr(&binding.value);
+            let (value, measured) = self.measured(&binding.value);
             if matches!(value.kind, Kind::Unknown) {
                 return None;
             }
             value.calls(&mut self.calls, &self.active);
             let value = self.spread(&binding.target, value)?;
+            self.expansion.record_target(&binding.target, measured);
             bind(self.expansion.frames.last_mut()?, &binding.target, value)?;
         }
         Some(())
@@ -605,7 +672,8 @@ impl Lower<'_> {
                     .collect()
             }
             Series::List(expr) => {
-                let list = self.expr(expr);
+                let (list, measured) = self.measured(expr);
+                self.expansion.record_target(&step.target, measured);
                 list.calls(&mut self.calls, &self.active);
                 rounds.extend(list.chosen_by.iter().cloned());
                 list.items()?.to_vec()
@@ -615,7 +683,12 @@ impl Lower<'_> {
             return None;
         }
         self.expansion.rounds += values.len();
-        let mut state = step.state.as_ref().map(|(_, init)| self.expr(init));
+        let mut state = None;
+        if let Some((name, init)) = &step.state {
+            let (value, measured) = self.measured(init);
+            self.expansion.record(name.span, measured);
+            state = Some(value);
+        }
         if let Some(initial) = &state {
             if matches!(initial.kind, Kind::Unknown) {
                 return None;
@@ -658,6 +731,10 @@ impl Lower<'_> {
             let result = self.decided(result, &round);
             if state.is_some() {
                 result.calls(&mut self.calls, &self.active);
+                if let Some((name, _)) = &step.state {
+                    let measured = self.expansion.measured;
+                    self.expansion.record(name.span, measured);
+                }
                 state = Some(result);
             } else {
                 items.push(result);

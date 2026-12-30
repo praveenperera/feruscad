@@ -61,6 +61,8 @@ pub enum FormulaExpr {
     PositiveLength(Box<FormulaExpr>),
     /// Sqrt of the operand
     Sqrt(Box<FormulaExpr>),
+    /// The next whole number at or below a plain number
+    Floor(Box<FormulaExpr>),
     /// The left operand, operation and right operand in that order
     Both(Box<FormulaExpr>, FormulaOp, Box<FormulaExpr>),
 }
@@ -288,6 +290,16 @@ impl Formula {
         Self(FormulaExpr::Sqrt(Box::new(self.0)))
     }
 
+    /// The next whole number at or below this plain number, such as how many beads fit
+    pub fn floor(self) -> Self {
+        Self(FormulaExpr::Floor(Box::new(self.0)))
+    }
+
+    /// The next whole number at or above this plain number
+    pub fn ceil(self) -> Self {
+        -(-self).floor()
+    }
+
     /// The smaller of two like quantities
     pub fn min(self, other: Self) -> Self {
         self.with(FormulaOp::Minimum, other)
@@ -343,7 +355,8 @@ impl FormulaExpr {
             | Self::Absolute(e)
             | Self::Squared(e)
             | Self::Sin(e)
-            | Self::Cos(e) => e.total(),
+            | Self::Cos(e)
+            | Self::Floor(e) => e.total(),
             Self::PositiveLength(_) | Self::Sqrt(_) | Self::Tan(_) => false,
             Self::Both(a, FormulaOp::Over, b) => {
                 a.total()
@@ -412,7 +425,8 @@ impl FormulaExpr {
             | Self::Cos(of)
             | Self::Tan(of)
             | Self::PositiveLength(of)
-            | Self::Sqrt(of) => of.collect(found),
+            | Self::Sqrt(of)
+            | Self::Floor(of) => of.collect(found),
             Self::Both(a, _, b) => {
                 a.collect(found);
                 b.collect(found);
@@ -432,6 +446,7 @@ impl FormulaExpr {
             Self::Tan(of) => Self::Tan(boxed(of)),
             Self::PositiveLength(of) => Self::PositiveLength(boxed(of)),
             Self::Sqrt(of) => Self::Sqrt(boxed(of)),
+            Self::Floor(of) => Self::Floor(boxed(of)),
             Self::Squared(of) => Self::Squared(boxed(of)),
             Self::Both(a, sign, b) => Self::Both(boxed(a), *sign, boxed(b)),
         }
@@ -477,6 +492,14 @@ impl FormulaExpr {
                     largest / root
                 };
                 Ok(Worked::new(Quantity::new(root, dimension), scale))
+            }
+            Self::Floor(of) => {
+                let number = of
+                    .worked(known)?
+                    .value
+                    .expect(Dimension::NONE)
+                    .map_err(|e| refused(e.into()))?;
+                Ok(Worked::new(Quantity::number(number.floor()), 0.))
             }
             Self::Sin(of) | Self::Cos(of) | Self::Tan(of) => {
                 let Worked { value, largest } = of.worked(known)?;
@@ -609,6 +632,7 @@ impl FormulaExpr {
             | Self::Tan(_)
             | Self::PositiveLength(_)
             | Self::Sqrt(_)
+            | Self::Floor(_)
             | Self::Both(_, FormulaOp::Maximum | FormulaOp::Minimum, _) => 3,
         }
     }
@@ -631,6 +655,7 @@ impl fmt::Display for FormulaExpr {
             Self::Tan(of) => write!(f, "tan({of})"),
             Self::PositiveLength(of) => write!(f, "positive_length({of})"),
             Self::Sqrt(of) => write!(f, "sqrt({of})"),
+            Self::Floor(of) => write!(f, "floor({of})"),
             Self::Squared(of) => write!(f, "squared({of})"),
             Self::Absolute(of) => write!(f, "abs({of})"),
             Self::Negative(of) => {

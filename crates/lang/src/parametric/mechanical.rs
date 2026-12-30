@@ -2,6 +2,7 @@
 use super::{Kind, Lower, Node, sketch::is_zero};
 use feruscad_files::parametric::{
     Formula, PlannedMechanical, PlannedPart, PlannedPlane, PlannedPrintSettings, PlannedSupports,
+    PlannedThreadProfile,
 };
 
 impl Node {
@@ -12,7 +13,7 @@ impl Node {
     pub(super) fn mechanical(&self) -> Option<PlannedMechanical> {
         let on = PlannedPlane::xy();
         match self.call() {
-            "threaded_rod" | "thread_cutter" if !self.extra_except(4, 7) => {
+            "threaded_rod" | "thread_cutter" if !self.extra(9) => {
                 let diameter = self.arg(0)?.length()?;
                 let pitch = self.arg(1)?.length()?;
                 let length = self.arg(2)?.length()?;
@@ -22,6 +23,7 @@ impl Node {
                     Some("Left") => true,
                     _ => return None,
                 };
+                let profile = self.thread_profile()?;
                 Some(if self.call() == "threaded_rod" {
                     PlannedMechanical::ThreadedRod {
                         on,
@@ -30,6 +32,7 @@ impl Node {
                         length,
                         clearance,
                         left_hand,
+                        profile,
                     }
                 } else {
                     PlannedMechanical::ThreadCutter {
@@ -39,6 +42,7 @@ impl Node {
                         length,
                         clearance,
                         left_hand,
+                        profile,
                     }
                 })
             }
@@ -49,6 +53,23 @@ impl Node {
             },
             _ => None,
         }
+    }
+
+    fn thread_profile(&self) -> Option<PlannedThreadProfile> {
+        let mut profile = PlannedThreadProfile::default();
+        if let Some(crest) = self.arg(4) {
+            profile.crest = crest.scalar()?;
+        }
+        if let Some(root) = self.arg(5) {
+            profile.root = root.scalar()?;
+        }
+        if let Some(depth) = self.arg(6) {
+            profile.depth = Some(depth.length()?);
+        }
+        if let Some(lead_in) = self.arg(8) {
+            profile.lead_in = lead_in.truth()?;
+        }
+        Some(profile)
     }
 
     fn gear(&self) -> Option<PlannedMechanical> {

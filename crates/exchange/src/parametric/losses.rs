@@ -165,6 +165,7 @@ fn construction(body: &PlannedBody, target: ParametricTarget, losses: &mut Vec<T
                     PatternLayout::Linear { .. } => "linear_pattern",
                     PatternLayout::Grid { .. } => "grid_pattern",
                     PatternLayout::Circular { .. } => "circular_pattern",
+                    PatternLayout::Ring { .. } => "ring_pattern",
                 };
                 feature.kind("pattern", layout);
                 match &pattern.op {

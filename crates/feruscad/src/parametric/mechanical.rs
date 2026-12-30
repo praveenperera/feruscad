@@ -1,5 +1,6 @@
 use feruscad_files::parametric::{
     Formula, PlannedMechanical, PlannedPart, PlannedPlane, PlannedPrintSettings, PlannedSupports,
+    PlannedThreadProfile,
 };
 use feruscad_units::Length;
 
@@ -15,7 +16,7 @@ use crate::{
 pub(crate) enum Mechanical {
     Thread {
         sizes: [Dim<Length>; 4],
-        left_hand: bool,
+        options: ThreadOptions,
         cutter: bool,
     },
     Gear {
@@ -101,15 +102,10 @@ impl Solid {
         } else {
             Self::threaded_rod
         };
-        let solid = make(size, options)?;
-        // Keep the original omission for options the shared thread cannot represent.
-        if !matches!(solid.recipe().as_ref(), SolidRecipe::Mechanical(_)) {
-            return Ok(solid);
-        }
         Ok(
-            solid.with_recipe(SolidRecipe::Mechanical(Mechanical::Thread {
+            make(size, options)?.with_recipe(SolidRecipe::Mechanical(Mechanical::Thread {
                 sizes,
-                left_hand: options.hand == Hand::Left,
+                options: *options,
                 cutter,
             })),
         )
@@ -186,17 +182,9 @@ impl Solid {
         options: &ThreadOptions,
         cutter: bool,
     ) -> Self {
-        if *options
-            != (ThreadOptions {
-                hand: options.hand,
-                ..Default::default()
-            })
-        {
-            return self;
-        }
         self.with_recipe(SolidRecipe::Mechanical(Mechanical::Thread {
             sizes: [size.diameter, size.pitch, size.length, size.clearance].map(Dim::fixed),
-            left_hand: options.hand == Hand::Left,
+            options: *options,
             cutter,
         }))
     }
@@ -276,17 +264,41 @@ impl Mechanical {
         }
     }
 
+    fn thread_profile(
+        &self,
+        options: &ThreadOptions,
+        sizes: &mut Dimensions,
+    ) -> PlannedThreadProfile {
+        let usual = ThreadOptions {
+            hand: options.hand,
+            ..Default::default()
+        };
+        if *options == usual {
+            return PlannedThreadProfile::default();
+        }
+        PlannedThreadProfile {
+            crest: sizes.size(self, "crest", &Dim::fixed(options.crest)),
+            root: sizes.size(self, "root", &Dim::fixed(options.root)),
+            depth: options
+                .depth
+                .map(|depth| sizes.size(self, "depth", &Dim::fixed(depth))),
+            lead_in: options.lead_in,
+        }
+    }
+
     pub(super) fn lower(&self, on: PlannedPlane, sizes: &mut Dimensions) -> PlannedMechanical {
         match self {
             Self::Thread {
                 sizes: [diameter, pitch, length, clearance],
-                left_hand,
+                options,
                 cutter,
             } => {
                 let diameter = sizes.size(self, "diameter", diameter);
                 let pitch = sizes.size(self, "pitch", pitch);
                 let length = sizes.size(self, "length", length);
                 let clearance = sizes.size(self, "clearance", clearance);
+                let left_hand = options.hand == Hand::Left;
+                let profile = self.thread_profile(options, sizes);
                 if *cutter {
                     PlannedMechanical::ThreadCutter {
                         on,
@@ -294,7 +306,8 @@ impl Mechanical {
                         pitch,
                         length,
                         clearance,
-                        left_hand: *left_hand,
+                        left_hand,
+                        profile,
                     }
                 } else {
                     PlannedMechanical::ThreadedRod {
@@ -303,7 +316,8 @@ impl Mechanical {
                         pitch,
                         length,
                         clearance,
-                        left_hand: *left_hand,
+                        left_hand,
+                        profile,
                     }
                 }
             }

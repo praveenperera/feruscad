@@ -550,6 +550,7 @@ impl Compiler<'_> {
             }
             Expr::PositiveLength(_) => bail!("unsupported positive length constraint"),
             Expr::Absolute(_) => bail!("absolute value has no supported equation token"),
+            Expr::Floor(_) => bail!("floor has no supported equation token"),
             Expr::Squared(x) => Formula::from(self.term(x)?).then(Operator::Times, self.term(x)?),
             _ => self.term(e)?.into(),
         })

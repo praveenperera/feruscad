@@ -618,6 +618,7 @@ impl Translation<'_> {
             FormulaExpr::Cos(of) => self.lower_expr(of)?.through(Function::Cos),
             FormulaExpr::Tan(of) => self.lower_expr(of)?.through(Function::Tan),
             FormulaExpr::Sqrt(_) => bail!("square roots are unsupported"),
+            FormulaExpr::Floor(_) => bail!("floor is unsupported"),
             FormulaExpr::Absolute(_) | FormulaExpr::Squared(_) => {
                 bail!("unsupported absolute value or square");
             }

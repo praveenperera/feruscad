@@ -122,6 +122,37 @@ fn rod_cutter_and_tapped_block() {
 }
 
 #[test]
+fn custom_thread_profiles() {
+    for cutter in [false, true] {
+        exercise(
+            ["pitch", "crest", "root", "depth"],
+            [4.5, 0.18, 0.2, 1.2],
+            [5., 0.25, 0.1, 0.9],
+            |[pitch, crest, root, depth]| {
+                let size = ThreadSize {
+                    diameter: mm(14.),
+                    pitch: mm(pitch),
+                    length: mm(10.),
+                    clearance: mm(0.2),
+                };
+                let options = ThreadOptions {
+                    crest,
+                    root,
+                    depth: Some(mm(depth)),
+                    lead_in: false,
+                    ..Default::default()
+                };
+                if cutter {
+                    Solid::thread_cutter(size, &options)
+                } else {
+                    Solid::threaded_rod(size, &options)
+                }
+            },
+        );
+    }
+}
+
+#[test]
 fn spur_and_ring_gear() {
     for internal in [false, true] {
         let model = exercise(
@@ -273,16 +304,6 @@ fn off_and_automatic_brim_are_explicit() {
 
 #[test]
 fn unsupported_shapes_are_never_replayed_as_default_primitives() {
-    let size = ThreadSize {
-        diameter: mm(12.),
-        pitch: mm(2.),
-        length: mm(10.),
-        clearance: mm(0.2),
-    };
-    let options = ThreadOptions {
-        lead_in: !ThreadOptions::default().lead_in,
-        ..Default::default()
-    };
     let gear = Gear::external(&GearOptions::new(24, mm(1.), mm(0.)), mm(3.), Some(mm(4.))).unwrap();
     let mut spring = CompressionSpring::new(
         SpringWire::Round(mm(2.)),
@@ -292,8 +313,6 @@ fn unsupported_shapes_are_never_replayed_as_default_primitives() {
     );
     spring.hand = Hand::Left;
     for solid in [
-        Solid::threaded_rod(size, &options).unwrap(),
-        Solid::thread_cutter(size, &options).unwrap(),
         gear.solid().clone(),
         spring.wind().unwrap().solid().unwrap(),
     ] {

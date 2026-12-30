@@ -4,6 +4,7 @@ mod bounds;
 mod choices;
 mod expand;
 mod gears;
+mod interval;
 mod lattice;
 mod lists;
 mod mechanical;
@@ -32,8 +33,8 @@ use crate::diagnostic::Diagnostic;
 use crate::source::{Source, Span};
 use crate::syntax::{Block, Series};
 use feruscad_files::parametric::{
-    CardinalAxis, Check, Formula, FormulaError, IntentKind, ItemId, Key, KeyError, Limit,
-    Measurement, ModelError, ModelParts, Origin, Outcome, Parameters, ParametricModel,
+    CardinalAxis, Check, Formula, FormulaError, FormulaExpr, IntentKind, ItemId, Key, KeyError,
+    Limit, Measurement, ModelError, ModelParts, Origin, Outcome, Parameters, ParametricModel,
     PlannedDirection, PlannedRequirement, Purpose, Transfer,
 };
 
@@ -953,6 +954,7 @@ impl Lower<'_> {
         let kind = match &e.kind {
             ExprKind::Name(n) => {
                 if let Some(declaration) = self.syntax.declaration(n.span) {
+                    self.expansion.read(declaration);
                     if let Some(value) = self.expansion.local(declaration) {
                         return self.resolved_switch(value);
                     }
@@ -1165,6 +1167,9 @@ impl Lower<'_> {
                     } else {
                         name
                     };
+                    if !syntax.signature(e).is_some_and(|s| s.contains("(printer:")) {
+                        self.expansion.measure();
+                    }
                     Kind::Call(
                         name,
                         slots
@@ -1278,6 +1283,16 @@ impl Lower<'_> {
         }
     }
 
+    fn parameter(&mut self, mut k: Key, name: Span, value: Span, formula: Formula) -> Key {
+        let mut suffix = name.start;
+        while !self.parameter_names.insert(k.clone()) {
+            k = key(&format!("local_{suffix}"));
+            suffix += 1;
+        }
+        self.formulas.push((value, k.clone(), formula));
+        k
+    }
+
     fn bind(&mut self, b: &Binding) {
         let span = b.value.span;
         let name = match &b.target {
@@ -1289,7 +1304,8 @@ impl Lower<'_> {
                     Owner::Binding(span)
                 };
                 let previous = std::mem::replace(&mut self.active, owner.clone());
-                let value = self.expr(&b.value);
+                let (value, measured) = self.measured(&b.value);
+                self.expansion.record_target(&b.target, measured);
                 self.active = previous;
                 if let Some(items) = value.items().filter(|xs| {
                     xs.len() == names.len() && xs.iter().all(|x| !matches!(x.kind, Kind::Unknown))
@@ -1321,24 +1337,27 @@ impl Lower<'_> {
             Owner::Binding(span)
         };
         let previous = std::mem::replace(&mut self.active, owner.clone());
-        let mut v = self.expr(&b.value);
+        let (mut v, measured) = self.measured(&b.value);
+        self.expansion.record_target(&b.target, measured);
         self.active = previous;
         // an extent needs the finished solid, so it cannot be a parameter equation
         if let Some(table) = self.named_lookup(&b.value, name, &v) {
             v = table;
         } else if self.syntax.real(&b.value) && !matches!(v.kind, Kind::Extent(..)) {
-            if let (Ok(mut k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
-                let mut suffix = name.span.start;
-                while !self.parameter_names.insert(k.clone()) {
-                    k = key(&format!("local_{suffix}"));
-                    suffix += 1;
-                }
-                self.formulas.push((span, k.clone(), f));
+            if let (Ok(k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
+                let k = self.parameter(k, name.span, span, f);
                 let named = Node::synthetic(b.value.span, Kind::Scalar(Formula::of(&k)));
                 v = Rc::new(named.with_chosen_by(v.chosen_by.clone()));
             } else {
                 self.omitted(owner.clone(), IntentKind::Equations, span);
             }
+        } else if let Kind::Integer(f, range) = &v.kind
+            && !matches!(f.view(), FormulaExpr::Parameter(_))
+            && let Ok(k) = name.text.parse::<Key>()
+        {
+            let k = self.parameter(k, name.span, span, f.clone());
+            let named = self.node(b.value.span, Kind::Integer(Formula::of(&k), range.clone()));
+            v = self.decided(named, &v.chosen_by);
         } else if matches!(v.kind, Kind::Unknown) {
             self.omitted(owner.clone(), IntentKind::Features, span);
         }

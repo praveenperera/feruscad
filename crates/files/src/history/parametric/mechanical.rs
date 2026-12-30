@@ -184,6 +184,7 @@ enum Rule {
     Ratio,
     Turns,
     Pressure,
+    Share,
     Count(u8),
 }
 
@@ -215,6 +216,7 @@ impl Rule {
             Self::Length | Self::Turns => value > 0.,
             Self::NonnegativeLength | Self::Ratio => value >= 0.,
             Self::Pressure => value > 0. && value < 90.,
+            Self::Share => value > 0. && value < 1.,
             Self::Count(min) => {
                 value >= f64::from(min) && value.fract() == 0. && value < usize::MAX as f64
             }
@@ -269,23 +271,80 @@ impl PlannedPrintSettings {
     }
 }
 
+/// The shape of a thread ridge and of its ends
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedThreadProfile {
+    /// Flat at the crest, as a share of the pitch
+    pub crest: Formula,
+    /// Flat at the bottom of the groove, as a share of the pitch
+    pub root: Formula,
+    /// Height of the ridge. None gives the flanks of an ISO thread, which meet at 60 degrees
+    pub depth: Option<Formula>,
+    /// Slopes both ends by 45 degrees over the depth of the thread
+    pub lead_in: bool,
+}
+
+impl Default for PlannedThreadProfile {
+    fn default() -> Self {
+        let ThreadOptions {
+            crest,
+            root,
+            lead_in,
+            ..
+        } = ThreadOptions::default();
+        Self {
+            crest: Formula::number(crest),
+            root: Formula::number(root),
+            depth: None,
+            lead_in,
+        }
+    }
+}
+
+impl PlannedThreadProfile {
+    fn fields(&self) -> impl Iterator<Item = (Rule, &'static str, &Formula)> {
+        [
+            (Rule::Share, "crest", &self.crest),
+            (Rule::Share, "root", &self.root),
+        ]
+        .into_iter()
+        .chain(self.depth.iter().map(|f| (Rule::Length, "depth", f)))
+    }
+
+    fn sizes(&self) -> impl Iterator<Item = Sized<'_>> {
+        self.fields().map(|(rule, label, f)| rule.size(label, f))
+    }
+
+    fn formulas_mut(&mut self) -> impl Iterator<Item = &mut Formula> {
+        [&mut self.crest, &mut self.root]
+            .into_iter()
+            .chain(&mut self.depth)
+    }
+
+    fn check(&self, of: &str, p: &Parameters) -> Result<(), ModelError> {
+        self.fields()
+            .try_for_each(|(rule, label, f)| rule.check(of, label, f, p))
+    }
+}
+
 // Keep the dimension, range, dependency and rename traversals in sync.
 macro_rules! primitives {
-    ($(#[doc = $doc:literal] $kind:ident { $($field:ident: $rule:expr),+ $(; $flag:ident)? })+) => {
+    ($(#[doc = $doc:literal] $kind:ident { $($field:ident: $rule:expr),+ $(; $flag:ident, $profile:ident)? })+) => {
         /// A kernel solid built in local XY and placed on a datum plane.
         #[derive(Clone, Debug, PartialEq)]
         #[expect(missing_docs, reason = "field units are documented per primitive")]
         pub enum PlannedMechanical {
             $(#[doc = $doc]
-            $kind { on: PlannedPlane, $($field: Formula,)+ $($flag: bool,)? },)+
+            $kind { on: PlannedPlane, $($field: Formula,)+ $($flag: bool, $profile: PlannedThreadProfile,)? },)+
         }
 
         impl PlannedMechanical {
             pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
                 match self {
-                    $(Self::$kind { on, $($field,)+ .. } => {
+                    $(Self::$kind { on, $($field,)+ $($profile,)? .. } => {
                         let mut sizes = on.sizes();
                         $(sizes.push($rule.size(stringify!($field), $field));)+
+                        $(sizes.extend($profile.sizes());)?
                         sizes
                     })+
                 }
@@ -293,9 +352,10 @@ macro_rules! primitives {
 
             pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
                 match self {
-                    $(Self::$kind { on, $($field,)+ .. } => {
+                    $(Self::$kind { on, $($field,)+ $($profile,)? .. } => {
                         let mut all = on.formulas_mut();
                         all.extend([$($field,)+]);
+                        $(all.extend($profile.formulas_mut());)?
                         all
                     })+
                 }
@@ -303,8 +363,9 @@ macro_rules! primitives {
 
             pub(super) fn check(&self, of: &str, p: &Parameters) -> Result<(), ModelError> {
                 match self {
-                    $(Self::$kind { $($field,)+ .. } => {
+                    $(Self::$kind { $($field,)+ $($profile,)? .. } => {
                         $($rule.check(of, stringify!($field), $field, p)?;)+
+                        $($profile.check(of, p)?;)?
                     })+
                 }
                 Ok(())
@@ -320,9 +381,9 @@ macro_rules! primitives {
 use Rule::*;
 primitives! {
     /// ISO rod with nominal diameter, pitch, length and radial clearance in mm.
-    ThreadedRod { diameter: Length, pitch: Length, length: Length, clearance: NonnegativeLength; left_hand }
+    ThreadedRod { diameter: Length, pitch: Length, length: Length, clearance: NonnegativeLength; left_hand, profile }
     /// Matching hole cutter with the same dimensions as the rod.
-    ThreadCutter { diameter: Length, pitch: Length, length: Length, clearance: NonnegativeLength; left_hand }
+    ThreadCutter { diameter: Length, pitch: Length, length: Length, clearance: NonnegativeLength; left_hand, profile }
     /// Spur gear. Module and thickness in mm, angle in degrees, clearance in modules.
     ExternalGear { module: Length, teeth: Count(4), thickness: Length, pressure_angle: Pressure, clearance: Ratio }
     /// Ring gear with rim measured in mm outwards from the pitch circle.
@@ -401,6 +462,7 @@ impl PlannedMechanical {
                 length,
                 clearance,
                 left_hand,
+                profile,
                 ..
             }
             | Self::ThreadCutter {
@@ -409,6 +471,7 @@ impl PlannedMechanical {
                 length,
                 clearance,
                 left_hand,
+                profile,
                 ..
             } => {
                 let size = ThreadSize {
@@ -418,7 +481,11 @@ impl PlannedMechanical {
                     clearance: mm(clearance)?,
                 };
                 let options = ThreadOptions {
+                    crest: number(&profile.crest)?,
+                    root: number(&profile.root)?,
+                    depth: profile.depth.as_ref().map(mm).transpose()?,
                     hand: if *left_hand { Hand::Left } else { Hand::Right },
+                    lead_in: profile.lead_in,
                     ..Default::default()
                 };
                 let build = if matches!(self, Self::ThreadedRod { .. }) {

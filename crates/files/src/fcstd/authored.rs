@@ -37,6 +37,7 @@ fn expression(expr: &FormulaExpr, prefix: &str) -> Result<String, Reason> {
         FormulaExpr::Cos(e) => format!("cos({})", render(e)?),
         FormulaExpr::Tan(e) => format!("tan({})", render(e)?),
         FormulaExpr::Sqrt(e) => format!("sqrt({})", render(e)?),
+        FormulaExpr::Floor(e) => format!("floor({})", render(e)?),
         FormulaExpr::Squared(e) => format!("({} ^ 2)", render(e)?),
         FormulaExpr::Both(a, op, b) => {
             let (a, b) = (render(a)?, render(b)?);
@@ -310,7 +311,7 @@ fn feature(
                     PatternLayout::Grid { .. } => {
                         "grid pattern fixed because row and column dependencies cannot be bound"
                     }
-                    PatternLayout::Circular { .. } => {
+                    PatternLayout::Circular { .. } | PatternLayout::Ring { .. } => {
                         "circular pattern fixed because count and angular placement cannot be bound"
                     }
                 });
