@@ -8,6 +8,7 @@ mod base;
 mod catalog;
 mod graft;
 mod joint;
+mod layout;
 mod records;
 mod renumber;
 mod sizes;
@@ -26,8 +27,10 @@ use super::package::Package;
 use super::parameter::{self, Formula, Parameter};
 use super::segment::Segment;
 use super::tables::{Context, Identities, Need, Needs, Ordered, Owned, Table, Timeline};
+use base::Host;
 use catalog::{Catalog, Component, Node};
 use graft::Part;
+use layout::Design;
 use records::{Around, Occurrence, Placing, Use};
 use renumber::Shift;
 
@@ -78,6 +81,8 @@ fn change<T: Table, R>(
 /// The design that takes all parts
 struct Root {
     segment: Segment,
+    /// The records of the design that others lead to
+    host: Host,
     sizes: Collection,
     /// The sizes that all parts share. Parts can have sizes that only look the same
     shared: Vec<(u64, Parameter)>,
@@ -142,12 +147,13 @@ impl Root {
         taken: BTreeSet<String>,
     ) -> Result<(String, Self)> {
         let (path, mut segment) = Segment::of(package, "Design")?;
-        let clock = clock(&segment)?;
+        let host = Host::of(&Design::of(&segment)?)?;
+        let clock = clock(&segment, &host)?;
         let asset = asset(&segment)?;
-        base::empty(&mut segment, sizes)?;
+        base::empty(&mut segment, &host, sizes)?;
         let mut lists = names::collections(&segment)?;
         ensure!(lists.len() == 1, "{} components", lists.len());
-        let context = graft::context(&segment)?;
+        let context = graft::context(&Design::of(&segment)?, host.component)?;
         Ok((
             path,
             Self {
@@ -155,15 +161,16 @@ impl Root {
                 shared: parameter::all(&segment)?,
                 taken: Taken::new(&segment, taken)?,
                 segment,
+                host,
                 clock,
                 asset,
                 context,
                 timeline: Vec::new(),
-                ordered: vec![base::ORIGIN],
-                owned: vec![base::ORIGIN],
+                ordered: vec![host.origin],
+                owned: vec![host.origin],
                 needs: Vec::new(),
                 identities: Vec::new(),
-                origins: BTreeSet::from([base::ORIGIN]),
+                origins: BTreeSet::from([host.origin]),
                 placed: 0,
                 varied: 0,
             },
@@ -177,7 +184,7 @@ impl Root {
     /// What the records of a step of the design share
     fn around(&self) -> Around {
         Around {
-            owned: base::OWNED,
+            owned: self.host.tables.owned,
             clock: self.clock,
             asset: self.asset.clone(),
             context: self.context.clone(),
@@ -278,7 +285,7 @@ impl Root {
             steps: self.next_identity() - super::tables::FIRST_IDENTITY,
         };
         let [aggregate, children, origin] =
-            [base::COMPONENT, base::CHILDREN, base::ORIGIN].map(|id| by.record(id));
+            [part.host.component, part.host.children, part.host.origin].map(|id| by.record(id));
 
         let entry = catalog.reserve();
         let link = catalog.reserve_link();
@@ -297,7 +304,7 @@ impl Root {
         let number = catalog.instance(&part.act, instance, refs, &part.renamed)?;
 
         let around = self.around();
-        let order = self.count(base::CONTEXT, "DcCreateComponentMetaType")?;
+        let order = self.count(self.host.tables.context, "DcCreateComponentMetaType")?;
         let draft = records::created(
             &around,
             origin,
@@ -314,16 +321,16 @@ impl Root {
             own: placed,
             occupied,
             made: ends.made,
-            scene: base::SCENE,
-            number: self.count(base::CONTEXT, "DcPlaceComponentInstanceMetaType")?,
+            scene: self.host.scene,
+            number: self.count(self.host.tables.context, "DcPlaceComponentInstanceMetaType")?,
         };
         let draft = records::placed(&around, &first.at, placing, [created, origin], ends.beside)?;
         self.put(placed, records::PLACED, draft)?;
         self.origins.insert(origin);
-        self.beside(placed, &[base::ORIGIN, origin, placed], ends.beside)?;
+        self.beside(placed, &[self.host.origin, origin, placed], ends.beside)?;
         self.made_nothing(ends.made)?;
 
-        let (carrier, identity) = first_occurrence(&part.design)?;
+        let (carrier, identity) = first_occurrence(&part.design, part.host.occurrence)?;
         let identity = self.varied(&identity)?;
         let carrier = part.renamed.of(&carrier)?;
         self.occurrence(
@@ -338,22 +345,23 @@ impl Root {
                 carrier: &carrier,
                 identity: &identity,
                 instance: instance.own,
-                space: base::CHILDREN,
+                space: self.host.children,
             },
         )?;
         self.owned.extend([created, occupied, placed]);
         self.ordered.extend([occupied, created, origin, placed]);
         self.needs.extend([
             (origin, vec![(created, Need::Input)]),
-            (created, vec![(base::ORIGIN, Need::Origin)]),
+            (created, vec![(self.host.origin, Need::Origin)]),
             (
                 placed,
-                vec![(base::ORIGIN, Need::Origin), (origin, Need::Input)],
+                vec![(self.host.origin, Need::Origin), (origin, Need::Input)],
             ),
         ]);
         self.timeline.push(placed);
         self.placed = placed;
-        let context = part.renamed.of(&graft::context(&part.design)?)?;
+        let context = graft::context(&Design::of(&part.design)?, part.host.component)?;
+        let context = part.renamed.of(&context)?;
         let solids = part.graft(self, package, by)?;
         self.show(&solids, aggregate, occurrence)?;
         Ok((
@@ -384,33 +392,22 @@ impl Root {
 
     /// Ties an occurrence to the step that placed it
     fn occupy(&mut self, [id, time]: [u64; 2], occurrence: u64, placed: u64) -> Result<()> {
-        let draft = records::occupied(base::OWNED, occurrence, time, placed);
+        let draft = records::occupied(self.host.tables.owned, occurrence, time, placed);
         self.put(id, records::OCCUPIED, draft)?;
         self.put_item(time, &item::TIMES, item::owner_time(id, self.clock))
     }
 
     /// Lists a new component and its first occurrence, with its solids
     fn show(&mut self, solids: &[u64], aggregate: u64, occurrence: u64) -> Result<()> {
-        self.lengthen(base::SOLIDS, base::SOLID_LIST, solids)?;
-        self.lengthen(base::COMPONENTS, base::COMPONENT_LIST, &[aggregate])?;
-        // a count of the components beside the design itself stands before the list
-        let list = self.segment.get_mut(base::COMPONENTS)?;
-        let at = base::COMPONENT_COUNT;
-        let count = Reader::at(&list.body, at).u32()? + 1;
-        list.body[at..at + 4].copy_from_slice(&count.to_le_bytes());
+        base::lengthen(&mut self.segment, self.host.solids, solids)?;
+        base::lengthen(&mut self.segment, self.host.components, &[aggregate])?;
         self.stand(occurrence)
     }
 
     /// Lists a new occurrence
     fn stand(&mut self, occurrence: u64) -> Result<()> {
-        self.lengthen(base::CHILDREN, base::CHILD_LIST, &[occurrence])?;
-        self.lengthen(base::OCCURRENCES, base::OCCURRENCE_LIST, &[occurrence])
-    }
-
-    fn lengthen(&mut self, id: u64, at: usize, by: &[u64]) -> Result<()> {
-        let record = self.segment.get_mut(id)?;
-        let body = base::list_with(&record.body, at, |ids| ids.extend(by))?;
-        record.replace(body)
+        base::lengthen(&mut self.segment, self.host.children, &[occurrence])?;
+        base::lengthen(&mut self.segment, self.host.occurrences, &[occurrence])
     }
 
     /// Copies the first occurrence of a component to another place
@@ -449,7 +446,7 @@ impl Root {
         self.occurrence(
             occurrence,
             &Occurrence {
-                aggregate: added.by.record(base::COMPONENT),
+                aggregate: added.by.record(added.part.host.component),
                 is_grounded: false,
                 number: added.count,
                 copies: copy - 1,
@@ -458,7 +455,7 @@ impl Root {
                 carrier: &added.carrier,
                 identity: &identity,
                 instance: instance.own,
-                space: base::CHILDREN,
+                space: self.host.children,
             },
         )?;
         self.occupy([occupied, time], occurrence, pasted)?;
@@ -466,14 +463,14 @@ impl Root {
             own: pasted,
             occupied,
             made: ends.made,
-            scene: base::SCENE,
-            number: self.count(base::CONTEXT, "DcPasteInstanceMetaType")?,
+            scene: self.host.scene,
+            number: self.count(self.host.tables.context, "DcPasteInstanceMetaType")?,
         };
         let operands = [source[0], root[0]];
         let draft = records::pasted(&around, &at, placing, operands, ends.beside)?;
         self.put(pasted, records::PASTED, draft)?;
-        let origin = added.by.record(base::ORIGIN);
-        let of = [base::ORIGIN, origin, first.placed, pasted];
+        let origin = added.by.record(added.part.host.origin);
+        let of = [self.host.origin, origin, first.placed, pasted];
         self.beside(pasted, &of, ends.beside)?;
         self.made_nothing(ends.made)?;
         self.number(pasted);
@@ -482,7 +479,7 @@ impl Root {
         self.needs.push((
             pasted,
             vec![
-                (base::ORIGIN, Need::Origin),
+                (self.host.origin, Need::Origin),
                 (origin, Need::Input),
                 (first.placed, Need::Other(8)),
             ],
@@ -509,7 +506,7 @@ impl Root {
         of: Option<(&Standing, &str)>,
         at: &Pose,
     ) -> Result<()> {
-        let poses = of.map_or(base::PLACES, |(own, _)| own.poses);
+        let poses = of.map_or(self.host.places, |(own, _)| own.poses);
         self.put(
             id,
             records::OPERAND,
@@ -527,45 +524,46 @@ impl Root {
 
     /// Writes all tables
     fn close(mut self, name: &str, standing: &[Standing], uses: &[u64]) -> Result<Segment> {
-        let mut places = vec![base::PLACES];
-        let links = [catalog::ROOT, base::COMPONENT];
+        let host = self.host;
+        let mut places = vec![host.places];
+        let links = [catalog::ROOT, host.component];
         for own in standing {
             let draft = records::poses(Some(own.number), &own.after, links, &[])?;
             self.put(own.poses, records::POSES, draft)?;
             places.push(own.poses);
         }
-        self.segment.remove(&BTreeSet::from([base::PLACES]));
+        self.segment.remove(&BTreeSet::from([host.places]));
         let draft = records::poses(None, &[], links, uses)?;
-        self.put(base::PLACES, records::POSES, draft)?;
+        self.put(host.places, records::POSES, draft)?;
 
         let next = self.next_identity();
         let design = &mut self.segment;
-        change(design, base::CONTEXT, |t: &mut Context| {
+        change(design, host.tables.context, |t: &mut Context| {
             t.set_places(&places)
         })?;
-        change(design, base::TIMELINE, |t: &mut Timeline| {
+        change(design, host.tables.timeline, |t: &mut Timeline| {
             *t.items() = self.timeline;
             Ok(())
         })?;
-        change(design, base::OWNED, |t: &mut Owned| {
+        change(design, host.tables.owned, |t: &mut Owned| {
             *t.records() = self.owned;
             Ok(())
         })?;
-        change(design, base::ORDERED, |t: &mut Ordered| {
+        change(design, host.tables.ordered, |t: &mut Ordered| {
             *t.records() = self.ordered;
             Ok(())
         })?;
         let needs: BTreeMap<_, _> = self.needs.into_iter().collect();
-        change(design, base::NEEDS, |t: &mut Needs| {
+        change(design, host.tables.needs, |t: &mut Needs| {
             needs
                 .into_iter()
                 .try_for_each(|(user, own)| t.add(user, own))
         })?;
-        change(design, base::IDENTITIES, |t: &mut Identities| {
+        change(design, host.tables.identities, |t: &mut Identities| {
             let mut all = self.identities.into_iter();
             all.try_for_each(|(scope, own)| t.keep(scope, own))
         })?;
-        graft::close(design, name, next)?;
+        graft::close(design, host.component, name, next)?;
         names::fill(design)?;
         Ok(self.segment)
     }
@@ -581,16 +579,14 @@ struct First {
 }
 
 /// The identities of the only occurrence of a part
-fn first_occurrence(design: &Segment) -> Result<(String, String)> {
-    let mut r = Reader::new(&design.get(base::OCCURRENCE)?.body);
-    r.take(4)?;
-    r.ascii()?;
-    r.take(5 + 11 + 4 + 5 + 6)?;
-    Ok((r.utf16()?, r.utf16()?))
+fn first_occurrence(design: &Segment, occurrence: u64) -> Result<(String, String)> {
+    let own = Design::of(design)?.read(occurrence)?;
+    let [carrier, identity] = [own.text("carrier")?, own.text("identity")?];
+    Ok((carrier.to_owned(), identity.to_owned()))
 }
 
 /// When a design and its steps were made
-fn clock(design: &Segment) -> Result<Clock> {
+fn clock(design: &Segment, host: &Host) -> Result<Clock> {
     let time = |of: u64| {
         let mut wanted = Writer::default();
         wanted.reference(of);
@@ -602,7 +598,7 @@ fn clock(design: &Segment) -> Result<Clock> {
         });
         times.next().ok_or_eyre(format!("record {of} has no time"))
     };
-    let mut timeline = Timeline::read(design.get(base::TIMELINE)?)?;
+    let mut timeline = Timeline::read(design.get(host.tables.timeline)?)?;
     let &first = timeline
         .items()
         .first()
@@ -617,7 +613,7 @@ fn clock(design: &Segment) -> Result<Clock> {
     });
     let mut r = Reader::at(&scope.body, places.next().ok_or_eyre("a step has no time")?);
     Ok(Clock {
-        origin: time(base::ORIGIN)?,
+        origin: time(host.origin)?,
         item: time(first)?,
         epoch: r.u32()?,
         seconds: r.f64()?,
@@ -708,18 +704,21 @@ pub fn assemble(
     let mut by_number: Vec<&Standing> = standing.iter().collect();
     by_number.sort_by_key(|own| own.number);
     for own in by_number {
+        let Added { part, by, .. } = &added[own.component];
+        let shown = [part.host.component, part.host.children, part.host.planes];
         nodes.push(Node {
-            shift: added[own.component].by.records,
+            shown: shown.map(|id| by.record(id)),
             occurrence: own.occurrence,
             instance: catalog.instance_at(own.number)?,
             copy: copies[own.component],
         });
         copies[own.component] += 1;
     }
+    let host = root.host;
     let segment = root.close(name, &standing, &uses)?;
     segment.put(&mut package, &path)?;
-    catalog.close(name, &mut package)?;
-    catalog::show(&mut package, &nodes)?;
+    catalog.close(name, &host, &mut package)?;
+    catalog::show(&mut package, &nodes, &host)?;
     Ok(Assembled {
         package,
         occurrences: standing.iter().map(|own| own.occurrence).collect(),

@@ -8,7 +8,7 @@ use eyre::{OptionExt, Result, bail, ensure};
 use super::super::bytes::{Reader, Writer};
 use super::super::package::Package;
 use super::super::segment::{Segment, Type};
-use super::base::{COMPONENT, OCCURRENCE, PLANES, list_with};
+use super::base::Host;
 use super::records::Into;
 use super::texts::Renamed;
 
@@ -80,6 +80,21 @@ fn key(id: u64) -> String {
 /// A reference into another segment
 fn across(out: &mut Writer, id: u64, into: Into) -> &mut Writer {
     out.u8(1).u64(id).raw(&[0, 1]).u32(into as u32)
+}
+
+/// Changes a list of references that starts at a place
+fn list_with(body: &[u8], at: usize, change: impl FnOnce(&mut Vec<u64>)) -> Result<Vec<u8>> {
+    let mut r = Reader::at(body, at);
+    let ids = (0..r.count(11)?).map(|_| r.reference()?.ok_or_eyre("a list has a gap"));
+    let mut ids = ids.collect::<Result<Vec<_>>>()?;
+    change(&mut ids);
+    let mut out = Writer(body[..at].to_vec());
+    out.count(ids.len())?;
+    for id in ids {
+        out.reference(id);
+    }
+    out.raw(r.rest());
+    Ok(out.0)
 }
 
 /// Reads the table of aspects, and says where its rows end
@@ -200,7 +215,7 @@ impl Catalog {
             let Some(number) = old.strip_prefix("0_") else {
                 continue;
             };
-            let new = super::renumber::key(number.parse::<u64>()? + of.shift);
+            let new = super::layout::key(number.parse::<u64>()? + of.shift);
             let mut body = aspects(&part.get(id)?.body, &old, &new)?;
             renamed.apply(&mut body)?;
             let own = self.segment.reserve();
@@ -244,7 +259,7 @@ impl Catalog {
     }
 
     /// Fills all lists and puts the table back
-    pub fn close(mut self, name: &str, package: &mut Package) -> Result<()> {
+    pub fn close(mut self, name: &str, host: &Host, package: &mut Package) -> Result<()> {
         self.put_table()?;
         let components = self.segment.get_mut(COMPONENTS)?;
         let body = list_with(&components.body, COMPONENT_LIST, |ids| {
@@ -270,7 +285,7 @@ impl Catalog {
         list.replace(out.0)?;
 
         let mut out = Writer::default();
-        across(out.zeros(10), super::base::CHILDREN, Into::Design).u32(0);
+        across(out.zeros(10), host.children, Into::Design).u32(0);
         ensure!(out.0.len() == LINK_LIST, "the list of occurrences moved");
         out.count(self.instances.len())?;
         for &id in &self.instances {
@@ -280,7 +295,7 @@ impl Catalog {
         self.segment.get_mut(LINK)?.replace(out.0)?;
         let mut out = Writer::default();
         out.zeros(10).reference(LINK).utf16(&key(ROOT))?;
-        across(&mut out, COMPONENT, Into::Design)
+        across(&mut out, host.component, Into::Design)
             .utf16(name)?
             .reference(INSTANCE);
         self.segment.get_mut(ROOT)?.replace(out.0)?;
@@ -308,8 +323,8 @@ pub struct Component<'a> {
 /// An occurrence in the tree
 #[derive(Clone, Copy, Debug)]
 pub struct Node {
-    /// What the numbers of the records of its component grew by
-    pub shift: u64,
+    /// Its component in the design, with the occurrences in it and what it shows beside solids
+    pub shown: [u64; 3],
     /// The occurrence in the design
     pub occurrence: u64,
     /// The occurrence in the table of components
@@ -327,14 +342,13 @@ const NODE_LIST: usize = 161;
 const PAIR: usize = 15 + 11;
 
 /// Adds occurrences to the tree
-pub fn show(package: &mut Package, nodes: &[Node]) -> Result<()> {
+pub fn show(package: &mut Package, nodes: &[Node], host: &Host) -> Result<()> {
     let (path, mut segment) = Segment::of(package, "Browser")?;
     let kind: Type = segment.type_of(segment.get(DESIGN_NODE)?).clone();
     let mut made = Vec::with_capacity(nodes.len());
     for (place, node) in (1..).zip(nodes) {
         let id = segment.reserve();
-        let shown = [COMPONENT, super::base::CHILDREN, PLANES].map(|own| own + node.shift);
-        let [aggregate, children, planes] = shown;
+        let [aggregate, children, planes] = node.shown;
         let mut out = Writer::default();
         let copy = node.copy;
         out.zeros(8).u8(1).u32(4);
@@ -348,7 +362,7 @@ pub fn show(package: &mut Package, nodes: &[Node]) -> Result<()> {
         }
         out.zeros(2);
         across(&mut out, node.instance, Into::Act).u8(1).u32(3);
-        for own in shown {
+        for own in node.shown {
             across(&mut out, own, Into::Design);
         }
         out.u32(2).u32(0).u8(0);
@@ -382,7 +396,7 @@ pub fn show(package: &mut Package, nodes: &[Node]) -> Result<()> {
     out.raw(&tree.body[end..]);
     tree.replace(out.0)?;
     let first = Reader::at(&segment.get(TREE)?.body, 4 + 4 + 20 + 2 + 1).u64()?;
-    if first != OCCURRENCE {
+    if first != host.occurrence {
         bail!("the tree starts at record {first}");
     }
     segment.put(package, &path)

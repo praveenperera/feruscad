@@ -4,142 +4,14 @@
 use std::collections::BTreeSet;
 
 use eyre::{OptionExt, Result, ensure};
-use feruscad_files::parametric::{
-    Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
-    ParametricModel, PlannedDrillHead, PlannedFeature, PlannedGear, PlannedGearKind, PlannedLoop,
-    PlannedMechanical, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch,
-    PlannedTooth, StepOrigin, Support, Work,
-};
-use feruscad_kernel::{FaceName, Tolerance, v2};
 
-use super::super::super::super::build::states;
+use super::super::super::super::formula;
 use super::super::super::super::recipe::Recipe;
-use super::super::super::super::write::encode;
-use super::super::super::super::{formula, write_part};
-use super::super::super::package::Package;
-use super::super::super::{item, parameter};
+use super::super::super::bytes::Reader;
+use super::super::super::segment::{Record, Segment};
+use super::super::base::test_support::{design, recipe};
+use super::super::layout::test_support::segment;
 use super::*;
-
-fn key(name: &str) -> Key {
-    name.parse().unwrap()
-}
-
-fn mm(value: f64) -> Formula {
-    Formula::mm(value)
-}
-
-fn wide() -> Formula {
-    Formula::of(&key("wide"))
-}
-
-fn sketch(points: &[(&str, f64, f64)], outline: PlannedLoop) -> Result<PlannedSketch> {
-    let near = |&(name, x, y): &(&str, f64, f64)| PlannedPoint {
-        name: key(name),
-        near: v2(x * 40.0, y * 40.0),
-    };
-    let rule = |&(name, x, y): &(&str, f64, f64)| PlannedRule::At {
-        point: key(name),
-        x: wide() * x,
-        y: wide() * y,
-    };
-    let rules = points.iter().map(rule).collect();
-    let points = points.iter().map(near).collect();
-    Ok(PlannedSketch::new(points, rules, outline, vec![])?)
-}
-
-fn round(x: f64, y: f64, radius: f64) -> Result<PlannedSketch> {
-    let center = key("m");
-    let radius = mm(radius);
-    sketch(&[("m", x, y)], PlannedLoop::Circle { center, radius })
-}
-
-fn square(from: f64, to: f64) -> Result<PlannedSketch> {
-    let corners = [
-        ("a", from, from),
-        ("b", to, from),
-        ("c", to, to),
-        ("d", from, to),
-    ];
-    sketch(
-        &corners,
-        PlannedLoop::Polygon(corners.map(|own| key(own.0)).to_vec()),
-    )
-}
-
-fn pad(name: &str, on: PlannedPlane, sketch: PlannedSketch) -> FirstFeature {
-    FirstFeature {
-        name: key(name),
-        work: FirstWork::Pad {
-            on,
-            sketch,
-            height: mm(10.0),
-            origin: StepOrigin::Authored,
-        },
-    }
-}
-
-/// Parts that together have all kinds of steps that an assembly takes
-fn parts() -> Result<Vec<PlannedPart>> {
-    let top = || Support::Face(FaceName::feature("stock").end());
-    let steps = [
-        (
-            "drill",
-            Work::Pocket {
-                on: top(),
-                sketch: round(0.25, 0.25, 2.0)?,
-                depth: Depth::Drill {
-                    depth: None,
-                    head: PlannedDrillHead::Plain,
-                },
-            },
-        ),
-        (
-            "pocket",
-            Work::Pocket {
-                on: top(),
-                sketch: square(0.6, 0.8)?,
-                depth: Depth::Blind(mm(3.0)),
-            },
-        ),
-        (
-            "boss",
-            Work::Pad {
-                on: top(),
-                sketch: round(0.25, 0.75, 4.0)?,
-                height: mm(6.0),
-            },
-        ),
-    ];
-    let steps = steps.map(|(name, work)| PlannedFeature {
-        name: key(name),
-        work,
-        origin: StepOrigin::Authored,
-    });
-    let block = pad("stock", PlannedPlane::xy(), square(0.0, 1.0)?);
-    let gear = PlannedMechanical::Gear(Box::new(PlannedGear {
-        on: PlannedPlane::xy(),
-        thickness: mm(6.0),
-        tooth: PlannedTooth::new(wide() / 20.0),
-        kind: PlannedGearKind::External {
-            teeth: Formula::number(18.0),
-            shift: Formula::number(0.0),
-        },
-    }));
-    let teeth = FirstFeature {
-        name: key("teeth"),
-        work: FirstWork::Mechanical(gear),
-    };
-    Ok(vec![
-        PlannedPart::single(key("plate"), block, steps.to_vec()),
-        PlannedPart::single(key("gear"), teeth, vec![]),
-    ])
-}
-
-/// The design of a file with one part
-fn design(recipe: &Recipe) -> Result<Segment> {
-    let written = encode(recipe, &states(recipe, Tolerance::STANDARD)?)?;
-    Ok(Segment::of(&Package::read(&written.bytes)?, "Design")?.1)
-}
 
 /// How many parameters the second file has more
 const MORE: u64 = 3;
@@ -149,36 +21,33 @@ const FAR: u64 = 0x5a5a_0000;
 
 /// The records from `first` on with numbers that grew by `by`. The numbers below `low` are 0, as they
 /// do not follow the parameters. A size also has a place in the list of all sizes, which is 0 too
-fn changed(of: &Segment, first: u64, by: u64, low: u64) -> Result<Vec<(String, Vec<u8>)>> {
-    let links = Links::read()?;
+fn changed(of: &Segment, first: u64, by: u64, low: u64) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    let design = Design::of(of)?;
     let by = Shift {
         records: by,
         steps: 0,
     };
     let own = of.records().iter().filter(|own| own.id >= first);
     own.map(|own| {
-        let mut body = moved(&links, of, own, by)?.body;
+        let mut body = moved(&design, own.id, by)?.body;
         for at in 0..body.len().saturating_sub(7) {
             let number = Reader::at(&body, at).u64()?;
             if (FAR..low).contains(&number) {
                 body[at..at + 8].fill(0);
             }
         }
-        let kind = of.type_of(own).guid.as_str();
-        let place = [
-            (&item::OWNER, item::OWNED_SIZE),
-            (&item::COUNT_OWNER, item::COUNTED_SIZE),
-        ];
-        if let Some(&(_, at)) = place.iter().find(|(owner, _)| owner.guid() == kind) {
-            body[at + REFERENCE..at + REFERENCE + 4].fill(0);
+        let kind = design.name(own.id)?;
+        if ["owner", "count-owner"].contains(&kind) {
+            let at = design.read(own.id)?.start("ordinal")?;
+            body[at..at + 4].fill(0);
         }
-        Ok((kind.to_owned(), body))
+        Ok((kind, body))
     })
     .collect()
 }
 
 /// Compares the records of a part with those of the part with more parameters. Returns their kinds
-fn compare(recipe: &Recipe) -> Result<BTreeSet<String>> {
+fn compare(recipe: &Recipe) -> Result<BTreeSet<&'static str>> {
     let first = design(recipe)?;
     let mut larger = recipe.clone();
     for number in 0..MORE {
@@ -198,37 +67,120 @@ fn compare(recipe: &Recipe) -> Result<BTreeSet<String>> {
     ensure!(own.len() == wanted.len());
     for ((kind, own), (other, wanted)) in own.iter().zip(&wanted) {
         // the next module names the sizes of a part anew
-        let is_size = kind == parameter::PARAMETER;
+        let is_size = *kind == "parameter";
         ensure!(kind == other && (is_size || own == wanted), "{kind}");
     }
-    Ok(own
-        .into_iter()
-        .map(|own| group(&own.0).to_owned())
-        .collect())
+    Ok(own.into_iter().map(|own| own.0).collect())
 }
 
 #[test]
 fn numbers_change_as_the_writer_of_parts_changes_them() -> Result<()> {
-    let own = ModelParts {
-        parameters: Parameters::new(vec![(key("wide"), mm(40.0))])?,
-        parts: parts()?,
-        ..Default::default()
-    };
-    let rebuilt = ParametricModel::new(key("both"), own)?.rebuild()?;
     let mut seen = BTreeSet::new();
     for part in ["plate", "gear"] {
-        let (_, recipe) = write_part(&rebuilt, &key(part), HistoryMode::Strict)?;
-        seen.append(&mut compare(&recipe.ok_or_eyre("the part has no steps")?)?);
+        seen.append(&mut compare(&recipe(part)?)?);
     }
     for kind in [
-        kind::GROUP,
-        kind::REGION,
-        kind::HOLE,
-        kind::COMBINE,
-        kind::SPREAD,
-        kind::POINT,
+        "group",
+        "region",
+        "hole",
+        "combine",
+        "spread",
+        "sketch-point",
     ] {
         ensure!(seen.contains(kind), "no record of kind {kind}");
     }
+    Ok(())
+}
+
+/// Records whose numbers have the low bytes 0, 1, 2 and 3, which flags and counts have too
+fn low_bytes() -> Result<Segment> {
+    let mut pointer = Writer::default();
+    pointer.zeros(9 + 1).reference(512).u8(0);
+    let mut whole = Writer::default();
+    whole.zeros(10).u64(769);
+    let mut view = Writer::default();
+    view.zeros(10).u8(1).zeros(4 + 9);
+    view.u32(1).reference(2).reference(1027);
+    let mut identities = Writer::default();
+    identities
+        .zeros(10)
+        .u32(1)
+        .u64(258)
+        .u32(2)
+        .u64(256)
+        .u64(512);
+    identities.u32(1).u64(769).u64(258).zeros(4).reference(513);
+    segment(vec![
+        (2, "scene", vec![], None),
+        (256, "pointer", pointer.0, None),
+        (258, "sketch", vec![], None),
+        (512, "whole", whole.0, None),
+        (513, "context", vec![], None),
+        (769, "origin-point", vec![], None),
+        (1024, "identities", identities.0, None),
+        (1026, "view", view.0, Some(15)),
+        (1027, "component", vec![], None),
+    ])
+}
+
+const BY: Shift = Shift {
+    records: 1000,
+    steps: 7,
+};
+
+#[test]
+fn a_number_with_the_bytes_of_flags_is_still_a_number() -> Result<()> {
+    let segment = low_bytes()?;
+    let design = Design::of(&segment)?;
+
+    let mut pointer = Writer::default();
+    pointer.zeros(9 + 1).reference(1512).u8(0);
+    let mut whole = Writer::default();
+    whole.zeros(10).u64(1769);
+    let mut view = Writer::default();
+    view.zeros(10).u8(1).zeros(4 + 9);
+    // all designs have the scene under the same number
+    view.u32(1).reference(2).reference(2027);
+    let mut identities = Writer::default();
+    identities
+        .zeros(10)
+        .u32(1)
+        .u64(1258)
+        .u32(2)
+        .u64(263)
+        .u64(519);
+    identities
+        .u32(1)
+        .u64(776)
+        .u64(1258)
+        .zeros(4)
+        .reference(1513);
+    for (id, wanted, second) in [
+        (256, pointer, None),
+        (512, whole, None),
+        (1024, identities, None),
+        (1026, view, Some(15)),
+    ] {
+        let own = moved(&design, id, BY)?;
+        ensure!((own.body, own.second) == (wanted.0, second), "record {id}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_record_of_the_whole_design_alone_has_no_new_number() -> Result<()> {
+    let mut children = Writer::default();
+    children.zeros(10).u8(1).u64(5).raw(&[0, 1]).u32(1).u8(0);
+    children.u32(1).reference(512).reference(256);
+    let segment = segment(vec![
+        (256, "component", vec![], None),
+        (512, "occurrence", vec![], None),
+        (769, "children", children.0, None),
+    ])?;
+    let error = moved(&Design::of(&segment)?, 769, BY).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "record 769 names the occurrence 512, which a component does not have"
+    );
     Ok(())
 }
