@@ -1,0 +1,424 @@
+//! Draws the loops of a sketch as curves with rules that keep their form when a size changes
+
+use eyre::{Result, bail, ensure};
+use feruscad_files::parametric::{
+    Formula, Key, PlannedLoop, PlannedProfile2d, PlannedSegment2d, PlannedSketch,
+};
+use feruscad_kernel::{V2, v2};
+
+use super::super::formula::{Formula as Expr, Function, Kind, Sign};
+use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule};
+use super::place::{Laid, Shift};
+use super::{Drawing, SPECK, Translation};
+use crate::Outcome;
+
+/// A turn, in degrees
+const TURN: f64 = 360.0;
+
+/// The outline inside of a computed profile that only wraps one
+pub fn plain(own: &PlannedLoop) -> &PlannedLoop {
+    match own {
+        PlannedLoop::Profile2d(profile) => match &**profile {
+            PlannedProfile2d::Loop(inner) => plain(inner),
+            _ => own,
+        },
+        _ => own,
+    }
+}
+
+/// All loops of a sketch, the outline first
+pub fn loops(sketch: &PlannedSketch) -> impl Iterator<Item = &PlannedLoop> {
+    [sketch.outline()]
+        .into_iter()
+        .chain(sketch.holes())
+        .map(plain)
+}
+
+/// Whether a native cut can take the region of a sketch away. Any other region needs a tool
+pub fn is_one_simple_loop(sketch: &PlannedSketch) -> bool {
+    sketch.holes().is_empty()
+        && loops(sketch).all(|own| {
+            matches!(
+                own,
+                PlannedLoop::Polygon(_)
+                    | PlannedLoop::UnorientedPolygon(_)
+                    | PlannedLoop::Circle { .. }
+            )
+        })
+}
+
+/// Where the outline of the source lies in the file, and what the names of its sizes start with
+#[derive(Clone, Copy)]
+pub(super) struct Sheet<'a> {
+    pub laid: &'a Laid,
+    pub step: &'a Key,
+}
+
+/// A place of a path, in the file
+struct Stop {
+    at: [Shift; 2],
+    now: V2,
+}
+
+impl Translation<'_> {
+    /// Draws a loop and gives the corners that it has between two curves
+    pub(super) fn draw(
+        &mut self,
+        drawing: &mut Drawing,
+        sheet: Sheet<'_>,
+        own: &PlannedLoop,
+    ) -> Result<Vec<PointId>> {
+        match plain(own) {
+            PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => {
+                let corners = names.iter().map(|name| drawing.point(name));
+                let corners = corners.collect::<Result<Vec<_>>>()?;
+                polygon(drawing, &corners);
+                Ok(corners)
+            }
+            PlannedLoop::Circle { center, radius } => {
+                let size = self.size(radius, &format!("{}_radius", sheet.step))?;
+                self.circle(drawing, center, size)?;
+                Ok(Vec::new())
+            }
+            PlannedLoop::RoundedRectangle {
+                center,
+                width,
+                height,
+                radius,
+            } => {
+                let center = drawing.point(center)?;
+                self.rounded(drawing, sheet, center, [width, height, radius])
+            }
+            PlannedLoop::Profile2d(profile) => match &**profile {
+                PlannedProfile2d::Path {
+                    start, segments, ..
+                } => self.path(drawing, sheet, start, segments),
+                PlannedProfile2d::Slot { from, to, width } => {
+                    self.slot(drawing, sheet, [from, to], width)
+                }
+                PlannedProfile2d::RegularPolygon {
+                    center,
+                    radius,
+                    sides,
+                    rotation,
+                } => self.regular(drawing, sheet, center, [radius, sides, rotation]),
+                PlannedProfile2d::Ellipse { .. } => bail!("an ellipse is unsupported"),
+                PlannedProfile2d::Boolean { .. } => {
+                    bail!("a profile that combines two others is unsupported")
+                }
+                PlannedProfile2d::Offset { .. } => {
+                    bail!("a profile that is offset from another one is unsupported")
+                }
+                PlannedProfile2d::Loop(_) => bail!("a profile wraps itself"),
+            },
+        }
+    }
+
+    /// Half of a length of the source as a size
+    fn half(&mut self, of: &Formula, name: &str) -> Result<super::SizeId> {
+        let two = Expr::amount(2.0, Kind::Number)?;
+        let half = self.expr(of)?.both(Sign::Over, two);
+        self.generated(half, name)
+    }
+
+    /// Four sides at half the width and height from the center, and four arcs whose centers are
+    /// square to the ends of the sides
+    fn rounded(
+        &mut self,
+        drawing: &mut Drawing,
+        Sheet { laid, step }: Sheet<'_>,
+        center: PointId,
+        [width, height, radius]: [&Formula; 3],
+    ) -> Result<Vec<PointId>> {
+        let [x, y] = [self.value(width)? / 2.0, self.value(height)? / 2.0];
+        let round = self.value(radius)?;
+        let is_sharp = round.abs() < SPECK;
+        ensure!(
+            !is_sharp || radius.is_fixed(),
+            "the radius {radius} of the corners is 0 now, so the sketch has no arc for it"
+        );
+        let half_width = self.half(width, &format!("{step}_half_width"))?;
+        let half_height = self.half(height, &format!("{step}_half_height"))?;
+        let middle = drawing.sketch.place(center);
+        // where a place beside the center lies in the file
+        let beside = |this: &Self, at: V2| -> Result<[f64; 2]> {
+            let [zero, own] = [v2(0.0, 0.0), at].map(|at| laid.solved(at, &this.recipe));
+            let (zero, own) = (zero?, own?);
+            Ok([0, 1].map(|i| middle[i] + own[i] - zero[i]))
+        };
+        // the sides in the direction of the source, each with its ends and whether it runs along x
+        let (u, v) = (x - round, y - round);
+        let sides = [
+            ([v2(-u, -y), v2(u, -y)], true),
+            ([v2(x, -v), v2(x, v)], false),
+            ([v2(u, y), v2(-u, y)], true),
+            ([v2(-x, v), v2(-x, -v)], false),
+        ];
+        let mut ends = Vec::new();
+        for ([from, to], _) in sides {
+            let mut drawn = |at| -> Result<PointId> {
+                let [x, y] = beside(self, at)?;
+                Ok(drawing.sketch.point(x, y))
+            };
+            let start = drawn(from)?;
+            ends.push([start, if is_sharp { start } else { drawn(to)? }]);
+        }
+        if is_sharp {
+            // a sharp corner is the end of one side and the start of the next
+            let starts: Vec<_> = ends.iter().map(|ends| ends[0]).collect();
+            for (i, side) in ends.iter_mut().enumerate() {
+                side[1] = starts[(i + 1) % 4];
+            }
+        }
+        let is_level = |is_along_x: bool| is_along_x != laid.axes.is_swapped;
+        for (&[start, end], (_, is_along_x)) in ends.iter().zip(sides) {
+            let side = drawing.sketch.curve(Curve::Line { start, end });
+            drawing.lines.push(([start, end], side));
+            let along = drawing.aligned([start, end], is_level(is_along_x));
+            let far = if is_along_x { half_height } else { half_width };
+            let middle = Part::Point(center);
+            drawing.sketch.rules([
+                along,
+                Rule::Distance(Part::Curve(side), middle, Along::Shortest, far),
+            ]);
+        }
+        if is_sharp {
+            return Ok(ends.iter().map(|ends| ends[0]).collect());
+        }
+        let size = self.size(radius, &format!("{step}_radius"))?;
+        for (i, at) in [v2(u, -v), v2(u, v), v2(-u, v), v2(-u, -v)]
+            .into_iter()
+            .enumerate()
+        {
+            let [x, y] = beside(self, at)?;
+            let middle = drawing.sketch.point(x, y);
+            let (start, end) = (ends[i][1], ends[(i + 1) % 4][0]);
+            let arc = arc(drawing, laid, middle, [start, end]);
+            let starts_below = i % 2 == 0;
+            let square = drawing.aligned([middle, start], is_level(!starts_below));
+            let level = drawing.aligned([middle, end], is_level(starts_below));
+            drawing
+                .sketch
+                .rules([square, level, Rule::Radius(arc, size)]);
+        }
+        Ok(Vec::new())
+    }
+
+    /// A place of the source in the file
+    fn stop(&mut self, laid: &Laid, [x, y]: [&Formula; 2]) -> Result<Stop> {
+        let at = self.in_file(laid, [x, y])?;
+        let now = v2(at[0].mm(&self.recipe)?, at[1].mm(&self.recipe)?);
+        Ok(Stop { at, now })
+    }
+
+    /// A point that keeps its place
+    fn stopped(&mut self, drawing: &mut Drawing, stop: &Stop, name: &str) -> Result<PointId> {
+        let [x, y] = &stop.at;
+        let point = drawing.sketch.point(stop.now.x, stop.now.y);
+        self.pinned(&mut drawing.sketch, Part::Origin, point, [x, y], name)?;
+        Ok(point)
+    }
+
+    /// Lines and arcs from place to place, with a last line if the path does not end where it starts
+    fn path(
+        &mut self,
+        drawing: &mut Drawing,
+        Sheet { laid, step }: Sheet<'_>,
+        start: &[Formula; 2],
+        segments: &[PlannedSegment2d],
+    ) -> Result<Vec<PointId>> {
+        let home = self.stop(laid, start.each_ref())?;
+        let first = self.stopped(drawing, &home, &format!("{step}_start"))?;
+        let mut corners = vec![first];
+        let (mut before, mut last) = (home.now, first);
+        let mut from = start.each_ref();
+        for (index, segment) in segments.iter().enumerate() {
+            let (PlannedSegment2d::LineTo { x, y } | PlannedSegment2d::ArcTo { x, y, .. }) =
+                segment;
+            let name = format!("{step}_stop_{}", index + 1);
+            let stop = self.stop(laid, [x, y])?;
+            let is_last = index + 1 == segments.len();
+            let end = if is_last && stop.at == home.at {
+                first
+            } else {
+                let is_home = is_last && (stop.now - home.now).len() < SPECK;
+                ensure!(
+                    !is_home,
+                    "the path ends at its start now, but other sizes can take the two apart"
+                );
+                let end = self.stopped(drawing, &stop, &name)?;
+                corners.push(end);
+                end
+            };
+            match segment {
+                PlannedSegment2d::LineTo { .. } => side(drawing, [last, end]),
+                PlannedSegment2d::ArcTo { through, .. } => {
+                    let between = self.stop(laid, through.each_ref())?;
+                    let is_fixed = [from[0], from[1], &through[0], &through[1], x, y]
+                        .into_iter()
+                        .all(Formula::is_fixed);
+                    if !is_fixed {
+                        self.assumed_bend(&name);
+                    }
+                    let places = [before, between.now, stop.now];
+                    let on = self.stopped(drawing, &between, &format!("{name}_through"))?;
+                    bent(drawing, [last, on, end], places)?;
+                }
+            }
+            (before, last, from) = (stop.now, end, [x, y]);
+        }
+        if last != first {
+            side(drawing, [last, first]);
+        }
+        Ok(corners)
+    }
+
+    fn assumed_bend(&mut self, name: &str) {
+        self.assumptions.push(
+            super::super::evidence(
+                name,
+                "arc",
+                crate::Origin::Inferred,
+                Outcome::Translated,
+                "arc_bend_side",
+            )
+            .detail("The arc assumes that its middle point stays on the same side of its chord"),
+        );
+    }
+
+    /// Two sides beside the way between two centers, and an arc around each center
+    fn slot(
+        &mut self,
+        drawing: &mut Drawing,
+        Sheet { laid, step }: Sheet<'_>,
+        ends: [&[Formula; 2]; 2],
+        width: &Formula,
+    ) -> Result<Vec<PointId>> {
+        let mut centers = Vec::new();
+        for (name, at) in ["from", "to"].into_iter().zip(ends) {
+            let stop = self.stop(laid, at.each_ref())?;
+            let center = self.stopped(drawing, &stop, &format!("{step}_{name}"))?;
+            centers.push((center, stop.now));
+        }
+        let [(a, from), (b, to)] = centers[..] else {
+            bail!("a slot has two ends");
+        };
+        let radius = self.half(width, &format!("{step}_half_width"))?;
+        let way = to - from;
+        let side_way = way.left() * (self.recipe.length(radius)?.mm() / way.len());
+        let mut at = |place: V2| drawing.sketch.point(place.x, place.y);
+        // counterclockwise in the file, whatever the plane of the source does
+        let [p, q, r, s] = [
+            from - side_way,
+            to - side_way,
+            to + side_way,
+            from + side_way,
+        ]
+        .map(&mut at);
+        side(drawing, [p, q]);
+        side(drawing, [r, s]);
+        let axis = drawing.helper([a, b]);
+        for (center, ends) in [(b, [q, r]), (a, [s, p])] {
+            let [start, end] = ends;
+            let arc = drawing.sketch.curve(Curve::Arc { center, start, end });
+            let chord = drawing.helper(ends);
+            drawing.sketch.rules([
+                Rule::Perpendicular(axis, chord),
+                Rule::Coincident(Part::Point(center), Part::Curve(chord)),
+                Rule::Radius(arc, radius),
+            ]);
+        }
+        Ok(Vec::new())
+    }
+
+    /// Corners around a center, of which the first one is above it before the rotation
+    fn regular(
+        &mut self,
+        drawing: &mut Drawing,
+        Sheet { laid, step }: Sheet<'_>,
+        center: &[Formula; 2],
+        [radius, sides, rotation]: [&Formula; 3],
+    ) -> Result<Vec<PointId>> {
+        ensure!(
+            sides.is_fixed(),
+            "the number of sides {sides} follows parameters, and a sketch has a fixed number of lines"
+        );
+        let count = self.value(sides)?.round();
+        let stop = self.stop(laid, center.each_ref())?;
+        let middle = self.stopped(drawing, &stop, &format!("{step}_center"))?;
+        let far = self.shift(radius)?;
+        let rotation = self.expr(rotation)?;
+        let mut corners = Vec::new();
+        let mut angle = 0.0;
+        while corners.len() < count as usize {
+            let turn = rotation
+                .clone()
+                .both(Sign::Plus, Expr::amount(angle, Kind::Angle)?);
+            let along = [
+                far.scaled(&turn.clone().through(Function::Sin))?
+                    .times(-1.0)?,
+                far.scaled(&turn.through(Function::Cos))?,
+            ];
+            let [x, y] = laid.offset(along)?;
+            let corner = drawing.sketch.point(
+                stop.now.x + x.mm(&self.recipe)?,
+                stop.now.y + y.mm(&self.recipe)?,
+            );
+            let name = format!("{step}_corner_{}", corners.len() + 1);
+            let sketch = &mut drawing.sketch;
+            self.pinned(sketch, Part::Point(middle), corner, [&x, &y], &name)?;
+            corners.push(corner);
+            angle += TURN / count;
+        }
+        polygon(drawing, &corners);
+        Ok(corners)
+    }
+}
+
+fn side(drawing: &mut Drawing, ends: [PointId; 2]) {
+    let [start, end] = ends;
+    let line = drawing.sketch.curve(Curve::Line { start, end });
+    drawing.lines.push((ends, line));
+}
+
+/// The lines from each point to the next, and from the last to the first
+fn polygon(drawing: &mut Drawing, corners: &[PointId]) {
+    let next = corners.iter().cycle().skip(1);
+    for (&start, &end) in corners.iter().zip(next) {
+        side(drawing, [start, end]);
+    }
+}
+
+/// An arc between points that the source has counterclockwise
+fn arc(drawing: &mut Drawing, laid: &Laid, center: PointId, [start, end]: [PointId; 2]) -> CurveId {
+    let (start, end) = if laid.axes.is_mirrored() {
+        (end, start)
+    } else {
+        (start, end)
+    };
+    drawing.sketch.curve(Curve::Arc { center, start, end })
+}
+
+/// An arc between two points through one on the way, given where they are now
+fn bent(
+    drawing: &mut Drawing,
+    [start, on, end]: [PointId; 3],
+    [from, through, to]: [V2; 3],
+) -> Result<()> {
+    let (a, b) = (through - from, to - from);
+    let twice = 2.0 * a.cross(b);
+    ensure!(twice.abs() > SPECK, "the points of an arc lie on a line");
+    let (aa, bb) = (a.dot(a), b.dot(b));
+    let center = from + v2((b.y * aa - a.y * bb) / twice, (a.x * bb - b.x * aa) / twice);
+    let center = drawing.sketch.point(center.x, center.y);
+    let (start, end) = if twice > 0.0 {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    let arc = drawing.sketch.curve(Curve::Arc { center, start, end });
+    drawing
+        .sketch
+        .rules([Rule::Coincident(Part::Point(on), Part::Curve(arc))]);
+    Ok(())
+}

@@ -34,9 +34,9 @@ const CM: f64 = 10.;
 const SPECK: f64 = 1e-6;
 
 // a Boolean can leave a mesh vertex on a chord where a plane cuts a cylinder.
-// STEP restores the analytic intersection. Use its exact trim as the reference
+// STEP restores the analytic intersection. Use the exact trims as the reference
 // only when the original topology comparison fails, without relaxing edge checks
-fn restored_matches(source: &Solid, saved: &feruscad_kernel::Topology<'_>) -> Result<bool> {
+fn restored(source: &Solid) -> Result<Solid> {
     let step = super::lower::exchange(
         std::slice::from_ref(source),
         feruscad_files::RoundFaces::Exact,
@@ -48,7 +48,14 @@ fn restored_matches(source: &Solid, saved: &feruscad_kernel::Topology<'_>) -> Re
         bail!("expected one exact solid")
     };
     crate::brep::check_surfaces(source, std::iter::once(restored))?;
-    exact::matches(&restored.topology()?, saved)
+    Ok(restored.clone())
+}
+
+fn restored_matches(source: &Solid, saved: &Solid) -> Result<bool> {
+    let source = restored(source)?;
+    let source = source.topology()?;
+    Ok(exact::matches(&source, &saved.topology()?)?
+        || exact::matches(&source, &restored(saved)?.topology()?)?)
 }
 
 pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
@@ -59,7 +66,7 @@ pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
         && a.faces().len() == b.faces().len()
         && a.edges().len() == b.edges().len();
     ensure!(
-        exact::matches(&a, &b)? || ((same_counts || splines) && restored_matches(source, &b)?),
+        exact::matches(&a, &b)? || ((same_counts || splines) && restored_matches(source, saved)?),
         "face or edge mismatch ({} vs {} faces, {} vs {} edges)",
         a.faces().len(),
         b.faces().len(),
@@ -184,6 +191,7 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
     let kinds = [
         (SKETCH, "Sketch"),
         (item::CUT.guid(), "Extrude"),
+        (item::REVOLVE, "Revolve"),
         (item::HOLE.guid(), "Hole"),
         (item::FILLET.guid(), "Fillet"),
         (item::CHAMFER.guid(), "Chamfer"),
@@ -206,8 +214,8 @@ fn timeline(recipe: &Recipe, segment: &Segment) -> Result<Dimensions> {
     ensure!(found == wanted, "the timeline is {found:?}");
     let mut makers = Makers::new();
     for ((id, _), step) in timeline.into_iter().zip(recipe.steps()) {
-        if let Step::Extrude { body, .. } = step {
-            makers.insert(*body, id);
+        if let Some(body) = step.made() {
+            makers.insert(body, id);
         }
         super::readback::bindings::check(recipe, segment, id, step, &makers, &mut targets)?;
     }

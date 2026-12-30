@@ -20,6 +20,11 @@ pub struct Kind {
     inner: Option<&'static Kind>,
 }
 
+/// The type of a revolution, which the format library writes
+pub const REVOLVE: &str = "E3849A15-2FC6-42A0-AF3A-2F1D7273B406";
+/// The type of the start of a revolution
+pub const REVOLVE_START: &str = "63D2920D-7EC2-49C4-9F08-315197F9E657";
+
 impl Kind {
     /// The type of the records
     pub fn guid(&self) -> &'static str {

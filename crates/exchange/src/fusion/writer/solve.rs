@@ -25,6 +25,12 @@ pub fn solved(sketch: &Sketch, sizes: &Recipe) -> Result<Sketch> {
         let pin = work.solver.pin(v2(x, y));
         work.pins.push(pin);
     }
+    for (_, curve) in sketch.curves() {
+        if let Curve::Arc { center, start, end } = curve {
+            let [center, a, b] = [center, start, end].map(|point| work.point(point).0);
+            work.as_far([center, a], [center, b]);
+        }
+    }
     let mut radii = Vec::new();
     for &rule in sketch.all_rules() {
         work.require(rule, sizes, &mut radii)?;
@@ -53,7 +59,11 @@ pub fn solved(sketch: &Sketch, sizes: &Recipe) -> Result<Sketch> {
 /// Takes the noise of the solver off, which is far below any size that counts
 fn tidy(mm: f64) -> f64 {
     let round = (mm * 1e6).round() / 1e6;
-    if (round - mm).abs() < 1e-8 { round } else { mm }
+    if (round - mm).abs() < 1e-10 {
+        round
+    } else {
+        mm
+    }
 }
 
 struct Work<'a> {
@@ -101,6 +111,11 @@ impl Work<'_> {
         self.solver.require(SketchRule::Vertical { a, b });
     }
 
+    /// Two pairs of points with one distance
+    fn as_far(&mut self, [a, b]: [Pin; 2], [c, d]: [Pin; 2]) {
+        self.solver.require(SketchRule::EqualLength { a, b, c, d });
+    }
+
     /// The pins of a line from its start to its end
     fn line(&self, line: CurveId) -> Result<[Pin; 2]> {
         Ok(self.ends(line)?.map(|(pin, _)| pin))
@@ -134,10 +149,15 @@ impl Work<'_> {
         radii: &mut Vec<(CurveId, Size)>,
     ) -> Result<()> {
         match rule {
-            Rule::Coincident(a, Part::Curve(line)) => {
+            Rule::Coincident(a, Part::Curve(curve)) => {
                 let (pin, _) = self.part(a)?;
-                let [(a, _), (b, _)] = self.ends(line)?;
-                self.solver.require(SketchRule::OnLine { pin, a, b });
+                if let Curve::Arc { center, start, .. } = self.sketch.curve_of(curve) {
+                    let [center, start] = [center, start].map(|point| self.point(point).0);
+                    self.as_far([center, start], [center, pin]);
+                } else {
+                    let [(a, _), (b, _)] = self.ends(curve)?;
+                    self.solver.require(SketchRule::OnLine { pin, a, b });
+                }
             }
             Rule::Coincident(a, b) => {
                 let [(a, _), (b, _)] = [self.part(a)?, self.part(b)?];
@@ -160,8 +180,8 @@ impl Work<'_> {
                 self.turn(a, b, SQUARE.copysign(side))?;
             }
             Rule::SameLength(a, b) => {
-                let ([a, b], [c, d]) = (self.line(a)?, self.line(b)?);
-                self.solver.require(SketchRule::EqualLength { a, b, c, d });
+                let (a, b) = (self.line(a)?, self.line(b)?);
+                self.as_far(a, b);
             }
             Rule::Angle(from, to, id) => self.turn(from, to, sizes.angle(id)?)?,
             Rule::Horizontal(line) => {
@@ -172,7 +192,16 @@ impl Work<'_> {
                 let [(a, _), (b, _)] = self.ends(line)?;
                 self.solver.require(SketchRule::Vertical { a, b });
             }
-            Rule::Radius(round, id) => radii.push((round, sizes.length(id)?)),
+            Rule::Radius(round, id) => {
+                let radius = sizes.length(id)?;
+                if let Curve::Arc { center, start, .. } = self.sketch.curve_of(round) {
+                    let [a, b] = [center, start].map(|point| self.point(point).0);
+                    let length = radius.mm();
+                    self.solver.require(SketchRule::Distance { a, b, length });
+                } else {
+                    radii.push((round, radius));
+                }
+            }
             Rule::Distance(a, b, along, id) => {
                 let (from, to) = (self.part(a)?, self.part(b)?);
                 let length = sizes.length(id)?.mm();

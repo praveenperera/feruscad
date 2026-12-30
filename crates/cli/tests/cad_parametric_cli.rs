@@ -362,7 +362,10 @@ fn part_selection_scopes_native_files_but_step_keeps_the_assembly() {
 
 #[test]
 fn fixed_stock_keeps_the_later_hole_editable() {
-    let model = MODEL.replace("rectangle(width,", "rectangle(width: width.abs(),");
+    let model = MODEL.replace(
+        "rectangle(width, height: 30mm, at: (width / 2, 15mm))?",
+        "rectangle(width: width - 2mm, height: 28mm, at: (width / 2, 15mm))?.offset(1mm, join: .Miter)?",
+    );
     let folder = Folder::new("parametric-stock", &[("model.fcad", &model)]);
     let args = [
         "--cad-history",

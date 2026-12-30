@@ -2,9 +2,7 @@
 //!
 //! Every item stands in all of them, so an item is only complete when each list knows it
 
-use std::collections::BTreeMap;
-
-use eyre::{OptionExt, Result, bail, ensure};
+use eyre::{OptionExt, Result, ensure};
 
 use super::bytes::{Reader, Writer};
 use super::segment::{HEADER, Record, Segment};
@@ -436,17 +434,23 @@ pub struct Context {
     before: Vec<u8>,
     /// The nodes of the bodies in the tree
     pub nodes: Vec<u64>,
-    /// How often each kind was used, by its name
-    counters: BTreeMap<String, u64>,
+    /// How often each kind was used, with its name
+    counters: Vec<(String, u64)>,
     after: Vec<u8>,
 }
 
 impl Context {
     /// Counts one more item of a kind such as `DcHoleFeatureMetaType`, and gives its number
     pub fn count(&mut self, kind: &str) -> u64 {
-        let counter = self.counters.entry(kind.to_owned()).or_default();
-        *counter += 1;
-        *counter
+        let known = self.counters.iter_mut().find(|(name, _)| name == kind);
+        if let Some((_, counter)) = known {
+            *counter += 1;
+            return *counter;
+        }
+        self.counters.push((kind.to_owned(), 1));
+        // files of Fusion have the kinds by their names, and the format library by their first use
+        self.counters.sort_unstable();
+        1
     }
 
     /// Notes the last state of the solid that was given out
@@ -467,12 +471,14 @@ impl Table for Context {
         let mut r = Reader::new(&record.body);
         let before = r.take(10)?.to_vec();
         let nodes = references(&mut r)?;
-        let mut counters = BTreeMap::new();
+        let mut counters: Vec<(String, u64)> = Vec::new();
         for _ in 0..r.count(12)? {
             let kind = r.ascii()?;
-            if counters.insert(kind.clone(), r.u64()?).is_some() {
-                bail!("{kind} is counted twice");
-            }
+            ensure!(
+                counters.iter().all(|(known, _)| *known != kind),
+                "{kind} is counted twice"
+            );
+            counters.push((kind, r.u64()?));
         }
         Ok(Self {
             before,

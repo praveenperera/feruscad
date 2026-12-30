@@ -1,8 +1,11 @@
 //! Lower only the expressions reached from retained features
 
 mod grow;
+mod outline;
 mod place;
 mod preflight;
+mod tilted;
+mod turned;
 
 use crate::{Outcome, Transfer};
 use eyre::{OptionExt, Result, WrapErr, bail, eyre};
@@ -14,11 +17,12 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
-use super::formula::{Formula as Expr, Function, Kind, Sign};
+use super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::recipe::{Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch};
 use feruscad_units::Dimension;
 
 use grow::{Chain, Drawn, Grown};
+use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
 
 pub(super) use grow::Milestone;
@@ -109,7 +113,7 @@ pub(super) fn translate(
                 .formulas()
                 .iter()
                 .map(|(name, _)| name.as_str()),
-        ),
+        )?,
         milestones: Vec::new(),
         assumptions: Vec::new(),
     };
@@ -148,6 +152,10 @@ struct Drawing {
     sketch: Sketch,
     points: BTreeMap<Key, PointId>,
     lines: Vec<([PointId; 2], CurveId)>,
+    /// The guide along x of the source, in a sketch that sizes turn
+    heading: Option<CurveId>,
+    /// The corners between two lines of the outline, whose upright edges can be finished
+    corners: Vec<PointId>,
 }
 
 impl Drawing {
@@ -165,9 +173,34 @@ impl Drawing {
                 return Ok((*line, ends[0] == end));
             }
         }
+        Ok((self.helper([start, end]), false))
+    }
+
+    /// The rule that puts one point straight beside or above another in the source
+    fn aligned(&mut self, [a, b]: [PointId; 2], is_along_x: bool) -> Rule {
+        let known = self.known_line(a, b);
+        let Some(heading) = self.heading else {
+            let ends = [a, b].map(Part::Point);
+            return match (known, is_along_x) {
+                (Some(line), true) => Rule::Horizontal(line),
+                (Some(line), false) => Rule::Vertical(line),
+                (None, true) => Rule::Level(ends[0], ends[1]),
+                (None, false) => Rule::Plumb(ends[0], ends[1]),
+            };
+        };
+        let line = known.unwrap_or_else(|| self.helper([a, b]));
+        if is_along_x {
+            Rule::Parallel(heading, line)
+        } else {
+            Rule::Perpendicular(heading, line)
+        }
+    }
+
+    /// A line that only helps
+    fn helper(&mut self, [start, end]: [PointId; 2]) -> CurveId {
         let line = self.sketch.guide(Curve::Line { start, end });
         self.lines.push(([start, end], line));
-        Ok((line, false))
+        line
     }
 
     fn known_line(&self, a: PointId, b: PointId) -> Option<CurveId> {
@@ -274,7 +307,7 @@ impl<'a> Translation<'a> {
         let width = self.size(&Formula::mm(size.x), "stored_width")?;
         let depth = self.size(&Formula::mm(size.y), "stored_depth")?;
         let height = self.size(&Formula::mm(size.z), "stored_height")?;
-        sketch.rules(self.pinned(a, &at[0], &at[1], "stored")?);
+        self.pinned(&mut sketch, Part::Origin, a, [&at[0], &at[1]], "stored")?;
         sketch.rules([
             Rule::Horizontal(ab),
             Rule::Vertical(bc),
@@ -301,22 +334,40 @@ impl<'a> Translation<'a> {
                 state.freedom
             );
         }
-        let origin = [laid.at[0].mm(&self.recipe)?, laid.at[1].mm(&self.recipe)?];
         let mut sketch = Sketch::default();
         let mut points = BTreeMap::new();
         for (name, at) in &state.places {
-            let [x, y] = laid.axes.turned([at.x, at.y], |a: f64| Ok(-a))?;
-            points.insert(name.clone(), sketch.point(origin[0] + x, origin[1] + y));
+            let [x, y] = laid.solved(*at, &self.recipe)?;
+            points.insert(name.clone(), sketch.point(x, y));
         }
         let mut drawing = Drawing {
             sketch,
             points,
             lines: Vec::new(),
+            heading: None,
+            corners: Vec::new(),
         };
-        match (outline, planned.outline()) {
+        let turns = |rule: &PlannedRule| {
+            matches!(
+                rule,
+                PlannedRule::Horizontal { .. } | PlannedRule::Vertical { .. }
+            )
+        };
+        if let Some(angle) = &laid.spin
+            && (planned.rules().iter().any(turns)
+                || outline::loops(planned)
+                    .any(|own| matches!(own, PlannedLoop::RoundedRectangle { .. })))
+        {
+            drawing.heading = Some(self.heading(&mut drawing.sketch, angle, step)?);
+        }
+        match (outline, outline::plain(planned.outline())) {
             (Outline::AsPlanned, _) => {
-                for own in [planned.outline()].into_iter().chain(planned.holes()) {
-                    self.draw(&mut drawing, step, own)?;
+                let sheet = Sheet { laid, step };
+                let corners = self.draw(&mut drawing, sheet, planned.outline())?;
+                let is_between_lines = |corner: &PointId| drawing.sketch.corner(*corner).is_ok();
+                drawing.corners = corners.into_iter().filter(is_between_lines).collect();
+                for own in planned.holes() {
+                    self.draw(&mut drawing, sheet, own)?;
                 }
             }
             (Outline::Center, _) => {}
@@ -340,47 +391,118 @@ impl<'a> Translation<'a> {
         Ok(())
     }
 
-    /// Holds a point at a place along x and y of the file
-    fn pinned(&mut self, point: PointId, x: &Shift, y: &Shift, name: &str) -> Result<Vec<Rule>> {
-        let at = Part::Point(point);
-        if x.formula().is_none() && y.formula().is_none() {
-            return Ok(vec![Rule::Coincident(Part::Origin, at)]);
-        }
-        let ways = [
-            (x, Along::X, "x", Rule::Plumb(Part::Origin, at)),
-            (y, Along::Y, "y", Rule::Level(Part::Origin, at)),
-        ];
-        let mut rules = Vec::new();
-        for (own, along, axis, aligned) in ways {
-            rules.push(match own.formula() {
-                None => aligned,
-                Some(own) => {
-                    let size = self.distance(own.clone(), &format!("{name}_{axis}"))?;
-                    Rule::Distance(Part::Origin, at, along, size)
-                }
-            });
-        }
-        Ok(rules)
+    /// A guide from the origin in the direction that x of the source has for any angle
+    fn heading(&mut self, sketch: &mut Sketch, angle: &Expr, step: &Key) -> Result<CurveId> {
+        const LONG: f64 = 10.0;
+        let along = |function| {
+            let long = Expr::amount(LONG, Kind::Length)?;
+            Shift::of(long.both(Sign::Times, angle.clone().through(function)))
+        };
+        let [x, y] = [along(Function::Cos)?, along(Function::Sin)?];
+        let start = sketch.point(0.0, 0.0);
+        let end = sketch.point(x.mm(&self.recipe)?, y.mm(&self.recipe)?);
+        sketch.rules([Rule::Coincident(Part::Origin, Part::Point(start))]);
+        let name = format!("{step}_heading");
+        self.pinned(sketch, Part::Origin, end, [&x, &y], &name)?;
+        Ok(sketch.guide(Curve::Line { start, end }))
     }
 
-    fn draw(&mut self, drawing: &mut Drawing, step: &Key, own: &PlannedLoop) -> Result<()> {
-        match own {
-            PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => {
-                let corners = names.iter().map(|name| drawing.point(name));
-                let corners = corners.collect::<Result<Vec<_>, _>>()?;
-                let next = corners.iter().cycle().skip(1);
-                for (&start, &end) in corners.iter().zip(next) {
-                    let line = drawing.sketch.curve(Curve::Line { start, end });
-                    drawing.lines.push(([start, end], line));
-                }
-            }
-            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
-            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
-            PlannedLoop::Circle { center, radius } => {
-                let size = self.size(radius, &format!("{step}_radius"))?;
-                self.circle(drawing, center, size)?;
+    /// Holds a point at a way along x and y of the file from another one
+    fn pinned(
+        &mut self,
+        sketch: &mut Sketch,
+        from: Part,
+        point: PointId,
+        way: [&Shift; 2],
+        name: &str,
+    ) -> Result<()> {
+        self.pin(sketch, from, point, way, name, false)
+    }
+
+    /// Holds a point at a way whose non-fixed coordinates can cross zero on an edit
+    fn pinned_signed(
+        &mut self,
+        sketch: &mut Sketch,
+        from: Part,
+        point: PointId,
+        way: [&Shift; 2],
+        name: &str,
+    ) -> Result<()> {
+        self.pin(sketch, from, point, way, name, true)
+    }
+
+    fn pin(
+        &mut self,
+        sketch: &mut Sketch,
+        from: Part,
+        point: PointId,
+        [x, y]: [&Shift; 2],
+        name: &str,
+        always_signed: bool,
+    ) -> Result<()> {
+        let at = Part::Point(point);
+        if x.formula().is_none() && y.formula().is_none() {
+            sketch.rules([Rule::Coincident(from, at)]);
+            return Ok(());
+        }
+        for (own, along) in [(x, Along::X), (y, Along::Y)] {
+            let (axis, aligned): (_, fn(Part, Part) -> Rule) = match along {
+                Along::X => ("x", Rule::Plumb),
+                _ => ("y", Rule::Level),
+            };
+            let name = format!("{name}_{axis}");
+            let Some(own) = own.formula() else {
+                sketch.rules([aligned(from, at)]);
+                continue;
+            };
+            if (always_signed && !own.is_fixed()) || self.recipe.may_change_side(own)? {
+                self.signed_distance(sketch, [from, at], along, own, &name)?;
+            } else {
+                let size = self.distance(own.clone(), &name)?;
+                sketch.rules([Rule::Distance(from, at, along, size)]);
             }
         }
+        Ok(())
+    }
+
+    /// A distance that can go to both sides of a point
+    ///
+    /// A dimension of a sketch has no sign. So a helping point lies on the negative side by 1 mm more
+    /// than the distance is long, and the dimension goes on from there, which is above 0 for any
+    /// distance
+    fn signed_distance(
+        &mut self,
+        sketch: &mut Sketch,
+        [from, to]: [Part; 2],
+        along: Along,
+        way: &Expr,
+        name: &str,
+    ) -> Result<()> {
+        let one = Expr::amount(1.0, Kind::Length)?;
+        let back = way.clone().through(Function::Abs).both(Sign::Plus, one);
+        let back = self.generated(back, &format!("{name}_datum"))?;
+        let ahead = Expr::Size(back).both(Sign::Plus, way.clone());
+        let ahead = self.generated(ahead, name)?;
+        let [x, y] = match from {
+            Part::Origin => [0.0, 0.0],
+            Part::Point(point) => sketch.place(point),
+            Part::Curve(_) => bail!("a signed distance starts at a point"),
+        };
+        let far = self.recipe.length(back)?.mm();
+        let (datum, aligned) = match along {
+            Along::X => (
+                sketch.point(x - far, y),
+                Rule::Level as fn(Part, Part) -> Rule,
+            ),
+            Along::Y => (sketch.point(x, y - far), Rule::Plumb as _),
+            Along::Shortest => bail!("a signed distance goes along an axis"),
+        };
+        let datum = Part::Point(datum);
+        sketch.rules([
+            aligned(from, datum),
+            Rule::Distance(from, datum, along, back),
+            Rule::Distance(datum, to, along, ahead),
+        ]);
         Ok(())
     }
 
@@ -391,29 +513,22 @@ impl<'a> Translation<'a> {
         rule: &PlannedRule,
         laid: &Laid,
     ) -> Result<()> {
-        let along = |drawing: &Drawing, a: &Key, b: &Key| {
-            let ends = [drawing.point(a)?, drawing.point(b)?];
-            let line = drawing.known_line(ends[0], ends[1]);
-            Ok::<_, eyre::Report>((line, ends.map(Part::Point)))
-        };
         let rules = match rule {
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
                 let [x, y] = self.in_file(laid, [x, y])?;
                 let at = drawing.point(point)?;
-                self.pinned(at, &x, &y, &format!("{step}_{point}"))?
+                let name = format!("{step}_{point}");
+                let sketch = &mut drawing.sketch;
+                return self.pinned(sketch, Part::Origin, at, [&x, &y], &name);
             }
             PlannedRule::Horizontal { a, b } | PlannedRule::Vertical { a, b } => {
                 let is_along_x =
                     matches!(rule, PlannedRule::Horizontal { .. }) != laid.axes.is_swapped;
-                vec![match (along(drawing, a, b)?, is_along_x) {
-                    ((Some(line), _), true) => Rule::Horizontal(line),
-                    ((Some(line), _), false) => Rule::Vertical(line),
-                    ((None, [a, b]), true) => Rule::Level(a, b),
-                    ((None, [a, b]), false) => Rule::Plumb(a, b),
-                }]
+                let ends = [drawing.point(a)?, drawing.point(b)?];
+                vec![drawing.aligned(ends, is_along_x)]
             }
             PlannedRule::Distance { a, b, length } => {
-                let (_, ends) = along(drawing, a, b)?;
+                let ends = [drawing.point(a)?, drawing.point(b)?].map(Part::Point);
                 let size = self.size(length, &format!("{step}_{a}_{b}"))?;
                 vec![Rule::Distance(ends[0], ends[1], Along::Shortest, size)]
             }
@@ -543,7 +658,7 @@ impl Translation<'_> {
             .stage_solid(index)
             .ok_or_eyre("missing edge support")?;
         let topology = before.topology()?;
-        let (sketch, _) = self.recipe.body(grown.body());
+        let sketch = self.recipe.sketch_of_body(grown.body());
         let levels = self.recipe.levels(grown.body())?;
         let map = grown.frame().map(&self.recipe)?;
         edges
@@ -596,7 +711,7 @@ impl Translation<'_> {
                 }
             }
             FormulaExpr::Parameter(k) => {
-                if let Some(id) = self.recipe.find(k.as_str()) {
+                if let Some(id) = self.recipe.parameter(k.as_str()) {
                     return Ok(Expr::Size(id));
                 }
                 let (_, formula) = self
@@ -610,30 +725,77 @@ impl Translation<'_> {
                 let expr = self
                     .expr(hole.as_ref().unwrap_or(formula))
                     .wrap_err_with(|| k.to_string())?;
-                Expr::Size(self.recipe.add_size(k.as_str(), expr)?)
+                Expr::Size(self.recipe.add_parameter(k.as_str(), expr)?)
             }
             FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),
-            FormulaExpr::PositiveLength(_) => bail!("unsupported positive length constraint"),
+            FormulaExpr::PositiveLength(of) => {
+                let own = self.lower_expr(of)?;
+                self.assumed_positive(&own);
+                own
+            }
             FormulaExpr::Sin(of) => self.lower_expr(of)?.through(Function::Sin),
             FormulaExpr::Cos(of) => self.lower_expr(of)?.through(Function::Cos),
             FormulaExpr::Tan(of) => self.lower_expr(of)?.through(Function::Tan),
-            FormulaExpr::Sqrt(_) => bail!("square roots are unsupported"),
-            FormulaExpr::Floor(_) => bail!("floor is unsupported"),
-            FormulaExpr::Absolute(_) | FormulaExpr::Squared(_) => {
-                bail!("unsupported absolute value or square");
+            FormulaExpr::Sqrt(of) => {
+                let own = self.lower_expr(of)?;
+                self.recipe.root(own)?
             }
-            FormulaExpr::Both(left, op, right) => self.lower_expr(left)?.both(
+            FormulaExpr::Floor(_) => bail!("floor is unsupported"),
+            FormulaExpr::Absolute(of) => self.lower_expr(of)?.through(Function::Abs),
+            FormulaExpr::Squared(of) => {
+                let own = self.lower_expr(of)?;
+                own.clone().both(Sign::Times, own)
+            }
+            FormulaExpr::Both(left, op, right) => {
+                let (left, right) = (self.lower_expr(left)?, self.lower_expr(right)?);
                 match op {
-                    Op::Minimum => bail!("minimum is unsupported"),
-                    Op::Maximum => bail!("unsupported maximum"),
-                    Op::Plus => Sign::Plus,
-                    Op::Minus => Sign::Minus,
-                    Op::Times => Sign::Times,
-                    Op::Over => Sign::Over,
-                },
-                self.lower_expr(right)?,
-            ),
+                    Op::Minimum => left.or(Extreme::Least, right),
+                    Op::Maximum => left.or(Extreme::Most, right),
+                    Op::Plus => left.both(Sign::Plus, right),
+                    Op::Minus => left.both(Sign::Minus, right),
+                    Op::Times => left.both(Sign::Times, right),
+                    Op::Over => left.both(Sign::Over, right),
+                }
+            }
         })
+    }
+
+    /// Notes that the source refuses a length that is not above 0, which no equation of Fusion does
+    fn assumed_positive(&mut self, own: &Expr) {
+        if own.is_fixed() {
+            return;
+        }
+        let words = self.recipe.words(own);
+        self.assumptions.push(
+            super::evidence(
+                &words,
+                "equation",
+                crate::Origin::Inferred,
+                Outcome::Translated,
+                "positive_length",
+            )
+            .detail(format!("The equation assumes that {words} stays above 0")),
+        );
+    }
+
+    /// Notes that a plane turns around in the source, but not in the file, when a length changes sides
+    fn assumed_side(&mut self, own: &Expr) {
+        if own.is_fixed() {
+            return;
+        }
+        let words = self.recipe.words(own);
+        self.assumptions.push(
+            super::evidence(
+                &words,
+                "equation",
+                crate::Origin::Inferred,
+                Outcome::Translated,
+                "direction_of_plane",
+            )
+            .detail(format!(
+                "The direction of a plane assumes that {words} stays on its side of zero"
+            )),
+        );
     }
 }
 

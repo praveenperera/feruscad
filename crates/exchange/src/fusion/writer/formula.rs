@@ -1,5 +1,5 @@
-//! How a named size is computed: numbers with units, other sizes, and the four operations and the
-//! functions of an angle
+//! How a named size is computed: numbers with units, other sizes, the four operations, and the
+//! functions that Fusion has for them
 //!
 //! A formula reads and prints the words that a person types in a parameter list, such as
 //! `(Width - 2 * Edge) / 3`
@@ -10,6 +10,9 @@ use eyre::{Result, bail, ensure};
 use feruscad_kernel::trig;
 
 use super::recipe::SizeId;
+
+/// What counts as nothing left of parts that cancel out
+const CANCELS: f64 = 1e-9;
 
 /// What a size counts
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,15 +139,21 @@ impl Sign {
     }
 }
 
-/// A function of an angle
+/// A function of one value
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
-    /// `sin`
+    /// `sin` of an angle
     Sin,
-    /// `cos`
+    /// `cos` of an angle
     Cos,
-    /// `tan`
+    /// `tan` of an angle
     Tan,
+    /// `atan` of a number, which gives an angle
+    Atan,
+    /// `sqrt` of a number
+    Sqrt,
+    /// `abs` of anything
+    Abs,
 }
 
 impl Function {
@@ -153,14 +162,48 @@ impl Function {
             Self::Sin => "sin",
             Self::Cos => "cos",
             Self::Tan => "tan",
+            Self::Atan => "atan",
+            Self::Sqrt => "sqrt",
+            Self::Abs => "abs",
         }
     }
 
-    fn of_degrees(self, angle: f64) -> f64 {
+    fn of(self, own: Quantity) -> Result<Quantity> {
+        let takes = match self {
+            Self::Sin | Self::Cos | Self::Tan => Some((Quantity::ANGLE, "angle")),
+            Self::Atan | Self::Sqrt => Some((Quantity::NUMBER, "plain number")),
+            Self::Abs => None,
+        };
+        if let Some((powers, words)) = takes {
+            ensure!(own.powers == powers, "{} takes no {words}", self.text());
+        }
+        let of_degrees = |of: fn(f64) -> f64| of(own.value.to_radians());
+        let (value, powers) = match self {
+            Self::Sin => (of_degrees(trig::sin), Quantity::NUMBER),
+            Self::Cos => (of_degrees(trig::cos), Quantity::NUMBER),
+            Self::Tan => (of_degrees(trig::tan), Quantity::NUMBER),
+            Self::Atan => (trig::atan2(own.value, 1.0).to_degrees(), Quantity::ANGLE),
+            Self::Sqrt => (own.value.sqrt(), Quantity::NUMBER),
+            Self::Abs => (own.value.abs(), own.powers),
+        };
+        Ok(Quantity { value, powers })
+    }
+}
+
+/// Which of two values counts
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extreme {
+    /// `min`
+    Least,
+    /// `max`
+    Most,
+}
+
+impl Extreme {
+    fn text(self) -> &'static str {
         match self {
-            Self::Sin => trig::sin(angle.to_radians()),
-            Self::Cos => trig::cos(angle.to_radians()),
-            Self::Tan => trig::tan(angle.to_radians()),
+            Self::Least => "min",
+            Self::Most => "max",
         }
     }
 }
@@ -176,8 +219,10 @@ pub enum Formula {
     Negative(Box<Self>),
     /// Two parts with an operation between them
     Both(Box<Self>, Sign, Box<Self>),
-    /// A function of an angle
+    /// A function of one value
     Of(Function, Box<Self>),
+    /// The smaller or larger one of two values of one kind
+    One(Extreme, Box<Self>, Box<Self>),
 }
 
 /// A value while a formula is computed. Lengths multiply to areas, which no size can have
@@ -186,6 +231,11 @@ struct Quantity {
     value: f64,
     /// The powers of length and angle
     powers: [i32; 2],
+}
+
+impl Quantity {
+    const NUMBER: [i32; 2] = [0, 0];
+    const ANGLE: [i32; 2] = [0, 1];
 }
 
 impl Formula {
@@ -200,9 +250,29 @@ impl Formula {
         Self::Both(Box::new(self), sign, Box::new(other))
     }
 
-    /// A function of this angle
+    /// A function of this value
     pub fn through(self, function: Function) -> Self {
         Self::Of(function, Box::new(self))
+    }
+
+    /// The smaller or larger one of this and another value
+    pub fn or(self, which: Extreme, other: Self) -> Self {
+        Self::One(which, Box::new(self), Box::new(other))
+    }
+
+    /// The root of a plain number or of an area. Fusion takes the root of a plain number only, so an
+    /// area is counted in square mm first
+    pub fn root(self, of: &impl Fn(SizeId) -> (f64, Kind)) -> Result<Self> {
+        match self.quantity(of)?.powers {
+            [0, 0] => Ok(self.through(Function::Sqrt)),
+            [2, 0] => {
+                let one = Self::amount(1.0, Kind::Length)?;
+                let square = one.clone().both(Sign::Times, one.clone());
+                let root = self.both(Sign::Over, square).through(Function::Sqrt);
+                Ok(root.both(Sign::Times, one))
+            }
+            _ => bail!("a root is taken of neither a number nor an area"),
+        }
     }
 
     /// The opposite, without a double sign
@@ -248,10 +318,19 @@ impl Formula {
                     ..part
                 }
             }
-            Self::Of(function, part) => {
-                let angle = part.quantity(of)?;
-                ensure!(angle.powers == [0, 1], "{} takes no angle", function.text());
-                of_kind(function.of_degrees(angle.value), Kind::Number)
+            Self::Of(function, part) => function.of(part.quantity(of)?)?,
+            Self::One(which, a, b) => {
+                let (a, b) = (a.quantity(of)?, b.quantity(of)?);
+                ensure!(
+                    a.powers == b.powers,
+                    "{} compares things of different kinds",
+                    which.text()
+                );
+                let is_first = match which {
+                    Extreme::Least => a.value <= b.value,
+                    Extreme::Most => a.value >= b.value,
+                };
+                if is_first { a } else { b }
             }
             Self::Both(a, sign, b) => {
                 let (a, b) = (a.quantity(of)?, b.quantity(of)?);
@@ -282,13 +361,94 @@ impl Formula {
         self.sizes().is_empty()
     }
 
+    /// The fixed number that gives this value when it multiplies another one, whatever the sizes are,
+    /// or nothing if there is none that a comparison of the two sums shows
+    pub fn multiple_of(&self, other: &Self) -> Result<Option<f64>> {
+        let (own, other) = (self.terms()?, other.terms()?);
+        let Some((lead, by)) = other.first() else {
+            return Ok(None);
+        };
+        let times = |term: &Self| own.iter().find(|(own, _)| own == term).map_or(0.0, |t| t.1);
+        let factor = times(lead) / by;
+        let is_same = own
+            .iter()
+            .all(|(term, _)| other.iter().any(|(own, _)| own == term))
+            && other
+                .iter()
+                .all(|(term, by)| (times(term) - factor * by).abs() < CANCELS);
+        Ok(is_same.then_some(factor))
+    }
+
+    /// Whether the parts of a sum cancel out, whatever the sizes are
+    pub fn cancels_out(&self) -> Result<bool> {
+        Ok(self.terms()?.is_empty())
+    }
+
+    /// The parts of a sum, each once with the number of times that it counts
+    fn terms(&self) -> Result<Vec<(Self, f64)>> {
+        let mut all: Vec<(Self, f64)> = Vec::new();
+        self.count(1.0, &mut all)?;
+        all.retain(|(_, by)| by.abs() > CANCELS);
+        Ok(all)
+    }
+
+    fn count(&self, by: f64, all: &mut Vec<(Self, f64)>) -> Result<()> {
+        let (term, by) = match self {
+            Self::Negative(part) => return part.count(-by, all),
+            Self::Both(a, sign @ (Sign::Plus | Sign::Minus), b) => {
+                a.count(by, all)?;
+                let by = if *sign == Sign::Plus { by } else { -by };
+                return b.count(by, all);
+            }
+            Self::Both(a, Sign::Times, b) => match (a.number(), b.number()) {
+                (Some(times), _) => return b.count(by * times, all),
+                (_, Some(times)) => return a.count(by * times, all),
+                _ => (self.clone(), by),
+            },
+            Self::Both(a, Sign::Over, b) => match b.number() {
+                Some(parts) if parts != 0.0 => return a.count(by / parts, all),
+                _ => (self.clone(), by),
+            },
+            Self::Amount(own) => (Self::amount(1.0, own.kind)?, by * own.number),
+            _ => (self.clone(), by),
+        };
+        match all.iter_mut().find(|(own, _)| *own == term) {
+            Some((_, own)) => *own += by,
+            None => all.push((term, by)),
+        }
+        Ok(())
+    }
+
+    /// Its value if it is a plain number that no size changes
+    fn number(&self) -> Option<f64> {
+        match self {
+            Self::Amount(own) if own.kind == Kind::Number => Some(own.number),
+            Self::Negative(part) => part.number().map(|own| -own),
+            _ => None,
+        }
+    }
+
+    /// Whether a function of an angle decides about its sign, so that an edit can turn it around
+    pub fn is_turning(&self) -> bool {
+        match self {
+            Self::Amount(_) | Self::Size(_) => false,
+            Self::Negative(part) => part.is_turning(),
+            Self::Of(function, part) => {
+                matches!(function, Function::Sin | Function::Cos | Function::Tan)
+                    && !part.is_fixed()
+                    || part.is_turning()
+            }
+            Self::Both(a, _, b) | Self::One(_, a, b) => a.is_turning() || b.is_turning(),
+        }
+    }
+
     /// The sizes that it names, each once
     pub fn sizes(&self) -> Vec<SizeId> {
         let mut all = match self {
             Self::Amount(_) => Vec::new(),
             Self::Size(id) => vec![*id],
             Self::Negative(part) | Self::Of(_, part) => part.sizes(),
-            Self::Both(a, _, b) => [a.sizes(), b.sizes()].concat(),
+            Self::Both(a, _, b) | Self::One(_, a, b) => [a.sizes(), b.sizes()].concat(),
         };
         all.sort_unstable();
         all.dedup();
@@ -310,6 +470,9 @@ impl Formula {
             Self::Size(id) => name(*id),
             Self::Negative(part) => format!("-{}", within(part, 3)),
             Self::Of(function, part) => format!("{}({})", function.text(), part.text(name)),
+            Self::One(which, a, b) => {
+                format!("{}({}; {})", which.text(), a.text(name), b.text(name))
+            }
             Self::Both(a, sign, b) => {
                 let rank = sign.rank();
                 format!(
@@ -326,7 +489,7 @@ impl Formula {
         match self {
             Self::Both(_, sign, _) => sign.rank(),
             Self::Negative(_) => 2,
-            Self::Amount(_) | Self::Size(_) | Self::Of(..) => 3,
+            Self::Amount(_) | Self::Size(_) | Self::Of(..) | Self::One(..) => 3,
         }
     }
 }

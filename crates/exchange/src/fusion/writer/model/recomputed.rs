@@ -1,15 +1,18 @@
 //! Changes a size of a written recipe, as an edit in Fusion does, and compares the result with a
 //! rebuild of the source that has the same change
 
+mod outlines;
+mod rounds;
+
 use super::super::build::states;
 use super::super::formula::{Formula as Equation, Kind};
 use super::super::recipe::{Recipe, Stated, Step};
 use super::{Translated, translate, with_through_drills};
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, Key, ModelParts, Operand,
-    Parameters, ParametricModel, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedLoop,
-    PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch, PlannedTransform,
-    StepOrigin, Support, Work,
+    Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts,
+    Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead, PlannedFeature,
+    PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch,
+    PlannedTransform, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Solid, Tolerance, v2};
 
@@ -168,7 +171,8 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
     for (id, size) in recipe.sizes() {
         let formula = if size.name() == name {
             is_known = true;
-            Equation::amount(value, Kind::Length).unwrap()
+            let amount = Equation::amount(value.abs(), size.kind()).unwrap();
+            if value < 0. { amount.negated() } else { amount }
         } else {
             size.formula().clone()
         };
@@ -192,6 +196,9 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
             } => {
                 let start = stated(&now, start, Kind::Length);
                 assert_eq!(now.extrude(*sketch, start, *height).unwrap(), *body);
+            }
+            Step::Revolve { body, sketch, axis } => {
+                assert_eq!(now.revolve(*sketch, *axis).unwrap(), *body);
             }
             Step::Pocket {
                 body,
@@ -220,17 +227,30 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
     now
 }
 
+/// The source with another value for a size
+fn edited(model: &ParametricModel, name: &str, value: f64) -> ParametricModel {
+    let recipe = written(model);
+    let id = recipe.parameter(name).expect("the file has the parameter");
+    let value = match recipe.named(id).kind() {
+        Kind::Length => mm(value),
+        Kind::Angle => Formula::degrees(value),
+        Kind::Number => Formula::number(value),
+    };
+    model.with_parameter(&key(name), value).unwrap()
+}
+
 /// The solid of the source and that of the file after one size changed in both
 fn after(model: &ParametricModel, name: &str, value: f64) -> [Solid; 2] {
-    let recipe = changed(&written(model), name, value);
+    let now = written(model);
+    let id = now.parameter(name).expect("the file has the parameter");
+    let recipe = changed(&now, now.named(id).name(), value);
     let mut left = recipe.bodies().filter(|&body| !recipe.is_used_up(body));
     let (Some(body), None) = (left.next(), left.next()) else {
         panic!("one body has to be left");
     };
     let shapes = states(&recipe, Tolerance::STANDARD).unwrap();
     let file = shapes.states().last().unwrap()[body.index()].clone();
-    let source = model.with_parameter(&key(name), mm(value)).unwrap();
-    let source = source.rebuild().unwrap();
+    let source = edited(model, name, value).rebuild().unwrap();
     let source = Solid::clone(&source.parts()[0].single_body().unwrap().solid);
     [source, file]
 }
@@ -387,4 +407,259 @@ fn drills_pass_tilted_bodies() {
     let steep = 0.75_f64.sqrt();
     let wanted = (AREA - BORE / steep) * 14.;
     assert_follows("tilted", &tilted, "thick", 14., wanted);
+}
+
+/// Compares places as well as the volume, for the value now and for others, and writes a file for
+/// each value
+fn assert_same(label: &str, model: &ParametricModel, name: &str, values: &[f64]) {
+    assert_near(label, model, (name, values), 1e-4);
+}
+
+/// The same for bodies whose facets start at another angle, which moves their volume by a part
+fn assert_near(label: &str, model: &ParametricModel, (name, values): (&str, &[f64]), part: f64) {
+    for &value in values {
+        let [source, file] = after(model, name, value);
+        let (a, b) = (source.volume(), file.volume());
+        assert!(
+            (a - b).abs() < a * part,
+            "{label}, {name} = {value}: volume {b} and not {a}"
+        );
+        let far = source.centroid().distance_to(file.centroid());
+        assert!(
+            far < part.max(1e-3),
+            "{label}, {name} = {value}: center off by {far}"
+        );
+        let both = source.intersect(&file).unwrap().volume();
+        assert!(
+            (a - both).abs() < a * part,
+            "{label}, {name} = {value}: only {both} of {a} is shared"
+        );
+        let rebuilt = edited(model, name, value).rebuild().unwrap();
+        let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict);
+        let file = file.unwrap_or_else(|why| panic!("{label}, {name} = {value}: {why:?}"));
+        assert_eq!(file.editability, crate::FusionEditability::EditableHistory);
+    }
+}
+
+/// A block with sizes that names cannot mix up, off the origin
+fn slab(place: [Formula; 2], from: Formula) -> FirstFeature {
+    let corners = [
+        ("a", 0., 0.),
+        ("b", 30., 0.),
+        ("c", 30., 12.),
+        ("d", 0., 12.),
+    ];
+    let [left, front] = place;
+    let sketch = PlannedSketch::new(
+        corners
+            .map(|(name, x, y)| PlannedPoint {
+                name: key(name),
+                near: v2(x + 7., y + 3.),
+            })
+            .to_vec(),
+        corners
+            .map(|(name, x, y)| PlannedRule::Coordinates {
+                point: key(name),
+                x: left.clone() + mm(x),
+                y: front.clone() + mm(y),
+            })
+            .to_vec(),
+        PlannedLoop::Polygon(corners.map(|own| key(own.0)).to_vec()),
+        vec![],
+    )
+    .unwrap();
+    FirstFeature {
+        name: key("stock"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::xy_offset(from),
+            sketch,
+            height: mm(5.),
+            origin: StepOrigin::Authored,
+        },
+    }
+}
+
+fn part(
+    first: FirstFeature,
+    then: Vec<PlannedFeature>,
+    sizes: Vec<(&str, Formula)>,
+) -> ParametricModel {
+    let sizes = sizes.into_iter().map(|(name, own)| (key(name), own));
+    ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: Parameters::new(sizes.collect()).unwrap(),
+            parts: vec![PlannedPart::single(key("part"), first, then)],
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn offsets_of_zero_go_to_both_sides() {
+    let edits = [0., 4., -4., 0.25, -60.];
+    let shifted = part(
+        slab([of("drop"), mm(3.)], mm(0.)),
+        vec![],
+        vec![("drop", mm(0.))],
+    );
+    assert_same("sketch", &shifted, "drop", &edits);
+    let lifted = part(
+        slab([mm(1.), mm(3.)], of("drop")),
+        vec![],
+        vec![("drop", mm(0.))],
+    );
+    assert_same("plane", &lifted, "drop", &edits);
+    let by = PlannedTransform::Translate([of("drop"), -of("drop"), of("drop") * 2.]);
+    let moved = part(
+        slab([mm(1.), mm(3.)], mm(0.)),
+        vec![step("gone", Work::Move(by))],
+        vec![("drop", mm(0.))],
+    );
+    assert_same("motion", &moved, "drop", &edits);
+}
+
+fn spun(axis: CardinalAxis, angle: Formula) -> PlannedFeature {
+    step(
+        "spun",
+        Work::Move(PlannedTransform::RotateAxis { axis, angle }),
+    )
+}
+
+#[test]
+fn rotations_in_the_plane_follow_their_angle() {
+    let angles = [0., 35., 90., 135., 180., 250., -80., 400.];
+    for axis in [CardinalAxis::PosZ, CardinalAxis::NegZ] {
+        let shift = || {
+            step(
+                "gone",
+                Work::Move(PlannedTransform::Translate([of("way"), mm(2.), mm(1.)])),
+            )
+        };
+        let model = part(
+            slab([of("way"), mm(3.)], mm(2.)),
+            vec![
+                shift(),
+                spun(axis, of("angle")),
+                step("again", shift().work),
+                pocket(PlannedPlane::xy_offset(mm(30.)), circle(4.), Depth::Through),
+            ],
+            vec![("way", mm(0.)), ("angle", Formula::degrees(0.))],
+        );
+        assert_same("spun", &model, "angle", &angles);
+        assert_same("spun", &model, "way", &[-9., 8.]);
+    }
+}
+
+#[test]
+fn turned_sketches_keep_their_relations() {
+    let sketch = PlannedSketch::new(
+        [
+            ("a", 0., 0.),
+            ("b", 20., 0.),
+            ("c", 20., 10.),
+            ("d", 0., 10.),
+        ]
+        .map(|(name, x, y)| PlannedPoint {
+            name: key(name),
+            near: v2(x, y),
+        })
+        .to_vec(),
+        vec![
+            PlannedRule::At {
+                point: key("a"),
+                x: mm(0.),
+                y: mm(0.),
+            },
+            PlannedRule::Horizontal {
+                a: key("a"),
+                b: key("b"),
+            },
+            PlannedRule::Vertical {
+                a: key("b"),
+                b: key("c"),
+            },
+            PlannedRule::Horizontal {
+                a: key("c"),
+                b: key("d"),
+            },
+            PlannedRule::Vertical {
+                a: key("d"),
+                b: key("a"),
+            },
+            PlannedRule::Distance {
+                a: key("a"),
+                b: key("b"),
+                length: of("wide"),
+            },
+            PlannedRule::Distance {
+                a: key("b"),
+                b: key("c"),
+                length: mm(10.),
+            },
+        ],
+        PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
+        vec![],
+    )
+    .unwrap();
+    let first = FirstFeature {
+        name: key("stock"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::xy(),
+            sketch,
+            height: mm(5.),
+            origin: StepOrigin::Authored,
+        },
+    };
+    let model = part(
+        first,
+        vec![spun(CardinalAxis::PosZ, of("angle") + Formula::degrees(5.))],
+        vec![("wide", mm(20.)), ("angle", Formula::degrees(10.))],
+    );
+    assert_same("relations", &model, "angle", &[10., 40., -30., 80.]);
+    assert_same("relations", &model, "wide", &[25., 14.]);
+}
+
+#[test]
+fn equations_follow_reserved_names_and_functions() {
+    let height = |own: Formula| {
+        let mut first = slab([mm(1.), mm(3.)], mm(0.));
+        let FirstWork::Pad { height, .. } = &mut first.work else {
+            unreachable!()
+        };
+        *height = own;
+        first
+    };
+    let model = part(
+        height(of("floor") + of("floor_value")),
+        vec![],
+        vec![("floor", mm(4.)), ("floor_value", of("floor") * 2.)],
+    );
+    let recipe = written(&model);
+    let own = recipe.named(recipe.parameter("floor").unwrap()).name();
+    assert_eq!(own, "floor_value_2");
+    let other = recipe.parameter("floor_value").unwrap();
+    assert_eq!(recipe.equation(other), "floor_value_2 * 2");
+    assert_same("reserved", &model, "floor", &[4., 7.]);
+
+    let (a, b) = (of("left"), of("right"));
+    for (label, own, text) in [
+        ("least", a.clone().min(b.clone()), "min(left; right)"),
+        ("most", a.clone().max(b.clone()), "max(left; right)"),
+        (
+            "root",
+            (a.clone() * a.clone() + b.clone() * b.clone()).sqrt(),
+            "sqrt((left * left + right * right) / (1 mm * 1 mm)) * 1 mm",
+        ),
+    ] {
+        let model = part(
+            height(of("tall")),
+            vec![],
+            vec![("left", mm(3.)), ("right", mm(4.)), ("tall", own)],
+        );
+        let recipe = written(&model);
+        assert_eq!(recipe.equation(recipe.parameter("tall").unwrap()), text);
+        assert_same(label, &model, "left", &[3., 4., 9.]);
+    }
 }

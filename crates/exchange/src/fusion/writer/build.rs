@@ -4,8 +4,9 @@ use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::Boolean;
 use feruscad_kernel::trig::{self, hypot};
 use feruscad_kernel::{
-    Affine, ChamferSize, Curve as Edge, FaceName, FacePart, FaceSpot, Loop, Profile, RoundOptions,
-    Solid, Surface, Tolerance, V3, cone, extrude, v2, v3,
+    Affine, Axis, ChamferSize, Curve as Edge, Direction, Drawing, FaceName, FacePart, FaceSpot,
+    Loop, Plane, PlaneName, Profile, RoundOptions, Solid, Surface, Tolerance, V3, cone, extrude,
+    v2, v3,
 };
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, Stated, Step};
@@ -65,10 +66,12 @@ impl Built {
 pub fn states(recipe: &Recipe, facets: Tolerance) -> Result<Built> {
     let mut first = Vec::new();
     for (step, source) in recipe.base().zip(recipe.sources()) {
-        if let Step::Extrude { body, sketch, .. } = step {
-            let made = block(recipe, *body, recipe.sketch_of(*sketch), facets);
-            first.push(made.wrap_err(Stage(source.stage))?);
-        }
+        let made = match step {
+            Step::Extrude { body, .. } => block(recipe, *body, facets),
+            Step::Revolve { body, axis, .. } => lathed(recipe, *body, *axis, facets),
+            _ => continue,
+        };
+        first.push(made.wrap_err(Stage(source.stage))?);
     }
     ensure!(!first.is_empty(), "no step makes a body");
     let mut built = Built {
@@ -84,11 +87,34 @@ pub fn states(recipe: &Recipe, facets: Tolerance) -> Result<Built> {
     Ok(built)
 }
 
-fn block(recipe: &Recipe, body: BodyId, sketch: &Sketch, facets: Tolerance) -> Result<Solid> {
+fn block(recipe: &Recipe, body: BodyId, facets: Tolerance) -> Result<Solid> {
     let [low, high] = recipe.levels(body)?;
-    let upright = extrude(&profile(sketch)?, high - low, facets)?;
-    let named = upright.named(&format!("body {}", body.index()))?;
+    let upright = extrude(&profile(recipe.sketch_of_body(body))?, high - low, facets)?;
+    let named = upright.named(&feature(body))?;
     Ok(named.moved(Affine::shift(v3(0.0, 0.0, low)))?)
+}
+
+/// The region of a sketch turned all the way around one of its lines
+fn lathed(recipe: &Recipe, body: BodyId, axis: CurveId, facets: Tolerance) -> Result<Solid> {
+    let sketch = recipe.sketch_of_body(body);
+    let Curve::Line { start, end } = sketch.curve_of(axis) else {
+        bail!("a body turns around a line");
+    };
+    let [from, to] = [start, end].map(|point| {
+        let [x, y] = sketch.place(point);
+        v3(x, y, 0.0)
+    });
+    let axis = Axis {
+        through: from,
+        direction: Direction::new(to - from)?,
+    };
+    let region = Drawing::from(profile(sketch)?).on(Plane::named(PlaneName::Xy, 0.0)?);
+    Ok(region.revolve(axis, 360.0, facets)?.named(&feature(body))?)
+}
+
+/// What the engine calls the step that made a body
+fn feature(body: BodyId) -> String {
+    format!("body {}", body.index())
 }
 
 /// Changes the body of a step, and says which parts the step made
@@ -105,7 +131,9 @@ fn apply(
     };
     let feature = format!("step {item}");
     let (body, after, parts) = match step {
-        Step::Sketch(_) | Step::Extrude { .. } => bail!("{step:?} changes no body"),
+        Step::Sketch(_) | Step::Extrude { .. } | Step::Revolve { .. } => {
+            bail!("{step:?} changes no body")
+        }
         Step::Pocket { body, sketch, .. } => {
             let solid = before(*body)?;
             let cut = Cut::of(recipe, step)?;
@@ -211,6 +239,7 @@ fn numbered(tool: &Solid, sketch: &Sketch) -> Result<Vec<Numbered>> {
             let is_on = match sketch.curve_of(curve) {
                 // a circle is a loop of its own
                 Curve::Circle { .. } => true,
+                Curve::Arc { .. } => bail!("a pocket has no arc"),
                 Curve::Line { start, end } => {
                     let [a, b] = [start, end].map(|point| sketch.place(point));
                     let at = v3((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, middle);
@@ -364,6 +393,12 @@ fn rim(sketch: &Sketch, around: &[CurveId]) -> Vec<[f64; 2]> {
             let [a, b] = [start, end].map(|point| sketch.place(point));
             vec![a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]]
         }
+        Curve::Arc { center, start, end } => {
+            vec![
+                sketch.place(start),
+                sketch.arc([center, start, end]).middle(),
+            ]
+        }
         Curve::Circle { center, radius } => {
             let ([x, y], r) = (sketch.place(center), radius.mm());
             vec![[x + r, y], [x, y + r], [x - r, y], [x, y - r]]
@@ -413,7 +448,7 @@ pub struct Corner {
 impl Corner {
     /// A corner of the outer outline, including a reentrant bend
     pub fn of(recipe: &Recipe, body: BodyId, corner: PointId) -> Result<Self> {
-        let (sketch, _) = recipe.body(body);
+        let sketch = recipe.sketch_of_body(body);
         let [before, at, after] = sketch.corner(corner)?;
         let mut away = [[0.0; 2]; 2];
         let mut room = f64::INFINITY;
@@ -427,7 +462,7 @@ impl Corner {
         let region = Region::of(sketch)?;
         let is_outer = region.outline.iter().any(|&id| match sketch.curve_of(id) {
             Curve::Line { start, .. } => start == corner,
-            Curve::Circle { .. } => false,
+            Curve::Arc { .. } | Curve::Circle { .. } => false,
         });
         ensure!(is_outer, "a corner of a hole cannot be rounded or cut off");
         let [[a, b], [c, d]] = away;
@@ -519,7 +554,8 @@ impl Region {
     }
 }
 
-/// The curves around a pocket, each one going on where the last one ends
+/// The curves around a pocket, each one going on where the last one ends. A sketch with arcs or with
+/// several loops makes a tool of its own instead
 pub fn pocket_loop(sketch: &Sketch) -> Result<Vec<CurveId>> {
     let mut all = loops(sketch)?;
     ensure!(
@@ -527,31 +563,45 @@ pub fn pocket_loop(sketch: &Sketch) -> Result<Vec<CurveId>> {
         "a pocket needs a sketch of one loop, and this one has {}",
         all.len()
     );
-    Ok(all.remove(0))
+    let around = all.remove(0);
+    ensure!(
+        !around
+            .iter()
+            .any(|&id| matches!(sketch.curve_of(id), Curve::Arc { .. })),
+        "a pocket needs a sketch without arcs"
+    );
+    Ok(around)
 }
 
-/// All curves of a sketch without its guides, loop by loop in the order in which they were drawn
+/// All curves of a sketch without its guides, loop by loop. A loop starts with a line if it has one
+/// and follows its direction, as arcs run counterclockwise whatever the loop does
 fn loops(sketch: &Sketch) -> Result<Vec<Vec<CurveId>>> {
-    let ends = |curve: Curve| match curve {
-        Curve::Line { start, end } => Some((start, end)),
-        Curve::Circle { .. } => None,
-    };
     let mut left: Vec<(CurveId, Curve)> = sketch
         .curves()
         .filter(|(id, _)| !sketch.is_guide(*id))
         .collect();
     let mut loops = Vec::new();
     while !left.is_empty() {
-        let (first, curve) = left.remove(0);
+        let line = left
+            .iter()
+            .position(|(_, curve)| !matches!(curve, Curve::Arc { .. }));
+        let (first, curve) = left.remove(line.unwrap_or(0));
         let mut curves = vec![first];
-        if let Some((home, mut at)) = ends(curve) {
+        if let Some([home, mut at]) = curve.ends() {
             while at != home {
                 let next = left
                     .iter()
-                    .position(|(_, c)| ends(*c).is_some_and(|e| e.0 == at))
+                    .position(|(_, curve)| match curve {
+                        Curve::Line { start, .. } => *start == at,
+                        Curve::Arc { start, end, .. } => [start, end].contains(&&at),
+                        Curve::Circle { .. } => false,
+                    })
                     .ok_or_eyre("an outline has a gap")?;
                 let (id, curve) = left.remove(next);
-                (_, at) = ends(curve).ok_or_eyre("a circle is no part of an outline")?;
+                let [start, end] = curve
+                    .ends()
+                    .ok_or_eyre("a circle is no part of an outline")?;
+                at = if start == at { end } else { start };
                 curves.push(id);
             }
         }
@@ -561,20 +611,28 @@ fn loops(sketch: &Sketch) -> Result<Vec<Vec<CurveId>>> {
 }
 
 fn drawn(sketch: &Sketch, curves: &[CurveId]) -> Result<Loop> {
-    let place = |point| {
-        let [x, y] = sketch.place(point);
-        v2(x, y)
-    };
-    let edges = curves.iter().map(|&id| {
-        Ok(match sketch.curve_of(id) {
+    let to = |[x, y]: [f64; 2]| v2(x, y);
+    let mut edges: Vec<Edge> = Vec::new();
+    for &id in curves {
+        let edge = match sketch.curve_of(id) {
             Curve::Line { start, end } => Edge::Line {
-                from: place(start),
-                to: place(end),
+                from: to(sketch.place(start)),
+                to: to(sketch.place(end)),
             },
-            Curve::Circle { center, radius } => Edge::circle(place(center), radius.mm())?,
-        })
-    });
-    Ok(Loop::from_curves(&edges.collect::<Result<Vec<_>>>()?)?)
+            Curve::Arc { center, start, end } => {
+                let middle = sketch.arc([center, start, end]).middle();
+                let [from, last] = [start, end].map(|point| to(sketch.place(point)));
+                let own = Edge::arc_through(from, to(middle), last)?;
+                let is_against = edges.last().is_some_and(|before| before.to_point() != from);
+                if is_against { own.reversed() } else { own }
+            }
+            Curve::Circle { center, radius } => {
+                Edge::circle(to(sketch.place(center)), radius.mm())?
+            }
+        };
+        edges.push(edge);
+    }
+    Ok(Loop::from_curves(&edges)?)
 }
 
 /// The region of an extrusion

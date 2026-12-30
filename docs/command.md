@@ -863,13 +863,32 @@ Fusion also keeps these steps editable:
   through pocket becomes one only if it is also round and starts on the end of a single extrusion. All others,
   such as square pockets, are extruded cuts that pass every joined pad
 - pads, pockets and prism tools on offset, upright and tilted planes
-- translations, and rotations by a fixed angle. A translation that follows a parameter moves the
-  sketches before it. The `translation_in_sketch_positions` transfer reports this
-- `join`, `cut` and `common` with a prism or a construction chain as the tool
+- translations and rotations. One that follows a parameter moves or turns the sketches before it. The
+  `translation_in_sketch_positions` and `rotation_in_sketch_positions` transfers report this. A rotation around
+  the normal of the sketch works for every outline. One that tilts the sketch works for round bodies, and for
+  rectangles with sides along the axis of the rotation
+- offsets that are 0 now. An edit can move them to both sides
+- rounded rectangles, paths of lines and arcs, slots and regular polygons, also as holes of a sketch
+- cones, spheres and `revolve`, as the first body or as a tool. A `revolve` by less than a full turn is
+  cut out of the full one
+- `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve` or a construction chain as the tool
+- `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
 
-Fusion strict mode refuses a rotation or a tilted plane whose angle follows a parameter, a drill or
-through pocket that enters the body at an angle, a countersink that reaches the floor of its hole, rounded
-rectangles, patterns, and tools such as cones, spheres and threads.
+Fusion has its own meaning for names such as `floor`, `sin` or `mm`. A parameter with such a name has the ending
+`_value` in the file, so edit `floor_value` there. The `renamed_reserved_parameter` transfer gives both names.
+
+Fusion strict mode refuses:
+
+- other outlines that tilt with a parameter, and a plane or an axis whose direction follows a parameter. A
+  cylinder between two places is fine if parameters only move it or change its length
+- a cone, sphere or `revolve` whose axis or center parameters move or tilt away from every origin plane. One
+  example is a round cut from the side whose height and angle around Z both follow parameters. An upright cone
+  that is not pointed can still move in every direction
+- a `revolve` whose angle follows a parameter and is 180° or 360° now, or that a parameter also tilts
+- a drill or through pocket that enters the body at an angle, and a countersink that reaches the floor of its hole
+- profile offsets, ellipses and splines
+- patterns, threads, gears, sweeps, lofts and shells
+- parts with several bodies, and assemblies
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.

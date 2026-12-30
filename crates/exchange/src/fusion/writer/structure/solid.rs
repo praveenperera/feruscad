@@ -128,6 +128,17 @@ pub enum Surface {
     },
     /// Round with a radius that grows along the axis
     Cone,
+    /// A part of a ball
+    Sphere {
+        /// Its middle
+        at: [f64; 3],
+        /// Its radius
+        radius: f64,
+        /// Whether the material is around it
+        is_hollow: bool,
+    },
+    /// A part of a ring. Its rims and corners tell it apart
+    Torus,
     /// Anything else, by the name of its kind
     Other(String),
 }
@@ -396,6 +407,12 @@ impl Solid {
                 is_hollow: is_turned != (*radius < 0.0),
             },
             ("cone-surface", _) => Surface::Cone,
+            ("sphere-surface", [Token::Place(at), Token::Real(radius), ..]) => Surface::Sphere {
+                at: *at,
+                radius: radius.abs(),
+                is_hollow: is_turned != (*radius < 0.0),
+            },
+            ("torus-surface", _) => Surface::Torus,
             _ => Surface::Other(kind),
         })
     }

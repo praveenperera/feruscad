@@ -53,7 +53,7 @@ pub struct Written {
 
 /// A recipe in two parts, by who writes them
 struct Split<'a> {
-    /// Sketches and the extrusions that make the bodies
+    /// Sketches and the steps that make the bodies
     base: Vec<&'a Step>,
     /// The steps that change a body
     items: Vec<&'a Step>,
@@ -155,8 +155,9 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
 /// writes them
 fn on_ground(recipe: &Recipe, built: &Built) -> Result<Vec<Shape>> {
     let new = built.states().first().ok_or_eyre("no step makes a body")?;
-    let bodies = recipe.bodies().zip(new).map(|(body, solid)| {
-        let [low, _] = recipe.levels(body)?;
+    let makers = recipe.base().filter(|step| step.made().is_some());
+    let bodies = makers.zip(new).map(|(step, solid)| {
+        let low = step.start().map_or(0.0, Stated::value);
         Ok(if low == 0.0 {
             solid.clone()
         } else {
@@ -235,14 +236,14 @@ impl<'a> Work<'a> {
         let made: Vec<_> = design.bodies().collect();
         ensure!(
             made.len() == recipe.bodies().len() && left.len() == made.len(),
-            "the file has {} bodies for {} extrusions",
+            "the file has {} bodies for {} steps that make one",
             left.len(),
             recipe.bodies().len()
         );
         let new = built.states().first().ok_or_eyre("no step makes a body")?;
-        let extrusions = split.base.iter().filter(|step| step.body().is_some());
+        let makers = split.base.iter().filter(|step| step.made().is_some());
         for ((((index, identity, key), step), low), high) in
-            made.into_iter().zip(extrusions).zip(ground).zip(new)
+            made.into_iter().zip(makers).zip(ground).zip(new)
         {
             let mut solid = Solid::take(&mut left, identity)?;
             solid.key_body(identity, key)?;
@@ -365,7 +366,9 @@ impl<'a> Work<'a> {
                     .take_over(self.shape(item, *tool)?, made.identity)?;
                 made
             }
-            Step::Sketch(_) | Step::Extrude { .. } => bail!("{step:?} changes no body"),
+            Step::Sketch(_) | Step::Extrude { .. } | Step::Revolve { .. } => {
+                bail!("{step:?} changes no body")
+            }
         };
         for (part, number) in self.built.parts(item) {
             let name = FaceName::new(number, made.identity)?;
@@ -568,6 +571,7 @@ pub fn kind(step: &Step) -> &'static str {
     match step {
         Step::Sketch(_) => "Sketch",
         Step::Extrude { .. } | Step::Pocket { .. } => "Extrude",
+        Step::Revolve { .. } => "Revolve",
         Step::Hole { .. } => "Hole",
         Step::Fillet { .. } => "Fillet",
         Step::Chamfer { .. } => "Chamfer",

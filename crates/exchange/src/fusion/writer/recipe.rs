@@ -6,14 +6,18 @@
 //! added when its rules leave nothing open, and a step with sizes that fit it. An edit checks all of
 //! them again
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{Boolean, Origin};
-use feruscad_kernel::Placement;
+use feruscad_kernel::{Placement, trig};
 
 use super::formula::{Formula, Kind, NameError, ParameterName};
 use super::solve::solved;
+
+/// What counts as nothing, in mm or degrees
+const SPECK: f64 = 1e-6;
 
 /// A size in mm above 0 and finite
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -114,7 +118,7 @@ ids! {
     CurveId,
     /// A [`Sketch`] of a [`Recipe`]
     SketchId,
-    /// A body of a [`Recipe`], which one extrusion made
+    /// A body of a [`Recipe`], which one extrusion or revolution made
     BodyId,
 }
 
@@ -128,6 +132,15 @@ pub enum Curve {
         /// Where it ends
         end: PointId,
     },
+    /// A part of a circle, counterclockwise from its start to its end
+    Arc {
+        /// The middle of the circle
+        center: PointId,
+        /// Where it starts
+        start: PointId,
+        /// Where it ends
+        end: PointId,
+    },
     /// A whole circle
     Circle {
         /// Its middle
@@ -135,6 +148,24 @@ pub enum Curve {
         /// Its radius in mm now
         radius: Size,
     },
+}
+
+impl Curve {
+    /// Where it starts and ends, or nothing for a circle
+    pub fn ends(self) -> Option<[PointId; 2]> {
+        match self {
+            Self::Line { start, end } | Self::Arc { start, end, .. } => Some([start, end]),
+            Self::Circle { .. } => None,
+        }
+    }
+
+    /// The middle of its circle, or nothing for a line
+    pub fn center(self) -> Option<PointId> {
+        match self {
+            Self::Arc { center, .. } | Self::Circle { center, .. } => Some(center),
+            Self::Line { .. } => None,
+        }
+    }
 }
 
 /// Something that a rule holds in place
@@ -162,7 +193,7 @@ pub enum Along {
 /// Something that stays true when a size changes
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
-    /// Two points in one place, or a point on a line
+    /// Two points in one place, or a point on a curve
     Coincident(Part, Part),
     /// A line along x
     Horizontal(CurveId),
@@ -277,7 +308,7 @@ impl Sketch {
                     center,
                     radius: radius(id)?,
                 },
-                Curve::Line { .. } => curve,
+                Curve::Line { .. } | Curve::Arc { .. } => curve,
             })
         });
         Ok(Self {
@@ -296,6 +327,23 @@ impl Sketch {
     /// Where a point is now
     pub fn place(&self, point: PointId) -> [f64; 2] {
         self.points[point.0]
+    }
+
+    /// A circular arc as it is now
+    pub fn arc(&self, [center, start, end]: [PointId; 3]) -> Arc {
+        let [cx, cy] = self.place(center);
+        let around = |point| {
+            let [x, y] = self.place(point);
+            (x - cx, y - cy)
+        };
+        let ((x, y), (u, v)) = (around(start), around(end));
+        let [from, to] = [trig::atan2(y, x), trig::atan2(v, u)];
+        Arc {
+            center: [cx, cy],
+            radius: trig::hypot(x, y),
+            from,
+            to: if to > from { to } else { to + TAU },
+        }
     }
 
     /// All curves
@@ -328,6 +376,30 @@ impl Sketch {
     }
 }
 
+/// The numbers of a circular arc that runs counterclockwise, in mm and radians
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arc {
+    /// The middle of its circle
+    pub center: [f64; 2],
+    /// Its radius
+    pub radius: f64,
+    /// The angle from x at which it starts
+    pub from: f64,
+    /// The angle at which it ends, which is above that of the start
+    pub to: f64,
+}
+
+impl Arc {
+    /// The place at half of its way
+    pub fn middle(&self) -> [f64; 2] {
+        let (sin, cos) = trig::sin_cos(f64::midpoint(self.from, self.to));
+        [
+            self.radius.mul_add(cos, self.center[0]),
+            self.radius.mul_add(sin, self.center[1]),
+        ]
+    }
+}
+
 /// One entry of the timeline
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -343,6 +415,15 @@ pub enum Step {
         start: Option<Stated>,
         /// How far
         height: SizeId,
+    },
+    /// Turns the filled region of a sketch all the way around a line of the sketch to a new body
+    Revolve {
+        /// The body that it makes
+        body: BodyId,
+        /// What is turned
+        sketch: SketchId,
+        /// The line that it turns around
+        axis: CurveId,
     },
     /// Takes the region of a sketch away from a body, upward from a level
     Pocket {
@@ -408,7 +489,9 @@ impl Step {
     /// The size that sets how far or how wide the step goes
     pub fn size(&self) -> Option<SizeId> {
         match *self {
-            Self::Sketch(_) | Self::Move { .. } | Self::Combine { .. } => None,
+            Self::Sketch(_) | Self::Revolve { .. } | Self::Move { .. } | Self::Combine { .. } => {
+                None
+            }
             Self::Extrude { height: size, .. }
             | Self::Pocket { depth: size, .. }
             | Self::Hole { diameter: size, .. }
@@ -439,6 +522,7 @@ impl Step {
         match *self {
             Self::Sketch(_) => None,
             Self::Extrude { body, .. }
+            | Self::Revolve { body, .. }
             | Self::Pocket { body, .. }
             | Self::Hole { body, .. }
             | Self::Fillet { body, .. }
@@ -448,10 +532,19 @@ impl Step {
         }
     }
 
+    /// The body that the step makes
+    pub fn made(&self) -> Option<BodyId> {
+        match *self {
+            Self::Extrude { body, .. } | Self::Revolve { body, .. } => Some(body),
+            _ => None,
+        }
+    }
+
     /// The sketch that the step draws with
     pub fn sketch(&self) -> Option<SketchId> {
         match *self {
             Self::Extrude { sketch, .. }
+            | Self::Revolve { sketch, .. }
             | Self::Pocket { sketch, .. }
             | Self::Hole { sketch, .. } => Some(sketch),
             Self::Sketch(_)
@@ -487,16 +580,63 @@ struct Entry {
     source: Source,
 }
 
+/// What Fusion calls the parameters of the source
+///
+/// Fusion reads some names as a function, a constant or a unit. Such a parameter gets another name,
+/// which no other parameter has
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SourceNames(BTreeMap<String, ParameterName>);
+
+impl SourceNames {
+    /// The names for all parameters of the source, given all names that are in use
+    fn new<'a>(
+        names: impl Iterator<Item = &'a str>,
+        taken: &mut BTreeSet<String>,
+    ) -> Result<Self, NameError> {
+        let mut own = BTreeMap::new();
+        for name in names {
+            let Err(NameError::Reserved(_)) = name.parse::<ParameterName>() else {
+                continue;
+            };
+            let mut free = format!("{name}_value");
+            let mut number = 2;
+            while !taken.insert(free.to_ascii_lowercase()) {
+                free = format!("{name}_value_{number}");
+                number += 1;
+            }
+            own.insert(name.to_owned(), free.parse()?);
+        }
+        Ok(Self(own))
+    }
+
+    fn of<'a>(&'a self, source: &'a str) -> &'a str {
+        self.0.get(source).map_or(source, ParameterName::as_str)
+    }
+}
+
+/// How a sketch became a body
+#[derive(Clone, Debug, PartialEq)]
+enum Growth {
+    /// Upward from a level over a height
+    Upward {
+        start: Option<Stated>,
+        height: SizeId,
+    },
+    /// All the way around an axis in the plane of the sketch
+    Around,
+}
+
 /// Named sizes, sketches and the steps that use them
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
     // keep unreferenced names free without evaluating their formulas
     taken: BTreeSet<String>,
+    names: SourceNames,
     sizes: Vec<NamedSize>,
     sketches: Vec<Sketch>,
-    /// The sketch, start and height of each body
-    bodies: Vec<(SketchId, Option<Stated>, SizeId)>,
-    /// The sketches and extrusions, which make the bodies
+    /// The sketch of each body and how it grew
+    bodies: Vec<(SketchId, Growth)>,
+    /// The sketches, extrusions and revolutions, which make the bodies
     base: Vec<Entry>,
     /// The steps that change a body. They come after all others, as only so the file can hold them
     items: Vec<Entry>,
@@ -506,11 +646,24 @@ pub struct Recipe {
 
 impl Recipe {
     /// Reserve source names before allocating any local dimensions
-    pub fn with_names<'a>(names: impl Iterator<Item = &'a str>) -> Self {
-        Self {
-            taken: names.map(str::to_ascii_lowercase).collect(),
+    pub fn with_names<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Result<Self> {
+        let mut taken = names.clone().map(str::to_ascii_lowercase).collect();
+        Ok(Self {
+            names: SourceNames::new(names, &mut taken)?,
+            taken,
             ..Self::default()
-        }
+        })
+    }
+
+    /// Adds the size of a parameter of the source under the name that Fusion can read
+    pub fn add_parameter(&mut self, source: &str, formula: Formula) -> Result<SizeId> {
+        let name = self.names.of(source).to_owned();
+        self.add_size(&name, formula)
+    }
+
+    /// The size of a parameter of the source
+    pub fn parameter(&self, source: &str) -> Option<SizeId> {
+        self.find(self.names.of(source))
     }
 
     /// Source names and generated names already assigned, folded for comparison
@@ -574,13 +727,29 @@ impl Recipe {
     ) -> Result<BodyId> {
         self.length(height)?;
         let body = BodyId(self.bodies.len());
-        self.bodies.push((sketch, start.clone(), height));
+        let growth = Growth::Upward {
+            start: start.clone(),
+            height,
+        };
+        self.bodies.push((sketch, growth));
         self.add_base(Step::Extrude {
             body,
             sketch,
             start,
             height,
         });
+        Ok(body)
+    }
+
+    /// Adds a full turn around a line of the sketch to a new body as the next step
+    pub fn revolve(&mut self, sketch: SketchId, axis: CurveId) -> Result<BodyId> {
+        ensure!(
+            matches!(self.sketch_of(sketch).curve_of(axis), Curve::Line { .. }),
+            "a body turns around a line"
+        );
+        let body = BodyId(self.bodies.len());
+        self.bodies.push((sketch, Growth::Around));
+        self.add_base(Step::Revolve { body, sketch, axis });
         Ok(body)
     }
 
@@ -700,6 +869,32 @@ impl Recipe {
         Ok(Stated { formula, value })
     }
 
+    /// Whether an edit is likely to take a length to the other side of 0
+    ///
+    /// That is so for one that is 0 now or that uses a size which is 0 now, as such a size is an
+    /// offset to either side, and for one that follows an angle
+    pub fn may_change_side(&self, formula: &Formula) -> Result<bool> {
+        let mut seen = vec![false; self.sizes.len()];
+        self.formula_may_change_side(formula, &mut seen)
+    }
+
+    fn formula_may_change_side(&self, formula: &Formula, seen: &mut [bool]) -> Result<bool> {
+        let (value, _) = self.value("of a place", formula)?;
+        if value.abs() < SPECK || formula.is_turning() {
+            return Ok(true);
+        }
+        for id in formula.sizes() {
+            if seen[id.0] {
+                continue;
+            }
+            seen[id.0] = true;
+            if self.formula_may_change_side(&self.named(id).formula, seen)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// All sizes
     pub fn sizes(&self) -> impl Iterator<Item = (SizeId, &NamedSize)> {
         self.sizes.iter().enumerate().map(|(i, s)| (SizeId(i), s))
@@ -740,6 +935,11 @@ impl Recipe {
         Ok(*value)
     }
 
+    /// The root of a plain number or of an area
+    pub fn root(&self, of: Formula) -> Result<Formula> {
+        of.root(&|id| (self.sizes[id.0].value, self.sizes[id.0].kind))
+    }
+
     /// How a size is computed, in the words that a person would type
     pub fn equation(&self, id: SizeId) -> String {
         self.words(&self.named(id).formula)
@@ -755,15 +955,16 @@ impl Recipe {
         &self.sketches[id.0]
     }
 
-    /// The sketch and height of a body
-    pub fn body(&self, id: BodyId) -> (&Sketch, SizeId) {
-        let (sketch, _, height) = &self.bodies[id.0];
-        (self.sketch_of(*sketch), *height)
+    /// The sketch of a body
+    pub fn sketch_of_body(&self, id: BodyId) -> &Sketch {
+        self.sketch_of(self.bodies[id.0].0)
     }
 
     /// The levels in mm between which the extrusion of a body goes now
     pub fn levels(&self, id: BodyId) -> Result<[f64; 2]> {
-        let (_, start, height) = &self.bodies[id.0];
+        let Growth::Upward { start, height } = &self.bodies[id.0].1 else {
+            bail!("a revolved body has no upright edges");
+        };
         let low = start.as_ref().map_or(0.0, Stated::value);
         Ok([low, low + self.length(*height)?.mm()])
     }
@@ -779,7 +980,7 @@ impl Recipe {
         steps.any(|step| matches!(step, Step::Combine { tool, .. } if *tool == id))
     }
 
-    /// The sketches and extrusions, which come first
+    /// The sketches, extrusions and revolutions, which come first
     pub fn base(&self) -> impl Iterator<Item = &Step> + Clone {
         self.base.iter().map(|entry| &entry.step)
     }

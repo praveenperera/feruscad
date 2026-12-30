@@ -114,6 +114,11 @@ fn paired<'a>(solid: &Solid, topology: &'a Topology<'_>) -> Result<Vec<(usize, &
 }
 
 fn is_around(corners: &[[f64; 3]], topology: &Topology<'_>, face: &Face) -> Result<bool> {
+    // a whole ball or ring has no rim. The file cuts it open along a seam, which the engine has not
+    let mut edges = topology.edges().iter();
+    if !edges.any(|edge| edge.face_ids().contains(&face.id())) {
+        return Ok(true);
+    }
     for &[x, y, z] in corners {
         let at = v3(x * CM, y * CM, z * CM);
         if topology.spot_on(face, at, MEET)? != FaceSpot::Border {
@@ -152,7 +157,23 @@ fn is_on(surface: &Surface, skin: Skin) -> bool {
                 && *is_hollow == hollow
         }
         // the corners tell cones apart, as they lie on the rims
-        (Surface::Cone, Skin::Cone { .. }) => true,
+        (Surface::Cone, Skin::Cone { .. }) | (Surface::Torus, Skin::Torus { .. }) => true,
+        (
+            Surface::Sphere {
+                at,
+                radius,
+                is_hollow,
+            },
+            Skin::Sphere {
+                center,
+                radius: wide,
+                hollow,
+            },
+        ) => {
+            (vector(*at) * CM - center).len() < SPECK
+                && (radius * CM - wide).abs() < SPECK
+                && *is_hollow == hollow
+        }
         _ => false,
     }
 }

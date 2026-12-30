@@ -159,7 +159,10 @@ impl Segment {
                 .ok_or_eyre(format!("record {id} has no type"))?;
             let mut end = primary.get(row + 1).map_or(bulk.len(), |next| next.1);
             if row + 1 == primary.len() {
-                end = end_of_last(bulk, start, id).unwrap_or(end);
+                let known = secondary
+                    .get(&id)
+                    .map_or(start, |&second| second.max(start));
+                end = end_of_last(bulk, known + HEADER, id).unwrap_or(end);
                 rest = bulk[end..].to_vec();
             }
             let own = bulk
@@ -401,13 +404,14 @@ fn header(kind: TypeId, id: u64) -> Result<Vec<u8>> {
 
 /// Where the last indexed record ends, if a record header with a smaller number follows. It is left
 /// over from an older state of the file
-fn end_of_last(bulk: &[u8], start: usize, id: u64) -> Option<usize> {
-    let mut places = start + HEADER..bulk.len().saturating_sub(HEADER);
+///
+/// `from` is after all known headers of the record, because values before them can look like one
+fn end_of_last(bulk: &[u8], from: usize, id: u64) -> Option<usize> {
+    let mut places = from..bulk.len().saturating_sub(HEADER);
     let number = |at: usize| {
         let own = &bulk[at..at + HEADER];
         let is_header = own[..4] == [3, 0, 0, 0] && own[4..7].iter().all(u8::is_ascii_digit);
         is_header.then(|| u64::from(u32::from_le_bytes([own[7], own[8], own[9], own[10]])))
     };
-    // the second header of the record itself has the same number
     places.find(|&at| number(at).is_some_and(|other| other < id))
 }

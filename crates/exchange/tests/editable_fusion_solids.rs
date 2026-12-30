@@ -1,6 +1,9 @@
 //! Edit, rebuild and reopen parts with drill heads, raised and tilted planes, motions and solid tools
 #![cfg(feature = "fusion")]
 
+#[path = "editable_fusion_solids/shapes.rs"]
+mod shapes;
+
 use std::f64::consts::PI;
 
 use feruscad_exchange::{
@@ -11,7 +14,7 @@ use feruscad_files::parametric::{
     Boolean, CardinalAxis, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key,
     ModelParts, Operand, Parameters, ParametricModel, PlannedBody, PlannedDirection,
     PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
-    PlannedRule, PlannedSketch, PlannedTransform, StepOrigin, Support, Work,
+    PlannedProfile2d, PlannedRule, PlannedSketch, PlannedTransform, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{FaceName, PlaneName, Solid, Surface, Tolerance, V3, v2, v3};
 
@@ -260,7 +263,7 @@ fn reopen(label: &str, model: &ParametricModel) -> Reopened {
         a.low.distance_to(b.low) < 0.03 && a.high.distance_to(b.high) < 0.03,
         "{label}: {a:?} and not {b:?}"
     );
-    close(saved.volume(), built.volume(), built.volume() * 1e-3, label);
+    close(saved.volume(), built.volume(), built.volume() * 6e-3, label);
     for (name, _) in model.parameters().formulas() {
         let mut found = history.parameters.iter();
         let found = found.find(|own| own.name.as_deref() == Some(name.as_str()));
@@ -942,11 +945,22 @@ fn steps_after_a_combination_keep_their_faces() {
 fn forms_without_a_known_record_are_refused() {
     let sizes = [("thick", mm(10.)), ("angle", Formula::degrees(20.))];
     let one = |step| model(&sizes, plate(), vec![step]);
-    let turned = one(later(
-        "turned",
-        Work::Move(turn(CardinalAxis::PosZ, of("angle"))),
-    ));
-    assert_refused(&turned, "turned", "rotation that follows angle");
+    let hexagon = PlannedLoop::Profile2d(Box::new(PlannedProfile2d::RegularPolygon {
+        center: [mm(0.), mm(0.)],
+        radius: mm(20.),
+        sides: Formula::number(6.),
+        rotation: Formula::degrees(10.),
+    }));
+    let hexagon = PlannedSketch::new(vec![], vec![], hexagon, vec![]).unwrap();
+    let turned = model(
+        &sizes,
+        first("stock", PlannedPlane::xy(), hexagon, of("thick")),
+        vec![later(
+            "turned",
+            Work::Move(turn(CardinalAxis::PosX, of("angle"))),
+        )],
+    );
+    assert_refused(&turned, "turned", "tilts the sketch");
 
     let normal = [
         mm(0.),

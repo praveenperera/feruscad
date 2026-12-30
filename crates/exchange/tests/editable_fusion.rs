@@ -39,6 +39,41 @@ fn point(name: &str, x: f64, y: f64) -> PlannedPoint {
 
 /// A rectangle from a given corner of the sketch, with its corners `a` to `d`
 fn rectangle(width: Formula, depth: Formula, x: f64, y: f64) -> PlannedSketch {
+    let flat = PlannedRule::Horizontal {
+        a: key("d"),
+        b: key("c"),
+    };
+    four_sided(width, depth, [x, y], flat)
+}
+
+/// Keeps the upper side of [`rectangle`] level at the default width and lets it lean as the width
+/// changes. The writer refuses a driven angle that is 0 now
+fn lean() -> PlannedRule {
+    PlannedRule::Angle {
+        a: key("a"),
+        b: key("b"),
+        c: key("d"),
+        d: key("c"),
+        angle: (of("width") - Formula::mm(60.)) / Formula::mm(60.) * Formula::degrees(1.),
+    }
+}
+
+/// The base of [`stock`] in a form that the writer refuses
+fn leaning(depth: Formula) -> PlannedSketch {
+    four_sided(of("width"), depth, [0., 0.], lean())
+}
+
+/// A boss that is 8 mm deep in a form that the writer refuses
+fn leaning_boss(width: f64, x: f64) -> PlannedSketch {
+    four_sided(Formula::mm(width), Formula::mm(8.), [x, 10.], lean())
+}
+
+fn four_sided(
+    width: Formula,
+    depth: Formula,
+    [x, y]: [f64; 2],
+    upper: PlannedRule,
+) -> PlannedSketch {
     let level = |a, b| PlannedRule::Horizontal {
         a: key(a),
         b: key(b),
@@ -70,7 +105,7 @@ fn rectangle(width: Formula, depth: Formula, x: f64, y: f64) -> PlannedSketch {
             },
             level("a", "b"),
             upright("b", "c"),
-            level("d", "c"),
+            upper,
             upright("a", "d"),
             long("a", "b", width),
             long("a", "d", depth),
@@ -341,11 +376,7 @@ fn chamfer_and_blind_rectangular_pocket() {
 
 #[test]
 fn store_unsupported_step_and_replay_only_on_a_unique_face() {
-    let base = pad(
-        "stock",
-        rectangle(of("width").abs(), of("depth"), 0., 0.),
-        of("thick"),
-    );
+    let base = pad("stock", leaning(of("depth")), of("thick"));
     let built = model(base, vec![through()]).rebuild().unwrap();
     let refused = write_fusion(&built, &key("plate"), HistoryMode::Strict);
     let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = refused else {
@@ -391,8 +422,8 @@ fn no_editable_suffix_keeps_the_final_exact_body() {
         "raised",
         Work::Pad {
             on: Support::Face(face("stock").end()),
-            sketch: rectangle(Formula::mm(10.), Formula::mm(8.), 10., 10.),
-            height: of("thick").abs() / 2.,
+            sketch: leaning_boss(10., 10.),
+            height: of("thick") / 2.,
         },
     );
     let built = model(stock(), vec![raised]).rebuild().unwrap();
@@ -436,8 +467,8 @@ fn unsupported_pad_after_eighty_holes_skips_replay() {
         "raised",
         Work::Pad {
             on: Support::Face(face("stock").end()),
-            sketch: rectangle(Formula::mm(6.), Formula::mm(8.), 52., 10.),
-            height: of("thick").abs() / 2.,
+            sketch: leaning_boss(6., 52.),
+            height: of("thick") / 2.,
         },
     ));
     let built = model(stock(), steps).rebuild().unwrap();
@@ -633,11 +664,7 @@ fn slanted_profile_retains_driving_coordinates() {
 
 #[test]
 fn replay_does_not_reattach_the_stored_width() {
-    let stock = pad(
-        "stock",
-        rectangle(of("width").abs(), of("depth"), 0., 0.),
-        of("thick"),
-    );
+    let stock = pad("stock", leaning(of("depth")), of("thick"));
     let rounded = later(
         "rounded",
         Work::Round {
@@ -805,7 +832,7 @@ fn open_slot_after_eighty_holes_skips_replay() {
 }
 
 #[test]
-fn reserved_parameter_names_cannot_drive_history() {
+fn reserved_parameter_names_drive_history_under_another_name() {
     for name in "PI E Gravity SpeedOfLight
         if and or not true false max min abs sin cos tan asin acos atan atan2
         sinh cosh tanh asinh acosh atanh sqrt pow floor ceil round ln log log10
@@ -829,26 +856,20 @@ fn reserved_parameter_names_cannot_drive_history() {
         let built = with_parameters(stock(), vec![hole], vec![(key(name), Formula::mm(10.))])
             .rebuild()
             .unwrap();
-        let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) =
-            write_fusion(&built, &key("plate"), HistoryMode::Strict)
-        else {
-            panic!("expected refusal for {name}")
-        };
-        assert!(
-            reasons
-                .iter()
-                .any(|t| t.reason == "reserved_parameter_name" && t.item == name)
-        );
-        if !matches!(name, "E" | "R" | "T" | "C" | "F" | "lbmass") {
-            continue;
-        }
-        let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
-        assert_eq!(out.editability, CheckedFixedSolid);
-        assert!(
-            out.transfers
-                .iter()
-                .any(|t| t.reason == "reserved_parameter_name" && t.item == name)
-        );
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(out.editability, EditableHistory, "{name}");
+        let renamed = out
+            .transfers
+            .iter()
+            .find(|t| t.reason == "renamed_reserved_parameter")
+            .unwrap_or_else(|| panic!("{name} kept its name"));
+        assert_eq!(renamed.item, name);
+        let note = renamed.consequence.as_deref().unwrap();
+        assert!(note.contains(&format!("{name}_value")), "{note}");
+        let got = body(&out);
+        assert!(!got.contains(v3(20., 20., 5.)), "{name}");
+        assert!(got.contains(v3(23., 20., 5.)), "{name}");
     }
 }
 
@@ -1055,18 +1076,8 @@ fn replay_preserves_the_later_refusal() {
         rectangle(Formula::mm(20.), Formula::mm(60.), 50., -10.),
         Depth::Through,
     );
-    let bore = pocket(
-        "bore",
-        circle(of("E") * 2., Formula::mm(20.), Formula::mm(3.)),
-        Depth::Through,
-    );
-    let built = with_parameters(
-        stock(),
-        vec![trim, bore],
-        vec![(key("E"), Formula::mm(10.))],
-    )
-    .rebuild()
-    .unwrap();
+    let bore = pocket("bore", leaning_boss(6., 20.), Depth::Through);
+    let built = model(stock(), vec![trim, bore]).rebuild().unwrap();
     let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
     assert_eq!(out.editability, CheckedFixedSolid);
     assert!(out.transfers.iter().any(|t| {
@@ -1075,11 +1086,6 @@ fn replay_preserves_the_later_refusal() {
                 .as_deref()
                 .is_some_and(|msg| msg.contains("cut outside"))
     }));
-    assert!(
-        out.transfers
-            .iter()
-            .any(|t| t.item == "E" && t.reason == "reserved_parameter_name")
-    );
     assert!(
         out.transfers
             .iter()

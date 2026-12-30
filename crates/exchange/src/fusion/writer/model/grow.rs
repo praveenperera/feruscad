@@ -4,18 +4,19 @@ use std::sync::Arc;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{
-    Boolean, Depth, FirstWork, Key, Operand, Origin, PlannedBody, PlannedDirection,
+    Boolean, Depth, FirstWork, Formula, Key, Operand, Origin, PlannedBody, PlannedDirection,
     PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedRule, PlannedSketch,
     PlannedTransform, RebuiltBody, SketchState, Support, Work,
 };
-use feruscad_kernel::{Affine, Axis, FaceName, Placement, PlaneName, Solid, v3};
+use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, v3};
 
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{BodyId, PointId, Source};
+use super::outline::{is_one_simple_loop, plain};
 use super::place::{
-    Extent, Extents, Frame, Laid, Shift, Span, Stack, Way, is_same_turn, moved_level, plus,
-    turn_of, turned,
+    Driven, Extent, Extents, Frame, Laid, Shift, Span, Spin, Stack, Way, is_same_turn, moved_level,
 };
+use super::turned::laying;
 use super::{FailedStep, Outline, SPECK, Translation};
 use crate::Outcome;
 
@@ -48,9 +49,17 @@ pub(in super::super) struct Milestone {
 /// A part of a motion that is written in one way
 enum Motion<'a> {
     /// A shift that follows sizes
-    Driven(&'a [feruscad_files::parametric::Formula; 3]),
+    Shift(&'a [Formula; 3]),
+    /// A turn around an axis through the origin that follows sizes
+    Spin(Direction, &'a Formula),
     /// A motion by fixed amounts
     Fixed(Placement),
+}
+
+/// A motion with what the motions after it that follow sizes still do to the body
+struct Moving<'a> {
+    motion: Motion<'a>,
+    left: Driven,
 }
 
 /// The chain of a body with its solved stages
@@ -97,7 +106,7 @@ impl<'a> Chain<'a> {
 
 /// Which way an extrusion goes from its plane
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Travel {
+pub(super) enum Travel {
     /// Along the normal
     Along,
     /// Against the normal
@@ -108,7 +117,7 @@ impl<'a> Translation<'a> {
     /// Writes a body up to its last step, in the frame of the body that needs it
     pub(super) fn grow(&mut self, chain: &Chain<'a>, beside: Frame) -> Result<Grown> {
         let Frame {
-            shift: mut after,
+            driven: mut left,
             turn: beside,
         } = beside;
         let plan = chain.plan;
@@ -120,38 +129,36 @@ impl<'a> Translation<'a> {
                 .wrap_err_with(|| FailedStep::at(index, step))?;
             steps.push((index, step, motions));
         }
-        for (_, _, motions) in steps.iter().rev() {
-            for motion in motions.iter().rev() {
-                after = match motion {
-                    Motion::Driven(by) => plus(&after, &self.way(by)?)?,
-                    Motion::Fixed(by) => turned(&after, turn_of(*by)?.inverse())?,
-                };
+        let mut moving = Vec::new();
+        for (index, step, motions) in steps.into_iter().rev() {
+            let mut own = Vec::new();
+            for motion in motions.into_iter().rev() {
+                let before = self
+                    .before(&left, &motion)
+                    .wrap_err_with(|| FailedStep::at(index, step))?;
+                let left = std::mem::replace(&mut left, before);
+                own.push(Moving { motion, left });
             }
+            own.reverse();
+            moving.push((index, step, own));
         }
+        moving.reverse();
         self.recipe
             .next_steps_are(chain.source(plan.first.origin(), 0));
         let mut grown = if chain.prefix > 0 {
             self.recipe
                 .next_steps_are(chain.source(Origin::Generated, first_step));
-            self.stored(chain.solid(first_step)?, after)?
+            self.stored(chain.solid(first_step)?, left)?
         } else {
-            let FirstWork::Pad {
-                on, sketch, height, ..
-            } = &plan.first.work
-            else {
-                bail!("{} needs a pad on a datum plane", plan.first.name);
-            };
-            let drawn = chain.drawn(&plan.first.name, sketch)?;
             let frame = Frame {
-                shift: after,
+                driven: left,
                 turn: beside,
             };
-            let height = self.travel(height)?;
-            self.standing(drawn, on, height, frame)
+            self.first(chain, frame)
                 .wrap_err_with(|| plan.first.name.to_string())?
         };
         self.milestone(chain, &grown, first_step)?;
-        for (index, step, motions) in steps {
+        for (index, step, motions) in moving {
             self.recipe
                 .next_steps_are(chain.source(step.origin.into(), index + 1));
             self.step(chain, &mut grown, index, step, &motions)
@@ -159,6 +166,35 @@ impl<'a> Translation<'a> {
                 .wrap_err_with(|| FailedStep::at(index, step))?;
         }
         Ok(grown)
+    }
+
+    /// The body that the first work of a chain makes
+    fn first(&mut self, chain: &Chain<'a>, frame: Frame) -> Result<Grown> {
+        let first = &chain.plan.first;
+        match &first.work {
+            FirstWork::Pad {
+                on, sketch, height, ..
+            } => {
+                let drawn = chain.drawn(&first.name, sketch)?;
+                let height = self.travel(height)?;
+                self.standing(drawn, on, height, frame)
+            }
+            FirstWork::Shape(shape) => {
+                let drawn = |sketch| chain.drawn(&first.name, sketch);
+                self.shaped(&first.name, shape, drawn, frame)
+            }
+            FirstWork::Mechanical(_) => bail!("a gear, thread or spring is unsupported"),
+            FirstWork::Imported(_) => bail!("an imported body has no history"),
+        }
+    }
+
+    /// What the motions that follow sizes do from before a motion on
+    fn before(&mut self, left: &Driven, motion: &Motion<'_>) -> Result<Driven> {
+        match motion {
+            Motion::Shift(by) => left.after_shift(&self.way(by)?),
+            Motion::Spin(axis, angle) => left.after_spin(Spin::new(*axis, self.expr(angle)?)),
+            Motion::Fixed(by) => left.before(*by),
+        }
     }
 
     /// Puts a body up like the source has it
@@ -211,12 +247,12 @@ impl<'a> Translation<'a> {
                 ];
                 parts.push(Motion::Fixed(Placement::shift(v3(x, y, z))?));
             }
-            PlannedTransform::Translate(by) => parts.push(Motion::Driven(by)),
+            PlannedTransform::Translate(by) => parts.push(Motion::Shift(by)),
             PlannedTransform::RotateAxis { axis, angle } => {
-                ensure!(
-                    angle.is_fixed(),
-                    "a rotation that follows {angle} is unsupported, as no reference shows one"
-                );
+                if !angle.is_fixed() {
+                    parts.push(Motion::Spin(axis.direction(), angle));
+                    return Ok(());
+                }
                 let around = Axis {
                     direction: axis.direction(),
                     ..Axis::default()
@@ -234,29 +270,58 @@ impl<'a> Translation<'a> {
     }
 
     /// Three lengths of the source as formulas of the recipe
-    pub(super) fn way(&mut self, of: &[feruscad_files::parametric::Formula; 3]) -> Result<Way> {
+    pub(super) fn way(&mut self, of: &[Formula; 3]) -> Result<Way> {
         let [x, y, z] = of;
         Ok([self.shift(x)?, self.shift(y)?, self.shift(z)?])
     }
 
+    /// Whether the sizes only change how long a vector is
+    fn keeps_direction(&mut self, way: &PlannedDirection) -> Result<bool> {
+        let PlannedDirection::Vector(way) = way else {
+            return Ok(true);
+        };
+        let mut parts = Vec::new();
+        for part in self.way(way)? {
+            if let Some(part) = part.formula()
+                && !part.cancels_out()?
+            {
+                parts.push(part.clone());
+            }
+        }
+        let Some((lead, others)) = parts.split_first() else {
+            return Ok(true);
+        };
+        for other in others {
+            if other.multiple_of(lead)?.is_none() {
+                return Ok(false);
+            }
+        }
+        self.assumed_side(lead);
+        Ok(true)
+    }
+
     /// The origin of a plane in the source. Its direction has to be a fixed one
-    fn origin(&mut self, plane: &PlannedPlane, state: &SketchState) -> Result<Way> {
-        let is_fixed = |way: &PlannedDirection| way.is_fixed();
+    pub(super) fn origin(&mut self, plane: &PlannedPlane, normal: Direction) -> Result<Way> {
         let (origin, is_fixed) = match plane {
             PlannedPlane::Canonical { offset, .. } => {
                 let offset = match offset {
                     Some(offset) => self.shift(offset)?,
                     None => Shift::default(),
                 };
-                let n = state.plane.normal().vector();
+                let n = normal.vector();
                 let way = [offset.times(n.x)?, offset.times(n.y)?, offset.times(n.z)?];
                 (way, true)
             }
             PlannedPlane::Facing(plane) => {
-                let is_fixed = is_fixed(&plane.normal) && plane.x.as_ref().is_none_or(is_fixed);
+                let mut is_fixed = self.keeps_direction(&plane.normal)?;
+                if let Some(x) = &plane.x {
+                    is_fixed &= self.keeps_direction(x)?;
+                }
                 (self.way(&plane.origin)?, is_fixed)
             }
-            PlannedPlane::Axial { origin, normal } => (self.way(origin)?, is_fixed(normal)),
+            PlannedPlane::Axial { origin, normal } => {
+                (self.way(origin)?, self.keeps_direction(normal)?)
+            }
         };
         ensure!(
             is_fixed,
@@ -270,7 +335,7 @@ impl<'a> Translation<'a> {
         let frame = &grown.frame;
         let at = match on {
             Support::Plane(plane) => {
-                let origin = self.origin(plane, state)?;
+                let origin = self.origin(plane, state.plane.normal())?;
                 frame.place(&origin)?
             }
             Support::Face(face) | Support::FaceOffset { face, .. } => {
@@ -285,7 +350,7 @@ impl<'a> Translation<'a> {
                     _ => level,
                 };
                 // such a sketch counts from the place of the plane that is closest to the origin
-                let [x, y, _] = turned(&frame.shift, frame.turn)?;
+                let [x, y, _] = frame.place(&Way::default())?;
                 [x, y, level]
             }
         };
@@ -301,18 +366,11 @@ impl<'a> Translation<'a> {
         height: Shift,
         beside: Frame,
     ) -> Result<Grown> {
-        let origin = self.origin(on, drawn.state)?;
+        let origin = self.origin(on, drawn.state.plane.normal())?;
         let plane = drawn.state.plane;
-        let own = Placement::new(Affine::from_columns(
-            plane.x().vector(),
-            plane.y().vector(),
-            plane.normal().vector(),
-            v3(0.0, 0.0, 0.0),
-        )?)?
-        .inverse();
-        for turn in [beside.turn, Placement::STILL, own] {
+        for turn in [beside.turn, Placement::STILL, laying(plane)?] {
             let frame = Frame {
-                shift: beside.shift.clone(),
+                driven: beside.driven.clone(),
                 turn,
             };
             let at = frame.place(&origin)?;
@@ -320,7 +378,9 @@ impl<'a> Translation<'a> {
                 return self.extruded(drawn, height, &laid, frame);
             }
         }
-        bail!("no turn lays the plane of the sketch down")
+        self.tilted(drawn, &origin, &height, beside)?.ok_or_eyre(
+            "a rotation that follows parameters tilts the sketch. Only a circle, or a rectangle with sides along the axis of the rotation, can tilt",
+        )
     }
 
     fn extruded(
@@ -330,22 +390,14 @@ impl<'a> Translation<'a> {
         laid: &Laid,
         frame: Frame,
     ) -> Result<Grown> {
-        let Drawn {
-            step: name, sketch, ..
-        } = drawn;
+        let name = drawn.step;
         let (span, height) = self.reach(laid, Travel::Along, height, &format!("{name}_height"))?;
         let level = match span.low.formula() {
             Some(low) => Some(self.recipe.stated(low.clone(), Kind::Length)?),
             None => None,
         };
         let drawing = self.drawing(drawn, laid, &Outline::AsPlanned)?;
-        let corners = match sketch.outline() {
-            PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => {
-                let corners = names.iter().map(|name| drawing.point(name));
-                corners.collect::<Result<_, _>>()?
-            }
-            _ => Vec::new(),
-        };
+        let corners = drawing.corners;
         let base = self.recipe.sketch(drawing.sketch)?;
         let body = self.recipe.extrude(base, level, height)?;
         let pad = FaceName::feature(name.as_str());
@@ -364,8 +416,12 @@ impl<'a> Translation<'a> {
     }
 
     /// How far a sketch goes along x and y of the file, where its rules state it
-    fn outline_extent(&mut self, drawn: Drawn<'_>, laid: &Laid) -> Result<[Option<Span>; 2]> {
-        match drawn.sketch.outline() {
+    pub(super) fn outline_extent(
+        &mut self,
+        drawn: Drawn<'_>,
+        laid: &Laid,
+    ) -> Result<[Option<Span>; 2]> {
+        match plain(drawn.sketch.outline()) {
             PlannedLoop::Circle { center, radius } => {
                 let radius = Shift::of(self.expr(radius)?)?;
                 let Some([x, y]) = self.stated_place(drawn, laid, center)? else {
@@ -386,29 +442,44 @@ impl<'a> Translation<'a> {
                 let [x, y] = places.map(|own| Span::around(&own, &self.recipe));
                 Ok([x?, y?])
             }
-            PlannedLoop::Profile2d(_) | PlannedLoop::RoundedRectangle { .. } => Ok([None, None]),
+            PlannedLoop::RoundedRectangle {
+                center,
+                width,
+                height,
+                ..
+            } => {
+                if laid.spin.is_some() {
+                    return Ok([None, None]);
+                }
+                let Some([x, y]) = self.stated_place(drawn, laid, center)? else {
+                    return Ok([None, None]);
+                };
+                let [wide, deep] = if laid.axes.is_swapped {
+                    [height, width]
+                } else {
+                    [width, height]
+                };
+                let mut beside = |middle: Shift, size| {
+                    Span::beside(&middle, &self.shift(size)?.times(0.5)?).map(Some)
+                };
+                Ok([beside(x, wide)?, beside(y, deep)?])
+            }
+            PlannedLoop::Profile2d(_) => Ok([None, None]),
         }
     }
 
     /// The place of a point along x and y of the file, or nothing for one that only follows from
     /// others that sizes drive
-    fn stated_place(
+    pub(super) fn stated_place(
         &mut self,
         drawn: Drawn<'_>,
         laid: &Laid,
         name: &Key,
     ) -> Result<Option<[Shift; 2]>> {
-        let rules = drawn.sketch.rules();
-        let stated = rules.iter().find_map(|rule| match rule {
-            PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
-                (point == name).then_some([x, y])
-            }
-            _ => None,
-        });
-        if let Some([x, y]) = stated {
-            return self.in_file(laid, [x, y]).map(Some);
+        if let [Some(x), Some(y)] = followed(drawn, name) {
+            return self.in_file(laid, [&x, &y]).map(Some);
         }
-        if !rules.iter().all(is_fixed_rule) {
+        if !drawn.sketch.rules().iter().all(is_fixed_rule) {
             return Ok(None);
         }
         let mut places = drawn.state.places.iter();
@@ -420,7 +491,7 @@ impl<'a> Translation<'a> {
     }
 
     /// The levels that an extrusion reaches, and the size for how far it goes
-    fn reach(
+    pub(super) fn reach(
         &mut self,
         laid: &Laid,
         travel: Travel,
@@ -443,7 +514,16 @@ impl<'a> Translation<'a> {
     }
 
     /// A block of fixed sizes in place of some first steps. No size of the source drives it
-    fn stored(&mut self, base: &Solid, shift: Way) -> Result<Grown> {
+    fn stored(&mut self, base: &Solid, driven: Driven) -> Result<Grown> {
+        let frame = Frame {
+            driven,
+            turn: Placement::STILL,
+        };
+        ensure!(
+            !frame.driven.is_spinning(),
+            "a stored block cannot follow a rotation that parameters drive"
+        );
+        let shift = frame.place(&Way::default())?;
         let (body, height, corners) = self.block(base, &shift)?;
         let tall = Shift::of(Expr::Size(height))?;
         let span = Span::upward(shift[2].clone(), tall)?;
@@ -452,10 +532,7 @@ impl<'a> Translation<'a> {
             .map(|(low, size)| Span::upward(low.clone(), Shift::fixed(size)?));
         Ok(Grown {
             body,
-            frame: Frame {
-                shift,
-                turn: Placement::STILL,
-            },
+            frame,
             levels: vec![(None, span.low.clone()), (None, span.high.clone())],
             extents: Extents::of(Extent([Some(x?), Some(y?), Some(span)])),
             corners,
@@ -468,7 +545,7 @@ impl<'a> Translation<'a> {
         grown: &mut Grown,
         index: usize,
         step: &'a PlannedFeature,
-        motions: &[Motion<'_>],
+        motions: &[Moving<'_>],
     ) -> Result<()> {
         match &step.work {
             Work::Move(_) => {
@@ -512,9 +589,11 @@ impl<'a> Translation<'a> {
                         self.recipe.next_steps_are(outer);
                         tool
                     }
-                    Operand::Shape(_) | Operand::Mechanical(_) => {
-                        bail!("{}", op.extrusion_limit())
+                    Operand::Shape(shape) => {
+                        let drawn = |sketch| chain.drawn(&step.name, sketch);
+                        self.shaped(&step.name, shape, drawn, frame)?
                     }
+                    Operand::Mechanical(_) => bail!("{}", op.extrusion_limit()),
                 };
                 self.combined(grown, tool, *op)?;
             }
@@ -536,33 +615,35 @@ impl<'a> Translation<'a> {
         Ok(())
     }
 
-    fn go(&mut self, grown: &mut Grown, name: &Key, motion: &Motion<'_>) -> Result<()> {
-        match motion {
-            Motion::Driven(by) => {
-                // the places before the motion have had it from the start
-                let by = self.way(by)?;
-                let back = [by[0].times(-1.0)?, by[1].times(-1.0)?, by[2].times(-1.0)?];
-                grown.frame.shift = plus(&grown.frame.shift, &back)?;
-                self.assumptions.push(
-                    super::super::evidence(
-                        name.as_str(),
-                        "motion",
-                        crate::Origin::Inferred,
-                        Outcome::Translated,
-                        "translation_in_sketch_positions",
-                    )
-                    .detail(
-                        "The translation follows parameters, so the sketches before it are drawn at its end",
-                    ),
-                );
-            }
+    fn go(&mut self, grown: &mut Grown, name: &Key, moving: &Moving<'_>) -> Result<()> {
+        // the places before a motion that follows sizes have had it from the start
+        let (reason, detail) = match &moving.motion {
             Motion::Fixed(by) => {
                 self.put_up(grown)?;
                 self.recipe.motion(grown.body, *by)?;
-                grown.frame.shift = turned(&grown.frame.shift, turn_of(*by)?)?;
-                grown.moved(*by)?;
+                grown.frame.driven = moving.left.clone();
+                return grown.moved(*by);
             }
-        }
+            Motion::Shift(_) => (
+                "translation_in_sketch_positions",
+                "The translation follows parameters, so the sketches before it are drawn at its end",
+            ),
+            Motion::Spin(..) => (
+                "rotation_in_sketch_positions",
+                "The rotation follows parameters, so the sketches before it are drawn turned",
+            ),
+        };
+        grown.frame.driven = moving.left.clone();
+        self.assumptions.push(
+            super::super::evidence(
+                name.as_str(),
+                "motion",
+                crate::Origin::Inferred,
+                Outcome::Translated,
+                reason,
+            )
+            .detail(detail),
+        );
         Ok(())
     }
 
@@ -589,10 +670,6 @@ impl<'a> Translation<'a> {
         depth: &Depth,
     ) -> Result<()> {
         let state = drawn.state;
-        ensure!(
-            drawn.sketch.holes().is_empty(),
-            "a pocket with an island is not written"
-        );
         if self.laid(grown, on, state)?.is_none() && matches!(on, Support::Plane(_)) {
             self.put_up(grown)?;
         }
@@ -690,7 +767,7 @@ impl<'a> Translation<'a> {
 
     fn cut(
         &mut self,
-        grown: &Grown,
+        grown: &mut Grown,
         shaft: &Shaft<'_>,
         outline: &Outline,
         low: &Shift,
@@ -703,13 +780,27 @@ impl<'a> Translation<'a> {
         let start = start.map(|low| self.recipe.stated(low, Kind::Length));
         let lean = lean.map(|lean| self.recipe.stated(lean, Kind::Angle));
         let (start, lean) = (start.transpose()?, lean.transpose()?);
+        if matches!(outline, Outline::AsPlanned) && !is_one_simple_loop(shaft.drawn.sketch) {
+            let tool = self.recipe.extrude(drawn, start, depth)?;
+            self.assumptions.push(
+                super::super::evidence(
+                    shaft.drawn.step.as_str(),
+                    "feature",
+                    crate::Origin::Generated,
+                    Outcome::Translated,
+                    "pocket_as_combined_body",
+                )
+                .detail("The pocket is a body of its own that is cut away"),
+            );
+            return self.recipe.combine(grown.body, tool, Boolean::Cut);
+        }
         self.recipe.pocket(grown.body, drawn, start, depth, lean)
     }
 
     /// Goes through everything on both sides of the plane, as a drill does
-    fn through(&mut self, grown: &Grown, shaft: &Shaft<'_>) -> Result<()> {
+    fn through(&mut self, grown: &mut Grown, shaft: &Shaft<'_>) -> Result<()> {
         let stack = grown.stack()?;
-        if stack.stays_above_ground() {
+        if is_round(shaft.drawn.sketch) && stack.stays_above_ground() {
             return self.bored(grown, shaft);
         }
         let around = stack.around()?;
@@ -717,10 +808,10 @@ impl<'a> Translation<'a> {
     }
 
     /// Goes from the plane against its normal through everything, and leaves what is behind the plane
-    fn onward(&mut self, grown: &Grown, shaft: &Shaft<'_>) -> Result<()> {
+    fn onward(&mut self, grown: &mut Grown, shaft: &Shaft<'_>) -> Result<()> {
         let stack = grown.stack()?;
         let Laid { axes, level, .. } = shaft.laid;
-        let is_round = matches!(shaft.drawn.sketch.outline(), PlannedLoop::Circle { .. });
+        let is_round = is_round(shaft.drawn.sketch);
         let is_on_end = stack.only().is_some_and(|own| {
             let end = if axes.is_up { &own.high } else { &own.low };
             end == level
@@ -738,7 +829,7 @@ impl<'a> Translation<'a> {
 
     /// A native hole, which goes up from the ground through everything
     fn bored(&mut self, grown: &Grown, shaft: &Shaft<'_>) -> Result<()> {
-        let PlannedLoop::Circle { center, radius } = shaft.drawn.sketch.outline() else {
+        let PlannedLoop::Circle { center, radius } = plain(shaft.drawn.sketch.outline()) else {
             bail!("only a round pocket can be a hole");
         };
         let diameter = self.diameter(shaft.drawn.step, radius)?;
@@ -749,17 +840,13 @@ impl<'a> Translation<'a> {
     }
 
     /// Takes the region of a sketch away between two levels
-    fn spanned(&mut self, grown: &Grown, shaft: &Shaft<'_>, span: &Span) -> Result<()> {
+    fn spanned(&mut self, grown: &mut Grown, shaft: &Shaft<'_>, span: &Span) -> Result<()> {
         let tall = span.tall.formula().ok_or_eyre("the cut has no depth")?;
         let depth = self.generated(tall.clone(), &format!("{}_depth", shaft.drawn.step))?;
         self.cut(grown, shaft, &Outline::AsPlanned, &span.low, depth, None)
     }
 
-    fn diameter(
-        &mut self,
-        step: &Key,
-        radius: &feruscad_files::parametric::Formula,
-    ) -> Result<super::SizeId> {
+    fn diameter(&mut self, step: &Key, radius: &Formula) -> Result<super::SizeId> {
         let twice = Expr::amount(2.0, Kind::Number)?;
         let diameter = self.expr(radius)?.both(Sign::Times, twice);
         self.generated(diameter, &format!("{step}_diameter"))
@@ -774,7 +861,7 @@ impl<'a> Translation<'a> {
         far: Option<Shift>,
     ) -> Result<()> {
         let step = shaft.drawn.step;
-        let PlannedLoop::Circle { radius: shank, .. } = shaft.drawn.sketch.outline() else {
+        let PlannedLoop::Circle { radius: shank, .. } = plain(shaft.drawn.sketch.outline()) else {
             bail!("only a round hole has a head");
         };
         let detail = match head {
@@ -844,6 +931,22 @@ struct Shaft<'a> {
 }
 
 impl Grown {
+    pub(super) fn new(
+        body: BodyId,
+        frame: Frame,
+        levels: Vec<(Option<FaceName>, Shift)>,
+        extents: Extents,
+        corners: Vec<PointId>,
+    ) -> Self {
+        Self {
+            body,
+            frame,
+            levels,
+            extents,
+            corners,
+        }
+    }
+
     pub(super) fn body(&self) -> BodyId {
         self.body
     }
@@ -906,6 +1009,78 @@ impl Grown {
             _ => None,
         })
     }
+}
+
+/// Whether a sketch is a circle without anything in it
+fn is_round(sketch: &PlannedSketch) -> bool {
+    sketch.holes().is_empty() && matches!(plain(sketch.outline()), PlannedLoop::Circle { .. })
+}
+
+/// The coordinates of a point as far as they follow from places that rules state, over lines along the
+/// axes of the sketch
+fn followed(drawn: Drawn<'_>, name: &Key) -> [Option<Formula>; 2] {
+    let rules = drawn.sketch.rules();
+    let is_along = |rule: &PlannedRule, axis: usize, ends: [&Key; 2]| match rule {
+        PlannedRule::Horizontal { a, b } => axis == 0 && ([a, b] == ends || [b, a] == ends),
+        PlannedRule::Vertical { a, b } => axis == 1 && ([a, b] == ends || [b, a] == ends),
+        _ => false,
+    };
+    let now = |of: &Key, axis: usize| {
+        let mut places = drawn.state.places.iter();
+        let (_, at) = places.find(|(own, _)| own == of)?;
+        Some([at.x, at.y][axis])
+    };
+    let mut known: [Vec<(&Key, Formula)>; 2] = Default::default();
+    for rule in rules {
+        if let PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } = rule {
+            known[0].push((point, x.clone()));
+            known[1].push((point, y.clone()));
+        }
+    }
+    let of = |known: &[(&Key, Formula)], name: &Key| {
+        let mut all = known.iter();
+        all.find(|(own, _)| *own == name).map(|own| own.1.clone())
+    };
+    // each round finds a place or is the last one
+    loop {
+        let mut found = Vec::new();
+        for rule in rules {
+            let (axes, [a, b], length) = match rule {
+                PlannedRule::Horizontal { a, b } => ([false, true], [a, b], None),
+                PlannedRule::Vertical { a, b } => ([true, false], [a, b], None),
+                PlannedRule::Distance { a, b, length } => {
+                    let runs = |axis| rules.iter().any(|own| is_along(own, axis, [a, b]));
+                    ([runs(0), runs(1)], [a, b], Some(length))
+                }
+                _ => continue,
+            };
+            for axis in (0..2).filter(|&axis| axes[axis]) {
+                for (from, to) in [(a, b), (b, a)] {
+                    let (Some(start), None) = (of(&known[axis], from), of(&known[axis], to)) else {
+                        continue;
+                    };
+                    let (Some(here), Some(there)) = (now(from, axis), now(to, axis)) else {
+                        continue;
+                    };
+                    let place = match length {
+                        None => start,
+                        Some(length) if there < here => start - length.clone(),
+                        Some(length) => start + length.clone(),
+                    };
+                    found.push((axis, to, place));
+                }
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        for (axis, point, place) in found {
+            if of(&known[axis], point).is_none() {
+                known[axis].push((point, place));
+            }
+        }
+    }
+    known.map(|own| of(&own, name))
 }
 
 /// Whether no size drives a rule of a sketch

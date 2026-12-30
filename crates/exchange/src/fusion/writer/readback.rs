@@ -5,30 +5,33 @@ pub(super) mod bindings;
 use super::{
     super::archive::options,
     build::Corner,
-    recipe::{Along, BodyId, Curve, Part, PointId, Recipe, Rule, Sketch, SketchId, Step},
+    recipe::{Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, Sketch, SketchId, Step},
 };
 use cadmpeg_ir::CadIr;
 use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::Boolean as Operation;
 use feruscad_kernel::{Placement, V3, v3};
 use std::collections::BTreeMap;
+use std::f64::consts::TAU;
 
+use cadmpeg_ir::design::construction::InputReference;
 use cadmpeg_ir::design::container::{Container, OrderedKind};
 use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{FeatureId, SketchEntityId, SketchId as DecodedId};
 use cadmpeg_ir::design::ops::dressup::FilletSet;
-use cadmpeg_ir::design::ops::shared::Limit;
+use cadmpeg_ir::design::ops::shared::{Limit, Span};
 use cadmpeg_ir::design::ops::sketch::{
     AngleOperands, AngleSector, DefiningRole, DistanceAxis, EntityDefinition, EntityRole, Operand,
     Planar, PlanarCurve, RadialMeasure, SketchEntity, SketchRelation,
 };
 use cadmpeg_ir::design::ops::swept::{ExtrudeDirection, ExtrudeOrigin};
 use cadmpeg_ir::design::options::{Boolean, BooleanOp};
+use cadmpeg_ir::design::parameter::{DesignParameter, ParameterValue};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
-use cadmpeg_ir::design::selection::PrincipalEntity;
-use cadmpeg_ir::design::selection::{MemberOrder, Picked, Picks};
+use cadmpeg_ir::design::selection::{MemberOrder, PickTarget, Picked, Picks, PrincipalEntity};
 use cadmpeg_ir::ids::BodyId as DecodedBody;
+use cadmpeg_ir::scalar::Angle;
 use cadmpeg_ir::units::FinitePoint2;
 use cadmpeg_ir::units::UnitVector3;
 
@@ -45,6 +48,13 @@ enum ReadStep {
         is_offset: bool,
         /// Whether it goes up from there
         is_upward: bool,
+    },
+    /// A revolution to a new body
+    Revolve {
+        /// Whether it goes all the way around
+        is_full: bool,
+        /// The line that it turns around, if it is a single one of a sketch
+        axis: Option<SketchEntityId>,
     },
     /// A hole
     Hole {
@@ -77,7 +87,7 @@ enum ReadStep {
 type ReadFeature<'a> = (&'a FeatureId, ReadStep);
 
 impl ReadStep {
-    fn of(operation: &FeatureOperation) -> Self {
+    fn of(operation: &FeatureOperation, sizes: &[DesignParameter]) -> Self {
         match operation {
             FeatureOperation::Sketch(id) => Self::Sketch(id.clone()),
             FeatureOperation::Extrude(extrude) => Self::Extrude {
@@ -98,6 +108,20 @@ impl ReadStep {
                     }
                     None => false,
                 },
+            },
+            FeatureOperation::Revolve(revolve) => Self::Revolve {
+                is_full: revolve.output.boolean == Some(Boolean::NewBody)
+                    && revolve
+                        .span
+                        .as_ref()
+                        .is_some_and(|span| is_full_turn(span, sizes)),
+                axis: revolve
+                    .axis
+                    .as_ref()
+                    .and_then(|axis| match axis.inputs.as_slice() {
+                        [input] => only_line(input.reference.as_ref()?),
+                        _ => None,
+                    }),
             },
             FeatureOperation::Hole(hole) => {
                 let way = hole.direction.as_ref().and_then(|d| d.resolved.as_ref());
@@ -138,6 +162,38 @@ impl ReadStep {
             }
             _ => Self::Other,
         }
+    }
+}
+
+fn is_full_turn(span: &Span<Angle>, sizes: &[DesignParameter]) -> bool {
+    let Span::Between { start, end } = span else {
+        return false;
+    };
+    let turn = match &**end {
+        Limit::ThroughAll => return matches!(**start, Limit::AtOrigin),
+        Limit::Amount(Dimension::Literal(turn)) => Some(turn.get()),
+        Limit::Amount(Dimension::Parameter(id)) => sizes
+            .iter()
+            .find(|size| size.id == *id)
+            .and_then(|size| match size.value {
+                Some(ParameterValue::Number(turn)) => Some(turn.get()),
+                _ => None,
+            }),
+        _ => None,
+    };
+    matches!(**start, Limit::AtOrigin) && turn.is_some_and(|turn| (turn.abs() - TAU).abs() < SPECK)
+}
+
+fn only_line(picked: &InputReference) -> Option<SketchEntityId> {
+    let InputReference::Picks(selection) = picked else {
+        return None;
+    };
+    match picks(&selection.picks)[..] {
+        [one] => match &one.target {
+            PickTarget::SketchEntity(line) => Some(line.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -192,7 +248,12 @@ fn decoded_steps(ir: &CadIr) -> Vec<ReadFeature<'_>> {
         ir.design.features.iter().find(|f| f.id == *id)
     });
     features
-        .map(|f| (&f.id, ReadStep::of(&f.definition.operation)))
+        .map(|f| {
+            (
+                &f.id,
+                ReadStep::of(&f.definition.operation, &ir.design.parameters),
+            )
+        })
         .collect()
 }
 
@@ -310,19 +371,16 @@ fn roles_match(
     let mut expected = Vec::new();
     for (c, curve) in sketch.curves() {
         let of = &curves[c.index()];
-        match curve {
-            Curve::Line { start, end } => {
-                if start == point {
-                    expected.push((of, DefiningRole::Start));
-                }
-                if end == point {
-                    expected.push((of, DefiningRole::End));
-                }
+        if let Some([start, end]) = curve.ends() {
+            if start == point {
+                expected.push((of, DefiningRole::Start));
             }
-            Curve::Circle { center, .. } if center == point => {
-                expected.push((of, DefiningRole::Center));
+            if end == point {
+                expected.push((of, DefiningRole::End));
             }
-            Curve::Circle { .. } => {}
+        }
+        if curve.center() == Some(point) {
+            expected.push((of, DefiningRole::Center));
         }
     }
     if expected.len() != actual.len() {
@@ -399,7 +457,9 @@ fn verify_sketch(
         .filter(|e| {
             matches!(
                 e.definition,
-                EntityDefinition::Free(PlanarCurve::Line { .. } | PlanarCurve::Circle { .. })
+                EntityDefinition::Free(
+                    PlanarCurve::Line { .. } | PlanarCurve::Arc { .. } | PlanarCurve::Circle { .. }
+                )
             )
         })
         .collect();
@@ -417,6 +477,19 @@ fn verify_sketch(
                     let ok = match (curve, geometry) {
                         (Curve::Line { start: a, end: b }, PlanarCurve::Line { start, end }) => {
                             near(sketch, a, start) && near(sketch, b, end)
+                        }
+                        (
+                            Curve::Arc {
+                                center: p,
+                                start: a,
+                                end: b,
+                            },
+                            PlanarCurve::Arc { center, .. },
+                        ) => {
+                            near(sketch, p, center)
+                                && geometry.ends().is_some_and(|[start, end]| {
+                                    near(sketch, a, &start) && near(sketch, b, &end)
+                                })
                         }
                         (
                             Curve::Circle {
@@ -576,13 +649,13 @@ fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<Decoded
     Ok(first)
 }
 
-/// Each body that a combination uses has to come from the extrusion that made it
+/// Each body that a combination uses has to come from the step that made it
 fn check_combined_bodies(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<()> {
     let first = first_steps(ir, steps)?;
     let mut makers = BTreeMap::new();
     for (step, (id, read)) in recipe.steps().zip(steps) {
-        if let Step::Extrude { body, .. } = step {
-            makers.insert(*body, *id);
+        if let Some(body) = step.made() {
+            makers.insert(body, *id);
         }
         let (
             Step::Combine { body, tool, .. },
@@ -620,7 +693,7 @@ pub(super) fn features(
             sketches.insert(*id, decoded.clone());
         }
         ensure!(
-            is_as_stated(recipe, step, found)?,
+            is_as_stated(recipe, ir, step, found)?,
             "decoded operation changed: {found:?}"
         );
     }
@@ -692,7 +765,7 @@ pub(super) fn features(
     Ok(())
 }
 
-fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> {
+fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> Result<bool> {
     Ok(match (step, found) {
         (Step::Sketch(_), ReadStep::Sketch(_)) => true,
         (
@@ -707,6 +780,13 @@ fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> 
                 && *is_offset == start.is_some()
                 && *is_upward
         }
+        (
+            Step::Revolve { sketch, axis, .. },
+            ReadStep::Revolve {
+                is_full: true,
+                axis: Some(found),
+            },
+        ) => is_line(recipe.sketch_of(*sketch), *axis, ir, found),
         (Step::Move { by, .. }, ReadStep::Move(Some(rows))) => is_motion(*by, rows),
         (Step::Combine { op, .. }, ReadStep::Combine { op: found, .. }) => matches!(
             (op, found),
@@ -724,6 +804,21 @@ fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> 
         (Step::Fillet { body, corners, .. }, ReadStep::Fillet(edges))
         | (Step::Chamfer { body, corners, .. }, ReadStep::Chamfer(edges)) => {
             are_edges(recipe, *body, corners, edges)?
+        }
+        _ => false,
+    })
+}
+
+/// Whether an entity of the file is a line of a sketch
+fn is_line(sketch: &Sketch, line: CurveId, ir: &CadIr, found: &SketchEntityId) -> bool {
+    let Curve::Line { start: a, end: b } = sketch.curve_of(line) else {
+        return false;
+    };
+    let mut entities = ir.design.sketch_entities.iter();
+    let entity = entities.find(|own| own.id == *found);
+    entity.is_some_and(|own| match &own.definition {
+        EntityDefinition::Free(PlanarCurve::Line { start, end }) => {
+            near(sketch, a, start) && near(sketch, b, end)
         }
         _ => false,
     })

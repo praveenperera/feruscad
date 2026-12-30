@@ -18,6 +18,9 @@ use heads::keeps;
 
 fn check(built: &Rebuilt, reason: Option<&str>) {
     let expected = &built.parts()[0].single_body().unwrap().solid;
+    let planned = built.model().parts()[0].single_body().unwrap();
+    let later = planned.then.iter().map(|step| &step.name);
+    let steps: Vec<_> = [&planned.first.name].into_iter().chain(later).collect();
     for &(writer, format) in WRITERS {
         let reason = reason.filter(|own| !keeps(writer, own));
         let strict = export_parametric(built, &key("part"), writer, HistoryMode::Strict);
@@ -37,9 +40,9 @@ fn check(built: &Rebuilt, reason: Option<&str>) {
         } else {
             let file = strict.unwrap();
             assert_eq!(file.editability, Editability::EditableHistory);
-            for name in ["stock", "tool"] {
+            for name in &steps {
                 assert!(
-                    file.transfers.iter().any(|t| t.item == name
+                    file.transfers.iter().any(|t| t.item == name.as_str()
                         && t.property == "feature"
                         && t.outcome == Outcome::Translated),
                     "{writer:?}: {:?}",
@@ -151,18 +154,24 @@ fn computed_profiles_keep_their_boundaries() {
         sides: Formula::number(6.),
         rotation: Formula::degrees(15.),
     };
-    for profile in [
-        PlannedProfile2d::Slot {
-            from: xy(-4., 0.),
-            to: xy(4., 0.),
-            width: mm(4.),
-        },
-        polygon.clone(),
-        PlannedProfile2d::Offset {
-            base: Box::new(polygon),
-            distance: mm(1.),
-            join: PlannedCornerJoin::Miter,
-        },
+    for (profile, reason) in [
+        (
+            PlannedProfile2d::Slot {
+                from: xy(-4., 0.),
+                to: xy(4., 0.),
+                width: mm(4.),
+            },
+            "slot",
+        ),
+        (polygon.clone(), "regular_polygon"),
+        (
+            PlannedProfile2d::Offset {
+                base: Box::new(polygon),
+                distance: mm(1.),
+                join: PlannedCornerJoin::Miter,
+            },
+            "profile_offset",
+        ),
     ] {
         let sketch = PlannedSketch::new(
             vec![],
@@ -171,7 +180,7 @@ fn computed_profiles_keep_their_boundaries() {
             vec![],
         )
         .unwrap();
-        fixed(pad(sketch), None, "computed_profile_2d");
+        fixed(pad(sketch), None, reason);
     }
 }
 
@@ -180,20 +189,20 @@ fn cone() -> PlannedShape {
         on: PlannedPlane::xy(),
         bottom_radius: mm(4.),
         top_radius: mm(2.),
-        height: mm(6.),
+        height: Formula::of(&key("thickness")),
     }
 }
 
 #[test]
 fn cone_and_boolean_shape_tool() {
-    fixed(FirstWork::Shape(cone()), None, "shape");
+    fixed(FirstWork::Shape(cone()), None, "cone");
     fixed(
         pad(circle(0., 0., 10.)),
         Some(Work::Boolean {
             op: Boolean::Cut,
             tool: Operand::Shape(cone()),
         }),
-        "shape_operand",
+        "cone",
     );
 }
 
@@ -202,10 +211,10 @@ fn sphere() {
     fixed(
         FirstWork::Shape(PlannedShape::Sphere {
             center: [mm(1.), mm(2.), mm(3.)],
-            radius: mm(4.),
+            radius: Formula::of(&key("thickness")),
         }),
         None,
-        "shape",
+        "sphere",
     );
 }
 
@@ -215,12 +224,12 @@ fn revolve() {
         FirstWork::Shape(PlannedShape::Revolve {
             on: PlannedPlane::xy(),
             sketch: circle(0., 0., 1.),
-            axis_origin: xy(-4., 0.),
+            axis_origin: [Formula::of(&key("thickness")), mm(0.)],
             axis_dir: [Formula::number(0.), Formula::number(1.)],
             angle: Formula::degrees(90.),
         }),
         None,
-        "shape",
+        "revolve",
     );
 }
 

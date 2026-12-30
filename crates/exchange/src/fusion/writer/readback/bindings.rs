@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 /// Each local parameter belongs to one dimension, even for a shared driving size
 pub(crate) type Dimensions = BTreeMap<String, (SketchId, Rule)>;
 
-/// The extrusion in the file that made each body
+/// The step in the file that made each body
 pub(crate) type Makers = BTreeMap<BodyId, u64>;
 
 fn link(reader: &mut Reader<'_>) -> Result<u64> {
@@ -158,6 +158,33 @@ impl<'a> Scope<'a> {
         }
     }
 
+    /// A full turn to one side that makes a new solid
+    fn revolution(&self) -> Result<()> {
+        const NEW_BODY: u32 = 4;
+        const BY_ANGLE: u32 = 2;
+        const FULL_TURN: &str = "360.0 deg";
+        let mut reader = Reader::at(&self.feature.body, 14);
+        ensure!(
+            [reader.u32()?, reader.u32()?] == [NEW_BODY, BY_ANGLE],
+            "the revolution makes no new body or has another extent"
+        );
+        reader.take(6)?;
+        let turn = self.parameter(link(&mut reader)?, "AlongAngle")?;
+        ensure!(
+            turn.equation == FULL_TURN && (turn.value - std::f64::consts::TAU).abs() < super::SPECK,
+            "the revolution turns by {}",
+            turn.equation
+        );
+        let axis = self.record(link(&mut reader)?, item::GROUP.guid())?;
+        reader.take(1)?;
+        let start = self.record(link(&mut reader)?, item::REVOLVE_START)?;
+        ensure!(
+            at(start, 10)? == self.feature.id,
+            "the start belongs to another feature"
+        );
+        self.record(at(axis, 14)?, item::PLACE.guid()).map(drop)
+    }
+
     fn motion(&self, by: Placement) -> Result<()> {
         let record = self.record(at(self.feature, 14)?, item::TRANSFORM.guid())?;
         let mut values = Reader::at(&record.body, 37);
@@ -178,7 +205,7 @@ impl<'a> Scope<'a> {
     fn combination(&self, op: Boolean, target: BodyId, tool: BodyId) -> Result<()> {
         let made_by = |body: BodyId| {
             let own = self.makers.get(&body).copied();
-            own.ok_or_eyre("no extrusion made a body of a combination")
+            own.ok_or_eyre("no step made a body of a combination")
         };
         let (target, tool) = (made_by(target)?, made_by(tool)?);
         let mut reader = Reader::at(&self.feature.body, 10);
@@ -289,6 +316,7 @@ impl<'a> Scope<'a> {
             Step::Extrude {
                 ref start, height, ..
             } => self.extrusion(start.as_ref(), height, None),
+            Step::Revolve { .. } => self.revolution(),
             Step::Pocket {
                 ref start,
                 depth,

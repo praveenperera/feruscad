@@ -2242,9 +2242,14 @@ fn build() -> Result<Design> {
     for (flag, path, reason) in [
         ("--ipt", "pin.IPT", "zero dimension loses its parameter"),
         ("--sldprt", "pin.SLDPRT", "offset boss"),
-        ("--f3d", "pin.F3D", "is 0 now"),
     ] {
         strict_refusal(&folder, flag, path, reason);
+    }
+    for thick in [10., 12., 8.] {
+        let size = format!("thick={thick}mm");
+        let (volume, low) = editable_in_fusion(&folder, "pin", &[&size]);
+        assert!((volume - 600. * thick).abs() < 0.01, "{thick}: {volume}");
+        assert!((low.x - (thick - 10.)).abs() < 1e-6, "{thick}: {low:?}");
     }
 }
 

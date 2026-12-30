@@ -25,8 +25,8 @@ use cadmpeg_ir::design::ops::sketch::{
     Planar, PlanarCurve, RadialMeasure, Sketch as IrSketch, SketchConstraint, SketchEntity,
     SketchPlane, SketchRelation, SketchSolve,
 };
-use cadmpeg_ir::design::ops::swept::{Extrude, ExtrudeDirection, ExtrudeOrigin};
-use cadmpeg_ir::design::options::{BodyForm, Boolean, NativeOptions, SolidOutput};
+use cadmpeg_ir::design::ops::swept::{Extrude, ExtrudeDirection, ExtrudeOrigin, Revolve};
+use cadmpeg_ir::design::options::{BodyForm, Boolean, NativeOptions, ProfileRef, SolidOutput};
 use cadmpeg_ir::design::parameter::{DesignParameter, ParameterDefinition, ParameterValue};
 use cadmpeg_ir::design::refs::{Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
@@ -36,7 +36,7 @@ use cadmpeg_ir::document::CadIr;
 use cadmpeg_ir::ids::ProductDefinitionId;
 use cadmpeg_ir::math::{Point2, Point3};
 use cadmpeg_ir::report::strictness::Strictness;
-use cadmpeg_ir::scalar::{FiniteReal, NonNegativeReal, PositiveLength};
+use cadmpeg_ir::scalar::{Angle, FiniteReal, NonNegativeReal, PositiveLength};
 use cadmpeg_ir::units::{FinitePoint2, FinitePoint3, UnitVector3};
 use eyre::{OptionExt, Result, bail, eyre};
 use feruscad_files::{
@@ -52,7 +52,7 @@ use super::recipe::{
 };
 
 /// The records of a design whose timeline has `steps` alone, with one of the `bodies` from each
-/// extrusion, which all start on the ground. The records hold the given sizes and no others
+/// extrusion or revolution, which all start on the ground. The records hold the given sizes and no others
 pub fn lower(
     recipe: &Recipe,
     steps: &[&Step],
@@ -60,7 +60,7 @@ pub fn lower(
     bodies: &[Solid],
 ) -> Result<CadIr> {
     let mut ir = bodies_of(bodies)?;
-    // the library finds the extrusion of each body by its faces
+    // the library finds the step that made each body by its faces
     let made = ir.geometry.bodies.iter().map(|b| b.id.clone()).collect();
     let root = ir
         .model
@@ -85,6 +85,9 @@ pub fn lower(
             }
             Step::Extrude { sketch, height, .. } => {
                 FeatureOperation::Extrude(Box::new(extrude(sketch, height)?))
+            }
+            Step::Revolve { sketch, axis, .. } => {
+                FeatureOperation::Revolve(Box::new(revolve(sketch, axis)?))
             }
             Step::Pocket { .. }
             | Step::Hole { .. }
@@ -135,7 +138,9 @@ pub fn lower(
 pub fn bodies_of(solids: &[Solid]) -> Result<CadIr> {
     let step = exchange(solids, RoundFaces::Exact)?;
     eyre::ensure!(step.curved.facets == 0, "exact curved surface required");
-    decode(step, solids.len())
+    let mut ir = decode(step, solids.len())?;
+    as_written(&mut ir)?;
+    Ok(ir)
 }
 
 pub(super) fn exchange(solids: &[Solid], round: RoundFaces) -> Result<feruscad_files::StepFile> {
@@ -194,88 +199,182 @@ macro_rules! mint {
     }};
 }
 
-// STEP describes a whole sphere with a vertex loop at +Z. The ASM writer
-// requires edges. Traverse the same analytic meridian in both directions,
-// so the seam is internal and the sphere remains a single closed face.
-pub(super) fn sphere_seams(ir: &mut CadIr) -> Result<()> {
+/// Brings the shapes of a solid into the forms that a Fusion file has for them
+pub(super) fn as_written(ir: &mut CadIr) -> Result<()> {
+    whole_faces(ir)?;
+    open_conics(ir)
+}
+
+/// Writes each arc of a hyperbola or parabola as the spline that it is. The file has only circles
+/// and ellipses as conics
+fn open_conics(ir: &mut CadIr) -> Result<()> {
+    use cadmpeg_ir::geometry::{CurveGeometry, SolvedCurveGeometry};
+    const MOST_ARCS: u32 = 64;
+    for curve in &mut ir.geometry.curves {
+        let CurveGeometry::Solved(
+            shape @ (SolvedCurveGeometry::Hyperbola(_) | SolvedCurveGeometry::Parabola(_)),
+        ) = &curve.geometry
+        else {
+            continue;
+        };
+        let mut edges = ir.geometry.edges.iter().map(|edge| &edge.carrier);
+        let edge = edges.find(|own| own.curve() == Some(&curve.id));
+        let range = edge.and_then(|own| own.param_range());
+        let range = range.ok_or_eyre("an open conic has no ends")?;
+        let spline = shape.to_nurbs(range.get(), MOST_ARCS)?;
+        curve.geometry = CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(spline));
+    }
+    Ok(())
+}
+
+/// Gives each whole sphere and torus the edges that a Fusion file needs. STEP describes such a
+/// face with one point and no edge. A seam runs over the face and back, so the face stays whole
+fn whole_faces(ir: &mut CadIr) -> Result<()> {
     use cadmpeg_ir::{
-        geometry::{
-            Curve, CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, analytic::CircleCurve,
-        },
-        ids::{CoedgeId, CurveId, EdgeId, PointId, VertexId},
+        geometry::{SolvedSurfaceGeometry, analytic::CircleCurve},
+        ids::{PointId, VertexId},
         math::Vector3,
-        topology::{
-            Coedge, Edge, EdgeCarrier, EdgeEnds, LoopBoundary, LoopRing, Point, Sense, Vertex,
-        },
+        topology::{EdgeEnds, LoopBoundary, LoopRing, Point, Sense, Vertex},
     };
-    let g = &mut ir.geometry;
+    use std::f64::consts::{PI, TAU};
+    let (g, mut seams) = (&mut ir.geometry, Seams::default());
     for (i, ring) in g.loops.iter_mut().enumerate() {
-        let Some((north, _)) = ring.singular_vertex() else {
+        let Some((start, _)) = ring.singular_vertex() else {
             continue;
         };
-        let face = g
-            .faces
-            .iter()
-            .find(|f| f.id == ring.face)
-            .ok_or_eyre("missing face")?;
-        let surface = g
-            .surfaces
-            .iter()
-            .find(|s| s.id == face.surface)
-            .ok_or_eyre("missing surface")?;
-        let Some(SolvedSurfaceGeometry::Sphere(sphere)) = surface.geometry.solved() else {
-            continue;
+        let face = g.faces.iter().find(|face| face.id == ring.face);
+        let face = face.ok_or_eyre("missing face")?;
+        let surface = g.surfaces.iter().find(|own| own.id == face.surface);
+        let surface = surface.ok_or_eyre("missing surface")?;
+        let coedges = match surface.geometry.solved() {
+            Some(SolvedSurfaceGeometry::Sphere(sphere)) => {
+                let center = sphere.center().get();
+                let radius = sphere.radius().get().abs();
+                let at = FinitePoint3::new(Point3::new(center.x, center.y, center.z - radius));
+                let at = at.ok_or_eyre("invalid south pole")?;
+                let point = mint!(PointId, "feruscad:geometry:point#south{i}")?;
+                let south = mint!(VertexId, "feruscad:geometry:vertex#south{i}")?;
+                g.points.push(Point::new(point.clone(), at, None));
+                g.vertices.push(Vertex {
+                    id: south.clone(),
+                    point,
+                    tolerance: None,
+                });
+                let (x, z) = (Vector3::new(1., 0., 0.), Vector3::new(0., 0., 1.));
+                let meridian = CircleCurve::try_new(center, x, z, radius).map_err(|e| eyre!(e))?;
+                let ends = EdgeEnds::new(start.clone(), south);
+                let edge = seams.edge(&format!("seam{i}"), meridian, PI, ends)?;
+                seams.walk(
+                    &ring.id,
+                    i,
+                    &[(&edge, Sense::Forward), (&edge, Sense::Reversed)],
+                )?
+            }
+            Some(SolvedSurfaceGeometry::Torus(torus)) => {
+                let vertex = g.vertices.iter().find(|own| own.id == *start);
+                let point = vertex.and_then(|own| g.points.iter().find(|p| p.id == own.point));
+                let at = point.ok_or_eyre("missing point")?.position().get();
+                let center = torus.center().get();
+                let axis = *torus.frame().axis().as_raw();
+                let from = at.vector_from(center);
+                let rise = from.dot(axis);
+                let out = from - axis.scale(rise);
+                let outward = out.unit().ok_or_eyre("a torus starts on its axis")?;
+                let major = torus.major_radius().get();
+                let middle = center.translated(outward, major);
+                let up = at.vector_from(middle);
+                let across = up.unit().ok_or_eyre("a torus has no thickness")?;
+                let around =
+                    CircleCurve::try_new(center.translated(axis, rise), axis, outward, out.norm())
+                        .map_err(|e| eyre!(e))?;
+                let tube = CircleCurve::try_new(middle, outward.cross(axis), across, up.norm())
+                    .map_err(|e| eyre!(e))?;
+                let ends = || EdgeEnds::new(start.clone(), start.clone());
+                let around = seams.edge(&format!("around{i}"), around, TAU, ends())?;
+                let tube = seams.edge(&format!("tube{i}"), tube, TAU, ends())?;
+                let path = [
+                    (&around, Sense::Forward),
+                    (&tube, Sense::Forward),
+                    (&around, Sense::Reversed),
+                    (&tube, Sense::Reversed),
+                ];
+                seams.walk(&ring.id, i, &path)?
+            }
+            _ => continue,
         };
-        let center = sphere.center().get();
-        let radius = sphere.radius().get().abs();
-        let at = FinitePoint3::new(Point3::new(center.x, center.y, center.z - radius))
-            .ok_or_eyre("invalid south pole")?;
-        let point = mint!(PointId, "feruscad:geometry:point#south{i}")?;
-        let south = mint!(VertexId, "feruscad:geometry:vertex#south{i}")?;
-        let curve = mint!(CurveId, "feruscad:geometry:curve#seam{i}")?;
-        let edge = mint!(EdgeId, "feruscad:geometry:edge#seam{i}")?;
-        let down = mint!(CoedgeId, "feruscad:geometry:coedge#down{i}")?;
-        let up = mint!(CoedgeId, "feruscad:geometry:coedge#up{i}")?;
-        g.points.push(Point::new(point.clone(), at, None));
-        g.vertices.push(Vertex {
-            id: south.clone(),
-            point,
-            tolerance: None,
-        });
-        let meridian = CircleCurve::try_new(
-            center,
-            Vector3::new(1., 0., 0.),
-            Vector3::new(0., 0., 1.),
-            radius,
-        )
-        .map_err(|e| eyre!(e))?;
-        g.curves.push(Curve {
+        ring.boundary = LoopBoundary::Ring(LoopRing::new(coedges, vec![])?);
+    }
+    g.curves.append(&mut seams.curves);
+    g.edges.append(&mut seams.edges);
+    g.coedges.append(&mut seams.coedges);
+    Ok(())
+}
+
+/// The new edges of the whole faces of a solid
+#[derive(Default)]
+struct Seams {
+    curves: Vec<cadmpeg_ir::geometry::Curve>,
+    edges: Vec<cadmpeg_ir::topology::Edge>,
+    coedges: Vec<cadmpeg_ir::topology::Coedge>,
+}
+
+impl Seams {
+    fn edge(
+        &mut self,
+        name: &str,
+        circle: cadmpeg_ir::geometry::analytic::CircleCurve,
+        turn: f64,
+        ends: cadmpeg_ir::topology::EdgeEnds,
+    ) -> Result<cadmpeg_ir::ids::EdgeId> {
+        use cadmpeg_ir::geometry::{Curve, CurveGeometry, SolvedCurveGeometry};
+        use cadmpeg_ir::ids::{CurveId, EdgeId};
+        use cadmpeg_ir::topology::{Edge, EdgeCarrier};
+        let curve = mint!(CurveId, "feruscad:geometry:curve#{name}")?;
+        let edge = mint!(EdgeId, "feruscad:geometry:edge#{name}")?;
+        self.curves.push(Curve {
             id: curve.clone(),
-            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Circle(meridian)),
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle)),
             parameter_range: None,
             source_object: None,
         });
-        g.edges.push(Edge {
+        self.edges.push(Edge {
             id: edge.clone(),
-            carrier: EdgeCarrier::new(Some(curve), Some([0., std::f64::consts::PI]))
-                .map_err(|e| eyre!(e))?,
-            ends: Some(EdgeEnds::new(north.clone(), south)),
+            carrier: EdgeCarrier::new(Some(curve), Some([0., turn])).map_err(|e| eyre!(e))?,
+            ends: Some(ends),
             tolerance: None,
         });
-        for (id, next, sense) in [(&down, &up, Sense::Forward), (&up, &down, Sense::Reversed)] {
-            g.coedges.push(Coedge {
-                id: id.clone(),
-                owner_loop: ring.id.clone(),
-                edge: edge.clone(),
-                radial_next: next.clone(),
-                sense,
+        Ok(edge)
+    }
+
+    /// Walks a `path` that uses each edge twice
+    fn walk(
+        &mut self,
+        ring: &cadmpeg_ir::ids::LoopId,
+        face: usize,
+        path: &[(&cadmpeg_ir::ids::EdgeId, cadmpeg_ir::topology::Sense)],
+    ) -> Result<Vec<cadmpeg_ir::ids::CoedgeId>> {
+        use cadmpeg_ir::ids::CoedgeId;
+        let ids = (0..path.len())
+            .map(|at| mint!(CoedgeId, "feruscad:geometry:coedge#seam{face}-{at}"))
+            .collect::<Result<Vec<_>>>()?;
+        for (at, (edge, sense)) in path.iter().enumerate() {
+            let back = path
+                .iter()
+                .enumerate()
+                .find(|(other, (own, _))| *other != at && own == edge);
+            let (back, _) = back.ok_or_eyre("a seam runs one way only")?;
+            self.coedges.push(cadmpeg_ir::topology::Coedge {
+                id: ids[at].clone(),
+                owner_loop: ring.clone(),
+                edge: (*edge).clone(),
+                radial_next: ids[back].clone(),
+                sense: *sense,
                 pcurves: vec![],
                 use_curve: None,
             });
         }
-        ring.boundary = LoopBoundary::Ring(LoopRing::new(vec![down, up], vec![])?);
+        Ok(ids)
     }
-    Ok(())
 }
 
 // the library sorts everything by its name, so all numbers have one width
@@ -414,12 +513,9 @@ fn entity(
 fn roles(id: SketchId, sketch: &Sketch, point: PointId) -> Result<Vec<EntityRole<Planar>>> {
     let mut roles = Vec::new();
     for (c, curve) in sketch.curves() {
-        let (center, start, end) = match curve {
-            Curve::Line { start, end } => (None, Some(start), Some(end)),
-            Curve::Circle { center, .. } => (Some(center), None, None),
-        };
+        let [start, end] = curve.ends().map_or([None; 2], |ends| ends.map(Some));
         let uses = [
-            (center, DefiningRole::Center),
+            (curve.center(), DefiningRole::Center),
             (start, DefiningRole::Start),
             (end, DefiningRole::End),
         ];
@@ -438,6 +534,16 @@ fn drawn(sketch: &Sketch, curve: Curve) -> Result<PlanarCurve> {
             start: place(start)?,
             end: place(end)?,
         },
+        Curve::Arc { center, start, end } => {
+            let arc = sketch.arc([center, start, end]);
+            let angle = |own| Angle::new(own).ok_or_eyre("an angle of an arc is not finite");
+            PlanarCurve::Arc {
+                center: place(center)?,
+                radius: positive(Size::new(arc.radius)?)?,
+                start: angle(arc.from)?,
+                end: angle(arc.to)?,
+            }
+        }
         Curve::Circle { center, radius } => PlanarCurve::Circle {
             center: place(center)?,
             radius: positive(radius)?,
@@ -544,21 +650,10 @@ fn add_sketch(ir: &mut CadIr, id: SketchId, sketch: &Sketch, owner: &FeatureId) 
             native_ref: None,
         });
     }
-    let on_ground = ConstructionInput {
-        role: Some(InputRole {
-            subject: Subject::Whole,
-            relation: Relation::Coincident,
-        }),
-        reference: Some(InputReference::Picks(Selection::one(
-            Anchor::Input,
-            Picked::new(PickTarget::Principal {
-                entity: PrincipalEntity::XyPlane,
-                container: None,
-            }),
-        ))),
-        value: None,
-        reversed: None,
-    };
+    let on_ground = lying_on(PickTarget::Principal {
+        entity: PrincipalEntity::XyPlane,
+        container: None,
+    });
     let frame = FrameValue {
         origin: FinitePoint3::new(Point3::new(0.0, 0.0, 0.0)).ok_or_eyre("no origin")?,
         x_axis: UnitVector3::X_AXIS,
@@ -583,12 +678,55 @@ fn add_sketch(ir: &mut CadIr, id: SketchId, sketch: &Sketch, owner: &FeatureId) 
     Ok(())
 }
 
+/// An input that lies on something as a whole
+fn lying_on(target: PickTarget) -> ConstructionInput {
+    ConstructionInput {
+        role: Some(InputRole {
+            subject: Subject::Whole,
+            relation: Relation::Coincident,
+        }),
+        reference: Some(InputReference::Picks(Selection::one(
+            Anchor::Input,
+            Picked::new(target),
+        ))),
+        value: None,
+        reversed: None,
+    }
+}
+
+fn region_of(sketch: SketchId) -> Result<ProfileRef> {
+    Ok(Selection::one(
+        Anchor::Input,
+        Picked::new(PickTarget::Sketch(sketch_id(sketch)?)),
+    ))
+}
+
+const NEW_SOLID: SolidOutput = SolidOutput {
+    body: Some(BodyForm::Solid),
+    boolean: Some(Boolean::NewBody),
+};
+
+fn revolve(sketch: SketchId, axis: CurveId) -> Result<Revolve> {
+    let line = lying_on(PickTarget::SketchEntity(curve_id(sketch, axis)?));
+    let turn = Angle::new(std::f64::consts::TAU).ok_or_eyre("no full turn")?;
+    Ok(Revolve {
+        profile: region_of(sketch)?,
+        loops: None,
+        axis: Some(Construction::new(vec![line], None)),
+        span: Some(Span::Between {
+            start: Box::new(Limit::AtOrigin),
+            end: Box::new(Limit::Amount(Dimension::Literal(turn))),
+        }),
+        fit: None,
+        output: NEW_SOLID,
+        native_options: NativeOptions::new(),
+        source_settings: NativeOptions::new(),
+    })
+}
+
 fn extrude(sketch: SketchId, height: SizeId) -> Result<Extrude> {
     Ok(Extrude {
-        profile: Selection::one(
-            Anchor::Input,
-            Picked::new(PickTarget::Sketch(sketch_id(sketch)?)),
-        ),
+        profile: region_of(sketch)?,
         loops: None,
         direction: Some(ExtrudeDirection::ProfileNormal { reversed: None }),
         origin: Some(ExtrudeOrigin::ProfilePlane),
@@ -600,10 +738,7 @@ fn extrude(sketch: SketchId, height: SizeId) -> Result<Extrude> {
         fit: None,
         outside: None,
         sheet_cut: None,
-        output: SolidOutput {
-            body: Some(BodyForm::Solid),
-            boolean: Some(Boolean::NewBody),
-        },
+        output: NEW_SOLID,
         native_options: NativeOptions::new(),
         source_settings: NativeOptions::new(),
     })

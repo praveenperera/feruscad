@@ -7,6 +7,7 @@
 mod archive;
 mod build;
 mod formula;
+mod losses;
 mod lower;
 mod model;
 mod named;
@@ -27,6 +28,7 @@ use feruscad_files::{
 };
 use feruscad_kernel::{Placement, Solid};
 use formula::{Formula as Equation, Sign};
+use losses::Losses;
 use recipe::{Recipe, Step};
 use std::collections::BTreeSet;
 use structure::{package::Package, plain, segment::Segment};
@@ -235,7 +237,7 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
         "curved surface would become facets"
     );
     let mut ir = lower::decode(step, solids.len())?;
-    lower::sphere_seams(&mut ir)?;
+    lower::as_written(&mut ir)?;
     for (i, body) in ir.geometry.bodies.iter_mut().enumerate() {
         body.name = Some(if solids.len() == 1 {
             name.to_owned()
@@ -367,13 +369,13 @@ pub fn write_fusion(
         }
         return Err(Error::Encoding(detail));
     }
-    if mode == HistoryMode::Strict && !losses.is_empty() {
-        return Err(Error::StrictHistoryRefused {
-            part: key.clone(),
-            reasons: losses,
-        });
-    }
     if planned.wave2e_body().is_some() {
+        if mode == HistoryMode::Strict && !losses.is_empty() {
+            return Err(Error::StrictHistoryRefused {
+                part: key.clone(),
+                reasons: losses,
+            });
+        }
         let built = rebuilt
             .part(key)
             .and_then(|p| p.single_body())
@@ -388,6 +390,13 @@ pub fn write_fusion(
             &mut out.transfers,
         );
         return Ok(out);
+    }
+    let losses = Losses::of(losses);
+    if mode == HistoryMode::Strict && !losses.certain.is_empty() {
+        return Err(Error::StrictHistoryRefused {
+            part: key.clone(),
+            reasons: losses.certain,
+        });
     }
     let (cuts, built) = rebuilt.extrusions(key).ok_or_else(unknown)?;
     let source = planned.single_body().ok_or_else(unknown)?;
@@ -483,6 +492,7 @@ pub fn write_fusion(
             out
         }
     };
+    let losses = losses.after(&out.transfers);
     out.transfers.extend(losses);
     crate::parametric::local_intent(
         model,
@@ -689,8 +699,10 @@ impl Part<'_> {
             ));
         }
         for (name, _) in self.model.parameters().formulas() {
-            let translated =
-                history.is_some_and(|(recipe, _)| recipe.find(name.as_str()).is_some());
+            let translated = history.and_then(|(recipe, _)| {
+                let id = recipe.parameter(name.as_str())?;
+                Some(recipe.named(id).name())
+            });
             let mut lost = false;
             if !fixed.is_empty() {
                 let affected = self
@@ -713,7 +725,21 @@ impl Part<'_> {
                     }
                 }
             }
-            let (outcome, reason) = if translated {
+            if let Some(own) = translated.filter(|own| *own != name.as_str()) {
+                items.push(
+                    evidence(
+                        name.as_str(),
+                        "parameter_name",
+                        Origin::Generated,
+                        Outcome::Translated,
+                        "renamed_reserved_parameter",
+                    )
+                    .detail(format!(
+                        "Fusion reserves {name}, so the parameter is called {own}"
+                    )),
+                );
+            }
+            let (outcome, reason) = if translated.is_some() {
                 (Outcome::Translated, "driving_parameter")
             } else if lost {
                 (Outcome::Invalidated, "fixed_dimensions")

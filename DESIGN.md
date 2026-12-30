@@ -533,15 +533,39 @@ Verification is offline only.
 The same feature writes F3D parts.
 
 - `write_fusion` takes one rebuilt definition in local coordinates. It keeps the
-  driving equations, constrained XY polygons and circles, a pad, through and
+  driving equations, constrained polygons and circles, a pad, through and
   blind cuts from either cap, blind cuts along the XY plane normal, and
   vertical corner fillets and even chamfers.
+- A sketch can also hold a rounded rectangle, a path of lines and arcs, a slot or a regular polygon with a fixed
+  number of sides, and holes of these forms. The writer computes corners, centers and tangent points as formulas
+  of the source sizes. A profile offset, an ellipse and a spline are refused
+- Cones, spheres and `revolve` become a full Revolve of a sketch, as a first body or as the tool of a join, cut or
+  intersection. The library only turns a sketch on an origin plane, so the writer looks for an origin plane that
+  holds the axis at every value, and a fixed Move puts the body in its place. A `revolve` by less than a full turn
+  is the full one intersected with a prism that has the angle. When parameters move an upright cone in every
+  direction, a cylinder with a tapered cut takes its place
+- The library can put a sketch on an offset plane, but it does not turn one there. So a round body is refused if
+  parameters move or tilt its axis across every origin plane, such as a round cut from the side with a driven
+  height and a driven angle around Z
+- The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
+  the ends of `cylinder_along` when both move along one line, counts as fixed. The `direction_of_plane` transfer
+  reports that its length has to stay on one side of 0
 - A `Recipe` holds what the file states. All sketches of the file lie on the ground, and an extrusion starts at a
   stated distance from it (`ProfileOffset`), so later pads, pockets and prisms can start on any level plane.
   A body on a tilted or upright plane is drawn lying down, and a fixed Move puts it up. A fixed motion of the
-  source is a Move too. A translation that follows parameters goes into the positions of the sketches before it,
-  as no reference shows a Move with a formula. For the same reason the writer refuses a rotation or a tilt that
-  follows a parameter
+  source is a Move too. A translation or rotation that follows parameters goes into the positions of the sketches
+  before it, as no reference shows a Move with a formula. A rotation around the normal of a sketch turns its points
+  with `sin` and `cos`. One that tilts the sketch redraws the body on a plane that stays fixed: a round body as a
+  Revolve, and a rectangle with sides along the axis of the rotation as an extrusion along that axis. All other
+  outlines that tilt with a parameter are refused
+- A position has a sign, and a dimension of a sketch does not. A place that is 0 now, or that an edit can move to
+  the other side, is measured from a helping point. That lies on the negative side by the size of the offset and
+  1 mm more, so its dimension stays above 0 and an offset of 0 can go to both sides
+- `named.rs` gives each parameter its name in the file. A source name that is a constant, function, operator or
+  unit of Fusion, such as `floor`, gets the ending `_value`, or `_value_2` if that is taken. The definition, all
+  formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer reports it
+- `sin`, `cos`, `tan`, `atan`, `sqrt`, `abs`, `min` and `max` are written as functions of Fusion. The argument of `sqrt`
+  is divided by its unit first, as in `sqrt(a / (1 mm * 1 mm)) * 1 mm`
 - A later pad, a datum prism, a pocket that enters at an angle or a construction chain becomes a body of its
   own, which a Combine then joins, cuts or intersects. A drill or a through cut that enters at an angle is
   refused. A counterbore is a second cut around the center of the drill, and a countersink is one with a taper.
@@ -555,7 +579,9 @@ The same feature writes F3D parts.
   through cut is an extrusion with a depth that passes the first extrusion and the heights of all that were joined
   with it, as an edit can change which one ends last
 - The writer follows how far each extrusion goes along all three axes, so a fixed turn keeps the levels of a body
-  known. A sketch states how far it goes when its outermost points have formulas or no size drives it. A through
+  known. A sketch states how far it goes when its outermost points have formulas, when lines along its axes with
+  given lengths lead to them from such points, or when no size drives it. It uses `min` and `max` when an edit can
+  change which point is outermost. A through
   cut in a turned body whose sketch does not is refused
 - The readback of a Combine compares the target and the tool one by one, in the records and as the decoder of
   cadmpeg resolves them. The readback of an extrusion also checks that it follows the normal of its sketch
@@ -586,8 +612,10 @@ The same feature writes F3D parts.
   archive with neutral asset references and FerusCAD producer names
 
 **0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion
-remain unverified. No reference shows trigonometric functions in an equation, a finish or a cut
-after a Combine, or a body that several Combines changed, so check these first.
+remain unverified. No reference shows `sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven
+sketch, a finish or a cut after a Combine, or a body that several Combines changed, so check these first. The
+tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD kernel and
+compare it with a rebuild of the source.
 
 ## SOLIDWORKS parts and assemblies
 

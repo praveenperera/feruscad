@@ -1,13 +1,13 @@
 //! Where planes and points of the source lie in the file, as formulas
 
 use eyre::{Result, bail, ensure};
-use feruscad_kernel::{Affine, Placement, Plane, V3, v3};
+use feruscad_kernel::{Affine, Axis, Direction, Placement, Plane, V2, V3, trig, v3};
 
-use super::super::formula::{Formula, Kind, Sign};
+use super::super::formula::{Extreme, Formula, Function, Kind, Sign};
 use super::super::recipe::Recipe;
 
 /// What counts as nothing between two directions
-const LEANS: f64 = 1e-9;
+pub const LEANS: f64 = 1e-9;
 
 /// What counts as nothing between two places, in mm
 const SPECK: f64 = 1e-6;
@@ -40,7 +40,7 @@ impl Shift {
     }
 
     /// Whether no size changes it
-    fn is_fixed(&self) -> bool {
+    pub fn is_fixed(&self) -> bool {
         self.0.as_ref().is_none_or(Formula::is_fixed)
     }
 
@@ -75,6 +75,14 @@ impl Shift {
         })
     }
 
+    /// The least or most of some lengths, whatever the sizes are
+    fn outermost(all: &[&Self], which: Extreme) -> Result<Self> {
+        let zero = Formula::amount(0.0, Kind::Length)?;
+        let all = all.iter().map(|own| own.0.clone().unwrap_or(zero.clone()));
+        all.reduce(|a, b| a.or(which, b))
+            .map_or_else(|| Ok(Self::default()), Self::of)
+    }
+
     /// The length without another one
     pub fn minus(&self, other: &Self) -> Result<Self> {
         self.plus(&other.times(-1.0)?)
@@ -100,6 +108,26 @@ impl Shift {
     }
 }
 
+impl Shift {
+    /// The length times a number that may follow sizes
+    pub fn scaled(&self, by: &Formula) -> Result<Self> {
+        if by.is_fixed() {
+            return self.times(fixed_number(by)?);
+        }
+        Ok(Self(self.0.clone().map(|own| match own {
+            Formula::Negative(own) => own.both(Sign::Times, by.clone()).negated(),
+            own => own.both(Sign::Times, by.clone()),
+        })))
+    }
+}
+
+fn fixed_number(formula: &Formula) -> Result<f64> {
+    let none = |_| unreachable!("a fixed formula names no size");
+    let (value, kind) = formula.value(&none)?;
+    ensure!(kind == Kind::Number, "a factor is no number");
+    Ok(value)
+}
+
 fn fixed_value(formula: &Formula) -> Result<f64> {
     let none = |_| unreachable!("a fixed formula names no size");
     let (value, kind) = formula.value(&none)?;
@@ -110,14 +138,20 @@ fn fixed_value(formula: &Formula) -> Result<f64> {
 /// Three lengths along the axes
 pub type Way = [Shift; 3];
 
+/// A length along a fixed direction
+pub fn along(by: &Shift, direction: Direction) -> Result<Way> {
+    let V3 { x, y, z } = direction.vector();
+    let [x, y, z] = [x, y, z].map(|part| by.times(part));
+    Ok([x?, y?, z?])
+}
+
 pub fn plus(a: &Way, b: &Way) -> Result<Way> {
     let [x, y, z] = [a[0].plus(&b[0]), a[1].plus(&b[1]), a[2].plus(&b[2])];
     Ok([x?, y?, z?])
 }
 
-/// The lengths after a fixed turn
-pub fn turned(way: &Way, by: Placement) -> Result<Way> {
-    let [x, y, z, _] = by.map().columns();
+/// The lengths after a fixed linear map, given where it takes each axis
+fn mapped(way: &Way, [x, y, z]: [V3; 3]) -> Result<Way> {
     let along = |of: fn(V3) -> f64| {
         let parts = [
             way[0].times(of(x))?,
@@ -129,15 +163,183 @@ pub fn turned(way: &Way, by: Placement) -> Result<Way> {
     Ok([along(|v| v.x)?, along(|v| v.y)?, along(|v| v.z)?])
 }
 
-/// How the file holds a body for now. A place of the source is first shifted and then turned
+/// The lengths after a fixed turn
+pub fn turned(way: &Way, by: Placement) -> Result<Way> {
+    let [x, y, z, _] = by.map().columns();
+    mapped(way, [x, y, z])
+}
+
+/// A turn around a fixed axis through the origin by an angle that follows sizes
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spin {
+    axis: Direction,
+    angle: Formula,
+}
+
+impl Spin {
+    pub fn new(axis: Direction, angle: Formula) -> Self {
+        Self { axis, angle }
+    }
+
+    /// The axis of the turn
+    pub fn axis(&self) -> Direction {
+        self.axis
+    }
+
+    /// The angle around a direction, or nothing for one that the axis is not parallel to
+    pub fn around(&self, way: V3) -> Option<Formula> {
+        let along = self.axis.vector().dot(way);
+        if (along.abs() - 1.0).abs() > LEANS {
+            return None;
+        }
+        Some(if along < 0.0 {
+            self.angle.clone().negated()
+        } else {
+            self.angle.clone()
+        })
+    }
+
+    /// The angle now, in degrees
+    fn degrees(&self, recipe: &Recipe) -> Result<f64> {
+        Ok(recipe.stated(self.angle.clone(), Kind::Angle)?.value())
+    }
+
+    /// Three lengths after the turn. The part along the axis stays, and the rest goes around
+    fn moved(&self, way: &Way) -> Result<Way> {
+        let axis = self.axis.vector();
+        let along = |v: V3| axis * axis.dot(v);
+        let units = [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)];
+        let stays = mapped(way, units.map(along))?;
+        let goes = mapped(way, units.map(|v| v - along(v)))?;
+        let beside = mapped(way, units.map(|v| axis.cross(v)))?;
+        let [cos, sin] = [Function::Cos, Function::Sin].map(|own| self.angle.clone().through(own));
+        let scaled = |way: &Way, by| -> Result<Way> {
+            let [x, y, z] = way.each_ref().map(|own| own.scaled(by));
+            Ok([x?, y?, z?])
+        };
+        plus(
+            &stays,
+            &plus(&scaled(&goes, &cos)?, &scaled(&beside, &sin)?)?,
+        )
+    }
+}
+
+/// What the motions of the source that follow sizes do to a place together. The file has them in the
+/// places of its sketches from the start
+#[derive(Clone, Debug, Default)]
+pub struct Driven {
+    /// The turn, which comes first
+    spin: Option<Spin>,
+    /// The shift after it
+    shift: Way,
+}
+
+impl Driven {
+    /// Whether sizes turn the body
+    pub fn is_spinning(&self) -> bool {
+        self.spin.is_some()
+    }
+
+    /// The turn by sizes
+    pub fn spin(&self) -> Option<&Spin> {
+        self.spin.as_ref()
+    }
+
+    fn spun(&self, way: &Way) -> Result<Way> {
+        match &self.spin {
+            Some(spin) => spin.moved(way),
+            None => Ok(way.clone()),
+        }
+    }
+
+    /// The place of a formula of the source
+    fn place(&self, at: &Way) -> Result<Way> {
+        plus(&self.spun(at)?, &self.shift)
+    }
+
+    /// The same after a shift that comes before
+    pub fn after_shift(&self, by: &Way) -> Result<Self> {
+        Ok(Self {
+            spin: self.spin.clone(),
+            shift: self.place(by)?,
+        })
+    }
+
+    /// The same after a turn that comes before
+    pub fn after_spin(&self, by: Spin) -> Result<Self> {
+        let spin = match &self.spin {
+            None => by,
+            Some(own) => {
+                let Some(angle) = own.around(by.axis.vector()) else {
+                    bail!(
+                        "two rotations that follow parameters around different axes are unsupported"
+                    );
+                };
+                Spin::new(by.axis, by.angle.both(Sign::Plus, angle))
+            }
+        };
+        Ok(Self {
+            spin: Some(spin),
+            shift: self.shift.clone(),
+        })
+    }
+
+    /// What has to happen before a fixed motion for the same result as this has after it
+    pub fn before(&self, by: Placement) -> Result<Self> {
+        let back = turn_of(by)?.inverse();
+        let [_, _, _, origin] = by.map().columns();
+        let far = [
+            Shift::fixed(origin.x)?,
+            Shift::fixed(origin.y)?,
+            Shift::fixed(origin.z)?,
+        ];
+        // without a turn the fixed motion takes its own shift off again
+        let (spin, shift) = match &self.spin {
+            None => (None, self.shift.clone()),
+            Some(spin) => {
+                let axis = back.map().vector(spin.axis.vector());
+                let gone = far.each_ref().map(|own| own.times(-1.0));
+                let [x, y, z] = gone;
+                let turned = plus(&spin.moved(&far)?, &[x?, y?, z?])?;
+                let shift = plus(&turned, &self.shift)?;
+                (
+                    Some(Spin::new(Direction::new(axis)?, spin.angle.clone())),
+                    shift,
+                )
+            }
+        };
+        Ok(Self {
+            spin,
+            shift: turned(&shift, back)?,
+        })
+    }
+
+    fn map(&self, recipe: &Recipe) -> Result<Affine> {
+        let [x, y, z] = [
+            self.shift[0].mm(recipe)?,
+            self.shift[1].mm(recipe)?,
+            self.shift[2].mm(recipe)?,
+        ];
+        let shift = Affine::shift(v3(x, y, z));
+        let Some(spin) = &self.spin else {
+            return Ok(shift);
+        };
+        let around = Axis {
+            direction: spin.axis,
+            ..Axis::default()
+        };
+        Ok(Affine::turn(spin.degrees(recipe)?, around).then(shift))
+    }
+}
+
+/// How the file holds a body for now. A place of the source first follows the motions that sizes
+/// drive and is then turned
 ///
-/// The shift stands for the motions of the source that follow sizes, which the file has in the places
-/// of its sketches from the start. The turn lays a body that starts on a tilted plane down until a
-/// step of the file puts it up
+/// The turn lays a body that starts on a tilted plane down until a step of the file puts it up
 #[derive(Clone, Debug)]
 pub struct Frame {
-    /// The shift
-    pub shift: Way,
+    /// The motions that follow sizes
+    pub driven: Driven,
     /// The turn
     pub turn: Placement,
 }
@@ -145,7 +347,7 @@ pub struct Frame {
 impl Default for Frame {
     fn default() -> Self {
         Self {
-            shift: Way::default(),
+            driven: Driven::default(),
             turn: Placement::STILL,
         }
     }
@@ -159,17 +361,63 @@ impl Frame {
 
     /// From the source to the file, with the sizes of now
     pub fn map(&self, recipe: &Recipe) -> Result<Affine> {
-        let [x, y, z] = [
-            self.shift[0].mm(recipe)?,
-            self.shift[1].mm(recipe)?,
-            self.shift[2].mm(recipe)?,
-        ];
-        Ok(Affine::shift(v3(x, y, z)).then(self.turn.map()))
+        Ok(self.driven.map(recipe)?.then(self.turn.map()))
     }
 
     /// The place of a formula of the source
     pub fn place(&self, at: &Way) -> Result<Way> {
-        turned(&plus(at, &self.shift)?, self.turn)
+        turned(&self.driven.place(at)?, self.turn)
+    }
+
+    /// The angle that sizes turn the body by around the upright of the file, or nothing when they
+    /// tilt it
+    fn spin(&self) -> Option<Spun> {
+        match &self.driven.spin {
+            None => Some(None),
+            Some(spin) => {
+                let up = self.turn.inverse().map().vector(v3(0.0, 0.0, 1.0));
+                spin.around(up).map(Some)
+            }
+        }
+    }
+}
+
+/// An angle that sizes turn a sketch by, counterclockwise in the file, if any do
+pub type Spun = Option<Formula>;
+
+/// The middle of a body that looks the same after any turn around its axis
+#[derive(Clone, Debug)]
+pub struct Spindle {
+    /// A place on the axis in the source
+    pub at: Way,
+    /// The direction of the axis in the source, or nothing for a ball, which has one in every direction
+    pub direction: Option<Direction>,
+}
+
+/// A plane of the source beside a place
+#[derive(Clone, Debug)]
+pub struct Leaf {
+    /// The plane now, of which only the directions count
+    pub plane: Plane,
+    /// The way from the place to the origin of the plane
+    pub beyond: Way,
+}
+
+impl Spindle {
+    /// The turn of a frame that shows on the body. One around its own axis does not
+    pub fn shown<'a>(&self, frame: &'a Frame) -> Option<&'a Spin> {
+        let axis = self.direction?.vector();
+        let spin = frame.driven.spin.as_ref()?;
+        spin.around(axis).is_none().then_some(spin)
+    }
+
+    /// Whether the axis goes up or down in the file, as 1 or -1, or nothing for any other direction
+    pub fn upright(&self, frame: &Frame) -> Option<f64> {
+        if self.shown(frame).is_some() {
+            return None;
+        }
+        let up = frame.turn.map().vector(self.direction?.vector()).z;
+        ((up.abs() - 1.0).abs() < LEANS).then_some(up.signum())
     }
 }
 
@@ -242,8 +490,10 @@ impl Axes {
 /// A level plane of the source in the file
 #[derive(Clone, Debug)]
 pub struct Laid {
-    /// How its axes run
+    /// How its axes run before the spin
     pub axes: Axes,
+    /// How far sizes turn it in the plane
+    pub spin: Spun,
     /// The place of its origin along x and y
     pub at: [Shift; 2],
     /// How far it is above the ground
@@ -251,10 +501,51 @@ pub struct Laid {
 }
 
 impl Laid {
+    /// The ground with the axes of the file
+    pub fn flat() -> Self {
+        Self {
+            axes: Axes {
+                is_swapped: false,
+                is_reversed: [false; 2],
+                is_up: true,
+            },
+            spin: None,
+            at: Default::default(),
+            level: Shift::default(),
+        }
+    }
+
     /// The place in the file of coordinates of the sketch
     pub fn placed(&self, at: [Shift; 2]) -> Result<[Shift; 2]> {
-        let [x, y] = self.axes.turned(at, |own: Shift| own.times(-1.0))?;
+        let [x, y] = self.offset(at)?;
         Ok([self.at[0].plus(&x)?, self.at[1].plus(&y)?])
+    }
+
+    /// The way in the file of a way in the sketch
+    pub fn offset(&self, by: [Shift; 2]) -> Result<[Shift; 2]> {
+        let [x, y] = self.axes.turned(by, |own: Shift| own.times(-1.0))?;
+        let Some(angle) = &self.spin else {
+            return Ok([x, y]);
+        };
+        let [cos, sin] = [Function::Cos, Function::Sin].map(|own| angle.clone().through(own));
+        Ok([
+            x.scaled(&cos)?.minus(&y.scaled(&sin)?)?,
+            x.scaled(&sin)?.plus(&y.scaled(&cos)?)?,
+        ])
+    }
+
+    /// Where a solved place of the sketch is in the file now, in mm
+    pub fn solved(&self, at: V2, recipe: &Recipe) -> Result<[f64; 2]> {
+        let [x, y] = self.axes.turned([at.x, at.y], |a: f64| Ok(-a))?;
+        let degrees = match &self.spin {
+            Some(angle) => recipe.stated(angle.clone(), Kind::Angle)?.value(),
+            None => 0.0,
+        };
+        let (sin, cos) = trig::sin_cos(degrees.to_radians());
+        Ok([
+            self.at[0].mm(recipe)? + x * cos - y * sin,
+            self.at[1].mm(recipe)? + x * sin + y * cos,
+        ])
     }
 
     /// A plane with its origin in the file as formulas, which have to agree with the solved plane
@@ -264,7 +555,7 @@ impl Laid {
         [x, y, level]: Way,
         recipe: &Recipe,
     ) -> Result<Option<Self>> {
-        let Some(axes) = Axes::of(plane, frame.turn) else {
+        let (Some(axes), Some(spin)) = (Axes::of(plane, frame.turn), frame.spin()) else {
             return Ok(None);
         };
         let solved = frame.map(recipe)?.point(plane.origin());
@@ -274,6 +565,36 @@ impl Laid {
         }
         Ok(Some(Self {
             axes,
+            spin,
+            at: [x, y],
+            level,
+        }))
+    }
+}
+
+impl Laid {
+    /// A plane beside a place of the source, or nothing for one that is not level in the file. The turn
+    /// by sizes is given for bodies that do not show all of it
+    pub fn beside(
+        at: &Way,
+        spin: Option<&Spin>,
+        leaf: &Leaf,
+        frame: &Frame,
+    ) -> Result<Option<Self>> {
+        let shown = Frame {
+            driven: Driven {
+                spin: spin.cloned(),
+                shift: Way::default(),
+            },
+            turn: frame.turn,
+        };
+        let (Some(axes), Some(spin)) = (Axes::of(leaf.plane, frame.turn), shown.spin()) else {
+            return Ok(None);
+        };
+        let [x, y, level] = plus(&frame.place(at)?, &shown.place(&leaf.beyond)?)?;
+        Ok(Some(Self {
+            axes,
+            spin,
             at: [x, y],
             level,
         }))
@@ -311,7 +632,7 @@ impl Span {
         }
     }
 
-    /// The way between the outermost of some places, or nothing where sizes can bring another one out
+    /// The way between the outermost of some places, or nothing without any
     pub fn around(places: &[Shift], recipe: &Recipe) -> Result<Option<Self>> {
         let mut places = places
             .iter()
@@ -322,14 +643,36 @@ impl Span {
             return Ok(None);
         };
         let are_fixed = places.iter().all(|(_, own)| own.is_fixed());
-        if !are_fixed && places.iter().any(|&(_, own)| own != low && own != high) {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            low: low.clone(),
-            high: high.clone(),
-            tall: high.minus(low)?,
-        }))
+        let all_same = places.iter().all(|(_, own)| *own == low);
+        let (low, high) = if are_fixed || all_same {
+            (low.clone(), high.clone())
+        } else {
+            // only the outermost of the fixed places can be an end
+            let mut fixed = places.iter().filter(|(_, own)| own.is_fixed());
+            let first = fixed.next();
+            let ends = [first, fixed.next_back()].into_iter().flatten();
+            let mut all: Vec<&Shift> = Vec::new();
+            for &(_, own) in ends {
+                if !all.contains(&own) {
+                    all.push(own);
+                }
+            }
+            for &(_, own) in &places {
+                if !own.is_fixed() && !all.contains(&own) {
+                    all.push(own);
+                }
+            }
+            (
+                Shift::outermost(&all, Extreme::Least)?,
+                Shift::outermost(&all, Extreme::Most)?,
+            )
+        };
+        let tall = if low == high {
+            Shift::default()
+        } else {
+            high.minus(&low)?
+        };
+        Ok(Some(Self { low, high, tall }))
     }
 
     /// The way to both sides of a place
@@ -367,6 +710,29 @@ impl Span {
 pub struct Extent(pub [Option<Span>; 3]);
 
 impl Extent {
+    /// The box of a body that goes some way along a spindle and some way around it
+    pub fn around(spindle: &Spindle, frame: &Frame, along: &Span, around: &Shift) -> Result<Self> {
+        let at = frame.place(&spindle.at)?;
+        let turn = frame.turn.map();
+        let axis = spindle.direction.map(|own| turn.vector(own.vector()));
+        let spin = spindle.shown(frame);
+        let spin = spin.map(|own| turn.vector(own.axis.vector()));
+        let own = |of: fn(V3) -> f64, at: &Shift| -> Result<Option<Span>> {
+            // around an axis of the file, a turn leaves the way along that axis alone
+            if spin.is_some_and(|spin| (of(spin).abs() - 1.0).abs() > LEANS) {
+                return Ok(None);
+            }
+            let lean = axis.map_or(0.0, of);
+            let beside = Span::beside(at, &around.times((1.0 - lean * lean).max(0.0).sqrt())?)?;
+            Ok(Some(beside.plus(&along.times(lean)?)?))
+        };
+        Ok(Self([
+            own(|v| v.x, &at[0])?,
+            own(|v| v.y, &at[1])?,
+            own(|v| v.z, &at[2])?,
+        ]))
+    }
+
     /// The box after a fixed motion. A part of a right angle gives one with room to spare
     fn moved(&self, by: Placement) -> Result<Self> {
         let [x, y, z, origin] = by.map().columns();

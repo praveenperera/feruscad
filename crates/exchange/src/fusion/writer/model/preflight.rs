@@ -1,13 +1,15 @@
 //! Finds steps that the file cannot hold before any of them is built
 
-use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
+use eyre::{OptionExt, Result, WrapErr, bail, eyre};
 use feruscad_files::parametric::{
     Depth, FirstWork, Key, Operand, ParametricModel, PlannedBody, PlannedFeature, PlannedLoop,
-    PlannedPlane, PlannedTransform, RebuiltBody, Support, Work,
+    PlannedPlane, PlannedSketch, PlannedTransform, RebuiltBody, Support, Work,
 };
 use feruscad_kernel::{Curve as Edge, Loop, PlaneName, Profile, v2};
 
 use super::grow::is_grounded;
+use super::outline::{is_one_simple_loop, plain};
+use super::turned;
 
 struct Cut {
     index: usize,
@@ -39,7 +41,8 @@ fn supported(work: &Work) -> Result<()> {
         Work::Pattern(_) => bail!("pattern history is unsupported"),
         Work::Move(by) => steady(by),
         Work::Boolean { op, tool } => match tool {
-            Operand::Shape(_) | Operand::Mechanical(_) => bail!("{}", op.extrusion_limit()),
+            Operand::Shape(shape) => turned::supported(shape),
+            Operand::Mechanical(_) => bail!("{}", op.extrusion_limit()),
             Operand::Prism { .. } => Ok(()),
             Operand::Construction(plan) => {
                 for step in &plan.then {
@@ -48,9 +51,6 @@ fn supported(work: &Work) -> Result<()> {
                 Ok(())
             }
         },
-        Work::Pocket { sketch, .. } if !sketch.holes().is_empty() => {
-            bail!("pocket with islands requires stored geometry")
-        }
         Work::Pad { .. } | Work::Pocket { .. } | Work::Round { .. } | Work::Chamfer { .. } => {
             Ok(())
         }
@@ -61,34 +61,39 @@ fn supported(work: &Work) -> Result<()> {
 fn steady(by: &PlannedTransform) -> Result<()> {
     match by {
         PlannedTransform::ShapeOp(_) => bail!("shape operations are unsupported"),
-        PlannedTransform::Translate(_) => Ok(()),
-        PlannedTransform::RotateAxis { angle, .. } => {
-            ensure!(
-                angle.is_fixed(),
-                "a rotation that follows {angle} is unsupported, as no reference shows one"
-            );
-            Ok(())
-        }
+        PlannedTransform::Translate(_) | PlannedTransform::RotateAxis { .. } => Ok(()),
         PlannedTransform::Compose(parts) => parts.iter().try_for_each(steady),
     }
 }
 
 fn is_one_block(part: &PlannedBody) -> bool {
+    let is_simple = |sketch: Option<&PlannedSketch>| sketch.is_none_or(is_one_simple_loop);
     is_grounded(&part.first.work)
+        && is_simple(first_sketch(&part.first.work))
         && part.then.iter().all(|step| match &step.work {
             Work::Round { .. } | Work::Chamfer { .. } => true,
-            Work::Pocket { on, depth, .. } => matches!(
-                (on, depth),
-                (
-                    Support::Plane(PlannedPlane::Canonical {
-                        plane: PlaneName::Xy,
-                        offset: None,
-                    }),
-                    Depth::AlongNormal(_),
-                ) | (Support::Face(_), Depth::Through | Depth::Blind(_))
-            ),
+            Work::Pocket { on, depth, sketch } => {
+                is_one_simple_loop(sketch)
+                    && matches!(
+                        (on, depth),
+                        (
+                            Support::Plane(PlannedPlane::Canonical {
+                                plane: PlaneName::Xy,
+                                offset: None,
+                            }),
+                            Depth::AlongNormal(_),
+                        ) | (Support::Face(_), Depth::Through | Depth::Blind(_))
+                    )
+            }
             _ => false,
         })
+}
+
+fn first_sketch(work: &FirstWork) -> Option<&PlannedSketch> {
+    match work {
+        FirstWork::Pad { sketch, .. } => Some(sketch),
+        _ => None,
+    }
 }
 
 /// Refuses cuts that leave the outline or cross each other
@@ -115,9 +120,10 @@ fn apart(
             let at = state.plane.to_world(*local);
             Ok::<_, eyre::Report>(v2(at.x, at.y))
         };
-        Ok(match path {
-            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
-            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
+        Ok(match plain(path) {
+            PlannedLoop::Profile2d(_) | PlannedLoop::RoundedRectangle { .. } => {
+                bail!("only straight lines and circles can be compared")
+            }
             PlannedLoop::Circle { center, radius } => {
                 let r = model.parameters().value_of(radius)?.value;
                 Loop::from_curves(&[Edge::circle(point(center)?, r)?])?

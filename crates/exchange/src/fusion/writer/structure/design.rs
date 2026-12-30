@@ -1,6 +1,6 @@
 //! Adds finished items to the timeline of a design
 //!
-//! The design has to start with extrusions that each made a body. Each item then changes one of
+//! The design has to start with extrusions and revolutions that each made a body. Each item then changes one of
 //! those bodies, and may use another one up. It stands with its sizes, inputs and needs in every list of the file
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -383,23 +383,23 @@ fn property(record: &Record, name: &str) -> Result<u64> {
 }
 
 impl Design {
-    /// Takes a design of sketches and extrusions that each made a body
+    /// Takes a design of sketches with extrusions and revolutions that each made a body
     pub fn open(segment: Segment, parameters: BTreeSet<String>) -> Result<Self> {
         let mut timeline: Timeline = Table::of(&segment)?.1;
-        let mut extrusions = Vec::new();
+        let mut makers = Vec::new();
         for &id in timeline.items().iter() {
             let guid = &segment.type_of(segment.get(id)?).guid;
-            if guid == item::CUT.guid() {
-                extrusions.push(id);
+            if guid == item::CUT.guid() || guid == item::REVOLVE {
+                makers.push(id);
             } else {
                 ensure!(guid == SKETCH, "item {id} is no sketch");
             }
         }
         let taken = names::Taken::new(&segment, parameters)?;
-        Self::with_bodies(segment, &extrusions, taken)
+        Self::with_bodies(segment, &makers, taken)
     }
 
-    fn with_bodies(segment: Segment, extrusions: &[u64], taken: names::Taken) -> Result<Self> {
+    fn with_bodies(segment: Segment, makers: &[u64], taken: names::Taken) -> Result<Self> {
         let lists = Lists {
             timeline: Table::of(&segment)?,
             owned: Table::of(&segment)?,
@@ -408,16 +408,23 @@ impl Design {
             identities: Table::of(&segment)?,
             context: Table::of(&segment)?,
         };
-        let (Some(&first), Some(&last)) = (extrusions.first(), extrusions.last()) else {
-            bail!("no extrusion made a body");
+        let (Some(&first), Some(&last)) = (makers.first(), makers.last()) else {
+            bail!("no step made a body");
         };
-        let bodies = extrusions
-            .iter()
-            .map(|&id| Body::made_by(&segment, &lists, id));
+        let bodies = makers.iter().map(|&id| Body::made_by(&segment, &lists, id));
         let bodies = bodies.collect::<Result<Vec<_>>>()?;
-        let state = scope_state(segment.get(last)?, "Extrude")?;
+        // the word of the timeline for a step that made a body, and the type of its start
+        let form = |id| -> Result<(&str, &str)> {
+            let is_turned = segment.type_of(segment.get(id)?).guid == item::REVOLVE;
+            Ok(if is_turned {
+                ("Revolve", item::REVOLVE_START)
+            } else {
+                ("Extrude", item::START.guid())
+            })
+        };
+        let state = scope_state(segment.get(last)?, form(last)?.0)?;
 
-        let start = of_scope(&segment, segment.get(first)?, item::START.guid())?;
+        let start = of_scope(&segment, segment.get(first)?, form(first)?.1)?;
         let mut r = Reader::new(&start.body);
         r.take(10 + 11 + 4)?;
         let picked = r.reference()?.ok_or_eyre("the start has no identity")?;
@@ -447,8 +454,8 @@ impl Design {
             epoch,
             seconds,
         };
-        for &id in extrusions {
-            ensure!(time(id)? == clock.item, "the extrusions have several times");
+        for &id in makers {
+            ensure!(time(id)? == clock.item, "the bodies have several times");
         }
 
         let all = segment.all_of(item::IDENTITY.guid()).into_iter();
