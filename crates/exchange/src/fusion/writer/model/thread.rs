@@ -3,11 +3,11 @@
 //! The region is what a plane square to the axis cuts out of the thread. A small prism inside of the
 //! core has an edge on the axis, which is the path of the sweep. Cones slope the ends
 
-use eyre::{OptionExt, Result};
+use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::{
     Boolean, Formula, Key, PlannedMechanical, PlannedPlane, PlannedThreadProfile,
 };
-use feruscad_kernel::FaceName;
+use feruscad_kernel::{FaceName, FacePart};
 
 use super::super::formula::{Formula as Expr, Kind};
 use super::super::recipe::{Along, Curve, Part, PointId, Rule, SizeId, Sketch, Stated};
@@ -170,6 +170,7 @@ impl Translation<'_> {
                 Use::Cutter => self.widened(&stand, body, &section, &past)?,
             }
         }
+        self.threads.insert(name.clone());
         self.noted_thread(name);
 
         let outer = Shift::of(Expr::Size(section.outer))?;
@@ -407,6 +408,19 @@ impl Translation<'_> {
         let slope = self.recipe.stated(slope, Kind::Angle)?;
         self.recipe
             .raised(body, sketch, (start, tall, Some(slope)), op)
+    }
+
+    /// Refuses a face that the sweep of a thread makes, other than its two ends
+    ///
+    /// No reference file shows how Fusion tells the walls of a sweep of several arcs apart
+    pub(super) fn refuse_thread_wall(&self, face: &FaceName) -> Result<()> {
+        let is_end = matches!(face.selection(), FacePart::Start | FacePart::End);
+        let name = face.feature_name();
+        ensure!(
+            is_end || !self.threads.iter().any(|own| own.as_str() == name),
+            "a step refers to a wall of the thread {name}, and Fusion was not seen to name such walls yet"
+        );
+        Ok(())
     }
 
     fn noted_thread(&mut self, name: &Key) {

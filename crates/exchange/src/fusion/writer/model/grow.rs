@@ -352,7 +352,12 @@ impl<'a> Translation<'a> {
     }
 
     /// Where a level support of a body lies in the file, or nothing for one that is not level there
-    fn laid(&mut self, grown: &Grown, on: &Support, state: &SketchState) -> Result<Option<Laid>> {
+    pub(super) fn laid(
+        &mut self,
+        grown: &Grown,
+        on: &Support,
+        state: &SketchState,
+    ) -> Result<Option<Laid>> {
         let frame = &grown.frame;
         let at = match on {
             Support::Plane(plane) => {
@@ -360,6 +365,7 @@ impl<'a> Translation<'a> {
                 frame.place(&origin)?
             }
             Support::Face(face) | Support::FaceOffset { face, .. } => {
+                self.refuse_thread_wall(face)?;
                 let normal = frame.turn.map().vector(state.plane.normal().vector());
                 let Some(level) = grown.level(face, frame, state, on, self)? else {
                     bail!("support must be a level cap of an earlier feature");

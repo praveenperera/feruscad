@@ -11,6 +11,7 @@ mod losses;
 mod lower;
 mod model;
 mod named;
+mod range;
 mod readback;
 mod recipe;
 mod solve;

@@ -141,3 +141,28 @@ fn only_round_tools_repeat_on_a_ring() {
     let why = format!("{:?}", file.unwrap_err());
     assert!(why.contains("copies on a ring do not turn"), "{why}");
 }
+
+#[test]
+fn copies_change_sides_with_a_radius_below_zero() {
+    for reach in [12., -12.] {
+        let sizes = || {
+            vec![
+                ("thick", mm(6.)),
+                ("ball", mm(5.)),
+                ("reach", mm(reach)),
+                ("from", Formula::degrees(25.)),
+            ]
+        };
+        let edits = &[12., 7., -7., -12.];
+        let angles = || [of("from"), Formula::degrees(80.)];
+        let tools = [
+            ("posts", PatternOp::Join(post(mm(2.), of("thick")))),
+            ("balls", PatternOp::Cut(ball(mm(1.), of("thick")))),
+        ];
+        for (label, op) in tools {
+            let model = disc(sizes(), vec![ring(op, Formula::number(3.), angles())]);
+            assert_same(label, &model, "reach", edits);
+            assert_same(label, &model, "from", &[-40., 100.]);
+        }
+    }
+}

@@ -10,6 +10,7 @@ use std::ops::{Add, Div, Mul, Sub};
 use eyre::{Result, bail, ensure};
 use feruscad_kernel::trig;
 
+use super::range::Range;
 use super::recipe::SizeId;
 
 /// What counts as nothing left of parts that cancel out
@@ -181,17 +182,28 @@ impl Function {
         if let Some((powers, words)) = takes {
             ensure!(own.powers == powers, "{} takes no {words}", self.text());
         }
-        let of_degrees = |of: fn(f64) -> f64| of(own.value.to_radians());
-        let (value, powers) = match self {
-            Self::Sin => (of_degrees(trig::sin), Quantity::NUMBER),
-            Self::Cos => (of_degrees(trig::cos), Quantity::NUMBER),
-            Self::Tan => (of_degrees(trig::tan), Quantity::NUMBER),
-            Self::Atan => (trig::atan2(own.value, 1.0).to_degrees(), Quantity::ANGLE),
-            Self::Sqrt => (own.value.sqrt(), Quantity::NUMBER),
-            Self::Abs => (own.value.abs(), own.powers),
-            Self::Floor => (own.value.floor(), Quantity::NUMBER),
+        let powers = match self {
+            Self::Abs => own.powers,
+            Self::Atan => Quantity::ANGLE,
+            Self::Sin | Self::Cos | Self::Tan | Self::Sqrt | Self::Floor => Quantity::NUMBER,
         };
-        Ok(Quantity { value, powers })
+        Ok(Quantity {
+            value: self.value(own.value),
+            powers,
+        })
+    }
+
+    /// Its value for a plain number, a length in mm or an angle in degrees
+    pub fn value(self, own: f64) -> f64 {
+        match self {
+            Self::Sin => trig::sin(own.to_radians()),
+            Self::Cos => trig::cos(own.to_radians()),
+            Self::Tan => trig::tan(own.to_radians()),
+            Self::Atan => trig::atan2(own, 1.0).to_degrees(),
+            Self::Sqrt => own.sqrt(),
+            Self::Abs => own.abs(),
+            Self::Floor => own.floor(),
+        }
     }
 }
 
@@ -505,6 +517,26 @@ impl Formula {
         match self.value(&none) {
             Ok((own, Kind::Number)) => Some(own),
             _ => None,
+        }
+    }
+
+    /// Bounds of its value while each size stays within its own bounds
+    pub fn range(&self, of: &impl Fn(SizeId) -> Range) -> Range {
+        match self {
+            Self::Amount(own) => Range::point(own.number),
+            Self::Size(id) => of(*id),
+            Self::Negative(part) => -part.range(of),
+            Self::Of(function, part) => part.range(of).through(*function),
+            Self::One(which, a, b) => a.range(of).or(*which, b.range(of)),
+            Self::Both(a, sign, b) => {
+                let (a, b) = (a.range(of), b.range(of));
+                match sign {
+                    Sign::Plus => a + b,
+                    Sign::Minus => a - b,
+                    Sign::Times => a * b,
+                    Sign::Over => a / b,
+                }
+            }
         }
     }
 

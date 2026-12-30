@@ -13,7 +13,8 @@ mod turned;
 
 use crate::{Outcome, Transfer};
 use eyre::{OptionExt, Result, WrapErr, bail, eyre};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
     Depth, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Origin, ParametricModel,
@@ -114,18 +115,7 @@ pub(super) fn translate(
     built: &RebuiltBody,
     prefix: usize,
 ) -> Result<Translated> {
-    let mut work = Translation {
-        model,
-        recipe: Recipe::with_names(
-            model
-                .parameters()
-                .formulas()
-                .iter()
-                .map(|(name, _)| name.as_str()),
-        )?,
-        milestones: Vec::new(),
-        assumptions: Vec::new(),
-    };
+    let mut work = Translation::new(model)?;
     let chain = Chain {
         plan: part,
         built,
@@ -155,6 +145,8 @@ struct Translation<'a> {
     recipe: Recipe,
     milestones: Vec<Milestone>,
     assumptions: Vec<Transfer>,
+    /// The features that a sweep makes as a thread
+    threads: BTreeSet<Key>,
 }
 
 /// A drawn sketch with its points by their names
@@ -700,6 +692,19 @@ impl<'a> Translation<'a> {
     }
 }
 
+impl<'a> Translation<'a> {
+    fn new(model: &'a ParametricModel) -> Result<Self> {
+        let names = model.parameters().formulas().iter();
+        Ok(Self {
+            model,
+            recipe: Recipe::with_names(names.map(|(name, _)| name.as_str()))?,
+            milestones: Vec::new(),
+            assumptions: Vec::new(),
+            threads: BTreeSet::new(),
+        })
+    }
+}
+
 impl Translation<'_> {
     // resolve each named edge on the stage that owns it. A stored base can have
     // different wall numbers and a different first corner from the source
@@ -721,6 +726,8 @@ impl Translation<'_> {
         edges
             .iter()
             .map(|EdgeName([a, b])| {
+                self.refuse_thread_wall(a)?;
+                self.refuse_thread_wall(b)?;
                 let a = topology.named_face(a)?;
                 let b = topology.named_face(b)?;
                 let mut found = topology.edges().iter().filter(|edge| {

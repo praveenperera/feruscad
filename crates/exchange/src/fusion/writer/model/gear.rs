@@ -16,7 +16,7 @@ use feruscad_kernel::{
     PlanetarySpec, RingWall, planetary_gear,
 };
 
-use super::super::formula::{Formula as Expr, Function, Kind};
+use super::super::formula::{Extreme, Formula as Expr, Function, Kind};
 use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
 use super::grow::{Grown, Travel};
 use super::outline::arc_through;
@@ -31,6 +31,9 @@ pub(super) const FIT: f64 = 0.03;
 
 /// How far the ends of a tooth in the ring may be cut before it counts, in modules
 const TRIMMED: f64 = 1e-9;
+
+/// How many modules the tips of a ring go past the flanks of its planets before that counts
+const SPARE: f64 = 1e-3;
 
 /// The part of a module that a place has to be away from an axis of the sketch to stay on its side
 const ASIDE: f64 = 0.1;
@@ -238,6 +241,10 @@ impl Translation<'_> {
 
     /// The whole train as the engine makes it now
     fn train(&self, gear: &PlannedGear, train: &PlannedTrain) -> Result<PlanetaryGear> {
+        Ok(planetary_gear(self.train_now(gear, train)?)?)
+    }
+
+    fn train_now(&self, gear: &PlannedGear, train: &PlannedTrain) -> Result<PlanetaryGearOptions> {
         let tooth = &gear.tooth;
         let [sun_shift, planet_shift] =
             [&train.sun_shift, &train.planet_shift].map(|own| self.value(own));
@@ -255,14 +262,14 @@ impl Translation<'_> {
                 self.count(&train.planets)?,
             )
         };
-        Ok(planetary_gear(PlanetaryGearOptions {
+        Ok(PlanetaryGearOptions {
             clearance: self.value(&tooth.clearance)?,
             gives_way: train.gives_way,
             backlash: self.value(&tooth.backlash)?,
             ring_shift: sun_shift + 2.0 * planet_shift,
             ring_wall: Some(RingWall::Rim(self.value(&tooth.module)?)),
             ..PlanetaryGearOptions::new(spec, self.value(&gear.thickness)?)
-        })?)
+        })
     }
 
     fn member(
@@ -330,7 +337,8 @@ impl Translation<'_> {
         let sizes = self.sizes(tooth, (GearKind::Internal, teeth, shift))?;
         let mut wheel = self.wheel(name.as_str(), sizes)?;
         let trimmed = made.ring.geometry.spec().tip_cut - self.value(&tooth.tip_cut)?;
-        if trimmed > TRIMMED {
+        let is_settled = self.trim_is_settled(tooth, train)?;
+        if train.gives_way == GivesWay::RingTips && (trimmed > TRIMMED || !is_settled) {
             let label = format!("{name}_planet");
             let own = (external, planet_teeth.clone(), planet_shift.clone());
             let sizes = self.sizes(tooth, own)?;
@@ -351,12 +359,17 @@ impl Translation<'_> {
             let across = distance * (number(1.0)? - ratio.clone() * ratio).through(Function::Sqrt);
             let reach = (across + planet.base * start) / wheel.base.clone();
             let tip = (number(1.0)? + reach.clone() * reach).through(Function::Sqrt);
-            wheel.tip = self.noted(wheel.base.clone() * tip, &format!("{name}_trimmed_radius"))?;
-            self.assumed_form(
-                name,
-                "tips_end_at_planet_flanks",
-                "The teeth of the ring end where the flanks of the planets start, as they have to now",
-            );
+            let needed = self.noted(wheel.base.clone() * tip, &format!("{name}_trimmed_radius"))?;
+            wheel.tip = if is_settled {
+                self.assumed_form(
+                    name,
+                    "tips_end_at_planet_flanks",
+                    "The teeth of the ring end where the flanks of the planets start, as they have to now",
+                );
+                needed
+            } else {
+                self.trimmed(name, (gear, train), &wheel, needed)?
+            };
         }
         let outside = wheel.root.clone() + self.expr(rim)?;
         Ok(Toothed {
@@ -364,6 +377,91 @@ impl Translation<'_> {
             outside: Some(outside),
             now: made.ring.geometry,
         })
+    }
+
+    /// Whether no edit can change if the source shortens the teeth of a ring for its planets
+    fn trim_is_settled(&mut self, tooth: &PlannedTooth, train: &PlannedTrain) -> Result<bool> {
+        for own in [
+            &train.sun_teeth,
+            &train.planet_teeth,
+            &train.sun_shift,
+            &train.planet_shift,
+            &tooth.pressure_angle,
+            &tooth.clearance,
+            &tooth.tip_cut,
+        ] {
+            if !self.expr(own)?.is_fixed() {
+                return Ok(false);
+            }
+        }
+        // all other sizes grow with the module
+        let has_ratio = self.value(&tooth.backlash)? == 0.0 || self.expr(&tooth.module)?.is_fixed();
+        Ok(has_ratio && self.expr(&tooth.backlash)?.is_fixed())
+    }
+
+    /// The tips of a ring whose teeth the source shortens to `needed`, but only while they would
+    /// press on the feet of the planets
+    ///
+    /// Teeth that end a little further in than `needed` can still pass the feet, which the engine
+    /// finds out along the way of a tip. How far that goes has no formula
+    fn trimmed(
+        &mut self,
+        name: &Key,
+        (gear, train): (&PlannedGear, &PlannedTrain),
+        wheel: &Wheel,
+        needed: Expr,
+    ) -> Result<Expr> {
+        let missing = (needed.clone() - wheel.tip.clone()) / wheel.module.clone();
+        let most = self.number_now(&missing)? + self.value(&gear.tooth.tip_cut)?;
+        let spare = if most > 0.0 {
+            most - self.least_cut(gear, train, most)?
+        } else {
+            0.0
+        };
+        self.assumed_form(
+            name,
+            "tips_give_way_to_planets",
+            &format!(
+                "The teeth of the ring end where the flanks of the planets start if they would press on the feet of the planets. A search for the sizes now found that they can go {spare:.3} modules past there. The file keeps that number, so close to this limit an edit can shorten the teeth where the source does not, or the other way round"
+            ),
+        );
+        if spare < SPARE {
+            let tip = wheel.tip.clone().or(Extreme::Most, needed);
+            return self.noted(tip, &format!("{name}_tip_radius"));
+        }
+        // 1 if more is missing than what the feet leave room for, and otherwise 0
+        let steps = (number(spare)? - missing).through(Function::Floor);
+        let is_short = steps
+            .negated()
+            .or(Extreme::Least, number(1.0)?)
+            .or(Extreme::Most, number(0.0)?);
+        let is_short = self.noted(is_short, &format!("{name}_is_trimmed"))?;
+        let longer = (needed - wheel.tip.clone()) * is_short;
+        self.noted(wheel.tip.clone() + longer, &format!("{name}_tip_radius"))
+    }
+
+    /// The least cut of the tips up to `most`, in modules, that the source leaves as it is
+    fn least_cut(&self, gear: &PlannedGear, train: &PlannedTrain, most: f64) -> Result<f64> {
+        let now = self.train_now(gear, train)?;
+        let is_left = |tip_cut: f64| {
+            let mut own = now;
+            own.train.tip_cut = tip_cut;
+            planetary_gear(own)
+                .is_ok_and(|made| made.ring.geometry.spec().tip_cut - tip_cut <= TRIMMED)
+        };
+        if is_left(0.0) {
+            return Ok(0.0);
+        }
+        let (mut low, mut high) = (0.0, most);
+        while high - low > SPARE / 4.0 {
+            let middle = f64::midpoint(low, high);
+            if is_left(middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        Ok(high)
     }
 
     /// The cosine of the pressure angle at which shifted gears run, by some steps of Newton from the

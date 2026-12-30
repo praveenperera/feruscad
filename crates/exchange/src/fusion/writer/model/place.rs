@@ -63,6 +63,18 @@ impl Shift {
         })
     }
 
+    /// The length without its sign
+    pub fn size(&self) -> Result<Self> {
+        let Some(own) = &self.0 else {
+            return Ok(Self::default());
+        };
+        Self::of(match own {
+            Formula::Negative(own) if own.is_fixed() => (**own).clone(),
+            own if own.is_fixed() => own.clone(),
+            own => own.clone().through(Function::Abs),
+        })
+    }
+
     /// Both lengths one after the other
     pub fn plus(&self, other: &Self) -> Result<Self> {
         Ok(match (&self.0, &other.0) {

@@ -118,7 +118,8 @@ pub(super) fn likeness(source: &Solid, built: &Solid) -> Result<Likeness> {
     });
     let [own, other] = chords;
     let within = own? + other?;
-    if within > 0.0 && source.euler() == built.euler() && is_film_apart(source, built, within)? {
+    if within > 0.0 && close(source, built, within).is_ok() && is_film_apart(source, built, within)?
+    {
         return Ok(Likeness::Facets);
     }
     Err(unlike)
@@ -201,6 +202,11 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
             && ir.geometry.bodies.len() == expected.len(),
         "unexpected body inventory"
     );
+    // only the replay of a recipe draws facets of its own
+    let is_like = |source: &Solid, saved: &Solid| match recipe {
+        Some(_) => likeness(source, saved).map(drop),
+        None => same(source, saved),
+    };
     let index = ModelIndex::new_model_only(ir);
     let mut left: Vec<_> = expected.iter().collect();
     for instance in assembly.instances {
@@ -221,10 +227,10 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
             0
         } else {
             left.iter()
-                .position(|s| likeness(s, &saved).is_ok())
+                .position(|s| is_like(s, &saved).is_ok())
                 .ok_or_eyre("unexpected placed body")?
         };
-        likeness(left.swap_remove(i), &saved)?;
+        is_like(left.swap_remove(i), &saved)?;
     }
     let package = Package::read(bytes)?;
     for ending in [".smb", ".smbh"] {
@@ -403,8 +409,12 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::STANDARD_CHORD;
-    use feruscad_kernel::Tolerance;
+    use super::{Likeness, STANDARD_CHORD, is_film_apart, likeness};
+    use feruscad_kernel::{Affine, RoundOptions, Solid, Tolerance, cylinder, v3};
+
+    fn post(radius: f64, height: f64) -> Solid {
+        cylinder(radius, height, RoundOptions::default()).unwrap()
+    }
 
     #[test]
     fn fallback_chord_tracks_the_kernel() {
@@ -412,6 +422,22 @@ mod tests {
             Tolerance::new(STANDARD_CHORD, 8.).unwrap(),
             Tolerance::STANDARD
         );
+    }
+
+    #[test]
+    fn a_narrow_deep_bore_cannot_vanish() {
+        let post = post(10., 20.);
+        assert_eq!(likeness(&post, &post).unwrap(), Likeness::Same);
+        let pin = self::post(0.015, 18.);
+        let pin = pin.moved(Affine::shift(v3(3., 2., 5.))).unwrap();
+        let bored = post.cut(&pin).unwrap();
+        assert_eq!(bored.euler(), post.euler());
+        // what is missing is nowhere thick, and there is little of it
+        assert!(is_film_apart(&bored, &post, 0.02).unwrap());
+        for (source, built) in [(&bored, &post), (&post, &bored)] {
+            let why = likeness(source, built).unwrap_err();
+            assert!(!why.to_string().is_empty());
+        }
     }
 }
 
