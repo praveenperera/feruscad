@@ -162,6 +162,7 @@ the downloads do not.
 - Each generator passes the chosen printer bed (`bed_mm`) directly to `feruscad_model.wasm.gz`, so `.3mf` plate layout and bed checks match the selected printer without needing a slicer Arrange pass.
 - `/tools/hose-adapter/` supports independent End A / End B tapers with seating-depth estimates, hides stop ridges when a collar or taper already stops the hose, offers printable banded fit-test rings alongside full adapters, and requests verified analytical `.step` output via `include_step` alongside `.3mf` and `.fcad`.
 - `/tools/drill-guide/` exports verified `.step` alongside `.3mf` and `.fcad`, preserves exact `mm`/`in` values and presets (`5 in` = `127 mm` vs `128 mm`), supports drilling-side corner stops (`None`/`Left`/`Right`/`Both`), metal drill sleeve seats with signed fit adjustment, and optional recessed size labels checked by `STANDARD_NOZZLE`.
+- `/tools/project-box/` exports verified `.step` alongside `.3mf` and `.fcad`, supports up to 8 wall openings (rim notches, slots, round holes), board thickness with centered/offset/no-hole mounts, push-on or screw lids (self-tapping or heat-set inserts), 2 or 4 external mounting tabs, and live AI-agent prompts with an explicit printer profile.
 - The downloads are for the plan on screen and only work after its checks pass. The `.fcad` checks each tray against the
   chosen printer with `fits_in`.
 
