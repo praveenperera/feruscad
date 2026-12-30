@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use crate::Transfer;
 
 /// The forms that sketches keep, alone, turned around an axis, repeated on a circle or swept
-const KEPT: [&str; 28] = [
+const KEPT: [&str; 32] = [
     "computed_profile_2d",
     "profile_loop",
     "path",
@@ -37,6 +37,10 @@ const KEPT: [&str; 28] = [
     "gives_way",
     "threaded_rod",
     "thread_cutter",
+    "meshed_worm",
+    "surface_stock",
+    "surface_motion",
+    "surface_boolean",
 ];
 
 /// Losses by whether a complete history avoids them

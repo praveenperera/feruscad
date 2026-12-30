@@ -1,6 +1,7 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
 mod thread;
+mod worm;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::Boolean;
@@ -12,6 +13,8 @@ use feruscad_kernel::{
 };
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
+
+pub(super) use worm::{CHORD, FOOT, PRESSURE};
 
 /// What counts as nothing between two sizes, in mm
 const SPECK: f64 = 1e-6;

@@ -108,13 +108,13 @@ struct Section {
 }
 
 /// Where a thread stands in the file
-struct Stand<'a> {
-    name: &'a Key,
-    laid: Laid,
+pub(super) struct Stand<'a> {
+    pub name: &'a Key,
+    pub laid: Laid,
     /// The level where it starts
-    low: Shift,
+    pub low: Shift,
     /// Its whole length
-    tall: SizeId,
+    pub tall: SizeId,
 }
 
 fn number(of: f64) -> Result<Expr> {
@@ -154,7 +154,7 @@ impl Translation<'_> {
         };
 
         let start = self.level(&stand.low)?;
-        let (core, corner) = self.thread_core(&stand, &section)?;
+        let (core, corner) = self.thread_core(&stand, section.inner)?;
         let core = self.recipe.sketch(core)?;
         let body = self.recipe.extrude(core, start.clone(), tall)?;
         let outline = self.thread_outline(&stand, &section)?;
@@ -188,7 +188,7 @@ impl Translation<'_> {
         Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))
     }
 
-    fn level(&mut self, own: &Shift) -> Result<Option<Stated>> {
+    pub(super) fn level(&mut self, own: &Shift) -> Result<Option<Stated>> {
         let own = own.formula().cloned();
         own.map(|own| self.stated(own, Kind::Length, "level"))
             .transpose()
@@ -233,11 +233,15 @@ impl Translation<'_> {
     }
 
     /// A square inside of the core with a corner on the axis
-    fn thread_core(&mut self, stand: &Stand<'_>, section: &Section) -> Result<(Sketch, PointId)> {
+    pub(super) fn thread_core(
+        &mut self,
+        stand: &Stand<'_>,
+        inner: SizeId,
+    ) -> Result<(Sketch, PointId)> {
         let name = stand.name;
         let mut sketch = Sketch::default();
         let hub = self.hub(&mut sketch, &stand.laid, name)?;
-        let side = number(0.5)? * Expr::Size(section.inner);
+        let side = number(0.5)? * Expr::Size(inner);
         let side = self.generated(side, &format!("{name}_core"))?;
         let wide = self.recipe.length(side)?.mm();
         let [x, y] = sketch.place(hub);
@@ -423,7 +427,7 @@ impl Translation<'_> {
         Ok(())
     }
 
-    fn noted_thread(&mut self, name: &Key) {
+    pub(super) fn noted_thread(&mut self, name: &Key) {
         self.assumptions.push(
             super::super::evidence(
                 name.as_str(),

@@ -10,6 +10,7 @@ mod preflight;
 mod thread;
 mod tilted;
 mod turned;
+mod worm;
 
 use crate::{Outcome, Transfer};
 use eyre::{OptionExt, Result, WrapErr, bail, eyre};
@@ -34,6 +35,7 @@ use place::{Frame, Laid, Shift, Way};
 
 pub(super) use grow::{Fit, Milestone};
 pub(super) use preflight::preflight;
+pub(super) use worm::translate as translate_surface;
 
 /// What counts as nothing between two sizes, in mm or degrees
 const SPECK: f64 = 1e-6;

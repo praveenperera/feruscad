@@ -560,6 +560,11 @@ The same feature writes F3D parts.
   The number of turns is an equation, and cones cut the lead-ins. The rod is within 0.03 mm of the source. The
   file stores the flanks as spline faces (`exact_spl_sur`) with a curve over the face for each edge, in the form that
   the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
+- A part of one worm in mesh, plain shapes, motions and Booleans is written with the same steps. The worm is a Sweep
+  whose section has involute flanks, as every level cut through a worm is a gear with one slanted tooth. Equations
+  give the radii, the rolls of the involute and the number of turns. The angle at which the thread enters the wheel
+  is in the sketch of the section, so the worm stays in mesh when its sizes change. The worm is within 0.03 mm of the
+  source. A hobbed wheel (`worm_wheel`) and other free surfaces have no such steps and are refused by name
 - No reference shows how Fusion names the walls of a Sweep of several arcs. Until a native run confirms that, a
   sketch or a finish that refers to any face of a thread other than its two ends is refused. Joins, cuts and
   intersections of a whole thread need no such name and are supported

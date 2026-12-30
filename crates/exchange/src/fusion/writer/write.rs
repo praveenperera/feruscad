@@ -108,7 +108,7 @@ pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<(Written, Shap
 }
 
 /// The chords in mm and turns in degrees of the facets to try after the standard ones
-const FINER: [[f64; 2]; 2] = [[0.003, 4.0], [0.005, 5.0]];
+pub(super) const FINER: [[f64; 2]; 2] = [[0.003, 4.0], [0.005, 5.0]];
 
 fn drawn(recipe: &Recipe, milestones: &[Milestone], facets: Tolerance) -> Result<(Written, Shape)> {
     let built = states(recipe, facets)?;

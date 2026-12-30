@@ -6,7 +6,8 @@ use feruscad_files::parametric::{
     PlannedAdvancedOp as AdvancedOp, PlannedAdvancedShape as AdvancedShape, PlannedBody,
     PlannedDrillHead, PlannedEdgeFilter, PlannedGear, PlannedGearKind, PlannedLoop,
     PlannedMechanical, PlannedPart, PlannedProfile2d as Profile, PlannedShape as Shape,
-    PlannedShapeOp as Op, PlannedSketch, PlannedTooth, PlannedTrainMember, PlannedTransform, Work,
+    PlannedShapeOp as Op, PlannedSketch, PlannedSurface, PlannedTooth, PlannedTrainMember,
+    PlannedTransform, SurfaceSolid, Work, WormMember,
 };
 use feruscad_kernel::GivesWay;
 
@@ -82,6 +83,8 @@ fn wave_construction(part: &PlannedPart, target: ParametricTarget, losses: &mut 
     } else if let Some((base, ..)) = shape.as_infill() {
         first.tool(base);
         "infill"
+    } else if let Some((solid,)) = shape.as_surface_solid() {
+        first.surface(solid)
     } else {
         "unknown_kernel_shape"
     };
@@ -401,6 +404,88 @@ impl Feature<'_> {
             },
         };
         self.kind(category, kind);
+    }
+
+    // report the solids that one is made from first, and give the name of the solid itself
+    fn surface(&mut self, solid: &SurfaceSolid) -> &'static str {
+        let mut inner = |own: &SurfaceSolid| {
+            let kind = self.surface(own);
+            self.kind("shape_operand", kind);
+        };
+        match solid {
+            SurfaceSolid::Moved { base, by } => {
+                inner(base);
+                if let PlannedTransform::ShapeOp(op) = by {
+                    self.operation(op);
+                }
+                "surface_motion"
+            }
+            SurfaceSolid::Boolean { base, tool, .. } => {
+                inner(base);
+                inner(tool);
+                "surface_boolean"
+            }
+            SurfaceSolid::Split { base, .. } => {
+                inner(base);
+                "surface_split"
+            }
+            SurfaceSolid::ExtrudeTo {
+                section, target, ..
+            } => {
+                inner(target);
+                self.sketch(&section.sketch);
+                "surface_extrude_to"
+            }
+            SurfaceSolid::OpenShell { base, .. } => {
+                inner(base);
+                "open_shell"
+            }
+            SurfaceSolid::Blend { base, tool, .. } => {
+                inner(base);
+                inner(tool);
+                "surface_blend"
+            }
+            SurfaceSolid::Pattern { base, seed, .. } => {
+                inner(base);
+                inner(seed);
+                "surface_pattern"
+            }
+            SurfaceSolid::Finish { base, .. } => {
+                inner(base);
+                "surface_finish"
+            }
+            SurfaceSolid::Drill { base, .. } => {
+                inner(base);
+                "surface_drill"
+            }
+            SurfaceSolid::Stock(operand) => {
+                self.tool(operand);
+                "surface_stock"
+            }
+            SurfaceSolid::Sweep { section, .. } => {
+                self.sketch(&section.sketch);
+                "surface_sweep"
+            }
+            SurfaceSolid::ShapedExtrude { section, .. } => {
+                self.sketch(&section.sketch);
+                "shaped_extrude"
+            }
+            SurfaceSolid::Worm { member, .. } => match member {
+                WormMember::Wheel => "worm_wheel",
+                WormMember::MeshedWorm => "meshed_worm",
+            },
+            SurfaceSolid::Gear { .. } => "motion_train_gear",
+            SurfaceSolid::Bar { .. } => "surface_bar",
+            SurfaceSolid::Surface { surface, .. } => match surface {
+                PlannedSurface::Loft { sections, .. } => {
+                    for section in sections {
+                        self.sketch(&section.sketch);
+                    }
+                    "surface_loft"
+                }
+                PlannedSurface::Rings(_) => "surface_rings",
+            },
+        }
     }
 
     fn operation(&mut self, op: &Op) {
