@@ -211,6 +211,33 @@ Its compartments are labeled in the comments, and two are spare. Change only wha
         </div>
         <figure id="plan-panel" class="gen-panel gen-drawing org-plan" role="tabpanel" aria-labelledby="plan-tab">
           <div id="plan" class="plan"></div>
+          <div id="plan-tools" class="plan-tools">
+            <p id="spot-status" class="plan-hint" role="status"></p>
+            <p id="spot-hint" class="plan-hint">Select a compartment to move, resize or lock it.</p>
+            <div id="spot" class="spot" role="group" aria-labelledby="spot-name" hidden>
+              <div class="spot-head"><b id="spot-number"></b><strong id="spot-name"></strong></div>
+              <div class="spot-row">
+                <button type="button" id="spot-lock" class="wb-btn wb-reset"></button>
+                <button type="button" id="spot-rotate" class="wb-btn wb-reset">Rotate 90°</button>
+              </div>
+              <div id="spot-sizes" class="spot-sizes">
+                <div class="spot-size">
+                  <label for="spot-width">Width, <span data-unit></span></label>
+                  <span class="spot-step"><button type="button" data-size="w" data-step="-1" aria-label="Less width">−</button><input id="spot-width" data-size="w" type="text" spellcheck="false"><button type="button" data-size="w" data-step="1" aria-label="More width">+</button></span>
+                </div>
+                <div class="spot-size">
+                  <label for="spot-depth">Depth, <span data-unit></span></label>
+                  <span class="spot-step"><button type="button" data-size="d" data-step="-1" aria-label="Less depth">−</button><input id="spot-depth" data-size="d" type="text" spellcheck="false"><button type="button" data-size="d" data-step="1" aria-label="More depth">+</button></span>
+                </div>
+              </div>
+              <label id="spot-tray-field" class="spot-tray" for="spot-tray"><span>Tray</span><select id="spot-tray"></select></label>
+            </div>
+            <div id="layout-steps" class="spot-row" role="group" aria-label="Layout changes" hidden>
+              <button type="button" id="layout-undo" class="wb-btn wb-reset">Undo</button>
+              <button type="button" id="layout-redo" class="wb-btn wb-reset">Redo</button>
+              <button type="button" id="layout-reset" class="wb-btn wb-reset">Reset layout</button>
+            </div>
+          </div>
           <ol id="legend" class="plan-legend" aria-label="Compartments"></ol>
           <p id="plan-margin" class="plan-margin"></p>
         </figure>

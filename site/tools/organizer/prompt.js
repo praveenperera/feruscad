@@ -1,3 +1,4 @@
+import { isLocked } from "./arrangement.js";
 import { BEDS, LIMITS, cleanName, entryLength, entryText, measure, mm, printable, units } from "./config.js";
 
 const SKILL = "https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md";
@@ -64,6 +65,15 @@ function fenced(source, language) {
   return `${fence}${language}\n${source.trimEnd()}\n${fence}`;
 }
 
+/** What somebody locked on the page, for an agent that changes the rest */
+function lockLines({ arranged, mode, objects }) {
+  const counts = new Map();
+  for (const { object, count } of arranged[mode]?.spots.filter(isLocked) ?? []) counts.set(object, (counts.get(object) ?? 0) + count);
+  if (counts.size === 0) return [];
+  const names = [...counts].sort(([a], [b]) => a - b).map(([at, count]) => `${count} × ${cleanName(objects[at].name, `Object ${at + 1}`)}`);
+  return [`- Keep these compartments where they are: ${names.join(", ")}`];
+}
+
 const modelStep = (design) => (design.kind === "fits"
   ? `2. Save the current model below as ${FILE} and edit it:\n\n${fenced(design.source, "fcad")}\n`
   : `2. Download this working model, save it as ${FILE} and edit it: ${STARTER}\n`
@@ -98,6 +108,7 @@ export function promptFor(form, design) {
     "",
     "My current design:",
     ...designLines(form, design.kind === "fits" ? design.plan : null),
+    ...(design.kind === "fits" ? lockLines(form) : []),
     ...problems,
     "",
     "My request (replace this with your own):",

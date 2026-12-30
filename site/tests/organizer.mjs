@@ -10,10 +10,14 @@ import { gunzipSync } from "node:zlib";
 
 import { loadModelWasm } from "../demos/model-worker.js";
 import { assertAgentPrompt, assertStarter } from "./agent-prompt.mjs";
+import { emptyHistory, noArrangement, remember, stepBack, stepForward, withoutObject } from "../tools/organizer/arrangement.js";
 import { readChecks } from "../tools/organizer/checks.js";
 import {
   BEDS, LIMITS, MAX_OBJECTS, PRESETS, cleanName, entryLength, entryText, formFor, inUnit, measure, parseConfig, readLengthText, units,
 } from "../tools/organizer/config.js";
+import {
+  boardOf, drop, moveCut, moveToTray, nudge, pullSide, rangeOfCut, rotate, setLock, setSize, simplest, sizeRange, swap, trayOf,
+} from "../tools/organizer/edits.js";
 import { fcadSource } from "../tools/organizer/fcad.js";
 import { GRID_HEIGHT_STEP, GRID_PITCH, planLayout } from "../tools/organizer/layout.js";
 import { promptFor } from "../tools/organizer/prompt.js";
@@ -53,6 +57,7 @@ function rawOf({ drawer = [250, 230, 50], tray = {}, mode = "exact", bed = { id:
     mode,
     bed: typeof bed === "string" ? { id: bed } : bed,
     objects: objects.map((row, index) => ({ id: index + 1, ...row })),
+    arranged: noArrangement(),
   };
 }
 
@@ -433,6 +438,266 @@ const slotsNamed = (plan, name) => plan.parts.flatMap((part) => part.pockets).fi
 }
 passed("pocket depths, finger scoops and empty trays");
 
+/* ---- a layout that somebody changes by hand */
+
+/** A form with its board, as the page has it */
+function benchFor(form) {
+  const parsed = parseConfig(form);
+  assert.ok(parsed.ok, JSON.stringify(parsed.problems));
+  const { config } = parsed;
+  const layout = planLayout(config);
+  const board = boardOf(config, layout.plan);
+  return { form, config, layout, board, spot: (name, at = 0) => board.spots.filter((own) => own.object.name === name)[at] };
+}
+
+/** The bench after a change that has to work */
+function after(bench, made) {
+  assert.ok(made.ok, `refused: ${made.text}`);
+  const { form } = bench;
+  const next = benchFor({ ...form, arranged: { ...form.arranged, [form.mode]: simplest(bench.config, made.arrangement) } });
+  assertSoundPlan(next, made.text);
+  return next;
+}
+const withRow = (bench, at, change) =>
+  benchFor({ ...bench.form, objects: bench.form.objects.map((row, index) => (index === at ? { ...row, ...change } : row)) });
+const inPlace = ({ x, y, w, d, keeps }) => [x, y, w, d, keeps];
+const NEAR = { snap: units(3), reach: units(20) };
+const middleOf = ({ x, y, w, d }) => ({ x: x + w / 2, y: y + d / 2 });
+/** Drops a spot with its middle on a point */
+const dropAt = ({ board }, spot, point) => drop(board, spot, { x: point.x - spot.w / 2, y: point.y - spot.d / 2 }, point, NEAR);
+
+{
+  // one object may change without moving the rest
+  const kitchen = benchFor(presetRaw(PRESETS[3]));
+  const placesOf = ({ board }, ignored) => board.spots.filter((own) => own.object.name !== ignored)
+    .map((own) => [own.object.name, own.x, own.y, own.w, own.d].join()).sort();
+  const clips = kitchen.form.objects.findIndex((row) => row.name === "Bag clips");
+  assert.notDeepEqual(placesOf(withRow(kitchen, clips, { quantity: 4 }), "Bag clips"), placesOf(kitchen, "Bag clips"), "without a lock, one more clip moves the others");
+  const locked = after(kitchen, setLock(kitchen.board, kitchen.spot("Forks"), true));
+  assert.deepEqual(placesOf(locked), placesOf(kitchen), "a lock moves nothing");
+  const more = withRow(locked, clips, { quantity: 4 });
+  assertSoundPlan(more, "one more clip");
+  assert.ok(more.layout.fits);
+  assert.deepEqual(placesOf(more, "Bag clips"), placesOf(kitchen, "Bag clips"), "the others stay where they are");
+  assert.equal(more.board.spots.filter((own) => own.object.name === "Bag clips").length, 4);
+  const three = ["Spoons", "Peelers"].reduce((bench, name) => after(bench, setLock(bench.board, bench.spot(name), true)), locked);
+  const narrow = benchFor({ ...three.form, drawer: { ...three.form.drawer, width: "150" } });
+  assert.deepEqual(narrow.layout.problems.filter((own) => own.code === "lock-without-room").map((own) => own.message),
+    ["“Forks”, “Spoons” and “Peelers” are locked where there is no longer room. Move or unlock them."], "one line for all of them");
+  const undone = after(locked, setLock(locked.board, locked.spot("Forks"), false));
+  assert.equal(undone.form.arranged.exact, null, "without the lock, the layout is the automatic one again");
+}
+{
+  // only locked compartments stay when there is no other way, and nobody moves them
+  const desk = benchFor(presetRaw(PRESETS[0]));
+  let bench = desk;
+  for (const at of [0, 1]) bench = after(bench, setLock(bench.board, bench.spot("Sticky notes", at), true));
+  const notes = [0, 1].map((at) => inPlace(bench.spot("Sticky notes", at)));
+  const sizes = [];
+  for (const change of [{ width: 62 }, { width: 40 }, { length: 110 }, { quantity: 2 }, { quantity: 5 }]) {
+    const next = withRow(bench, 1, change);
+    assertSoundPlan(next, JSON.stringify(change));
+    assert.deepEqual([0, 1].map((at) => inPlace(next.spot("Sticky notes", at))), notes, `locked through ${JSON.stringify(change)}`);
+    sizes.push(next.layout.fits);
+  }
+  assert.deepEqual(sizes, [true, true, true, false, false]);
+  const { problems } = withRow(bench, 1, { quantity: 5 }).layout;
+  assert.match(problems[0].message, /^\d of 13 objects did not fit: /);
+
+  // a locked one that loses its place says so, and still does not move
+  const wide = withRow(bench, 2, { length: 150, width: 150 });
+  assert.equal(wide.layout.fits, false);
+  assert.ok(wide.layout.problems.some((own) => own.code === "lock-without-room"));
+  assert.match(wide.layout.problems.find((own) => own.code === "lock-without-room").message,
+    /^“Sticky notes” is locked, but its 152 × 152 mm compartment no longer fits there\. Move it or unlock it\.$/);
+  const [stuck] = wide.board.spots.filter((own) => !own.hasRoom);
+  assert.deepEqual([stuck.x, stuck.y], notes[1].slice(0, 2));
+  const small = benchFor({ ...bench.form, drawer: { width: 100, depth: 100, height: 50 } });
+  assert.deepEqual([...new Set(small.layout.problems.map((own) => own.code))].sort(), ["lock-without-room", "object-over-drawer", "overflow"]);
+  assert.deepEqual(inPlace(benchFor(bench.form).spot("Sticky notes")), notes[0], "a wider drawer brings it back");
+  // a locked compartment follows its own object
+  const grown = withRow(bench, 2, { length: 70, width: 70 });
+  assert.deepEqual(inPlace(grown.spot("Sticky notes")), [units(2.1), units(2.1), units(72), units(72), "spot"]);
+}
+passed("locks and stable edits");
+
+const LOOSE = { drawer: [252, 142, 40], tray: { wall: 1, clearance: 2 } };
+const looseBench = (objects, more = {}) => benchFor(rawOf({ ...LOOSE, objects, ...more }));
+{
+  const start = looseBench([object("Block", 48, 28, 20), object("Card", 58, 38, 20), object("Fixed", 38, 18, 20, 1, false)]);
+  const corner = { x: units(1.5), y: units(1.5) };
+  const free = { x: units(200), y: units(80) };
+  const { w, d } = start.spot("Block");
+  let bench = after(start, dropAt(start, start.spot("Block"), free));
+  assert.deepEqual(inPlace(bench.spot("Block")), [free.x - w / 2, free.y - d / 2, w, d, "spot"], "a drop locks the place");
+  assert.ok(bench.board.spots.filter((own) => own.object.name !== "Block").every((own) => own.keeps === "nothing"));
+  // the back right corner takes it within the snap
+  bench = after(bench, dropAt(bench, bench.spot("Block"), { x: units(249) - w / 2, y: units(139) - d / 2 }));
+  assert.deepEqual(inPlace(bench.spot("Block")).slice(0, 2), [units(250.5) - w, units(140.5) - d]);
+  assert.match(dropAt(bench, bench.spot("Block"), { x: units(300), y: units(20) }).text, /outside of the trays/);
+
+  // swap, also with a turn and with a locked one
+  const [block, card] = [bench.spot("Block"), bench.spot("Card")];
+  const swapped = dropAt(bench, block, middleOf(card));
+  assert.match(swapped.text, /^Swapped with Card\./);
+  bench = after(bench, swapped);
+  assert.ok(bench.spot("Card").x > units(150) && bench.spot("Block").x < units(75), "they traded places");
+  assert.deepEqual(["Block", "Card"].map((name) => bench.spot(name).keeps), ["spot", "spot"]);
+  bench = after(bench, swap(bench.board, bench.spot("Block"), bench.spot("Card")));
+  assert.ok(bench.spot("Block").x > units(150));
+
+  const turned = after(bench, rotate(bench.board, bench.spot("Block")));
+  assert.deepEqual([turned.spot("Block").w, turned.spot("Block").d, turned.spot("Block").isTurned], [d, w, w > d]);
+  assert.deepEqual(inPlace(after(turned, rotate(turned.board, turned.spot("Block"))).spot("Block")).slice(2, 4), [w, d]);
+  assert.equal(nudge(start.board, start.spot("Fixed"), { x: -1, y: 0 }, 1, { maySwap: false }).ok, false);
+
+  // sizes: never under the object with its clearance, and never over a neighbor
+  const single = looseBench([object("Block", 48, 28, 20, 1, false)]);
+  const own = single.spot("Block");
+  assert.deepEqual([own.x, own.y], [corner.x, corner.y]);
+  assert.deepEqual(sizeRange(single.board, own, "w"), { min: units(50), max: units(249) });
+  assert.equal(setSize(single.board, own, "w", units(49)).text, "50 mm is the smallest that holds it.");
+  assert.equal(pullSide(single.board, own, "right", units(10), NEAR).ok, false, "a side stops at the object");
+  let wide = after(single, setSize(single.board, own, "w", units(80)));
+  assert.deepEqual(inPlace(wide.spot("Block")), [corner.x, corner.y, units(80), units(30), "size"]);
+  wide = after(wide, pullSide(wide.board, wide.spot("Block"), "back", units(71.6), NEAR));
+  assert.deepEqual(inPlace(wide.spot("Block")).slice(2, 4), [units(80), units(70)]);
+  const most = setSize(wide.board, wide.spot("Block"), "w", units(400));
+  assert.equal(most.text, "249 mm is the most that fits here.");
+  assert.equal(after(wide, most).spot("Block").w, units(249));
+  const least = after(wide, pullSide(wide.board, wide.spot("Block"), "right", units(20), NEAR));
+  assert.equal(least.spot("Block").w, units(50));
+  assert.equal(after(wide, setLock(wide.board, wide.spot("Block"), false)).form.arranged.exact, null, "unlocked, it has the size of its object again");
+  // a custom size still follows an object that outgrows it
+  const outgrown = withRow(wide, 0, { length: 98 });
+  assertSoundPlan(outgrown, "outgrown");
+  assert.deepEqual(inPlace(outgrown.spot("Block")).slice(2), [units(100), units(70), "size"]);
+
+  const pair = looseBench([object("Block", 48, 28, 20, 2, false)]);
+  const [left, right] = pair.board.spots.toSorted((a, b) => a.x - b.x || a.y - b.y);
+  const beside = left.x === right.x ? "d" : "w";
+  assert.equal(sizeRange(pair.board, left, beside).max, left[beside], "no room towards a neighbor");
+}
+{
+  // steps with a key: up to a wall, and then past a neighbor
+  let bench = looseBench([object("Block", 48, 28, 20), object("Card", 58, 38, 20)]);
+  assert.equal(nudge(bench.board, bench.spot("Card"), { x: -1, y: 0 }, 1, { maySwap: true }).ok, false, "a wall stops it");
+  const before = bench.spot("Card");
+  bench = after(bench, dropAt(bench, before, { x: units(150), y: units(60) }));
+  const at = bench.spot("Card");
+  bench = after(bench, nudge(bench.board, at, { x: 1, y: 0 }, 10, { maySwap: true }));
+  assert.deepEqual([bench.spot("Card").x - at.x, bench.spot("Card").y], [units(10), at.y]);
+
+  // back and forward
+  const [one, two, three] = [null, start(1), start(2)];
+  function start(x) { return { cuts: { x: [], y: [] }, spots: [{ object: 1, count: 1, x, y: 0, isTurned: false, keeps: "spot", size: null }] }; }
+  let history = remember(remember(emptyHistory(), one), two);
+  const back = stepBack(history, three);
+  assert.equal(back.arrangement, two);
+  assert.equal(stepForward(back.history, two).arrangement, three);
+  assert.equal(stepBack(stepBack(back.history, two).history, one), null);
+  assert.deepEqual(withoutObject(three, 0).spots[0].object, 0, "a row that leaves takes its number along");
+  assert.equal(withoutObject(three, 1), null);
+}
+passed("move, swap, turn, resize, undo and redo");
+
+{
+  const wide = benchFor(rawOf({ drawer: [480, 200, 50], objects: [object("Pen", 150, 15, 12, 4), object("Card", 90, 60, 30, 3), object("Roll", 70, 70, 30)] }));
+  assert.equal(wide.board.trays.length, 2);
+  const roll = wide.spot("Roll");
+  const home = trayOf(wide.board, roll);
+  let bench = after(wide, moveToTray(wide.board, roll, 1 - home));
+  assert.equal(trayOf(bench.board, bench.spot("Roll")), 1 - home);
+  assert.equal(bench.layout.plan.parts.length, 2);
+
+  // the split goes as far as the bed and the locked compartments allow
+  const cut = { axis: "x", at: 0 };
+  const { min, max } = rangeOfCut(wide.board, cut);
+  assert.deepEqual([min, max], [units(480 - 0.5 - 256 - 0.5), units(256.5)]);
+  for (const [to, edge] of [[0, min], [units(480), max], [units(230), units(230)]]) {
+    const moved = after(wide, moveCut(wide.board, cut, to));
+    assert.deepEqual(moved.layout.plan.cuts, { x: [edge], y: [] });
+    assert.ok(moved.layout.plan.parts.every((part) => part.width <= units(256)));
+    assert.equal(moved.layout.plan.parts[0].width + moved.layout.plan.parts[1].width, units(478.5));
+  }
+  const pinned = moveCut(bench.board, cut, max);
+  if (pinned.ok) assert.deepEqual(inPlace(after(bench, pinned).spot("Roll")), inPlace(bench.spot("Roll")), "a cut goes around a locked compartment");
+  // a tray never gets more than the bed, whatever the printer is
+  const smaller = benchFor({ ...bench.form, bed: { id: "a1-mini" } });
+  assertSoundPlan(smaller, "a smaller printer");
+  assert.ok(smaller.layout.notes.some((own) => own.code === "new-cuts"));
+  assert.deepEqual(inPlace(smaller.spot("Roll")), inPlace(bench.spot("Roll")), "new cuts leave a locked compartment alone");
+  bench = after(smaller, moveCut(smaller.board, cut, units(200)));
+  assert.ok(bench.layout.plan.parts.every((part) => part.width <= units(180) && part.depth <= units(180)));
+
+  // into a tray that was empty, which prints from then on
+  const empties = benchFor(rawOf({ drawer: [762, 330.2, 101.6], skipEmpty: true, objects: [object("Cup", 90, 90, 60, 4), object("Fork", 205, 60, 45)] }));
+  const empty = empties.board.trays.findIndex((tray) => !tray.name);
+  const filled = after(empties, moveToTray(empties.board, empties.spot("Fork"), empty));
+  assert.equal(filled.layout.plan.parts.length, 3);
+}
+{
+  const grid = benchFor(presetRaw(PRESETS[1]));
+  const boxes = grid.spot("Screw boxes");
+  assert.equal(boxes.count, 4);
+  let bench = after(grid, setLock(grid.board, boxes, true));
+  const more = withRow(bench, 3, { quantity: 5 });
+  assertSoundPlan(more, "one more in a bin of its own");
+  assert.deepEqual([inPlace(more.spot("Screw boxes")), more.spot("Screw boxes").count], [inPlace(bench.spot("Screw boxes")), 4]);
+  const fewer = withRow(bench, 3, { quantity: 3 });
+  assert.equal(fewer.spot("Screw boxes").count, 3);
+  assert.deepEqual([fewer.spot("Screw boxes").x, fewer.spot("Screw boxes").y], [boxes.x, boxes.y]);
+  const tape = bench.spot("Tape measure");
+  const { max } = sizeRange(bench.board, tape, "w");
+  if (max > tape.w) {
+    bench = after(bench, setSize(bench.board, tape, "w", max));
+    assert.equal(bench.layout.plan.parts.find((part) => part.pockets[0].object.name === "Tape measure").width, max * units(42) - units(0.5));
+  }
+  bench = after(bench, swap(bench.board, bench.spot("Pliers"), bench.spot("Drill bits")));
+  assert.deepEqual(["Pliers", "Drill bits"].map((name) => bench.spot(name).keeps), ["spot", "spot"]);
+}
+passed("trays, splits and bins by hand");
+
+/** Random changes by hand, the ones that work one after the other */
+function shuffled(form, random, steps) {
+  let bench = benchFor(form);
+  let done = 0;
+  for (let step = 0; step < steps && bench.board.spots.length > 0; step += 1) {
+    const { board } = bench;
+    const own = board.spots[random(0, board.spots.length - 1)];
+    const point = { x: units(random(0, form.drawer.width)), y: units(random(0, form.drawer.depth)) };
+    if (board.isGrid) {
+      point.x = random(0, board.space.rooms[0].w);
+      point.y = random(0, board.space.rooms[0].d);
+    }
+    const made = [
+      () => dropAt(bench, own, point),
+      () => dropAt(bench, own, point),
+      () => dropAt(bench, own, middleOf(board.spots[random(0, board.spots.length - 1)])),
+      () => (own.w === own.d ? null : rotate(board, own)),
+      () => (own.hasRoom ? setSize(board, own, random(0, 1) ? "w" : "d", own.w + board.step * random(-20, 60)) : null),
+      () => (own.hasRoom ? pullSide(board, own, ["left", "right", "front", "back"][random(0, 3)], random(0, 1) ? point.x : point.y, NEAR) : null),
+      () => setLock(board, own, random(0, 1) === 1),
+      () => (board.trays.length > 1 ? moveToTray(board, own, random(0, board.trays.length - 1)) : null),
+      () => (board.cuts?.x.length ? moveCut(board, { axis: "x", at: random(0, board.cuts.x.length - 1) }, point.x) : null),
+      () => (board.cuts?.y.length ? moveCut(board, { axis: "y", at: random(0, board.cuts.y.length - 1) }, point.y) : null),
+      () => nudge(board, own, { x: random(0, 1) ? 1 : -1, y: 0 }, random(1, 10), { maySwap: true }),
+    ][random(0, 10)]();
+    if (!made?.ok) continue;
+    const wasLocked = board.spots.filter((spot) => spot.keeps !== "nothing" && spot !== own);
+    const next = after(bench, made);
+    if (!made.text.startsWith("Swapped")) {
+      for (const spot of wasLocked) {
+        assert.ok(next.board.spots.some((other) => String(inPlace(other)) === String(inPlace(spot))), `${made.text} moved a locked compartment`);
+      }
+    }
+    assert.ok(next.board.homeless <= board.homeless, "a change leaves nobody out");
+    bench = next;
+    done += 1;
+  }
+  return { ...bench, done };
+}
+
 /* ---- the link */
 
 {
@@ -462,7 +727,7 @@ passed("pocket depths, finger scoops and empty trays");
 
   const good = START_STATE;
   const broken = [
-    "", "v=1", good.replace("v=1", "v=2"), good.replace("unit=mm", "unit=toString"), good.replace("exact", "round"), good.replace("x1c", "nothing"),
+    "", "v=1", good.replace("v=1", "v=2"), good.replace("v=1", "v=3"), good.replace("unit=mm", "unit=toString"), good.replace("exact", "round"), good.replace("x1c", "nothing"),
     good.replace("250,230,50", "250,230"), good.replace("250,230,50", "250,2e9,50"), good.replace("250,230,50", "!%25E0%25A4%25A,1,1"),
     good.replace("180,60,20,1,1", "180,60,20,1,2"), good.slice(0, good.indexOf("&o=")), `${good}&o=1,2`, `${good}&o=1,1,1,1,1,,0,${"x".repeat(33)}`,
     good + "&o=1,1,1,1,1,,0,x".repeat(24), good.replace("printer=x1c", "printer=custom,1"),
@@ -474,6 +739,45 @@ passed("pocket depths, finger scoops and empty trays");
       const made = decodeForm(own);
       if (made) assert.equal(typeof parseConfig({ ...made, objects: made.objects.map((row, id) => ({ ...row, id })) }).ok, "boolean");
     }
+  }
+  {
+    const arranged = {
+      exact: {
+        cuts: { x: [units(120.25)], y: [] },
+        spots: [
+          { object: 2, count: 1, x: units(1.6), y: units(80.05), isTurned: true, keeps: "size", size: { w: units(90), d: units(78.5) } },
+          { object: 0, count: 1, x: units(130), y: units(2.1), isTurned: true, keeps: "nothing", size: null },
+          { object: 0, count: 1, x: units(130), y: units(99), isTurned: false, keeps: "spot", size: null },
+        ],
+      },
+      grid: { cuts: null, spots: [{ object: 3, count: 2, x: 0, y: 4, isTurned: false, keeps: "spot", size: { w: 2, d: 1 } }] },
+    };
+    const own = { ...formFor(PRESETS[0]), arranged };
+    const text = encodeForm(own);
+    assert.equal(text.replace(START_STATE.slice(3), ""), "v=2&across=120.25&c=3,1.6,80.05,1,2,90,78.5&c=1,130,99,0,1",
+      "a compartment that the quantity no longer has stays out of the link");
+    assert.deepEqual(decodeForm(text).arranged, { exact: { ...arranged.exact, spots: [arranged.exact.spots[0], arranged.exact.spots[2]] }, grid: null });
+    const onGrid = encodeForm({ ...own, mode: "grid" });
+    assert.match(onGrid, /&c=4,0,4,0,1,2,1,2$/);
+    assert.deepEqual(decodeForm(onGrid).arranged, { exact: null, grid: arranged.grid });
+    assert.deepEqual(decodeForm(START_STATE).arranged, noArrangement());
+    assert.deepEqual(decodeForm(`${START_STATE}&c=1,1,1,0,1`).arranged, noArrangement(), "a v=1 link has no layout by hand");
+    const v2 = good.replace("v=1", "v=2");
+    assert.ok(decodeForm(`${v2}&c=1,1,1,0,1`));
+    for (const tail of [
+      "&c=", "&c=0,1,1,0,1", "&c=6,1,1,0,1", "&c=1,1,1,0,3", "&c=1,1,1,0,length", "&c=1,1,1,2,1", "&c=1,-1,1,0,1", "&c=1,1e3,1,0,1", "&c=1,9999,1,0,1",
+      "&c=1,1.234,1,0,1", "&c=1,1,1,0,1,20,20", "&c=1,1,1,0,2", "&c=1,1,1,0,2,0,20", "&c=1,1,1,0,2,20", "&c=1,1,1,0,1&c=1,90,90,0,1", "&c=1,1\u0000,1,0,1",
+      "&c=1,1,1,0,1&across=", "&c=1,1,1,0,1&across=90,80", "&c=1,1,1,0,1&back=x", "&c=1,1,1,0,1".repeat(121),
+    ]) assert.equal(decodeForm(v2 + tail), null, `${tail.slice(0, 40)} is no layout`);
+    const grid2 = v2.replace("layout=exact", "layout=grid");
+    assert.ok(decodeForm(`${grid2}&c=4,0,0,0,1,2,1,2`));
+    for (const tail of ["&c=4,0,0,0,1", "&c=4,0,0,0,1,2,1,0", "&c=4,0,0,0,1,2,1,3", "&c=4,0.5,0,0,1,2,1,2", "&c=4,0,0,0,1,2,1,2&across=90"]) {
+      assert.equal(decodeForm(grid2 + tail), null, `${tail} is no layout of bins`);
+    }
+    // compartments that cannot stand where a link puts them are a problem to solve, and no broken page
+    const over = benchFor({ ...decodeForm(`${v2}&c=1,1.6,1.6,0,1&c=2,5,5,0,1`), objects: PRESETS[0].objects.map((row, id) => ({ ...row, id })) });
+    assertSoundPlan(over, "two locks in one place");
+    assert.ok(over.layout.problems.some((own) => own.code === "lock-without-room"));
   }
   assert.deepEqual(["", "#", "#results", "#main"].map((hash) => readHash(hash).kind), Array(4).fill("none"));
   assert.deepEqual(["#%E0%A4%A", "#v=1&unit=mm", "#{}"].map((hash) => readHash(hash).kind), Array(3).fill("broken"));
@@ -654,9 +958,11 @@ if (PART !== "pages") {
   let fitting = 0;
   let scoops = 0;
   let depths = 0;
+  let changes = 0;
+  let manual = 0;
   for (let seed = 1; seed <= 240; seed += 1) {
     const random = randomFrom(seed);
-    const made = layOut({
+    const raw = rawOf({
       drawer: [random(60, 620, 0.5), random(60, 520, 0.5), random(20, 120)],
       tray: { wall: random(0.8, 4, 0.1), floor: random(0.6, 4, 0.1), clearance: random(0.4, 8, 0.1) },
       mode: random(0, 1) ? "grid" : "exact",
@@ -666,8 +972,30 @@ if (PART !== "pages") {
         object(`Thing ${i + 1}`, random(3, 190, 0.1), random(3, 90, 0.1), random(2, 60, 0.1), random(1, 6), random(0, 2) > 0,
           { pocketDepth: random(0, 2) ? "" : random(2, 40, 0.1), hasScoop: random(0, 1) === 1 })),
     });
+    const made = layOut(raw);
     assertSoundPlan(made, `seed ${seed}`);
     assert.equal(made.layout.fits, !made.layout.problems, `seed ${seed}`);
+    {
+      const form = raw;
+      const bench = shuffled(form, random, 12);
+      changes += bench.done;
+      const back = decodeForm(encodeForm(bench.form));
+      assert.ok(back, `seed ${seed}: ${encodeForm(bench.form)}`);
+      const again = benchFor({ ...back, objects: back.objects.map((row, index) => ({ ...row, id: index + 1 })) });
+      assert.deepEqual(again.layout, bench.layout, `seed ${seed}: the link has the layout by hand`);
+      assert.equal(encodeForm(back), encodeForm(bench.form), `seed ${seed}`);
+      // the rest may change, and a locked compartment does not
+      const other = random(0, form.objects.length - 1);
+      const next = withRow(bench, other, { quantity: random(1, 6), length: random(3, 190, 0.1) });
+      assertSoundPlan(next, `seed ${seed} after another edit`);
+      for (const spot of bench.board.spots.filter((own) => own.keeps !== "nothing" && own.object.index !== other)) {
+        assert.ok(next.board.spots.some((own) => String(inPlace(own)) === String(inPlace(spot)) && own.object.index === spot.object.index), `seed ${seed}: ${spot.object.name} left its place`);
+      }
+      if (bench.layout.fits) {
+        manual += 1;
+        if (engine && manual % 3 === 0) assertCleanBuild(bench.layout.plan, `seed ${seed} by hand`);
+      }
+    }
     if (made.layout.fits) {
       fitting += 1;
       scoops += made.layout.plan.parts.reduce((sum, part) => sum + part.scoops.length, 0);
@@ -677,6 +1005,7 @@ if (PART !== "pages") {
   }
   assert.ok(fitting >= 40, `only ${fitting} of the made-up drawers fit`);
   assert.ok(scoops >= 100 && depths >= 40, `only ${scoops} scoops and ${depths} pocket depths`);
+  assert.ok(changes >= 600 && manual >= 40, `only ${changes} changes by hand and ${manual} layouts that fit after them`);
 }
 passed(engine ? "240 made-up drawers, a third of the fitting ones built" : "240 made-up drawers");
 
@@ -756,6 +1085,11 @@ if (FERUSCAD_BIN && PART !== "pages") {
     ...PRESETS.map((preset) => ({ id: preset.id, raw: presetRaw(preset, preset.id === "kitchen" ? "mk4s" : "x1c") })),
     { id: "scoops", raw: special },
     { id: "scoops-on-grid", raw: { ...special, mode: "grid", drawer: { ...special.drawer, width: 400 } } },
+    ...["desk", "hardware", "batteries", "kitchen"].flatMap((id, at) => [1, 2].map((round) => {
+      const { form, layout, done } = shuffled(presetRaw(PRESETS[at], id === "kitchen" ? "mk4s" : "x1c"), randomFrom(at * 10 + round), 60);
+      assert.ok(layout.fits && done >= 6 && form.arranged[form.mode], `${id}: ${done} changes by hand`);
+      return { id: `${id}-by-hand-${round}`, raw: form };
+    })),
   ];
   try {
     for (const preset of files) {
@@ -783,7 +1117,7 @@ if (PART === "models") {
 
 /* ---- the page */
 
-const PAGE_FILES = ["index.html", "app.js", "layout.js", "config.js", "plan.js", "checks.js", "viewer.js", "fcad.js", "prompt.js", "state.js", "style.css"];
+const PAGE_FILES = ["index.html", "app.js", "arrangement.js", "edits.js", "editor.js", "layout.js", "config.js", "plan.js", "checks.js", "viewer.js", "fcad.js", "prompt.js", "state.js", "style.css"];
 for (const name of PAGE_FILES) assert.ok(existsSync(join(SITE_DIR, "tools", "organizer", name)), `site/tools/organizer/${name}`);
 assert.match(readFileSync(join(SITE_DIR, "sitemap.xml"), "utf8"), /<loc>https:\/\/feruscad\.com\/tools\/organizer\/<\/loc>/);
 
@@ -1304,7 +1638,7 @@ check("links that cannot be read, and a browser that keeps nothing", async () =>
   const start = await openPage(VIEWPORTS[0]);
   const defaults = await formOn(start.page);
   await start.close();
-  for (const hash of ["#v=1&unit=mm", "#%E0%A4%A", "#{}", `#${START_STATE.slice(0, 90)}`]) {
+  for (const hash of ["#v=1&unit=mm", `#${START_STATE.replace("v=1", "v=2")}&c=1,1,1,0,9`, "#%E0%A4%A", "#{}", `#${START_STATE.slice(0, 90)}`]) {
     const { page, errors, close } = await openPage(VIEWPORTS[0], { path: `/tools/organizer/${hash}` });
     assert.deepEqual(await formOn(page), defaults, hash);
     assert.equal(await page.locator("#link-note").textContent(), "This link is incomplete, so you see the default drawer.");
@@ -1492,6 +1826,374 @@ check("pocket depths, scoops and empty trays", async () => {
   assert.deepEqual(errors, []);
   await close();
 });
+
+/* ---- the layout by hand */
+
+const spotOn = (page, name, at = 0) => page.locator(`#plan [data-spot][aria-label^="${name}"]`).nth(at);
+async function centerOf(locator) {
+  const { x, y, width, height } = await locator.boundingBox();
+  return { x: x + width / 2, y: y + height / 2 };
+}
+async function pull(page, from, to) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + (to.x - from.x) / 2, from.y + (to.y - from.y) / 2, { steps: 3 });
+  await page.mouse.move(to.x, to.y, { steps: 3 });
+}
+const namesOnPlan = (page) => page.locator("#plan [data-spot]").evaluateAll((all) => all.map((own) => own.getAttribute("aria-label")).sort());
+/** Where everything but one object is, in whole pixels */
+const boxesOnPlan = (page, ignored) => page.locator("#plan [data-spot]").evaluateAll((all, name) => all
+  .filter((own) => !own.getAttribute("aria-label").startsWith(name))
+  .map((own) => { const { x, y, width, height } = own.querySelector("rect").getBBox(); return [own.getAttribute("aria-label").split(",")[0], ...[x, y, width, height].map(Math.round)].join(); }).sort(), ignored);
+const said = (page) => page.locator("#spot-status").textContent();
+
+check("drag, swap, resize, lock and undo with a mouse", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  await select(page, "kitchen");
+  assert.equal(await page.locator("#spot").isVisible(), false);
+  assert.equal(await page.locator("#spot-hint").innerText(), "Select a compartment to move, resize or lock it.");
+  assert.equal(await page.locator("#layout-steps").isVisible(), false, "no buttons without a change");
+  const auto = await boxesOnPlan(page, "none");
+
+  // a swap, with what it does on show before the button goes up
+  const [forks, spoons] = [await centerOf(spotOn(page, "Forks")), await centerOf(spotOn(page, "Spoons"))];
+  await pull(page, forks, spoons);
+  await page.waitForSelector("#plan .plan-goal", { state: "attached" });
+  assert.deepEqual(await page.locator("#plan .plan-other + text").allTextContents(), ["Spoons"], "the one that trades places has its name on");
+  assert.deepEqual(await boxesOnPlan(page, "none"), auto, "nothing moves before the drop");
+  await page.mouse.up();
+  assert.equal(await said(page), "Swapped with Spoons. Both locked.");
+  const swapped = await boxesOnPlan(page, "none");
+  assert.notDeepEqual(swapped, auto);
+  assert.ok((await centerOf(spotOn(page, "Forks"))).y > (await centerOf(spotOn(page, "Spoons"))).y);
+  assert.equal(await page.locator("#plan .plan-spot.is-locked").count(), 2);
+  const covered = await page.evaluate(() => {
+    const boxes = (own) => [...document.querySelectorAll(`#plan ${own} .plan-knob`)].map((knob) => knob.getBoundingClientRect());
+    return boxes(".plan-cut").filter((cut) => boxes(".plan-side").some((side) =>
+      side.left < cut.right && side.right > cut.left && side.top < cut.bottom && side.bottom > cut.top)).length;
+  });
+  assert.equal(covered, 0, "no handle lies on the grip of a split");
+  assert.equal(await page.locator("#spot-name").textContent(), "Forks");
+  assert.equal(await page.locator("#fit-word").textContent(), "Everything fits");
+
+  // another object changes, and the layout does not
+  const clips = await objectId(page, 6);
+  const others = await boxesOnPlan(page, "Bag clips");
+  await page.fill(`#object-${clips}-quantity`, "4");
+  assert.equal(await spotOn(page, "Bag clips", 3).count(), 1);
+  assert.deepEqual(await boxesOnPlan(page, "Bag clips"), others, "one more clip moves nothing else");
+  await page.fill(`#object-${clips}-quantity`, "3");
+  assert.deepEqual(await boxesOnPlan(page, "none"), swapped);
+
+  // a drop outside, and an escape
+  await pull(page, await centerOf(spotOn(page, "Forks")), { x: 20, y: 20 });
+  await page.waitForSelector("#plan .plan-held.is-refused", { state: "attached" });
+  await page.mouse.up();
+  assert.equal(await said(page), "That is outside of the trays.");
+  assert.deepEqual(await boxesOnPlan(page, "none"), swapped);
+  await pull(page, await centerOf(spotOn(page, "Forks")), await centerOf(spotOn(page, "Knives")));
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#plan .plan-held").count(), 0);
+  await page.mouse.up();
+  assert.deepEqual(await boxesOnPlan(page, "none"), swapped, "Escape lets go");
+
+  // size: with a handle, a button and typed, and never under the object
+  await spotOn(page, "Teaspoons").click();
+  assert.deepEqual([await page.inputValue("#spot-width"), await page.inputValue("#spot-depth")], ["149", "59"]);
+  assert.equal(await page.locator('#spot [data-size="w"][data-step="-1"]').isDisabled(), true, "it is as narrow as its object");
+  const side = await centerOf(page.locator('#plan [data-side="right"] .plan-knob'));
+  await pull(page, side, { x: side.x + 20, y: side.y });
+  await page.waitForSelector("#plan .plan-goal", { state: "attached" });
+  await page.mouse.up();
+  const wider = Number(await page.inputValue("#spot-width"));
+  assert.ok(Number.isInteger(wider) && wider > 160 && wider < 200, `${wider} mm`);
+  await page.click('#spot [data-size="w"][data-step="-1"]');
+  assert.equal(await page.inputValue("#spot-width"), String(wider - 1));
+  await page.fill("#spot-width", "170");
+  await page.press("#spot-width", "Enter");
+  assert.match((await namesOnPlan(page)).join("\n"), /Teaspoons, 170 × 59 mm, locked/);
+  await page.fill("#spot-width", "100");
+  await page.press("#spot-width", "Enter");
+  assert.deepEqual([await page.inputValue("#spot-width"), await said(page)], ["149", "149 mm is the smallest that holds it."]);
+  await page.fill("#spot-width", "wide");
+  await page.press("#spot-width", "Enter");
+  assert.deepEqual([await page.inputValue("#spot-width"), await said(page)], ["149", "That is not a size."]);
+  await page.fill("#spot-width", "170");
+  await page.press("#spot-width", "Enter");
+
+  // the link, a reload, the prompt and the files have the layout on screen
+  await addressIs(page, ",2,170,59");
+  const byHand = await namesOnPlan(page);
+  const state = await hashOf(page);
+  assert.match(state, /&across=[\d.]+&back=[\d.]+&c=/);
+  assert.match(await page.locator("#prompt").textContent(), /- Keep these compartments where they are: 1 × Forks, 1 × Spoons, 1 × Teaspoons/);
+  assert.ok((await page.locator("#prompt").textContent()).includes(await page.locator("#code").textContent()));
+  if (engine) {
+    await settled(page);
+    assert.match(await assertFilesMatch(page, "by hand"), /width: 170mm, depth: 59mm/);
+    await page.click("#checks-tab");
+    assert.equal(await page.locator(".check-badge").textContent(), "All checks passed");
+    await page.click("#plan-tab");
+  }
+  const code = await page.locator("#code").textContent();
+  assert.equal(await keptIn(page), state);
+  await page.goto(`${ORIGIN}/tools/`);
+  await page.goto(`${ORIGIN}/tools/organizer/`);
+  assert.deepEqual(await namesOnPlan(page), byHand, "the browser keeps the layout");
+  assert.equal(await page.locator("#code").textContent(), code);
+  assert.equal(await page.locator("#layout-undo").isDisabled(), true, "the steps end with the page");
+  const fresh = await openPage(VIEWPORTS[2], { path: `/tools/organizer/#${state}` });
+  assert.deepEqual(await namesOnPlan(fresh.page), byHand, "so does a link");
+  assert.equal(await fresh.page.locator("#code").textContent(), code);
+  await fresh.close();
+
+  // unlock keeps the place and gives the size back, and undo goes through every step
+  await spotOn(page, "Teaspoons").click();
+  await page.click("#spot-lock");
+  assert.match((await namesOnPlan(page)).join("\n"), /Teaspoons, 149 × 59 mm$/m);
+  assert.equal(await page.locator("#spot-lock").textContent(), "Lock");
+  await page.click("#layout-undo");
+  assert.deepEqual(await namesOnPlan(page), byHand);
+  await page.keyboard.press("Control+Shift+z");
+  assert.notDeepEqual(await namesOnPlan(page), byHand);
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await namesOnPlan(page), byHand);
+  await page.click("#layout-reset");
+  assert.deepEqual(await boxesOnPlan(page, "none"), auto, "a reset packs everything again");
+  assert.equal(await page.locator("#plan .is-locked").count(), 0);
+  await addressIs(page, "v=1");
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await namesOnPlan(page), byHand, "and it can be undone");
+
+  // a field has its own undo
+  await page.locator("#drawer-width").focus();
+  await page.keyboard.type("0");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.inputValue("#drawer-width"), "460");
+  assert.deepEqual(await namesOnPlan(page), byHand);
+
+  // a row that leaves takes its compartments along, and no others
+  await page.locator("#objects > li").first().locator(".obj-remove").click();
+  assert.deepEqual(await namesOnPlan(page), byHand.filter((own) => !own.startsWith("Forks")));
+  assert.match(await page.locator("#plan .is-locked").evaluateAll((all) => all.map((own) => own.getAttribute("aria-label")).join()), /Spoons.*Teaspoons/);
+  await select(page, "desk");
+  assert.equal(await page.locator("#layout-steps").isVisible(), false, "another design starts without steps");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("a lock and an unlock leave the start design alone", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  await page.waitForFunction(() => document.getElementById("code").textContent.includes("fn build"));
+  const prompt = await page.locator("#prompt").textContent();
+  await spotOn(page, "Scissors").click();
+  await page.click("#spot-lock");
+  await addressIs(page, "v=2");
+  assert.notEqual(await page.locator("#prompt").textContent(), prompt);
+  await page.click("#spot-lock");
+  await page.waitForFunction(() => location.hash === "");
+  assert.equal(await page.locator("#prompt").textContent(), prompt);
+  await assertStarter(page, "organizer");
+  assert.equal(await page.locator("#presets [aria-pressed=true]").textContent(), "Desk");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("trays, splits and keys", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  await select(page, "kitchen");
+  const sizesOfTrays = () => page.locator("#code").textContent().then((text) =>
+    [...text.matchAll(/= tray\("[^"]+", left: ([\d.]+)mm, front: ([\d.]+)mm, width: ([\d.]+)mm, depth: ([\d.]+)mm/g)].map((found) => found.slice(3).map(Number)));
+  const cut = page.locator('#plan [data-cut="x0"]');
+  assert.equal(await cut.getAttribute("role"), "slider");
+  const before = await sizesOfTrays();
+  const knob = await centerOf(cut.locator(".plan-knob"));
+  await pull(page, knob, { x: knob.x + 400, y: knob.y });
+  await page.mouse.up();
+  assert.equal(await said(page).then((text) => text.startsWith("Split moved.")), true, await said(page));
+  const after = await sizesOfTrays();
+  assert.notDeepEqual(after, before);
+  assert.ok(after.every((sides) => sides.every((side) => side <= 256)), `every tray fits the bed: ${JSON.stringify(after)}`);
+  await cut.focus();
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.cut), "x0", "the split keeps the focus");
+  await page.click("#layout-reset");
+
+  // with keys alone: select, move into a neighbor, turn, and to another tray
+  await spotOn(page, "Forks").focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#spot-name").textContent(), "Forks");
+  assert.equal(await spotOn(page, "Forks").getAttribute("aria-pressed"), "true");
+  const forks = await centerOf(spotOn(page, "Forks"));
+  await page.keyboard.press("ArrowDown");
+  assert.ok((await centerOf(spotOn(page, "Forks"))).y > forks.y, await said(page));
+  assert.match(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), /^Forks/, "the compartment keeps the focus");
+  const trays = await page.locator("#spot-tray option").allTextContents();
+  assert.deepEqual(trays, ["Tray 1", "Tray 2", "Tray 3", "Tray 4"]);
+  await spotOn(page, "Bottle opener").click();
+  const home = await page.inputValue("#spot-tray");
+  const goal = home === "0" ? "1" : "0";
+  await page.selectOption("#spot-tray", goal);
+  assert.equal(await page.inputValue("#spot-tray"), goal, await said(page));
+  assert.match(await said(page), /^Moved to Tray \d\./);
+  assert.equal(await page.locator("#fit-word").textContent(), "Everything fits");
+  await page.click("#spot-rotate");
+  assert.match(await said(page), /^(?:Rotated\.|No room to turn it here\.)/);
+  await page.keyboard.press("Escape");
+  await page.locator("#plan [data-spot][aria-pressed=true]").focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#spot").isVisible(), false);
+  if (engine) {
+    await settled(page);
+    await assertFilesMatch(page, "trays by hand");
+  }
+
+  // a lock that no longer has its place is a problem that names the way out
+  await spotOn(page, "Spoons").click();
+  if (await page.locator("#spot-lock").textContent() === "Lock") await page.click("#spot-lock");
+  await page.fill("#drawer-width", "250");
+  const stuck = (await page.locator("#fit-problems li").allTextContents()).filter((text) => /locked/.test(text));
+  assert.equal(stuck.length, 1, "one line for all of them");
+  assert.ok(await page.locator("#plan .is-stuck").count() > 0, "the plan shows where it was");
+  const outside = await page.evaluate(() => {
+    const drawer = document.querySelector("#plan .plan-drawer").getBoundingClientRect();
+    return [...document.querySelectorAll("#plan .is-stuck > rect")].map((own) => own.getBoundingClientRect())
+      .filter((own) => own.left < drawer.left - 2 || own.right > drawer.right + 2 || own.width < 12).length;
+  });
+  assert.equal(outside, 0, "it stays in the drawing, large enough to take");
+  await page.locator("#plan .is-stuck").first().click();
+  assert.equal(await said(page), "Does not fit here. Move or unlock it.");
+  await page.click("#layout-reset");
+  assert.equal(await page.locator("#plan .is-stuck").count(), 0);
+
+  // bins move in whole cells
+  await select(page, "hardware");
+  await spotOn(page, "Tape measure").click();
+  assert.equal(await page.locator("#spot-tray-field").isVisible(), false);
+  assert.deepEqual([await page.inputValue("#spot-width"), await page.inputValue("#spot-depth")], ["2", "2"]);
+  await pull(page, await centerOf(spotOn(page, "Pliers")), await centerOf(spotOn(page, "Screwdrivers")));
+  await page.mouse.up();
+  assert.match(await said(page), /^(?:Swapped with Screwdrivers|Moved)\./);
+  await addressIs(page, "layout=grid");
+  await addressIs(page, "v=2");
+  assert.match(await hashOf(page), /&c=1,\d+,\d+,[01],1,\d+,\d+,1&/);
+  if (engine) {
+    await settled(page);
+    await assertFilesMatch(page, "bins by hand");
+  }
+  // the other way to lay out keeps its own changes
+  await page.click('input[name="mode"][value="exact"]');
+  assert.equal(await page.locator("#plan .is-locked").count(), 0);
+  await page.click('input[name="mode"][value="grid"]');
+  assert.ok(await page.locator("#plan .is-locked").count() >= 1);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+for (const viewport of [VIEWPORTS[3], VIEWPORTS[4]]) check(`layout by hand with a finger on ${viewport.name}`, async () => {
+  const { page, errors, close } = await openPage(viewport);
+  await select(page, "kitchen");
+  await page.locator("#plan").evaluate((own) => own.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(200);
+  const client = await page.context().newCDPSession(page);
+  const touch = (type, points) => client.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+  const slide = async (from, to) => {
+    await touch("touchStart", [from]);
+    for (let step = 1; step <= 8; step += 1) {
+      await touch("touchMove", [{ x: from.x + ((to.x - from.x) * step) / 8, y: from.y + ((to.y - from.y) * step) / 8 }]);
+      await page.waitForTimeout(16);
+    }
+    await touch("touchEnd", []);
+    await page.evaluate(async () => {
+      let last = null;
+      for (let calm = 0; calm < 15; calm = scrollY === last ? calm + 1 : 0) {
+        last = scrollY;
+        await new Promise(requestAnimationFrame);
+      }
+    });
+  };
+  const scrolled = () => page.evaluate(() => scrollY);
+  const start = await boxesOnPlan(page, "none");
+  const from = await scrolled();
+  const forks = await centerOf(spotOn(page, "Forks"));
+  await slide(forks, { x: forks.x, y: forks.y - 90 });
+  assert.ok(await scrolled() - from > 40, "a finger on the plan scrolls the page");
+  assert.deepEqual(await boxesOnPlan(page, "none"), start, "and moves no compartment");
+
+  const plan = await page.locator("#plan svg").boundingBox();
+  const own = await centerOf(spotOn(page, "Forks"));
+  await page.touchscreen.tap(own.x, own.y);
+  assert.equal(await page.locator("#spot-name").textContent(), "Forks");
+  assert.deepEqual(await page.locator("#plan svg").boundingBox(), plan, "the tools do not move the plan");
+  const tools = await page.locator("#plan-tools").boundingBox();
+  assert.ok(tools.y >= plan.y + plan.height, "the tools do not cover the plan");
+  const small = await page.locator("#plan-tools :is(button, select, input):visible").evaluateAll((all) =>
+    all.map((each) => each.getBoundingClientRect()).filter((box) => box.height < 44 || box.width < 44).length);
+  assert.equal(small, 0, "small touch targets");
+  const grips = await page.locator("#plan .plan-side .plan-hit, #plan .plan-cut .plan-hit").evaluateAll((all) =>
+    all.map((each) => each.getBoundingClientRect()).filter((box) => Math.max(box.height, box.width) < 43.5 || Math.min(box.height, box.width) < 36).length);
+  assert.equal(grips, 0, "small grips");
+
+  const still = await scrolled();
+  await slide(await centerOf(spotOn(page, "Forks")), await centerOf(spotOn(page, "Spoons")));
+  assert.equal(await scrolled(), still, "the page stays while a finger moves the selected compartment");
+  assert.equal(await said(page), "Swapped with Spoons. Both locked.");
+  await page.locator("#layout-undo").tap();
+  assert.deepEqual(await boxesOnPlan(page, "none"), start);
+  await assertFrame(page, viewport, `by hand on ${viewport.name}`);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+if (SCREENSHOT_DIR) {
+  for (const viewport of [VIEWPORTS[0], { name: "small-desktop", width: 1280, height: 800 }, VIEWPORTS[3], VIEWPORTS[4]]) {
+    for (const colorScheme of ["light", "dark"]) {
+      check(`by hand on ${viewport.name} ${colorScheme}`, async () => {
+        const { page, errors, close } = await openPage(viewport, { colorScheme });
+        const shot = (name, options) => page.screenshot({ path: join(SCREENSHOT_DIR, `by-hand-${viewport.name}-${colorScheme}-${name}.png`), ...options });
+        const show = () => page.locator("#plan-panel").evaluate((own) => own.scrollIntoView({ block: "center" }));
+        await select(page, "kitchen");
+        await show();
+        await shot("1-start");
+        await spotOn(page, "Knives").click();
+        await page.click("#spot-lock");
+        await shot("2-locked");
+        await spotOn(page, "Forks").click();
+        await pull(page, await centerOf(spotOn(page, "Forks")), await centerOf(spotOn(page, "Spoons")));
+        await page.waitForSelector("#plan .plan-goal", { state: "attached" });
+        await shot("3-swap");
+        await page.mouse.up();
+        await shot("4-swapped");
+        const drawer = await page.locator("#plan .plan-drawer").boundingBox();
+        await pull(page, await centerOf(spotOn(page, "Forks")), { x: drawer.x + drawer.width / 2, y: drawer.y - 12 });
+        await page.waitForSelector("#plan .is-refused", { state: "attached" });
+        await shot("5-refused");
+        await page.mouse.up();
+        await spotOn(page, "Teaspoons").click();
+        const side = await centerOf(page.locator('#plan [data-side="right"] .plan-knob'));
+        await pull(page, side, { x: side.x + 16, y: side.y });
+        await shot("6-resize");
+        await page.mouse.up();
+        await page.fill(`#object-${await objectId(page, 6)}-quantity`, "4");
+        await show();
+        await shot("7-one-more-clip");
+        await shot("full", { fullPage: true });
+        await assertFrame(page, viewport, "by hand");
+        if (engine) await settled(page);
+        await page.fill("#drawer-width", "300");
+        await show();
+        await shot("8-stuck");
+        await select(page, "hardware");
+        await spotOn(page, "Screw boxes").click();
+        await page.click("#spot-lock");
+        await show();
+        await shot("9-grid");
+        assert.deepEqual(errors, []);
+        await close();
+      });
+    }
+  }
+}
 
 check("prompt follows the design", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[0]);

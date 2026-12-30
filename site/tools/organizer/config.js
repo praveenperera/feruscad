@@ -1,3 +1,5 @@
+import { noArrangement } from "./arrangement.js";
+
 /** Lengths inside of a config and a plan are whole hundredths of a millimeter, so sums stay exact */
 export const UNITS_PER_MM = 100;
 
@@ -233,6 +235,7 @@ export function formFor(preset, { unit = "mm", bed = START_BED, skipEmpty = true
     skipEmpty,
     bed: { ...bed },
     objects: preset.objects.map((row) => ({ ...row })),
+    arranged: noArrangement(),
   };
 }
 
@@ -345,5 +348,5 @@ export function parseConfig(raw) {
     problems.push(problem("objects", `The list has ${count} objects, ${count - MAX_OBJECTS} more than the limit of ${MAX_OBJECTS}.`));
   }
   if (problems.length > 0) return { ok: false, problems };
-  return { ok: true, config: { unit, drawer, wall, floor, clearance, height, bed, objects, mode, skipEmpty } };
+  return { ok: true, config: { unit, drawer, wall, floor, clearance, height, bed, objects, mode, skipEmpty, arrangement: raw.arranged[mode] } };
 }

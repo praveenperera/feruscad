@@ -1,3 +1,4 @@
+import { isLocked, wantedSpots } from "./arrangement.js";
 import { LIMITS, measure, units } from "./config.js";
 
 /** Free on each side, so the organizer can go into the drawer */
@@ -13,9 +14,9 @@ const SMALLEST_SPARE = units(10);
 const SMALLEST_TRAY = units(40);
 const MOST_SPARES = 40;
 
-const isInside = (a, b) =>
+export const isInside = (a, b) =>
   a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.d <= b.y + b.d;
-const isOver = (a, b) =>
+export const isOver = (a, b) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.d && b.y < a.y + a.d;
 const area = (rect) => rect.w * rect.d;
 const fitsRoom = (rect, room) => rect.w <= room.w && rect.d <= room.d;
@@ -61,9 +62,9 @@ const isLess = (a, b) => {
   return false;
 };
 
-/** Places as many pieces as it can. Each piece has one or more shapes, and takes the best one */
+/** Places as many pieces as it can beside what each room has `taken`. Each piece has one or more shapes, and takes the best one */
 function pack(rooms, pieces, order, score) {
-  const free = rooms.map((room) => [{ x: 0, y: 0, w: room.w, d: room.d }]);
+  const free = rooms.map(({ w, d, taken }) => taken.reduce(takeRoom, [{ x: 0, y: 0, w, d }]));
   const placed = [];
   const left = [];
   for (const piece of pieces.toSorted(order)) {
@@ -120,8 +121,8 @@ function asPiece(object, count, shapes) {
 const pocketOf = (object, clearance) => ({ w: object.length + clearance, d: object.width + clearance });
 
 function pocketTurns(object, clearance) {
-  const pocket = pocketOf(object, clearance);
-  return object.canTurn && pocket.w !== pocket.d ? [pocket, turned(pocket)] : [pocket];
+  const pocket = { ...pocketOf(object, clearance), isTurned: false };
+  return object.canTurn && pocket.w !== pocket.d ? [pocket, { ...turned(pocket), isTurned: true }] : [pocket];
 }
 
 /** Blocks of slots with a divider between them. The sizes include one divider on the far sides */
@@ -133,7 +134,7 @@ function blockShapes(object, count, { wall, clearance }) {
       if (Math.ceil(count / rows) !== cols) continue;
       const w = cols * (pocket.w + wall);
       const d = rows * (pocket.d + wall);
-      shapes.push({ w, d, cols, rows, cell: pocket, waste: cols * rows - count });
+      shapes.push({ w, d, cols, rows, cell: pocket, isTurned: pocket.isTurned, waste: cols * rows - count });
     }
   }
   return shapes.sort((a, b) => a.waste - b.waste);
@@ -169,7 +170,7 @@ function binShapes(object, count, { wall, clearance }, grid) {
         const slots = slotsInBin({ w, d }, pocket, count, wall);
         if (!slots) continue;
         if (shapes.length > 0 && w * d < area(shapes[0])) shapes = [];
-        shapes.push({ w, d, cols: slots.cols, rows: slots.rows, cell: slots.cell, waste: slots.cols * slots.rows - count });
+        shapes.push({ w, d, cols: slots.cols, rows: slots.rows, cell: slots.cell, isTurned: pocket.isTurned, waste: slots.cols * slots.rows - count });
       }
     }
   }
@@ -179,32 +180,102 @@ function binShapes(object, count, { wall, clearance }, grid) {
 const SPLITS = [1, 2, 4, Infinity];
 
 /** Splits the slots of each object into blocks that fit in some room, and more blocks at each level */
-function piecesAt(level, objects, shapesOf, rooms) {
-  return objects.flatMap((object) => {
-    for (let chunks = Math.min(object.quantity, SPLITS[level]); chunks <= object.quantity; chunks += 1) {
-      const made = splitCount(object.quantity, chunks).map((count) =>
+function piecesAt(level, wanted, shapesOf, rooms) {
+  return wanted.flatMap(({ object, quantity }) => {
+    for (let chunks = Math.min(quantity, SPLITS[level]); chunks <= quantity; chunks += 1) {
+      const made = splitCount(quantity, chunks).map((count) =>
         ({ count, shapes: shapesOf(object, count).filter((shape) => rooms.some((room) => fitsRoom(shape, room))) }));
       if (made.some(({ shapes }) => shapes.length === 0)) continue;
       return made.map(({ count, shapes }) => asPiece(object, count, shapes));
     }
     // it has no place of its own size, and stays behind
-    return [{ object, count: object.quantity, shapes: [], size: { area: Infinity, long: Infinity, short: Infinity } }];
+    return [{ object, count: quantity, shapes: [], size: { area: Infinity, long: Infinity, short: Infinity } }];
   });
 }
 
 /** The first way to place everything, or the one that leaves the fewest objects behind */
-function fill(roomSets, objects, shapesOf, options) {
+function fill(roomSets, wanted, shapesOf, options) {
   let best = null;
   for (const set of roomSets) {
     for (let level = 0; level < SPLITS.length; level += 1) {
-      if (level > 0 && !objects.some((object) => object.quantity > SPLITS[level - 1])) break;
-      const packed = bestPack(set.rooms, piecesAt(level, objects, shapesOf, set.rooms), options);
+      if (level > 0 && !wanted.some(({ quantity }) => quantity > SPLITS[level - 1])) break;
+      const packed = bestPack(set.rooms, piecesAt(level, wanted, shapesOf, set.rooms), options);
       if (missing(packed) === 0) return { set, packed };
       if (!best || missing(packed) < missing(best.packed)) best = { set, packed };
     }
   }
   return best;
 }
+
+const allOf = (objects) => objects.map((object) => ({ object, quantity: object.quantity }));
+
+/* ---- the same around the spots of an arrangement.
+ * A space has `rooms`, the `gap` between two boxes, and the shape that an object takes at a spot, which has no
+ * columns if there is none. Its boxes stand where the spots do, and are the inside of a compartment or a whole bin */
+
+function spaceOf(rooms, gap, shapeAt) {
+  const within = (at, box) => ({ at, x: box.x - rooms[at].x, y: box.y - rooms[at].y, w: box.w + gap, d: box.d + gap });
+  return {
+    rooms,
+    gap,
+    within,
+    /** The box as a piece of the one room that holds it, or null */
+    inRoom(box) {
+      const at = rooms.findIndex((room) => isInside({ ...box, w: box.w + gap, d: box.d + gap }, room));
+      return at < 0 ? null : within(at, box);
+    },
+    /** The shape and the box of a spot, never smaller than its object. An object that may not turn lies straight */
+    boxAt(object, spot) {
+      const own = spot.isTurned && !object.canTurn ? { ...spot, isTurned: false, size: spot.size && turned(spot.size) } : spot;
+      const shape = shapeAt(object, own);
+      return { shape, box: { x: spot.x, y: spot.y, w: shape.w - gap, d: shape.d - gap } };
+    },
+  };
+}
+
+/** Puts spots back where they were. A locked one that has no room there any more is a conflict */
+function putBack(spots, objects, space) {
+  const byIndex = new Map(objects.map((object) => [object.index, object]));
+  const placed = [];
+  const conflicts = [];
+  const taken = [];
+  for (const spot of spots) {
+    const object = byIndex.get(spot.object);
+    const { shape, box } = space.boxAt(object, spot);
+    const { count, keeps } = spot;
+    const own = space.inRoom(box);
+    if (own && shape.cols > 0 && !taken.some((other) => other.at === own.at && isOver(other, own))) {
+      placed.push({ ...own, piece: { object, count }, shape, keeps });
+      taken.push(own);
+    } else if (isLocked(spot)) {
+      conflicts.push({ object, count, keeps, isTurned: shape.isTurned, box });
+      taken.push(...space.rooms.map((_, at) => space.within(at, box)));
+    }
+  }
+  return { placed, conflicts, taken };
+}
+
+function fillBeside(spots, objects, space, shapesOf, options) {
+  const { placed, conflicts, taken } = putBack(spots, objects, space);
+  const rooms = space.rooms.map(({ w, d }, at) => ({ w, d, taken: taken.filter((own) => own.at === at) }));
+  const held = countOf([...placed.map(({ piece }) => piece), ...conflicts]);
+  const wanted = objects.map((object) => ({ object, quantity: object.quantity - (held.get(object) ?? 0) })).filter(({ quantity }) => quantity > 0);
+  const { packed } = fill([{ rooms }], wanted, shapesOf, options);
+  return { placed: [...placed, ...packed.placed], left: packed.left, free: packed.free, conflicts };
+}
+
+/** Everything stays where it is while the rest fits beside it. Otherwise only the locked spots stay */
+function fillArranged({ spots }, objects, space, shapesOf, options) {
+  const quantities = new Map(objects.map((object) => [object.index, object.quantity]));
+  const wanted = wantedSpots(spots, (index) => quantities.get(index) ?? 0);
+  const beside = fillBeside(wanted, objects, space, shapesOf, options);
+  if (beside.left.length === 0) return { ...beside, hasMoved: false };
+  const again = fillBeside(wanted.filter(isLocked), objects, space, shapesOf, options);
+  return again.left.length === 0 ? { ...again, hasMoved: true } : { ...beside, hasMoved: false };
+}
+
+/** In the order of the list, so an edit leaves the rest of the .fcad file alone */
+const inOrder = (placed) => placed.toSorted((a, b) => a.piece.object.index - b.piece.object.index || a.at - b.at || a.y - b.y || a.x - b.x);
 
 /* ---- trays that fill the drawer, cut where the bed ends */
 
@@ -264,13 +335,17 @@ function traysOf({ widths, depths }, origin) {
   return trays;
 }
 
-function slotsOf({ shape, piece }, corner, wall) {
+const NOT_KEPT = "nothing";
+
+function slotsOf({ shape, piece, keeps = NOT_KEPT }, corner, wall) {
   return Array.from({ length: shape.cols * shape.rows }, (_, i) => ({
     left: corner.left + (i % shape.cols) * (shape.cell.w + wall),
     front: corner.front + Math.floor(i / shape.cols) * (shape.cell.d + wall),
     width: shape.cell.w,
     depth: shape.cell.d,
     object: i < piece.count ? piece.object : null,
+    isTurned: shape.isTurned,
+    keeps,
   }));
 }
 
@@ -289,6 +364,8 @@ function sparesIn(free, tray, wall) {
       width: room.w - wall,
       depth: room.d - wall,
       object: null,
+      isTurned: false,
+      keeps: NOT_KEPT,
     });
     rooms = takeRoom(rooms, room);
   }
@@ -303,40 +380,187 @@ function bedFor(config) {
   };
 }
 
+const roomOf = (tray, wall) => ({ x: tray.left + wall, y: tray.front + wall, w: tray.width - wall, d: tray.depth - wall, taken: [] });
+const outerRoom = ({ drawer }) => ({ w: drawer.width - 2 * DRAWER_GAP, d: drawer.depth - 2 * DRAWER_GAP });
+
+/** Each compartment on its own, with a wall between two */
+export function traySpace({ wall, clearance }, trays) {
+  const leastFor = (object, isTurned) => (isTurned ? turned(pocketOf(object, clearance)) : pocketOf(object, clearance));
+  const space = spaceOf(trays.map((tray) => roomOf(tray, wall)), wall, (object, { isTurned, size, keeps }) => {
+    const least = leastFor(object, isTurned);
+    const cell = keeps === "size" ? { w: Math.max(size.w, least.w), d: Math.max(size.d, least.d) } : least;
+    return { w: cell.w + wall, d: cell.d + wall, cols: 1, rows: 1, cell, isTurned };
+  });
+  return { ...space, holds: (object, { isTurned, size }) => fitsRoom(leastFor(object, isTurned), size) };
+}
+
+/** The far edges of all but the last side, and back */
+function edgesOf(sides) {
+  let at = DRAWER_GAP;
+  return sides.slice(0, -1).map((side) => {
+    const edge = at + side;
+    at = edge + TRAY_GAP;
+    return edge;
+  });
+}
+
+function sidesOf(edges, total) {
+  const starts = [DRAWER_GAP, ...edges.map((edge) => edge + TRAY_GAP)];
+  return [...edges, total - DRAWER_GAP].map((edge, at) => edge - starts[at]);
+}
+
+const fitsEitherWay = (rect, bed) => fitsRoom(rect, bed) || fitsRoom(turned(rect), bed);
+
+/** The longest side that a tray may have beside `other` */
+const longestBeside = (other, bed) => Math.max(other <= bed.d ? bed.w : 0, other <= bed.w ? bed.d : 0);
+
+/** The trays of an arrangement, or null if the drawer or the printer no longer allows them */
+export function traysAt(cuts, config) {
+  const { drawer } = config;
+  const grid = { widths: sidesOf(cuts.x, drawer.width), depths: sidesOf(cuts.y, drawer.depth) };
+  const bed = bedFor(config);
+  const isLong = (sides) => sides.length === 1 || sides.every((side) => side >= SMALLEST_TRAY);
+  const isSound = isLong(grid.widths) && isLong(grid.depths)
+    && grid.widths.every((w) => grid.depths.every((d) => fitsEitherWay({ w, d }, bed)));
+  return isSound ? grid : null;
+}
+
+/** How far one cut can go: both trays beside it fit the bed, and no locked compartment lies across */
+export function cutRange({ cuts, axis, at, spots }, config) {
+  const { drawer, wall } = config;
+  const bed = bedFor(config);
+  const [total, others, side] = axis === "x"
+    ? [drawer.width, sidesOf(cuts.y, drawer.depth), "w"]
+    : [drawer.depth, sidesOf(cuts.x, drawer.width), "d"];
+  const edges = cuts[axis];
+  const now = edges[at];
+  const start = at === 0 ? DRAWER_GAP : edges[at - 1] + TRAY_GAP;
+  const end = edges[at + 1] ?? total - DRAWER_GAP;
+  const most = Math.min(...others.map((other) => longestBeside(other, bed)));
+  const locked = spots.filter(isLocked);
+  const before = locked.filter((spot) => spot[axis] < now).map((spot) => spot[axis] + spot[side] + wall);
+  const after = locked.filter((spot) => spot[axis] >= now).map((spot) => spot[axis] - wall - TRAY_GAP);
+  return {
+    now,
+    min: Math.min(now, Math.max(start + SMALLEST_TRAY, end - TRAY_GAP - most, ...before)),
+    max: Math.max(now, Math.min(end - TRAY_GAP - SMALLEST_TRAY, start + most, ...after)),
+  };
+}
+
+/** Cuts that leave the locked compartments whole, each as far along as the bed allows. Null if there are none */
+function edgesAround(spans, total, most) {
+  const end = total - DRAWER_GAP;
+  const edges = [];
+  let start = DRAWER_GAP;
+  while (end - start > most) {
+    const isClear = (edge) => spans.every(([from, to]) => to <= edge || from >= edge + TRAY_GAP);
+    const choices = [Math.min(start + most, end - TRAY_GAP - SMALLEST_TRAY), ...spans.map(([from]) => from - TRAY_GAP)];
+    const edge = Math.max(0, ...choices.filter((own) => own >= start + SMALLEST_TRAY && own <= start + most && isClear(own)));
+    if (edge === 0) return null;
+    edges.push(edge);
+    start = edge + TRAY_GAP;
+  }
+  return edges;
+}
+
+/** New trays for an arrangement whose own ones no longer fit, around the locked compartments if there is a way */
+function cutAgain(arrangement, config, objects, needs) {
+  const { drawer, wall } = config;
+  const bed = bedFor(config);
+  const byIndex = new Map(objects.map((object) => [object.index, object]));
+  const boxes = arrangement.spots.filter((spot) => isLocked(spot) && byIndex.has(spot.object))
+    .map((spot) => traySpace(config, []).boxAt(byIndex.get(spot.object), spot).box);
+  const holdsAll = (grid) => {
+    const { inRoom } = traySpace(config, traysOf(grid, DRAWER_GAP));
+    return boxes.every((box) => inRoom(box));
+  };
+  const grids = trayGrids(outerRoom(config), bed, needs);
+  const around = [bed, turned(bed)].flatMap((most) => {
+    const x = edgesAround(boxes.map((box) => [box.x - wall, box.x + box.w + wall]), drawer.width, most.w);
+    const y = edgesAround(boxes.map((box) => [box.y - wall, box.y + box.d + wall]), drawer.depth, most.d);
+    return x && y ? [traysAt({ x, y }, config)].filter(Boolean) : [];
+  });
+  return [...grids, ...around].find(holdsAll) ?? grids[0];
+}
+
 function layOutTrays(config, objects, options) {
-  const { drawer, wall, clearance } = config;
-  const outer = { w: drawer.width - 2 * DRAWER_GAP, d: drawer.depth - 2 * DRAWER_GAP };
+  const { wall, clearance, arrangement } = config;
+  const bed = bedFor(config);
   const needs = objects
     .flatMap((object) => Array(object.quantity).fill(Math.max(object.length, object.width) + clearance + 2 * wall))
     .sort((a, b) => b - a);
-  const sets = trayGrids(outer, bedFor(config), needs).map((grid) => {
+  const shapesOf = (object, count) => blockShapes(object, count, config);
+  const setOf = (grid) => {
     const trays = traysOf(grid, DRAWER_GAP);
-    return { grid, trays, rooms: trays.map((tray) => ({ w: tray.width - wall, d: tray.depth - wall })) };
-  });
-  const { set, packed } = fill(sets, objects, (object, count) => blockShapes(object, count, config), options);
-  const parts = set.trays.map((tray, at) => {
-    const slots = packed.placed.filter((spot) => spot.at === at).flatMap((spot) =>
+    return { grid, trays, rooms: trays.map((tray) => roomOf(tray, wall)) };
+  };
+  const packAll = () => {
+    const { set, packed } = fill(trayGrids(outerRoom(config), bed, needs).map(setOf), allOf(objects), shapesOf, options);
+    return { ...set, ...packed, conflicts: [], hasMoved: false, hasNewCuts: false };
+  };
+  const packBeside = () => {
+    const own = traysAt(arrangement.cuts, config);
+    const set = setOf(own ?? cutAgain(arrangement, config, objects, needs));
+    const made = fillArranged(arrangement, objects, traySpace(config, set.trays), shapesOf, options);
+    return { ...set, ...made, placed: inOrder(made.placed), hasNewCuts: own === null };
+  };
+  const { grid, trays, placed, left, free, ...found } = arrangement ? packBeside() : packAll();
+  const parts = trays.map((tray, at) => {
+    const slots = placed.filter((spot) => spot.at === at).flatMap((spot) =>
       slotsOf(spot, { left: tray.left + wall + spot.x, front: tray.front + wall + spot.y }, wall));
     return {
       ...tray,
-      isTurned: set.grid.isTurned,
-      pockets: [...slots.filter((slot) => slot.object || isUsefulSpare(slot)), ...sparesIn(packed.free[at], tray, wall)],
+      isTurned: grid.isTurned ?? !fitsRoom({ w: tray.width, d: tray.depth }, bed),
+      pockets: [...slots.filter((slot) => slot.object || isUsefulSpare(slot)), ...sparesIn(free[at], tray, wall)],
     };
   });
-  return { parts, left: packed.left, grid: null, split: { across: set.grid.widths.length, back: set.grid.depths.length } };
+  return {
+    ...found,
+    parts,
+    left,
+    grid: null,
+    cuts: { x: edgesOf(grid.widths), y: edgesOf(grid.depths) },
+    split: { across: grid.widths.length, back: grid.depths.length },
+  };
 }
 
 /* ---- bins on the 42 mm grid */
 
-function layOutBins(config, objects, options) {
-  const { drawer, wall } = config;
-  const cells = { w: cellsWithin(drawer.width), d: cellsWithin(drawer.depth) };
+const gridCells = ({ drawer }) => ({ w: cellsWithin(drawer.width), d: cellsWithin(drawer.depth) });
+
+function gridOf(config) {
+  const cells = gridCells(config);
   const bed = bedFor(config);
-  const fitsBed = (bin) => fitsRoom({ w: outerOf(bin.w), d: outerOf(bin.d) }, bed);
-  const grid = { ...cells, canPrint: (bin) => fitsBed(bin) || fitsBed(turned(bin)) };
+  return { ...cells, canPrint: (bin) => fitsEitherWay({ w: outerOf(bin.w), d: outerOf(bin.d) }, bed) };
+}
+
+/** Whole bins in the cells of the drawer. A bin keeps its size as long as its slots fit and none are too many */
+export function binSpace(config) {
+  const { wall, clearance } = config;
+  const grid = gridOf(config);
+  const slotsAt = (object, { isTurned, count, size }) => {
+    const own = pocketOf(object, clearance);
+    const slots = grid.canPrint(size) && slotsInBin(size, isTurned ? turned(own) : own, count, wall);
+    return slots ? { ...size, cols: slots.cols, rows: slots.rows, cell: slots.cell, isTurned } : null;
+  };
+  const space = spaceOf([{ x: 0, y: 0, w: grid.w, d: grid.d, taken: [] }], 0, (object, spot) => {
+    const own = slotsAt(object, spot);
+    if (own && spot.keeps === "size") return own;
+    const shapes = binShapes(object, spot.count, config, grid);
+    const isSame = (shape) => shape.w === spot.size.w && shape.d === spot.size.d;
+    return shapes.find((shape) => isSame(shape) && shape.isTurned === spot.isTurned) ?? shapes.find((shape) => shape.isTurned === spot.isTurned)
+      ?? shapes[0] ?? { ...spot.size, cols: 0, rows: 0, isTurned: spot.isTurned };
+  });
+  return { ...space, holds: (object, spot) => slotsAt(object, spot) !== null };
+}
+
+function layOutBins(config, objects, options) {
+  const { drawer, wall, arrangement } = config;
+  const grid = gridOf(config);
+  const bed = bedFor(config);
   const origin = {
-    left: Math.floor((drawer.width - outerOf(cells.w)) / 2),
-    front: Math.floor((drawer.depth - outerOf(cells.d)) / 2),
+    left: Math.floor((drawer.width - outerOf(grid.w)) / 2),
+    front: Math.floor((drawer.depth - outerOf(grid.d)) / 2),
   };
   const known = new Map();
   const shapesOf = (object, count) => {
@@ -344,8 +568,12 @@ function layOutBins(config, objects, options) {
     if (!known.has(key)) known.set(key, binShapes(object, count, config, grid));
     return known.get(key);
   };
-  const { packed } = fill([{ rooms: [cells] }], objects, shapesOf, options);
-  const parts = packed.placed.toSorted((a, b) => a.y - b.y || a.x - b.x).map((spot, at) => {
+  const packAll = () => {
+    const { packed } = fill([{ rooms: [{ w: grid.w, d: grid.d, taken: [] }] }], allOf(objects), shapesOf, options);
+    return { ...packed, conflicts: [], hasMoved: false };
+  };
+  const { placed, left, conflicts, hasMoved } = arrangement ? fillArranged(arrangement, objects, binSpace(config), shapesOf, options) : packAll();
+  const parts = placed.toSorted((a, b) => a.y - b.y || a.x - b.x).map((spot, at) => {
     const bin = {
       left: origin.left + spot.x * GRID_PITCH,
       front: origin.front + spot.y * GRID_PITCH,
@@ -355,12 +583,12 @@ function layOutBins(config, objects, options) {
     return {
       ...bin,
       name: `bin-${at + 1}`,
-      isTurned: !fitsBed(spot),
-      cells: { across: spot.w, back: spot.d },
+      isTurned: !fitsRoom({ w: bin.width, d: bin.depth }, bed),
+      cells: { x: spot.x, y: spot.y, across: spot.w, back: spot.d },
       pockets: slotsOf(spot, { left: bin.left + wall, front: bin.front + wall }, wall),
     };
   });
-  return { parts, left: packed.left, grid: { ...origin, across: cells.w, back: cells.d }, split: null };
+  return { parts, left, conflicts, hasMoved, hasNewCuts: false, cuts: null, grid: { ...origin, across: grid.w, back: grid.d }, split: null };
 }
 
 /* ---- what does not fit, in words */
@@ -681,13 +909,42 @@ const countOf = (pieces) => {
 const layOut = (config, objects, options) =>
   (config.mode === "grid" ? layOutBins : layOutTrays)(config, objects, options);
 
+/** How much of an arrangement works out: every compartment that an edit moved, and what has no place */
+export function tryLayout(config) {
+  const objects = config.objects.filter((object) => !sizeProblem(object, config));
+  const { parts, cuts, left, conflicts } = layOut(config, objects, {});
+  return { spots: spotsOf({ mode: config.mode, parts, conflicts }), cuts, unplaced: missing({ left }) };
+}
+
+/** Every compartment with an object, or every bin, as a spot of an arrangement with its box and its tray */
+export function spotsOf({ mode, parts, conflicts }) {
+  const placed = parts.flatMap((part) => {
+    const own = part.pockets.filter((pocket) => pocket.object);
+    if (mode === "grid") {
+      const { cells: { x, y, across, back } } = part;
+      const { object, isTurned, keeps } = own[0];
+      return [{ object, count: own.length, x, y, w: across, d: back, isTurned, keeps, hasRoom: true }];
+    }
+    return own.map(({ object, left, front, width, depth, isTurned, keeps }) =>
+      ({ object, count: 1, x: left, y: front, w: width, d: depth, isTurned, keeps, hasRoom: true }));
+  });
+  return [...placed, ...conflicts.map(({ box, ...own }) => ({ ...own, ...box, hasRoom: false }))];
+}
+
+/** A box in the units of a spot, as it lies in the drawer */
+export function boxInDrawer({ grid }, { x, y, w, d }) {
+  return grid
+    ? { left: grid.left + x * GRID_PITCH, front: grid.front + y * GRID_PITCH, width: outerOf(w), depth: outerOf(d) }
+    : { left: x, front: y, width: w, depth: d };
+}
+
 /** How much one side of the drawer has to grow, found by trying it. Null if nothing in reach helps */
 function extraNeeded(config, side) {
   const needed = neededArea(config);
   const fitsWith = (extra) => {
     const drawer = { ...config.drawer, [side]: config.drawer[side] + extra };
     return needed <= drawer.width * drawer.depth
-      && layOut({ ...config, drawer }, config.objects, { isQuick: true }).left.length === 0;
+      && layOut({ ...config, drawer, arrangement: null }, config.objects, { isQuick: true }).left.length === 0;
   };
   let low = 0;
   let high = units(8);
@@ -711,12 +968,32 @@ function neededArea({ objects, clearance, wall }) {
   }, 0);
 }
 
+function lockProblems(config, conflicts) {
+  if (conflicts.length === 0) return [];
+  const { size } = measure(config.unit);
+  const objects = [...new Set(conflicts.map(({ object }) => object))];
+  const names = objects.map((object) => quoted(object.name));
+  const [{ box }] = conflicts;
+  const own = config.mode === "grid" ? `${box.w} × ${box.d} bin` : `${size(box.w, box.d)} compartment`;
+  return [{
+    code: "lock-without-room",
+    objects: objects.map((object) => object.id),
+    message: conflicts.length === 1
+      ? `${names[0]} is locked, but its ${own} no longer fits there. Move it or unlock it.`
+      : `${[names.slice(0, -1).join(", "), names.at(-1)].filter(Boolean).join(" and ")} ${names.length === 1 ? "is" : "are"} locked where there is no longer room. Move or unlock ${names.length === 1 ? "it" : "them"}.`,
+  }];
+}
+
 function overflowProblem(config, left, { isAlone }) {
   const counts = countOf(left);
   const total = config.objects.reduce((sum, object) => sum + object.quantity, 0);
   const behind = [...counts.values()].reduce((sum, count) => sum + count, 0);
   const names = [...counts].map(([object, count]) => `${object.name}${count > 1 ? ` ×${count}` : ""}`).join(", ");
   const start = `${behind} of ${total} ${total === 1 ? "object" : "objects"} did not fit: ${names}.`;
+  const objects = [...counts.keys()].map((object) => object.id);
+  if (config.arrangement && layOut({ ...config, arrangement: null }, config.objects, {}).left.length === 0) {
+    return { code: "overflow", objects, message: `${start} Move or unlock some compartments, or reset the layout.` };
+  }
   const { atLeast, area: areaText } = measure(config.unit);
   const wider = extraNeeded(config, "width");
   const deeper = extraNeeded(config, "depth");
@@ -730,7 +1007,7 @@ function overflowProblem(config, left, { isAlone }) {
   const advice = ways.length > 0
     ? ` A drawer with ${ways.join(" or ")} would ${isAlone ? "hold everything" : "have room for them"}.`
     : " Remove some objects or use a larger drawer.";
-  return { code: "overflow", objects: [...counts.keys()].map((object) => object.id), message: start + short + advice };
+  return { code: "overflow", objects, message: start + short + advice };
 }
 
 /** Square objects clear the rounded corners, and the narrowest compartment keeps a flat side */
@@ -763,7 +1040,10 @@ export function planLayout(config) {
   problems.push(...oversize);
   const isOversize = new Set(oversize.flatMap((own) => own.objects));
   const placeable = isTiny ? [] : config.objects.filter((object) => !isOversize.has(object.id));
-  const layout = placeable.length > 0 ? layOut(config, placeable, {}) : { parts: [], left: [], grid: null, split: null };
+  const layout = placeable.length > 0
+    ? layOut(config, placeable, {})
+    : { parts: [], left: [], conflicts: [], hasMoved: false, hasNewCuts: false, cuts: null, grid: null, split: null };
+  problems.push(...lockProblems(config, layout.conflicts));
   if (layout.left.length > 0) problems.push(overflowProblem({ ...config, objects: placeable }, layout.left, { isAlone: problems.length === 0 }));
 
   const height = trayHeight(config, notes);
@@ -771,6 +1051,8 @@ export function planLayout(config) {
   if (config.mode === "grid") notes.unshift(GRID_NOTE);
   const split = splitNote(config, layout);
   if (split) notes.unshift(split);
+  if (layout.hasNewCuts) notes.push({ code: "new-cuts", message: "The trays have a new split, because the old one does not fit this drawer and printer." });
+  if (layout.hasMoved) notes.push({ code: "moved", message: "Compartments that are not locked moved to make room." });
   const { printed, skipped } = sortOut(layout.parts, config);
   const empty = emptyNote(printed, skipped);
   if (empty) notes.push(empty);
@@ -796,6 +1078,9 @@ export function planLayout(config) {
     parts,
     skipped,
     grid: layout.grid,
+    cuts: layout.cuts,
+    conflicts: layout.conflicts,
+    unplaced: missing(layout),
   };
   return problems.length === 0 ? { fits: true, plan, notes } : { fits: false, plan, notes, problems };
 }

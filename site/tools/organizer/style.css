@@ -64,6 +64,59 @@
 .plan .plan-soft { fill: var(--soft); font-weight: 480; }
 .plan-tag rect { fill: var(--mark); }
 .plan .plan-tag text { fill: var(--on-mark); font-size: 10.5px; font-weight: 680; }
+/* what somebody can take hold of */
+.plan svg { overflow: visible; user-select: none; -webkit-user-select: none; }
+.plan-spot { cursor: grab; outline: none; }
+.plan-spot > rect { fill: transparent; stroke: transparent; stroke-width: 2; }
+.plan-spot.is-locked > rect { stroke: color-mix(in srgb, var(--ink) 72%, transparent); stroke-width: 1.5; }
+.plan-spot.is-stuck > rect { fill: color-mix(in srgb, var(--t-bad) 16%, var(--sheet)); stroke: var(--t-bad); stroke-dasharray: 5 3; }
+@media (hover: hover) { .plan-spot:hover > rect { stroke: color-mix(in srgb, var(--orange) 70%, transparent); stroke-width: 2; } }
+.plan-spot[aria-pressed=true] > rect { stroke: var(--orange); stroke-width: 3; stroke-dasharray: none; }
+.plan-spot:focus-visible > rect { stroke: var(--mark); stroke-width: 4; }
+.plan-lock circle { fill: var(--sheet); stroke: var(--ink); stroke-width: 1; }
+.plan-lock path { fill: none; stroke: var(--ink); stroke-width: 1.4; stroke-linejoin: round; }
+.plan-hit { fill: transparent; }
+.plan-knob { fill: var(--orange); stroke: var(--sheet); stroke-width: 1.5; }
+.plan-side[data-side=left], .plan-side[data-side=right], .plan-cut.is-x { cursor: ew-resize; }
+.plan-side[data-side=front], .plan-side[data-side=back], .plan-cut.is-y { cursor: ns-resize; }
+.plan-cut { outline: none; }
+.plan-cut .plan-knob { fill: var(--mark); }
+.plan-cut:is(:hover, :focus-visible) .plan-knob { stroke: var(--ink); stroke-width: 2; }
+.plan-live { pointer-events: none; }
+.plan-goal { fill: color-mix(in srgb, var(--orange) 24%, var(--sheet)); stroke: var(--orange); stroke-width: 2.5; }
+.plan-other { fill: color-mix(in srgb, var(--tint) 26%, var(--sheet)); stroke: color-mix(in srgb, var(--tint) 80%, var(--ink)); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.plan-held { fill: color-mix(in srgb, var(--sheet) 55%, transparent); stroke: var(--ink); stroke-width: 1.5; }
+.plan-held.is-refused { fill: color-mix(in srgb, var(--t-bad) 22%, transparent); stroke: var(--t-bad); }
+.plan-edge { stroke: var(--orange); stroke-width: 3; }
+.plan[data-drag] :is(.plan-side, .plan-cut) { visibility: hidden; }
+.plan[data-drag=moving], .plan[data-drag=moving] * { cursor: grabbing; }
+.plan[data-drag=refused], .plan[data-drag=refused] * { cursor: not-allowed; }
+
+.org-plan { overflow: clip; }
+.plan-tools { display: grid; gap: var(--space-12); margin-top: var(--space-8); }
+.plan-hint { margin: 0; font-size: var(--text-s); line-height: 1.4; color: var(--soft); }
+#spot-status { min-height: 1.4em; }
+#spot-status:empty:has(~ #spot[hidden]) { position: absolute; }
+#spot-status:not(:empty) + #spot-hint { display: none; }
+.spot { display: grid; gap: var(--space-8); }
+.spot-head { display: flex; align-items: center; gap: var(--space-8); min-width: 0; font-size: var(--text-m); }
+.spot-head b {
+  flex: none; display: grid; place-items: center; width: 1.25rem; height: 1.25rem; border-radius: var(--radius-s); font: 600 var(--text-xs)/1 var(--mono);
+  background: color-mix(in srgb, var(--tint) 30%, var(--sheet)); border: 1px solid color-mix(in srgb, var(--tint) 75%, var(--ink));
+}
+.spot-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 620; }
+.spot-row { display: flex; gap: var(--space-8); }
+.spot-row .wb-btn { flex: 1 1 auto; padding-inline: var(--space-8); }
+.spot-sizes { display: grid; gap: var(--space-8); }
+.spot-size, .spot-tray { display: grid; grid-template-columns: 4.75rem minmax(0, 1fr); align-items: center; gap: var(--space-8); font-size: var(--text-s); font-weight: 560; color: var(--soft); }
+.spot-step { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr) 2.25rem; border: 1px solid var(--bar); border-radius: var(--radius-m); background: var(--ground); }
+.spot-step button { font: 500 var(--text-l)/1 var(--mono); color: var(--ink); }
+.spot-step button:hover:not(:disabled) { color: var(--mark); }
+.spot-step button:disabled { opacity: .4; cursor: not-allowed; }
+.gen .spot-step input { min-height: 32px; padding: 0 var(--space-4); border: solid var(--line); border-width: 0 1px; border-radius: 0; background: none; text-align: center; }
+.gen .spot-tray select { min-height: 34px; }
+.spot[hidden], .spot-row[hidden], .spot-sizes[hidden], .spot-tray[hidden] { display: none; }
+
 .plan-legend { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-16); margin: var(--space-12) 0 0; padding: 0; font-size: var(--text-s); line-height: 1.35; }
 .plan-legend li { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
 .plan-legend b { flex: none; width: 1.25rem; height: 1.25rem; }
@@ -89,13 +142,21 @@
 }
 @media (min-width: 78rem) {
   .gen-views { --panel: clamp(24rem, 56vh, 34rem); }
-  .org-plan { display: grid; grid-template-columns: minmax(0, 1fr) 14.5rem; grid-template-rows: minmax(0, auto) 1fr; gap: 0 var(--space-16); }
-  .plan { display: grid; align-items: center; grid-row: 1 / 3; min-height: 0; }
-  .plan-legend { flex-direction: column; flex-wrap: nowrap; gap: var(--space-8); margin: 0; padding-top: 1.2rem; overflow: auto; scrollbar-width: thin; }
+  .org-plan { display: grid; grid-template-columns: minmax(0, 1fr) 14.5rem; grid-template-rows: auto minmax(0, 1fr) auto; gap: 0 var(--space-16); }
+  .plan { display: grid; align-items: center; grid-row: 1 / 4; min-height: 0; }
+  .plan-tools { margin: 1.2rem 0 var(--space-12); padding-bottom: var(--space-12); border-bottom: 1px solid var(--line); }
+  .plan-legend { flex-direction: column; flex-wrap: nowrap; gap: var(--space-8); margin: 0; padding-bottom: 1.75rem; overflow: auto; scrollbar-width: thin; mask-image: linear-gradient(to top, transparent, #000 1.75rem); }
   .plan-legend li { display: grid; grid-template-columns: auto minmax(0, max-content) 1fr auto; }
   .plan-legend span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+@media (max-width: 77.99rem) { .spot-sizes { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-16); } }
 @media (max-width: 49rem) {
+  .plan-tools :is(.wb-btn, .spot-step button) { min-height: 44px; }
+  .spot-sizes { gap: var(--space-12); }
+  .spot-size { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .spot-step { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  .gen .spot-step input { min-height: 44px; }
+  .gen .spot-tray select { min-height: 44px; }
   .org-row .gen-segments { width: 13rem; }
   .org-printer .gen-choice { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); }
   .org-printer .org-bed { display: flex; align-items: center; justify-content: space-between; }

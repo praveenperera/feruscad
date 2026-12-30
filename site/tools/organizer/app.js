@@ -1,8 +1,11 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
 import { copyOnPress } from "../copy.js";
 import { connectDock } from "../dock.js";
+import { emptyHistory, historyWithout, remember, stepBack, stepForward, withoutObject } from "./arrangement.js";
 import { readChecks } from "./checks.js";
 import { BEDS, CUSTOM_BED_ID, MAX_NAME_LENGTH, MAX_ROWS, PRESETS, entryText, formFor, inUnit, measure, mm, newObject, parseConfig, units } from "./config.js";
+import { createEditor } from "./editor.js";
+import { boardOf, cutsOn, rangeOfCut, simplest } from "./edits.js";
 import { fcadSource } from "./fcad.js";
 import { planLayout } from "./layout.js";
 import { drawLegend, drawPlan, marginText, tintOf } from "./plan.js";
@@ -32,6 +35,8 @@ const withId = (row) => ({ ...row, id: nextObjectId++ });
 const withIds = (own) => ({ ...own, objects: own.objects.map(withId) });
 
 let form = withIds(formFor(PRESETS[0]));
+/** The layouts by hand before and after the one on screen */
+let histories = { exact: emptyHistory(), grid: emptyHistory() };
 
 function setPath(path, value) {
   const [group, key] = path.split(".");
@@ -129,6 +134,10 @@ function objectRow(row, index) {
   remove.addEventListener("click", () => {
     const at = form.objects.indexOf(row);
     form.objects.splice(at, 1);
+    for (const mode of Object.keys(histories)) {
+      form.arranged[mode] = withoutObject(form.arranged[mode], at);
+      histories[mode] = historyWithout(histories[mode], at);
+    }
     drawObjects();
     edited();
     const next = byId("objects").children[Math.min(at, form.objects.length - 1)];
@@ -198,6 +207,7 @@ function drawStart() {
 function replaceForm(next) {
   if (presetOf(form) === null && encodeForm(form) !== encodeForm(next)) replaced = form;
   form = withIds(next);
+  histories = { exact: emptyHistory(), grid: emptyHistory() };
   drawForm();
 }
 
@@ -242,6 +252,8 @@ let build = { kind: "blocked" };
 let checked = null;
 /** The layout of the form, or null while `inputProblems` has a reason why there is none */
 let layout = null;
+/** The same layout as something to edit by hand, or null while there is none */
+let board = null;
 let inputProblems = [];
 let request = 0;
 let buildTimer = null;
@@ -462,8 +474,43 @@ function planRoom() {
 function drawPlanView() {
   if (!layout) return;
   const room = planRoom();
-  if (room.width > 0) drawPlan(byId("plan"), layout.plan, room);
+  if (room.width <= 0) return;
+  const cuts = cutsOn(board).map((cut) => ({ ...cut, range: rangeOfCut(board, cut) }));
+  editor.show(board, drawPlan(byId("plan"), layout.plan, room, { spots: board.spots, selected: editor.selectedOn(board), cuts }));
 }
+
+/* ---- the layout by hand */
+
+function drawSteps() {
+  const { past, future } = histories[form.mode];
+  const isByHand = form.arranged[form.mode] !== null;
+  byId("layout-steps").hidden = !isByHand && past.length === 0 && future.length === 0;
+  byId("layout-undo").disabled = past.length === 0;
+  byId("layout-redo").disabled = future.length === 0;
+  byId("layout-reset").disabled = !isByHand;
+}
+
+function showArrangement(arrangement, history) {
+  form.arranged = { ...form.arranged, [form.mode]: arrangement };
+  histories[form.mode] = history;
+  edited();
+}
+
+function arrange(arrangement) {
+  const now = form.arranged[form.mode];
+  showArrangement(arrangement && simplest(board.config, arrangement), remember(histories[form.mode], now));
+}
+
+function takeStep(step, words) {
+  const taken = step(histories[form.mode], form.arranged[form.mode]);
+  if (!taken) return;
+  showArrangement(taken.arrangement, taken.history);
+  editor.say(words);
+}
+const undoLayout = () => takeStep(stepBack, "Undone.");
+const redoLayout = () => takeStep(stepForward, "Redone.");
+
+const editor = createEditor({ onChange: arrange, redraw: drawPlanView });
 
 function drawChecks() {
   const host = byId("checks");
@@ -564,12 +611,15 @@ function drawPrompt() {
 function update() {
   const parsed = parseConfig(form);
   layout = parsed.ok ? planLayout(parsed.config) : null;
+  board = layout && boardOf(parsed.config, layout.plan);
   inputProblems = parsed.ok ? [] : parsed.problems.map((own) => own.message);
   const bad = new Set(parsed.ok ? [] : parsed.problems.flatMap((own) => own.field ?? []));
   for (const input of document.querySelectorAll("#controls input[id]")) {
     if (bad.has(input.id)) input.setAttribute("aria-invalid", "true");
     else input.removeAttribute("aria-invalid");
   }
+  drawSteps();
+  if (!board) editor.hide();
   if (layout) {
     drawPlanView();
     drawLegend(byId("legend"), layout.plan, parsed.config.objects);
@@ -688,6 +738,23 @@ for (const id of ["get-3mf", "get-fcad"]) {
 }
 
 byId("retry").addEventListener("click", startBuild);
+
+byId("layout-undo").addEventListener("click", undoLayout);
+byId("layout-redo").addEventListener("click", redoLayout);
+byId("layout-reset").addEventListener("click", () => {
+  arrange(null);
+  editor.say("Everything is packed again, and nothing is locked.");
+});
+addEventListener("keydown", (event) => {
+  // a field has its own undo for what somebody typed
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.closest?.("input:not([type=checkbox], [type=radio]), select")) return;
+  const key = event.key.toLowerCase();
+  const isRedo = (key === "z" && event.shiftKey) || (key === "y" && event.ctrlKey);
+  if (!isRedo && key !== "z") return;
+  event.preventDefault();
+  if (isRedo) redoLayout();
+  else undoLayout();
+});
 
 copyOnPress(byId("copy-code"), byId("code"));
 copyOnPress(byId("copy-prompt"), byId("prompt"));
