@@ -240,8 +240,10 @@ fn capture_scope(
             .filter(|(owner, _)| state.scope.retains_loss(owner))
             .map(|(_, note)| note)
             .collect();
-        let mut model =
-            ParametricModel::new(name, state.parts).map_err(|e| Error::Model(e, notes.clone()))?;
+        let mut model = ParametricModel::new(name, state.parts).map_err(|e| {
+            let losses = notes.iter().filter(|note| note.outcome.is_loss());
+            Error::Model(e, losses.cloned().collect())
+        })?;
         for note in notes {
             model = model.with_note(note).map_err(|e| Error::Model(e, vec![]))?;
         }
