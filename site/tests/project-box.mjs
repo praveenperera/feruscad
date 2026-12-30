@@ -17,6 +17,7 @@ import {
   mm, newForm, parseConfig, units, withNewOpening, withOpeningChoice, withOpeningText, withPreset, withText, withUnit, withoutOpening,
 } from "../tools/project-box/config.js";
 import { fcadSource } from "../tools/project-box/fcad.js";
+import { boxPrompt, unfinishedPrompt } from "../tools/project-box/prompt.js";
 
 const SITE_DIR = resolve("site");
 const PAGE = "/tools/project-box/";
@@ -193,6 +194,20 @@ passed("mounts, lid screws and tabs");
 
 /* ---- the program */
 
+function zipEntry(bytes, entry) {
+  const folder = mkdtempSync(join(tmpdir(), "project-box-"));
+  try {
+    const file = join(folder, "model.3mf");
+    writeFileSync(file, bytes);
+    execFileSync("unzip", ["-tq", file]);
+    return execFileSync("unzip", ["-p", file, entry], { encoding: "utf8", maxBuffer: 1 << 28 });
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+const modelOf = (threemf) => zipEntry(threemf, "3D/3dmodel.model");
+const platesOf = (threemf) => (zipEntry(threemf, "Metadata/model_settings.config").match(/<plate>/g) ?? []).length;
+
 const engine = hasEngine ? await loadModelWasm(gunzipSync(readFileSync(ENGINE))) : null;
 
 function tryBuild(plan) {
@@ -228,7 +243,7 @@ function assertCleanBuild(plan, label) {
   assert.equal(units(Number(asked)), plan.fit.gap, label);
   assert.ok(Math.abs(units(Number(measured)) - plan.fit.gap) <= 2, `${label}: ${facts}`);
   assert.ok(facts.includes("Box and lid print without supports"), label);
-  assert.ok(threemfBytes.length > 1000, label);
+  assert.equal(platesOf(threemfBytes), plan.isSideBySide ? 1 : 2, `${label}: plates`);
   return facts;
 }
 
@@ -281,6 +296,19 @@ if (engine && runs("model")) {
   const held = assertCleanBuild(planOf({ ...newForm(), mount: "supports" }), "supports");
   assert.ok(held.includes("Board supports: 3 mm under each corner, held down by the lid"), String(held));
 
+  const TWO_PLATES = "The box and lid do not fit side by side on the bed. The .3mf puts them on two plates.";
+  const small = (lengths, own = {}) => planOf(typed({ ...newForm(), bed: "180", ...own }, lengths));
+  for (const [label, plan, notes] of [
+    ["a lid that takes a quarter turn", small({ boardWidth: 82, holeY: 74 }, { tabs: "two" }), []],
+    ["the largest pair", small({ boardWidth: 87.4, holeY: 79 }, { tabs: "two" }), []],
+    ["just too large a pair", small({ boardWidth: 87.5, holeY: 79 }, { tabs: "two" }), [TWO_PLATES]],
+    ["two large squares", small({ boardLength: 100, boardWidth: 100, holeX: 92, holeY: 92 }), [TWO_PLATES]],
+  ]) {
+    assert.deepEqual(plan.notes, notes, label);
+    assertCleanBuild(plan, label);
+  }
+  passed("notes about plates match the .3mf");
+
   const counts = { fits: 0, refused: 0 };
   for (let seed = 1; seed <= 110; seed += 1) {
     const random = randomFrom(seed);
@@ -318,7 +346,60 @@ if (engine && runs("model")) {
   passed(`made-up boxes: ${counts.fits} built, ${counts.refused} refused by the page and by the file`);
 }
 
+const blockOf = (prompt, language) => new RegExp(`^\`\`\`${language}\\n([^]*?)\\n\`\`\`$`, "m").exec(prompt)?.[1] ?? null;
+const commandsOf = (prompt) => prompt.match(/feruscad (?:check|test|look|export) [^"]*/g);
+
+/** Boxes whose parts share a plate of the usual bed. The small one needs two plates */
+const promptSamples = ["256", "180"].map((bed) => {
+  const form = typed({ ...newForm(), bed }, { boardLength: 100, boardWidth: 100, holeX: 92, holeY: 92 });
+  const plan = planOf(form);
+  const refused = typed(form, { holeX: 99 });
+  return {
+    bed: Number(bed), plates: bed === "256" ? 1 : 2, plan,
+    prompts: [
+      { kind: "box", text: boxPrompt(plan, fcadSource(plan), "box"), source: fcadSource(plan) },
+      { kind: "unfinished", text: unfinishedPrompt(refused, messagesOf(refused), "box"), source: readFileSync(join(SITE_DIR, "tools", "project-box", "starter.fcad"), "utf8") },
+    ],
+  };
+});
+for (const { bed, prompts } of promptSamples) {
+  for (const { kind, text: prompt } of prompts) {
+    const label = `${kind} prompt for ${bed} mm`;
+    const commands = commandsOf(prompt);
+    assert.deepEqual(commands.map((own) => own.split(" ")[1]), ["check", "test", "look", "export"], label);
+    if (bed === 256) {
+      assert.doesNotMatch(prompt, /--printer|kit-printer/, label);
+      continue;
+    }
+    assert.ok(commands.every((own) => own.includes("box.fcad --printer box-printer.json")), `${label}: ${commands}`);
+    assert.deepEqual(JSON.parse(blockOf(prompt, "json")), { format: "kit-printer", version: 1, name: "180 mm printer", bed_mm: { width: 180, depth: 180, height: 180 } }, label);
+  }
+}
+passed("prompts for both printer beds");
+
 if (process.env.FERUSCAD_BIN && runs("model")) {
+  for (const { bed, plates, prompts } of promptSamples) {
+    for (const { kind, text: prompt, source } of prompts) {
+      const label = `${kind} prompt for ${bed} mm`;
+      const folder = mkdtempSync(join(tmpdir(), "project-box-prompt-"));
+      try {
+        const [fcad, printer] = [blockOf(prompt, "fcad"), blockOf(prompt, "json")];
+        assert.equal(fcad === null, kind === "unfinished", label);
+        writeFileSync(join(folder, "box.fcad"), fcad === null ? source : `${fcad}\n`);
+        if (printer) writeFileSync(join(folder, "box-printer.json"), printer);
+        for (const command of commandsOf(prompt)) {
+          const answer = execFileSync(process.env.FERUSCAD_BIN, command.split(" ").slice(1), { cwd: folder, encoding: "utf8", stdio: "pipe" });
+          if (printer) assert.match(answer, /^printer "180 mm printer" from box-printer\.json/, `${label}: ${command}`);
+        }
+        assertStep(readFileSync(join(folder, "box.step")), label);
+        assert.equal(platesOf(readFileSync(join(folder, "out", "box", "box.3mf"))), kind === "box" ? plates : 1, `${label}: plates`);
+      } finally {
+        rmSync(folder, { recursive: true });
+      }
+    }
+  }
+  passed("command line: every command of the prompts");
+
   const run = (...args) => execFileSync(process.env.FERUSCAD_BIN, args, { encoding: "utf8" });
   const folder = mkdtempSync(join(tmpdir(), "project-box-"));
   try {
@@ -450,18 +531,6 @@ async function assertDownloads(page, isEnabled, label) {
 async function download(page, id) {
   const [file] = await Promise.all([page.waitForEvent("download"), page.click(`#${id}`)]);
   return { name: file.suggestedFilename(), bytes: readFileSync(await file.path()) };
-}
-
-function modelOf(threemf) {
-  const folder = mkdtempSync(join(tmpdir(), "project-box-"));
-  try {
-    const file = join(folder, "model.3mf");
-    writeFileSync(file, threemf);
-    execFileSync("unzip", ["-tq", file]);
-    return execFileSync("unzip", ["-p", file, "3D/3dmodel.model"], { encoding: "utf8", maxBuffer: 1 << 28 });
-  } finally {
-    rmSync(folder, { recursive: true });
-  }
 }
 
 /** The files on offer are the ones of the sizes and the code on screen */
@@ -812,6 +881,71 @@ check("openings", async () => {
   await close();
 });
 
+check("side openings in the section", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  const cut = page.locator("#diagram [data-view=section] [data-part=opening][data-wall=left] rect");
+  const above = page.locator("#diagram [data-view=top] [data-part=opening][data-wall=left]");
+  const heightOf = async () => Number(await cut.getAttribute("height"));
+  await page.click("#add-opening");
+  assert.equal(await cut.count(), 1, "a slot in the middle of the wall");
+  for (const [at, count] of [[10, 0], [-10, 0], [6.5, 0], [6.4, 1], [-6.4, 1]]) {
+    await fillOpening(page, "at", at);
+    assert.deepEqual(await texts(page, "#fit-problems li"), [], `at ${at}`);
+    assert.equal(await cut.count(), count, `a 13 mm slot at ${at} in the section`);
+    assert.equal(await above.count(), 1, `a 13 mm slot at ${at} from above`);
+  }
+  await pickOpening(page, "shape", "round");
+  await fillOpening(page, "diameter", 10);
+  await fillOpening(page, "at", 0);
+  const whole = await heightOf();
+  await fillOpening(page, "at", 3);
+  assert.ok(Math.abs(await heightOf() / whole - 0.8) < 0.01, "the cut beside the middle of a round hole is shorter");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("two problems of one field", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[2]);
+  await page.click('#presets button[value="pi-pico"]');
+  await openOpening(page);
+  await pickOpening(page, "shape", "round");
+  await fillOpening(page, "diameter", 40);
+  const expected = [
+    "The opening is 40 mm wide. The front wall has room for 17.8 mm between its corners.",
+    "The opening is 40 mm high. There is room for 13 mm between the floor and the lid lip.",
+  ];
+  const nearField = page.locator(".pb-opening[open] .gen-fields ~ .pb-error");
+  assert.deepEqual(await texts(page, "#fit-problems li"), expected);
+  assert.deepEqual(await nearField.allTextContents(), expected);
+  assert.deepEqual(await nearField.evaluateAll((all) => all.map((own) => own.checkVisibility())), [true, true]);
+  const described = () => page.locator('.pb-opening[open] input[id$="-diameter"]').evaluate((own) =>
+    (own.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => [document.querySelectorAll(`[id="${id}"]`).length, document.getElementById(id)?.textContent]));
+  assert.deepEqual(await described(), expected.map((message) => [1, message]));
+  await fillOpening(page, "diameter", 15);
+  assert.deepEqual(await described(), [[1, expected[1].replace("40 mm high", "15 mm high")]]);
+  await fillOpening(page, "diameter", 6);
+  assert.deepEqual(await described(), []);
+  assert.equal(await nearField.count(), 0);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+if (engine) check("checks of a size outside the source", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  await settled(page);
+  await page.click("#checks-tab");
+  const source = await page.locator("#code").textContent();
+  assert.match(await page.locator("#checks").textContent(), /Screw length: up to 5\.6 mm through a 1\.6 mm board/);
+  await page.fill("#boardThickness", "0.6");
+  assert.equal(await page.locator("#results").getAttribute("data-build"), "ready", "nothing to build again");
+  assert.equal(await page.locator("#code").textContent(), source);
+  const checks = await page.locator("#checks").textContent();
+  assert.match(checks, /Screw length: up to 4\.6 mm through a 0\.6 mm board/);
+  assert.doesNotMatch(checks, /5\.6 mm/);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
 check("mounts, lid and tabs", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[0]);
   const isShown = (id) => page.locator(`#${id}`).isVisible();
@@ -880,6 +1014,12 @@ check("live prompt", async () => {
   const spare = await page.locator("#prompt").evaluate((node) => [node.scrollWidth - node.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth]);
   assert.deepEqual(spare, [0, 0], "the prompt wraps");
   await shoot(page, "phone-light-prompt", { fullPage: true });
+
+  await pick(page, "bed", "180");
+  const small = await promptOf(page);
+  assert.ok(small.includes("- Printer bed: 180 × 180 mm") && small.includes('feruscad export project-box-90x50mm.fcad --printer project-box-90x50mm-printer.json'), small);
+  await pick(page, "bed", "256");
+  assert.equal(await promptOf(page), own);
 
   await page.fill("#holeX", "95");
   const blocked = await promptOf(page);

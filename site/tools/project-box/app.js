@@ -278,6 +278,8 @@ function startBuild() {
   const bedKey = bedMm.join(",");
   drawCode(source);
   if (checked?.source === source && checked?.bedKey === bedKey) {
+    // sizes that only the checks name, such as the board thickness, are not always in the source
+    checked = { ...checked, plan: own };
     build = { kind: "ready" };
     drawBuild();
     drawChecks();
@@ -428,12 +430,17 @@ function drawFieldProblems(problems) {
     input.removeAttribute("aria-invalid");
     input.removeAttribute("aria-describedby");
   }
-  for (const { fields, message } of problems) {
-    const id = `problem-${fields[0]}`;
-    if (!byId(id)) byId(fields[0]).closest(".gen-fields").after(Object.assign(document.createElement("p"), { className: "pb-error", id, textContent: message }));
-    for (const key of fields) {
-      byId(key).setAttribute("aria-invalid", "true");
-      byId(key).setAttribute("aria-describedby", id);
+  const counts = new Map();
+  for (const { fields: [first, ...others], message } of problems) {
+    const count = (counts.get(first) ?? 0) + 1;
+    counts.set(first, count);
+    const id = count === 1 ? `problem-${first}` : `problem-${first}-${count}`;
+    let last = byId(first).closest(".gen-fields");
+    while (last.nextElementSibling?.matches(".pb-error")) last = last.nextElementSibling;
+    last.after(Object.assign(document.createElement("p"), { className: "pb-error", id, textContent: message }));
+    for (const input of [first, ...others].map(byId)) {
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), id].filter(Boolean).join(" "));
     }
   }
 }

@@ -276,6 +276,12 @@ function bedProblems(footprint, outside, bed, text) {
   }];
 }
 
+/**
+ * Whether the box and the lid share a plate, when each may take a quarter turn like in the exporter.
+ * Both fit the bed alone, so their long sides may lie side by side and only the short ones add up
+ */
+const fitsOnePlate = (box, lid, bed) => Math.min(box.x, box.y) + BETWEEN_PARTS + Math.min(lid.x, lid.y) <= bed;
+
 function openingNotes(openings, text) {
   const wide = openings.filter((own) => own.shape === "slot" && own.width > MOST_BRIDGE);
   const round = openings.filter((own) => own.shape === "round" && own.diameter > MOST_ROUND_ROOF);
@@ -321,7 +327,7 @@ export function planBox(config, text) {
     ...tabProblems(tabs, corner, outside, text),
     ...bedProblems(footprint, outside, bed, text),
   ];
-  const isSideBySide = Math.min(2 * outside.y, footprint.x + outside.x) + BETWEEN_PARTS <= bed;
+  const isSideBySide = fitsOnePlate(footprint, outside, bed);
   const notes = problems.length > 0 ? [] : [
     ...(corner < config.corner ? [`Corner radius reduced from ${text(config.corner)} to ${text(corner)} to clear the board and standoffs.`] : []),
     ...(clearance > config.clearance ? [`Side clearance raised from ${text(config.clearance)} to ${text(clearance)} to make room for the lid screws.`] : []),

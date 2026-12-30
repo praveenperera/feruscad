@@ -45,6 +45,8 @@ function planLines(plan) {
   ];
 }
 
+const bedOf = (form) => BEDS.find((own) => own.id === form.bed).side;
+
 /** The same from the form alone, for sizes that the page refused */
 function formLines(form) {
   const { lengths } = form;
@@ -54,7 +56,7 @@ function formLines(form) {
   const mount = form.mount === "supports"
     ? `corner supports without holes, ${all("mountHeight", "grip")}`
     : `four standoffs, ${all(...holes, "mountHeight")}, ${screw} screws`;
-  const bed = BEDS.find((own) => own.id === form.bed).side;
+  const bed = bedOf(form);
   return [
     `Board: ${all("boardLength", "boardWidth", "boardThickness", "clearance", "headroom")}.`,
     `Mount: ${form.hasMount ? mount : "none, the board lies on the floor"}.`,
@@ -73,14 +75,29 @@ function formLines(form) {
 
 const list = (lines) => lines.map((line) => `- ${line}`).join("\n");
 
-function steps({ save, about, name }) {
+/** The bed that the command takes when it gets no printer profile */
+const USUAL_BED = 256;
+
+/** The profile of a printer with another bed, and the option that names it. Without them the checks and the plates are for the usual one */
+function printerFor(side, name) {
+  if (side === USUAL_BED) return { step: "", option: "" };
+  const file = `${name}-printer.json`;
+  const profile = JSON.stringify({ format: "kit-printer", version: 1, name: `${side} mm printer`, bed_mm: { width: side, depth: side, height: side } }, null, 2);
+  return {
+    step: `\nSave my printer as ${file} in the same folder. Every command below needs it, so that the checks and the plates match my bed:\n\`\`\`json\n${profile}\n\`\`\``,
+    option: ` --printer ${file}`,
+  };
+}
+
+function steps({ save, about, name, bed }) {
+  const { step, option } = printerFor(bed, name);
   return `Steps:
 1. Read this skill and follow it: ${SKILL}
 If the feruscad command is missing, ask me before you install it.
 2. ${save}
-${about}
-3. Run "feruscad check ${name}.fcad", update any size tests in the file to match my request, and run "feruscad test ${name}.fcad". Fix every error, and fix or explain every warning. Then run "feruscad look ${name}.fcad" and check the picture against my request.
-4. Run "feruscad export ${name}.fcad --step ${name}.step". Give me the edited .fcad file, the printable .3mf file and the .step file, with the final sizes and anything you assumed.`;
+${about}${step}
+3. Run "feruscad check ${name}.fcad${option}", update any size tests in the file to match my request, and run "feruscad test ${name}.fcad${option}". Fix every error, and fix or explain every warning. Then run "feruscad look ${name}.fcad${option}" and check the picture against my request.
+4. Run "feruscad export ${name}.fcad${option} --step ${name}.step". Give me the edited .fcad file, the printable .3mf file and the .step file, with the final sizes and anything you assumed.`;
 }
 
 /** The prompt for a box that the page can build, with its source */
@@ -97,6 +114,7 @@ ${steps({
     save: `Save the current model below as ${name}.fcad and edit it:`,
     about: `\`\`\`fcad\n${source.trimEnd()}\n\`\`\`\nIt already has every size above. Keep everything my request does not change.`,
     name,
+    bed: Number(mm(plan.bed)),
   })}`;
 }
 
@@ -117,5 +135,6 @@ ${steps({
     save: `Download this working model, save it as ${name}.fcad and edit it: ${STARTER}`,
     about: "It is a box with a lid for a 70 × 50 mm board, with standoffs, a cable notch and vents. Change it to match my box.",
     name,
+    bed: bedOf(form),
   })}`;
 }

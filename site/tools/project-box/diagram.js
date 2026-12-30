@@ -199,15 +199,27 @@ function levels({ outside, lip, headroom, boardAt, mount, wall }, isNarrow) {
 
 const levelWidth = ({ name, length }, text) => widthOf(name, NAME_FONT) + LEVEL_SPACE + widthOf(text(length), SIZE_FONT);
 
+/** The part of a side wall opening that the cut through the middle meets, or null when it passes beside */
+function cutThrough({ shape, at, width, low, high }) {
+  const [beside, half] = [Math.abs(at), width / 2];
+  if (beside >= half) return null;
+  if (shape !== "round") return { low, high };
+  const [middle, reach] = [(low + high) / 2, Math.sqrt(half ** 2 - beside ** 2)];
+  return { low: Math.max(low, middle - reach), high: Math.min(high, middle + reach) };
+}
+
 /** The openings of the front and the back wall as dashed outlines, the ones of the side walls where the cut meets them */
 function sectionOpenings({ openings, outside, room }, { across, up, scale, block }) {
   const group = svg("g", {});
-  for (const { shape, wall, at, width, low, high, isRefused } of openings) {
+  for (const opening of openings) {
+    const { shape, wall, at, width, low, high, isRefused } = opening;
     const { along, side } = WALLS.find((own) => own.id === wall);
     const own = svg("g", { "data-part": "opening", "data-wall": wall, "data-refused": String(isRefused) });
     if (along === "y") {
+      const cut = cutThrough(opening);
+      if (!cut) continue;
       const [inner, outer] = [side * room.x / 2, side * outside.x / 2];
-      own.append(block(Math.min(inner, outer), Math.max(inner, outer), low, high, "dia-opening"));
+      own.append(block(Math.min(inner, outer), Math.max(inner, outer), cut.low, cut.high, "dia-opening"));
     } else if (shape === "notch") {
       const round = NOTCH_ROUND * scale;
       const [left, right] = [across(at - width / 2), across(at + width / 2)];
