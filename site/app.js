@@ -630,6 +630,27 @@ function navigateViewer(view, url) {
   }
 }
 
+// Back can restore the iframe to a page from an earlier visit, or start a delayed load for another model
+let repairedSelection = 0;
+
+function showsSelectedModel(view) {
+  try {
+    const { href, pathname } = view.contentWindow.location;
+    if (href === "about:blank") return true;
+    if (activeBlobUrls.viewer) return href.split("#")[0] === activeBlobUrls.viewer;
+    return pathname.match(/\/demos\/([^/]+)\/viewer(?:\.html)?$/)?.[1] === shown;
+  } catch {
+    return false;
+  }
+}
+
+function repairViewer(view) {
+  // one attempt for each selection, so a page that cannot load is not requested forever
+  if (showsSelectedModel(view) || repairedSelection === selectionToken) return;
+  repairedSelection = selectionToken;
+  openNewModel(view, activeBlobUrls.viewer || new URL(`demos/${shown}/viewer.html`, location.href).href);
+}
+
 function clearCadDownloads() {
   const menu = byId("demo-cad-menu");
   const count = byId("demo-cad-count");
@@ -912,6 +933,7 @@ function show(tab) {
   if (slug === shown) return;
   const first = shown === "";
   shown = slug;
+  rememberSelection(slug);
   const mySelectionToken = ++selectionToken;
   const mySourceToken = ++sourceToken;
   const myCheckToken = ++checkToken;
@@ -996,7 +1018,29 @@ window.FERUSCAD_SHOWCASE = {
 };
 
 const pickerApi = window.FERUSCAD_VIEWER_PICKER;
+const TAB_SELECTION_KEY = "feruscad:tab-selection";
 let lastSyncedSeq = 0;
+
+function rememberSelection(slug) {
+  try {
+    sessionStorage.setItem(TAB_SELECTION_KEY, JSON.stringify({ slug, seq: lastSyncedSeq }));
+  } catch {
+    // storage disabled
+  }
+}
+
+function readRememberedSelection() {
+  try {
+    const { slug, seq } = JSON.parse(sessionStorage.getItem(TAB_SELECTION_KEY)) ?? {};
+    return Object.hasOwn(PARTS, slug) && Number.isFinite(seq) ? { slug, seq } : null;
+  } catch {
+    return null;
+  }
+}
+
+function isBackOrForward() {
+  return performance.getEntriesByType?.("navigation")?.[0]?.type === "back_forward";
+}
 
 function isReturningFromStandaloneViewer() {
   try {
@@ -1009,13 +1053,7 @@ function isReturningFromStandaloneViewer() {
   } catch {
     // ignore malformed referrer
   }
-  try {
-    const nav = performance.getEntriesByType?.("navigation")?.[0];
-    if (nav && nav.type === "back_forward") return true;
-  } catch {
-    // ignore unsupported Navigation Timing API
-  }
-  return false;
+  return isBackOrForward();
 }
 
 function selectDemoPreservingScroll(slug) {
@@ -1038,24 +1076,23 @@ function applySyncedSelection(record = pickerApi?.readSyncedSelection?.()) {
 }
 
 const initialSynced = pickerApi?.readSyncedSelection?.() || null;
-const returningFromViewer = isReturningFromStandaloneViewer();
+const remembered = isBackOrForward() ? readRememberedSelection() : null;
 const useInitialSynced = Boolean(
-  returningFromViewer &&
+  isReturningFromStandaloneViewer() &&
   initialSynced &&
   PARTS[initialSynced.slug] &&
+  initialSynced.seq > (remembered?.seq ?? 0) &&
   Date.now() - initialSynced.ts < 15 * 60 * 1000,
 );
+const returnSlug = useInitialSynced ? initialSynced.slug : remembered?.slug;
 if (initialSynced) {
   lastSyncedSeq = initialSynced.seq;
 }
 
-const initialTab = useInitialSynced
-  ? document.querySelector(`[data-demo="${initialSynced.slug}"]`)
-  : document.querySelector("[data-demo][aria-selected=true]");
-if (useInitialSynced && initialTab) {
-  select(initialTab);
+if (returnSlug) {
+  select(document.querySelector(`[data-demo="${returnSlug}"]`));
 } else {
-  show(initialTab);
+  show(document.querySelector("[data-demo][aria-selected=true]"));
 }
 
 document.addEventListener("feruscad:demo-change", () => {
@@ -1131,9 +1168,13 @@ function enhanceViewerFrame(frame) {
 for (const frame of document.querySelectorAll(".stage iframe")) {
   frame.addEventListener("load", () => {
     if (frame.contentDocument !== leaving?.page) leaving = null;
+    repairViewer(frame);
     enhanceViewerFrame(frame);
   });
-  if (frame.contentDocument?.readyState === "complete") enhanceViewerFrame(frame);
+  if (frame.contentDocument?.readyState === "complete") {
+    repairViewer(frame);
+    enhanceViewerFrame(frame);
+  }
 }
 
 /* ---- a viewer must not catch somebody who only scrolls past */

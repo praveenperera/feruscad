@@ -239,6 +239,7 @@
       picker.id = "fcad-model-select";
       picker.className = "fcad-model-select";
       picker.setAttribute("aria-label", "Choose model");
+      picker.autocomplete = "off";
 
       for (const group of groups) {
         const optgroup = doc.createElement("optgroup");

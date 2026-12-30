@@ -4278,6 +4278,34 @@ fn build() -> Result<Design> {
         document.getElementById("demo-view")?.contentWindow?.location?.pathname?.endsWith("/demos/barrel-hinge/viewer.html")
       ), null, { timeout: 15000 });
 
+      // 5) A part chosen on the main page survives Back, and the list, viewer, picker and links name the same part
+      await mainPage.goto(`${origin}/`, { waitUntil: "networkidle" });
+      for (const slug of ["cable-organizer", "spur-gears", "battery-tray"]) {
+        await mainPage.click(`#d-${slug}`);
+        await mainPage.waitForFunction((own) => (
+          document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select")?.value === own
+        ), slug);
+        await mainPage.goto(`${origin}/demos/${slug}/viewer.html`, { waitUntil: "networkidle" });
+        await mainPage.goBack({ waitUntil: "networkidle" });
+        await mainPage.locator("#demo-view").scrollIntoViewIfNeeded();
+        await mainPage.waitForFunction(() => document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select"));
+        await mainPage.waitForLoadState("networkidle");
+        assert.deepEqual(await mainPage.evaluate(() => {
+          const view = document.getElementById("demo-view");
+          return {
+            selected: document.querySelector("[data-demo][aria-selected=true]").dataset.demo,
+            viewer: view.contentWindow.location.pathname,
+            picker: view.contentDocument.getElementById("fcad-model-select").value,
+            open: document.getElementById("demo-open").getAttribute("href"),
+          };
+        }), {
+          selected: slug,
+          viewer: `/demos/${slug}/viewer.html`,
+          picker: slug,
+          open: `demos/${slug}/viewer.html`,
+        }, `${vp.name}: Back must return to the chosen part everywhere`);
+      }
+
       assert.deepEqual(errors, [], `${vp.name} full-screen picker errors: ${errors.join("; ")}`);
       await context.close();
       console.log(`PASS ${vp.name}: full-screen model picker, cross-section switch, blob switch, and return sync`);
