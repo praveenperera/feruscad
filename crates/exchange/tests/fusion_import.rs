@@ -180,12 +180,20 @@ fn inspect_plate_with_bound_sketch_dimensions() {
             .iter()
             .any(|c| c.origin == Origin::Imported && c.kind == "horizontal")
     );
+    // the sketch has a parameter of its own that says nothing but the name of the width
+    let is_width = |id: &String| {
+        let own = h.parameters.iter().find(|p| p.id == *id).unwrap();
+        *id == width.id
+            || matches!(&own.expression, FusionExpression::Formula { text, references, .. }
+                if text == "$0"
+                    && matches!(references.as_slice(), [FusionReference::Parameter(of)] if *of == width.id))
+    };
     assert!(sketch.constraints.iter().any(|c| {
         c.operands.len() == 2
             && c.operands
                 .iter()
                 .all(|op| matches!(op, FusionOperand::Entity(_)))
-            && matches!(&c.dimension, Some(FusionDimension::Parameter(id)) if *id == width.id)
+            && matches!(&c.dimension, Some(FusionDimension::Parameter(id)) if is_width(id))
     }));
     assert_eq!(h.features.len(), 2);
     assert_eq!(h.timelines.len(), 1);
