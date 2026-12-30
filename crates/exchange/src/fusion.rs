@@ -7,7 +7,8 @@ mod writer;
 pub(super) use archive::detect;
 pub use history::*;
 pub use writer::{
-    FusionEditability, FusionExport, FusionExportError, write_fusion, write_fusion_fixed,
+    FusionAssembly, FusionEditability, FusionExport, FusionExportError, FusionOccurrence,
+    write_fusion, write_fusion_assembly, write_fusion_fixed,
 };
 
 use crate::{

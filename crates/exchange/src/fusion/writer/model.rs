@@ -1,5 +1,6 @@
 //! Lower only the expressions reached from retained features
 
+pub(super) mod assembly;
 mod gear;
 mod grow;
 mod mechanical;
