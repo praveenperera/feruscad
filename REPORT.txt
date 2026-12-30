@@ -1,0 +1,165 @@
+Editable Fusion assemblies
+Base 9b9d598417c76ebd86ec4a2efe4af12e8d2a2a4b (feat/editable-fusion-shades-s6)
+Code c0781b4e31d0b1c8aded916ad9c3a0a8b63bf756
+
+What it does
+
+write_fusion_assembly(&Rebuilt, HistoryMode) writes all placed parts of
+a model as one .f3d.
+
+- The model's parameters are there once, as user parameters of the root.
+  Sketches, features and placements of all components use them.
+- Each part goes through the single-part writer and becomes a component.
+  Equal parts share one component, with pasted occurrences.
+- A constant place is the place where the occurrence was made or pasted.
+  A place with formulas is a rigid joint from the origin of the
+  occurrence to the origin of the root. Its angle and x, y and z offsets
+  are equations.
+- Strict mode refuses a part without editable history, a part that is
+  not placed, a place that mates compute, and a place that no single
+  joint can follow. The error names the part and the reason. AllowFixed
+  stores the body, or the place as it is now, and reports it.
+- FusionAssembly::check verifies any bytes against what was written.
+  FusionAssembly::edited replays an edit of one parameter offline.
+
+Limits
+
+- One joint can follow any translation and a rotation around one
+  direction. Placements that turn around two directions as parameters
+  change are refused in strict mode.
+- Mates are not written as Fusion joints between components.
+- A part has to have one body, as in write_fusion.
+- An occurrence has the name of its component. The occurrence_name
+  transfer reports names that the file cannot keep.
+- The planets of a planetary gear share the component planet_1, so the
+  file has 3 components and 5 occurrences.
+
+New files, below crates/exchange/
+
+- src/fusion/writer/assembly.rs           entry point, transfers, edits
+- src/fusion/writer/assembly/check.rs     readback of an archive
+- src/fusion/writer/assembly/equation.rs  evaluates the file's equations
+- src/fusion/writer/assembly/replay.rs    builds components from recipes
+- src/fusion/writer/assembly/faults.rs    unit tests with one bad record
+- src/fusion/writer/model/assembly.rs     placements as joints
+- src/fusion/writer/structure/assembly.rs, and in its directory:
+    base, catalog, graft, joint, records, renumber, sizes, stored,
+    streams, texts, links.tsv, renumber/tests.rs
+- tests/fusion_editable_assembly.rs       public assembly suite
+
+Changed files
+
+- writer.rs: module, exports, and write_part, which also returns the
+  recipe. write_fusion calls it.
+- writer/model.rs, writer/structure.rs: module lines.
+- writer/write.rs: sizes_alone, a shared end of encode, and signing of
+  all solids instead of one. stated is visible to the writer.
+- writer/model/grow.rs: Motion, before and flat are visible to model.
+- writer/structure/segment.rs, tables.rs, names.rs: accessors that move
+  and list records.
+- src/fusion.rs, src/lib.rs: exports. README.md and DESIGN.md: docs.
+- crates/files/src/fcstd/read.rs: outside this lane. The required clippy
+  commands fail on the base with collapsible_match of this toolchain,
+  so an if became a match guard. Behavior is the same.
+
+The six files of the sibling branch, Cargo.toml and Cargo.lock have no
+change. structure/design.rs needed no hook. assembly/replay.rs repeats a
+test helper of model/recomputed.rs, which stays as it is so that the two
+branches do not meet.
+
+Readback checks of every written archive
+
+- F3dCodec::decode, validate_neutral without errors and with complete
+  coverage, and Assembly::resolve with nothing unresolved or excluded.
+  No parameter may be left unread.
+- Exactly the expected components, bodies and occurrences. World places
+  within 1e-6 mm, and the body of each component against the solid that
+  its recipe builds.
+- The timeline order, the tables of steps and dependencies, and that all
+  tables agree on where each occurrence stands.
+- Each root parameter once, with its equation. The stored value of each
+  size agrees with its equation and with the recipe.
+- Each joint: frames, equations, and the place that it computes.
+
+Tests
+
+tests/fusion_editable_assembly.rs has 10 tests. Each file is written
+once at its defaults. After each edit, every occurrence is compared with
+a fresh with_parameter(..).rebuild(): place within 1e-6 mm, bounds,
+volume, Euler number and distance between the surfaces.
+
+- plate and pin: width, thickness and gap
+- housing, threaded rod and collar: spacing, tilt (40 and -20 degrees)
+  and rod_diameter, with driven rotations
+- planetary gear, 5 occurrences: module, sun_teeth and thickness. The
+  planets are also checked at their center distance and 120 degrees
+- two components with two occurrences each, one of them turned
+- one part with a driven place, also through 0, and parts without any
+  parameter
+- negative: a body without steps is refused in strict mode with its
+  reason, and kept with AllowFixed. The same for a place from mates. A
+  place that turns around two directions is refused. A changed
+  occurrence transform, parameter value, equation or name, and a cut off
+  archive, fail the check
+
+Surfaces agree within 0.025 mm, and those of gears within 0.06 mm. The
+gear and thread steps are approximations, within 0.03 mm of the source.
+
+Unit tests change one record at a time (occurrence place, joint frame,
+parameter value, parameter equation, joint equation, timeline order),
+evaluate equations, and compare renumbered records with those that the
+single-part writer gives for a part with more parameters.
+
+Verification
+
+- PASS  cargo fmt --all -- --check
+- PASS  cargo clippy -p feruscad-exchange --all-targets --all-features
+        -- -D warnings
+- PASS  cargo clippy -p feruscad-exchange --all-targets
+        --no-default-features -- -D warnings
+- PASS  cargo test -p feruscad-exchange --all-features
+        460 passed, 0 failed, 3 ignored (none of them new)
+- PASS  cargo test -p feruscad-files fcstd
+- PASS  git diff --check origin/feat/editable-fusion-shades-s6..HEAD
+
+The offline replay is this crate's own reading of the equations and
+joints. It is not evidence of how Fusion recomputes them.
+
+Gate B: 0 native Fusion runs
+
+To check in Autodesk Fusion, most doubtful first. The tests write the
+files when FUSION_SAMPLES names a directory:
+
+  FUSION_SAMPLES=/some/dir cargo test -p feruscad-exchange \
+    --all-features --test fusion_editable_assembly
+
+ 1. plate-pin.f3d opens without a repair prompt, warning or yellow or red
+    timeline item. Then planetary, housing, posts, alone and still.
+ 2. The browser shows the root with one component per part, the right
+    names, and the bodies, sketches and origin inside each component.
+    planetary has planet_1:1, :2 and :3.
+ 3. Modify > Change Parameters lists the model's parameters once under
+    User Parameters. All other sizes are model parameters.
+ 4. The joint between two origins follows its equations. In plate-pin, gap
+    17 -> 30 mm moves the pin up by 13 mm. No reference file has a joint
+    with equations of this form.
+ 5. In plate-pin, width 60 -> 84 mm resizes plate, bore and pin, and moves
+    the pin to x 42, y 21 mm.
+ 6. In housing, tilt 15 -> 40 degrees leans the rod and turns the
+    collar. Its joints have frames that are not at an origin, which
+    Fusion may compute anew. A flipped or mirrored part would show here.
+ 7. In planetary, sun_teeth 18 -> 24 moves all planets to 21 mm from
+    the center, 120 degrees apart, in mesh.
+ 8. In posts, an edit of tall changes both posts and lifts both.
+ 9. The joint moves the occurrence and not the root. No occurrence is
+    grounded, pinned or in a rigid group, and no prompt asks to capture
+    a position.
+10. Timeline order: a component and its steps, then the next one, then
+    the pasted occurrences, then the joints. Rolling back and forward
+    leaves the same places.
+11. Files have type rows of newer versions (joint frame version 14,
+    occurrence version 11, and those of the component table) beside the
+    older ones of the format library. Watch for a migration message.
+12. hardware.f3d keeps its stored body, and the body follows width.
+13. Save, close and reopen each file, and export it again as .f3d. Then
+    repeat one edit.
