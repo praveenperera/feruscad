@@ -37,43 +37,24 @@ fn point(name: &str, x: f64, y: f64) -> PlannedPoint {
     }
 }
 
-/// A rectangle from a given corner of the sketch, with its corners `a` to `d`
-fn rectangle(width: Formula, depth: Formula, x: f64, y: f64) -> PlannedSketch {
-    let flat = PlannedRule::Horizontal {
-        a: key("d"),
-        b: key("c"),
-    };
-    four_sided(width, depth, [x, y], flat)
-}
-
-/// Keeps the upper side of [`rectangle`] level at the default width and lets it lean as the width
-/// changes. The writer refuses a driven angle that is 0 now
-fn lean() -> PlannedRule {
-    PlannedRule::Angle {
-        a: key("a"),
-        b: key("b"),
-        c: key("d"),
-        d: key("c"),
-        angle: (of("width") - Formula::mm(60.)) / Formula::mm(60.) * Formula::degrees(1.),
-    }
+/// The same length in a form that the writer refuses, as nothing in the design keeps the width that it
+/// divides by away from 0
+fn over_width(length: Formula) -> Formula {
+    length * of("width") / of("width")
 }
 
 /// The base of [`stock`] in a form that the writer refuses
-fn leaning(depth: Formula) -> PlannedSketch {
-    four_sided(of("width"), depth, [0., 0.], lean())
+fn refused_base(depth: Formula) -> PlannedSketch {
+    rectangle(over_width(of("width")), depth, 0., 0.)
 }
 
 /// A boss that is 8 mm deep in a form that the writer refuses
-fn leaning_boss(width: f64, x: f64) -> PlannedSketch {
-    four_sided(Formula::mm(width), Formula::mm(8.), [x, 10.], lean())
+fn refused_boss(width: f64, x: f64) -> PlannedSketch {
+    rectangle(over_width(Formula::mm(width)), Formula::mm(8.), x, 10.)
 }
 
-fn four_sided(
-    width: Formula,
-    depth: Formula,
-    [x, y]: [f64; 2],
-    upper: PlannedRule,
-) -> PlannedSketch {
+/// A rectangle from a given corner of the sketch, with its corners `a` to `d`
+fn rectangle(width: Formula, depth: Formula, x: f64, y: f64) -> PlannedSketch {
     let level = |a, b| PlannedRule::Horizontal {
         a: key(a),
         b: key(b),
@@ -105,7 +86,7 @@ fn four_sided(
             },
             level("a", "b"),
             upright("b", "c"),
-            upper,
+            level("d", "c"),
             upright("a", "d"),
             long("a", "b", width),
             long("a", "d", depth),
@@ -376,7 +357,7 @@ fn chamfer_and_blind_rectangular_pocket() {
 
 #[test]
 fn store_unsupported_step_and_replay_only_on_a_unique_face() {
-    let base = pad("stock", leaning(of("depth")), of("thick"));
+    let base = pad("stock", refused_base(of("depth")), of("thick"));
     let built = model(base, vec![through()]).rebuild().unwrap();
     let refused = write_fusion(&built, &key("plate"), HistoryMode::Strict);
     let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = refused else {
@@ -422,7 +403,7 @@ fn no_editable_suffix_keeps_the_final_exact_body() {
         "raised",
         Work::Pad {
             on: Support::Face(face("stock").end()),
-            sketch: leaning_boss(10., 10.),
+            sketch: refused_boss(10., 10.),
             height: of("thick") / 2.,
         },
     );
@@ -467,7 +448,7 @@ fn unsupported_pad_after_eighty_holes_skips_replay() {
         "raised",
         Work::Pad {
             on: Support::Face(face("stock").end()),
-            sketch: leaning_boss(6., 52.),
+            sketch: refused_boss(6., 52.),
             height: of("thick") / 2.,
         },
     ));
@@ -664,7 +645,7 @@ fn slanted_profile_retains_driving_coordinates() {
 
 #[test]
 fn replay_does_not_reattach_the_stored_width() {
-    let stock = pad("stock", leaning(of("depth")), of("thick"));
+    let stock = pad("stock", refused_base(of("depth")), of("thick"));
     let rounded = later(
         "rounded",
         Work::Round {
@@ -900,22 +881,84 @@ fn case_collision_identifies_both_names() {
     }));
 }
 
+/// The same model with one more requirement, that a formula is below or above another one
+fn requiring(
+    model: &ParametricModel,
+    left: Formula,
+    limit: Limit,
+    right: Formula,
+) -> ParametricModel {
+    let own = PlannedRequirement {
+        name: key(&format!("own_{}", model.requirements().count())),
+        purpose: Purpose::Functional,
+        reason: "the shape needs it".into(),
+        check: Check::Formula { left, limit, right },
+    };
+    let others = model.requirements().map(|(own, _)| own.clone());
+    ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: model.parameters().clone(),
+            parts: model.parts().to_vec(),
+            requirements: others.chain([own]).collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+/// A plate around the origin with a hole at a distance `a - b` from its middle
+fn with_offset_bore(offset: f64) -> ParametricModel {
+    let base = pad(
+        "stock",
+        rectangle(of("width"), of("depth"), -30., -20.),
+        of("thick"),
+    );
+    let hole = pocket(
+        "bore",
+        circle(of("offset"), Formula::mm(5.), Formula::mm(2.)),
+        Depth::Through,
+    );
+    let sizes = vec![
+        (key("a"), Formula::mm(20. + offset)),
+        (key("b"), Formula::mm(20.)),
+        (key("offset"), of("a") - of("b")),
+    ];
+    with_parameters(base, vec![hole], sizes)
+}
+
 #[test]
-fn unsigned_dimensions_report_the_current_side_of_zero() {
-    for (offset, side) in [(5., "positive"), (-5., "negative")] {
-        let base = pad(
-            "stock",
-            rectangle(of("width"), of("depth"), -30., -20.),
-            of("thick"),
+fn a_distance_without_a_bound_works_on_both_sides_of_zero() {
+    let mut equations = Vec::new();
+    for offset in [5., 0., -5.] {
+        let built = with_offset_bore(offset).rebuild().unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        assert!(!body(&out).contains(v3(offset, 5., 5.)));
+        assert!(body(&out).contains(v3(offset + 3., 5., 5.)));
+        // nothing is assumed about the side, and the equations are the same on both sides
+        assert!(
+            !out.transfers
+                .iter()
+                .any(|t| t.reason == "signed_distance_side")
         );
-        let hole = pocket(
-            "bore",
-            circle(of("offset"), Formula::mm(5.), Formula::mm(2.)),
-            Depth::Through,
-        );
-        let built = with_parameters(base, vec![hole], vec![(key("offset"), Formula::mm(offset))])
-            .rebuild()
-            .unwrap();
+        let own = out.transfers.iter().filter(|t| t.property == "equation");
+        let own = own.map(|t| (t.item.clone(), t.consequence.clone()));
+        equations.push(own.collect::<Vec<_>>());
+    }
+    assert_eq!(equations[0], equations[1]);
+    assert_eq!(equations[0], equations[2]);
+}
+
+#[test]
+fn bounds_of_the_design_prove_the_side_of_a_distance() {
+    for (offset, limit, side) in [
+        (5., Limit::Greater, "positive"),
+        (-5., Limit::Less, "negative"),
+    ] {
+        let model = with_offset_bore(offset);
+        let model = requiring(&model, of("a"), limit, of("b"));
+        let built = model.rebuild().unwrap();
         let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
         let mut sides = out
             .transfers
@@ -1076,7 +1119,7 @@ fn replay_preserves_the_later_refusal() {
         rectangle(Formula::mm(20.), Formula::mm(60.), 50., -10.),
         Depth::Through,
     );
-    let bore = pocket("bore", leaning_boss(6., 20.), Depth::Through);
+    let bore = pocket("bore", refused_boss(6., 20.), Depth::Through);
     let built = model(stock(), vec![trim, bore]).rebuild().unwrap();
     let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
     assert_eq!(out.editability, CheckedFixedSolid);
@@ -1210,7 +1253,7 @@ fn nested_cuts_keep_editable_history() {
 }
 
 #[test]
-fn non_constant_angles_report_assumed_side_of_zero() {
+fn angles_are_unsigned_only_within_their_bounds() {
     let at = |p: &str, x: f64, y: f64| PlannedRule::At {
         point: key(p),
         x: Formula::mm(x),
@@ -1245,23 +1288,39 @@ fn non_constant_angles_report_assumed_side_of_zero() {
         vec![],
     )
     .unwrap();
-    for (deg, expected_range) in [(20., "0 and 180"), (-20., "-180 and 0")] {
-        let built = with_parameters(
+    let written = |model: ParametricModel| {
+        let built = model.rebuild().unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        let own = out.transfers.into_iter();
+        let own = own.filter(|t| t.reason == "signed_angle_side" && t.origin == Origin::Inferred);
+        own.map(|t| t.consequence.unwrap()).collect::<Vec<_>>()
+    };
+    let model = |deg: f64| {
+        with_parameters(
             stock(),
             vec![pocket("bore", polar.clone(), Depth::Through)],
             vec![(key("theta"), Formula::degrees(deg))],
         )
-        .rebuild()
-        .unwrap();
-        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
-        assert_eq!(out.editability, EditableHistory);
-        assert!(out.transfers.iter().any(|t| {
-            t.reason == "signed_angle_side"
-                && t.origin == Origin::Inferred
-                && t.consequence
-                    .as_deref()
-                    .is_some_and(|s| s.contains(expected_range))
-        }));
+    };
+    for deg in [20., 0., -20.] {
+        assert!(written(model(deg)).is_empty(), "{deg}");
+    }
+    for (deg, [low, high], words) in [
+        (20., [0., 180.], "0 and 180"),
+        (-20., [-180., 0.], "-180 and 0"),
+    ] {
+        let above = requiring(
+            &model(deg),
+            of("theta"),
+            Limit::Greater,
+            Formula::degrees(low),
+        );
+        // one end alone is no proof
+        assert!(written(above.clone()).is_empty(), "{deg}");
+        let within = requiring(&above, of("theta"), Limit::Less, Formula::degrees(high));
+        let assumed = written(within);
+        assert!(assumed.iter().any(|own| own.contains(words)), "{assumed:?}");
     }
 }
 

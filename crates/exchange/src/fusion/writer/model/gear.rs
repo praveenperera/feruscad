@@ -17,6 +17,7 @@ use feruscad_kernel::{
 };
 
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind};
+use super::super::range::Side as Beyond;
 use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
 use super::grow::{Grown, Travel};
 use super::outline::arc_through;
@@ -34,9 +35,6 @@ const TRIMMED: f64 = 1e-9;
 
 /// How many modules the tips of a ring go past the flanks of its planets before that counts
 const SPARE: f64 = 1e-3;
-
-/// The part of a module that a place has to be away from an axis of the sketch to stay on its side
-const ASIDE: f64 = 0.1;
 
 /// How often a step of Newton improves an angle that has no formula
 const ROUNDS: usize = 4;
@@ -664,14 +662,13 @@ impl Outliner<'_, '_> {
         let by = [way[0].mm(recipe)?, way[1].mm(recipe)?];
         let point = self.sketch.point(left + by[0], front + by[1]);
         let ends = [self.hub, point].map(Part::Point);
-        let margin = self.work.length_now(&self.wheel.module)? * ASIDE;
         // on a circle, the way that crosses it holds the place
         let crossing = if by[0].abs() > by[1].abs() {
             Along::Y
         } else {
             Along::X
         };
-        for ((own, now), along) in way.iter().zip(by).zip([Along::X, Along::Y]) {
+        for (own, along) in way.iter().zip([Along::X, Along::Y]) {
             if held == Held::OnCircle && along != crossing {
                 continue;
             }
@@ -684,8 +681,12 @@ impl Outliner<'_, '_> {
                 self.sketch.rules([aligned(ends[0], ends[1])]);
                 continue;
             };
-            if own.is_fixed() || (self.laid.spin.is_none() && now.abs() > margin) {
-                let far = if now < 0.0 { own.negated() } else { own };
+            let side = self.work.recipe.side(&own);
+            if let Some(side) = side {
+                let far = match side {
+                    Beyond::Above => own,
+                    Beyond::Below => own.negated(),
+                };
                 let known = self.sizes.iter().find(|(own, _)| *own == far);
                 let size = match known {
                     Some((_, size)) => *size,

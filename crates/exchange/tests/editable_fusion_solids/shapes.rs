@@ -1,7 +1,9 @@
 //! Edit, rebuild and reopen parts with driven turns, computed outlines and round shapes
 
 use super::*;
-use feruscad_files::parametric::{PlannedSegment2d, PlannedShape};
+use feruscad_files::parametric::{
+    Check, Limit, PlannedRequirement, PlannedSegment2d, PlannedShape, Purpose,
+};
 use feruscad_kernel::trig;
 
 /// The area or volume of a shape with given sizes
@@ -483,7 +485,7 @@ fn partial_revolve_around_a_diagonal_axis() {
 }
 
 #[test]
-fn path_arc_after_a_moved_line_records_arc_bend_side() {
+fn a_path_arc_needs_a_bound_for_its_bend() {
     let make = |slide: Formula| {
         let path = PlannedProfile2d::Path {
             start: [mm(0.), mm(0.)],
@@ -512,6 +514,29 @@ fn path_arc_after_a_moved_line_records_arc_bend_side() {
     assert_eq!(fixed_part.inferred("arc_bend_side"), 0);
 
     let moved = model(&[("slide", mm(0.))], make(mm(20.) + of("slide")), vec![]);
-    let moved_part = reopen("moved_arc_path", &moved);
-    assert_eq!(moved_part.inferred("arc_bend_side"), 1);
+    assert_refused(&moved, "stock", "on one side of its chord");
+
+    // the middle of the arc lies on its chord once the line is 8 mm longer
+    let check = Check::Formula {
+        left: of("slide"),
+        limit: Limit::Less,
+        right: mm(8.),
+    };
+    let kept = ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: moved.parameters().clone(),
+            parts: moved.parts().to_vec(),
+            requirements: vec![PlannedRequirement {
+                name: key("bend"),
+                purpose: Purpose::Functional,
+                reason: "the arc bends outwards".into(),
+                check,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let kept_part = reopen("moved_arc_path", &kept);
+    assert_eq!(kept_part.inferred("arc_bend_side"), 1);
 }

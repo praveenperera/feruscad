@@ -80,6 +80,8 @@ pub(super) struct Sheet<'a> {
 struct Stop {
     at: [Shift; 2],
     now: V2,
+    /// The same place in the axes of the sketch, which no turn changes
+    drawn: [Shift; 2],
 }
 
 impl Stop {
@@ -329,7 +331,8 @@ impl Translation<'_> {
     fn stop(&mut self, laid: &Laid, [x, y]: [&Formula; 2]) -> Result<Stop> {
         let at = self.in_file(laid, [x, y])?;
         let now = v2(at[0].mm(&self.recipe)?, at[1].mm(&self.recipe)?);
-        Ok(Stop { at, now })
+        let drawn = [self.shift(x)?, self.shift(y)?];
+        Ok(Stop { at, now, drawn })
     }
 
     /// A point that keeps its place
@@ -395,10 +398,11 @@ impl Translation<'_> {
             match through {
                 None => side(drawing, [last, end]),
                 Some(through) => {
-                    if ![before, through, to].into_iter().all(Stop::is_fixed) {
-                        self.assumed_bend(name);
+                    let stops = [before, through, to];
+                    if !stops.into_iter().all(Stop::is_fixed) {
+                        self.one_bend(name, stops)?;
                     }
-                    let places = [before, through, to].map(|own| own.now);
+                    let places = stops.map(|own| own.now);
                     let on = self.stopped(drawing, through, &format!("{name}_through"))?;
                     bent(drawing, [last, on, end], places)?;
                 }
@@ -411,7 +415,22 @@ impl Translation<'_> {
         Ok(corners)
     }
 
-    fn assumed_bend(&mut self, name: &str) {
+    /// Fails unless an arc keeps its bend for all sizes. An arc of a sketch runs one way between its
+    /// ends, so none goes on after its middle point has crossed the chord
+    fn one_bend(&mut self, name: &str, [from, through, to]: [&Stop; 3]) -> Result<()> {
+        let way = |a: &Stop, axis: usize| -> Result<Expr> {
+            let none = Expr::amount(0.0, Kind::Length)?;
+            let way = a.drawn[axis].minus(&from.drawn[axis])?;
+            Ok(way.formula().cloned().unwrap_or(none))
+        };
+        let product =
+            |a, b| -> Result<Expr> { Ok(way(through, a)?.both(Sign::Times, way(to, b)?)) };
+        // twice the area between the points, which is below 0 when they turn right
+        let area = product(0, 1)?.both(Sign::Minus, product(1, 0)?);
+        ensure!(
+            self.recipe.range(&area).weak_side().is_some(),
+            "the bounds of the design do not keep the middle point of the arc {name} on one side of its chord, and an arc of a sketch cannot turn over"
+        );
         self.assumptions.push(
             super::super::evidence(
                 name,
@@ -420,8 +439,9 @@ impl Translation<'_> {
                 Outcome::Translated,
                 "arc_bend_side",
             )
-            .detail("The arc assumes that its middle point stays on the same side of its chord"),
+            .detail("The bounds of the design keep the middle point of the arc on one side of its chord, which Fusion does not check"),
         );
+        Ok(())
     }
 
     /// Two sides beside the way between two centers, and an arc around each center

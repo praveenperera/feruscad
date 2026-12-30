@@ -9,6 +9,7 @@ use feruscad_kernel::{Plane, PlaneName};
 
 use super::super::defect;
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
+use super::super::range::Side;
 use super::super::recipe::{Curve, CurveId, Part, PointId, Rule, Sketch, Stated};
 use super::grow::{Drawn, Grown, Travel};
 use super::outline::{is_one_simple_loop, plain};
@@ -230,22 +231,34 @@ impl<'a> Translation<'a> {
         let angle = step
             .clone()
             .both(Sign::Times, gaps.clone().or(Extreme::Most, one));
-        let is_back = self.recipe.stated(step.clone(), Kind::Angle)?.value() < 0.0;
-        let way = step.clone().both(Sign::Times, gaps);
+        let way = step.clone().both(Sign::Times, gaps.clone());
         // the copies are the same when they are counted from the other end
-        let (start, turn) = if is_back {
-            (start.both(Sign::Plus, way), angle.negated())
-        } else {
-            (start, angle)
+        let (start, turn) = match self.recipe.side(&step) {
+            Some(Side::Above) => (start, angle),
+            Some(Side::Below) => (start.both(Sign::Plus, way), angle.negated()),
+            None => {
+                let none = Expr::amount(0.0, Kind::Angle)?;
+                let one = Expr::amount(1.0, Kind::Number)?;
+                let turn = step.clone().through(Function::Abs);
+                (
+                    start.both(Sign::Plus, way.or(Extreme::Least, none)),
+                    turn.both(Sign::Times, gaps.or(Extreme::Most, one)),
+                )
+            }
         };
-        let words = self.recipe.words(&step);
+        let words = self.recipe.words(&turn);
         let is_fixed = turn.is_fixed();
         let turn = self.stated(turn, Kind::Angle, "angle")?;
         ensure!(
             turn.value() < FULL_TURN - SPECK,
             "the copies go around more than once"
         );
-        if !is_fixed {
+        if !is_fixed
+            && !self
+                .recipe
+                .range(turn.formula())
+                .is_inside(-FULL_TURN, FULL_TURN)
+        {
             self.assumptions.push(
                 super::super::evidence(
                     name.as_str(),
@@ -255,7 +268,7 @@ impl<'a> Translation<'a> {
                     "pattern_within_a_turn",
                 )
                 .detail(format!(
-                    "The pattern assumes that {words} keeps its side of zero, and that all copies stay within one turn"
+                    "The pattern assumes that {words} stays below a full turn"
                 )),
             );
         }

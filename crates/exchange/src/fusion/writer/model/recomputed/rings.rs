@@ -66,6 +66,7 @@ fn balls_on_a_ring_follow_a_computed_count() {
     let steps = [first, even(of("many"))];
     let cut = ring(PatternOp::Cut(ball(of("aside"), up())), of("many"), steps);
     let model = disc(sizes, vec![cut]);
+    let model = above_zero(&model, [of("gap")]);
     assert_same("count", &model, "gap", &[12., 8., 10.]);
     assert_same("level", &model, "rise", &[1., -1.]);
     assert_same("thick", &model, "thick", &[3.]);

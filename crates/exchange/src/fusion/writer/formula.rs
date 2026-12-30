@@ -581,18 +581,38 @@ impl Formula {
         }
     }
 
-    /// Whether a function of an angle decides about its sign, so that an edit can turn it around
-    pub fn is_turning(&self) -> bool {
-        match self {
-            Self::Amount(_) | Self::Size(_) => false,
-            Self::Negative(part) => part.is_turning(),
-            Self::Of(function, part) => {
-                matches!(function, Function::Sin | Function::Cos | Function::Tan)
-                    && !part.is_fixed()
-                    || part.is_turning()
+    /// The values that it has with every product multiplied out, for sizes within these bounds
+    ///
+    /// That finds bounds that [`Self::range`] misses, as parts of a sum can cancel out there and as
+    /// something times itself is never below 0. `within` gives what a size consists of, and `related`
+    /// the bounds of some sums of sizes. A formula with too many products has no such bounds
+    pub fn expanded_range(
+        &self,
+        of: &impl Fn(SizeId) -> Range,
+        within: &impl Fn(SizeId) -> Products,
+        related: &[(Vec<(SizeId, f64)>, Range)],
+    ) -> Range {
+        let Some(products) = Products::of(self, within) else {
+            return Range::ANY;
+        };
+        let related = related.iter().filter_map(|(sizes, range)| {
+            let mut sum = Products(Vec::new());
+            for (id, times) in sizes {
+                sum = sum.plus(within(*id).times(&Products::number(*times))?)?;
             }
-            Self::Both(a, _, b) | Self::One(_, a, b) => a.is_turning() || b.is_turning(),
-        }
+            products.beside(&sum, *range, of)
+        });
+        related.fold(products.range(of), Range::and)
+    }
+
+    /// What it divides by, with everything in it
+    pub fn divisors(&self) -> Vec<&Self> {
+        let own = std::iter::once(self).chain(self.parts());
+        own.filter_map(|part| match part {
+            Self::Both(_, Sign::Over, by) => Some(&**by),
+            _ => None,
+        })
+        .collect()
     }
 
     /// The sizes that it names, each once
@@ -671,5 +691,134 @@ impl Formula {
             Self::Negative(_) => 2,
             Self::Amount(_) | Self::Size(_) | Self::Of(..) | Self::One(..) => 3,
         }
+    }
+}
+
+/// A sum of products. Each product has how often it counts, and its factors with how often each one
+/// is there
+#[derive(Clone, Debug, PartialEq)]
+pub struct Products(Vec<(f64, Vec<(Formula, u32)>)>);
+
+impl Products {
+    /// How many products are worth a look
+    const MOST: usize = 64;
+
+    /// A formula that stays as it is
+    fn atom(own: Formula) -> Self {
+        Self(vec![(1.0, vec![(own, 1)])])
+    }
+
+    /// What a size consists of. One that an edit can set stays as it is, and so does one with too many
+    /// products. `within` gives the same for the sizes that the formula names
+    pub fn of_size(id: SizeId, formula: &Formula, within: &impl Fn(SizeId) -> Self) -> Self {
+        let own = if formula.is_fixed() {
+            None
+        } else {
+            Self::of(formula, within)
+        };
+        own.unwrap_or_else(|| Self::atom(Formula::Size(id)))
+    }
+
+    fn of(formula: &Formula, within: &impl Fn(SizeId) -> Self) -> Option<Self> {
+        Some(match formula {
+            Formula::Amount(own) => Self::number(own.number),
+            Formula::Size(id) => within(*id),
+            Formula::Negative(part) => Self::of(part, within)?.times(&Self::number(-1.0))?,
+            Formula::Both(a, sign, b) => {
+                let own = Self::of(a, within)?;
+                let other = Self::of(b, within)?;
+                match sign {
+                    Sign::Plus => own.plus(other)?,
+                    Sign::Minus => own.plus(other.times(&Self::number(-1.0))?)?,
+                    Sign::Times => own.times(&other)?,
+                    Sign::Over => match other.0.as_slice() {
+                        [(by, factors)] if factors.is_empty() => {
+                            own.times(&Self::number(1.0 / by))?
+                        }
+                        _ => {
+                            let one = Formula::amount(1.0, Kind::Number).ok()?;
+                            own.times(&Self::atom(one.both(Sign::Over, (**b).clone())))?
+                        }
+                    },
+                }
+            }
+            Formula::Of(..) | Formula::One(..) => Self::atom(formula.clone()),
+        })
+    }
+
+    fn number(own: f64) -> Self {
+        Self(vec![(own, Vec::new())])
+    }
+
+    fn plus(mut self, other: Self) -> Option<Self> {
+        for (by, factors) in other.0 {
+            self.add(by, factors);
+        }
+        self.tidied()
+    }
+
+    fn times(&self, other: &Self) -> Option<Self> {
+        let mut all = Self(Vec::new());
+        for (a, own) in &self.0 {
+            for (b, others) in &other.0 {
+                let mut factors = own.clone();
+                for (factor, times) in others {
+                    match factors.iter_mut().find(|(own, _)| own == factor) {
+                        Some((_, own)) => *own += times,
+                        None => factors.push((factor.clone(), *times)),
+                    }
+                }
+                all.add(a * b, factors);
+            }
+        }
+        all.tidied()
+    }
+
+    /// Bounds from those of another sum that is a part of this one
+    fn beside(&self, sum: &Self, range: Range, of: &impl Fn(SizeId) -> Range) -> Option<Range> {
+        let (by, lead) = sum.0.iter().find(|(_, factors)| !factors.is_empty())?;
+        let is_same = |own: &[(Formula, u32)]| {
+            own.len() == lead.len() && own.iter().all(|factor| lead.contains(factor))
+        };
+        let times = self.0.iter().find(|(_, own)| is_same(own))?.0 / by;
+        let rest = Self(self.0.clone()).plus(sum.times(&Self::number(-times))?)?;
+        Some(rest.range(of) + range * Range::point(times))
+    }
+
+    fn add(&mut self, by: f64, factors: Vec<(Formula, u32)>) {
+        let is_same = |own: &[(Formula, u32)]| {
+            own.len() == factors.len() && own.iter().all(|factor| factors.contains(factor))
+        };
+        match self.0.iter_mut().find(|(_, own)| is_same(own)) {
+            Some((own, _)) => {
+                // what rounding leaves of parts that cancel out is nothing
+                let most = own.abs().max(by.abs());
+                *own += by;
+                if own.abs() < CANCELS * most {
+                    *own = 0.0;
+                }
+            }
+            None => self.0.push((by, factors)),
+        }
+    }
+
+    fn tidied(mut self) -> Option<Self> {
+        self.0.retain(|(by, _)| *by != 0.0);
+        (self.0.len() <= Self::MOST).then_some(self)
+    }
+
+    fn range(&self, of: &impl Fn(SizeId) -> Range) -> Range {
+        let products = self.0.iter().map(|(by, factors)| {
+            factors.iter().fold(Range::point(*by), |all, (own, times)| {
+                let own = own.range(of);
+                let squares = (0..times / 2).fold(all, |all, _| all * own.squared());
+                if times % 2 == 1 {
+                    squares * own
+                } else {
+                    squares
+                }
+            })
+        });
+        products.fold(Range::point(0.0), |all, own| all + own)
     }
 }

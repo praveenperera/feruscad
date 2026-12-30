@@ -383,7 +383,9 @@ fn pinned(
         ("level", mm(4.)),
         ("angle", Formula::degrees(0.)),
     ];
-    part(slab([mm(0.), mm(0.)], mm(0.)), steps, sizes)
+    let model = part(slab([mm(0.), mm(0.)], mm(0.)), steps, sizes);
+    // the pin looks the other way when its ends change places
+    above_zero(&model, [of("end") - of("start")])
 }
 
 #[test]

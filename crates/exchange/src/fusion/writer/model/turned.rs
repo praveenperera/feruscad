@@ -11,6 +11,7 @@ use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, Plane, V3, v
 
 use super::super::defect;
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
+use super::super::range::Side;
 use super::super::recipe::{BodyId, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
 use super::grow::{Drawn, Grown, Travel};
 use super::outline::plain;
@@ -301,37 +302,10 @@ impl Translation<'_> {
         way: [Shift; 2],
         name: &str,
     ) -> Result<PointId> {
-        self.place_beyond(sketch, laid, from, way, name, false)
-    }
-
-    fn beyond_signed(
-        &mut self,
-        sketch: &mut Sketch,
-        laid: &Laid,
-        from: PointId,
-        way: [Shift; 2],
-        name: &str,
-    ) -> Result<PointId> {
-        self.place_beyond(sketch, laid, from, way, name, true)
-    }
-
-    fn place_beyond(
-        &mut self,
-        sketch: &mut Sketch,
-        laid: &Laid,
-        from: PointId,
-        way: [Shift; 2],
-        name: &str,
-        always_signed: bool,
-    ) -> Result<PointId> {
         let [x, y] = laid.offset(way)?;
         let [left, front] = sketch.place(from);
         let point = sketch.point(left + x.mm(&self.recipe)?, front + y.mm(&self.recipe)?);
-        if always_signed {
-            self.pinned_signed(sketch, Part::Point(from), point, [&x, &y], name)?;
-        } else {
-            self.pinned(sketch, Part::Point(from), point, [&x, &y], name)?;
-        }
+        self.pinned(sketch, Part::Point(from), point, [&x, &y], name)?;
         Ok(point)
     }
 
@@ -365,11 +339,13 @@ impl Translation<'_> {
             (Some(own.start()), Shift::default()),
             (Some(own.end()), height.clone()),
         ];
-        let is_back = height.mm(&self.recipe)? < 0.0;
-        let along = if is_back {
-            Span::downward(Shift::default(), height.times(-1.0)?)?
-        } else {
-            Span::upward(Shift::default(), height.clone())?
+        let side = height.formula().and_then(|own| self.recipe.side(own));
+        let along = match side {
+            Some(Side::Above) => Span::upward(Shift::default(), height.clone())?,
+            Some(Side::Below) => Span::downward(Shift::default(), height.times(-1.0)?)?,
+            // both ends of it, whichever one is the upper one
+            None => Span::around(&[Shift::default(), height.clone()], &self.recipe)?
+                .ok_or_else(|| defect("a cone has two ends"))?,
         };
         let reach = Reach {
             along: Some(along),
@@ -619,7 +595,7 @@ impl Translation<'_> {
             ];
             let label = format!("{label}_{}", number + 1);
             let corner = if is_signed {
-                self.beyond_signed(&mut sketch, &laid, middle, way, &label)?
+                self.beyond(&mut sketch, &laid, middle, way, &label)?
             } else {
                 self.beyond(&mut sketch, &laid, middle, way, &label)?
             };

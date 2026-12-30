@@ -15,13 +15,10 @@ use feruscad_files::parametric::{Boolean, Origin};
 use feruscad_kernel::{Placement, trig};
 
 use super::defect;
-use super::formula::{Formula, Kind, NameError, ParameterName};
-use super::range::Range;
+use super::formula::{Formula, Kind, NameError, ParameterName, Products};
+use super::range::{Bounds, Range, Side};
 use super::solve::solved;
 use super::structure::measure::SPECK;
-
-/// The part of a size that an edit is likely to change it by
-const USUAL_EDIT: f64 = 0.25;
 
 /// How many copies a pattern can have
 const MOST: f64 = 2000.0;
@@ -53,6 +50,11 @@ pub struct NamedSize {
     kind: Kind,
     formula: Formula,
     origin: Origin,
+    /// The values that an edit can give it
+    range: Range,
+    /// Its formula in terms of the sizes that a person can set. Kept here, as sizes that share others
+    /// would otherwise take twice the time at each step
+    products: Products,
 }
 
 impl NamedSize {
@@ -720,6 +722,8 @@ pub struct Recipe {
     items: Vec<Entry>,
     /// What the next steps come from
     source: Source,
+    /// The values that the design allows for its parameters
+    bounds: Bounds,
 }
 
 impl Recipe {
@@ -734,9 +738,51 @@ impl Recipe {
     }
 
     /// Adds the size of a parameter of the source under the name that Fusion can read
+    ///
+    /// Only the bounds that the design declares for it limit what an edit can make of it. The value
+    /// that it has now says nothing about that
     pub fn add_parameter(&mut self, source: &str, formula: Formula) -> Result<SizeId> {
         let name = self.names.of(source).to_owned();
-        self.add_size(&name, formula)
+        let is_driver = formula.is_fixed();
+        let id = self.add_size(&name, formula)?;
+        let declared = self
+            .bounds
+            .single
+            .get(source)
+            .copied()
+            .unwrap_or(Range::ANY);
+        let own = &mut self.sizes[id.0];
+        own.range = if is_driver {
+            declared
+        } else {
+            own.range.and(declared)
+        };
+        Ok(id)
+    }
+
+    /// States the values that the design allows for its parameters, before any of them is added
+    pub fn declare(&mut self, bounds: Bounds) {
+        self.bounds = bounds;
+    }
+
+    /// The values that a formula can have after any edit that the design allows
+    pub fn range(&self, formula: &Formula) -> Range {
+        let of = |id: SizeId| self.sizes[id.0].range;
+        let within = |id: SizeId| self.sizes[id.0].products.clone();
+        // a sum tells something once the recipe has all of its sizes
+        let related = self.bounds.related.iter().filter_map(|own| {
+            let times = own.times.iter();
+            let times = times.map(|(name, times)| Some((self.parameter(name)?, *times)));
+            Some((times.collect::<Option<Vec<_>>>()?, own.range))
+        });
+        let related: Vec<_> = related.collect();
+        let expanded = formula.expanded_range(&of, &within, &related);
+        formula.range(&of).and(expanded)
+    }
+
+    /// The side of 0 that a formula keeps after any edit that the design allows, if that is proven
+    pub fn side(&self, formula: &Formula) -> Option<Side> {
+        self.range(formula).side()
     }
 
     /// The size of a parameter of the source
@@ -760,6 +806,9 @@ impl Recipe {
             return Err(NameError::Conflict(s.name().into(), name.as_str().into()).into());
         }
         let (value, kind) = self.value(name.as_str(), &formula)?;
+        let range = self.range(&formula);
+        let within = |id: SizeId| self.sizes[id.0].products.clone();
+        let products = Products::of_size(SizeId(self.sizes.len()), &formula, &within);
         self.taken.insert(name.as_str().to_ascii_lowercase());
         self.sizes.push(NamedSize {
             name,
@@ -767,6 +816,8 @@ impl Recipe {
             kind,
             formula,
             origin: Origin::Authored,
+            range,
+            products,
         });
         Ok(SizeId(self.sizes.len() - 1))
     }
@@ -1083,65 +1134,6 @@ impl Recipe {
     /// What a formula counts
     pub fn kind_of(&self, formula: &Formula) -> Result<Kind> {
         Ok(self.value("of a part", formula)?.1)
-    }
-
-    /// Whether an edit is likely to take a length to the other side of 0
-    ///
-    /// That is so for one that is 0 now or that uses a size which is 0 now, as such a size is an
-    /// offset to either side, for one that follows an angle, and for one that is close to 0 for the
-    /// sizes that it is made of
-    pub fn may_change_side(&self, formula: &Formula) -> Result<bool> {
-        let mut seen = vec![false; self.sizes.len()];
-        Ok(
-            self.formula_may_change_side(formula, &mut seen)?
-                || self.is_close_to_a_side(formula)?,
-        )
-    }
-
-    /// Whether edits of its sizes by up to [`USUAL_EDIT`] each can take a formula to 0 or past it
-    fn is_close_to_a_side(&self, formula: &Formula) -> Result<bool> {
-        let (now, _) = self.value("of a place", formula)?;
-        let mut ranges: BTreeMap<SizeId, Range> = BTreeMap::new();
-        for id in self.used_by(formula) {
-            let own = self.named(id);
-            let range = if own.formula.is_fixed() {
-                Range::around(own.value, USUAL_EDIT)
-            } else {
-                own.formula.range(&|id| ranges[&id])
-            };
-            ranges.insert(id, range);
-        }
-        let range = formula.range(&|id| ranges[&id]);
-        Ok(range.leaves_side_of(now, SPECK))
-    }
-
-    /// The sizes that a formula follows, also through other sizes. Each comes after those it uses
-    fn used_by(&self, formula: &Formula) -> BTreeSet<SizeId> {
-        let mut used = BTreeSet::new();
-        let mut open = formula.sizes();
-        while let Some(id) = open.pop() {
-            if used.insert(id) {
-                open.extend(self.named(id).formula.sizes());
-            }
-        }
-        used
-    }
-
-    fn formula_may_change_side(&self, formula: &Formula, seen: &mut [bool]) -> Result<bool> {
-        let (value, _) = self.value("of a place", formula)?;
-        if value.abs() < SPECK || formula.is_turning() {
-            return Ok(true);
-        }
-        for id in formula.sizes() {
-            if seen[id.0] {
-                continue;
-            }
-            seen[id.0] = true;
-            if self.formula_may_change_side(&self.named(id).formula, seen)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// All sizes

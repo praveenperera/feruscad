@@ -5,6 +5,7 @@ mod gears;
 mod outlines;
 mod rings;
 mod rounds;
+mod signs;
 mod threads;
 
 use super::super::build::states;
@@ -12,10 +13,10 @@ use super::super::formula::{Formula as Equation, Kind};
 use super::super::recipe::{Recipe, Stated, Step};
 use super::{Translated, translate, with_through_drills};
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts,
-    Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead, PlannedFeature,
-    PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch,
-    PlannedTransform, StepOrigin, Support, Work,
+    Boolean, CardinalAxis, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
+    ModelParts, Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead,
+    PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement,
+    PlannedRule, PlannedSketch, PlannedTransform, Purpose, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Solid, Tolerance, v2};
 
@@ -158,12 +159,40 @@ fn grown(
     .unwrap()
 }
 
+/// The same model with a requirement for each of these to be above 0
+fn above_zero<const N: usize>(model: &ParametricModel, all: [Formula; N]) -> ParametricModel {
+    let requirements = all
+        .into_iter()
+        .enumerate()
+        .map(|(i, left)| PlannedRequirement {
+            name: key(&format!("above_zero_{i}")),
+            purpose: Purpose::Functional,
+            reason: "the shape needs it".into(),
+            check: Check::Formula {
+                left,
+                limit: Limit::Greater,
+                right: mm(0.),
+            },
+        });
+    ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: model.parameters().clone(),
+            parts: model.parts().to_vec(),
+            requirements: requirements.collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
 /// The recipe that an export of the model writes
 fn written(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
     let (cuts, built) = rebuilt.extrusions(&key("part")).unwrap();
     let plan = with_through_drills(&cuts, model.parts()[0].single_body().unwrap());
-    let Translated { recipe, .. } = translate(model, &plan, &built, 0).unwrap();
+    // only a rebuild finds out whether the requirements hold
+    let Translated { recipe, .. } = translate(rebuilt.model(), &plan, &built, 0).unwrap();
     recipe
 }
 

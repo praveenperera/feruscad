@@ -317,7 +317,7 @@ impl<'a> Translation<'a> {
         };
         let is_kept = Expr::are_multiples(parts)?;
         if is_kept {
-            self.assumed_side(&lead);
+            self.one_sided(&lead)?;
         }
         Ok(is_kept)
     }
@@ -531,6 +531,22 @@ impl<'a> Translation<'a> {
         let far = if is_back { far.times(-1.0)? } else { far };
         let far = far.formula().ok_or_eyre("an extrusion goes nowhere")?;
         let size = self.generated(far.clone(), name)?;
+        if self.recipe.side(far).is_none() {
+            // the distance has a sign in both programs, so no other form is needed for the other side
+            let words = self.recipe.words(far);
+            self.assumptions.push(
+                super::super::evidence(
+                    name,
+                    "extrusion",
+                    crate::Origin::Inferred,
+                    Outcome::Translated,
+                    "signed_extrusion",
+                )
+                .detail(format!(
+                    "No bound of the design keeps {words} on one side of zero. Fusion turns an extrusion around once its distance is below zero"
+                )),
+            );
+        }
         let tall = Shift::of(Expr::Size(size))?;
         let is_up = (travel == Travel::Along) == (laid.axes.is_up != is_back);
         let level = laid.level.clone();
@@ -919,7 +935,9 @@ impl<'a> Translation<'a> {
                 let radius = self.expr(radius)?;
                 let lean = self.expr(angle)?.both(Sign::Over, half);
                 let deep = radius.clone().both(Sign::Minus, inner.clone());
-                let deep = deep.both(Sign::Over, lean.clone().through(Function::Tan));
+                let slope = lean.clone().through(Function::Tan);
+                self.divisor(&slope)?;
+                let deep = deep.both(Sign::Over, slope);
                 let deep = Shift::of(deep)?;
                 if let Some(far) = far {
                     ensure!(

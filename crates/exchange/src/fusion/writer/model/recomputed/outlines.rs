@@ -293,6 +293,7 @@ fn paths_follow_their_places() {
                     ("thick", mm(4.)),
                 ],
             );
+            let model = above_zero(&model, [of("high"), of("dent")]);
             let label = format!("{label}, clockwise: {is_clockwise}");
             assert_same(&label, &model, "away", &[0., 7., -7.]);
             assert_same(&label, &model, "far", &[26.]);
@@ -315,6 +316,7 @@ fn a_path_closes_itself_with_a_line() {
         vec![spun(CardinalAxis::PosZ, of("angle"))],
         vec![("high", mm(5.)), ("angle", Formula::degrees(0.))],
     );
+    let model = above_zero(&model, [of("high")]);
     assert_same("segment", &model, "high", &[5., 8., 12.]);
     assert_same("segment", &model, "angle", &[25., -140.]);
 }
