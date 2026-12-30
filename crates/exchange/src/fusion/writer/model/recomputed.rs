@@ -2,6 +2,7 @@
 //! rebuild of the source that has the same change
 
 mod gears;
+mod lofts;
 mod outlines;
 mod rings;
 mod rounds;
@@ -251,6 +252,7 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
                 center,
                 diameter,
             } => now.hole(*body, *sketch, *center, *diameter).unwrap(),
+            Step::Loft { body, sections, op } => now.lofted(*body, *sections, *op).unwrap(),
             Step::Combine { body, tool, op } => now.combine(*body, *tool, *op).unwrap(),
             Step::Move { body, by } => now.motion(*body, *by).unwrap(),
             Step::Fillet { .. } | Step::Chamfer { .. } => {

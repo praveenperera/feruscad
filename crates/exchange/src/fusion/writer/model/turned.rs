@@ -79,7 +79,7 @@ pub(super) fn supported(shape: &PlannedShape) -> Result<()> {
             Ok(())
         }
         PlannedShape::Torus { .. } => bail!("a torus is unsupported"),
-        PlannedShape::Loft { .. } => bail!("a loft is unsupported"),
+        PlannedShape::Loft { sections } => super::loft::supported(sections),
         PlannedShape::Pipe { .. } => bail!("a pipe is unsupported"),
         PlannedShape::Hull(_) => bail!("a hull is unsupported"),
         PlannedShape::Advanced(_) => bail!("a sweep, bevel or thread is unsupported"),
@@ -138,6 +138,7 @@ impl Translation<'_> {
                 };
                 self.lathed(drawn(sketch)?, on, &lathe, beside)
             }
+            PlannedShape::Loft { sections } => self.lofted(name, sections, drawn, beside),
             other => {
                 supported(other)?;
                 bail!("the shape is unsupported")

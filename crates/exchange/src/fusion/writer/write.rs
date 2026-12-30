@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
+use super::structure::design::loft::Section;
 use super::structure::design::{
     Around, Axis, BodyIndex, Depth, Design, Drill, Form, Made, Picked, Repeated, Sketch as Drawn,
 };
@@ -22,7 +23,7 @@ use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
 
 use super::archive;
-use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
+use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pairs, pocket_loop, states};
 use super::formula::Kind;
 use super::lower::{Faceted, bodies_of, lower};
 use super::model::{Fit, Milestone};
@@ -464,6 +465,24 @@ impl<'a> Work<'a> {
                 let picked = self.edges(body, corners)?;
                 self.design.chamfer(target, &picked, &size)?
             }
+            Step::Loft { sections, op, .. } => {
+                let pairs = pairs(self.recipe, *sections, Tolerance::STANDARD)?;
+                let [low, high] = *sections;
+                let first = self.drawn(low)?;
+                let second = self.drawn(high)?;
+                let [from, to]: [Vec<_>; 2] = pairs.into_iter().map(|[a, b]| (a, b)).unzip().into();
+                let sections = [
+                    Section {
+                        around: self.curves(low, &first, &from)?,
+                        sketch: &first,
+                    },
+                    Section {
+                        around: self.curves(high, &second, &to)?,
+                        sketch: &second,
+                    },
+                ];
+                self.design.lofted(target, sections, joining(*op))?
+            }
             Step::Move { by, .. } => self.design.motion(target, rows(*by))?,
             Step::Combine { tool, op, .. } => {
                 let used = self.held(*tool)?.index;
@@ -712,6 +731,7 @@ pub fn kind(step: &Step) -> &'static str {
         Step::Hole { .. } => "Hole",
         Step::Fillet { .. } => "Fillet",
         Step::Chamfer { .. } => "Chamfer",
+        Step::Loft { .. } => "Loft",
         Step::Move { .. } => "Move",
         Step::Combine { .. } => "Combine",
     }

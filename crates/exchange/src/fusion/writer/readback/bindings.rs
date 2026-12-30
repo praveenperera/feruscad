@@ -1,6 +1,8 @@
 //! Follow the links in the saved Design segment. A decoder may reconstruct a
 //! feature from parameter roles even when the feature names the wrong owner
 
+mod loft;
+
 use super::super::write::joining;
 use super::super::{
     formula::Kind,
@@ -418,6 +420,7 @@ impl<'a> Scope<'a> {
                 let op = joining(op).feature_word();
                 self.extrusion(start.as_ref(), depth, lean.as_ref(), op)
             }
+            Step::Loft { sections, op, .. } => self.loft(sections, op),
             Step::Move { by, .. } => self.motion(by),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
             Step::Hole { diameter, .. } => {

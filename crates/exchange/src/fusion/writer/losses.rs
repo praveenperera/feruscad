@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 
 use crate::Transfer;
 
-/// The forms that sketches keep, alone, turned around an axis, repeated on a circle or swept
-const KEPT: [&str; 28] = [
+/// The forms that sketches keep, alone, turned around an axis, repeated on a circle, swept or lofted
+const KEPT: [&str; 29] = [
     "computed_profile_2d",
     "profile_loop",
     "path",
@@ -19,6 +19,7 @@ const KEPT: [&str; 28] = [
     "cone",
     "sphere",
     "revolve",
+    "loft",
     "pattern",
     "ring_pattern",
     "mechanical",

@@ -2,6 +2,7 @@
 
 mod gear;
 mod grow;
+mod loft;
 mod mechanical;
 mod outline;
 mod pattern;
@@ -46,6 +47,8 @@ const MOST_WORDS: usize = 240;
 enum Outline {
     /// The loops of the source
     AsPlanned,
+    /// The same, where an edit can take each point with driven coordinates across the axes
+    AcrossAxes,
     /// No curve, as the step only needs the center
     Center,
     /// A circle around the center with another radius
@@ -125,6 +128,8 @@ pub(super) fn translate(
         )?,
         milestones: Vec::new(),
         assumptions: Vec::new(),
+        plan: part,
+        built,
     };
     let chain = Chain {
         plan: part,
@@ -155,6 +160,8 @@ struct Translation<'a> {
     recipe: Recipe,
     milestones: Vec<Milestone>,
     assumptions: Vec<Transfer>,
+    plan: &'a PlannedBody,
+    built: &'a RebuiltBody,
 }
 
 /// A drawn sketch with its points by their names
@@ -400,8 +407,13 @@ impl<'a> Translation<'a> {
             drawing.heading = Some(self.heading(&mut drawing.sketch, angle, step)?);
         }
         match (outline, outline::plain(planned.outline())) {
-            (Outline::AsPlanned, _) => {
-                let sheet = Sheet { laid, step };
+            (Outline::AsPlanned | Outline::AcrossAxes, _) => {
+                let is_across = matches!(outline, Outline::AcrossAxes);
+                let sheet = Sheet {
+                    laid,
+                    step,
+                    is_across,
+                };
                 let corners = self.draw(&mut drawing, sheet, planned.outline())?;
                 let is_between_lines = |corner: &PointId| drawing.sketch.corner(*corner).is_ok();
                 drawing.corners = corners.into_iter().filter(is_between_lines).collect();
@@ -417,7 +429,7 @@ impl<'a> Translation<'a> {
             (Outline::Round(_), _) => bail!("only a round hole has a head"),
         }
         for rule in planned.rules() {
-            self.rule(&mut drawing, step, rule, laid)?;
+            self.rule(&mut drawing, step, rule, laid, outline)?;
         }
         Ok(drawing)
     }
@@ -570,6 +582,7 @@ impl<'a> Translation<'a> {
         step: &Key,
         rule: &PlannedRule,
         laid: &Laid,
+        outline: &Outline,
     ) -> Result<()> {
         let rules = match rule {
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
@@ -577,7 +590,8 @@ impl<'a> Translation<'a> {
                 let at = drawing.point(point)?;
                 let name = format!("{step}_{point}");
                 let sketch = &mut drawing.sketch;
-                return self.pinned(sketch, Part::Origin, at, [&x, &y], &name);
+                let is_signed = matches!(outline, Outline::AcrossAxes);
+                return self.pin(sketch, Part::Origin, at, [&x, &y], &name, is_signed);
             }
             PlannedRule::Horizontal { a, b } | PlannedRule::Vertical { a, b } => {
                 let is_along_x =

@@ -6,6 +6,9 @@
 //! added when its rules leave nothing open, and a step with sizes that fit it. An edit checks all of
 //! them again
 
+#[path = "loft.rs"]
+mod loft;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::num::NonZeroU32;
@@ -535,6 +538,15 @@ pub enum Step {
         /// Where it goes from its place before, in mm
         by: Placement,
     },
+    /// Fills the space straight between the regions of two parallel sketches, and uses that on a body
+    Loft {
+        /// The body
+        body: BodyId,
+        /// The regions
+        sections: [SketchId; 2],
+        /// What happens to the material of both
+        op: Boolean,
+    },
     /// Uses a second body up on another one
     Combine {
         /// The body that stays
@@ -557,6 +569,7 @@ impl Step {
             | Self::Swept { .. }
             | Self::Around { .. }
             | Self::Move { .. }
+            | Self::Loft { .. }
             | Self::Combine { .. } => None,
             Self::Extrude { height: size, .. }
             | Self::Raised { depth: size, .. }
@@ -600,6 +613,7 @@ impl Step {
             | Self::Fillet { body, .. }
             | Self::Chamfer { body, .. }
             | Self::Move { body, .. }
+            | Self::Loft { body, .. }
             | Self::Combine { body, .. } => Some(body),
         }
     }
@@ -612,7 +626,7 @@ impl Step {
         }
     }
 
-    /// The sketch that the step draws with
+    /// The sketch that the step draws with, which is the first one of a loft
     pub fn sketch(&self) -> Option<SketchId> {
         match *self {
             Self::Extrude { sketch, .. }
@@ -621,7 +635,11 @@ impl Step {
             | Self::Turned { sketch, .. }
             | Self::Swept { sketch, .. }
             | Self::Around { sketch, .. }
-            | Self::Hole { sketch, .. } => Some(sketch),
+            | Self::Hole { sketch, .. }
+            | Self::Loft {
+                sections: [sketch, _],
+                ..
+            } => Some(sketch),
             Self::Plane { .. }
             | Self::Sketch(_)
             | Self::Fillet { .. }

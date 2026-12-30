@@ -72,6 +72,8 @@ pub fn is_one_simple_loop(sketch: &PlannedSketch) -> bool {
 pub(super) struct Sheet<'a> {
     pub laid: &'a Laid,
     pub step: &'a Key,
+    /// Whether an edit can take a driven place across the axes
+    pub is_across: bool,
 }
 
 /// A place of a path, in the file
@@ -246,7 +248,7 @@ impl Translation<'_> {
     fn rounded(
         &mut self,
         drawing: &mut Drawing,
-        Sheet { laid, step }: Sheet<'_>,
+        Sheet { laid, step, .. }: Sheet<'_>,
         center: PointId,
         [width, height, radius]: [&Formula; 3],
     ) -> Result<Vec<PointId>> {
@@ -332,10 +334,17 @@ impl Translation<'_> {
     }
 
     /// A point that keeps its place
-    fn stopped(&mut self, drawing: &mut Drawing, stop: &Stop, name: &str) -> Result<PointId> {
+    fn stopped(
+        &mut self,
+        drawing: &mut Drawing,
+        stop: &Stop,
+        name: &str,
+        is_across: bool,
+    ) -> Result<PointId> {
         let [x, y] = &stop.at;
         let point = drawing.sketch.point(stop.now.x, stop.now.y);
-        self.pinned(&mut drawing.sketch, Part::Origin, point, [x, y], name)?;
+        let sketch = &mut drawing.sketch;
+        self.pin(sketch, Part::Origin, point, [x, y], name, is_across)?;
         Ok(point)
     }
 
@@ -343,7 +352,11 @@ impl Translation<'_> {
     fn path(
         &mut self,
         drawing: &mut Drawing,
-        Sheet { laid, step }: Sheet<'_>,
+        Sheet {
+            laid,
+            step,
+            is_across,
+        }: Sheet<'_>,
         start: &[Formula; 2],
         segments: &[PlannedSegment2d],
     ) -> Result<Vec<PointId>> {
@@ -375,7 +388,7 @@ impl Translation<'_> {
         }
         let legs = joined(&home, legs)?;
 
-        let first = self.stopped(drawing, &home, &format!("{step}_start"))?;
+        let first = self.stopped(drawing, &home, &format!("{step}_start"), is_across)?;
         let mut corners = vec![first];
         let (mut before, mut last) = (&home, first);
         for (index, Leg { name, through, to }) in legs.iter().enumerate() {
@@ -387,7 +400,7 @@ impl Translation<'_> {
                     !is_last || (to.now - home.now).len() >= SPECK,
                     "the path ends at its start now, but other sizes can take the two apart"
                 );
-                let end = self.stopped(drawing, to, name)?;
+                let end = self.stopped(drawing, to, name, is_across)?;
                 corners.push(end);
                 end
             };
@@ -398,7 +411,8 @@ impl Translation<'_> {
                         self.assumed_bend(name);
                     }
                     let places = [before, through, to].map(|own| own.now);
-                    let on = self.stopped(drawing, through, &format!("{name}_through"))?;
+                    let on =
+                        self.stopped(drawing, through, &format!("{name}_through"), is_across)?;
                     bent(drawing, [last, on, end], places)?;
                 }
             }
@@ -427,14 +441,18 @@ impl Translation<'_> {
     fn slot(
         &mut self,
         drawing: &mut Drawing,
-        Sheet { laid, step }: Sheet<'_>,
+        Sheet {
+            laid,
+            step,
+            is_across,
+        }: Sheet<'_>,
         ends: [&[Formula; 2]; 2],
         width: &Formula,
     ) -> Result<Vec<PointId>> {
         let mut centers = Vec::new();
         for (name, at) in ["from", "to"].into_iter().zip(ends) {
             let stop = self.stop(laid, at.each_ref())?;
-            let center = self.stopped(drawing, &stop, &format!("{step}_{name}"))?;
+            let center = self.stopped(drawing, &stop, &format!("{step}_{name}"), is_across)?;
             centers.push((center, stop.now));
         }
         let [(a, from), (b, to)] = centers[..] else {
@@ -472,7 +490,11 @@ impl Translation<'_> {
     fn regular(
         &mut self,
         drawing: &mut Drawing,
-        Sheet { laid, step }: Sheet<'_>,
+        Sheet {
+            laid,
+            step,
+            is_across,
+        }: Sheet<'_>,
         center: &[Formula; 2],
         [radius, sides, rotation]: [&Formula; 3],
     ) -> Result<Vec<PointId>> {
@@ -482,7 +504,7 @@ impl Translation<'_> {
         );
         let count = self.value(sides)?.round();
         let stop = self.stop(laid, center.each_ref())?;
-        let middle = self.stopped(drawing, &stop, &format!("{step}_center"))?;
+        let middle = self.stopped(drawing, &stop, &format!("{step}_center"), is_across)?;
         let far = self.shift(radius)?;
         let rotation = self.expr(rotation)?;
         let mut corners = Vec::new();
@@ -503,7 +525,8 @@ impl Translation<'_> {
             );
             let name = format!("{step}_corner_{}", corners.len() + 1);
             let sketch = &mut drawing.sketch;
-            self.pinned(sketch, Part::Point(middle), corner, [&x, &y], &name)?;
+            let from = Part::Point(middle);
+            self.pin(sketch, from, corner, [&x, &y], &name, is_across)?;
             corners.push(corner);
             angle += TURN / count;
         }

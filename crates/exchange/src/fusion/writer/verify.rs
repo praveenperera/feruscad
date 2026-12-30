@@ -279,6 +279,7 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
         (item::TURNED.guid(), "Revolve"),
         (item::SWEPT.guid(), "Sweep"),
         (item::PATTERN.guid(), "Circular Pattern"),
+        (item::LOFT.guid(), "Loft"),
         (item::HOLE.guid(), "Hole"),
         (item::FILLET.guid(), "Fillet"),
         (item::CHAMFER.guid(), "Chamfer"),

@@ -3,6 +3,9 @@
 //! The design has to start with extrusions and revolutions that each made a body. Each item then changes one of
 //! those bodies, and may use another one up. It stands with its sizes, inputs and needs in every list of the file
 
+#[path = "loft.rs"]
+pub mod loft;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::num::NonZeroU32;
@@ -549,20 +552,21 @@ impl Design {
         for id in items {
             let scope = self.segment.get(id)?;
             if self.segment.type_of(scope).guid == SKETCH {
-                sketches.push(self.sketch(scope)?);
+                sketches.push(Self::sketch(&self.segment, scope)?);
             }
         }
         Ok(sketches)
     }
 
-    fn sketch(&self, scope: &Record) -> Result<Sketch> {
-        let containers = self.segment.all_of(CONTAINER).into_iter();
+    /// The sketch of an item
+    pub fn sketch(segment: &Segment, scope: &Record) -> Result<Sketch> {
+        let containers = segment.all_of(CONTAINER).into_iter();
         let containers: Vec<_> = containers.filter(|c| scope.names(c.id)).collect();
         let [container] = containers.as_slice() else {
             bail!("sketch {} has {} containers", scope.id, containers.len());
         };
         let inside = |guid| {
-            let all = self.segment.all_of(guid).into_iter();
+            let all = segment.all_of(guid).into_iter();
             all.filter(|record| {
                 let end = record.body.len().checked_sub(11);
                 let owner = end.map(|at| Reader::at(&record.body, at).reference());

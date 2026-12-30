@@ -97,6 +97,14 @@ kinds! {
     SWEPT_START = "B3E4AB56-412B-45EA-85E5-79BE88865B41", "60F291CB-499B-4AB1-B0E5-340368671724", 2, "Fusion", Some(&ITEM);
     /// A wall that a curve made on its way along a path
     SWEPT_WALL = "3A811FA5-5AF2-4A00-8758-104C9D09C5C4", "5C069ACB-169F-4555-9792-815B4671DDA0", 2, "Fusion", Some(&TRACKED);
+    /// A loft through the regions of sketches
+    LOFT = "B6678572-C095-4DD1-9348-614677DD0B4A", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 9, "Fusion", Some(&ITEM);
+    /// One region that a loft goes through
+    LOFT_SECTION = "2F3200BA-FDFB-48C6-97D4-71A4A0D86190", "98542EB9-A4F2-4137-A808-DBB5B3CD6159", 1, "Fusion", None;
+    /// The start of a loft
+    LOFT_START = "B0387387-0FAA-4928-B189-FEB34071D524", "60F291CB-499B-4AB1-B0E5-340368671724", 0, "Fusion", Some(&ITEM);
+    /// A wall that a loft made between a curve of each region
+    LOFT_WALL = "C6ACC94D-2248-421C-BFC3-885A5026559F", "5C069ACB-169F-4555-9792-815B4671DDA0", 0, "Fusion", Some(&TRACKED);
     /// A hole
     HOLE = "1C037A07-4A15-43F6-ABFC-BBF61B9038D4", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 7, "Fusion", Some(&ITEM);
     /// A fillet
@@ -193,13 +201,13 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let mut draft = Self::default();
         draft.values.zeros(10);
         draft
     }
 
-    fn inner(&mut self) -> &mut Writer {
+    pub(super) fn inner(&mut self) -> &mut Writer {
         self.inner = Some(self.values.0.len());
         &mut self.values
     }
@@ -276,7 +284,7 @@ pub struct Tail {
     pub made: u64,
 }
 
-fn scope_end(
+pub(super) fn scope_end(
     draft: &mut Draft,
     shared: &Shared,
     refs: &[u64],

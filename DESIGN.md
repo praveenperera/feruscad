@@ -557,6 +557,12 @@ The same feature writes F3D parts.
   The number of turns is an equation, and cones cut the lead-ins. The rod is within 0.03 mm of the source. The
   file stores the flanks as spline faces (`exact_spl_sur`) with a curve over the face for each edge, in the form that
   the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
+- A `loft` with straight walls between parallel sections becomes one Loft for each two neighbors, as Fusion bends a
+  single one through more sections and no reference file shows a flag against that. The first Loft is intersected with
+  a block that is large enough at every value, and the others are joined. The planes and all corners have equations.
+  A section is one loop of straight sides, with as many of them as the others have, or two circles on one axis. The
+  limits are 32 sections, 512 edges in each, 128 where the corners follow parameters, and 1024 in all. The file does
+  not say which edges a wall joins. The `loft_edge_order` transfer reports that Fusion has to find the same ones
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
 - The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between

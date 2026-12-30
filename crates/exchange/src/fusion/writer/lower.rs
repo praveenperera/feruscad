@@ -99,6 +99,7 @@ pub fn lower(
             | Step::Hole { .. }
             | Step::Fillet { .. }
             | Step::Chamfer { .. }
+            | Step::Loft { .. }
             | Step::Move { .. }
             | Step::Combine { .. } => {
                 bail!("the format library cannot write {step:?}")

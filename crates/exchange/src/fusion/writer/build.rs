@@ -1,5 +1,6 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
+mod loft;
 mod thread;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
@@ -10,6 +11,8 @@ use feruscad_kernel::{
     FaceSpot, Loop, Plane, PlaneName, Profile, RoundOptions, Solid, Surface, Tolerance, V3, cone,
     extrude, v2, v3,
 };
+
+pub(super) use loft::pairs;
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
 
@@ -308,6 +311,10 @@ fn apply(
             let ends = |corner: &Corner| corner.beside(size);
             let (after, parts) = finished(recipe, *body, corners, &after, &feature, ends)?;
             (*body, after, parts)
+        }
+        Step::Loft { body, sections, op } => {
+            let (tool, parts) = loft::lofted(recipe, *sections, &feature, facets)?;
+            (*body, combined(before(*body)?, &tool, *op)?, parts)
         }
         Step::Move { body, by } => (*body, before(*body)?.moved(by.map())?, Vec::new()),
         Step::Combine { body, tool, op } => {
