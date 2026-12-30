@@ -129,8 +129,8 @@ download is orange. Spacing, text sizes, radii and state colors are tokens in `:
 
 Each design tool ends its form with **Use with an AI agent**, a prompt to copy. The default state links the FerusCAD skill
 and the tool's `starter.fcad` (the default model of the page); when the user customizes a supported tool (such as
-`/tools/organizer/` or `/tools/hose-adapter/`), the prompt embeds the live `.fcad` source directly. After a change to the
-defaults or to `fcad.js`, write the starter again:
+`/tools/organizer/`, `/tools/hose-adapter/`, or `/tools/drill-guide/`), the prompt embeds the live `.fcad` source directly.
+After a change to the defaults or to `fcad.js`, write the starter again:
 
 ```sh
 UPDATE_STARTERS=1 node site/tests/hose-adapter.mjs
@@ -161,6 +161,7 @@ the downloads do not.
   steps. It has no Gridfinity base profile, magnet holes or stacking lip, and the page has to say so.
 - Each generator passes the chosen printer bed (`bed_mm`) directly to `feruscad_model.wasm.gz`, so `.3mf` plate layout and bed checks match the selected printer without needing a slicer Arrange pass.
 - `/tools/hose-adapter/` supports independent End A / End B tapers with seating-depth estimates, hides stop ridges when a collar or taper already stops the hose, offers printable banded fit-test rings alongside full adapters, and requests verified analytical `.step` output via `include_step` alongside `.3mf` and `.fcad`.
+- `/tools/drill-guide/` exports verified `.step` alongside `.3mf` and `.fcad`, preserves exact `mm`/`in` values and presets (`5 in` = `127 mm` vs `128 mm`), supports drilling-side corner stops (`None`/`Left`/`Right`/`Both`), metal drill sleeve seats with signed fit adjustment, and optional recessed size labels checked by `STANDARD_NOZZLE`.
 - The downloads are for the plan on screen and only work after its checks pass. The `.fcad` checks each tray against the
   chosen printer with `fits_in`.
 
