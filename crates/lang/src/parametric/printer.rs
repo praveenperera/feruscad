@@ -2,6 +2,7 @@
 use super::{Formula, FormulaError, Key, Kind, Lower, Node, Parameters, Value};
 use crate::host::Registry;
 use feruscad::{Fault, FaultCode, Fit, Printer};
+use feruscad_files::parametric::DrawnRule;
 
 pub(super) fn register(all: &mut Registry) {
     all.function(
@@ -47,6 +48,7 @@ pub(super) enum Rule {
     Gap(&'static str),
     FitGap(Key),
     Lookup(Key, Vec<(String, Formula)>),
+    Drawn(DrawnRule),
 }
 
 impl Lower<'_> {
@@ -60,6 +62,10 @@ impl Lower<'_> {
                 } else {
                     Formula::mm(2.)
                 };
+                // the holes are known before the drawings
+                if self.follows_drawing(&nominal) {
+                    return None;
+                }
                 Rule::Hole(nominal)
             }
             "gap" => {
@@ -111,6 +117,7 @@ impl Lower<'_> {
                 nominal.clone() + Formula::mm(self.printer.hole(feruscad::mm(0.)).in_mm())
             }
             Rule::Gap(name) => gap(name),
+            Rule::Drawn(rule) => super::text_inputs::placeholder(rule),
             Rule::FitGap(choice) => gap(&self.choices[choice].selected),
             Rule::Lookup(choice, arms) => {
                 let selected = &self.choices[choice].selected;
@@ -122,9 +129,11 @@ impl Lower<'_> {
     }
 
     pub(super) fn solve(&self, formulas: Vec<(Key, Formula)>) -> Result<Parameters, FormulaError> {
+        let (formulas, waiting) = self.split_drawn(formulas);
         let mut rows = vec![];
         let mut rules = vec![];
-        let mut needed = std::collections::BTreeSet::new();
+        let waiting_choices = self.waiting_choices(&waiting);
+        let mut needed: std::collections::BTreeSet<_> = waiting_choices.iter().collect();
         let mut calibrated = false;
         let mut hole = false;
         for (key, formula) in formulas {
@@ -190,10 +199,11 @@ impl Lower<'_> {
                 None => parameters.with_fit_gap(key, choice)?,
             };
         }
-        if hole {
-            parameters.restore_choice_rules(bindings)
+        let parameters = if hole {
+            parameters.restore_choice_rules(bindings)?
         } else {
-            parameters.with_equations(ordinary)
-        }
+            parameters.with_equations(ordinary)?
+        };
+        self.with_drawn(parameters, waiting)
     }
 }

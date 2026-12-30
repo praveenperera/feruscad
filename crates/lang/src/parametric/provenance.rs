@@ -88,6 +88,7 @@ impl Kind {
             Kind::Items(items) => Box::new(items.iter()),
             Kind::Record(fields) => Box::new(fields.values()),
             Kind::Lists(rows) => Box::new(rows.cases.iter().flatten()),
+            Kind::Arms(_, parts) => Box::new(parts.iter().map(|(_, part)| part)),
             _ => Box::new(std::iter::empty()),
         }
     }

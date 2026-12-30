@@ -18,6 +18,7 @@ mod shapes;
 mod sketch;
 mod solid;
 mod surfaces;
+mod text_inputs;
 pub(crate) mod wave2e;
 
 use bounds::Bounds;
@@ -231,6 +232,8 @@ fn capture_scope(
             active: Owner::Global,
             guards: vec![],
             expansion: expand::Expansion::default(),
+            contents: BTreeMap::new(),
+            drawing_calls: BTreeMap::new(),
         };
         state.build()?;
         let notes: Vec<_> = state
@@ -267,6 +270,9 @@ struct Lower<'a> {
     calls: BTreeMap<Site, (&'static str, Owner)>,
     guards: Vec<Guard>,
     expansion: expand::Expansion,
+    contents: BTreeMap<Key, text_inputs::Content>,
+    /// The calls behind each row that holds a drawing
+    drawing_calls: BTreeMap<Key, Value>,
 }
 
 struct Guard {
@@ -357,7 +363,13 @@ enum Kind {
     Scalar(Formula),
     Extent(Site, Measurement),
     Text(String),
-    Font(Vec<u8>),
+    /// The name of the input, and its file
+    Font(Option<Key>, Vec<u8>),
+    /// An input with a text or a drawing file
+    Input(Key),
+    Drawing(Rc<text_inputs::Drawing>),
+    /// One part for each label of a choice
+    Arms(Key, Vec<(String, Value)>),
     Items(Vec<Value>),
     Lists(lists::Lists),
     Call(&'static str, Vec<Option<Resolved>>),
@@ -422,12 +434,20 @@ impl Node {
             match &value.kind {
                 // The empty face finder cannot fail. Other faces overloads can.
                 Kind::Call("faces", args) if args.is_empty() => {}
+                // nor can the bounds of a drawing
+                Kind::Call("bounds", args) if value.drawn_bounds().is_some() => {
+                    pending.extend(args.iter().flatten().map(|arg| arg.value.as_ref()));
+                }
                 Kind::Call(call, args) if !seen.contains_key(&value.site()) => {
                     seen.insert(value.site(), (call, owner.clone()));
                     pending.extend(args.iter().flatten().map(|arg| arg.value.as_ref()));
                 }
                 Kind::Record(fields) if lists.insert(value.site()) => {
                     pending.extend(fields.values().map(AsRef::as_ref));
+                }
+                Kind::Drawing(own) => pending.push(&own.source),
+                Kind::Arms(_, parts) if lists.insert(value.site()) => {
+                    pending.extend(parts.iter().map(|(_, part)| part.as_ref()));
                 }
                 Kind::Lists(rows) if lists.insert(value.site()) => {
                     pending.extend(rows.cases.iter().flatten().map(AsRef::as_ref));
@@ -672,8 +692,9 @@ impl Node {
         self.arg(0)?.text_part_key()
     }
     fn any_part_raw_and_key(&self) -> Option<(&str, Key)> {
-        self.part_raw_and_key()
-            .or_else(|| self.part_of_bodies_raw_and_key())
+        let part = self.first_arm().unwrap_or(self);
+        part.part_raw_and_key()
+            .or_else(|| part.part_of_bodies_raw_and_key())
     }
     fn part_name(&self) -> Option<Key> {
         self.part_raw_and_key().map(|(_, key)| key)
@@ -1148,6 +1169,9 @@ impl Lower<'_> {
                         ),
                     );
                 }
+                if let Some(value) = self.drawn_size(e.span, &v, &name.text) {
+                    return value;
+                }
                 let axis = ["x", "y", "z"]
                     .into_iter()
                     .position(|s| s == name.text.as_ref());
@@ -1201,6 +1225,9 @@ impl Lower<'_> {
             }
         };
         let node = self.node(e.span, kind);
+        if let Some(value) = self.drawn_value(&node) {
+            return value;
+        }
         match node.call() {
             "shell"
                 if node.arg(1).and_then(Node::cap_direction).is_some()
@@ -1263,8 +1290,7 @@ impl Lower<'_> {
             "boss" | "pocket" => self.face_tool(&node).unwrap_or(node),
             "polar" => self.polar(&node).unwrap_or(node),
             "rounded_rectangle"
-                if self.rounded_dimensions(&node).is_none()
-                    && profiles2d::capsule(&node).is_none() =>
+                if self.rounded_dimensions(&node).is_none() && !node.is_capsule() =>
             {
                 Resolved::unknown(e.span).value
             }
@@ -1329,6 +1355,9 @@ impl Lower<'_> {
         let (mut v, measured) = self.measured(&b.value);
         self.expansion.record_target(&b.target, measured);
         self.active = previous;
+        if !name.is_nothing() {
+            v = self.named_drawing(&name.text, v);
+        }
         // an extent needs the finished solid, so it cannot be a parameter equation
         if let Some(table) = self.named_lookup(&b.value, name, &v) {
             v = table;
@@ -1493,12 +1522,25 @@ impl Lower<'_> {
                 );
                 continue;
             }
+            if let Ok(k) = &key
+                && let Some(kind) = self.content_input(input, k, span)
+            {
+                let value = self.node(span, kind);
+                self.definitions.insert(
+                    span,
+                    Resolved {
+                        written: span,
+                        value,
+                    },
+                );
+                continue;
+            }
             if input.ty == "Font"
                 && let crate::check::InputKind::File(parse) = &input.kind
                 && let Ok(bytes) = (self.read)(crate::FileName::OfModel(&input.default))
                 && parse(&bytes).is_ok()
             {
-                let value = self.node(span, Kind::Font(bytes));
+                let value = self.node(span, Kind::Font(None, bytes));
                 self.definitions.insert(
                     span,
                     Resolved {
@@ -1597,7 +1639,7 @@ impl Lower<'_> {
             .parts
             .parts
             .iter()
-            .flat_map(|part| part.parameters())
+            .flat_map(|part| part.all_parameters())
             .collect();
         if let Scope::Part {
             reached, evaluated, ..
@@ -1648,6 +1690,7 @@ impl Lower<'_> {
                     }
                 }
             }
+            self.keep_used_drawings(&mut seen);
             self.discarded(&seen);
         }
         let raw_formulas = std::mem::take(&mut self.formulas);

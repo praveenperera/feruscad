@@ -288,11 +288,11 @@ impl Node {
                 }
                 "without_faces" | "remove_faces" => Part::remove_faces(op.selected_faces(&first)?),
                 "raised" | "engraved" | "pierced" => {
-                    let draw = op.arg(1)?;
+                    let draw = op.arg(1)?.authored();
                     if draw.call() != "draw" || draw.extra(3) {
                         return None;
                     }
-                    let Kind::Font(bytes) = &draw.arg(0)?.kind else {
+                    let Kind::Font(_, bytes) = &draw.arg(0)?.kind else {
                         return None;
                     };
                     let Kind::Text(text) = &draw.arg(1)?.kind else {

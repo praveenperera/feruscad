@@ -142,7 +142,7 @@ impl Node {
         Some(())
     }
 
-    fn drill_head(&self) -> Option<PlannedDrillHead> {
+    pub(super) fn drill_head(&self) -> Option<PlannedDrillHead> {
         let Some(head) = self.arg(5) else {
             return Some(PlannedDrillHead::Plain);
         };
@@ -269,7 +269,7 @@ impl Node {
         Some(labels.into_iter())
     }
 
-    fn body(&self, name: Key) -> Option<PlannedBody> {
+    pub(super) fn body(&self, name: Key) -> Option<PlannedBody> {
         self.chain(name, &mut FeatureNames::new(self)?)
     }
 
@@ -453,7 +453,7 @@ impl Lower<'_> {
         Some(body)
     }
 
-    fn settings(
+    pub(super) fn settings(
         &mut self,
         item: &Node,
         part: &mut PlannedPart,
@@ -748,6 +748,10 @@ impl Lower<'_> {
         }
         let mut raw_parts: BTreeMap<Key, &str> = BTreeMap::new();
         for item in parts.items()? {
+            if matches!(item.kind, Kind::Arms(..)) {
+                self.switched_part(item, &mut raw_parts, &held, captured);
+                continue;
+            }
             if let Some((_, name)) = item.any_part_raw_and_key()
                 && self.scope.includes(&Owner::Part(name))
             {
@@ -773,13 +777,7 @@ impl Lower<'_> {
                 }
                 let body = item.argument(1)?;
                 self.reach(body.written);
-                if let Some(mut part) = body
-                    .value
-                    .body(name.clone())
-                    .map(|body| PlannedPart::from_body(name.clone(), body))
-                    .or_else(|| body.value.wave_part(name.clone()))
-                    .or_else(|| body.value.surface_part(name))
-                {
+                if let Some(mut part) = body.value.part_body(&name) {
                     let place = self.settings(item, &mut part, &owner);
                     if place.is_some() {
                         captured.insert(item.site(), part.name.clone());
@@ -887,7 +885,7 @@ impl Lower<'_> {
         Some(())
     }
 
-    fn lower_multi_body_part(
+    pub(super) fn lower_multi_body_part(
         &mut self,
         part_name: Key,
         part_node: &Node,

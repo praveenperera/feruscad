@@ -230,6 +230,9 @@ impl Node {
             _ if let Some(stock) = self.operand(key("stock"), names) => {
                 SurfaceSolid::Stock(Box::new(stock))
             }
+            _ if let Some(own) = self.drawn_solid(|names| sub(0, names), names) => {
+                SurfaceSolid::Drawn(Box::new(own))
+            }
             "split_front" | "split_back" => SurfaceSolid::Split {
                 base: sub(0, names)?,
                 plane: self.arg(1)?.plane()?,
@@ -237,7 +240,7 @@ impl Node {
             },
             "shell" if !self.extra(3) => SurfaceSolid::OpenShell {
                 base: sub(0, names)?,
-                normal: self.arg(1)?.flat_normal()?,
+                normal: self.arg(1)?.flat_normal().or_else(|| self.open_end())?,
                 wall: self.arg(2)?.length()?,
             },
             "blend" if !self.extra(5) => {
