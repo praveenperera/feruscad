@@ -14,9 +14,12 @@ const MAX_TYPED = 40;
 /** Text on one line. Half of an emoji has no place in a link, and becomes the sign for an unknown character */
 const oneLine = (text) => text.replace(/[\p{Cc}\p{Z}]+/gu, " ").replace(/\p{Cs}/gu, "\uFFFD");
 
+/** Invalid length/count text on one line without turning non-whitespace controls (such as U+0085) into spaces */
+const oneLineEntry = (text) => text.replace(/[\t\n\v\f\r\p{Z}]+/gu, " ").replace(/[\p{Cc}\p{Cs}]/gu, "\uFFFD");
+
 function written(value) {
   if (typeof value === "number") return String(value);
-  const typed = [...oneLine(value)].slice(0, MAX_TYPED).join("");
+  const typed = [...oneLineEntry(value)].slice(0, MAX_TYPED).join("");
   return typed === "" ? "" : `!${encodeURIComponent(typed)}`;
 }
 
@@ -52,7 +55,7 @@ function refuse() {
 function entryFrom(text) {
   if (text === "") return "";
   if (text.startsWith("!")) {
-    const typed = oneLine(decodeURIComponent(text.slice(1)));
+    const typed = oneLineEntry(decodeURIComponent(text.slice(1)));
     return [...typed].length <= MAX_TYPED ? typed : refuse();
   }
   return /^-?\d{1,8}(?:\.\d{1,2})?$/.test(text) ? Number(text) : refuse();

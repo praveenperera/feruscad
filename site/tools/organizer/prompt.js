@@ -1,4 +1,4 @@
-import { BEDS, cleanName, entryLength, entryText, measure, mm, printable } from "./config.js";
+import { BEDS, LIMITS, cleanName, entryLength, entryText, measure, mm, printable, units } from "./config.js";
 
 const SKILL = "https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md";
 const STARTER = "https://feruscad.com/tools/organizer/starter.fcad";
@@ -74,7 +74,8 @@ function printerProfile({ bed, unit }) {
   const known = BEDS.find((own) => own.id === bed.id);
   if (known) return { name: known.label, bed_mm: { width: known.width, depth: known.depth, height: known.height } };
   const [width, depth, height] = [bed.width, bed.depth, bed.height].map((side) => entryLength(side, unit));
-  if ([width, depth, height].includes(null)) return null;
+  const [min, max] = [units(LIMITS.bedSide.min), units(LIMITS.bedSide.max)];
+  if ([width, depth, height].some((side) => side === null || side < min || side > max)) return null;
   return { name: "Custom printer", bed_mm: { width: Number(mm(width)), depth: Number(mm(depth)), height: Number(mm(height)) } };
 }
 

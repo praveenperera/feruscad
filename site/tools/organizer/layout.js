@@ -632,7 +632,7 @@ function wallsAround(pocket, part, { wall, corner }) {
 
 /** The part with one notch for each compartment that wants one. Two that lie side by side share it */
 function withScoops(part, { wall, corner, height, floor }) {
-  const downOf = (pocket) => pocket.down ?? height - floor;
+  const downOf = (pocket) => Math.max(0, Math.min(pocket.down ?? height - floor, height - floor));
   const scoops = [];
   const opens = (scoop, pocket) => scoop.pockets.includes(pocket);
   const wants = (pocket) => pocket?.object?.hasScoop === true && !scoops.some((scoop) => opens(scoop, pocket));
