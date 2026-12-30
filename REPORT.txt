@@ -1,0 +1,107 @@
+W3B-3 R2: findings of the first review, and check_clearance of assemblies
+=========================================================================
+
+Based on a1aa4c9a7. The three benchmarks (filter-wheel, geared-drive-housing,
+gusseted-motor-bracket) still lower as Complete, and all of their edits, partial
+rebuilds and round trips through .fcadproj agree with new SDK builds.
+
+P1
+--
+1  A seat needs a reference part. ModelParts::check refuses a model without
+   one, so no rebuild and no project can have it, and Rebuilt::held needs no
+   check of its own. Lowering tells seats of two printed parts as a loss
+2  A mesh refuses herringbone gears of unlike thickness, and gears that refuse
+   an undercut above 1e-9 modules
+3  A press fit holds the two parts of a slide. A sure press makes the slide a
+   joined motion. See "Different from the task" for a class from an input
+4  check_pattern_counts looks at the solids of checks too, so opening a project
+   refuses a count that is not whole, out of range, or no number
+
+P2
+--
+5  whole_or_nothing goes back to a checkpoint, with its choices, and drops the
+   guards and requirements that it added
+6  mass_at_most uses the union for a reference part of several bodies, and
+   needs the mass and its error below the limit. Lowering tells the mass of a
+   part with a first layer relief as a loss. A model that has both fails near
+   the limit and says why
+7  PlannedMesh::new takes only gears on the xy plane, and changes none
+8  STATEMENTS has only the four calls without a value. A fastener or a play that
+   names a part twice is told as a loss. Fits that are no plain list make every
+   check that they could change Outside, with a loss
+
+P3
+--
+9  Play checks its limit before it moves anything, and refuses an axis more
+   than 1 km away
+10 The volume and the box of a part need no join of its bodies any more
+11 All of the listed tests are there
+
+Feature
+-------
+12 AssemblyCheck::ClearanceAll. Lowering takes check_clearance of an assembly,
+   with nested groups, and of a rigid group, as a method or as a function, also
+   after mates. Parts of a rigid group may touch within an assembly.
+   Told as losses: an assembly with a place of its own, parts that are not in
+   the design, places from before the mates, check_inter_group_clearance
+
+Different from the task
+-----------------------
+Item 3 asks for Check::Outside and a loss where an input chooses the class of a
+fit. That holds for plays, stops and other motions. For a slide of two parts it
+would have made ir_completeness/wave2f.fcad Partial, which three tests need as
+Complete: the registry of ir_completeness, ir_w2g_wave2f_diff and
+ir_integrated_unit of the cli.
+
+So such a slide stays a keeps_clear, and the rebuild gives the SDK's verdict
+for the class that is selected: it fails for Press and is measured for others.
+Rebuilt::swept_gap asks the model for the fit. The gap of the slide is a lookup
+over the choice, so affected_by names the slide without a change in affected_by.
+rebuild_from has one more condition, as two classes can give equal numbers.
+
+Files outside of checks_extra
+-----------------------------
+- files: parametric.rs (check_values gets the model), pattern.rs (item 4),
+  fits.rs (swept_gap) and incremental.rs (one condition) for item 3
+- lang: parametric.rs (guard_checks gets the design), choices.rs (visibility)
+
+Left for the owners of protected files
+--------------------------------------
+- crates/lang/tests/ir_completeness/baseline.md, as before: its corpus test
+  FAILS until the gains are promoted
+- proofs/history/stamps.txt: FAILS for parametric.rs, fits.rs, motion.rs and
+  rebuild.rs as before, and now for pattern.rs and incremental.rs.
+  Kani and Lean were not run
+
+Tests
+-----
+Passed:
+  cargo fmt --all -- --check
+  cargo clippy --locked -p feruscad-files -p feruscad-project
+    -p feruscad-lang --all-targets -- -D warnings
+  ir_schema_checks_extra (15), ir_incremental_rebuild (10)
+  checks_extra_project (9)
+  ir_w3b_checks_diff (23), ir_reqs_holes_diff, ir_w2c_shapes_mech_diff
+  cargo check --locked -p feruscad -p feruscad-exchange -p feruscad-cli
+  git diff --check origin/master..HEAD
+  All other tests of the three crates, except for the baseline above and the
+  three below
+  parametric_ir_* of exchange, ir_integrated_unit of the cli
+  cargo test in proofs/history
+
+Failed before this work too:
+  ir_switches_diff      an_unknown_tuple_value_belongs_to_its_readers
+  ir_w2e_advanced_diff  unrepresentable_options_and_list_members_are_reported
+  ir_w2f_wave2e_diff    unsupported_options_and_trailing_steps_are_reported
+
+A full coverage report differs from baseline.md in the class of three models
+only: the benchmarks go from Partial to Complete (68 whole models, 3 Partial).
+
+The new tests fail without the fixes for items 3, 4 and 5, which was tried.
+
+Limits
+------
+- volume_at_most and volume_at_least of a single part are in a sibling module
+  and still leave out the relief and the volume error
+- A press fit without an overlap, round_hole: true and the other losses of the
+  first report stay as they were
