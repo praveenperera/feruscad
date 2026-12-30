@@ -1,6 +1,6 @@
 //! Compares an archive with the assembly that it was made from
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
 use cadmpeg_codec_f3d::F3dCodec;
@@ -15,11 +15,10 @@ use super::equation::Sizes;
 use super::{FusionAssembly, Occurrence, SPECK, distance, joined, place_of};
 use crate::fusion::writer::model::assembly::Place;
 use crate::fusion::writer::structure::assembly::stored::{self, Stored};
-use crate::fusion::writer::structure::kernel::Stream;
 use crate::fusion::writer::structure::names;
 use crate::fusion::writer::structure::package::Package;
 use crate::fusion::writer::structure::segment::Segment;
-use crate::fusion::writer::verify::likeness;
+use crate::fusion::writer::verify::{likeness, streams};
 use crate::fusion::{self, assembly::Assembly};
 use crate::geometry;
 
@@ -49,13 +48,17 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
             all.len(),
             of.components.len()
         );
-        for path in all {
-            Stream::read(package.get(path)?)?.check_edges_name_uses()?;
-        }
     }
+    streams(package)?;
     let design = Segment::of(package, "Design")?.1;
     names::check(&design)?;
+    let unrecorded = design.unrecorded();
+    ensure!(
+        unrecorded.is_empty(),
+        "types list {unrecorded:?} without a record"
+    );
     let stored = Stored::read(&design)?;
+    one_list(&design, &stored)?;
     steps(of, &stored.steps)?;
 
     let sizes = Sizes::read(&stored.sizes, &BTreeMap::new())?;
@@ -88,6 +91,25 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
         let found = stored.occurrences.get(&own.record);
         let found = found.ok_or_eyre(format!("{} is missing", own.name))?;
         occurrence(of, own, found, &sizes)?;
+    }
+    Ok(())
+}
+
+/// Checks that the root has all sizes, as in files from Fusion. There the lists of the components are
+/// empty, and all sizes share a family and have a name of their own
+fn one_list(design: &Segment, stored: &Stored) -> Result<()> {
+    let lists = names::collections(design)?;
+    let used = lists.iter().filter(|own| !own.members.is_empty()).count();
+    ensure!(used <= 1, "{used} components have sizes of their own");
+    let families: BTreeSet<u32> = stored.sizes.iter().map(|own| own.family).collect();
+    ensure!(
+        families.len() <= 1,
+        "the sizes have the families {families:?}"
+    );
+    let mut taken = BTreeSet::new();
+    for own in &stored.sizes {
+        let name = own.name.to_ascii_lowercase();
+        ensure!(taken.insert(name), "two sizes are called {}", own.name);
     }
     Ok(())
 }

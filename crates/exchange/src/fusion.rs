@@ -8,7 +8,7 @@ pub(super) use archive::detect;
 pub use history::*;
 pub use writer::{
     FusionAssembly, FusionEditability, FusionExport, FusionExportError, FusionOccurrence,
-    write_fusion, write_fusion_assembly, write_fusion_fixed,
+    RefusedPart, write_fusion, write_fusion_assembly, write_fusion_fixed,
 };
 
 use crate::{

@@ -72,6 +72,9 @@ impl Part {
         names::replace(&mut design, &[], 0)?;
         names::fill(&mut design)?;
         design.remove(&sizes.shared);
+        let unrecorded = design.unrecorded();
+        base::ensure_none_named(&design, &unrecorded)?;
+        design.remove(&unrecorded);
 
         let steps = Steps {
             timeline: change(&mut design, base::TIMELINE, |t: &mut Timeline| {

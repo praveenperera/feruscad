@@ -79,7 +79,7 @@ pub struct Parameter {
     form: Form,
     /// Whether a rule for sheet metal holds it
     flag: u8,
-    /// A number that is the same for all parameters of one component
+    /// A number that all parameters of a design share, whichever component has the steps that use them
     pub family: u32,
     /// A note of the person who made it
     pub comment: String,

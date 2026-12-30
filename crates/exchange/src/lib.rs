@@ -46,7 +46,7 @@ pub use fusion::{
     FusionParameter, FusionPatternAxis, FusionPatternDirection, FusionPatternInstance,
     FusionPatternLayout, FusionPatternSides, FusionPatternSpacing, FusionPrincipal, FusionRead,
     FusionReference, FusionRoot, FusionScalarValue, FusionSketch, FusionSketchPattern, FusionStep,
-    FusionSymmetricMeasure, FusionTimeline, FusionToken, FusionValue, write_fusion,
+    FusionSymmetricMeasure, FusionTimeline, FusionToken, FusionValue, RefusedPart, write_fusion,
     write_fusion_assembly, write_fusion_fixed,
 };
 #[cfg(feature = "inventor")]

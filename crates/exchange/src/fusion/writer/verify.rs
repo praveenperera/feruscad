@@ -23,7 +23,7 @@ use crate::{
 };
 use cadmpeg_codec_f3d::F3dCodec;
 use cadmpeg_ir::{Codec, index::ModelIndex, topology::BodyKind, validate::validate_neutral};
-use eyre::{OptionExt, Result, bail, ensure};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_kernel::{ShapeErrorKind, Solid, Surface};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -233,13 +233,7 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
         is_like(left.swap_remove(i), &saved)?;
     }
     let package = Package::read(bytes)?;
-    for ending in [".smb", ".smbh"] {
-        for path in package.find("Breps.BlobParts", ending) {
-            let stream = Stream::read(package.get(path)?)?;
-            stream.check_edges_name_uses()?;
-            stream.check_body_tags()?;
-        }
-    }
+    streams(&package)?;
     if let Some(recipe) = recipe {
         let segment = Segment::of(&package, "Design")?.1;
         names::check(&segment)?;
@@ -247,6 +241,20 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
         let targets = timeline(recipe, &segment)?;
         dependencies(recipe, &segment)?;
         super::readback::features(recipe, ir, targets)?;
+    }
+    Ok(())
+}
+
+/// Checks that Fusion can open the stored solids and find their bodies again
+pub(super) fn streams(package: &Package) -> Result<()> {
+    for ending in [".smb", ".smbh"] {
+        for path in package.find("Breps.BlobParts", ending) {
+            let stream = Stream::read(package.get(path)?)?;
+            stream
+                .check_edges_name_uses()
+                .wrap_err_with(|| path.to_owned())?;
+            stream.check_body_tags().wrap_err_with(|| path.to_owned())?;
+        }
     }
     Ok(())
 }

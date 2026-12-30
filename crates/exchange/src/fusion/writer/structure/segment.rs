@@ -448,6 +448,14 @@ impl Segment {
         }
     }
 
+    /// The numbers that a type lists without a record. The format library leaves some for sketches,
+    /// and Fusion drops them when it saves
+    pub fn unrecorded(&self) -> BTreeSet<u64> {
+        let known: BTreeSet<u64> = self.records.iter().map(|record| record.id).collect();
+        let listed = self.listed.iter().flatten().copied();
+        listed.filter(|id| !known.contains(id)).collect()
+    }
+
     /// Names another type in the second header of a record, and says whether that changed anything
     pub fn set_inner(&mut self, id: u64, ancestor: &Type) -> Result<bool> {
         let ancestor = self.register(ancestor);
