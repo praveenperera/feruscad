@@ -121,7 +121,8 @@ fn compare_with_new_build(built: &Rebuilt, source: &Source, sizes: &[(String, St
             let is_told = |own: &Fault| match own {
                 Fault::Refused(own) => why.contains(own),
                 Fault::Unprintable => true,
-                Fault::About(..) => false,
+                // a thread out of reach is refused before there is a report
+                Fault::About(what, _) => *what == "screw" && why.contains("out_of_range"),
             };
             assert!(found.iter().any(is_told), "{why} but {found:#?}");
             return;
@@ -474,6 +475,116 @@ fn build() -> Result<Design> {{
         Edit("deep", 6.),
         vec![about("screw", ["cover"])],
     );
+}
+
+/// Every screw is looked at from the head to the tip, and each size can spoil another part of that
+#[test]
+fn screws_of_all_kinds_with_every_size_changed() {
+    const BLIND: &str = "cylinder(radius: bore, height: deep, at: (0mm, 0mm, 20mm - deep))?";
+    // the nut comes from below
+    const POCKET: &str = "cylinder(radius: 1.7mm, height: 30mm, at: (0mm, 0mm, 0mm))?
+        .join(cylinder(radius: bore, height: 27mm - deep, at: (0mm, 0mm, 0mm))?)?";
+    const STEPPED: &str = "cylinder(radius: pass, height: 40mm, at: (0mm, 0mm, 0mm))?
+        .join(cylinder(radius: 4mm, height: 20mm, at: (0mm, 0mm, 20mm + thick))?)?";
+    const CONE: &str = "cylinder(radius: pass, height: 40mm, at: (0mm, 0mm, 0mm))?
+        .join(cone(bottom: 0.2mm, top: 3.4mm, height: 3.2mm, at: (0mm, 0mm, 16.8mm + thick))?)?
+        .join(cylinder(radius: 4mm, height: 20mm, at: (0mm, 0mm, 20mm + thick))?)?";
+    const WIDE: &str = "cylinder(radius: pass, height: 40mm, at: (0mm, 0mm, 0mm))?
+        .join(cylinder(radius: 6.5mm, height: 20mm, at: (0mm, 0mm, 20mm + thick))?)?";
+    let (cap, hex) = (".SocketHeadCap", ".HexBolt");
+    let insert = ".HeatSetInsert(heat_set_insert(.M3)?, grip: thick)";
+    let kinds = [
+        (cap, ".Plastic", "wall: 1.5mm", 1.25, BLIND, STEPPED),
+        (
+            cap,
+            ".Metal",
+            "tool: .Round(7mm), access: 15mm",
+            1.25,
+            BLIND,
+            STEPPED,
+        ),
+        (
+            ".ButtonHead",
+            ".Metal",
+            "thread: 6mm, tip_room: 2mm",
+            1.25,
+            BLIND,
+            STEPPED,
+        ),
+        (
+            ".Countersunk",
+            ".Plastic",
+            "may_stand_out: true",
+            1.25,
+            BLIND,
+            CONE,
+        ),
+        (hex, ".Plastic", "may_stand_out: true", 1.25, BLIND, WIDE),
+        (
+            hex,
+            ".Nut(nut(.M3), grip: 9mm)",
+            "wall: 1mm",
+            3.4,
+            POCKET,
+            WIDE,
+        ),
+        (cap, insert, "wall: 2mm", 2., BLIND, STEPPED),
+    ];
+    let edits = [
+        Edit("long", 8.),
+        Edit("long", 11.),
+        Edit("long", 20.),
+        Edit("thick", 1.),
+        Edit("thick", 5.),
+        Edit("thick", 9.),
+        Edit("bore", 1.),
+        Edit("bore", 1.3),
+        Edit("bore", 1.45),
+        Edit("bore", 3.3),
+        Edit("deep", 5.),
+        Edit("deep", 11.),
+        Edit("deep", 19.),
+        Edit("deep", 21.),
+        Edit("pass", 1.4),
+        Edit("pass", 1.8),
+        Edit("pass", 3.2),
+        Edit("sink", 1.),
+        Edit("sink", 5.),
+        Edit("wide", 5.),
+        Edit("wide", 10.),
+        Edit("aside", 3.),
+        Edit("aside", 5.),
+    ];
+    std::thread::scope(|scope| {
+        for (kind, medium, rules, bore, hole, recess) in kinds {
+            scope.spawn(move || {
+                let source = design(&format!(
+                    r#"let long = 12mm
+let thick = 4mm
+let bore = {bore}mm
+let deep = 12mm
+let pass = 1.7mm
+let sink = 3.4mm
+let wide = 24mm
+let aside = 20mm
+fn build() -> Result<Design> {{
+    let s = screw({kind}, .M3, long)?
+    let at = (0mm, 0mm, 20mm + thick)
+    let base = part("base", box(width: wide, depth: 24mm, height: 20mm, center: (0mm, 0mm, 10mm))?.cut({hole})?)?
+    let cover = part("cover", box(width: wide, depth: 24mm, height: thick + sink, center: (0mm, 0mm, 20mm + (thick + sink) / 2))?
+        .cut({recess})?)?
+    let post = part("post", box(width: 2mm, depth: 2mm, height: 20mm, center: (aside, 0mm, 42mm))?)?
+    let held = check_fastener(s, at: at, into: -Z, under: cover, last: base, medium: {medium}, {rules})?
+    design(parts: [base, cover, post], requirements: [held])
+}}"#
+                ));
+                let own = built(&source);
+                let holds = edits.map(|edit| edited(&source, &own, edit).is_empty());
+                let kept = holds.iter().filter(|own| **own).count();
+                assert!((1..edits.len()).contains(&kept), "{kind} {medium}: {holds:?}");
+            });
+        }
+    });
 }
 
 #[test]
