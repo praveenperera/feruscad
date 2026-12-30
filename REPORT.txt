@@ -1,0 +1,104 @@
+W3B-2: free-form recipes, feature edits, repairs and imported solids in Shared IR
+
+WHAT CHANGED
+- crates/files .../parametric/freeform_topo.rs (new): typed recipes FreeformBody (stock, shaped
+  extrude, free surface, implicit graph, trimmed frame, voxel repair) and FreeformEdit (feature
+  query + pick + move / resize / sharp / round / chamfer). One field list per type derives the
+  evaluation, the walk over all formulas and the text form, so formulas_mut() misses none.
+- crates/project .../text/freeform_topo.rs (new): .fcadproj codec. It parses into the same types and
+  refuses bad node numbers, sizes, triangles, picks and unknown words during load.
+- crates/feruscad/src/parametric/freeform_topo.rs (new): SDK steps record their typed arguments, and
+  lowering turns them into recipes. Literal sizes become parameters d{n}_{label}.
+- crates/lang/src/parametric/freeform_topo.rs (new): lowering of the .fcad free-form functions,
+  repairs of scans, feature edits, files, measurements of file solids, and `dbg`.
+- Existing files have small hookups only. Additive public API: Solid::voxel_repaired(sampling, thin)
+  and ScannedPart::triangles().
+
+OPERATIONS
+  ShapedExtrude, FreeSurface, Implicit, TrimFrame   editable
+  MoveFeature, ResizeFeature, ChangeEdge            editable, the feature is found again on rebuild
+  VoxelRepair                                       editable over an input solid or fixed triangles
+  Kernel                                            fixed input: a raw kernel solid carries no recipe.
+                                                    It becomes Step::Fixed { why: Imported } with
+                                                    disclosed transfers. Later steps stay editable.
+
+.fcad IMPORTS
+- read_stl/obj/3mf/glb/step solids are fixed seeds. bounds, volume, features(), find_feature(s),
+  nearest_feature, at, axis and radius on them fold to fixed numbers. The model says that the file is
+  a fixed input.
+- models/ladder/tube-holder.fcad lowers to a complete model and follows `reach`.
+- models/measure.fcad lowers with only the import's own disclosures, plus the existing note that
+  the switch list_faces is held at its default.
+- A `dbg` that cannot fail is a disclosed note without a loss. One that can fail (`?`, an index, an
+  unknown divisor) still counts as a lost requirement.
+
+ROWS FOR crates/feruscad/tests/ir_completeness.rs (file not touched)
+  ShapedExtrude   => ReplayableInSharedIr
+  FreeSurface     => ReplayableInSharedIr
+  Implicit        => ReplayableInSharedIr
+  TrimFrame       => ReplayableInSharedIr
+  MoveFeature     => ReplayableInSharedIr
+  ResizeFeature   => ReplayableInSharedIr
+  ChangeEdge      => ReplayableInSharedIr
+  VoxelRepair     => ReplayableInSharedIr
+  Kernel          => GenuineFixedInput
+Remove the gap arms with rank 2, 3, 10 and 11 for them. `assert_eq!(kind, OperationKind::Import)` has
+to accept Kernel too. From this branch alone the counts become (102, 95, 5, 2); the surface-detail
+lane changes its 5 gaps. The same dispositions are asserted for all nine in
+crates/feruscad/tests/sdk_parametric_freeform_topo.rs.
+
+LIMITS, ALL REFUSED OR DISCLOSED
+- Free-form recipes start a body. Only edits of faces and features can follow them, so a move or a
+  Boolean after them is refused, and so is their use as a tool.
+- An imported solid cannot be a nested tool. An import with classic steps cannot also take a feature
+  edit after them. An import with names for only some faces cannot start a free-form step.
+- A feature picked by its number in a list is refused if the list gets another length. In .fcad a
+  number in a list only works on solids from files.
+- Grid points of SDK surfaces, weights, knots and evaluated curve pieces are fixed numbers. In .fcad
+  they are formulas.
+- Refused with a reason: moved or joined helices, arcs stretched aslant, formula-driven solved
+  sketches as outlines, FreePatch::meeting, mirrored implicit shapes.
+- ScannedPart::voxel_repaired stays a fixed seed in the SDK. It is editable in .fcad and as
+  Solid::voxel_repaired.
+- Fixed triangles take 144 hex digits each in model.json.
+- A raw kernel solid that is more than triangles (it still has its exact faces) cannot go into
+  .fcadproj. The codec already refused such solids, and a test covers it.
+
+BASELINE ROWS FOR crates/lang/tests/ir_completeness/baseline.md (file not touched)
+corpus::every_model_and_selection_matches_the_reviewed_baseline FAILS on this branch until these
+gains are in the file. It passes on master. The only change is that `dbg` is no loss any more:
+  | requirements | 14 | 125 |                     (was 16 | 127)
+  for both examples/measure.fcad and models/measure.fcad:
+  | <path> | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
+  | <path> | part | CaptureFailed (Empty) | 1, 2, 5 |
+  and in their details, drop lines 4 to 7, 9 and 10, so what stays is
+  1, 2, 3 as before
+  4  L19  choices  fixed  "only list_faces = false is captured because the model's structure depends on it"
+  5  L23  features  unsupported  "part(\"part\", solid)"
+This test lowers without a file reader, so measure.fcad and tube-holder.fcad still fail there.
+lower_with_context reads the file and captures both.
+
+EXISTING TESTS CHANGED
+- sdk_parametric_symbolic.rs (ball_without_recipe) and sdk_parametric_core.rs
+  (unsupported_steps_report_the_original_triangle_count) used a raw kernel solid and an implicit solid
+  as examples of what the model cannot hold. They now use a mirrored sphere, and the core test also
+  checks the new refusal for a moved implicit solid.
+
+OUTSIDE OF THE LANE
+- crates/files/src/fcstd/read.rs: one `if` got a local, with the same behavior. Clippy 0.1.100 raises
+  collapsible_match there on master, and the required clippy command could not pass without it.
+
+CHECKS
+All commands of the task pass: fmt, clippy with -D warnings, the listed tests (17 files, 4 project,
+16 SDK, 15 language), check of exchange and cli, and git diff --check. `cargo check --workspace` has
+no warning.
+Full suites, as root in a container:
+- feruscad-files and feruscad-project: 727 passed, 0 failed
+- feruscad: 1496 passed, 2 failed, neither from this branch
+    print::tests::save::a_failed_or_interrupted_save_loses_nothing needs a user that is not root,
+    and passes as one
+    unsupported_options_cannot_become_complete_models (sdk_parametric_shapes) fails on master too
+- feruscad-lang: 683 passed, 4 failed. One is the baseline above. The others fail the same on master
+    an_unknown_tuple_value_belongs_to_its_readers (ir_switches_diff)
+    unrepresentable_options_and_list_members_are_reported (ir_w2e_advanced_diff)
+    unsupported_options_and_trailing_steps_are_reported (ir_w2f_wave2e_diff)
