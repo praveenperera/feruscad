@@ -39,6 +39,12 @@ impl Shift {
         self.0.as_ref()
     }
 
+    /// Whether it is a fixed length that is not below 0
+    fn is_never_negative(&self) -> bool {
+        let own = self.0.as_ref();
+        own.is_none_or(|own| own.is_fixed() && !matches!(own, Formula::Negative(_)))
+    }
+
     /// The value now, in mm
     pub fn mm(&self, recipe: &Recipe) -> Result<f64> {
         self.0.as_ref().map_or(Ok(0.0), |own| {
@@ -263,56 +269,159 @@ impl Laid {
     }
 }
 
-/// The levels between which a body has material
+/// The levels between which an extrusion goes
 #[derive(Clone, Debug)]
 pub struct Span {
     /// Its lowest level
     pub low: Shift,
+    /// Its highest level
+    pub high: Shift,
     /// How tall it is
     pub tall: Shift,
 }
 
 impl Span {
-    pub fn high(&self) -> Result<Shift> {
-        self.low.plus(&self.tall)
+    pub fn upward(low: Shift, tall: Shift) -> Result<Self> {
+        let high = low.plus(&tall)?;
+        Ok(Self { low, high, tall })
     }
 
-    /// The levels that hold two bodies with the sizes of now
-    pub fn around(&self, other: &Self, recipe: &Recipe) -> Result<Self> {
-        let lowest = if other.low.mm(recipe)? < self.low.mm(recipe)? - SPECK {
-            other
+    pub fn downward(high: Shift, tall: Shift) -> Result<Self> {
+        let low = high.minus(&tall)?;
+        Ok(Self { low, high, tall })
+    }
+
+    /// The end that is not at a level
+    pub fn far_from(&self, level: &Shift) -> &Shift {
+        if *level == self.low {
+            &self.high
         } else {
-            self
-        };
-        let highest = if other.high()?.mm(recipe)? > self.high()?.mm(recipe)? + SPECK {
-            other
-        } else {
-            self
-        };
-        if std::ptr::eq(lowest, highest) {
-            return Ok(lowest.clone());
+            &self.low
         }
-        Ok(Self {
-            low: lowest.low.clone(),
-            tall: highest.high()?.minus(&lowest.low)?,
+    }
+
+    /// The levels after a fixed motion, or nothing when it does not keep level planes level
+    fn moved(&self, by: Placement) -> Result<Option<Self>> {
+        let ends = moved_level(&self.low, by)?.zip(moved_level(&self.high, by)?);
+        let is_kept = by.map().columns()[2].z > 0.0;
+        Ok(ends.map(|(low, high)| {
+            let (low, high) = if is_kept { (low, high) } else { (high, low) };
+            Self {
+                low,
+                high,
+                tall: self.tall.clone(),
+            }
+        }))
+    }
+}
+
+/// The levels of a body that grew out of extrusions which touch each other
+///
+/// Which of them ends highest can change with the sizes. But as they touch, no material lies
+/// farther beyond an end of the first one than all others are tall together
+#[derive(Clone, Debug)]
+pub struct Stack {
+    first: Span,
+    joined: Vec<Span>,
+}
+
+impl Stack {
+    pub fn of(first: Span) -> Self {
+        Self {
+            first,
+            joined: Vec::new(),
+        }
+    }
+
+    pub fn join(&mut self, other: Self) {
+        self.joined.extend(other.into_spans());
+    }
+
+    fn into_spans(self) -> impl Iterator<Item = Span> {
+        std::iter::once(self.first).chain(self.joined)
+    }
+
+    pub fn spans(&self) -> impl Iterator<Item = &Span> {
+        std::iter::once(&self.first).chain(&self.joined)
+    }
+
+    /// The only extrusion of the body, if nothing was joined with it
+    pub fn only(&self) -> Option<&Span> {
+        self.joined.is_empty().then_some(&self.first)
+    }
+
+    /// How far material can lie beyond an end of the first extrusion
+    fn beyond(&self) -> Result<Shift> {
+        let mut talls = self.joined.iter().map(|own| &own.tall);
+        talls.try_fold(Shift::default(), |all, own| all.plus(own))
+    }
+
+    /// Levels that hold all material with any sizes
+    pub fn around(&self) -> Result<Span> {
+        let Span { low, high, tall } = &self.first;
+        let beyond = self.beyond()?;
+        Ok(Span {
+            low: low.minus(&beyond)?,
+            high: high.plus(&beyond)?,
+            tall: tall.plus(&beyond.times(2.0)?)?,
         })
+    }
+
+    /// Levels that hold all material below a level with any sizes
+    pub fn below(&self, level: &Shift) -> Result<Span> {
+        let beyond = self.beyond()?;
+        let low = self.first.low.minus(&beyond)?;
+        let tall = if *level == self.first.high {
+            self.first.tall.plus(&beyond)?
+        } else {
+            level.minus(&low)?
+        };
+        let high = level.clone();
+        Ok(Span { low, high, tall })
+    }
+
+    /// Levels that hold all material above a level with any sizes
+    pub fn above(&self, level: &Shift) -> Result<Span> {
+        let beyond = self.beyond()?;
+        let high = self.first.high.plus(&beyond)?;
+        let tall = if *level == self.first.low {
+            self.first.tall.plus(&beyond)?
+        } else {
+            high.minus(level)?
+        };
+        let low = level.clone();
+        Ok(Span { low, high, tall })
+    }
+
+    /// Whether no size can bring material below the ground. Each extrusion has to start at a fixed
+    /// level, or where another one that stays above the ground ends
+    pub fn stays_above_ground(&self) -> bool {
+        let mut left: Vec<&Span> = self.spans().collect();
+        let mut ends: Vec<&Shift> = Vec::new();
+        while !left.is_empty() {
+            let count = left.len();
+            left.retain(|own| {
+                let stays = own.low.is_never_negative() || ends.contains(&&own.low);
+                if stays {
+                    ends.push(&own.high);
+                }
+                !stays
+            });
+            if left.len() == count {
+                return false;
+            }
+        }
+        true
     }
 
     /// The levels after a fixed motion, or nothing when it does not keep level planes level
     pub fn moved(&self, by: Placement) -> Result<Option<Self>> {
-        let high = moved_level(&self.high()?, by)?;
-        let Some((low, high)) = moved_level(&self.low, by)?.zip(high) else {
+        let Some(first) = self.first.moved(by)? else {
             return Ok(None);
         };
-        let low = if by.map().columns()[2].z > 0.0 {
-            low
-        } else {
-            high
-        };
-        Ok(Some(Self {
-            low,
-            tall: self.tall.clone(),
-        }))
+        let joined = self.joined.iter().map(|own| own.moved(by));
+        let joined: Option<Vec<_>> = joined.collect::<Result<_>>()?;
+        Ok(joined.map(|joined| Self { first, joined }))
     }
 }
 

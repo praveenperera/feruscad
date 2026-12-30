@@ -3,6 +3,7 @@
 pub(super) mod bindings;
 
 use super::{
+    super::archive::options,
     build::Corner,
     recipe::{Along, BodyId, Curve, Part, PointId, Recipe, Rule, Sketch, SketchId, Step},
 };
@@ -10,11 +11,12 @@ use cadmpeg_ir::CadIr;
 use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::Boolean as Operation;
 use feruscad_kernel::{Placement, V3, v3};
+use std::collections::BTreeMap;
 
 use cadmpeg_ir::design::container::{Container, OrderedKind};
 use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::feature::FeatureOperation;
-use cadmpeg_ir::design::ids::{SketchEntityId, SketchId as DecodedId};
+use cadmpeg_ir::design::ids::{FeatureId, SketchEntityId, SketchId as DecodedId};
 use cadmpeg_ir::design::ops::dressup::FilletSet;
 use cadmpeg_ir::design::ops::shared::Limit;
 use cadmpeg_ir::design::ops::sketch::{
@@ -23,9 +25,10 @@ use cadmpeg_ir::design::ops::sketch::{
 };
 use cadmpeg_ir::design::ops::swept::ExtrudeOrigin;
 use cadmpeg_ir::design::options::{Boolean, BooleanOp};
-use cadmpeg_ir::design::refs::{EntityRef, Member};
+use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::selection::PrincipalEntity;
 use cadmpeg_ir::design::selection::{MemberOrder, Picked, Picks};
+use cadmpeg_ir::ids::BodyId as DecodedBody;
 use cadmpeg_ir::units::FinitePoint2;
 use cadmpeg_ir::units::UnitVector3;
 
@@ -55,11 +58,21 @@ enum ReadStep {
     Chamfer(Vec<Option<[[f64; 3]; 2]>>),
     /// A motion of bodies with the rows of its matrix in mm, if the library could compose one
     Move(Option<[[f64; 4]; 3]>),
-    /// A combination of bodies
-    Combine(Option<BooleanOp>),
+    /// A combination of two bodies
+    Combine {
+        /// What happens to the material of both
+        op: BooleanOp,
+        /// The body that stays
+        target: DecodedBody,
+        /// The body that is used up
+        tool: DecodedBody,
+    },
     /// Any other step, by its kind
     Other,
 }
+
+/// A step of a timeline with its name in the file
+type ReadFeature<'a> = (&'a FeatureId, ReadStep);
 
 impl ReadStep {
     fn of(operation: &FeatureOperation) -> Self {
@@ -97,7 +110,21 @@ impl ReadStep {
                 let resolved = motion.transformation.resolved;
                 Self::Move(resolved.map(|matrix| matrix.affine_rows()))
             }
-            FeatureOperation::Combine(combine) => Self::Combine(combine.op.clone()),
+            FeatureOperation::Combine(combine) => {
+                let target = combine
+                    .target
+                    .as_ref()
+                    .and_then(|own| only_body(&own.picks));
+                let tool = only_body(&combine.tools.picks);
+                match (&combine.op, target.zip(tool)) {
+                    (Some(op), Some((target, tool))) => Self::Combine {
+                        op: op.clone(),
+                        target,
+                        tool,
+                    },
+                    _ => Self::Other,
+                }
+            }
             _ => Self::Other,
         }
     }
@@ -114,6 +141,17 @@ fn picks<O: MemberOrder>(picks: &Picks<O>) -> Vec<&Picked> {
     }
 }
 
+/// The body of a selection that has a single one
+fn only_body<O: MemberOrder>(picked: &Picks<O>) -> Option<DecodedBody> {
+    match picks(picked)[..] {
+        [one] => match one.resolved.as_deref()? {
+            [EntityRef::Body(body)] => Some(body.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn traced(edge: &Picked) -> Option<[[f64; 3]; 2]> {
     let is_one = |found: &&Vec<EntityRef>| matches!(found[..], [EntityRef::Edge(_)]);
     edge.resolved.as_ref().filter(is_one)?;
@@ -127,7 +165,7 @@ fn traced(edge: &Picked) -> Option<[[f64; 3]; 2]> {
 }
 
 /// The library lists features in an order of its own, and the timeline names them in theirs
-fn decoded_steps(ir: &CadIr) -> Vec<ReadStep> {
+fn decoded_steps(ir: &CadIr) -> Vec<ReadFeature<'_>> {
     let members = ir.design.containers.iter().filter_map(|c| match c {
         Container::Ordered {
             kind: OrderedKind::Timeline,
@@ -143,7 +181,7 @@ fn decoded_steps(ir: &CadIr) -> Vec<ReadStep> {
         ir.design.features.iter().find(|f| f.id == *id)
     });
     features
-        .map(|f| ReadStep::of(&f.definition.operation))
+        .map(|f| (&f.id, ReadStep::of(&f.definition.operation)))
         .collect()
 }
 
@@ -508,6 +546,53 @@ fn verify_sketch(
     eyre::bail!("wrong geometric sketch constraints")
 }
 
+/// The first step of a timeline after which each body is there
+fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<DecodedBody, FeatureId>> {
+    let limits = options().policy.limits;
+    let mut states = ir.state_bodies();
+    let mut first = BTreeMap::new();
+    for (id, _) in steps {
+        let after = Evaluated::State(Position::After(Member::Feature((*id).clone())));
+        let evaluations = ir.design.evaluations.iter().enumerate();
+        let own = evaluations.filter(|(_, own)| own.of == after && own.content.is_some());
+        for (index, _) in own {
+            for body in states.at(index, &limits)? {
+                let body = DecodedBody::mint(*body)?;
+                first.entry(body).or_insert_with(|| (*id).clone());
+            }
+        }
+    }
+    Ok(first)
+}
+
+/// Each body that a combination uses has to come from the extrusion that made it
+fn check_combined_bodies(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<()> {
+    let first = first_steps(ir, steps)?;
+    let mut makers = BTreeMap::new();
+    for (step, (id, read)) in recipe.steps().zip(steps) {
+        if let Step::Extrude { body, .. } = step {
+            makers.insert(*body, *id);
+        }
+        let (
+            Step::Combine { body, tool, .. },
+            ReadStep::Combine {
+                target, tool: used, ..
+            },
+        ) = (step, read)
+        else {
+            continue;
+        };
+        for (role, own, found) in [("target", body, target), ("tool", tool, used)] {
+            let (wanted, maker) = (makers.get(own).copied(), first.get(found));
+            ensure!(
+                wanted.is_some() && wanted == maker,
+                "decoded {role} of a combination changed: {maker:?} made it and not {wanted:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn features(
     recipe: &Recipe,
     ir: &CadIr,
@@ -518,16 +603,17 @@ pub(super) fn features(
         steps.len() == recipe.steps().count(),
         "incomplete decoded timeline"
     );
-    let mut sketches = std::collections::BTreeMap::new();
-    for (step, found) in recipe.steps().zip(steps) {
-        if let (Step::Sketch(id), ReadStep::Sketch(decoded)) = (step, &found) {
+    let mut sketches = BTreeMap::new();
+    for (step, (_, found)) in recipe.steps().zip(&steps) {
+        if let (Step::Sketch(id), ReadStep::Sketch(decoded)) = (step, found) {
             sketches.insert(*id, decoded.clone());
         }
         ensure!(
-            is_as_stated(recipe, step, &found)?,
+            is_as_stated(recipe, step, found)?,
             "decoded operation changed: {found:?}"
         );
     }
+    check_combined_bodies(recipe, ir, &steps)?;
     let rules: usize = recipe
         .steps()
         .map(|step| match step {
@@ -539,10 +625,8 @@ pub(super) fn features(
         ir.design.sketch_constraints.len() == rules,
         "sketch constraint count changed"
     );
-    let mut dims_by_sketch: std::collections::BTreeMap<SketchId, Vec<DimCheck<'_>>> =
-        std::collections::BTreeMap::new();
-    let mut geom_by_sketch: std::collections::BTreeMap<DecodedId, Vec<&SketchRelation<Planar>>> =
-        std::collections::BTreeMap::new();
+    let mut dims_by_sketch: BTreeMap<SketchId, Vec<DimCheck<'_>>> = BTreeMap::new();
+    let mut geom_by_sketch: BTreeMap<DecodedId, Vec<&SketchRelation<Planar>>> = BTreeMap::new();
     for constraint in &ir.design.sketch_constraints {
         let driver = match &constraint.relation {
             SketchRelation::Distance {
@@ -607,7 +691,7 @@ fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> 
             *is_cut && *is_offset == start.is_some()
         }
         (Step::Move { by, .. }, ReadStep::Move(Some(rows))) => is_motion(*by, rows),
-        (Step::Combine { op, .. }, ReadStep::Combine(Some(found))) => matches!(
+        (Step::Combine { op, .. }, ReadStep::Combine { op: found, .. }) => matches!(
             (op, found),
             (Operation::Join, BooleanOp::Join)
                 | (Operation::Cut, BooleanOp::Cut)

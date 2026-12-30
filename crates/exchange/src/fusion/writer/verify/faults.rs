@@ -3,12 +3,17 @@
 use super::super::{
     build::states,
     formula::{Formula, Kind, Sign},
+    readback,
     recipe::{Along, Curve, Part, Recipe, Rule, Sketch},
     structure::{bytes::Reader, item, package::Package, segment::Segment},
     write::encode,
 };
+use cadmpeg_codec_f3d::F3dCodec;
+use cadmpeg_ir::Codec;
 use eyre::{OptionExt, Result};
+use feruscad_files::parametric::Boolean;
 use feruscad_kernel::Tolerance;
+use std::io::Cursor;
 
 #[derive(PartialEq)]
 enum Drawing {
@@ -244,5 +249,95 @@ fn equal_height_points_cannot_swap_level_constraint() -> Result<()> {
         format!("{error:#}").contains("wrong geometric sketch constraints"),
         "{error:#}"
     );
+    Ok(())
+}
+
+/// A block and a bar that cross, of which one takes something away from the other
+fn crossed(is_reversed: bool, op: Boolean) -> Result<Recipe> {
+    let mut recipe = Recipe::default();
+    let mut size = |name, mm| recipe.add_size(name, Formula::amount(mm, Kind::Length)?);
+    let long = size("long", 40.)?;
+    let short = size("short", 16.)?;
+    let height = size("height", 10.)?;
+    let mut bodies = Vec::new();
+    for [(wide, x), (deep, y)] in [[(long, 40.), (short, 16.)], [(short, 16.), (long, 40.)]] {
+        let mut sketch = Sketch::default();
+        let [a, b, c, d] = [[0., 0.], [x, 0.], [x, y], [0., y]].map(|[x, y]| sketch.point(x, y));
+        let [ab, bc, cd, da] = sketch.polygon([a, b, c, d]);
+        sketch.rules([
+            Rule::Coincident(Part::Origin, Part::Point(a)),
+            Rule::Horizontal(ab),
+            Rule::Vertical(bc),
+            Rule::Horizontal(cd),
+            Rule::Vertical(da),
+            Rule::Distance(Part::Point(a), Part::Point(b), Along::Shortest, wide),
+            Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, deep),
+        ]);
+        let sketch = recipe.sketch(sketch)?;
+        bodies.push(recipe.extrude(sketch, None, height)?);
+    }
+    if is_reversed {
+        bodies.reverse();
+    }
+    recipe.combine(bodies[0], bodies[1], op)?;
+    Ok(recipe)
+}
+
+#[test]
+fn target_and_tool_cannot_exchange_their_roles() -> Result<()> {
+    for op in [Boolean::Cut, Boolean::Join, Boolean::Common] {
+        let expected = crossed(false, op)?;
+        let read = |is_reversed| {
+            let recipe = crossed(is_reversed, op)?;
+            let shapes = states(&recipe, Tolerance::STANDARD)?;
+            let left = recipe.bodies().find(|&body| !recipe.is_used_up(body));
+            let left = left.ok_or_eyre("no body is left")?.index();
+            let saved = &shapes.states().last().ok_or_eyre("no state")?[left..=left];
+            let written = encode(&recipe, &shapes)?;
+            super::archive(&written.bytes, saved, Some(&expected))
+        };
+        read(false)?;
+        let error = format!("{:#}", read(true).unwrap_err());
+        assert!(error.contains("wrong target of a combination"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_decoder_that_sees_the_roles_reversed_is_heard() -> Result<()> {
+    let reversed = crossed(true, Boolean::Cut)?;
+    let written = encode(&reversed, &states(&reversed, Tolerance::STANDARD)?)?;
+    let options = super::fusion::archive::options();
+    let read = F3dCodec.decode(&mut Cursor::new(&written.bytes), &options)?;
+    let package = Package::read(&written.bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    let targets = super::timeline(&reversed, &segment)?;
+    let features = |recipe| readback::features(recipe, read.ir(), targets.clone());
+    features(&reversed)?;
+    let error = features(&crossed(false, Boolean::Cut)?).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("decoded target of a combination changed"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_combination_cannot_name_its_groups_the_other_way() -> Result<()> {
+    let recipe = crossed(false, Boolean::Cut)?;
+    let shapes = states(&recipe, Tolerance::STANDARD)?;
+    let written = encode(&recipe, &shapes)?;
+    let package = Package::read(&written.bytes)?;
+    let (_, mut segment) = Segment::of(&package, "Design")?;
+    super::timeline(&recipe, &segment)?;
+    let scope = segment.only(item::COMBINE.guid())?.id;
+    let body = &mut segment.get_mut(scope)?.body;
+    let [tool, target] = [47, 85];
+    for (a, b) in (tool..tool + 11).zip(target..target + 11) {
+        body.swap(a, b);
+    }
+    rejected(&recipe, &segment, "wrong target of a combination");
     Ok(())
 }

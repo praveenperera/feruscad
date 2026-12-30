@@ -258,30 +258,67 @@ fn of_scope<'a>(segment: &'a Segment, scope: &Record, guid: &str) -> Result<&'a 
     }
 }
 
-/// The extrusions that made the bodies which an item names as its inputs. Each body stands there
-/// twice, which has to agree
+/// The extrusion that made the body which a record names. The body stands there twice, which has to
+/// agree
+fn maker(segment: &Segment, identities: &Identities, body: &Record) -> Result<u64> {
+    let mut r = Reader::new(&body.body);
+    r.take(10 + 4)?;
+    let identity = r.u64()?;
+    r.take(4)?;
+    let recipe = r.reference()?.ok_or_eyre("the body has no recipe")?;
+    let mut r = Reader::new(&segment.get(recipe)?.body);
+    r.take(10 + 4 * 4)?;
+    let again = r.ascii()?;
+    ensure!(
+        again == identity.to_string(),
+        "record {} names the bodies of {identity} and {again}",
+        body.id
+    );
+    let made_by = identities.scope(identity);
+    made_by.ok_or_eyre(format!("no item has the number {identity}"))
+}
+
+/// The extrusion that made the only body in a group of inputs
+pub fn grouped_body(segment: &Segment, group: u64) -> Result<u64> {
+    let group = segment.get(group)?;
+    ensure!(
+        segment.type_of(group).guid == item::GROUP.guid(),
+        "record {} is no group",
+        group.id
+    );
+    let identities: Identities = Table::of(segment)?.1;
+    maker(
+        segment,
+        &identities,
+        of_scope(segment, group, item::BODY.guid())?,
+    )
+}
+
+/// The extrusion that made the body of an entry in the browser
+pub fn entry_body(segment: &Segment, node: u64) -> Result<u64> {
+    let node = segment.get(node)?;
+    ensure!(
+        segment.type_of(node).guid == NODE,
+        "record {} is no entry of a body",
+        node.id
+    );
+    let mut r = Reader::new(&node.body);
+    r.take(10)?;
+    r.utf16()?;
+    r.take(2)?;
+    r.reference()?.ok_or_eyre("the body has no record")?;
+    r.reference()?.ok_or_eyre("no extrusion made the body")
+}
+
+/// The extrusions that made the bodies which an item names as its inputs
 pub fn named_bodies(segment: &Segment, item: u64) -> Result<BTreeSet<u64>> {
     let scope = segment.get(item)?;
     let identities: Identities = Table::of(segment)?.1;
     let bodies = segment.all_of(item::BODY.guid()).into_iter();
     let bodies = bodies.filter(|record| scope.names(record.id));
-    let makers = bodies.map(|body| {
-        let mut r = Reader::new(&body.body);
-        r.take(10 + 4)?;
-        let identity = r.u64()?;
-        r.take(4)?;
-        let recipe = r.reference()?.ok_or_eyre("the body has no recipe")?;
-        let mut r = Reader::new(&segment.get(recipe)?.body);
-        r.take(10 + 4 * 4)?;
-        let again = r.ascii()?;
-        ensure!(
-            again == identity.to_string(),
-            "item {item} names the bodies of {identity} and {again}"
-        );
-        let made_by = identities.scope(identity);
-        made_by.ok_or_eyre(format!("no item has the number {identity}"))
-    });
-    makers.collect()
+    bodies
+        .map(|body| maker(segment, &identities, body))
+        .collect()
 }
 
 impl Body {

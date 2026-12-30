@@ -191,11 +191,11 @@ impl<'a> Translation<'a> {
         Shift::of(self.expr(formula)?)
     }
 
-    /// How far a pad goes. The source checks its sign, which the file cannot
-    fn travel(&mut self, height: &Formula) -> Result<Shift> {
-        match height.view() {
+    /// How far a pad or pocket goes. The source checks its sign, which the file cannot
+    fn travel(&mut self, far: &Formula) -> Result<Shift> {
+        match far.view() {
             FormulaExpr::PositiveLength(own) => Shift::of(self.lower_expr(own)?),
-            _ => self.shift(height),
+            _ => self.shift(far),
         }
     }
 
@@ -605,3 +605,6 @@ impl Translation<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod recomputed;

@@ -547,6 +547,12 @@ The same feature writes F3D parts.
   refused. A counterbore is a second cut around the center of the drill, and a countersink is one with a taper.
   The writer builds the kernel solid after each step, checks it against the source, and stores each state in the
   history of the body
+- A through pocket starts at its sketch plane and leaves the material behind it. A native Hole goes up from the
+  ground through everything, so the writer only uses it where no size can bring material below the ground, and
+  for a pocket only on an end of a single extrusion. Every other through cut gets a depth that passes the first
+  extrusion and the heights of all that were joined with it, as an edit can change which one ends last
+- The readback of a Combine compares the target and the tool one by one, in the records and as the decoder of
+  cadmpeg resolves them
 - Rows keep separate features and their position formulas, including negative spacing.
   The writer checks cut outlines and crossing overlaps before writing the step
   records, while allowing strictly nested cuts such as counterbores and stepped

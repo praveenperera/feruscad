@@ -1957,6 +1957,40 @@ fn compound_and_common_need_independent_operands() {
 }
 
 #[test]
+fn blind_punches_on_raised_and_slanted_planes_stay_editable() {
+    // the slanted pocket has a square of 6 mm at half a right angle in the middle of the top face
+    let slanted = |deep: f64| 6. * 6. * (deep - 3.) + 6. * 13.5;
+    let level = |deep: f64| 36. * deep;
+    let cases: [(&str, &dyn Fn(f64) -> f64); 2] =
+        [("Z", &level), ("direction((0mm, -1mm, 1mm))?", &slanted)];
+    for (facing, taken) in cases {
+        for depth in ["deep", "4mm"] {
+            let model = format!(
+                r#"//! Plate with a pocket
+/// How deep the pocket is
+input deep: Length = 4mm in 3mm..=6mm
+fn build() -> Result<Design> {{
+    let stock = box(width: 40mm, depth: 30mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let window = rectangle(width: 6mm, height: 6mm)?
+    let mouth = plane(at: (0mm, 0mm, 10mm), facing: {facing})?
+    design(parts: [part("pin", stock.punch(window, on: mouth, depth: {depth})?)?])
+}}"#
+            );
+            let folder = Folder::new("cad-punch", &[("model.fcad", &model)]);
+            for (size, value) in [("deep=4mm", 4.), ("deep=5.5mm", 5.5)] {
+                let value = if depth == "deep" { value } else { 4. };
+                let (volume, _) = editable_in_fusion(&folder, "pin", &[size]);
+                let wanted = 12000. - taken(value);
+                assert!(
+                    (volume - wanted).abs() < 1e-3,
+                    "{facing}, {depth}, {size}: {volume} and not {wanted}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn symbolic_ground_keeps_driven_stock_on_every_target() {
     let model = r#"//! Stock
 /// Width

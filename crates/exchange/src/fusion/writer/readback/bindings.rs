@@ -4,10 +4,10 @@
 use super::super::write::joining;
 use super::super::{
     formula::Kind,
-    recipe::{Recipe, Rule, SizeId, SketchId, Stated, Step},
+    recipe::{BodyId, Recipe, Rule, SizeId, SketchId, Stated, Step},
     structure::{
         bytes::Reader,
-        design::CONTAINER,
+        design::{CONTAINER, entry_body, grouped_body},
         item,
         parameter::Parameter,
         segment::{Record, Segment},
@@ -20,6 +20,9 @@ use std::collections::BTreeMap;
 
 /// Each local parameter belongs to one dimension, even for a shared driving size
 pub(crate) type Dimensions = BTreeMap<String, (SketchId, Rule)>;
+
+/// The extrusion in the file that made each body
+pub(crate) type Makers = BTreeMap<BodyId, u64>;
 
 fn link(reader: &mut Reader<'_>) -> Result<u64> {
     reader
@@ -35,6 +38,7 @@ struct Scope<'a> {
     recipe: &'a Recipe,
     segment: &'a Segment,
     feature: &'a Record,
+    makers: &'a Makers,
 }
 
 impl<'a> Scope<'a> {
@@ -161,7 +165,12 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
-    fn combination(&self, op: Boolean) -> Result<()> {
+    fn combination(&self, op: Boolean, target: BodyId, tool: BodyId) -> Result<()> {
+        let made_by = |body: BodyId| {
+            let own = self.makers.get(&body).copied();
+            own.ok_or_eyre("no extrusion made a body of a combination")
+        };
+        let (target, tool) = (made_by(target)?, made_by(tool)?);
         let mut reader = Reader::at(&self.feature.body, 10);
         ensure!(
             reader.u32()? == joining(op).word(),
@@ -172,6 +181,22 @@ impl<'a> Scope<'a> {
         ensure!(
             at(operation, 28 + 4 + 14 + 2)? == self.feature.id,
             "the operation belongs to another feature"
+        );
+        reader.u64()?;
+        let mut only = |unused: usize| {
+            ensure!(reader.u32()? == 1, "a combination needs one of each input");
+            let input = link(&mut reader)?;
+            reader.take(unused)?;
+            Ok(input)
+        };
+        let (used, hidden, kept) = (only(4 + 4)?, only(0)?, only(0)?);
+        ensure!(
+            grouped_body(self.segment, kept)? == target,
+            "wrong target of a combination"
+        );
+        ensure!(
+            grouped_body(self.segment, used)? == tool && entry_body(self.segment, hidden)? == tool,
+            "wrong tool of a combination"
         );
         Ok(())
     }
@@ -261,7 +286,7 @@ impl<'a> Scope<'a> {
                 ..
             } => self.extrusion(start.as_ref(), depth, lean.as_ref()),
             Step::Move { by, .. } => self.motion(by),
-            Step::Combine { op, .. } => self.combination(op),
+            Step::Combine { body, tool, op } => self.combination(op, body, tool),
             Step::Hole { diameter, .. } => {
                 // the writer emits a simple through drill with no thread or counterbore
                 self.driver(at(self.feature, 182)?, "HoleDiameter", diameter)
@@ -285,12 +310,14 @@ pub(crate) fn check(
     segment: &Segment,
     id: u64,
     step: &Step,
+    makers: &Makers,
     targets: &mut Dimensions,
 ) -> Result<()> {
     Scope {
         recipe,
         segment,
         feature: segment.get(id)?,
+        makers,
     }
     .check(step, targets)
     .wrap_err_with(|| format!("parameter binding of feature {id}"))

@@ -741,7 +741,7 @@ fn solid_tools_join_cut_and_intersect() {
             assert_eq!(
                 part.timeline(),
                 [
-                    "Sketch", "Extrude", "Sketch", "Extrude", "Sketch", "Hole", "Combine"
+                    "Sketch", "Extrude", "Sketch", "Extrude", "Sketch", "Extrude", "Combine"
                 ],
                 "{label}"
             );

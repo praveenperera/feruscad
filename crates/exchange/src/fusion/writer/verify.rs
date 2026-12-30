@@ -2,7 +2,7 @@
 
 use super::{
     formula::Kind,
-    readback::bindings::Dimensions,
+    readback::bindings::{Dimensions, Makers},
     recipe::{BodyId, Recipe, Step},
     structure::{
         design::{SKETCH, named_bodies},
@@ -204,8 +204,12 @@ fn timeline(recipe: &Recipe, segment: &Segment) -> Result<Dimensions> {
     let found: Vec<_> = timeline.iter().map(|&(_, kind)| kind).collect();
     let wanted: Vec<_> = recipe.steps().map(kind).collect();
     ensure!(found == wanted, "the timeline is {found:?}");
+    let mut makers = Makers::new();
     for ((id, _), step) in timeline.into_iter().zip(recipe.steps()) {
-        super::readback::bindings::check(recipe, segment, id, step, &mut targets)?;
+        if let Step::Extrude { body, .. } = step {
+            makers.insert(*body, id);
+        }
+        super::readback::bindings::check(recipe, segment, id, step, &makers, &mut targets)?;
     }
     Ok(targets)
 }
