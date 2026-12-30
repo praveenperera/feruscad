@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use feruscad_kernel::{FaceName, Solid};
 
+use super::formula::text_inputs::PartArms;
 use super::frame::{PlannedPlane, PlannedTransform};
 use super::shapes::PlannedShape;
 use super::shapes::wave2e::{Wave2EBody, Wave2EOp, Wave2EShape};
@@ -131,7 +132,7 @@ pub enum PlannedDrillHead {
 }
 
 impl PlannedDrillHead {
-    fn sizes(&self) -> Vec<Sized<'_>> {
+    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
             Self::Plain => Vec::new(),
             Self::Counterbore { radius, depth } => vec![
@@ -333,6 +334,7 @@ pub struct PlannedPart {
     pub manufacturing: super::mechanical::Manufacturing,
     bodies: Vec<PlannedBody>,
     wave: Vec<(Key, Wave2EBody)>,
+    pub(super) arms: Option<Box<PartArms>>,
 }
 
 impl PlannedPart {
@@ -350,6 +352,7 @@ impl PlannedPart {
             print: None,
             print_settings: None,
             manufacturing: Default::default(),
+            arms: None,
             bodies: vec![],
             wave: vec![(
                 name,
@@ -389,6 +392,7 @@ impl PlannedPart {
             manufacturing: Default::default(),
             bodies: vec![],
             wave: bodies,
+            arms: None,
         })
     }
 
@@ -407,6 +411,7 @@ impl PlannedPart {
             }],
             name,
             wave: vec![],
+            arms: None,
         }
     }
 
@@ -421,6 +426,7 @@ impl PlannedPart {
             manufacturing: Default::default(),
             bodies: vec![body],
             wave: vec![],
+            arms: None,
         }
     }
 
@@ -448,6 +454,7 @@ impl PlannedPart {
             manufacturing: Default::default(),
             bodies: std::iter::once(first_body).chain(extra_bodies).collect(),
             wave: vec![],
+            arms: None,
         })
     }
 
@@ -527,19 +534,25 @@ impl PlannedPart {
                     .flat_map(super::PlannedPrintSettings::formulas_mut),
             )
             .chain(self.bodies.iter_mut().flat_map(PlannedBody::formulas_mut))
+            .chain(self.arms.iter_mut().flat_map(|own| own.formulas_mut()))
             .collect()
     }
 
     pub(super) fn placement_driven(&self, parameters: &BTreeSet<Key>) -> bool {
-        self.place
-            .as_ref()
-            .is_some_and(|motion| !driving(motion.sizes(), None).is_disjoint(parameters))
+        self.is_switched(parameters)
+            || self
+                .place
+                .as_ref()
+                .is_some_and(|motion| !driving(motion.sizes(), None).is_disjoint(parameters))
     }
 
     pub(super) fn driven_recipes<'a>(
         &'a self,
         parameters: &BTreeSet<Key>,
     ) -> Vec<(&'a Key, &'a Key)> {
+        if self.is_switched(parameters) {
+            return self.all_steps();
+        }
         self.recipes()
             .filter_map(|(name, body)| {
                 let changed = body
@@ -573,6 +586,7 @@ impl PlannedPart {
         if let Some(settings) = &self.print_settings {
             keys.extend(settings.formulas().flat_map(Formula::parameters));
         }
+        keys.extend(self.chosen_by().map(|(choice, _)| choice.clone()));
         keys
     }
 

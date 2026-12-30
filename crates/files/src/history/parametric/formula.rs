@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, RangeInclusive, Sub};
+use std::sync::Arc;
 
 use feruscad_units::{Angle, Dimension, Mismatch, Quantity, QuantityError};
 use thiserror::Error;
@@ -12,8 +13,11 @@ use super::Key;
 mod choices;
 #[path = "printer.rs"]
 pub(crate) mod printer;
+#[path = "text_inputs.rs"]
+pub(super) mod text_inputs;
 use choices::{Binding, Choice};
 use printer::{PlannedPrinter, PrinterDerived};
+use text_inputs::{ContentError, Drawn, Follows};
 
 /// How two numbers become one
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,9 +38,9 @@ pub enum FormulaOp {
 
 /// A size that follows from numbers and parameters, such as `width / 2 - wall`
 ///
-/// Built with `+`, `-`, `*` and `/`
+/// Built with `+`, `-`, `*` and `/`. The value of a text or a drawing also names what it follows from
 #[derive(Clone, Debug, PartialEq)]
-pub struct Formula(FormulaExpr);
+pub struct Formula(FormulaExpr, Follows);
 
 /// The expression tree borrowed through [`Formula::view`]
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +99,14 @@ pub enum FormulaError {
     /// Invalid declaration, selection or lookup.
     #[error("choice {0}: {1}")]
     Choice(Key, &'static str),
+    /// A text, a font or a drawing that does not work
+    #[error("{name}: {why}")]
+    Content {
+        /// The input, or what follows from it
+        name: Key,
+        /// What is wrong
+        why: Box<ContentError>,
+    },
     /// Invalid printer binding or calibration.
     #[error("printer: {0}")]
     Printer(&'static str),
@@ -165,12 +177,12 @@ impl Formula {
 
     /// A constant with its dimension
     pub fn value(amount: Quantity) -> Self {
-        Self(FormulaExpr::Value(amount))
+        Self(FormulaExpr::Value(amount), Follows::default())
     }
 
     /// A reference to a named parameter
     pub fn parameter(name: Key) -> Self {
-        Self(FormulaExpr::Parameter(name))
+        Self(FormulaExpr::Parameter(name), Follows::default())
     }
 
     /// A length that no parameter changes
@@ -195,7 +207,7 @@ impl Formula {
 
     /// The same with another name for a parameter
     pub(super) fn renamed(&self, from: &Key, to: &Key) -> Self {
-        Self(self.0.renamed(from, to))
+        Self(self.0.renamed(from, to), self.1.renamed(from, to))
     }
 
     /// What a parameter has
@@ -205,7 +217,7 @@ impl Formula {
 
     /// The parameters in it, each once
     pub fn parameters(&self) -> BTreeSet<Key> {
-        let mut found = BTreeSet::new();
+        let mut found = self.1.names().cloned().collect();
         self.0.collect(&mut found);
         found
     }
@@ -231,7 +243,7 @@ impl Formula {
     /// The same with another formula for each operand that could leave it without a value, such as
     /// a divisor that reaches zero
     pub fn with_operands(&self, replace: &mut impl FnMut(Self) -> Self) -> Self {
-        Self(self.0.with_operands(replace))
+        Self(self.0.with_operands(replace), self.1.clone())
     }
 
     // the original offset stays in the depth equation. This term only supplies
@@ -241,10 +253,10 @@ impl Formula {
             && let FormulaExpr::Both(left, FormulaOp::Plus, right) = sum.as_ref()
         {
             if right == half {
-                return Self(left.as_ref().clone());
+                return Self(left.as_ref().clone(), self.1.clone());
             }
             if left == half {
-                return Self(right.as_ref().clone());
+                return Self(right.as_ref().clone(), self.1.clone());
             }
         }
         self.clone()
@@ -252,47 +264,47 @@ impl Formula {
 
     /// Magnitude in the original dimension.
     pub fn abs(self) -> Self {
-        Self(FormulaExpr::Absolute(Box::new(self.0)))
+        Self(FormulaExpr::Absolute(Box::new(self.0)), self.1)
     }
 
     /// Multiply by itself, keeping just one copy of the operand.
     pub fn squared(self) -> Self {
-        Self(FormulaExpr::Squared(Box::new(self.0)))
+        Self(FormulaExpr::Squared(Box::new(self.0)), self.1)
     }
 
     /// Sin of this quantity
     pub fn sin(self) -> Self {
-        Self(FormulaExpr::Sin(Box::new(self.0)))
+        Self(FormulaExpr::Sin(Box::new(self.0)), self.1)
     }
     /// Cos of this quantity
     pub fn cos(self) -> Self {
-        Self(FormulaExpr::Cos(Box::new(self.0)))
+        Self(FormulaExpr::Cos(Box::new(self.0)), self.1)
     }
     /// Tan of this quantity
     pub fn tan(self) -> Self {
-        Self(FormulaExpr::Tan(Box::new(self.0)))
+        Self(FormulaExpr::Tan(Box::new(self.0)), self.1)
     }
     /// Require a positive length at every evaluation, including after edits.
     pub fn positive_length(self) -> Self {
-        Self(FormulaExpr::PositiveLength(Box::new(self.0)))
+        Self(FormulaExpr::PositiveLength(Box::new(self.0)), self.1)
     }
 
     /// The expression bound to a CAD feature that already requires positive travel.
     pub(super) fn travel(&self) -> Self {
         match &self.0 {
-            FormulaExpr::PositiveLength(inner) => Self(inner.as_ref().clone()),
+            FormulaExpr::PositiveLength(inner) => Self(inner.as_ref().clone(), self.1.clone()),
             _ => self.clone(),
         }
     }
 
     /// Sqrt of this quantity
     pub fn sqrt(self) -> Self {
-        Self(FormulaExpr::Sqrt(Box::new(self.0)))
+        Self(FormulaExpr::Sqrt(Box::new(self.0)), self.1)
     }
 
     /// The next whole number at or below this plain number, such as how many beads fit
     pub fn floor(self) -> Self {
-        Self(FormulaExpr::Floor(Box::new(self.0)))
+        Self(FormulaExpr::Floor(Box::new(self.0)), self.1)
     }
 
     /// The next whole number at or above this plain number
@@ -315,8 +327,12 @@ impl Formula {
         self.max(other)
     }
 
-    fn with(self, sign: FormulaOp, other: Self) -> Self {
-        Self(FormulaExpr::Both(Box::new(self.0), sign, Box::new(other.0)))
+    fn with(mut self, sign: FormulaOp, other: Self) -> Self {
+        self.1.join(other.1);
+        Self(
+            FormulaExpr::Both(Box::new(self.0), sign, Box::new(other.0)),
+            self.1,
+        )
     }
 }
 
@@ -369,7 +385,11 @@ impl FormulaExpr {
     fn with_operands(&self, replace: &mut impl FnMut(Formula) -> Formula) -> Self {
         let mut replaced = |of: &Self, is_safe: bool| {
             let of = of.with_operands(replace);
-            Box::new(if is_safe { of } else { replace(Formula(of)).0 })
+            Box::new(if is_safe {
+                of
+            } else {
+                replace(Formula(of, Follows::default())).0
+            })
         };
         let literal = |of: &Self| match of {
             Self::Value(q) if q.value.is_finite() => Some(q.value),
@@ -745,7 +765,7 @@ impl Neg for Formula {
     type Output = Self;
 
     fn neg(self) -> Self {
-        Self(FormulaExpr::Negative(Box::new(self.0)))
+        Self(FormulaExpr::Negative(Box::new(self.0)), self.1)
     }
 }
 
@@ -756,12 +776,19 @@ pub enum Edit {
     Parameter(Key, Formula),
     /// The label that a choice selects
     Choice(Key, String),
+    /// The characters of a text input
+    Text(Key, String),
+    /// The file of a font or a drawing input
+    File(Key, Arc<[u8]>),
 }
 
 impl Edit {
     /// The input that it changes
     pub fn name(&self) -> &Key {
-        let (Self::Parameter(name, _) | Self::Choice(name, _)) = self;
+        let (Self::Parameter(name, _)
+        | Self::Choice(name, _)
+        | Self::Text(name, _)
+        | Self::File(name, _)) = self;
         name
     }
 }
@@ -771,6 +798,8 @@ impl fmt::Display for Edit {
         match self {
             Self::Parameter(name, formula) => write!(f, "{name} = {formula}"),
             Self::Choice(name, selected) => write!(f, "{name} = {selected}"),
+            Self::Text(name, text) => write!(f, "{name} = {text:?}"),
+            Self::File(name, bytes) => write!(f, "{name} = a file of {} bytes", bytes.len()),
         }
     }
 }
@@ -789,21 +818,27 @@ pub struct Parameters {
     formulas: Vec<(Key, Formula)>,
     values: BTreeMap<Key, Worked>,
     integers: BTreeMap<Key, RangeInclusive<i32>>,
+    drawn: Drawn,
 }
 
 impl Parameters {
     /// Works out every parameter
     pub fn new(formulas: Vec<(Key, Formula)>) -> Result<Self, FormulaError> {
+        Self::solved(formulas, &Drawn::default())
+    }
+
+    fn solved(formulas: Vec<(Key, Formula)>, drawn: &Drawn) -> Result<Self, FormulaError> {
         let mut known: BTreeMap<&Key, &Formula> = BTreeMap::new();
         for (name, formula) in &formulas {
             if known.insert(name, formula).is_some() {
                 return Err(FormulaError::Twice { name: name.clone() });
             }
         }
-        let mut values = BTreeMap::new();
+        let mut values = drawn.placeholders();
         for (name, _) in &formulas {
             solve(name, &known, &mut values, &mut Vec::new())?;
         }
+        values.retain(|name, _| !drawn.has_input(name));
         Ok(Self {
             clearance_modes: BTreeMap::new(),
             choices: BTreeMap::new(),
@@ -813,6 +848,7 @@ impl Parameters {
             formulas,
             values,
             integers: BTreeMap::new(),
+            drawn: Drawn::default(),
         })
     }
 
@@ -866,7 +902,9 @@ impl Parameters {
                 *formula = binding.lower(self)?;
             }
         }
-        let mut next = Self::new(formulas)?;
+        let drawn = self.drawn.resolved(&mut formulas)?;
+        let mut next = Self::solved(formulas, &drawn)?;
+        next.drawn = drawn;
         next.clearance_modes = self.clearance_modes.clone();
         next.choices = self.choices.clone();
         next.bindings = self.bindings.clone();
@@ -921,6 +959,8 @@ impl Parameters {
         for edit in edits {
             match edit {
                 Edit::Choice(name, selected) => next.select(name, selected)?,
+                Edit::Text(name, text) => next.drawn.write(name, text)?,
+                Edit::File(name, bytes) => next.drawn.load(name, bytes)?,
                 Edit::Parameter(name, formula) => {
                     self.is_editable(name)?;
                     formulas.insert(name, formula);
@@ -950,6 +990,7 @@ impl Parameters {
                 "edit the nominal dimension or profile of a derived parameter",
             ));
         }
+        self.drawn.check_editable(name)?;
         self.value(name).map(drop)
     }
 
@@ -958,7 +999,7 @@ impl Parameters {
         &self.formulas
     }
 
-    /// Numeric value, or the zero-based variant index for a choice.
+    /// Numeric value, the zero-based variant index for a choice, or the length of a text or a file.
     /// Only active arithmetic arms enter the numeric solver.
     pub fn value(&self, name: &Key) -> Result<Quantity, FormulaError> {
         if let Some(value) = self.values.get(name) {
@@ -967,6 +1008,7 @@ impl Parameters {
         self.choices
             .get(name)
             .map(|c| Quantity::number(c.index() as f64))
+            .or_else(|| self.drawn.length(name))
             .ok_or_else(|| FormulaError::Unknown { name: name.clone() })
     }
 
@@ -978,7 +1020,7 @@ impl Parameters {
             && (formula.is_fixed()
                 || formula.0.cancels(&|name| {
                     let (_, rhs) = self.formulas.iter().find(|(k, _)| k == name)?;
-                    (!rhs.is_fixed()).then_some(rhs.view())
+                    (!rhs.is_fixed() && rhs.1.is_empty()).then_some(rhs.view())
                 }))
     }
 
@@ -1019,9 +1061,8 @@ impl Parameters {
 
     /// The same with another name for a parameter, which all formulas follow
     pub(super) fn renamed(&self, from: &Key, to: &Key) -> Result<Self, FormulaError> {
-        if self.choices.contains_key(to)
-            || (self.choices.contains_key(from) && self.values.contains_key(to))
-        {
+        let is_unsized = |name| self.choices.contains_key(name) || self.drawn.has_input(name);
+        if is_unsized(to) || (is_unsized(from) && self.values.contains_key(to)) {
             return Err(FormulaError::Twice { name: to.clone() });
         }
         self.value(from)?;
@@ -1029,7 +1070,9 @@ impl Parameters {
             let name = if name == from { to } else { name };
             (name.clone(), formula.renamed(from, to))
         });
-        let mut next = Self::new(formulas.collect())?;
+        let drawn = self.drawn.renamed(from, to);
+        let mut next = Self::solved(formulas.collect(), &drawn)?;
+        next.drawn = drawn;
         next.printer = self.printer;
         next.clearance_modes = self.clearance_modes.clone();
         next.choices = self.choices.clone();

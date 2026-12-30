@@ -1,6 +1,6 @@
 //! Formula-driven kernel recipes for surfaces and their solid tools.
 use super::*;
-use crate::parametric::{Boolean, PlannedDirection, PlannedMotionTrain, TrainMember};
+use crate::parametric::{Boolean, DrawnSolid, PlannedDirection, PlannedMotionTrain, TrainMember};
 use serde::{Deserialize, Serialize};
 
 /// Boundary condition at a loft section.
@@ -195,6 +195,7 @@ pub enum SurfaceSolid {
         radius: Formula,
         depth: Option<Formula>,
     },
+    Drawn(Box<DrawnSolid>),
 }
 
 impl SurfaceSolid {
@@ -208,6 +209,7 @@ impl SurfaceSolid {
                 surface: PlannedSurface::Loft { sections, .. },
                 ..
             } => sections,
+            Self::Drawn(own) => own.section().map_or(&[], std::slice::from_ref),
             _ => &[],
         }
     }
@@ -224,6 +226,7 @@ impl SurfaceSolid {
             | Self::Moved { base, .. }
             | Self::Finish { base, .. }
             | Self::Drill { base, .. } => [Some(base.as_ref()), None],
+            Self::Drawn(own) => [own.base(), None],
             _ => [None, None],
         };
         pair.into_iter().flatten()
@@ -250,10 +253,11 @@ impl SurfaceSolid {
             child.inputs(name, rules, inputs);
         }
     }
-    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+    pub(in crate::history::parametric) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         let mut all = vec![];
         let sections: &mut [PlannedSection] = match self {
             Self::Stock(o) => return o.formulas_mut(),
+            Self::Drawn(own) => return own.formulas_mut(),
             Self::Split { base, plane, .. } => {
                 all.extend(base.formulas_mut());
                 all.extend(plane.formulas_mut());
@@ -407,6 +411,7 @@ impl SurfaceSolid {
         }
         match self {
             Self::Stock(o) => input(o)?,
+            Self::Drawn(own) => sizes.extend(own.sizes(name, &model.parameters)?),
             Self::Split { plane, .. } => sizes.extend(plane.sizes()),
             Self::OpenShell { normal, wall, .. } => {
                 sizes.extend(normal.sizes());
@@ -724,6 +729,13 @@ impl Build<'_> {
                 .map_err(|e| self.failure(e))
             }
             Stock(o) => Ok(Arc::unwrap_or_clone(self.input(o, states)?)),
+            Drawn(own) => {
+                let base = own.base().map(|base| self.surface_solid(base, states));
+                let base = base.transpose()?;
+                let section = own.section();
+                let sheet = section.map(|s| self.sheet(&s.on, &s.sketch, states));
+                own.build(self.step, self.parameters, base, sheet.transpose()?)
+            }
             Moved { base, by } => self
                 .surface_solid(base, states)?
                 .moved(
