@@ -1,6 +1,9 @@
 //! Writes assemblies as one archive, edits a size in it and compares every part with a fresh rebuild
 #![cfg(feature = "fusion")]
 
+#[path = "fusion_editable_assembly/motions.rs"]
+mod motions;
+
 use feruscad_exchange::{
     Exchange, FusionAssembly,
     FusionEditability::{CheckedIntermediateSolid, EditableHistory},
@@ -145,18 +148,84 @@ fn model(name: &str, sizes: &[(&str, Formula)], parts: Vec<PlannedPart>) -> Para
     ParametricModel::new(key(name), own).unwrap()
 }
 
-fn save(label: &str, bytes: &[u8]) {
-    if let Some(folder) = std::env::var_os("FUSION_SAMPLES") {
-        let path = std::path::Path::new(&folder).join(format!("{label}.f3d"));
-        std::fs::write(path, bytes).unwrap();
-    }
+/// Where to put files for a run of Fusion, if somebody asked for them
+fn samples() -> Option<std::path::PathBuf> {
+    Some(std::env::var_os("FUSION_SAMPLES")?.into())
+}
+
+/// Keeps a file for a run of Fusion, beside what the model gives now
+fn save(label: &str, file: &FusionAssembly, now: &Rebuilt) {
+    let Some(folder) = samples() else {
+        return;
+    };
+    std::fs::write(folder.join(format!("{label}.f3d")), &file.export.bytes).unwrap();
+    std::fs::write(folder.join(format!("{label}.expected.jsonl")), "").unwrap();
+    // a part can have its last motions as its place in the file
+    let sizes = now.model().parameters();
+    let places: Vec<_> = match sizes.formulas().iter().next() {
+        Some((name, _)) => {
+            let value = sizes.value_of(&Formula::of(name)).unwrap().value;
+            let found = file.edited(name.as_str(), value).unwrap();
+            found.iter().map(|own| own.place).collect()
+        }
+        None => now.placed().iter().map(|own| own.place).collect(),
+    };
+    expect(label, file, None, now, (&places, FACETS));
+}
+
+/// Adds a line with the bodies of a fresh rebuild, which Fusion has to have after the same edit
+fn expect(
+    label: &str,
+    file: &FusionAssembly,
+    edit: Option<Edit>,
+    fresh: &Rebuilt,
+    (places, within): (&[Placement], f64),
+) {
+    let Some(folder) = samples() else {
+        return;
+    };
+    let row = |own: feruscad_kernel::V3| [own.x, own.y, own.z];
+    let bodies: Vec<_> = fresh
+        .placed()
+        .iter()
+        .zip(places)
+        .map(|(own, place)| {
+            let solid = fresh.solid(&own.name).unwrap().unwrap();
+            let bounds = solid.bounds();
+            let [x, y, z, origin] = place.map().columns().map(row);
+            serde_json::json!({
+                "occurrence": own.name.as_str(),
+                "volume_mm3": solid.volume(),
+                "bounds_mm": { "low": row(bounds.low), "high": row(bounds.high) },
+                "place": { "x": x, "y": y, "z": z, "origin_mm": origin },
+            })
+        })
+        .collect();
+    let edit = edit.map(|(name, value, unit)| {
+        // Fusion has some names for itself, and the file says which other one it uses
+        let mut renamed = file.export.transfers.iter();
+        let renamed = renamed.find(|own| own.item == name && own.property == "parameter_name");
+        let words = renamed.and_then(|own| own.consequence.as_deref());
+        let name = words.and_then(|own| own.rsplit(' ').next()).unwrap_or(name);
+        serde_json::json!({ "parameter": name, "expression": unit(value).to_string() })
+    });
+    let line = serde_json::json!({
+        "file": format!("{label}.f3d"),
+        "edit": edit,
+        "components": file.components().collect::<Vec<_>>(),
+        "surfaces_within_mm": within,
+        "bodies": bodies,
+    });
+    let path = folder.join(format!("{label}.expected.jsonl"));
+    let mut out = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(out, "{line}").unwrap();
 }
 
 /// Writes a model in strict mode and checks what a reader of the format finds
 fn written(label: &str, rebuilt: &Rebuilt, components: usize, driven: usize) -> FusionAssembly {
     let own = write_fusion_assembly(rebuilt, HistoryMode::Strict);
     let own = own.unwrap_or_else(|why| panic!("{label}: {why:#?}"));
-    save(label, &own.export.bytes);
+    save(label, &own, rebuilt);
     assert_eq!(own.export.editability, EditableHistory, "{label}");
     assert_eq!(own.components().count(), components, "{label}");
 
@@ -224,20 +293,24 @@ fn assert_same(label: &str, found: &[FusionOccurrence], wanted: &Rebuilt, within
         assert!(far < 1e-6, "{label}: {far} mm from its place");
 
         let solid = wanted.solid(&placed.name).unwrap().unwrap();
-        let (a, b) = (own.solid.bounds(), solid.bounds());
-        assert!(
-            a.low.distance_to(b.low) < 2. * within && a.high.distance_to(b.high) < 2. * within,
-            "{label}: {a:?} and {b:?}"
-        );
-        let volumes = [own.solid.volume(), solid.volume()];
-        assert!(
-            (volumes[0] - volumes[1]).abs() < within * solid.area(),
-            "{label}: {volumes:?}"
-        );
-        assert_eq!(own.solid.euler(), solid.euler(), "{label}");
-        let far = apart(&own.solid, &solid);
-        assert!(far < within, "{label}: the surfaces are {far} mm apart");
+        assert_same_solid(&label, &own.solid, &solid, within);
     }
+}
+
+fn assert_same_solid(label: &str, found: &Solid, solid: &Solid, within: f64) {
+    let (a, b) = (found.bounds(), solid.bounds());
+    assert!(
+        a.low.distance_to(b.low) < 2. * within && a.high.distance_to(b.high) < 2. * within,
+        "{label}: {a:?} and {b:?}"
+    );
+    let volumes = [found.volume(), solid.volume()];
+    assert!(
+        (volumes[0] - volumes[1]).abs() < within * solid.area(),
+        "{label}: {volumes:?}"
+    );
+    assert_eq!(found.euler(), solid.euler(), "{label}");
+    let far = apart(found, solid);
+    assert!(far < within, "{label}: the surfaces are {far} mm apart");
 }
 
 /// A parameter, its new value and the unit of the value
@@ -248,15 +321,18 @@ fn assert_follows(
     label: &str,
     model: &ParametricModel,
     file: &FusionAssembly,
-    (name, value, unit): Edit,
+    edit: Edit,
     within: f64,
 ) -> Rebuilt {
+    let (sample, (name, value, unit)) = (label, edit);
     let label = format!("{label}, {name} = {value}");
     let edited = model.with_parameter(&key(name), unit(value)).unwrap();
     let found = file.edited(name, value);
     let found = found.unwrap_or_else(|why| panic!("{label}: {why}"));
     let fresh = edited.rebuild().unwrap();
     assert_same(&label, &found, &fresh, within);
+    let places: Vec<_> = found.iter().map(|own| own.place).collect();
+    expect(sample, file, Some(edit), &fresh, (&places, within));
     fresh
 }
 
@@ -609,12 +685,16 @@ fn a_place_that_turns_around_two_directions_is_refused() {
     let now = model("gimbal", &[("tilt", degrees(20.))], parts)
         .rebuild()
         .unwrap();
-    let Err(FusionExportError::StrictHistoryRefused { part, reasons }) =
+    let Err(FusionExportError::AssemblyRefused(parts)) =
         write_fusion_assembly(&now, HistoryMode::Strict)
     else {
         panic!("a joint cannot do this");
     };
-    assert_eq!(part, key("high"));
+    let [own] = parts.as_slice() else {
+        panic!("{parts:?}");
+    };
+    assert_eq!(own.part, key("high"));
+    let reasons = &own.reasons;
     assert!(
         reasons.iter().any(|own| own.reason == "fixed_placement"),
         "{reasons:?}"
@@ -653,8 +733,12 @@ fn a_part_without_steps_is_refused_or_kept_as_it_is() {
     let model = with_part(&plate_and_pin(), hardware());
     let now = model.rebuild().unwrap();
     match write_fusion_assembly(&now, HistoryMode::Strict) {
-        Err(FusionExportError::StrictHistoryRefused { part, reasons }) => {
-            assert_eq!(part, key("hardware"));
+        Err(FusionExportError::AssemblyRefused(parts)) => {
+            let [own] = parts.as_slice() else {
+                panic!("{parts:?}");
+            };
+            assert_eq!(own.part, key("hardware"));
+            let reasons = &own.reasons;
             assert!(!reasons.is_empty());
             assert!(
                 reasons
@@ -671,14 +755,14 @@ fn a_part_without_steps_is_refused_or_kept_as_it_is() {
     }
 
     let file = write_fusion_assembly(&now, HistoryMode::AllowFixed).unwrap();
-    save("hardware", &file.export.bytes);
+    save("hardware", &file, &now);
     assert_eq!(file.export.editability, CheckedIntermediateSolid);
     assert_eq!(file.components().count(), 3);
     let transfers = &file.export.transfers;
     assert!(
         transfers
             .iter()
-            .any(|own| own.item == "bought" && own.outcome == Outcome::Unsupported),
+            .any(|own| own.item == "hardware/bought" && own.outcome == Outcome::Unsupported),
         "{transfers:?}"
     );
     // the body stays as it is, and its place still follows the plate
@@ -714,12 +798,15 @@ fn a_place_that_mates_compute_is_refused_or_kept_as_it_is() {
     let model = ParametricModel::new(key("stack"), own).unwrap();
     let now = model.rebuild().unwrap();
     match write_fusion_assembly(&now, HistoryMode::Strict) {
-        Err(FusionExportError::StrictHistoryRefused { reasons, .. }) => {
+        Err(FusionExportError::AssemblyRefused(parts)) => {
+            let names: Vec<_> = parts.iter().map(|own| own.part.as_str()).collect();
+            assert_eq!(names, ["low", "high"]);
             assert!(
-                reasons
+                parts
                     .iter()
+                    .flat_map(|own| &own.reasons)
                     .any(|own| own.property == "placement" && own.reason == "fixed_placement"),
-                "{reasons:?}"
+                "{parts:?}"
             );
         }
         other => panic!("{other:?}"),

@@ -103,18 +103,12 @@ fn shorten(joined: &mut Joined, taken: &mut Taken, sizes: &mut [(u64, Parameter)
     }
 }
 
+/// A free name for a size of a part. It starts with the name of the part, so that it does not depend
+/// on which other parts have a size like it
 fn free(taken: &mut Taken, part: &str, name: &str, ordinal: u32) -> String {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     if name.starts_with('d') && name[1..].bytes().all(|byte| byte.is_ascii_digit()) {
         return taken.next(ordinal);
     }
-    if taken.claim(name) {
-        return name.to_owned();
-    }
-    let part: String = part
-        .chars()
-        .map(|c| if is_word(c) { c } else { '_' })
-        .collect();
     let longer = format!("{part}_{name}");
     let further = (2..).map(|number| format!("{longer}_{number}"));
     let mut all = std::iter::once(longer.clone()).chain(further);

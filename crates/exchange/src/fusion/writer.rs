@@ -76,12 +76,37 @@ pub enum FusionExportError {
         /// Items that would lose editability and why
         reasons: Vec<Transfer>,
     },
+    /// Parts of an assembly that the file cannot have as asked
+    #[error("Fusion cannot have {} of the parts as asked: {}", .0.len(), listed(.0))]
+    AssemblyRefused(Vec<RefusedPart>),
     /// No exact encoding is available
     #[error("F3D encoding failed: {0}")]
     Encoding(String),
     /// The written document or boundary did not match the source
     #[error("F3D readback failed: {0}")]
     Readback(String),
+}
+
+/// A part that keeps an assembly from being written
+#[derive(Clone, Debug)]
+pub struct RefusedPart {
+    /// Its name in the model
+    pub part: Key,
+    /// Everything about it that the file would lose
+    pub reasons: Vec<Transfer>,
+}
+
+fn listed(refused: &[RefusedPart]) -> String {
+    let of = |own: &RefusedPart| {
+        let mut details = own
+            .reasons
+            .iter()
+            .filter_map(|why| why.consequence.as_deref());
+        let reason = own.reasons.first().map(|why| why.reason);
+        let why = details.next().or(reason).unwrap_or_default();
+        format!("{}: {why}", own.part)
+    };
+    refused.iter().map(of).collect::<Vec<_>>().join("; ")
 }
 
 use FusionEditability::{CheckedFixedSolid, CheckedIntermediateSolid, EditableHistory};
@@ -107,6 +132,20 @@ fn evidence(
         consequence: None,
         remedy: None,
     }
+}
+
+/// A parameter whose name Fusion has for something else
+fn renamed_parameter(name: &Key, own: &str) -> Transfer {
+    evidence(
+        name.as_str(),
+        "parameter_name",
+        Origin::Generated,
+        Outcome::Translated,
+        "renamed_reserved_parameter",
+    )
+    .detail(format!(
+        "Fusion reserves {name}, so the parameter is called {own}"
+    ))
 }
 
 // keep the widths of length-prefixed UTF-16 fields and the offsets of later records
@@ -344,10 +383,18 @@ pub fn write_fusion(
     key: &Key,
     mode: HistoryMode,
 ) -> Result<FusionExport, Error> {
-    Ok(write_part(rebuilt, key, mode)?.0)
+    let (mut out, _) = write_part(rebuilt, key, mode)?;
+    let model = rebuilt.model();
+    let part = model
+        .part(key)
+        .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+    let target = crate::ParametricTarget::Fusion;
+    crate::parametric::local_intent(model, part, target, &mut out.transfers);
+    Ok(out)
 }
 
-/// Writes a part like [`write_fusion`], and gives its recipe too when the file has any step
+/// Writes a part like [`write_fusion`] and reports only about its construction. Gives its recipe too
+/// when the file has any step
 fn write_part(
     rebuilt: &Rebuilt,
     key: &Key,
@@ -396,7 +443,7 @@ fn write_part(
         let solid = crate::parametric::wave_boundary(planned, &built.solid, &mut losses);
         let mut out = write_fusion_fixed(key.as_str(), &solid, Placement::STILL)?;
         out.transfers.extend(losses);
-        crate::parametric::fixed_intent(
+        crate::parametric::fixed_sizes(
             model,
             planned,
             crate::ParametricTarget::Fusion,
@@ -507,12 +554,6 @@ fn write_part(
     };
     let losses = losses.after(&out.transfers);
     out.transfers.extend(losses);
-    crate::parametric::local_intent(
-        model,
-        planned,
-        crate::ParametricTarget::Fusion,
-        &mut out.transfers,
-    );
     Ok((out, recipe))
 }
 
@@ -735,18 +776,7 @@ impl Part<'_> {
                 }
             }
             if let Some(own) = translated.filter(|own| *own != name.as_str()) {
-                items.push(
-                    evidence(
-                        name.as_str(),
-                        "parameter_name",
-                        Origin::Generated,
-                        Outcome::Translated,
-                        "renamed_reserved_parameter",
-                    )
-                    .detail(format!(
-                        "Fusion reserves {name}, so the parameter is called {own}"
-                    )),
-                );
+                items.push(renamed_parameter(name, own));
             }
             let (outcome, reason) = if translated.is_some() {
                 (Outcome::Translated, "driving_parameter")

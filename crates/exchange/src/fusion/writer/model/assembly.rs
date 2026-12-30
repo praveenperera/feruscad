@@ -78,7 +78,7 @@ pub(in super::super) struct Shared {
 
 /// All parameters of a model that the file can compute
 pub(in super::super) fn parameters(model: &ParametricModel) -> Result<Shared> {
-    let mut work = Translation::empty(model)?;
+    let mut work = Translation::new(model)?;
     let mut omitted = Vec::new();
     for (name, _) in model.parameters().formulas() {
         let own = feruscad_files::parametric::Formula::of(name);
@@ -100,7 +100,7 @@ pub(in super::super) fn place(
     part: &PlannedPart,
     occurrence: (&Key, Placement),
 ) -> Result<Place> {
-    let mut work = Translation::empty(model)?;
+    let mut work = Translation::new(model)?;
     work.recipe = std::mem::take(recipe);
     let placed = work.placed(part.place.as_ref(), occurrence);
     *recipe = work.recipe;
@@ -108,16 +108,6 @@ pub(in super::super) fn place(
 }
 
 impl<'a> Translation<'a> {
-    fn empty(model: &'a ParametricModel) -> Result<Self> {
-        let names = model.parameters().formulas().iter();
-        Ok(Self {
-            model,
-            recipe: Recipe::with_names(names.map(|(name, _)| name.as_str()))?,
-            milestones: Vec::new(),
-            assumptions: Vec::new(),
-        })
-    }
-
     fn placed(
         &mut self,
         by: Option<&'a PlannedTransform>,

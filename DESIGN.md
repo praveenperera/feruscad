@@ -641,21 +641,35 @@ The same feature writes F3D parts.
 
 - Each part goes through `write_fusion` first. Its records then move into one design under other numbers
   (`structure/assembly/renumber.rs`), and `links.tsv` says which kinds of records each kind refers to. A reference
-  that the table does not know is an error. Identities of a part change with a number of its own, and sizes that two
-  parts both have get the name of their part in front
+  that the table does not know is an error. The format library lists numbers of some sketches that have no record.
+  They stay out, and Fusion drops them too when it saves. Identities of a part change with a number of its own. The
+  sizes that a part has for itself get its name in front, such as `plate_bore_radius`, and names like `d12` count
+  through the whole design
 - The root component has the parameters of the model once, as user parameters. Sketches and features of all components
   and the joints use them. Each part is a component with its own sketches, features and bodies, and equal parts share
   one. Its further occurrences are pasted ones (`CopyPaste`), so an edit of the component changes them all
+- The root also lists the sizes of all components, and all have the same family number. Files from Fusion with several
+  components look like that: the lists of their components are empty. A parameter with a reserved name gets its other
+  name once
 - The timeline has the component of each part with its steps, then the pasted occurrences, then the joints
 - A place without parameters is the place where the component was made or pasted. Any other place is a rigid joint
   between the origin of the occurrence and that of the root, whose angle and offsets along x, y and z are equations.
   The frames of both sides are constant, so a place can have one direction that it turns around and any translation.
   The writer refuses places that turn around two directions as parameters change, scales and mirrors
+- Motions at the end of a part (`Work::Move`) stay in its sketches, so most parts of a mechanism stand still as
+  occurrences while their sketches move. If a part cannot be written like that, the longest run of these motions that
+  one joint can follow becomes the start of its place (`assembly/lift.rs`), and the part is tried again without them.
+  A socket screw that turns around an axis by a named angle needs this, as no sketch of a hexagon can lean with an
+  angle. The same goes for `SurfaceSolid::Moved` around a kernel recipe. The body has to be where the model has it
 - `HistoryMode::Strict` refuses a part without an editable history, a part that no occurrence places and a place that
-  mates compute. `AllowFixed` stores the body of such a part, or the place as it is now, and reports it
+  mates compute. `AssemblyRefused` names all of them with all reasons. `AllowFixed` stores the body of such a part, or
+  the place as it is now, and reports it. If a body has no exact form either, it fails with the same error
+- Transfers name the items of a component after its part, such as `plate/bore`. Parameters, choices, the printer and
+  requirements belong to the whole model and are there once
 - The writer reads each file again. It checks the components, the order of the steps, the tables of steps, needs and
-  places, the equations and values of all sizes, the joints, the frames and the resulting places, and the places and
-  bodies of all occurrences as the decoder resolves them. `FusionAssembly::check` does the same for other bytes
+  places, the tags of all bodies, the equations and values of all sizes, the joints, the frames and the resulting
+  places, and the places and bodies of all occurrences as the decoder resolves them. `FusionAssembly::check` does the
+  same for other bytes
 - `FusionAssembly::edited` changes a parameter in the equations of the archive, computes the joints from them and
   builds the components again from their recipes. The tests compare each occurrence with a rebuild of the source
 

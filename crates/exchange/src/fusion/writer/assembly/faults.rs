@@ -158,12 +158,46 @@ fn each_fault_is_noticed() -> Result<()> {
         design.get_mut(id)?.body = own.encode()?;
         Ok(())
     })?;
+    assert_noticed(&of, "the sizes have the families", |design| {
+        let (id, mut own) = size(design, true, "gap")?;
+        own.family += 1;
+        design.get_mut(id)?.body = own.encode()?;
+        Ok(())
+    })?;
     assert_noticed(&of, "the timeline is", |design| {
         let mut steps = Timeline::read(design.get(TIMELINE)?)?;
         steps.items().reverse();
         design.get_mut(TIMELINE)?.body = steps.encode()?;
         Ok(())
     })?;
+    Ok(())
+}
+
+/// Without a free tag above those of the bodies, Fusion opens a component without its body
+#[test]
+fn a_taken_body_tag_is_noticed_in_any_component() -> Result<()> {
+    let of = discs()?;
+    let package = Package::read(&of.export.bytes)?;
+    let paths = package.find("Breps.BlobParts", ".smbh");
+    ensure!(paths.len() == 2, "{paths:?}");
+    for path in paths {
+        let mut bytes = package.get(path)?.to_vec();
+        let mark = b"history_stream";
+        let at = bytes.windows(mark.len()).position(|own| own == mark);
+        // three whole numbers of nine bytes and the kind of the fourth one stand before its value
+        let at = at.ok_or_eyre("no history")? + mark.len() + 3 * 9 + 1;
+        bytes[at..at + 8].copy_from_slice(&0_i64.to_le_bytes());
+        let mut damaged = package.clone();
+        damaged.set(path, bytes)?;
+        let refused = of.check(&damaged.write()?).err();
+        let refused = refused
+            .ok_or_eyre("the damaged archive passes")?
+            .to_string();
+        ensure!(
+            refused.contains("gives 0 as the next free one"),
+            "{refused}"
+        );
+    }
     Ok(())
 }
 

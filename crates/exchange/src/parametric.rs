@@ -190,6 +190,13 @@ pub(crate) fn local_intent(
     target: ParametricTarget,
     items: &mut Vec<Transfer>,
 ) {
+    left_out(model, part, items);
+    part_intent(part, items);
+    model_intent(model, target, items);
+}
+
+/// Everything in the model that is not this definition
+fn left_out(model: &ParametricModel, part: &PlannedPart, items: &mut Vec<Transfer>) {
     for other in model.parts().iter().filter(|other| other.name != part.name) {
         items.push(Transfer {
             origin: other
@@ -208,6 +215,10 @@ pub(crate) fn local_intent(
     {
         items.push(omitted(name, property, "local_definition_only"));
     }
+}
+
+/// How one part is printed, which no CAD file keeps
+pub(crate) fn part_intent(part: &PlannedPart, items: &mut Vec<Transfer>) {
     if part.print.is_some() {
         items.push(omitted(&part.name, "print", "print_orientation"));
     }
@@ -255,6 +266,14 @@ pub(crate) fn local_intent(
             )),
         );
     }
+}
+
+/// The choices, the printer and the requirements that all parts share
+pub(crate) fn model_intent(
+    model: &ParametricModel,
+    target: ParametricTarget,
+    items: &mut Vec<Transfer>,
+) {
     let parameters = model.parameters();
     for (name, labels, selected) in parameters.choices() {
         items.push(omitted(name, "choice", "choice_selector").detail(format!(
@@ -414,6 +433,17 @@ pub(crate) fn fixed_intent(
     target: ParametricTarget,
     transfers: &mut Vec<Transfer>,
 ) {
+    fixed_sizes(model, part, target, transfers);
+    local_intent(model, part, target, transfers);
+}
+
+/// The sizes and sketch rules that a stored body no longer follows
+pub(crate) fn fixed_sizes(
+    model: &ParametricModel,
+    part: &PlannedPart,
+    target: ParametricTarget,
+    transfers: &mut Vec<Transfer>,
+) {
     let reason = if target == ParametricTarget::Step {
         "step_fixed_dimensions"
     } else {
@@ -430,7 +460,6 @@ pub(crate) fn fixed_intent(
             ..omitted(step, "constraint", "fixed_sketch")
         });
     }
-    local_intent(model, part, target, transfers);
 }
 
 pub(super) fn step(
