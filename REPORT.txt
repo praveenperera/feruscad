@@ -1,0 +1,85 @@
+W3B-1: surface detail in the shared model
+==========================================
+
+COVERED
+- SDK operations: RaisedAlong, EngravedAlong, Texture, Inlay, Grip. All five
+  replay from the shared model. `raised`, `engraved` and `pierced` on any skin
+  replay too, not only plain letters on a flat face.
+- .fcad: skin_at, whole_skin_at (skin and length), gripped, raised, engraved,
+  pierced, raised_along, engraved_along, raised_texture, engraved_texture,
+  inlaid, inlaid_along, height_map, stretched_height_map.
+- Options: grip lean, pitch, depth, length and both ends; texture span, relief,
+  cell, fade, triangle limit and open ends; inlay bonded, lip and gap, body and
+  inlay piece; projection stretch.
+
+CHANGES
+- files: new history/parametric/surface_detail.rs. Details are a new edit of a
+  kernel recipe (Wave2EOp::Detail). SurfaceSolid::Body lets a finished recipe be
+  the stock of later cuts. SurfaceSolid is a public enum; the whole workspace
+  compiles without a warning. formulas_mut() visits every size, so rebuild_from
+  skips the parts that an edit does not reach.
+- project: new model/text/surface_detail.rs. Bad sizes, unknown words, uneven
+  maps and too deep nesting are refused when a file is opened.
+- feruscad: new parametric/surface_detail.rs and hooks in detail/*. A part whose
+  bodies are all recipes, such as both pieces of an inlay, is captured as one.
+- lang: new parametric/surface_detail.rs and surface_detail/heights.rs, which
+  works out constant pictures as plain numbers. A length such as
+  `side.length - 10mm` follows the rebuilt skin. More than 16 cuts or joins in a
+  row on a recipe share one joined tool, or they would nest too deeply.
+- files/fcstd/read.rs: one clippy lint that was already on master, needed for
+  -D warnings. No change in behavior.
+
+MODELS
+- picture-vase.fcad and scale-ring.fcad are now CompleteEditableIr.
+- knob.fcad: only its Text input and the parts that depend on it are missing.
+  A test replays it with a fixed name.
+- vase.fcad: only its .curve() outline is missing. A test replays it with a
+  straight side.
+
+NEEDS A FOLLOW-UP
+- ir_completeness/baseline.md was not to be touched, so
+  every_model_and_selection_matches_the_reviewed_baseline FAILS until it is
+  updated. The new report has gains only: whole models 65 -> 67 complete,
+  selections 46 -> 48.
+- proofs/history/stamps.txt was not to be touched. Its stamps of the changed
+  history files are out of date. The proofs were not run.
+- CAD exporters keep a detail as a fixed solid. They tell so, but call it
+  "unknown_kernel_operation", as crates/exchange was not to be touched.
+
+LIMITS (each is reported as a loss or an error, never replaced by a default)
+- A map that an input changes keeps a formula for each number. One too large for
+  the formula budget is unsupported (4 x 6 works, 300 x 200 does not).
+- A map of over 1024 numbers that reads a `let` keeps the value of that `let`,
+  with a Fixed note.
+- Over 1024 numbers, the rows of a map cannot be used for other sizes too.
+- SDK height maps are captured as numbers.
+- Skins and textures on free surfaces, skins from sketches, drawings from turned
+  or centered SDK loops, and letters with spacing or a bend have no editable form.
+- Classic operations after a detail in the SDK, and parts that mix classic and
+  recipe bodies, are refused as before.
+
+TESTS
+The whole verification list of the task passes: fmt, clippy with -D warnings,
+the new test files, ir_incremental_rebuild, the SDK ir_completeness, cargo check
+of exchange and cli, and git diff --check. `cargo check --workspace` has no
+warnings.
+- files    ir_schema_surface_detail (6): every kind against direct kernel calls,
+           before and after an edit, only the edited part rebuilt, every formula
+           found as a dependency, bad details refused.
+- project  surface_detail_project (2): save, reopen, edit and rebuild, and
+           changed archives refused.
+- feruscad sdk_parametric_surface_detail (17), and the 5 kinds in ir_completeness.
+- lang     ir_w3b_surface_detail_diff (17): volume, center and bounds against
+           fresh runs, before and after edits, also of the four models.
+The full suites of files, project, feruscad, lang, exchange and cli were run as
+well. Apart from the baseline above, they fail only where listed here.
+
+Fails here only because the sandbox runs as root, which may write to locked files:
+- feruscad      print::tests::save::a_failed_or_interrupted_save_loses_nothing
+- feruscad-cli  command::the_formatter_replaces_a_file_whole_or_not_at_all
+
+Fails on origin/master (746bd1126) in the same way, not caused by this branch:
+- feruscad      sdk_parametric_shapes::unsupported_options_cannot_become_complete_models
+- feruscad-lang ir_switches_diff::an_unknown_tuple_value_belongs_to_its_readers
+- feruscad-lang ir_w2e_advanced_diff::unrepresentable_options_and_list_members_are_reported
+- feruscad-lang ir_w2f_wave2e_diff::unsupported_options_and_trailing_steps_are_reported
