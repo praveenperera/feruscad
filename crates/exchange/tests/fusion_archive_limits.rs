@@ -1,0 +1,127 @@
+//! Opens Fusion files that are as large as the writer makes them, and refuses forged ones
+#![cfg(feature = "fusion")]
+
+use std::io::{Cursor, Read, Write};
+
+use feruscad_exchange::{
+    Exchange, ExchangeError, FusionEditability::EditableHistory, Inputs, Limits, Refusal,
+    write_fusion,
+};
+use feruscad_files::parametric::{
+    Formula, HistoryMode, Key, ModelParts, Parameters, ParametricModel, PlannedPart, SurfaceSolid,
+    WormMember,
+};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+const MIB: usize = 1 << 20;
+
+fn key(name: &str) -> Key {
+    name.parse().unwrap()
+}
+
+/// A worm with a spline face for each flank. A longer one has more of them in every state
+fn worm(length: f64) -> ParametricModel {
+    let mm = Formula::mm;
+    let solid = SurfaceSolid::Worm {
+        member: WormMember::MeshedWorm,
+        teeth: Formula::number(20.),
+        module: mm(2.),
+        backlash: mm(0.2),
+        diameter: mm(16.),
+        length: Formula::of(&key("length")),
+        thickness: mm(8.),
+    };
+    let part = PlannedPart::wave2e(
+        key("part"),
+        key("thread"),
+        PlannedPart::surface_solid(Box::new(solid)),
+        vec![],
+    );
+    let parts = ModelParts {
+        parameters: Parameters::new(vec![(key("length"), mm(length))]).unwrap(),
+        parts: vec![part],
+        ..ModelParts::default()
+    };
+    ParametricModel::new(key("design"), parts).unwrap()
+}
+
+/// The size of the largest stream of solids after it unpacks
+fn largest(bytes: &[u8]) -> usize {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let sizes = (0..archive.len()).filter_map(|index| {
+        let own = archive.by_index(index).unwrap();
+        let is_history = own.name().unwrap().ends_with(".smbh");
+        is_history.then(|| usize::try_from(own.size()).unwrap())
+    });
+    sizes.max().unwrap()
+}
+
+#[test]
+fn a_long_history_opens_with_the_default_limits() {
+    let rebuilt = worm(112.).rebuild().unwrap();
+    let out = write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let size = largest(&out.bytes);
+    assert!(size > 8 * MIB, "a history of {size} bytes is no test");
+
+    let source = Inputs::new("worm.f3d", &out.bytes);
+    let opened = Exchange::open(source, Limits::default()).unwrap();
+    let history = opened.inspect().fusion_history.as_ref().unwrap();
+    assert!(!history.parameters.is_empty());
+    let steps: usize = history.timelines.iter().map(|own| own.steps.len()).sum();
+    assert!(steps > 3, "{steps} steps are left");
+
+    let tight = Limits {
+        expanded_bytes: 8 * MIB,
+        ..Limits::default()
+    };
+    refused("worm.f3d", &out.bytes, tight);
+}
+
+fn refused(name: &str, bytes: &[u8], limits: Limits) {
+    let opened = Exchange::open(Inputs::new(name, bytes), limits);
+    let why = opened.map(|_| ()).unwrap_err();
+    let is_limit = matches!(
+        why,
+        ExchangeError::InvalidSource {
+            reason: Refusal::LimitExceeded,
+            ..
+        }
+    );
+    assert!(is_limit, "{why:?}");
+}
+
+/// A file with zeros in place of its solids, so that a small archive unpacks to a lot
+fn swollen(bytes: &[u8], size: usize) -> Vec<u8> {
+    let mut source = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for index in 0..source.len() {
+        let mut own = source.by_index(index).unwrap();
+        let name = own.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        own.read_to_end(&mut data).unwrap();
+        if name.ends_with(".smbh") {
+            data = vec![0; size];
+        }
+        out.start_file(name, options).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_small_archive_with_a_huge_stream_is_refused() {
+    let rebuilt = worm(6.).rebuild().unwrap();
+    let out = write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+    let forged = swollen(&out.bytes, 65 * MIB);
+    assert!(forged.len() < MIB);
+    let all = Limits {
+        expanded_bytes: usize::MAX,
+        ..Limits::default()
+    };
+    for limits in [Limits::default(), all] {
+        refused("forged.f3d", &forged, limits);
+    }
+}

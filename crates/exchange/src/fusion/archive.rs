@@ -8,9 +8,18 @@ use eyre::{Result, ensure};
 use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter};
 
-const INPUT: u64 = 128 << 20;
-const MEMBER: u64 = 8 << 20;
-const TOTAL: u64 = 32 << 20;
+/// The most bytes that all members together unpack to, whatever a caller allows
+const TOTAL: u64 = 256 << 20;
+/// The writer stores its members without compression, so a file is as large as what it unpacks to
+const INPUT: u64 = TOTAL + (16 << 20);
+/// The most bytes of a stream of solids. One with a history holds the solids after every step
+const SOLIDS: u64 = 64 << 20;
+/// The most bytes of any other member, such as the records of a design
+const MEMBER: u64 = 32 << 20;
+/// How many bytes the records of a decoded file may take for each byte that it unpacks to
+const RETAINED: u64 = 4;
+/// How many unpacked bytes there are at least for each decoded entity
+const ENTITY: u64 = 32;
 // real Fusion .f3d archives include explicit folder entries alongside files (~19+ entries per part)
 const MAX_ENTRIES: usize = 4096;
 
@@ -25,8 +34,35 @@ fn has_suffix(name: &str, suffix: &str) -> bool {
         .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
+/// The most bytes that a member of an archive may unpack to
+fn member_limit(name: &str) -> u64 {
+    if is_solids(name) { SOLIDS } else { MEMBER }
+}
+
+fn is_solids(name: &str) -> bool {
+    [".smb", ".smbh"].iter().any(|own| has_suffix(name, own))
+}
+
+/// Whether the decoder needs a member. It never opens thumbnails, materials or other assets
+fn is_structural(name: &str) -> bool {
+    is_solids(name)
+        || [
+            "Manifest.dat",
+            "Properties.dat",
+            "MetaStream.dat",
+            "BulkStream.dat",
+            "RedirectionsStream.dat",
+            "ComponentReferenceData.json",
+            "Manifest.json",
+            "DesignDescription.json",
+        ]
+        .iter()
+        .any(|own| name.ends_with(own))
+}
+
+/// The limits for a file that unpacks to so many bytes as [`Limits`](crate::Limits) allow by default
 pub(super) fn options() -> DecodeOptions {
-    options_within(TOTAL as usize)
+    options_within(crate::Limits::default().expanded_bytes)
 }
 
 pub(super) fn options_within(expanded_bytes: usize) -> DecodeOptions {
@@ -34,18 +70,48 @@ pub(super) fn options_within(expanded_bytes: usize) -> DecodeOptions {
     let mut options = crate::geometry::decode_options();
     let limits = &mut options.policy.limits;
     limits.max_input_bytes = INPUT;
-    limits.max_decompressed_bytes_per_expand = MEMBER.min(total);
+    limits.max_decompressed_bytes_per_expand = SOLIDS.min(total);
     limits.max_decompressed_bytes_total = total;
+    limits.max_retained_bytes = limits.max_retained_bytes.max(total * RETAINED);
+    limits.max_entities = limits.max_entities.max(total / ENTITY);
     options
 }
 
 /// For a file that this program just wrote itself, whose whole history is read back
 pub(super) fn own_options() -> DecodeOptions {
-    let mut options = options();
+    let mut options = options_within(TOTAL as usize);
     let limits = &mut options.policy.limits;
-    limits.max_retained_bytes = 1 << 30;
-    limits.max_entities = 8_000_000;
+    limits.max_retained_bytes = 2 << 30;
+    limits.max_entities = 16_000_000;
     options
+}
+
+/// Fails for a file of this program that no one could open with the default [`Limits`](crate::Limits)
+pub(super) fn check_own(bytes: &[u8]) -> Result<()> {
+    let most = crate::Limits::default();
+    ensure!(
+        bytes.len() <= most.input_bytes,
+        "the Fusion file has {} bytes, and only {} can be opened again",
+        bytes.len(),
+        most.input_bytes
+    );
+    let arena = DecodeArena::new();
+    let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &own_options().policy)?;
+    let archive = ArchiveSnapshot::new(&ctx, root)?;
+    let (mut left, total) = (total_limit(most.expanded_bytes), most.expanded_bytes);
+    let entries = archive.entries().iter();
+    for entry in entries.filter(|entry| is_structural(&entry.name)) {
+        let (name, size) = (&entry.name, entry.uncompressed_size);
+        let limit = member_limit(name);
+        ensure!(
+            size <= limit,
+            "{name} of the Fusion file has {size} bytes, and only {limit} can be opened again"
+        );
+        left = left.checked_sub(size).ok_or_else(|| {
+            eyre::eyre!("the Fusion file has more than the {total} bytes that can be opened again")
+        })?;
+    }
+    Ok(())
 }
 
 fn structural_options(expanded_bytes: usize) -> DecodeOptions {
@@ -53,7 +119,7 @@ fn structural_options(expanded_bytes: usize) -> DecodeOptions {
     let mut options = crate::geometry::decode_options();
     let limits = &mut options.policy.limits;
     limits.max_input_bytes = INPUT;
-    // nested .f3d containers may exceed MEMBER while leaf streams stay capped at MEMBER
+    // nested .f3d containers may exceed the limit of a member, which their own members keep to
     limits.max_decompressed_bytes_per_expand = total;
     // container extraction and leaf stream extraction each have an independent `total` budget
     limits.max_decompressed_bytes_total = total.saturating_mul(2);
@@ -176,24 +242,9 @@ impl Budget {
                 self.meshes.push(name.clone());
                 continue;
             }
-            let keep = nested
-                || [".smb", ".smbh"].iter().any(|s| has_suffix(name, s))
-                || [
-                    "Manifest.dat",
-                    "Properties.dat",
-                    "MetaStream.dat",
-                    "BulkStream.dat",
-                    "RedirectionsStream.dat",
-                    "ComponentReferenceData.json",
-                    "Manifest.json",
-                    "DesignDescription.json",
-                ]
-                .iter()
-                .any(|s| name.ends_with(s));
-            if !keep {
+            if !nested && !is_structural(name) {
                 continue;
             }
-            // the decoder must never open thumbnails, materials, or other embedded assets
             if nested {
                 // bound container extraction separately so inner leaf streams are not double-counted
                 if entry.uncompressed_size > self.containers {
@@ -201,7 +252,7 @@ impl Budget {
                 }
                 self.containers -= entry.uncompressed_size;
             } else {
-                let member = MEMBER.min(self.limit);
+                let member = member_limit(name).min(self.limit);
                 if entry.uncompressed_size > member || entry.uncompressed_size > self.bytes {
                     return Err(ExpansionLimit.into());
                 }
@@ -218,5 +269,41 @@ impl Budget {
         }
         ensure!(!package || documents > 0, "No embedded Fusion documents");
         Ok(zip.finish()?.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CompressionMethod, Cursor, MEMBER, SOLIDS, Write, ZipWriter, check_own};
+    use zip::write::SimpleFileOptions;
+
+    fn archive(members: &[(&str, u64)]) -> Vec<u8> {
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, size) in members {
+            out.start_file(*name, options).unwrap();
+            out.write_all(&vec![0; usize::try_from(*size).unwrap()])
+                .unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_file_that_no_one_could_open_is_not_written() {
+        check_own(&archive(&[("a.smbh", SOLIDS), ("BulkStream.dat", MEMBER)])).unwrap();
+        for (members, words) in [
+            (vec![("a.smbh", SOLIDS + 1)], "a.smbh of the Fusion file"),
+            (
+                vec![("BulkStream.dat", MEMBER + 1)],
+                "BulkStream.dat of the",
+            ),
+            (
+                vec![("a.smbh", SOLIDS), ("b.smbh", SOLIDS), ("c.smb", 1)],
+                "more than the 134217728 bytes",
+            ),
+        ] {
+            let why = check_own(&archive(&members)).unwrap_err().to_string();
+            assert!(why.contains(words), "{why}");
+        }
     }
 }

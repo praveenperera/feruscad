@@ -514,6 +514,10 @@ history in its error inventory.
   still stop import. The transfer log reports omitted design history because
   conversion uses the active solids without replay
 
+An archive can unpack to `Limits.expanded_bytes` (128 MiB by default) and never to more than 256 MiB. A stream of
+solids can have 64 MiB of that, as one with a history holds the solids after every step, and any other member 32 MiB.
+The writer refuses a file that the default limits could not open again.
+
 Timeline traversal permits 2,048 scopes, 4,096 containers, 2,048 roots per
 scope, 8,192 members overall and 16,384 steps and problems combined, with no
 separate identifier length cap beyond the archive byte budget. A timeline

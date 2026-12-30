@@ -159,6 +159,7 @@ fn finish(
     editability: FusionEditability,
     mut transfers: Vec<Transfer>,
 ) -> Result<FusionExport, Error> {
+    super::archive::check_own(&written.bytes).map_err(encoding)?;
     verify::archive(&written.bytes, expected, recipe)
         .map_err(|e| Error::Readback(format!("{e:#}")))?;
     for loss in written.losses {
