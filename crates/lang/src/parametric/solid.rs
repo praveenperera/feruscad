@@ -777,7 +777,13 @@ impl Lower<'_> {
                 }
                 let body = item.argument(1)?;
                 self.reach(body.written);
-                if let Some(mut part) = body.value.part_body(&name) {
+                if let Some(mut part) = body
+                    .value
+                    .body(name.clone())
+                    .map(|body| PlannedPart::from_body(name.clone(), body))
+                    .or_else(|| body.value.wave_part(name.clone()))
+                    .or_else(|| body.value.surface_part(name))
+                {
                     let place = self.settings(item, &mut part, &owner);
                     if place.is_some() {
                         captured.insert(item.site(), part.name.clone());

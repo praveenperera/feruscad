@@ -133,6 +133,7 @@ pub enum SurfaceSolid {
         normal: PlannedDirection,
         wall: Formula,
     },
+    Drawn(Box<DrawnSolid>),
     Blend {
         base: Box<Self>,
         tool: Box<Self>,
@@ -195,7 +196,6 @@ pub enum SurfaceSolid {
         radius: Formula,
         depth: Option<Formula>,
     },
-    Drawn(Box<DrawnSolid>),
 }
 
 impl SurfaceSolid {
@@ -257,7 +257,6 @@ impl SurfaceSolid {
         let mut all = vec![];
         let sections: &mut [PlannedSection] = match self {
             Self::Stock(o) => return o.formulas_mut(),
-            Self::Drawn(own) => return own.formulas_mut(),
             Self::Split { base, plane, .. } => {
                 all.extend(base.formulas_mut());
                 all.extend(plane.formulas_mut());
@@ -269,6 +268,7 @@ impl SurfaceSolid {
                 all.push(wall);
                 return all;
             }
+            Self::Drawn(own) => return own.formulas_mut(),
             Self::Blend {
                 base,
                 tool,
@@ -411,12 +411,12 @@ impl SurfaceSolid {
         }
         match self {
             Self::Stock(o) => input(o)?,
-            Self::Drawn(own) => sizes.extend(own.sizes(name, &model.parameters)?),
             Self::Split { plane, .. } => sizes.extend(plane.sizes()),
             Self::OpenShell { normal, wall, .. } => {
                 sizes.extend(normal.sizes());
                 sizes.push(Sized::positive("wall", wall));
             }
+            Self::Drawn(own) => sizes.extend(own.sizes(name, &model.parameters)?),
             Self::Blend {
                 normal,
                 radius,
@@ -660,6 +660,13 @@ impl Build<'_> {
                     .shell(&flats(&solid, normal)?, self.value(wall)?, t)
                     .map_err(|e| self.failure(e))
             }
+            Drawn(own) => {
+                let base = own.base().map(|base| self.surface_solid(base, states));
+                let base = base.transpose()?;
+                let section = own.section();
+                let sheet = section.map(|s| self.sheet(&s.on, &s.sketch, states));
+                own.build(self.step, self.parameters, base, sheet.transpose()?)
+            }
             Blend {
                 base,
                 tool,
@@ -729,13 +736,6 @@ impl Build<'_> {
                 .map_err(|e| self.failure(e))
             }
             Stock(o) => Ok(Arc::unwrap_or_clone(self.input(o, states)?)),
-            Drawn(own) => {
-                let base = own.base().map(|base| self.surface_solid(base, states));
-                let base = base.transpose()?;
-                let section = own.section();
-                let sheet = section.map(|s| self.sheet(&s.on, &s.sketch, states));
-                own.build(self.step, self.parameters, base, sheet.transpose()?)
-            }
             Moved { base, by } => self
                 .surface_solid(base, states)?
                 .moved(

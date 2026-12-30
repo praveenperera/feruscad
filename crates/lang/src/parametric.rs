@@ -221,6 +221,8 @@ fn capture_scope(
             rules: BTreeMap::new(),
             choices: BTreeMap::new(),
             clearances: vec![],
+            contents: BTreeMap::new(),
+            drawing_calls: BTreeMap::new(),
             syntax: &syntax,
             scope,
             definitions: BTreeMap::new(),
@@ -232,8 +234,6 @@ fn capture_scope(
             active: Owner::Global,
             guards: vec![],
             expansion: expand::Expansion::default(),
-            contents: BTreeMap::new(),
-            drawing_calls: BTreeMap::new(),
         };
         state.build()?;
         let notes: Vec<_> = state
@@ -259,6 +259,9 @@ struct Lower<'a> {
     rules: BTreeMap<Key, printer::Rule>,
     choices: BTreeMap<Key, choices::Choice>,
     clearances: Vec<(usize, choices::Clearance)>,
+    contents: BTreeMap<Key, text_inputs::Content>,
+    /// The calls behind each row that holds a drawing
+    drawing_calls: BTreeMap<Key, Value>,
     syntax: &'a Syntax<'a>,
     scope: Scope,
     definitions: BTreeMap<Span, Resolved>,
@@ -270,9 +273,6 @@ struct Lower<'a> {
     calls: BTreeMap<Site, (&'static str, Owner)>,
     guards: Vec<Guard>,
     expansion: expand::Expansion,
-    contents: BTreeMap<Key, text_inputs::Content>,
-    /// The calls behind each row that holds a drawing
-    drawing_calls: BTreeMap<Key, Value>,
 }
 
 struct Guard {
@@ -362,14 +362,13 @@ enum Kind {
     Record(BTreeMap<Rc<str>, Value>),
     Scalar(Formula),
     Extent(Site, Measurement),
-    Text(String),
-    /// The name of the input, and its file
-    Font(Option<Key>, Vec<u8>),
     /// An input with a text or a drawing file
     Input(Key),
     Drawing(Rc<text_inputs::Drawing>),
     /// One part for each label of a choice
     Arms(Key, Vec<(String, Value)>),
+    Text(String),
+    Font(Vec<u8>),
     Items(Vec<Value>),
     Lists(lists::Lists),
     Call(&'static str, Vec<Option<Resolved>>),
@@ -461,7 +460,7 @@ impl Node {
     }
 
     fn call(&self) -> &str {
-        match self.kind {
+        match self.authored().kind {
             Kind::Call(name, _) => name,
             _ => "",
         }
@@ -470,13 +469,13 @@ impl Node {
         Some(&self.argument(n)?.value)
     }
     fn argument(&self, n: usize) -> Option<&Resolved> {
-        let Kind::Call(_, args) = &self.kind else {
+        let Kind::Call(_, args) = &self.authored().kind else {
             return None;
         };
         args.get(n)?.as_ref()
     }
     fn extra(&self, from: usize) -> bool {
-        matches!(&self.kind, Kind::Call(_, args) if args.iter().skip(from).any(Option::is_some))
+        matches!(&self.authored().kind, Kind::Call(_, args) if args.iter().skip(from).any(Option::is_some))
     }
     fn extra_except(&self, from: usize, skip: usize) -> bool {
         matches!(
@@ -1225,10 +1224,8 @@ impl Lower<'_> {
             }
         };
         let node = self.node(e.span, kind);
-        if let Some(value) = self.drawn_value(&node) {
-            return value;
-        }
         match node.call() {
+            _ if let Some(value) = self.drawn_value(&node) => value,
             "shell"
                 if node.arg(1).and_then(Node::cap_direction).is_some()
                     && node.arg(0).is_some_and(|s| s.call() == "extrude")
@@ -1391,8 +1388,10 @@ impl Lower<'_> {
     }
 
     fn discarded(&mut self, represented: &BTreeMap<Site, (&'static str, Owner)>) {
+        let drawn = self.keep_used_drawings();
         for (site, (call, owner)) in std::mem::take(&mut self.calls) {
             if !represented.contains_key(&site)
+                && !drawn.contains_key(&site)
                 && let Some((owner, kind)) = discarded_omission(call, &owner)
             {
                 self.omitted(owner, kind, site.span);
@@ -1540,7 +1539,7 @@ impl Lower<'_> {
                 && let Ok(bytes) = (self.read)(crate::FileName::OfModel(&input.default))
                 && parse(&bytes).is_ok()
             {
-                let value = self.node(span, Kind::Font(None, bytes));
+                let value = self.node(span, Kind::Font(bytes));
                 self.definitions.insert(
                     span,
                     Resolved {
@@ -1690,7 +1689,6 @@ impl Lower<'_> {
                     }
                 }
             }
-            self.keep_used_drawings(&mut seen);
             self.discarded(&seen);
         }
         let raw_formulas = std::mem::take(&mut self.formulas);

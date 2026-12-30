@@ -1169,10 +1169,10 @@ impl PartText {
     ) -> Written<Self> {
         let place = own.place.as_ref().map(TransformText::of).transpose()?;
         let reference = own.reference;
+        let arms = text_inputs::ArmsText::of(own, remaining)?;
         let manufacturing = mechanical::ManufacturingText::of(own)?;
         let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
-        let arms = text_inputs::ArmsText::of(own, remaining)?;
         if let Some(recipe) = wave2e::RecipeText::of(own)? {
             return Ok(Self {
                 name: (&own.name).into(),

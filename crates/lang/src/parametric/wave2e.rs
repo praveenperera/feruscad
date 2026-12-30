@@ -89,6 +89,9 @@ impl Node {
     }
 
     pub(super) fn wave_part(&self, name: Key) -> Option<Part> {
+        if let Some(part) = self.drawn_part(&name) {
+            return Some(part);
+        }
         let mut base = self;
         let mut edits = vec![];
         loop {
@@ -288,11 +291,11 @@ impl Node {
                 }
                 "without_faces" | "remove_faces" => Part::remove_faces(op.selected_faces(&first)?),
                 "raised" | "engraved" | "pierced" => {
-                    let draw = op.arg(1)?.authored();
+                    let draw = op.arg(1)?;
                     if draw.call() != "draw" || draw.extra(3) {
                         return None;
                     }
-                    let Kind::Font(_, bytes) = &draw.arg(0)?.kind else {
+                    let Kind::Font(bytes) = &draw.arg(0)?.kind else {
                         return None;
                     };
                     let Kind::Text(text) = &draw.arg(1)?.kind else {

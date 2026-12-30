@@ -59,29 +59,24 @@ impl Node {
         }
     }
 
-    fn drawing_of_call(&self) -> Option<PlannedDrawing> {
+    fn drawing_of_call(&self, font: Option<Key>) -> Option<PlannedDrawing> {
         let base = || self.arg(0)?.drawing().map(|own| Box::new(own.plan.clone()));
         Some(match self.call() {
-            "draw" if !self.extra(4) => {
-                let Kind::Font(Some(font), _) = &self.arg(0)?.kind else {
-                    return None;
-                };
-                PlannedDrawing::Text {
-                    font: font.clone(),
-                    words: match &self.arg(1)?.kind {
-                        Kind::Input(name) => Words::Input(name.clone()),
-                        Kind::Text(letters) => Words::Fixed(letters.clone()),
-                        _ => return None,
-                    },
-                    size: self.arg(2)?.length()?,
-                    align: match self.arg(3).map(Self::call) {
-                        None | Some("Left") => TextAlign::Left,
-                        Some("Center") => TextAlign::Center,
-                        Some("Right") => TextAlign::Right,
-                        Some(_) => return None,
-                    },
-                }
-            }
+            "draw" if !self.extra(4) => PlannedDrawing::Text {
+                font: font?,
+                words: match &self.arg(1)?.kind {
+                    Kind::Input(name) => Words::Input(name.clone()),
+                    Kind::Text(letters) => Words::Fixed(letters.clone()),
+                    _ => return None,
+                },
+                size: self.arg(2)?.length()?,
+                align: match self.arg(3).map(Self::call) {
+                    None | Some("Left") => TextAlign::Left,
+                    Some("Center") => TextAlign::Center,
+                    Some("Right") => TextAlign::Right,
+                    Some(_) => return None,
+                },
+            },
             "drawing" if !self.extra(1) => {
                 let file = self.arg(0)?;
                 let Kind::Input(name) = &file.arg(0)?.kind else {
@@ -252,8 +247,7 @@ impl Lower<'_> {
                 parse(&bytes).ok()?;
                 if input.ty == "Font" {
                     let own = FontInput::new(bytes.clone()).ok()?;
-                    let kind = Kind::Font(Some(name.clone()), bytes);
-                    (kind, ContentInput::Font(own))
+                    (Kind::Font(bytes), ContentInput::Font(own))
                 } else {
                     let own = DrawingInput::svg(bytes).ok()?;
                     (Kind::Input(name.clone()), ContentInput::Drawing(own))
@@ -266,17 +260,21 @@ impl Lower<'_> {
         Some(kind)
     }
 
+    /// The input behind a font. Two inputs can have the same file, so its place decides
+    fn font_input(&self, node: &Node) -> Option<Key> {
+        let is_own = |own: &Content| matches!(node.kind, Kind::Font(_)) && own.span == node.span;
+        let mut inputs = self.contents.iter();
+        inputs.find_map(|(name, own)| is_own(own).then(|| name.clone()))
+    }
+
     /// Puts a drawing or its measures in the place of the call that makes them
     pub(super) fn drawn_value(&mut self, node: &Value) -> Option<Value> {
         let rows = |bounds: [DrawnBound; 2]| Some((node.arg(0)?.drawn_bounds()?, bounds));
         match node.call() {
             "size_for_capitals" if !node.extra(2) => {
-                let Kind::Font(Some(font), _) = &node.arg(0)?.kind else {
-                    return None;
-                };
+                let font = self.font_input(node.arg(0)?)?;
                 let height = node.arg(1)?.length()?;
                 let height = self.while_in_arms(node.span, height);
-                let font = font.clone();
                 let rule = DrawnRule::CapitalSize { font, height };
                 let name = self.drawn_row(node.span, "capital_size", rule);
                 return Some(self.node(node.span, Kind::Scalar(Formula::of(&name))));
@@ -305,7 +303,8 @@ impl Lower<'_> {
             "raised" | "engraved" | "pierced" => return self.with_named_drawing(node, 1),
             _ => {}
         }
-        let plan = self.plan_in_arms(node.span, node.drawing_of_call()?)?;
+        let font = node.arg(0).and_then(|own| self.font_input(own));
+        let plan = self.plan_in_arms(node.span, node.drawing_of_call(font)?)?;
         let own = Drawing {
             plan,
             name: None,
@@ -492,8 +491,9 @@ impl Lower<'_> {
     }
 
     /// Drops the drawings that nothing uses, and reports each input that no drawing follows. The
-    /// calls behind the others count as captured
-    pub(super) fn keep_used_drawings(&mut self, seen: &mut BTreeMap<Site, (&'static str, Owner)>) {
+    /// calls behind the others are captured
+    pub(super) fn keep_used_drawings(&mut self) -> BTreeMap<Site, (&'static str, Owner)> {
+        let mut captured = BTreeMap::new();
         let is_optional = |own: Option<&Rule>| {
             matches!(
                 own,
@@ -522,7 +522,7 @@ impl Lower<'_> {
             .retain(|(_, name, _)| used.contains(name) || !is_optional(rules.get(name)));
         for (name, source) in &self.drawing_calls {
             if used.contains(name) {
-                source.calls(seen, &Owner::Global);
+                source.calls(&mut captured, &Owner::Global);
             }
         }
         let is_unused = |(name, own): &(&Key, &Content)| {
@@ -534,6 +534,7 @@ impl Lower<'_> {
             self.omitted(Owner::Binding(span), IntentKind::Equations, span);
         }
         self.report_fixed_fonts(&used);
+        captured
     }
 
     /// Text that a recipe holds together with its font does not follow an edit of the font
@@ -663,11 +664,15 @@ impl Node {
         drawing.name.as_ref().filter(|_| self.call() == "bounds")
     }
 
-    /// The body of a part in the first vocabulary that can say it
+    /// A part that follows a drawing, in the only vocabulary that keeps it
+    pub(super) fn drawn_part(&self, name: &Key) -> Option<PlannedPart> {
+        self.surface_part(name.clone()).filter(has_drawing)
+    }
+
+    /// The body of one arm in the first vocabulary that can say it
     pub(super) fn part_body(&self, name: &Key) -> Option<PlannedPart> {
         self.body(name.clone())
             .map(|body| PlannedPart::from_body(name.clone(), body))
-            .or_else(|| self.surface_part(name.clone()).filter(has_drawing))
             .or_else(|| self.wave_part(name.clone()))
             .or_else(|| self.surface_part(name.clone()))
     }

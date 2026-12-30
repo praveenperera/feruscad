@@ -2,7 +2,6 @@
 use super::{Formula, FormulaError, Key, Kind, Lower, Node, Parameters, Value};
 use crate::host::Registry;
 use feruscad::{Fault, FaultCode, Fit, Printer};
-use feruscad_files::parametric::DrawnRule;
 
 pub(super) fn register(all: &mut Registry) {
     all.function(
@@ -45,10 +44,10 @@ fn fit_class(name: &str) -> Option<(&'static str, Fit)> {
 #[derive(Clone)]
 pub(super) enum Rule {
     Hole(Formula),
+    Drawn(feruscad_files::parametric::DrawnRule),
     Gap(&'static str),
     FitGap(Key),
     Lookup(Key, Vec<(String, Formula)>),
-    Drawn(DrawnRule),
 }
 
 impl Lower<'_> {
@@ -117,7 +116,6 @@ impl Lower<'_> {
                 nominal.clone() + Formula::mm(self.printer.hole(feruscad::mm(0.)).in_mm())
             }
             Rule::Gap(name) => gap(name),
-            Rule::Drawn(rule) => super::text_inputs::placeholder(rule),
             Rule::FitGap(choice) => gap(&self.choices[choice].selected),
             Rule::Lookup(choice, arms) => {
                 let selected = &self.choices[choice].selected;
@@ -125,6 +123,7 @@ impl Lower<'_> {
                 let (_, formula) = active.next().expect("a table has every label");
                 formula.clone()
             }
+            Rule::Drawn(rule) => super::text_inputs::placeholder(rule),
         }
     }
 

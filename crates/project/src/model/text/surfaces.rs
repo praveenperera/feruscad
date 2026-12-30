@@ -89,6 +89,7 @@ pub(super) enum SolidText {
         normal: DirectionText,
         wall: FormulaText,
     },
+    Drawn(Box<DrawnSolidText>),
     Blend {
         base: Box<RawValue>,
         tool: Box<RawValue>,
@@ -152,7 +153,6 @@ pub(super) enum SolidText {
         radius: FormulaText,
         depth: Option<FormulaText>,
     },
-    Drawn(Box<DrawnSolidText>),
 }
 impl SolidText {
     pub(super) fn of(body: &SurfaceSolid, remaining: usize) -> Written<Self> {
@@ -161,7 +161,6 @@ impl SolidText {
             to_raw_value(&Self::of(s, next)?).map_err(|e| NotPortable::Text(e.to_string()))
         };
         Ok(match body {
-            SurfaceSolid::Drawn(own) => Self::Drawn(Box::new(DrawnSolidText::of(own, sub)?)),
             SurfaceSolid::Stock(o) => Self::Stock(Box::new(OperandText::of(o, MAX_TOOL_DEPTH)?)),
             SurfaceSolid::Split {
                 base,
@@ -197,6 +196,7 @@ impl SolidText {
                 normal: DirectionText::of(normal)?,
                 wall: FormulaText::of(wall)?,
             },
+            SurfaceSolid::Drawn(own) => Self::Drawn(Box::new(DrawnSolidText::of(own, sub)?)),
             SurfaceSolid::Blend {
                 base,
                 tool,
@@ -316,7 +316,6 @@ impl SolidText {
             Ok(Box::new(s.solid(next)?))
         };
         Ok(match self {
-            Self::Drawn(own) => SurfaceSolid::Drawn(Box::new(own.solid(sub)?)),
             Self::Stock(o) => SurfaceSolid::Stock(Box::new(o.operand(MAX_TOOL_DEPTH)?)),
             Self::Split {
                 base,
@@ -352,6 +351,7 @@ impl SolidText {
                 normal: normal.direction()?,
                 wall: wall.formula()?,
             },
+            Self::Drawn(own) => SurfaceSolid::Drawn(Box::new(own.solid(sub)?)),
             Self::Blend {
                 base,
                 tool,

@@ -230,9 +230,6 @@ impl Node {
             _ if let Some(stock) = self.operand(key("stock"), names) => {
                 SurfaceSolid::Stock(Box::new(stock))
             }
-            _ if let Some(own) = self.drawn_solid(|names| sub(0, names), names) => {
-                SurfaceSolid::Drawn(Box::new(own))
-            }
             "split_front" | "split_back" => SurfaceSolid::Split {
                 base: sub(0, names)?,
                 plane: self.arg(1)?.plane()?,
@@ -258,6 +255,9 @@ impl Node {
                     radius: self.arg(2)?.length()?,
                     cell: self.arg(4)?.length()?,
                 }
+            }
+            _ if let Some(own) = self.drawn_solid(|names| sub(0, names), names) => {
+                SurfaceSolid::Drawn(Box::new(own))
             }
             "extrude_to" if !self.extra(4) => SurfaceSolid::ExtrudeTo {
                 section: Box::new(PlannedSection {

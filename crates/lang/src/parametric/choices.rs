@@ -124,11 +124,8 @@ impl Lower<'_> {
                 Some(rows[index].clone())
             })
             .collect::<Option<Vec<_>>>()?;
-        let chosen = match self.part_arms(span, choice, &labels, &values) {
-            Some(parts) => parts,
-            None => self.columns(span, choice, &labels, &values)?,
-        };
-        Some(self.decided(chosen, &input.chosen_by))
+        let table = self.columns(span, choice, &labels, &values)?;
+        Some(self.decided(table, &input.chosen_by))
     }
 
     /// Lower an arm, whose equations have to stay solvable while another label is selected
@@ -314,6 +311,9 @@ impl Lower<'_> {
     ) -> Option<Value> {
         if !self.expansion.visit() {
             return None;
+        }
+        if let Some(parts) = self.part_arms(span, choice, labels, values) {
+            return Some(parts);
         }
         let kind = match &values.first()?.kind {
             Kind::Items(items) => {
