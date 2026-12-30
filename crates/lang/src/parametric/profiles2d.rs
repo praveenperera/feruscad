@@ -91,7 +91,7 @@ fn round_corner(start: &[Formula; 2], segments: &mut Vec<Segment>, radius: Formu
     Some(())
 }
 
-fn path(mut pen: &Node) -> Option<Profile> {
+pub(super) fn path(mut pen: &Node) -> Option<Profile> {
     let mut actions = vec![];
     while pen.call() != "path" {
         actions.push(pen);

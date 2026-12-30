@@ -162,7 +162,7 @@ impl SolidText {
         Ok(match body {
             SurfaceSolid::Body(own) => {
                 let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
-                let text = wave2e::BodyRecipe::of(own, next)?;
+                let text = wave2e::BodyRecipe::of(own, None, next)?;
                 Self::Body(to_raw_value(&text).map_err(|e| NotPortable::Text(e.to_string()))?)
             }
             SurfaceSolid::Stock(o) => Self::Stock(Box::new(OperandText::of(o, MAX_TOOL_DEPTH)?)),
@@ -325,7 +325,7 @@ impl SolidText {
                     .ok_or(ModelReadError::ToolNesting)?;
                 let own: wave2e::BodyRecipe = serde_json::from_str(raw.get())
                     .map_err(|e| ModelReadError::Text(e.to_string()))?;
-                SurfaceSolid::Body(Box::new(own.decode(next)?))
+                SurfaceSolid::Body(Box::new(own.decode(None, next)?))
             }
             Self::Stock(o) => SurfaceSolid::Stock(Box::new(o.operand(MAX_TOOL_DEPTH)?)),
             Self::Split {

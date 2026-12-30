@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    Checker, FirstWork, Key, ParametricModel, RebuildError, RebuildReport, Rebuilt,
+    Checker, Key, ParametricModel, RebuildError, RebuildReport, Rebuilt,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -383,9 +383,8 @@ impl Project {
                 .iter()
                 .find(|p| p.name == part)
                 .into_iter()
-                .flat_map(|p| p.bodies())
-                .filter(|b| matches!(b.first.work, FirstWork::Imported(_)))
-                .map(|b| b.name.clone())
+                .flat_map(|p| p.imported_solids())
+                .map(|(body, ..)| body.clone())
                 .collect();
             match bodies.as_slice() {
                 [] => return Err(NotPortable::NoImport { part }.into()),
@@ -408,11 +407,9 @@ impl Project {
     ) -> Result<Self, ProjectError> {
         let solid_of = |model: &ParametricModel, part: &Key, body_name: &Key| {
             let own = model.parts().iter().find(|own| own.name == *part)?;
-            let body = own.bodies().find(|body| body.name == *body_name)?;
-            match &body.first.work {
-                FirstWork::Imported(solid) => Some(solid.clone()),
-                FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
-            }
+            let mut all = own.imported_solids();
+            all.find(|(body, ..)| *body == body_name)
+                .map(|(.., solid)| solid.clone())
         };
         let known = self.model.body_imports().iter();
         // a file that gave the solid before says nothing about another one

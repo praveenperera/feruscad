@@ -565,7 +565,7 @@ fn inputs_and_parameters_of_a_design_stay_the_same() {
 
 fn ball_without_recipe(x: Length) -> Part {
     let sphere = Solid::sphere(mm(3.0), (x, ZERO, ZERO)).unwrap();
-    let stock = Solid::from(sphere.kernel().clone());
+    let stock = sphere.moved(Move::mirror(Plane::ground())).unwrap();
     Part::new("ball", &stock).unwrap()
 }
 

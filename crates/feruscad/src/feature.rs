@@ -3,10 +3,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+use feruscad_files::parametric::freeform_topo::{FeatureRule, FoundShape};
 use feruscad_kernel as kernel;
 use feruscad_units::{Angle, Length};
 
 use crate::face::Faces;
+use crate::parametric::freeform_topo::{FoundBy, Rules};
 use crate::place::{Axis, Direction};
 use crate::point::Point3;
 
@@ -406,11 +408,15 @@ impl From<kernel::ShaftFlat> for ShaftFlat {
 ///
 /// It belongs to the solid that it was found on, and every other one refuses it
 #[derive(Clone, Debug)]
-pub struct Feature(Arc<kernel::Feature>);
+pub struct Feature(Arc<kernel::Feature>, Arc<FoundBy>);
 
 impl Feature {
-    pub(crate) fn of_kernel(f: &kernel::Feature) -> Self {
-        Self(Arc::new(f.clone()))
+    pub(crate) fn of_kernel(f: &kernel::Feature, by: FoundBy) -> Self {
+        Self(Arc::new(f.clone()), Arc::new(by))
+    }
+
+    pub(crate) fn found_by(&self) -> &FoundBy {
+        &self.1
     }
 
     pub(crate) fn kernel(&self) -> &kernel::Feature {
@@ -479,7 +485,7 @@ impl fmt::Display for Feature {
 /// Every call narrows it, so all conditions have to hold. It holds no solid, so a model can use it
 /// at every size
 #[derive(Clone, Debug, Default)]
-pub struct FeatureFinder(pub(crate) kernel::FeatureFinder);
+pub struct FeatureFinder(pub(crate) kernel::FeatureFinder, pub(crate) Rules);
 
 /// All features, to narrow down
 pub fn features() -> FeatureFinder {
@@ -490,56 +496,62 @@ impl FeatureFinder {
     /// Round holes
     #[must_use]
     pub fn holes(self) -> Self {
-        Self(self.0.holes())
+        Self(self.0.holes(), self.1.with(Rules::is(FoundShape::Hole)))
     }
 
     /// Slots with round ends
     #[must_use]
     pub fn slots(self) -> Self {
-        Self(self.0.slots())
+        Self(self.0.slots(), self.1.with(Rules::is(FoundShape::Slot)))
     }
 
     /// Other holes with upright walls
     #[must_use]
     pub fn pockets(self) -> Self {
-        Self(self.0.pockets())
+        Self(self.0.pockets(), self.1.with(Rules::is(FoundShape::Pocket)))
     }
 
     /// Round pins
     #[must_use]
     pub fn bosses(self) -> Self {
-        Self(self.0.bosses())
+        Self(self.0.bosses(), self.1.with(Rules::is(FoundShape::Boss)))
     }
 
     /// Other blocks on a flat face
     #[must_use]
     pub fn posts(self) -> Self {
-        Self(self.0.posts())
+        Self(self.0.posts(), self.1.with(Rules::is(FoundShape::Post)))
     }
 
     /// Rounded edges, inner ones too
     #[must_use]
     pub fn rounds(self) -> Self {
-        Self(self.0.rounds())
+        Self(self.0.rounds(), self.1.with(Rules::is(FoundShape::Round)))
     }
 
     /// Edges that were cut off, inner ones too
     #[must_use]
     pub fn chamfers(self) -> Self {
-        Self(self.0.chamfers())
+        Self(
+            self.0.chamfers(),
+            self.1.with(Rules::is(FoundShape::Chamfer)),
+        )
     }
 
     /// Balls and parts of them
     #[must_use]
     pub fn balls(self) -> Self {
-        Self(self.0.balls())
+        Self(self.0.balls(), self.1.with(Rules::is(FoundShape::Ball)))
     }
 
     /// Holes, bosses, rounds, balls and arcs of this radius, and slots of twice that width, up to
     /// 0.01 mm off
     #[must_use]
     pub fn with_radius(self, radius: Length) -> Self {
-        Self(self.0.with_radius(radius.in_mm()))
+        Self(
+            self.0.with_radius(radius.in_mm()),
+            self.1.with(Rules::radius(radius)),
+        )
     }
 
     /// Those whose axis runs along a direction or against it
@@ -551,55 +563,73 @@ impl FeatureFinder {
     /// Those whose axis runs along a direction or against it, up to an angle off
     #[must_use]
     pub fn along_up_to(self, way: Direction, off: Angle) -> Self {
-        Self(self.0.along(way.0, off.in_degrees()))
+        Self(
+            self.0.along(way.0, off.in_degrees()),
+            self.1.with(Rules::along(way, off)),
+        )
     }
 
     /// The one at a place, up to 0.01 mm off. See [`Feature::at`] for the place of each kind
     #[must_use]
     pub fn at(self, place: impl Into<Point3>) -> Self {
-        Self(self.0.at(place.into().into()))
+        let place = place.into();
+        Self(self.0.at(place.into()), self.1.with(Rules::at(place)))
     }
 
     /// Those whose place lies in a box between any two opposite corners
     #[must_use]
     pub fn within(self, a: impl Into<Point3>, b: impl Into<Point3>) -> Self {
-        Self(self.0.within(a.into().into(), b.into().into()))
+        let (a, b) = (a.into(), b.into());
+        Self(
+            self.0.within(a.into(), b.into()),
+            self.1.with(Rules::within(a, b)),
+        )
     }
 
     /// Holes, slots and pockets that go through the part
     #[must_use]
     pub fn through(self) -> Self {
-        Self(self.0.through())
+        Self(
+            self.0.through(),
+            self.1.with(FeatureRule::Through { through: true }),
+        )
     }
 
     /// Holes, slots and pockets with a floor
     #[must_use]
     pub fn blind(self) -> Self {
-        Self(self.0.blind())
+        Self(
+            self.0.blind(),
+            self.1.with(FeatureRule::Through { through: false }),
+        )
     }
 
     /// What fits at least one of the finders too
     #[must_use]
     pub fn any_of(self, others: impl IntoIterator<Item = Self>) -> Self {
-        Self(self.0.any_of(others.into_iter().map(|f| f.0).collect()))
+        let (others, rules): (_, Vec<_>) = others.into_iter().map(|f| (f.0, f.1)).unzip();
+        Self(self.0.any_of(others), self.1.with(Rules::any(rules)))
     }
 
     /// What does not fit the other one
     #[must_use]
     pub fn not(self, other: Self) -> Self {
-        Self(self.0.not(other.0))
+        Self(self.0.not(other.0), self.1.with(Rules::not(other.1)))
     }
 
     /// What fits both
     #[must_use]
     pub fn and(self, other: Self) -> Self {
-        Self(self.0.and(other.0))
+        Self(self.0.and(other.0), self.1.and(other.1))
     }
 
     /// What fits this one or the other one
     #[must_use]
     pub fn or(self, other: Self) -> Self {
-        Self(self.0.or(other.0))
+        Self(
+            self.0.or(other.0),
+            Rules::default().with(Rules::any([self.1, other.1])),
+        )
     }
 }
 

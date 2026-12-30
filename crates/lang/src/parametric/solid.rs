@@ -332,6 +332,8 @@ impl Node {
             FirstWork::Mechanical(m)
         } else if let Some(shape) = base.advanced_shape() {
             FirstWork::Advanced(shape)
+        } else if let Some(solid) = base.given_solid() {
+            FirstWork::Imported(solid)
         } else {
             FirstWork::Shape(base.shape(names)?)
         };
@@ -958,6 +960,7 @@ impl Lower<'_> {
                 solid
                     .value
                     .surface_body()
+                    .or_else(|| solid.value.wave_part(key("body"))?.wave2e_body().cloned())
                     .map(|body| recipes.push((body_key.clone(), body)))
             };
             if captured.is_none() {

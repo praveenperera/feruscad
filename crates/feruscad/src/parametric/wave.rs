@@ -1,15 +1,18 @@
 //! Single-body kernel sources and ordered surface edits.
+use super::freeform_topo::{Freeform, Recorded};
 use super::*;
 use crate::field::{Resolution, Sampling};
 use crate::implicit::ConstantLattice;
 use crate::machining::ReliefGrid;
 use crate::parametric::{DrawingRecipe, EdgeFilter, Outline, ScopeTag};
 use crate::{Angle, DimPlane, Direction as Way, Solid};
+use feruscad_files::parametric::freeform_topo::{FreeformBody, FreeformEdit};
 use feruscad_files::parametric::{PlannedEdgeFilter, PlannedPart as P, PlannedSketch};
 
 #[derive(Debug)]
 pub(crate) enum Wave {
     Joinery(crate::parametric::JoineryRecipe),
+    Freeform(Box<Freeform<FreeformBody<Recorded>>>),
     Polyhedron(Vec<V3>, Vec<Vec<usize>>),
     PointHull(Vec<V3>),
     Relief(ReliefGrid),
@@ -39,6 +42,7 @@ pub(crate) enum Wave {
 
 #[derive(Debug)]
 pub(crate) enum Edit {
+    Freeform(Box<Freeform<FreeformEdit<Recorded>>>),
     AnyShell(FaceOrigin, Length, Option<Length>),
     AnyShellAround(FaceOrigin, Length, Option<Length>),
     AnyHollow(Length, Option<Length>),
@@ -98,6 +102,7 @@ impl Wave {
             Self::Frame(points, _, r) => {
                 ScopeTag::all(points.iter().map(DimPoint3::tag)).with(r.tag())
             }
+            Self::Freeform(own) => own.tag(),
             Self::Joinery(_)
             | Self::Polyhedron(..)
             | Self::PointHull(_)
@@ -119,6 +124,7 @@ impl Edit {
             _ => ScopeTag::Literal,
         };
         match self {
+            Self::Freeform(own) => own.tag(),
             Self::FilletEach(rounds) => ScopeTag::all(rounds.iter().map(|(e, _)| tag(e))),
             Self::Varying(e, _) | Self::Uneven(e, ..) => tag(e),
             Self::Letters(d, ..) => d.tag(),
@@ -182,6 +188,7 @@ impl Plan<'_> {
         let mut label = None;
         loop {
             match root {
+                own if freeform_topo::is_import(own) => break,
                 Recipe::Named { base, name, scope } if label.is_none() => {
                     match (scope, &**base) {
                         (NameScope::New(before), Recipe::Edit { base, .. })
@@ -229,6 +236,7 @@ impl Plan<'_> {
             let sizes = &mut *self.sizes;
             match &**source {
                 Wave::Joinery(_) => unreachable!(),
+                Wave::Freeform(own) => P::freeform(self.freeform(own, tools, &name)?),
                 Wave::Polyhedron(points, faces) => {
                     P::polyhedron(points.iter().copied().map(point).collect(), faces.clone())
                 }
@@ -325,6 +333,8 @@ impl Plan<'_> {
                     sizes.size(root, "backlash", b),
                 ),
             }
+        } else if let Some(stock) = freeform_topo::seed(root)? {
+            P::freeform(Box::new(stock))
         } else {
             P::stock(self.operand(root, &name)?)
         };
@@ -344,6 +354,7 @@ impl Plan<'_> {
                     let detail = self.surface_detail(detail, base, &earlier, &name)?;
                     P::detail(Box::new(detail))
                 }
+                Edit::Freeform(own) => P::freeform_step(self.freeform(own, &[], &name)?),
                 Edit::AnyShell(f, t, c) => P::any_shell(vec![face(f)?], mm(*t), c.map(mm)),
                 Edit::AnyShellAround(f, t, c) => {
                     P::any_shell_around(vec![face(f)?], mm(*t), c.map(mm))

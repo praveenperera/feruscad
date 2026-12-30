@@ -200,8 +200,13 @@ pub(super) fn centerline(path: &Wire, sizes: &mut Dimensions) -> Result<PlannedP
                     .collect(),
             ));
         }
+        WireRecipe::Curves(_) if path.1.tag() != ScopeTag::Literal => {
+            return Err(Error::unsupported(
+                "a pipe or sweep needs a polyline or three-point arc",
+            ));
+        }
         WireRecipe::Unsupported => return Err(Error::unsupported("the wire has no editable path")),
-        WireRecipe::Literal => {}
+        WireRecipe::Literal | WireRecipe::Curves(_) => {}
     }
     let mut coordinate = |i, p: V3| coordinate(i, &crate::Point3::from(p).into());
     let mut points = vec![coordinate(0, path.0.first_place())];

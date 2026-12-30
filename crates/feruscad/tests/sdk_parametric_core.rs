@@ -999,13 +999,20 @@ fn joining_one_solid_keeps_its_stock_recipe() {
 
 #[test]
 fn unsupported_steps_report_the_original_triangle_count() {
-    let sphere = feruscad::Implicit::sphere(mm(5.))
+    let sphere = Solid::sphere(mm(5.), Point3::ORIGIN).unwrap();
+    let mirrored = sphere
+        .moved(feruscad::Move::mirror(Plane::ground()))
+        .unwrap();
+    let hint = format!(
+        "has no editable construction ({} triangles)",
+        mirrored.kernel().triangle_count()
+    );
+    refused(&mirrored.moved(at(1., 0., 0.)).unwrap(), &hint);
+
+    let implicit = feruscad::Implicit::sphere(mm(5.))
         .unwrap()
         .to_solid(feruscad::Sampling::across(12).unwrap())
         .unwrap();
-    let hint = format!(
-        "implicit solid has no editable construction ({} triangles)",
-        sphere.kernel().triangle_count()
-    );
-    refused(&sphere.moved(at(1., 0., 0.)).unwrap(), &hint);
+    let hint = "only edits of its faces and features can follow a free-form solid";
+    refused(&implicit.moved(at(1., 0., 0.)).unwrap(), hint);
 }

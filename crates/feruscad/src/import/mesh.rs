@@ -12,6 +12,7 @@ use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::field::{InGridStep, Sampling};
 use crate::filament::Color;
 use crate::painted::Painted;
+use crate::point::Point3;
 use crate::repair::{Repair, Repaired};
 use crate::solid::Solid;
 
@@ -180,6 +181,12 @@ impl ScannedPart {
     /// How many triangles it has
     pub fn triangle_count(&self) -> usize {
         self.mesh.colors().len()
+    }
+
+    /// The corners of each of its triangles, as the file has them
+    pub fn triangles(&self) -> Vec<[Point3; 3]> {
+        let places = self.mesh.mesh().places();
+        places.map(|own| own.map(Into::into)).collect()
     }
 
     /// The box around it, even if it is open

@@ -282,8 +282,25 @@ impl Solid {
         let made = Mesh::from_places(&places)
             .map_err(FieldError::from)
             .and_then(|m| m.voxel_repair(sampling.0, thin));
-        made.on_grid("voxel repair")
-            .map(|s| Source::VoxelRepair.make(s))
+        Source::VoxelRepair
+            .make(made.on_grid("voxel repair")?)
+            .of_repaired_triangles(places, sampling, thin)
+    }
+
+    /// This solid built anew from cells, as [`voxel_repair`](Self::voxel_repair) builds one from
+    /// triangles
+    ///
+    /// Edges get as round as the cells are large, and faces lose their names. A model repeats the
+    /// step for every edit of the solid and of the cells
+    pub fn voxel_repaired(&self, sampling: Sampling, thin: ThinParts) -> Result<Self> {
+        let made = self.0.to_mesh().voxel_repair(sampling.0, thin);
+        let made = made.on_grid("voxel repair")?;
+        Ok(Source::VoxelRepair
+            .after(self)
+            .with(&sampling)
+            .with(&(thin == ThinParts::LeaveOut))
+            .finish(made)
+            .of_voxel_repair(self, sampling, thin))
     }
 
     /// How far a grid or [`Solid::with_fewer_triangles`] may have put a point of the surface off, which

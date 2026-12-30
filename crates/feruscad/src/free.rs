@@ -1,5 +1,9 @@
 //! Free-form surfaces, and the solids that they become
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use feruscad_files::parametric::freeform_topo::{Closing, Surface};
 use feruscad_kernel::{
     self as kernel, ControlOptions, FreeformError, FreeformErrorKind, LOFT_BULGE, SurfaceOptions,
     SurfaceSweepError, Tolerance, V3, WallSide,
@@ -9,24 +13,28 @@ use feruscad_units::{Angle, Length};
 use crate::drawing::Loop;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
 use crate::operation::Source;
+use crate::parametric::freeform_topo::{self as recipe, Record, Recorded};
 use crate::place::{Direction, Plane};
 use crate::point::Point3;
 use crate::solid::Solid;
 use crate::sweep::{DrawingAt, SweepFrame, SweepSize, SweepTwist};
 use crate::wire::{Wire, copied, in_mm};
 
+/// What a surface was made from, for the solids that it becomes
+type SurfaceRecord = Arc<Record<Surface<Recorded>>>;
+
 /// A smooth surface from points or curves. It has no thickness, so it is no solid yet
 ///
 /// The front is the side from which each row runs to the right and the rows follow upward. A loft
 /// has it outside
 #[derive(Clone, Debug)]
-pub struct FreeSurface(pub(crate) kernel::FreeSurface);
+pub struct FreeSurface(pub(crate) kernel::FreeSurface, SurfaceRecord);
 
 /// A smooth surface across a closed loop of curves, like a skin on a wire
 ///
 /// Seen from the front, the loop runs counterclockwise
 #[derive(Clone, Debug)]
-pub struct FreePatch(kernel::FreePatch);
+pub struct FreePatch(kernel::FreePatch, SurfaceRecord);
 
 /// A place on a free surface, and the direction in front of it
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,9 +137,9 @@ impl FreeSurface {
     /// A first or last row that is one point again and again closes the surface there, as at the top
     /// of a dome
     pub fn through(rows: &[Vec<Point3>], ends: SurfaceOptions) -> Result<Self> {
-        kernel::FreeSurface::through(&grid(rows), ends)
-            .free("surface")
-            .map(Self)
+        let made = kernel::FreeSurface::through(&grid(rows), ends).free("surface")?;
+        let own = recipe::surface_through(rows, ends);
+        Ok(Self(made, Arc::new(Ok(own))))
     }
 
     /// Goes through the points that a function gives for each place
@@ -144,27 +152,36 @@ impl FreeSurface {
         ends: SurfaceOptions,
         point: impl Fn(f64, f64) -> Point3,
     ) -> Result<Self> {
-        let point = |along: f64, up: f64| point(along, up).into();
-        kernel::FreeSurface::along(rows, columns, ends, point)
-            .free("surface")
-            .map(Self)
+        let seen = RefCell::new(Vec::new());
+        let place = |along: f64, up: f64| {
+            let place = point(along, up);
+            seen.borrow_mut().push(place);
+            place.into()
+        };
+        let made = kernel::FreeSurface::along(rows, columns, ends, place).free("surface")?;
+        // the kernel asks for each point once, row by row
+        let points: Vec<_> = seen.into_inner().chunks(columns).map(Vec::from).collect();
+        let own = recipe::surface_through(&points, ends);
+        Ok(Self(made, Arc::new(Ok(own))))
     }
 
     /// Stays within a distance of measured points and leaves out their noise
     ///
     /// It bends as little as that allows, so take a little more than the points are off
     pub fn near(rows: &[Vec<Point3>], within: Length, ends: SurfaceOptions) -> Result<Self> {
-        kernel::FreeSurface::near_points(&grid(rows), within.in_mm(), ends)
-            .free("surface near points")
-            .map(Self)
+        let made = kernel::FreeSurface::near_points(&grid(rows), within.in_mm(), ends)
+            .free("surface near points")?;
+        let own = recipe::surface_near(rows, within, ends);
+        Ok(Self(made, Arc::new(Ok(own))))
     }
 
     /// Follows a grid of control points as a NURBS surface does. It reaches the corners of an open
     /// grid, and the other points pull it
     pub fn from_controls(controls: &[Vec<Point3>], options: &ControlOptions) -> Result<Self> {
-        kernel::FreeSurface::from_controls(&grid(controls), options)
-            .free("surface from control points")
-            .map(Self)
+        let made = kernel::FreeSurface::from_controls(&grid(controls), options)
+            .free("surface from control points")?;
+        let own = recipe::surface_controls(controls, options);
+        Ok(Self(made, Arc::new(Ok(own))))
     }
 
     /// Goes smoothly through outlines, one after the other. All of them are closed, or none is
@@ -181,7 +198,7 @@ impl FreeSurface {
             bulge: how.bulge.in_mm(),
         };
         kernel::FreeSurface::loft(outlines.iter().map(|w| &w.0), &options)
-            .map(Self)
+            .map(|made| Self(made, Arc::new(recipe::surface_loft(outlines, how))))
             .map_err(|e| match e.kind {
                 FreeformErrorKind::Bulges { by } => {
                     of_free("loft", e).measured(Length::mm(by), how.bulge)
@@ -197,7 +214,10 @@ impl FreeSurface {
     /// when the surface becomes a solid
     pub fn sweep(outline: &Loop, path: &Wire, how: &SurfaceSweep) -> Result<Self> {
         kernel::FreeSurface::sweep(&outline.0.loops()[0], &path.0, &how.into())
-            .map(Self)
+            .map(|made| {
+                let own = recipe::surface_sweep(&outline.1, path, how);
+                Self(made, Arc::new(own))
+            })
             .map_err(|e| of_skin("skin of a sweep", e, path, how))
     }
 
@@ -207,12 +227,15 @@ impl FreeSurface {
     /// are left out. The path cannot be closed
     pub fn sweep_between(stops: &[DrawingAt], path: &Wire, how: &SurfaceSweep) -> Result<Self> {
         let step = "skin of a sweep between drawings";
-        let stops = stops
+        let drawn = stops
             .iter()
             .map(|stop| stop.in_kernel(step))
             .collect::<Result<Vec<_>>>()?;
-        kernel::FreeSurface::sweep_between(&stops, &path.0, &how.into())
-            .map(Self)
+        kernel::FreeSurface::sweep_between(&drawn, &path.0, &how.into())
+            .map(|made| {
+                let own = recipe::surface_sweep_between(stops, path, how);
+                Self(made, Arc::new(own))
+            })
             .map_err(|e| of_skin(step, e, path, how))
     }
 
@@ -228,8 +251,8 @@ impl FreeSurface {
     pub fn with_thickness(&self, wall: Length, side: WallSide) -> Result<Solid> {
         self.0
             .with_thickness(wall.in_mm(), side, Tolerance::STANDARD)
-            .map(|s| Source::FreeSurface.make(s))
             .map_err(|e| of_wall(e, wall, side))
+            .and_then(|s| solid(s, &self.1, recipe::wall(wall, side)))
     }
 
     /// A block between the surface and a plane below it, with upright sides
@@ -237,7 +260,7 @@ impl FreeSurface {
         self.0
             .down_to(floor.0, Tolerance::STANDARD)
             .free("block under a surface")
-            .map(|s| Source::FreeSurface.make(s))
+            .and_then(|s| solid(s, &self.1, recipe::down_to(floor)))
     }
 
     /// The solid inside a closed surface, with flat lids on its open ends
@@ -245,7 +268,7 @@ impl FreeSurface {
         self.0
             .filled(Tolerance::STANDARD)
             .free("filled surface")
-            .map(|s| Source::FreeSurface.make(s))
+            .and_then(|s| solid(s, &self.1, Closing::Filled {}))
     }
 }
 
@@ -255,7 +278,7 @@ impl FreePatch {
     pub fn across(outline: &Wire, options: &PatchOptions) -> Result<Self> {
         kernel::FreePatch::across(&outline.0, &options.into())
             .free("patch")
-            .map(Self)
+            .map(|made| Self(made, Arc::new(recipe::surface_patch(outline, options))))
     }
 
     /// Closes a loop and goes on from the surface around it without an edge
@@ -269,7 +292,7 @@ impl FreePatch {
         let front = |p: V3| front(p.into()).0;
         kernel::FreePatch::meeting(&outline.0, &options.into(), front)
             .free("patch")
-            .map(Self)
+            .map(|made| Self(made, Arc::new(Err(MEETING))))
     }
 
     /// The place on the patch in line with a point, seen square to the patch as a whole
@@ -282,8 +305,8 @@ impl FreePatch {
     pub fn with_thickness(&self, wall: Length, side: WallSide) -> Result<Solid> {
         self.0
             .with_thickness(wall.in_mm(), side, Tolerance::STANDARD)
-            .map(|s| Source::FreeSurface.make(s))
             .map_err(|e| of_wall(e, wall, side))
+            .and_then(|s| solid(s, &self.1, recipe::wall(wall, side)))
     }
 
     /// A block between the patch and a plane below it, with upright sides
@@ -291,7 +314,7 @@ impl FreePatch {
         self.0
             .down_to(floor.0, Tolerance::STANDARD)
             .free("block under a patch")
-            .map(|s| Source::FreeSurface.make(s))
+            .and_then(|s| solid(s, &self.1, recipe::down_to(floor)))
     }
 
     /// The solid between the patch and its loop, which has to be flat. Join it to a flat face with
@@ -300,7 +323,7 @@ impl FreePatch {
         self.0
             .filled(Tolerance::STANDARD)
             .free("filled patch")
-            .map(|s| Source::FreeSurface.make(s))
+            .and_then(|s| solid(s, &self.1, Closing::Filled {}))
     }
 }
 
@@ -346,6 +369,17 @@ impl From<&PatchOptions> for kernel::PatchOptions {
             facing: o.facing.map(|d| d.0),
         }
     }
+}
+
+const MEETING: &str =
+    "a function gives the directions that this patch meets, and only it knows them";
+
+fn solid(
+    made: kernel::Solid,
+    surface: &Record<Surface<Recorded>>,
+    closing: Closing<Recorded>,
+) -> Result<Solid> {
+    Source::FreeSurface.make(made).of_surface(surface, closing)
 }
 
 fn grid(rows: &[Vec<Point3>]) -> Vec<Vec<V3>> {

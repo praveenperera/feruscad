@@ -1,6 +1,7 @@
 //! A parametric model in JSON, and the way back to one that is checked
 
 mod advanced;
+mod freeform_topo;
 mod gears;
 mod joinery;
 mod mechanical;
@@ -924,7 +925,10 @@ impl ModelText {
                         | FirstWorkText::Mechanical(_)
                         | FirstWorkText::Shape(_) => None,
                     });
-            single.chain(multi)
+            let recipes = own.recipe.iter().flat_map(|recipe| recipe.solids());
+            let recipes = recipes
+                .map(move |(body, solid)| ((&own.name.0, body.unwrap_or(&own.name.0)), solid));
+            single.chain(multi).chain(recipes)
         })
     }
 
@@ -1153,7 +1157,7 @@ impl PartText {
         let manufacturing = mechanical::ManufacturingText::of(own)?;
         let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
-        if let Some(recipe) = wave2e::RecipeText::of(own)? {
+        if let Some(recipe) = wave2e::RecipeText::of(own, solids)? {
             return Ok(Self {
                 name: (&own.name).into(),
                 print,
@@ -1207,7 +1211,7 @@ impl PartText {
         remaining: usize,
     ) -> Read<PlannedPart> {
         let mut part = match (self.first, self.then, self.bodies, self.recipe) {
-            (None, None, None, Some(recipe)) => recipe.part(self.name.0)?,
+            (None, None, None, Some(recipe)) => recipe.part(self.name.0, solids)?,
             (Some(first), Some(then), None, None) => {
                 let name = self.name.0.clone();
                 let body = BodyText {

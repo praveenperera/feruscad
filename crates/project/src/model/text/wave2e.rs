@@ -3,6 +3,7 @@ use super::*;
 use advanced::{FilterText, local_sketch};
 use feruscad_files::parametric::{MAX_SURFACE_DEPTH, Wave2EBody};
 use feruscad_kernel::LatticeSurface;
+use freeform_topo::PlannedSampling;
 use shapes::{point, point_text};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,7 @@ pub(super) struct BodyRecipe {
 enum Source {
     Surface(Box<surfaces::SolidText>),
     Joinery(Box<joinery::JoineryText>),
+    Freeform(Box<freeform_topo::BodyText>),
     Polyhedron {
         points: Vec<[FormulaText; 3]>,
         faces: Vec<Vec<usize>>,
@@ -127,7 +129,12 @@ enum Source {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
+<<<<<<< HEAD
     Detail(Box<surface_detail::DetailText>),
+||||||| 746bd1126
+=======
+    Freeform(Box<freeform_topo::EditText>),
+>>>>>>> e3d7c33db
     AnyShell {
         open: Vec<FaceText>,
         thickness: FormulaText,
@@ -211,7 +218,7 @@ enum Edit {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum SamplingText {
+pub(super) enum SamplingText {
     Cell {
         size: FormulaText,
         padding: Option<FormulaText>,
@@ -238,6 +245,24 @@ macro_rules! sampling_text {
             return Err(NotPortable::Text("unknown sampling".into()));
         }
     };
+}
+
+impl SamplingText {
+    pub(super) fn of(sampling: &PlannedSampling) -> Written<Self> {
+        Ok(sampling_text!(sampling))
+    }
+    pub(super) fn sampling(self) -> Read<PlannedSampling> {
+        Ok(match self {
+            Self::Cell { size, padding } => PlannedPart::sampling_cell(
+                size.formula()?,
+                padding.as_ref().map(FormulaText::formula).transpose()?,
+            ),
+            Self::Across { cells, padding } => PlannedPart::sampling_across(
+                cells.formula()?,
+                padding.as_ref().map(FormulaText::formula).transpose()?,
+            ),
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -267,7 +292,22 @@ impl From<LatticeText> for LatticeSurface {
 }
 
 impl RecipeText {
-    pub(super) fn of(part: &PlannedPart) -> Written<Option<Self>> {
+    /// The imported solid of each body. The first body has no name when it has that of the part
+    pub(super) fn solids(&self) -> impl Iterator<Item = (Option<&Key>, &SolidText)> {
+        let first = (self.body.as_ref().map(|name| &name.0), &self.source);
+        let others = self.additional.iter();
+        let others = others.map(|(name, body)| (Some(&name.0), &body.source));
+        let all = std::iter::once(first).chain(others);
+        all.filter_map(|(body, source)| match source {
+            Source::Freeform(text) => Some((body, text.imported()?)),
+            _ => None,
+        })
+    }
+
+    pub(super) fn of(
+        part: &PlannedPart,
+        solids: &mut BTreeMap<(Key, Key), SolidText>,
+    ) -> Written<Option<Self>> {
         let mut recipes = part.recipes();
         let Some((key, first)) = recipes.next() else {
             return Ok(None);
@@ -276,40 +316,59 @@ impl RecipeText {
             name,
             source,
             edits,
-        } = BodyRecipe::of(first, MAX_SURFACE_DEPTH)?;
+        } = BodyRecipe::of(
+            first,
+            solids.remove(&(part.name.clone(), key.clone())),
+            MAX_SURFACE_DEPTH,
+        )?;
         Ok(Some(Self {
             body: (key != &part.name).then(|| key.into()),
             name,
             source,
             edits,
             additional: each(recipes, |(k, b)| -> Written<_> {
-                Ok((k.into(), BodyRecipe::of(b, MAX_SURFACE_DEPTH)?))
+                let solid = solids.remove(&(part.name.clone(), k.clone()));
+                Ok((k.into(), BodyRecipe::of(b, solid, MAX_SURFACE_DEPTH)?))
             })?,
         }))
     }
-    pub(super) fn part(self, name: Key) -> Read<PlannedPart> {
+    pub(super) fn part(
+        self,
+        name: Key,
+        solids: &BTreeMap<(Key, Key), Arc<Solid>>,
+    ) -> Read<PlannedPart> {
+        let solid = |body: &Key| solids.get(&(name.clone(), body.clone()));
+        let body = self.body.map_or_else(|| name.clone(), |n| n.0);
+        let first = solid(&body);
         let mut bodies = vec![(
-            self.body.map_or_else(|| name.clone(), |n| n.0),
+            body,
             BodyRecipe {
                 name: self.name,
                 source: self.source,
                 edits: self.edits,
             }
-            .decode(MAX_SURFACE_DEPTH)?,
+            .decode(first, MAX_SURFACE_DEPTH)?,
         )];
         for (k, b) in self.additional {
-            bodies.push((k.0, b.decode(MAX_SURFACE_DEPTH)?));
+            let own = b.decode(solid(&k.0), MAX_SURFACE_DEPTH)?;
+            bodies.push((k.0, own));
         }
         Ok(PlannedPart::from_recipes(name, bodies)?)
     }
 }
 impl BodyRecipe {
-    pub(super) fn of(body: &Wave2EBody, remaining: usize) -> Written<Self> {
+    pub(super) fn of(
+        body: &Wave2EBody,
+        solid: Option<SolidText>,
+        remaining: usize,
+    ) -> Written<Self> {
         let value = &body.first;
         let source = if let Some((solid,)) = value.as_surface_solid() {
             Source::Surface(Box::new(surfaces::SolidText::of(solid, remaining)?))
         } else if let Some((body,)) = value.as_joinery() {
             Source::Joinery(Box::new(joinery::JoineryText::of(body, MAX_TOOL_DEPTH)?))
+        } else if let Some((body,)) = value.as_freeform() {
+            Source::Freeform(Box::new(freeform_topo::BodyText::of(body, solid)?))
         } else if let Some((points, faces)) = value.as_polyhedron() {
             Source::Polyhedron {
                 points: each(points, point_text)?,
@@ -440,6 +499,8 @@ impl BodyRecipe {
                     thickness: FormulaText::of(thickness)?,
                     cell: cell.as_ref().map(FormulaText::of).transpose()?,
                 }
+            } else if let Some((edit,)) = value.as_freeform_step() {
+                Edit::Freeform(Box::new(freeform_topo::EditText::of(edit)?))
             } else if let Some((thickness, cell)) = value.as_any_hollow() {
                 Edit::AnyHollow {
                     thickness: FormulaText::of(thickness)?,
@@ -545,23 +606,17 @@ impl BodyRecipe {
             edits,
         })
     }
-    pub(super) fn decode(self, remaining: usize) -> Read<Wave2EBody> {
-        let read_sampling = |s| -> Read<_> {
-            Ok(match s {
-                SamplingText::Cell { size, padding } => PlannedPart::sampling_cell(
-                    size.formula()?,
-                    padding.as_ref().map(FormulaText::formula).transpose()?,
-                ),
-                SamplingText::Across { cells, padding } => PlannedPart::sampling_across(
-                    cells.formula()?,
-                    padding.as_ref().map(FormulaText::formula).transpose()?,
-                ),
-            })
-        };
+    pub(super) fn decode(
+        self,
+        solid: Option<&Arc<Solid>>,
+        remaining: usize,
+    ) -> Read<Wave2EBody> {
+        let read_sampling = SamplingText::sampling;
         let value = self.source;
         let source = match value {
             Source::Surface(s) => PlannedPart::surface_solid(Box::new(s.solid(remaining)?)),
             Source::Joinery(text) => PlannedPart::joinery(Box::new(text.body(MAX_TOOL_DEPTH)?)),
+            Source::Freeform(text) => PlannedPart::freeform(Box::new(text.body(solid)?)),
             Source::Polyhedron { points, faces } => {
                 PlannedPart::polyhedron(each(points, point)?, faces)
             }
@@ -707,6 +762,7 @@ impl BodyRecipe {
         let edits = each(self.edits, |(name, value)| {
             let edit = match value {
                 Edit::Detail(own) => PlannedPart::detail(Box::new(own.detail(remaining)?)),
+                Edit::Freeform(text) => PlannedPart::freeform_step(Box::new(text.edit()?)),
                 Edit::AnyShell {
                     open,
                     thickness,
