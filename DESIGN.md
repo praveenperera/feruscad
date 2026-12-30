@@ -557,6 +557,10 @@ The same feature writes F3D parts.
   The number of turns is an equation, and cones cut the lead-ins. The rod is within 0.03 mm of the source. The
   file stores the flanks as spline faces (`exact_spl_sur`) with a curve over the face for each edge, in the form that
   the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
+- A compression spring is refused, alone and as a tool. Its closed ends change their pitch, and a Sweep turns at one
+  rate, so it takes a body for each stretch of one pitch. Every state of these bodies has to have exact faces, and
+  the edges where the closed coils part do not close reliably. A fixed body is refused too, as the surface of round
+  wire has weights
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
 - The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
