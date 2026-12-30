@@ -260,6 +260,7 @@ impl<'a> Translation<'a> {
         while long(self, &expr) > MOST_WORDS {
             let parts = expr.parts().into_iter().filter(|part| {
                 !matches!(part, Expr::Amount(_) | Expr::Size(_))
+                    && !part.names_more_than(MOST_WORDS)
                     && !part.is_fixed()
                     && self.recipe.kind_of(part).is_ok()
             });

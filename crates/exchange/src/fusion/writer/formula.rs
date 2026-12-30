@@ -419,7 +419,12 @@ impl Formula {
 
     /// Whether it is a number that nothing else changes
     pub fn is_fixed(&self) -> bool {
-        self.sizes().is_empty()
+        match self {
+            Self::Amount(_) => true,
+            Self::Size(_) => false,
+            Self::Negative(part) | Self::Of(_, part) => part.is_fixed(),
+            Self::Both(a, _, b) | Self::One(_, a, b) => a.is_fixed() && b.is_fixed(),
+        }
     }
 
     /// The fixed number that gives this value when it multiplies another one, whatever the sizes are,
@@ -537,14 +542,40 @@ impl Formula {
 
     /// The formulas that this one consists of, without itself
     pub fn parts(&self) -> Vec<&Self> {
-        let own: Vec<&Self> = match self {
-            Self::Amount(_) | Self::Size(_) => Vec::new(),
-            Self::Negative(part) | Self::Of(_, part) => vec![part],
-            Self::Both(a, _, b) | Self::One(_, a, b) => vec![a, b],
-        };
-        let within = own.iter().flat_map(|part| part.parts());
-        let within: Vec<_> = within.collect();
-        own.into_iter().chain(within).collect()
+        let mut all = Vec::new();
+        self.add_parts(&mut all);
+        all
+    }
+
+    fn add_parts<'a>(&'a self, all: &mut Vec<&'a Self>) {
+        match self {
+            Self::Amount(_) | Self::Size(_) => {}
+            Self::Negative(part) | Self::Of(_, part) => {
+                all.push(part);
+                part.add_parts(all);
+            }
+            Self::Both(a, _, b) | Self::One(_, a, b) => {
+                all.extend([&**a, &**b]);
+                a.add_parts(all);
+                b.add_parts(all);
+            }
+        }
+    }
+
+    /// Whether it names more sizes and amounts than a number, each time counted. This stops at the
+    /// number, so it is fast for a long formula, whose text has at least one letter for each
+    pub fn names_more_than(&self, most: usize) -> bool {
+        self.left_of(most).is_none()
+    }
+
+    /// How many more sizes and amounts it could name
+    fn left_of(&self, most: usize) -> Option<usize> {
+        match self {
+            Self::Amount(_) | Self::Size(_) => most.checked_sub(1),
+            Self::Negative(part) | Self::Of(_, part) => part.left_of(most),
+            // long sums and extremes grow on their left side
+            Self::Both(a, _, b) | Self::One(_, a, b) => a.left_of(b.left_of(most)?),
+        }
     }
 
     /// The same formula with a size in place of each part like another one
