@@ -9,10 +9,11 @@ use super::super::item;
 use super::super::parameter::{self, Parameter};
 use super::super::segment::Segment;
 use super::super::tables::{Needs, Table, Timeline};
+use super::base::{self, Tables};
+use super::graft;
+use super::layout::Design;
 use super::records::{OCCUPIED, OCCURRENCE, POSES, Pose, RELATION, STILL};
-use super::{base, graft};
 
-pub use super::base::TIMELINE;
 pub use super::records::{JOINT, PASTED, PLACED};
 
 /// A design with several components as its records state it
@@ -46,11 +47,20 @@ pub struct Joint {
     pub sizes: [String; 4],
 }
 
+/// The number that the format library gives to the steps of a design in their order
+pub const TIMELINE: u64 = 207;
+
+fn timeline(design: &Segment) -> Result<Vec<u64>> {
+    let records = Design::of(design)?;
+    let id = Tables::of(&records, base::root(&records)?)?.timeline;
+    ensure!(id == TIMELINE, "the steps of a design are record {id}");
+    Ok(std::mem::take(Timeline::read(design.get(id)?)?.items()))
+}
+
 /// The kinds of all steps of a design in their order
 pub fn steps(design: &Segment) -> Result<Vec<String>> {
-    let mut timeline = Timeline::read(design.get(TIMELINE)?)?;
     let kind = |id: &u64| Ok(design.type_of(design.get(*id)?).guid.clone());
-    timeline.items().iter().map(kind).collect()
+    timeline(design)?.iter().map(kind).collect()
 }
 
 /// Whether two places are the same but for the rounding of a few steps
@@ -75,7 +85,11 @@ fn pose(r: &mut Reader) -> Result<Pose> {
 impl Stored {
     /// Reads the design of an assembly
     pub fn read(design: &Segment) -> Result<Self> {
-        let needs = Needs::read(design.get(base::NEEDS)?)?;
+        let records = Design::of(design)?;
+        let root = base::root(&records)?;
+        let own = records.read(root)?.link("occurrence")?;
+        let needs = Tables::of(&records, root)?.needs;
+        let needs = Needs::read(design.get(needs)?)?;
         ensure!(
             needs.is_consistent(),
             "the halves of the table of needs differ"
@@ -83,8 +97,8 @@ impl Stored {
         let mut joints = Self::joints(design)?;
         let mut occurrences = BTreeMap::new();
         let all = design.all_of(OCCURRENCE).into_iter();
-        for record in all.filter(|own| own.id != base::OCCURRENCE) {
-            let own = Occurrence::read(design, record.id, joints.remove(&record.id))?;
+        for record in all.filter(|other| other.id != own) {
+            let own = Occurrence::read(&records, record.id, joints.remove(&record.id))?;
             occurrences.insert(record.id, own);
         }
         ensure!(joints.is_empty(), "a joint holds no occurrence");
@@ -168,8 +182,7 @@ impl Stored {
             left.len() == occurrences.len(),
             "a step placed no occurrence"
         );
-        let mut timeline = Timeline::read(design.get(TIMELINE)?)?;
-        let steps: BTreeSet<u64> = timeline.items().iter().copied().collect();
+        let steps: BTreeSet<u64> = timeline(design)?.into_iter().collect();
         for record in design.all_of(POSES) {
             let mut r = Reader::at(&record.body, 14);
             for _ in 0..r.u32()? {
@@ -208,8 +221,8 @@ impl Stored {
 }
 
 impl Occurrence {
-    fn read(design: &Segment, id: u64, joint: Option<Joint>) -> Result<Self> {
-        let mut r = Reader::at(&design.get(id)?.body, 8);
+    fn read(design: &Design, id: u64, joint: Option<Joint>) -> Result<Self> {
+        let mut r = Reader::at(&design.record(id)?.body, 8);
         r.take(5)?;
         let aggregate = r
             .reference()?

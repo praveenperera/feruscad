@@ -62,14 +62,14 @@ pub struct Renamed {
     known: BTreeMap<String, String>,
 }
 
-/// The record with the materials of a design
-const MATERIALS: u64 = 1;
+/// The type of the record with the materials of a design
+const MATERIALS: &str = "2C54F6D6-5C2B-4C4A-89A2-2AB486EF152D";
 
 impl Renamed {
     /// Gives the part with a number its own identities, and the materials of the design
     pub fn new(number: u32, part: &Segment, design: &Segment) -> Result<Self> {
         let of = |segment: &Segment| -> Result<Vec<String>> {
-            let found = identities(&segment.get(MATERIALS)?.body).into_iter();
+            let found = identities(&segment.only(MATERIALS)?.body).into_iter();
             Ok(found.map(|own| own.1).collect())
         };
         let (own, all) = (of(part)?, of(design)?);

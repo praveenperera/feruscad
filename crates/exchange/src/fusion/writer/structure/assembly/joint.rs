@@ -54,22 +54,23 @@ impl Root {
         self.operand(operands[1], by_joint, None, &super::STILL)?;
         let identity = self.varied(&own.identity)?;
 
+        let host = &added.part.host;
         let component = Within {
             around: Around {
-                owned: added.by.record(base::OWNED),
+                owned: added.by.record(host.tables.owned),
                 context: added.context.clone(),
                 ..around.clone()
             },
-            counters: added.by.record(base::CONTEXT),
-            origin: added.by.record(base::ORIGIN),
-            point: added.by.record(base::POINT),
+            counters: added.by.record(host.tables.context),
+            origin: added.by.record(host.origin),
+            point: added.by.record(host.point),
         };
         let moved = self.side(&component, &held.frames[0], Of::Moved(&identity))?;
         let design = Within {
             around: around.clone(),
-            counters: base::CONTEXT,
-            origin: base::ORIGIN,
-            point: base::POINT,
+            counters: self.host.tables.context,
+            origin: self.host.origin,
+            point: self.host.point,
         };
         let fixed = self.side(&design, &held.frames[1], Of::Fixed(joint))?;
 
@@ -91,38 +92,38 @@ impl Root {
                 operands: operands.map(|own| own[0]),
                 relation,
                 made: ends.made,
-                scene: base::SCENE,
-                number: self.count(base::CONTEXT, "DcJointAssembleFeatureMetaType")?,
+                scene: self.host.scene,
+                number: self.count(self.host.tables.context, "DcJointAssembleFeatureMetaType")?,
             },
             ends.beside,
         )?;
         self.put(joint, records::JOINT, draft)?;
         let places: Vec<u64> = standing.iter().map(|other| other.placed).collect();
-        let mut of = vec![base::ORIGIN, joint];
+        let mut of = vec![self.host.origin, joint];
         of.extend(places.iter().chain(&sides).chain(&sizes));
         self.beside(joint, &of, ends.beside)?;
         self.made_nothing(ends.made)?;
 
-        let links = [catalog::ROOT, base::COMPONENT];
+        let links = [catalog::ROOT, self.host.component];
         let draft = records::relation(
             own.occurrence,
             own.number,
             &held.frames,
             links,
-            base::RELATIONS,
+            self.host.relations,
         )?;
         self.put(relation, records::RELATION, draft)?;
-        let draft = records::relation_group(relation, links, base::RELATION_GROUPS)?;
+        let draft = records::relation_group(relation, links, self.host.relation_groups)?;
         self.put(group, records::RELATION_GROUP, draft)?;
-        let draft = records::relation_use(joint, group, base::PLACES);
+        let draft = records::relation_use(joint, group, self.host.places);
         self.put(tie, records::RELATION_USE, draft)?;
-        self.relate(base::RELATIONS, base::RELATION_LIST, relation)?;
-        self.relate(base::RELATION_GROUPS, base::GROUP_LIST, group)?;
+        base::lengthen(&mut self.segment, self.host.relations, &[relation])?;
+        base::lengthen(&mut self.segment, self.host.relation_groups, &[group])?;
 
         self.number(joint);
         self.owned.extend(sizes.into_iter().chain([joint]));
         self.ordered.extend(sizes.into_iter().chain([joint]));
-        let mut needs = vec![(base::ORIGIN, Need::Origin)];
+        let mut needs = vec![(self.host.origin, Need::Origin)];
         needs.extend(places.iter().map(|&other| {
             let is_own = other == own.placed;
             (other, if is_own { Need::Input } else { Need::Changed })
@@ -132,15 +133,6 @@ impl Root {
         self.needs.push((joint, needs));
         self.timeline.push(joint);
         Ok(tie)
-    }
-
-    /// Adds to a list of relations, which states their count twice
-    fn relate(&mut self, list: u64, [count, at]: [usize; 2], id: u64) -> Result<()> {
-        self.lengthen(list, at, &[id])?;
-        let record = self.segment.get_mut(list)?;
-        let (before, own) = record.body.split_at_mut(at);
-        before[count..count + 4].copy_from_slice(&own[..4]);
-        Ok(())
     }
 
     /// The frame at the origin of a component, as one side of a joint
@@ -209,7 +201,7 @@ impl Root {
 
         self.number(scope);
         let owned = [point, place, frame, scope];
-        if around.owned == base::OWNED {
+        if around.owned == self.host.tables.owned {
             self.owned.extend(owned);
         } else {
             change(&mut self.segment, around.owned, |t: &mut Owned| {

@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: Apache-2.0
+// Adapted from cadmpeg/cadmpeg @ 71c68fb86c24df517affbbd4332b94ee3fc9c56c (Apache-2.0)
+// Modified: one list of fields for each kind of record that the format documents describe and the
+// encoder writes, with the kinds that each reference may name, and with the kinds of this crate
+//
+// set <name> = <kinds>                    kinds that @<name> stands for
+// def <name> = <fields>                   fields that :<name> stands for
+// kind <name> <type> <version> <place>    a kind of record, with its fields below it
+//
+// zN                          N bytes that are 0
+// flag u8 u32 u64 f32 f64     numbers. A flag is 0 or 1
+// ascii text                  a text of bytes, and one of UTF-16
+// own own-or-none             the text 0_<number of the record itself>. The second can be empty
+// ref(kinds) ref?(kinds)      a reference to a record of one of the kinds. The second can be null
+// id(kinds) idtext(kinds)     the number of such a record alone, and the same as a decimal text
+// step                        the lasting number of a step
+// maker                       the token of a face or a body with the steps that made it
+// across                      a reference into another segment
+// header                      the second header
+// n(fields)                   a count, and the fields that often
+// unless(fields)              a flag, and the fields if it is 0
+// props(name:field ..)        a flag, and if it is 1 a count of values with names
+// named(name:field ..)        a name, and the field that goes with it
+// field*N                     the field N times
+// label=field                 a name by which code finds the field
+
+set scopes = cut turned swept hole fillet chamfer move combine pattern sketch workplane base-feature
+set sized = cut turned swept hole fillet chamfer pattern sketch workplane
+set sketch-things = sketch-point sketch-line sketch-circle
+set names = whole point-name curve-name
+
+def cost = u32 f64 u32 ref(companion) flag*3 ref(times)
+def owned-end = header z8 ref(owned)
+def scope-start = text z3
+def scope-end = u32 text u32 z15 ref(made) z1 u32 :cost z2 :owned-end
+def result = n(ref(group)) z4 n(ref(node)) z4 n(ref(group))
+def matrix = f64*16
+def box = flag f64*6 flag
+def look = u32 f32*4 ref(materials)
+
+// Records that a file has once. They keep their numbers
+kind settings 23FD63FB-4EBE-4c85-A42B-5D9809AA3499 17 design
+kind materials 2C54F6D6-5C2B-4C4A-89A2-2AB486EF152D 0 design
+kind design-3b9288e7 3B9288E7-E1DE-414D-90BD-1C0CDAC77EB1 0 design
+kind components BC84911E-A581-4E51-ABE4-B0F681CFED06 1 design
+  z4 ascii z2 count=u32 z4 ascii list=n(ref(component)) z1
+kind scene 074F9459-89C2-4B7D-8AB4-DCE67AE944FE 1 design
+  z10 flag flag z13 header z9 view=ref(view)
+kind occurrences D50DCC35-42CC-4E7D-9B81-4EB8252712D0 0 design
+  z4 ascii z2 ascii list=n(ref(occurrence)) z1
+kind visual-analyses 0FAF9824-8ECA-45ED-B199-589022ED5F6D 9 design
+kind unit-systems A1675506-5D2D-47a5-8AD2-8FD5CE946DA0 0 design
+kind unit-system 21086CE0-C398-4b1b-9CD6-86F092429833 2 design
+kind unit-group B61F1D39-4984-47b0-9248-3A1113E86FC1 0 design
+kind unit C6EE7300-667E-4ea5-9F61-71F98412DE8B 0 design
+kind tracked-set 778FECF0-46E7-4EB8-A8D0-52C950CCEAAE 0 design
+kind named-views 88A5C187-5E68-4318-8A33-3AAA72F9DDB1 0 design
+kind camera 736DEAAF-2425-405E-B871-003AAB726295 5 design
+kind view-name 1787C882-91E2-4363-9C18-80C98EBE4C77 0 design
+kind lighting d9554b4f-2333-42c2-9495-2148d96f7437 11 design
+kind image-name 830A2A2B-0AA9-4D6A-ACA1-F7A2B2A06573 0 design
+kind working-model C170F594-38B1-4C2A-B649-7FE0164C44E3 0 design
+kind graphics AE9F7FB5-2798-4BE4-8905-F8FB42A07193 0 design
+kind configuration-table 49B2AA69-7655-4C36-A14E-9582CCF1283C 0 design
+kind configuration-rule 3185B924-6C84-4804-BE77-9105B09209DA 0 design
+kind solids A2EDAFD4-B122-49CC-AF09-96BE5C57A89D 0 design
+  z4 ascii z2 ascii list=n(ref(solid)) z1
+
+// Records that only the component of the whole design has. They stay behind with it
+kind occurrence CE2913AA-CFE0-4F04-9102-24424ED3BCFA 2 root
+  z4 ascii flag u32 ref(component) u32 u32 z1 flag z1 u32 carrier=text identity=text across z1
+  ref(component) ref(settings)
+kind places 549FBB80-B890-473E-A5C0-415D3D9BF4E6 4 root
+  z22 u8 z4 across ref(component) u32 z4
+kind part-numbers B4CDE096-07DE-4272-BA4A-B257EFE0B470 0 root
+  z10 header z8 component=ref(component)
+kind arrangements 60F93DE2-6329-4598-A6AF-096AC63E627C 0 root
+  z10 flag header z13 ref(component)
+
+// Records that only a design with several components has. A part has none
+kind created 78B9DEFC-DA1C-4ED0-A395-40890BDAE590 0 assembly
+kind frame-settings 0F38E3C4-2E39-470B-A4FD-D3187224FB9F 0 assembly
+kind joint 8DFDD543-F823-43AA-BDAF-C638E023F0A0 5 assembly
+kind occupied 2D6E13A1-BBEF-4FB3-9277-00D99F634136 0 assembly
+kind operand-name 96CBEA21-17E0-4BCB-BA77-04EA87B47934 4 assembly
+kind operand-path FF415D89-A1DB-44AC-B824-E9A772B86ED4 1 assembly
+kind pasted D57B1A22-9D5A-4D7D-A909-E08C579612CA 1 assembly
+kind placed 54F9ACE8-B5B8-4A6E-B582-64F629511DE4 2 assembly
+kind relation 7F5A0426-1D2A-4DC4-9F06-58631F69D2F5 6 assembly
+kind relation-group 8C188F11-5D1B-4E1C-8E87-AF7214CA3C83 3 assembly
+kind relation-use 27B2054B-CA98-495F-B764-2293678E83F2 4 assembly
+kind side 02E8AA49-08B8-439C-A8C7-221BE20143D8 2 assembly
+
+// Records of each component
+kind component E03784ED-5E19-4E14-B9F2-3B07017018CD 23 component
+  z9 flag z1 f32 f32 ref(canvases) ref(decals) ref(aspect-1e650ea7) planes=ref(planes)
+  part-numbers=ref?(part-numbers) origin-geometry=ref(origin-geometry) ref(aspect-64435f6e)
+  ref(aspect-bf7a6b8b) z4 counter=u64 ref(aspect-ad3f9695) history=ref(bodies) ref(aspect-91461d14)
+  arrangements=n(text ref(arrangements)) context=ref(context) view=ref(view) z1 ref(aspect-fa21074e)
+  z1 ref(aspect-3978701c) z6 header z8 ref(sketch-list) ref(aspect-47c245a2) f64*4
+  groups=ref(relation-groups) relations=ref(relations) shown=ref(bodies) ref(aspect-0dbf95ed)
+  ref(aspect-fcb17d75) ref(aspect-77ef6384) ref(sizes) z1 ref(aspect-30dcfc57)
+  sketches=ref(sketches) ref(shown-items) workplanes=ref(workplanes) z1 :look text text u32 text
+  flag ref(meshes) identity=text link=across children=ref(children) z1 text name=text z1
+  occurrence=ref?(occurrence)
+kind children 904F885E-D859-4755-A7EF-6EBED8732FAD 1 component
+  z10 link=across z1 list=n(ref(occurrence)) ref(component)
+kind relation-groups AC202226-A700-462A-BC41-13631C9E95D5 0 component
+  z10 count=u32 z1 list=n(ref(relation-group)) ref(component)
+kind relations 596C8B98-D176-4E40-B294-6404BAD566BC 3 component
+  z14 count=u32 flag z1 list=n(ref(relation)) ref(component)
+kind workplanes A8635B5F-1E2C-45FD-8BA9-0173B0FEB75E 3 component
+  z10 list=n(ref(plane)) z4 u32 z8 flag flag ref(aspect-47c245a2) z1 n(ref(plane)) ref(component)
+kind sizes B0556F58-EE09-46A7-B18F-E296F48E5B13 4 component
+  z19 u32 ref(size-names) z1 n(ref(parameter)) ref(component)
+kind size-names E276745D-D84E-40D5-88BC-8C94DD4ACCDF 1 component
+  z8 flag n(ref(sizes parameter) u32) z1 n(text ref(parameter))
+kind bodies CD57BC48-50EC-47DC-975A-FB6DEA72F4DA 4 component
+  z11 filled=u32 solids=n(ref(solid)) flag tags=ref?(tags) states=ref(final states) flag
+  ref?(shown-items) z1 again=n(ref(solid)) ref(component)
+kind tags E55D0457-898F-4A8E-B1A5-C85BDBA8794F 0 component
+  z14 u64 ref?(bodies) z1 n(u64)
+kind states 40DCC3F41D-E94F-B3B1-3E95-9B6ABE572C 1 component
+  z10 ref(tags) solids=n(u64 id(solid)) ref(bodies) z1 file=text
+kind final 74CA4562-59F8-4C97-8AD1-F8297C21F9AA 0 component
+  z10 solids=n(u64 id(solid)) ref(bodies) z1 file=text
+kind solid D3937028-C20C-4E65-B010-94AD418A5C20 19 component
+  z9 props(BASEFEAT_PM_BODY_REF:ref(solid) BASEFEAT_DM_BODY_REF:ref(solid)) own u32 f64*12 text f64
+  f64 u32 flag u32 u32 flag flag f64*4 f32 z10 text ref(materials) text text u32 text ref(bodies) z1
+  ref(solid-look) :look flag text text u32 text u32 f32 flag u32 ref(bodies)
+kind solid-look 702b9cd2-537c-429e-8cc4-22beeeb98c37 1 component
+  z14 u32 u32 ref(solid-box) u32 ref(solid-scene) z24 :box
+kind solid-box a9dcf6c1-617c-4f65-8302-c6f3a9ebbc4c 0 component
+  z34 :box
+kind solid-scene 2343b7ab-a2e0-4c66-8b74-99a05e4c670b 1 component
+  z58 flag z24 :box
+kind node D26351F0-5940-4D23-AA20-2C35475A6D9E 2 component
+  z10 text flag flag ref(solid) ref(cut turned base-feature) header z8 ref(context)
+kind view 7E84430B-74C7-4B67-92D0-4131A0B79109 0 component
+  z10 flag z4 header z9 scene=n(ref(scene)) ref(component)
+kind planes F670456D-872C-4818-95E9-DE115B264ACA 0 component
+  z10 flag z3 header z12 ref(component)
+kind sketch-list 0C5DAB90-715E-49EA-A56E-E30F2328F43E 0 component
+  z19 ref(component)
+kind aspect-1e650ea7 1E650EA7-07C5-4111-B639-7DEE3A659799 0 component
+  z10 flag flag z4 header z12 ref(component)
+kind aspect-64435f6e 64435F6E-077A-4f6b-A7B6-537BF84BA414 0 component
+  z10 header z12 ref(component)
+kind aspect-bf7a6b8b BF7A6B8B-6E56-4C84-8882-1E8A1C1FE487 0 component
+  z10 header z12 ref(component)
+kind aspect-ad3f9695 AD3F9695-7FDF-4708-AE05-B21309CDE969 1 component
+  z14 flag z5 ref(component)
+kind aspect-91461d14 91461D14-4F77-44B2-9E79-8B052566D9CE 0 component
+  z10 header z17 ref(component)
+kind aspect-fa21074e FA21074E-32D2-4DC9-9E77-8F53D7E7D96B 0 component
+  z14 header z13 ref(component)
+kind aspect-3978701c 3978701C-58EC-401A-8D24-A6FF4103DC24 0 component
+  z14 flag flag header z13 ref(component)
+kind aspect-47c245a2 47C245A2-2DBE-4B1F-9C56-762F373BB0C8 0 component
+  z19 ref(component)
+kind aspect-0dbf95ed 0DBF95ED-82D2-4CC4-936D-642370679CBB 0 component
+  z23 ref(component)
+kind aspect-fcb17d75 FCB17D75-8538-4E8E-BDBE-CB4FE2120DB7 1 component
+  z14 flag z5 ref(component)
+kind aspect-77ef6384 77EF6384-409E-498D-8167-BCA537533B35 0 component
+  z19 ref(component)
+kind aspect-30dcfc57 30DCFC57-8E13-405B-9295-5CF74AC1FB39 0 component
+  z19 ref(component)
+kind meshes F9CB8717-EB86-47F2-AAA7-39E142C57A09 1 component
+  z14 ref(component)
+kind canvases 8EF00D65-F18D-4179-A644-FE0CA39943D6 5 component
+  z10 ref(aspect-91461d14) z6 f32 f32 header z12 ref(component)
+kind decals 878C70A7-15B8-4B0B-B1B7-C2A7A23CC45C 3 component
+  z7 f32 f32 header z12 ref(component)
+kind shown-items 372234A0-2A6C-4122-8047-E74DBA04F326 0 component
+  z20 ref(component)
+kind origin-geometry 2972A3B8-3627-49BC-8C3D-18707605EC44 1 component
+  z12 list=n(ref(origin-point axis plane)) ref(component)
+kind origin-point 0E18EEF2-0D6F-480C-997E-5EBC7369AE5F 0 component
+  z9 props(EntityGenesis:u64) f64*3 z5 u32 flag text z2 flag z8 flag z12 f32 f32 z5
+  ref(origin-geometry)
+kind axis 19031004-3AB6-4D13-ABBF-C51EE214688D 0 component
+  z9 props(EntityGenesis:u64) f64*8 z5 u32 flag text z2 flag z8 flag z12 f32 f32 z5
+  ref(origin-geometry)
+kind plane 8D424E29-DE23-4B1F-A3AD-84C52A497D1A 1 component
+  z9 props(EntityGenesis:u64) u32 f64*2 z1 f64*11 own-or-none ref?(workplanes) u32 flag text
+  ref?(workplane) z1 flag z8 flag z12 f32 f32 z5 ref(origin-geometry workplanes)
+
+// The tables of steps
+kind context C3423E04-7E85-4B44-8E31-A5FA9C100052 2 component
+  z10 n(ref(node)) n(ascii u64) u64 places=n(ref(places)) ref(context-12d00ac0) ordered=ref(ordered)
+  timeline=ref(timeline) needs=ref(needs) identities=ref(identities) owned=ref(owned)
+  ref(context-016d8c93) header z8 ref(component)
+kind owned 3A6D1E62-99F8-4E32-BAAA-DBA0A2CFB27C 0 component
+  z10 header z8 list=n(ref(@items)) ref(context)
+kind ordered B65B5682-9355-44C7-8AFC-823058C4A36B 0 component
+  z10 ref(context) flag n(ref(@items))
+kind timeline 2F4C1849-1A5A-4F6C-A086-8DD445CBF94B 3 component
+  z10 ref(context) n(ref(@scopes))
+kind needs B13113CC-031E-4F93-8240-C4C10728869F 0 component
+  z10 flag n(ref(@items) n(ref(@items) u32)) ref(context) n(ref(@items) n(ref(@items) u32))
+kind identities 5D89B935-3F04-4CAB-81F5-E7B309E7E13F 1 component
+  z10 n(id(@scopes copy) n(step)) n(step id(@scopes copy)) z4 ref(context)
+kind context-12d00ac0 12D00AC0-B828-48C8-9740-80C4D992DB65 0 component
+  z18 ref(context)
+kind context-016d8c93 016D8C93-144B-4352-9299-98FA738BD4FF 2 component
+  z14 ref(context)
+kind origin 5D15E992-1E93-4D79-A553-10D2624148AE 1 component
+  z10 flag ref(component) flag*3 ref(times) placed=ref?(placed) z1 header z8 ref(owned)
+set items = @scopes origin group body region place edge hole-point carrier owner count-owner frame
+  base-settings start turned-start swept-start hole-settings transform pattern-inputs chamfer-set
+
+// What steps are made of
+kind companion 5FBE538E-139B-46D4-BCAF-CC796D1E1F78 0 component
+  z9 props() z8
+kind times 6CCF41D5-40BE-48ED-A834-18F3EAED6C57 1 component
+  z10 n(text u64) flag flag n(ref(@items) u64) ref(@items) u64 z8
+kind owner D91D429C-1BB5-4640-B49F-69AF14F463E9 0 component
+  z8 flag n(ref(@sized)) u32 z1 f64 size=ref(parameter) ordinal=u32 z4 ref(@sized) flag*3 ref(times)
+  z1 ref(@sized) :owned-end
+kind count-owner A085449A-5144-4B2B-B455-7F7035A40559 1 component
+  z8 flag n(ref(pattern)) u32 z1 u8 u32 size=ref(parameter) ordinal=u32 z4 ref(pattern) flag*3
+  ref(times) z1 ref(pattern) :owned-end
+kind parameter 7A6A3D31-BE74-4E19-9115-20642944C2E4 8 component
+  z10 u8 u32 z1 text u32 ref?(owner count-owner) text flag*10 text text text text f64 z1 ref(sizes)
+kind group 2CA5A1CD-C99B-4C9B-91AF-57989148E841 1 component
+  z9 props(DcFeatureOperationIdFlag:step) n(ref(@picks)) z2 n(ref(wrapper)) u32 u32 z10 :cost z1
+  ref(cut turned swept hole fillet chamfer move combine pattern) :owned-end
+set picks = body region place edge
+kind wrapper 2DF7DA30-A4E4-4260-AFD1-D9C7154CB44B 0 component
+  z10 flag flag z1
+kind body 9716F783-676D-42E0-93F9-EBF273E7C035 1 component
+  z10 u32 step u32 ref(recipe) u32 text text u32 z4 n(ref(identity)) n(ref(node)) u32 u8 z9 :cost z1
+  ref(cut turned swept hole move combine) :owned-end
+kind region 4BD53E5A-0B3E-45E5-AE8B-02044306485A 0 component
+  z10 ref(curves) u32 text idtext(sketch-container) u32 z4 n(ref(identity)) z4 u32 z10 :cost z1
+  ref(cut turned swept) :owned-end
+kind place 5A1BF548-241F-46FD-9FB5-E4B05126EB9D 1 component
+  z10 ref(@names) u32 text text u32 z4 n(ref(@tracks)) n(ref(node)) u32 u32 z6 :cost z1 ref(turned
+  hole pattern sketch workplane) :owned-end
+set tracks = point-track plane-track circle-track line-track
+kind edge 5662F619-2281-4AD9-93DC-1FCFDA1062E7 3 component
+  z12 ref(recipe) u32 text text u32 z4 n(ref(line-track identity)) n(ref(node)) u32 z10 :cost z1
+  ref(swept fillet chamfer) :owned-end
+kind curves 0D57BD2F-D09B-43FC-AD57-1E89A118C453 1 component
+  z10 ref(region) u32 n(n(u32 u64 z8 u32 u32 u32 z8) flag) z4 header z8
+kind wall-curve 2DEE34BE-FA70-4D54-979C-164D86FDA786 2 component
+  z10 u32*4 u64 z8 u32*3 z8 n(u64) n(u64)
+kind whole 90055C05-546C-4EE7-B3C9-3DD922AD0C9C 0 component
+  z10 id(sketch-container solid node plane origin-point cut turned)
+kind point-name D95DBAC0-238B-4429-A0AD-4AE5BEE79ADF 0 component
+  z10 id(sketch-container) u64
+kind curve-name E2CEFD18-D755-4E09-8E7F-953A2F6D43F8 0 component
+  z10 u64 id(sketch-container) u64
+kind pointer CB4F4CC2-9D6F-48BA-9B1F-20C1992C9C9C 2 component
+  z9 props() ref(@names) z1
+kind wall 335CC7BD-BBE5-40AA-9E8C-5EC99D427A3A 0 component
+  z9 props() ref(wall-curve) z1
+kind round 4B31DA1B-FCD6-4527-BC3E-BE1FBAF867FE 1 component
+  z9 props() ref(recipe) z1
+kind swept-wall 3A811FA5-5AF2-4A00-8758-104C9D09C5C4 2 component
+  z11 ref(wall) ref(wall) z1 header z9
+kind made B7F34D7B-DAC4-41A5-B67D-D672537C3BFA 2 component
+  z10 n(ref(wall swept-wall round made-body made-solid) u64) u64 header z9
+kind made-body ABA79BE7-D8D2-4C17-B59B-C2035E111F77 4 component
+  z11 text z4 u32 ascii n(u32) step z1 u32 z2 header z9
+kind made-solid 5988EB6C-011B-4012-B500-089A713F57BF 2 component
+  z14 text text header z9
+kind identity C46D3EEB-40E1-43FA-83DC-9CB204335417 1 component
+  z10 u32 u32 text text u32 u32 ref?(pointer round)
+kind recipe 7ACC2A03-0261-4879-A14A-A93D661A5BDC 3 component
+  z10 u32 u32 n(u32 maker) z4 named(body_recipe_data:u32*2 edge_recipe_data:u32*29)
+kind point-track 994C518A-A831-400A-B7C7-16DAC55F4F1C 0 component
+  z10 f64*3 unless(:matrix) ref(pointer)
+kind plane-track CC54ECAD-6DE8-4DE1-803D-BBE0E751975B 0 component
+  z10 z1 f64*9 flag ref?(pointer)
+kind circle-track B0B3FA59-C374-444F-B424-24AA5DE41645 0 component
+  z10 f64*12 z3 unless(:matrix) ref(pointer)
+kind line-track 50AEE8B4-9456-4DD7-847D-6F6C909BBB9D 0 component
+  z10 f64*6 ref?(pointer) z1 ref?(pointer) unless(:matrix) ref?(pointer)
+kind start 0897AF07-EF1B-42E5-BDD9-1C746A085CBC 0 component
+  z10 ref(cut) n(ref(identity)) :cost z1 ref(cut) :owned-end
+kind turned-start 63D2920D-7EC2-49C4-9F08-315197F9E657 0 component
+  z10 ref(turned) n(ref(identity)) :cost z1 ref(turned) :owned-end
+kind hole-settings 3CDCCC70-F7AD-47C4-9112-38A52DD802D8 0 component
+  z10 ref(hole) n(ref(identity)) :cost z1 ref(hole) :owned-end
+kind swept-start B3E4AB56-412B-45EA-85E5-79BE88865B41 2 component
+  z12 flag z1 ref(swept) n(ref(identity)) :cost z1 ref(swept) :owned-end
+kind hole-point 69EE2FA7-BCC7-449E-9CA9-976CEFDFED44 3 component
+  z10 u32 z17 f64*3 u32 f64*3 n(ref(place)) z2 n(ref(wrapper)) z4 u32 z10 :cost z1 ref(hole)
+  :owned-end
+kind carrier F2A7590D-6654-4674-B393-A2AEF4FEC48A 4 component
+  z10 u32 f64*6 z16 u32 z1 f64*3 n(ref(place)) z2 n(ref(wrapper)) z4 u32 z10 :cost z1 ref(hole
+  pattern) :owned-end
+kind transform 84E6245F-1CDC-4FB8-8048-163A85FAD3F0 3 component
+  z32 u32 z1 :matrix z2 flag z4 ref(move) z9 :cost z1 ref(move) :owned-end
+kind operation 2E3AC990-483D-4A55-8662-C064B976A957 5 component
+  z28 u32 z14 flag z1 ref(combine) z7
+kind pattern-inputs 8DB90DAE-3FF5-4E01-BACC-00AAA3EBB3EF 1 component
+  z10 n(ref(identity)) n(ref(place)) n(ref(identity)) ref(pattern) :cost z1 ref(pattern) :owned-end
+kind spread 7493A99D-EDFC-4932-8B75-4120A8FA7875 0 component
+  z11 ref(owner) ref(carrier) n(ref(node)) z8 u32*3 flag n(u64 step) n(ref(copy)) ref(count-owner)
+  ref(pattern) ref(group) z4
+kind copy AD719C1A-11AF-4537-BB41-030A9091D36B 0 component
+  z10 u32 ref(spread)
+kind chamfer-set 0D383DB2-A6E5-48C7-82D5-ED3DD0C275C5 2 component
+  z10 flag z2 ref(owner) z1 n(ref(group)) z2 u32 flag z2 ref(times) z1 ref(chamfer) :owned-end
+kind fillet-set 4A557CE2-375C-4F69-AA76-2403109F1493 10 component
+  z12 flag z2 flag z2 ref(group) z23 ref(owner) z8 ref(owner) z4
+
+// Steps
+kind cut DD405BC2-D673-44F0-8833-5CB2A1C186C7 8 component
+  z9 props() z3 u32*3 z1 flag flag z3 f64*3 ref?(owner) z1 ref(owner) ref(start) z1 ref(owner) z1
+  u32 z36 :result :scope-start n(ref(region body group owner start)) :scope-end
+kind turned E3849A15-2FC6-42A0-AF3A-2F1D7273B406 2 component
+  z9 props() u32 u32 z1 flag flag z3 ref(owner) ref(group) z1 ref(turned-start) z1 :result
+  :scope-start n(ref(region body group place owner turned-start)) :scope-end
+kind swept FCBB1707-4450-46B3-9E65-0F61682EA8CA 6 component
+  z9 props() u32 flag u32 z2 flag*3 f64 z16 ref(owner) ref(owner) ref(owner) ref(owner) z1
+  ref(group) z1 ref(swept-start) ref(owner) ref(owner) u32 n(ref(group)) z12 n(ref(group))
+  :scope-start n(ref(region body edge group owner swept-start)) :scope-end
+kind hole 1C037A07-4A15-43F6-ABFC-BBF61B9038D4 7 component
+  z9 props(SavedHoleDepthInNonDistanceExtentsCase:f64) z4 flag*4 u32 z20 flag z4 n(ref(pointer)
+  step) z4 n(ref(hole-point)) ref(carrier) z1 ref(owner) ref(hole-settings) z6 ref(owner)
+  n(ref(group)) z20 n(ref(group)) :scope-start n(ref(body place group hole-point carrier owner
+  hole-settings)) :scope-end
+kind fillet A07D5F17-68CB-464D-9935-BF68E98A865F 3 component
+  z10 n(ref(fillet-set)) z4 flag*3 z9 n(ref(group)) :scope-start n(ref(edge group owner)) :scope-end
+kind chamfer F757D611-217B-4B72-9C41-B617BDCE43DA 3 component
+  z10 u32 z1 flag u32 u64 flag z1 n(ref(chamfer-set)) n(ref(group)) :scope-start n(ref(edge group
+  owner chamfer-set)) :scope-end
+kind move 64E40C8E-E564-469C-8690-5C4E77C1B02C 0 component
+  z9 props() ref(transform) n(ref(group)) :scope-start n(ref(body group transform)) :scope-end
+kind combine 2A94257F-2020-4B19-9A68-103A2672F1B7 1 component
+  z10 u32 u32 z2 n(ref(operation) step) n(ref(group)) z8 n(ref(node)) n(ref(group)) :scope-start
+  n(ref(body group)) :scope-end
+kind pattern 11F1A5CE-2B57-4476-8480-6994621493C9 0 component
+  z10 ref(spread) ref(pattern-inputs) z16 :scope-start n(ref(place group carrier owner count-owner
+  pattern-inputs)) :scope-end
+kind sketch 8DA771B7-52ED-42FC-94E2-2353FE141373 5 component
+  z11 n(ref(owner)) flag z4 ref(sketch-container) ref(frame) z12 :scope-start n(ref(place frame
+  owner)) :scope-end
+kind workplane D869265F-F339-4751-A066-91D30F81FF08 3 component
+  z10 flag z4 ref(owner) flag ref(plane) ref(frame) flag :scope-start n(ref(place frame owner))
+  :scope-end
+kind base-feature D7015B81-AB4D-4C89-BED7-AA4411E1964A 4 component
+  z8 flag n(ref(solid) u32) u32 u32 z3 flag z3 ref(solid) z1 ref(base-settings) z4 n(ref(node)) z8
+  :scope-start n(ref(base-settings)) :scope-end
+kind base-settings 493A89BA-E146-498D-9033-2783FE727AF4 3 component
+  z22 ref(base-feature) z20 flag flag z1 ref(times) z1 ref(base-feature) :owned-end
+kind frame 7B6C3C2D-4096-4E6D-B225-699E8C2D9355 14 component
+  z11 f64*4 z1 flag z1 ref?(owner) z7 unless(:matrix) f64*3 u32 u8 u32 u8 u8 u32 u8 n(ref(owner))
+  n(ref(place)) z2 n(ref(wrapper)) z4 u32 z10 :cost z1 ref(sketch workplane) :owned-end
+
+// Sketches
+kind sketches 5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF 4 component
+  z9 props(crv_tag_id_idx:u64) list=n(ref(sketch-container)) count=u32 flag flag ref(sketch-list) z1
+  again=n(ref(sketch-container)) ref(component)
+kind sketches-root 3A7E4411-2E8A-4FA8-96A3-9902E1ACAF2F 0 component
+  z4 ascii z2 ascii n(ref(sketch-container)) z1
+kind sketch-container 44A64366-4BD3-4B24-881A-F94C206E8F2D 18 component
+  z9 props(EntityGenesis:u64) own u32 u32 flag n(ref(relation-of)) flag n(ref(@dimensions)) z1 u32
+  u32 z1 flag z4 z1 flag ref(sketch) z2 flag flag header z8 ref(sketch-frame) u32 z1 flag
+  ref(sketches) text z1 n(ref(@sketch-things @dimensions)) ref(sketches)
+kind sketch-frame F47A46FB-DA27-4AFA-8A72-1B38FA596E23 0 component
+  z10 unless(:matrix) z1 ref(component)
+kind sketch-point C2CEDAE7-1716-47C1-B7B1-07B70081D0FB 11 component
+  z9 props(EntityGenesis:u64 pt_tag:u64) ref(point-uses) flag*8 f64*3 z8 flag z12 f32 f32 z1 flag z3
+  ref(point-uses) ref(sketch-container)
+kind point-uses 362B7EC3-0F09-47C8-A3BE-DC066715CDAE 0 component
+  z10 n(ref(sketch-line sketch-circle)) z1 ref(sketch-point)
+kind sketch-line DCA267ED-D615-4934-B64F-AD805E8003E2 2 component
+  z9 props(EntityGenesis:u64 crv_primary_id:u64 crv_secondary_id:u64) f64*12 ref(sketch-point)
+  ref(sketch-point) z3 flag z1 z2 u32 flag z4 flag z12 f32 f32 z5 ref(sketch-container)
+kind sketch-circle F0130424-8B7E-4092-93C9-1CA807482534 0 component
+  z9 props(EntityGenesis:u64 crv_primary_id:u64 crv_secondary_id:u64) f64*12 ref(sketch-point)
+  ref?(sketch-point) ref?(sketch-point) z3 flag z1 z2 u32 flag z4 flag z12 f32 f32 z5
+  ref(sketch-container)
+kind relation-of 60403D47-0C49-49B0-BDE8-1679608164A2 3 component
+  z8 flag n(ref(@sketch-things) u32) z1 ref(sketch-container) u64 n(ref(@sketch-things)) z1
+set dimensions = distance angle radius
+def dimension-end = flag f32*4 flag z1 f64*9 text text f64*3
+def dimension-close = z1 header z8 ref(sketch-container) z12 f32 z2 ref(sketch-container)
+kind distance 8C780195-72C0-4a56-A911-E43AB14357F2 3 component
+  z8 flag n(ref(settings sketch-point sketch-line) u32) z1 f64*12 z1 f64*4 :dimension-end u32 f64
+  f64 u64 ref(owner) n(ref(sketch-point sketch-line)) :dimension-close
+kind angle 6EEAFDE5-59C4-424D-8EBE-77CDBC562017 1 component
+  z8 flag n(ref(settings sketch-line) u32) z1 f64 u32 z2 u32 f64*16 :dimension-end u64 ref(owner)
+  n(ref(sketch-line)) :dimension-close
+kind radius 8EDAC24D-35D4-4591-B8E7-B3EA081C9DF0 0 component
+  z8 flag n(ref(settings sketch-circle) u32) z1 f64*12 f64*6 flag f64 :dimension-end u64 ref(owner)
+  n(ref(sketch-circle)) :dimension-close

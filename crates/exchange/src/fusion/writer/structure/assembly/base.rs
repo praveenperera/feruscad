@@ -2,129 +2,140 @@
 
 use std::collections::BTreeSet;
 
-use eyre::{OptionExt, Result, ensure};
+use eyre::{Result, ensure};
 
-use super::super::bytes::{Reader, Writer};
 use super::super::names;
 use super::super::package::Package;
 use super::super::parameter::{self, Parameter};
-use super::super::segment::{Record, Segment};
-use super::super::tables::{Context, Identities, Needs, Ordered, Owned, Table, Timeline};
-use super::renumber;
+use super::super::segment::Segment;
+use super::super::tables::{Context, Identities, Needs, Ordered, Owned, Timeline};
+use super::change;
+use super::layout::{Design, New, Place, set};
 
-/// The component
-pub const COMPONENT: u64 = 3;
-/// The list of all components
-pub const COMPONENTS: u64 = 4;
-/// The occurrences in the component
-pub const CHILDREN: u64 = 6;
-/// The solids that the component shows
-const SHOWN: u64 = 7;
-/// Its sketches
-const SKETCHES: u64 = 10;
-/// The relations of joints in the component
-pub const RELATIONS: u64 = 13;
-/// The groups of these relations
-pub const RELATION_GROUPS: u64 = 14;
-/// Its sizes
-const SIZES: u64 = 17;
-const SKETCH_LIST: u64 = 22;
-/// What it shows beside its solids
-pub const PLANES: u64 = 23;
-const SHOWN_ITEMS: u64 = 19;
-/// Leads to the scene
-pub const VIEW: u64 = 41;
-/// The scene
-pub const SCENE: u64 = 42;
-/// The occurrence of the component in nothing
-pub const OCCURRENCE: u64 = 43;
-/// The list of all occurrences
-pub const OCCURRENCES: u64 = 44;
-/// The origin as a point
-pub const POINT: u64 = 25;
-/// How a design numbers its parts
-pub const PART_NUMBERS: u64 = 162;
-/// How a design arranges its parts
-pub const ARRANGEMENTS: u64 = 178;
-/// The list of all solids
-pub const SOLIDS: u64 = 191;
-const HISTORY: u64 = 193;
-const STATES: u64 = 195;
-const STATES_LEFT: u64 = 196;
-const FINAL: u64 = 197;
-/// The table of places and counters
-pub const CONTEXT: u64 = 198;
-/// The records of all steps
-pub const OWNED: u64 = 199;
-/// These records, each after those that it needs
-pub const ORDERED: u64 = 200;
-/// Which record needs which
-pub const NEEDS: u64 = 201;
-/// The lasting numbers of the steps
-pub const IDENTITIES: u64 = 203;
-/// The origin as a step
-pub const ORIGIN: u64 = 205;
-/// When the origin was made
-pub const ORIGIN_TIME: u64 = 206;
-/// The steps in their order
-pub const TIMELINE: u64 = 207;
-/// Where the component stood after each step
-pub const PLACES: u64 = 208;
-
-/// What each of these records is, by the first group of the name of its kind
-const KINDS: [(u64, &str); 32] = [
-    (COMPONENT, "E03784ED"),
-    (COMPONENTS, "BC84911E"),
-    (CHILDREN, "904F885E"),
-    (SHOWN, "CD57BC48"),
-    (SKETCHES, "5275CBA4"),
-    (RELATIONS, "596C8B98"),
-    (RELATION_GROUPS, "AC202226"),
-    (SIZES, "B0556F58"),
-    (SHOWN_ITEMS, "372234A0"),
-    (SKETCH_LIST, "0C5DAB90"),
-    (PLANES, "F670456D"),
-    (VIEW, "7E84430B"),
-    (SCENE, "074F9459"),
-    (OCCURRENCE, "CE2913AA"),
-    (OCCURRENCES, "D50DCC35"),
-    (PART_NUMBERS, "B4CDE096"),
-    (ARRANGEMENTS, "60F93DE2"),
-    (SOLIDS, "A2EDAFD4"),
-    (HISTORY, "CD57BC48"),
-    (STATES, "40DCC3F4"),
-    (STATES_LEFT, "E55D0457"),
-    (FINAL, "74CA4562"),
-    (CONTEXT, "C3423E04"),
-    (OWNED, "3A6D1E62"),
-    (ORDERED, "B65B5682"),
-    (NEEDS, "B13113CC"),
-    (IDENTITIES, "5D89B935"),
-    (ORIGIN, "5D15E992"),
-    (ORIGIN_TIME, "6CCF41D5"),
-    (TIMELINE, "2F4C1849"),
-    (POINT, "0E18EEF2"),
-    (PLACES, "549FBB80"),
-];
-
-/// Checks that a design has the records under their numbers
-pub fn check(segment: &Segment) -> Result<()> {
-    for (id, kind) in KINDS {
-        let found = renumber::group(&segment.type_of(segment.get(id)?).guid);
-        ensure!(found == kind, "record {id} is a {found} and not a {kind}");
-    }
-    Ok(())
+/// The tables with the steps of a component
+#[derive(Clone, Copy, Debug)]
+pub struct Tables {
+    /// The table of places and counters, which leads to the other ones
+    pub context: u64,
+    /// The records of all steps
+    pub owned: u64,
+    /// These records, each after those that it needs
+    pub ordered: u64,
+    /// Which record needs which
+    pub needs: u64,
+    /// The lasting numbers of the steps
+    pub identities: u64,
+    /// The steps in their order
+    pub timeline: u64,
 }
 
-/// The last of the numbers that belong to the component and its lists
-const LAST: u64 = PLACES;
+impl Tables {
+    /// Finds the tables of a component
+    pub fn of(design: &Design, component: u64) -> Result<Self> {
+        let context = design.read(component)?.link("context")?;
+        let own = design.read(context)?;
+        Ok(Self {
+            context,
+            owned: own.link("owned")?,
+            ordered: own.link("ordered")?,
+            needs: own.link("needs")?,
+            identities: own.link("identities")?,
+            timeline: own.link("timeline")?,
+        })
+    }
+}
 
-/// The views of the solid that a design starts with
-const VIEWS: [u64; 5] = [187, 188, 189, 190, 192];
+/// The component of the whole design, which alone says how the design numbers its parts
+pub fn root(design: &Design) -> Result<u64> {
+    let numbers = design.only("part-numbers")?;
+    design.read(numbers)?.link("component")
+}
+
+/// The records of a design with one component that others lead to
+#[derive(Clone, Copy, Debug)]
+pub struct Host {
+    /// The component
+    pub component: u64,
+    /// The list of all components
+    pub components: u64,
+    /// The occurrences in the component
+    pub children: u64,
+    /// The occurrence of the component in nothing
+    pub occurrence: u64,
+    /// The list of all occurrences
+    pub occurrences: u64,
+    /// The list of all solids
+    pub solids: u64,
+    /// The relations of joints in the component
+    pub relations: u64,
+    /// The groups of these relations
+    pub relation_groups: u64,
+    /// What it shows beside its solids
+    pub planes: u64,
+    /// Leads to the scene
+    pub view: u64,
+    /// The scene
+    pub scene: u64,
+    /// The origin as a point
+    pub point: u64,
+    /// The origin as a step
+    pub origin: u64,
+    /// Where the component stood after each step
+    pub places: u64,
+    pub tables: Tables,
+}
+
+impl Host {
+    /// Finds the records by their kinds and by the references between them
+    pub fn of(design: &Design) -> Result<Self> {
+        let component = root(design)?;
+        let own = design.read(component)?;
+        let tables = Tables::of(design, component)?;
+
+        let [components, occurrences, scene] =
+            ["components", "occurrences", "scene"].map(|name| design.only(name));
+        let [components, occurrences, scene] = [components?, occurrences?, scene?];
+        ensure!(
+            design.read(components)?.links("list")? == [component],
+            "the design has several components"
+        );
+        let [occurrence, children] = [own.link("occurrence")?, own.link("children")?];
+        ensure!(
+            design.read(occurrences)?.links("list")? == [occurrence]
+                && design.read(children)?.links("list")?.is_empty(),
+            "the design has several occurrences"
+        );
+        let view = own.link("view")?;
+        ensure!(
+            design.read(view)?.links("scene")? == [scene]
+                && design.read(scene)?.link("view")? == view,
+            "the design shows several scenes"
+        );
+
+        let geometry = design.read(own.link("origin-geometry")?)?;
+        let places = design.read(tables.context)?.links("places")?;
+        Ok(Self {
+            component,
+            components,
+            children,
+            occurrence,
+            occurrences,
+            solids: design.only("solids")?,
+            relations: own.link("relations")?,
+            relation_groups: own.link("groups")?,
+            planes: own.link("planes")?,
+            view,
+            scene,
+            point: design.only_of(geometry.links("list")?, "origin-point")?,
+            origin: design.only_of(design.read(tables.owned)?.links("list")?, "origin")?,
+            places: design.only_of(places, "places")?,
+            tables,
+        })
+    }
+}
 
 /// Takes the only solid and all steps out of a design. Only the sizes with these names stay
-pub fn empty(segment: &mut Segment, keep: &BTreeSet<String>) -> Result<()> {
-    check(segment)?;
+pub fn empty(segment: &mut Segment, host: &Host, keep: &BTreeSet<String>) -> Result<()> {
     let own = |p: &Parameter| p.owner.is_none() && keep.contains(&p.name.to_ascii_lowercase());
     let sizes = parameter::all(segment)?;
     let sizes: Vec<_> = sizes.into_iter().filter(|(_, p)| own(p)).collect();
@@ -135,29 +146,9 @@ pub fn empty(segment: &mut Segment, keep: &BTreeSet<String>) -> Result<()> {
         keep.len()
     );
     let kept: BTreeSet<u64> = sizes.iter().map(|size| size.0).collect();
-    let all = segment.records().iter().map(|record| record.id);
-    let gone = all.filter(|id| VIEWS.contains(id) || (*id > LAST && !kept.contains(id)));
-    let gone: BTreeSet<u64> = gone.collect();
 
-    let (id, mut timeline): (_, Timeline) = Table::of(segment)?;
-    timeline.items().clear();
-    timeline.put(segment, id)?;
-    let (id, mut owned): (_, Owned) = Table::of(segment)?;
-    *owned.records() = vec![ORIGIN];
-    owned.put(segment, id)?;
-    let (id, mut ordered): (_, Ordered) = Table::of(segment)?;
-    *ordered.records() = vec![ORIGIN];
-    ordered.put(segment, id)?;
-    let (id, mut needs): (_, Needs) = Table::of(segment)?;
-    needs.take();
-    needs.put(segment, id)?;
-    let (id, mut identities): (_, Identities) = Table::of(segment)?;
-    identities.take();
-    identities.put(segment, id)?;
-    let (id, mut context): (_, Context) = Table::of(segment)?;
-    context.clear()?;
-    context.put(segment, id)?;
-    without_solids(segment)?;
+    without_steps(segment, &host.tables, host.origin)?;
+    without_solids(segment, host)?;
 
     let sizes: Vec<_> = kept.iter().copied().collect();
     let last = u32::try_from(sizes.len())?;
@@ -168,9 +159,85 @@ pub fn empty(segment: &mut Segment, keep: &BTreeSet<String>) -> Result<()> {
     }
     names::replace(segment, &sizes, last)?;
     names::fill(segment)?;
+    let gone = unused(&Design::of(segment)?, host.component)?;
     segment.remove(&gone);
-    ensure_none_named(segment, &gone)?;
-    with_newer_occurrence(segment)
+    Design::of(segment)?.check()?;
+    with_newer_occurrence(segment, host.occurrence)
+}
+
+/// Takes all steps out of the tables of a component. Its origin comes before all of them and stays
+fn without_steps(segment: &mut Segment, tables: &Tables, origin: u64) -> Result<()> {
+    change(segment, tables.timeline, |t: &mut Timeline| {
+        t.items().clear();
+        Ok(())
+    })?;
+    change(segment, tables.owned, |t: &mut Owned| {
+        *t.records() = vec![origin];
+        Ok(())
+    })?;
+    change(segment, tables.ordered, |t: &mut Ordered| {
+        *t.records() = vec![origin];
+        Ok(())
+    })?;
+    change(segment, tables.needs, |t: &mut Needs| {
+        t.take();
+        Ok(())
+    })?;
+    change(segment, tables.identities, |t: &mut Identities| {
+        t.take();
+        Ok(())
+    })?;
+    change(segment, tables.context, Context::clear)
+}
+
+/// Brings the lists of solids and sketches into the form of a component that has none
+fn without_solids(segment: &mut Segment, host: &Host) -> Result<()> {
+    let design = Design::of(segment)?;
+    let own = design.read(host.component)?;
+    let bodies = [own.link("shown")?, own.link("history")?];
+    let sketches = own.link("sketches")?;
+    let workplanes = design.read(own.link("workplanes")?)?;
+    ensure!(
+        workplanes.links("list")?.is_empty(),
+        "a design without steps has workplanes"
+    );
+    let states = bodies.map(|id| design.read(id)?.link("states"));
+    let none = New::List(&[]);
+    for id in bodies {
+        let new = [
+            ("filled", New::Word(0)),
+            ("solids", none),
+            ("tags", New::Reference(None)),
+            ("again", none),
+        ];
+        set(segment, id, &new)?;
+    }
+    for id in states {
+        set(segment, id?, &[("solids", none), ("file", New::Text(""))])?;
+    }
+    let new = [("list", none), ("count", New::Word(0)), ("again", none)];
+    set(segment, sketches, &new)?;
+    set(segment, host.solids, &[("list", none)])
+}
+
+/// The records of a component that nothing leads to from it
+fn unused(design: &Design, component: u64) -> Result<BTreeSet<u64>> {
+    let mut used = BTreeSet::from([component]);
+    let mut left = vec![component];
+    while let Some(id) = left.pop() {
+        for other in design.read(id)?.names() {
+            if design.place(other)? != Place::Design && used.insert(other) {
+                left.push(other);
+            }
+        }
+    }
+    let mut unused = BTreeSet::new();
+    for id in design.ids() {
+        if design.place(id)? != Place::Design && !used.contains(&id) {
+            unused.insert(id);
+        }
+    }
+    Ok(unused)
 }
 
 /// The occurrence of the design, and a type that it extends
@@ -179,86 +246,26 @@ const NEWER_OCCURRENCE: u32 = 11;
 
 /// Occurrences in a design are only known in a newer version than the format library writes. It
 /// says whether there is a place, where the older one says nothing
-fn with_newer_occurrence(segment: &mut Segment) -> Result<()> {
-    segment.set_version(OCCURRENCE_BASE, NEWER_OCCURRENCE)?;
-    let root = segment.get_mut(OCCURRENCE)?;
-    let mut r = Reader::new(&root.body);
-    r.take(4)?;
-    ensure!(r.ascii()? == "rootInstance", "this is not the root");
-    r.take(5)?;
-    ensure!(r.reference()? == Some(COMPONENT), "the root is of nothing");
-    r.take(4 + 5 + 6)?;
-    let at = r.position();
-    r.utf16()?;
-    root.body.insert(at, 1);
-    Ok(())
+fn with_newer_occurrence(segment: &mut Segment, occurrence: u64) -> Result<()> {
+    let own = Design::of(segment)?.read(occurrence)?;
+    let at = own.start("carrier")?;
+    let (body, _) = own.changed(vec![(at..at, vec![1])])?;
+    segment.get_mut(occurrence)?.body = body;
+    segment.set_version(OCCURRENCE_BASE, NEWER_OCCURRENCE)
 }
 
-/// Brings the lists of solids and sketches into the form of a component that has none
-fn without_solids(segment: &mut Segment) -> Result<()> {
-    let mut shown = |id: u64, solids: u64, items: Option<u64>| {
-        let mut out = Writer::default();
-        out.zeros(11 + 4 + 4).u8(1).null().reference(solids).u8(1);
-        match items {
-            Some(items) => out.reference(items).u8(0),
-            None => out.zeros(2),
-        };
-        out.u32(0).reference(COMPONENT);
-        segment.get_mut(id)?.replace(out.0)
-    };
-    shown(SHOWN, FINAL, Some(SHOWN_ITEMS))?;
-    shown(HISTORY, STATES, None)?;
-
-    let mut out = Writer::default();
-    out.zeros(10).reference(STATES_LEFT).u32(0);
-    out.reference(HISTORY).u8(0).u32(0);
-    segment.get_mut(STATES)?.replace(out.0)?;
-    let mut out = Writer::default();
-    out.zeros(10).u32(0).reference(SHOWN).u8(0).u32(0);
-    segment.get_mut(FINAL)?.replace(out.0)?;
-
-    let sketches = segment.get_mut(SKETCHES)?;
-    let mut r = Reader::new(&sketches.body);
-    // the next free number of a curve stays
-    r.take(10 + 4)?;
-    r.ascii()?;
-    r.ascii()?;
-    r.u64()?;
-    let mut out = Writer(sketches.body[..r.position()].to_vec());
-    out.u32(0).u32(0).raw(&[1, 1]).reference(SKETCH_LIST);
-    out.u8(0).u32(0).reference(COMPONENT);
-    sketches.replace(out.0)?;
-
-    let solids = segment.get_mut(SOLIDS)?;
-    solids.replace(list_with(&solids.body, SOLID_LIST, |ids| ids.clear())?)
-}
-
-/// Where the list of all components states how many there are beside the design, and starts
-pub const COMPONENT_COUNT: usize = 4 + 4 + 14 + 2;
-pub const COMPONENT_LIST: usize = COMPONENT_COUNT + 8 + 4 + 14;
-/// Where the list of the occurrences in a component starts
-pub const CHILD_LIST: usize = 26;
-/// Where the list of all occurrences starts
-pub const OCCURRENCE_LIST: usize = 4 + 4 + 22 + 2 + 4 + 22;
-/// Where the lists of relations and of their groups state how many they have, and start
-pub const RELATION_LIST: [usize; 2] = [14, 20];
-pub const GROUP_LIST: [usize; 2] = [10, 15];
-/// Where the list of all solids starts
-pub const SOLID_LIST: usize = 34;
-
-/// Changes a list of references that starts at a place
-pub fn list_with(body: &[u8], at: usize, change: impl FnOnce(&mut Vec<u64>)) -> Result<Vec<u8>> {
-    let mut r = Reader::at(body, at);
-    let ids = (0..r.count(11)?).map(|_| r.reference()?.ok_or_eyre("a list has a gap"));
-    let mut ids = ids.collect::<Result<Vec<_>>>()?;
-    change(&mut ids);
-    let mut out = Writer(body[..at].to_vec());
-    out.count(ids.len())?;
-    for id in ids {
-        out.reference(id);
+/// Adds records to the end of a list. Some lists also state how many they have beside the first
+/// ones of the design
+pub fn lengthen(segment: &mut Segment, id: u64, by: &[u64]) -> Result<()> {
+    let own = Design::of(segment)?.read(id)?;
+    let mut ids = own.links("list")?;
+    ids.extend(by);
+    let mut new = vec![("list", New::List(&ids))];
+    if own.has("count") {
+        let count = own.word("count")? + u32::try_from(by.len())?;
+        new.push(("count", New::Word(count)));
     }
-    out.raw(r.rest());
-    Ok(out.0)
+    set(segment, id, &new)
 }
 
 /// Takes the solids of the only component out of an archive
@@ -271,22 +278,7 @@ pub fn is_solid(name: &str) -> bool {
     name.contains("Breps.BlobParts/") && (name.ends_with(".smb") || name.ends_with(".smbh"))
 }
 
-/// Checks that nothing refers to records that are gone
-pub fn ensure_none_named(segment: &Segment, gone: &BTreeSet<u64>) -> Result<()> {
-    for record in segment.records() {
-        if let Some(id) = named(record, gone) {
-            // flags can look like a reference to one of the first records, which always stay
-            eyre::bail!("record {} still names {id}", record.id);
-        }
-    }
-    Ok(())
-}
-
-fn named(record: &Record, gone: &BTreeSet<u64>) -> Option<u64> {
-    let ids = record.body.windows(11).filter_map(|bytes| {
-        let mut r = Reader::new(bytes);
-        r.reference().ok().flatten()
-    });
-    let mut ids = ids.filter(|id| gone.contains(id));
-    ids.next()
-}
+#[cfg(test)]
+pub mod test_support;
+#[cfg(test)]
+mod tests;
