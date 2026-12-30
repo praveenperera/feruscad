@@ -6,6 +6,7 @@ use super::{
     graph::Graph,
     kernel,
     kernel::Kernel,
+    links::Links,
     package::{self, Draft, Identity, Kind},
     records::{Arena, Foreign, record_head},
     records::{LIST, MAP, Ref, refs},
@@ -145,7 +146,14 @@ fn assemble(
         draft("PmBrowserSegment", "PmBRxSegmentType", "browser", browser),
         draft("PmResultSegment", "PmResultSegmentType", "results", results),
     ];
-    package::write(Kind::Part, identity, name, subject, drafts)
+    package::write(
+        Kind::Part,
+        identity,
+        name,
+        subject,
+        &Links::default(),
+        drafts,
+    )
 }
 
 /// The records that list the states of the solid. The control part also notes for some joins and fillets which edges they

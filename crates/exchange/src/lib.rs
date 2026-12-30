@@ -22,6 +22,9 @@ mod parametric;
 #[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
 mod placed;
 mod plan;
+#[cfg(any(feature = "inventor", feature = "solidworks"))]
+#[path = "solidworks/relationships.rs"]
+mod relationships;
 mod report;
 mod select;
 #[cfg(feature = "inventor")]
@@ -57,11 +60,22 @@ pub use inventor::read::{InventorHistory, InventorParameter, inventor_format, in
 /// require fixed steps below them. Full-round ends and ambiguous multi-loop
 /// first sketches also need fallback. 0 native Autodesk Inventor runs
 #[cfg(feature = "inventor")]
-pub use inventor::{InventorEditability, InventorExport, InventorExportError, export_inventor};
+pub use inventor::{
+    InventorEditability, InventorExport, InventorExportError, export_inventor,
+    export_inventor_assembly, read_inventor_assembly,
+};
 pub use parametric::{
     ParametricEditability, ParametricExport, ParametricExportError, ParametricTarget,
 };
 pub use plan::{Artifact, Plan, Progress, export_parametric};
+/// Editable assemblies for SOLIDWORKS and Inventor with their live mates kept apart from fixed places
+#[cfg(any(feature = "inventor", feature = "solidworks"))]
+pub use relationships::{
+    Anchor, AssemblyExport, AssemblyExportError, AssemblyPart, DrivenPlacement, DrivenValue,
+    FixedPlacement, FixedReason, FunctioningRelationship, NativeMate, ReadAssembly, ReadComponent,
+    ReadGeometry, ReadMate, ReadRule, ReadSide, RelationshipAccount, RelationshipError, Sense,
+    UnsupportedReason, UnsupportedRelationship, ValueLink,
+};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
 pub use select::{Selected, Selection};
 #[cfg(feature = "solidworks")]
@@ -72,8 +86,8 @@ pub use solidworks::read::{
 #[cfg(feature = "solidworks")]
 /// SLDPRT writers for rebuilt parts and placed fixed solids, with offline checks and transfer reports
 pub use solidworks::{
-    SolidworksEditability, SolidworksExport, SolidworksExportError, write_solidworks,
-    write_solidworks_fixed,
+    SolidworksEditability, SolidworksExport, SolidworksExportError, export_solidworks_assembly,
+    read_solidworks_assembly, write_solidworks, write_solidworks_fixed,
 };
 
 /// One host-supplied file, with a logical name only

@@ -192,16 +192,33 @@ impl Face {
         }
     }
 
-    /// The class of the name in the tree and its number in the solid
+    /// The classes of names in the tree with their numbers in the solid
+    const CLASSES: [(&'static str, u32); 6] = [
+        ("moEndFaceSurfIdRep_c", 40),
+        ("moFromSktEntSurfIdRep_c", 74),
+        ("moFromSktEnt3IntSurfIdRep_c", 83),
+        ("moEndFace3IntSurfIdRep_c", 81),
+        ("moFilletSurfIdRep_c", 72),
+        ("moLPatternSurfIdRep_c", 57),
+    ];
+
+    /// The number in the solid for a class of the tree
+    pub(super) fn number(class: &str) -> Option<u32> {
+        let mut classes = Self::CLASSES.iter();
+        classes
+            .find(|(name, _)| *name == class)
+            .map(|(_, number)| *number)
+    }
+
     fn class(self) -> (&'static str, u32) {
-        match self {
-            Self::End(..) => ("moEndFaceSurfIdRep_c", 40),
-            Self::Side(..) => ("moFromSktEntSurfIdRep_c", 74),
-            Self::CutSide(..) => ("moFromSktEnt3IntSurfIdRep_c", 83),
-            Self::CutFloor(_) => ("moEndFace3IntSurfIdRep_c", 81),
-            Self::Blend(..) => ("moFilletSurfIdRep_c", 72),
-            Self::Copied(..) => ("moLPatternSurfIdRep_c", 57),
-        }
+        Self::CLASSES[match self {
+            Self::End(..) => 0,
+            Self::Side(..) => 1,
+            Self::CutSide(..) => 2,
+            Self::CutFloor(_) => 3,
+            Self::Blend(..) => 4,
+            Self::Copied(..) => 5,
+        }]
     }
 
     /// The numbers that tell it from the other faces of its feature
@@ -218,6 +235,15 @@ impl Face {
                 own
             }
         }
+    }
+
+    /// The name as text, which a mate uses
+    pub(super) fn text(self) -> String {
+        let own = self.own().into_iter();
+        // an unset number stands as -1
+        let own = own.map(|number| format!("{},", number as i32));
+        let own: String = own.collect();
+        format!("{},{},{own}", self.class().0, self.maker().id)
     }
 
     /// The integers that name it in the solid, where the tree finds it again
@@ -1091,6 +1117,13 @@ pub fn unit(a: &mut Archive, made: u32, kept: u32) {
     a.zeros(20);
 }
 
+/// The first bytes of a component that a mate refers to
+pub(super) fn unit_lead(a: &mut Archive) {
+    a.open("moUnitComponent_c");
+    a.u16(2);
+    a.zeros(41);
+}
+
 #[derive(Clone, Copy)]
 enum EndCondition {
     Blind,
@@ -1137,6 +1170,18 @@ enum Display {
     Depth,
     Radius,
     Count(u32),
+    /// The angle of a mate, whose value is in radians
+    Angle,
+}
+
+/// Writes the dimension of a distance mate, in metres
+pub(super) fn mate_distance(a: &mut Archive, metres: f64, id: u32) {
+    display(a, Display::Depth, "D1", metres, id);
+}
+
+/// Writes the dimension of an angle mate
+pub(super) fn mate_angle(a: &mut Archive, radians: f64, id: u32) {
+    display(a, Display::Angle, "D1", radians, id);
 }
 
 // only the feature parameters need a display handle, use no style or placement data
@@ -1145,6 +1190,7 @@ fn display(a: &mut Archive, kind: Display, name: &str, metres: f64, id: u32) {
         Display::Depth => "moDisplayDistanceDim_c",
         Display::Radius => "moDisplayRadialDim_c",
         Display::Count(_) => "moDisplayDim_c",
+        Display::Angle => "moDisplayAngularDim_c",
     };
     a.open(display);
     a.zeros(151);
@@ -1174,6 +1220,7 @@ fn dimension(a: &mut Archive, kind: Display, name: &str, metres: f64, id: u32) {
         Display::Depth => ("ParallelPlaneDistanceDim_c", Value::Metres(metres), 262),
         Display::Radius => ("ThreeDRadiusDim_c", Value::Metres(metres), 262),
         Display::Count(count) => ("moNumberDim_c", Value::Count(count), 234),
+        Display::Angle => ("AngleDim_c", Value::Radians(metres), 262),
     };
     let handle = a.open("moFeatureDimHandle_c");
     a.dimensions.insert(id, handle);

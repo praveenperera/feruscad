@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use std::f64::consts::PI;
 use std::fmt;
 
-use eyre::{Result, bail, ensure};
+use eyre::{OptionExt, Result, bail, ensure};
 
 use super::fit::check;
 use super::formula::{Formula, Key, Name};
@@ -519,7 +519,7 @@ impl<T> Part<T> {
         let values = self.values().into_iter();
         let sizes = values.filter_map(|(name, value)| match name {
             Name::Size(id) => Some((id, value)),
-            Name::Parameter(_) => None,
+            Name::Parameter(_) | Name::Gap(_) | Name::Turn(_) => None,
         });
         sizes.collect()
     }
@@ -566,23 +566,13 @@ impl<T> Part<T> {
 impl Part<Size> {
     /// Works out every size and checks that the steps can be built
     pub fn solve(&self) -> Result<Solved> {
-        let values: BTreeMap<_, _> = self.values().into_iter().collect();
-        ensure!(
-            values.len() == self.values().len(),
-            "two parameters have the same name"
-        );
-        let mut known = BTreeMap::new();
-        let mut equations = Vec::new();
+        let relations = Relations::solve(&self.values())?;
         let part = self.try_map(|name, _| {
-            let value = value(&name, &values, &mut known, &mut Vec::new(), &mut equations)?;
+            let value = relations.value(&name).ok_or_eyre("unsolved size")?;
             Ok::<_, eyre::Report>(Millimetres::new(value))
         })?;
         check(&part)?;
-        Ok(Solved {
-            part,
-            equations,
-            values: known,
-        })
+        Ok(Solved { part, relations })
     }
 }
 
@@ -616,19 +606,52 @@ fn value(
         }
     };
     ensure!(
-        found.is_finite() && (matches!(name, Name::Parameter(_)) || found > 0.0),
+        found.is_finite() && (!matches!(name, Name::Size(_)) || found > 0.0),
         "{name} must be more than zero, and is {found}"
     );
     known.insert(name.clone(), found);
     Ok(found)
 }
 
+/// Named values with the equations that tie them together
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relations {
+    equations: Vec<(Name, Formula)>,
+    values: BTreeMap<Name, f64>,
+}
+
+impl Relations {
+    /// Works out every value, in the order of `sizes`
+    pub(super) fn solve(sizes: &[(Name, &Size)]) -> Result<Self> {
+        let named: BTreeMap<_, _> = sizes.iter().cloned().collect();
+        ensure!(
+            named.len() == sizes.len(),
+            "two parameters have the same name"
+        );
+        let mut values = BTreeMap::new();
+        let mut equations = Vec::new();
+        for (name, _) in sizes {
+            value(name, &named, &mut values, &mut Vec::new(), &mut equations)?;
+        }
+        Ok(Self { equations, values })
+    }
+
+    /// Each equation follows all the equations it reads
+    pub fn equations(&self) -> &[(Name, Formula)] {
+        &self.equations
+    }
+
+    /// The value of a length in millimetres, of an angle in degrees, or of a number
+    pub fn value(&self, name: &Name) -> Option<f64> {
+        self.values.get(name).copied()
+    }
+}
+
 /// A part whose sizes are numbers, whose steps can all be built, and whose equations hold
 #[derive(Debug, Clone, PartialEq)]
 pub struct Solved {
     part: Part<Millimetres>,
-    equations: Vec<(Name, Formula)>,
-    values: BTreeMap<Name, f64>,
+    relations: Relations,
 }
 
 impl Solved {
@@ -637,14 +660,19 @@ impl Solved {
         &self.part
     }
 
+    /// The equations and the value of every name
+    pub fn relations(&self) -> &Relations {
+        &self.relations
+    }
+
     /// Each equation follows all the equations it reads
     pub fn equations(&self) -> &[(Name, Formula)] {
-        &self.equations
+        self.relations.equations()
     }
 
     /// The value of a size or a parameter in millimetres
     pub fn value(&self, name: &Name) -> Option<f64> {
-        self.values.get(name).copied()
+        self.relations.value(name)
     }
 
     /// The volume in cubic millimetres, from formulas and not from the saved solid

@@ -31,6 +31,7 @@ const LOCALE: u32 = 0x0409;
 pub fn sets(kind: Kind, identity: Identity, name: &str, subject: &str) -> Vec<(String, Vec<u8>)> {
     let document_type = match kind {
         Kind::Part => "Modeling",
+        Kind::Assembly => "Assembly",
     };
     let set = |id, title, values: &[(u32, Value<'_>)]| (stream_name(id), write(id, title, values));
     vec![

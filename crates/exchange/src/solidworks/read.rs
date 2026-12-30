@@ -4,6 +4,7 @@ mod assembly;
 mod features;
 mod history;
 mod partition;
+pub(super) mod relationships;
 mod storage;
 mod xml;
 

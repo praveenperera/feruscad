@@ -2,6 +2,7 @@
 
 mod assembly;
 mod history;
+pub(super) mod relationships;
 mod segment;
 mod storage;
 

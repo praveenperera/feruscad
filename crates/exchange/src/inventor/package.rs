@@ -8,7 +8,8 @@ use super::{
     bytes::{Id, Writer},
     document::{Container, Item, Segment},
     lineage::Table,
-    links, properties,
+    links::Links,
+    properties,
     records::Drawn,
     rse::{
         Version,
@@ -88,6 +89,8 @@ impl Identity {
 pub enum Kind {
     /// An `.ipt` file
     Part,
+    /// An `.iam` file
+    Assembly,
 }
 
 impl Kind {
@@ -95,6 +98,7 @@ impl Kind {
     pub const fn class(self) -> Id {
         match self {
             Self::Part => Id::hex("90b4294db249d01193c37e0706000000"),
+            Self::Assembly => Id::hex("e1810fe6b349d01193c37e0706000000"),
         }
     }
 }
@@ -134,6 +138,7 @@ pub fn write(
     identity: Identity,
     name: &str,
     subject: &str,
+    links: &Links,
     drafts: Vec<Draft>,
 ) -> Result<Vec<u8>> {
     let mut shared = Shared::default();
@@ -186,7 +191,7 @@ pub fn write(
             "/RSeStorage/RSeDbRevisionInfo".into(),
             revisions.into_bytes(),
         ),
-        stream("/UFRxDoc".into(), links::write(kind, identity)),
+        stream("/UFRxDoc".into(), links.write(kind, identity)),
     ];
     items.extend(
         properties::sets(kind, identity, name, subject)

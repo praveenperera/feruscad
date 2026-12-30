@@ -12,6 +12,10 @@ pub enum Name {
     Parameter(Key),
     /// A size of a step
     Size(SizeId),
+    /// The distance of the mate with this name
+    Gap(String),
+    /// The angle of the mate with this name
+    Turn(String),
 }
 
 impl From<SizeId> for Name {
@@ -32,6 +36,7 @@ impl fmt::Display for Name {
         match self {
             Self::Parameter(key) => key.fmt(f),
             Self::Size(id) => id.fmt(f),
+            Self::Gap(mate) | Self::Turn(mate) => write!(f, "D1@{mate}"),
         }
     }
 }
@@ -67,6 +72,8 @@ pub enum Term {
     Of(Name),
     /// A length in millimetres
     Length(f64),
+    /// An angle in degrees
+    Angle(f64),
     /// A number without a unit, such as a factor
     Number(f64),
 }
@@ -83,6 +90,7 @@ impl fmt::Display for Term {
         match self {
             Self::Of(name) => write!(f, "\"{name}\""),
             Self::Length(length) => write!(f, "{length}mm"),
+            Self::Angle(angle) => write!(f, "{angle}deg"),
             Self::Number(number) => write!(f, "{number}"),
         }
     }
@@ -120,7 +128,9 @@ impl Formula {
     /// The number, if no other value has a part in it
     pub fn number(&self) -> Option<f64> {
         match (&self.first, self.rest.is_empty()) {
-            (Term::Length(number) | Term::Number(number), true) => Some(*number),
+            (Term::Length(number) | Term::Angle(number) | Term::Number(number), true) => {
+                Some(*number)
+            }
             _ => None,
         }
     }
@@ -140,11 +150,11 @@ impl Formula {
         format!("{}{}", self.first, rest.collect::<String>())
     }
 
-    /// The value in millimetres, with the values of other names from `known`
+    /// The value in millimetres or degrees, with the values of other names from `known`
     pub(crate) fn value(&self, mut known: impl FnMut(&Name) -> Result<f64>) -> Result<f64> {
         let mut read = |term: &Term| match term {
             Term::Of(name) => known(name),
-            Term::Length(number) | Term::Number(number) => Ok(*number),
+            Term::Length(number) | Term::Angle(number) | Term::Number(number) => Ok(*number),
         };
         // finished products, and the one that still grows
         let (mut sum, mut product) = (0.0, read(&self.first)?);
