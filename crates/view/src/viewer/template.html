@@ -29,6 +29,7 @@
   --inset: 12px;
   --bar: 38px;
   --cube: 96px;
+  --thumb: 16px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -203,7 +204,7 @@ input[type="range"]::-webkit-slider-runnable-track {
 }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none;
-  width: 16px; height: 16px; border-radius: 50%;
+  width: var(--thumb); height: var(--thumb); border-radius: 50%;
   background: var(--accent); border: 2px solid var(--surface-solid);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
   margin-top: -6px;
@@ -212,7 +213,7 @@ input[type="range"]::-moz-range-track {
   height: 4px; border-radius: 2px; background: var(--track);
 }
 input[type="range"]::-moz-range-thumb {
-  width: 16px; height: 16px; border-radius: 50%;
+  width: var(--thumb); height: var(--thumb); border-radius: 50%;
   background: var(--accent); border: 2px solid var(--surface-solid);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
@@ -297,7 +298,7 @@ select {
 }
 /* a finger needs 44 px for everything it presses */
 @media (max-width: 479px), (pointer: coarse) {
-  :root { --bar: 48px; --cube: 112px; }
+  :root { --bar: 48px; --cube: 112px; --thumb: 24px; }
   .toolbar, .bottom { gap: 6px; }
   .seg { padding: 1px; }
   .bottom .panel { box-shadow: none; }
@@ -315,8 +316,7 @@ select {
   .axis-pills button { min-width: 44px; padding: 0; }
   select { height: 44px; font-size: 16px; }
   input[type="range"] { flex: 1 1 52px; width: 52px; min-width: 52px; height: 44px; }
-  input[type="range"]::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -10px; }
-  input[type="range"]::-moz-range-thumb { width: 24px; height: 24px; }
+  input[type="range"]::-webkit-slider-thumb { margin-top: -10px; }
   .legend { width: 330px; }
   .legend-head { padding: 0 4px 0 12px; min-height: 45px; font-size: 14px; }
   .part-row { min-height: 48px; padding: 2px 4px 2px 8px; }
@@ -343,7 +343,7 @@ select {
 }
 /* a low frame has room for one row above the part and one below it, so the tools wait in a menu */
 @media (max-height: 480px) and (max-width: 479px), (max-height: 480px) and (pointer: coarse) {
-  :root { --inset: 8px; --cube: 88px; }
+  :root { --inset: 8px; --cube: 96px; }
   .toolbar { flex-wrap: nowrap; }
   .top-left { flex: 1 1 0; flex-wrap: nowrap; }
   .top-left:has(#plateBar:not([style*="none"])) { flex-wrap: wrap; }
@@ -366,7 +366,7 @@ select {
   .ctrl-group { flex: 1 0 auto; flex-wrap: nowrap; max-width: none; }
   .play select { max-width: 92px; }
   .cube { bottom: calc(var(--inset) + var(--lift)); }
-  .dims-pill { max-width: calc(100% - var(--cube) - 8px); padding: 0 10px; font-size: 14px; }
+  .dims-pill { max-width: calc(100% - var(--cube) - 1px); padding: 0 9px; font-size: 14px; }
   .legend { max-height: calc(100% - var(--above) - 8px - var(--inset)); }
   .legend-head .list-close { display: block; }
 }
@@ -1786,15 +1786,14 @@ __FCAD_STATE__
     state.dimsOn = !!want.dims;
     glide = null;
     state.moved = false;
-    if (tracks.length) {
-      var number = want.track ? want.track.number - 1 : 0;
-      state.track = number < tracks.length ? number : 0;
-      rewind();
-      if (want.track && number < tracks.length) {
-        state.trackOn = true;
-        state.time = FCAD.lengthOf(tracks[number]) * want.track.percent / 100;
-        updatePlayUI();
-      }
+    // also for a model with nothing to play, as the one before it may have played
+    var number = want.track ? want.track.number - 1 : 0;
+    state.track = number < tracks.length ? number : 0;
+    rewind();
+    if (want.track && number < tracks.length) {
+      state.trackOn = true;
+      state.time = FCAD.lengthOf(tracks[number]) * want.track.percent / 100;
+      updatePlayUI();
     }
     state.isPlayOpen = state.trackOn;
     state.isExploding = false;
@@ -2328,6 +2327,8 @@ __FCAD_STATE__
     return { at: at, use: use, forget: function () { slots.forEach(function (own) { own.key = null; }); } };
   }
 
+  var MOST_PART_MAPS = 6;
+
   // The parts as they are drawn now, each with the map of all parts that do not float above it. So a lifted lid does not put the
   // open box below it in the dark
   function shadedParts(places, clip, radius) {
@@ -2348,15 +2349,22 @@ __FCAD_STATE__
     });
     var solid = shown.filter(function (own) { return !own.part.ghost; });
     var pose = [state.mode, state.plate, state.explode, places ? state.track + ":" + state.time : "", clip || "", up].join("|");
-    var masks = [], floor = Math.min.apply(null, solid.map(function (own) { return own.box[height]; }));
+    var floor = Math.min.apply(null, solid.map(function (own) { return own.box[height]; }));
+    var maskOf = function (parts) { return parts.map(function (own) { return own.index; }).join(","); };
+    // the first map is the one of all parts, so there is always one to fall back on
+    var masks = [maskOf(solid)];
     var mapUnder = function (level) {
       var below = solid.filter(function (own) { return own.box[height] < level; });
       if (!below.length) return null;
-      var mask = below.map(function (own) { return own.index; }).join(",");
-      // a map for each part of a large machine would cost more than it shows
-      if (masks.indexOf(mask) < 0 && masks.length >= 6) return mapUnder(Infinity);
-      if (masks.indexOf(mask) < 0) masks.push(mask);
-      return relief.at(masks.indexOf(mask), mask + "|" + pose, below, up, radius, clip);
+      var slot = masks.indexOf(maskOf(below));
+      if (slot < 0) {
+        // a map for each part of a large machine would cost more than it shows
+        if (masks.length > MOST_PART_MAPS) {
+          below = solid;
+          slot = 0;
+        } else slot = masks.push(maskOf(below)) - 1;
+      }
+      return relief.at(slot, masks[slot] + "|" + pose, below, up, radius, clip);
     };
     return {
       ground: mapUnder(floor + radius * 0.06),
@@ -2487,7 +2495,7 @@ __FCAD_STATE__
   }
 
   // ---- the cube, whose faces and corners lead to views
-  var HALF = 25;
+  var HALF = 27;
   // the way out of each face, and which ways its name is written
   var FACES = [
     { look: "top", name: "Top", tone: "high", out: [0, 0, 1], along: [1, 0, 0], over: [0, 1, 0] },
@@ -2933,14 +2941,23 @@ __FCAD_STATE__
   } else {
     applyHash();
   }
-  // `swaps` counts the models that came in place of the first one
+  // The middle of the thumb goes to the press, as it does where a browser moves it
+  function slideTo(range, x) {
+    var box = range.getBoundingClientRect(), thumb = parseFloat(getComputedStyle(range).getPropertyValue("--thumb"));
+    var share = Math.max(0, Math.min(1, (x - box.left - thumb / 2) / (box.width - thumb)));
+    range.value = String(Number(range.min) + share * (range.max - range.min));
+    ["input", "change"].forEach(function (type) { range.dispatchEvent(new Event(type, { bubbles: true })); });
+  }
+
   // A page that covers this one until the first press hands that press on to what lies there
   function tap(x, y) {
     var hit = document.elementFromPoint(x, y);
+    if (hit && hit.matches('input[type="range"]')) return slideTo(hit, x);
     if (!hit || !hit.closest("button, .part-row, .cube")) return;
     hit.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
   }
 
+  // `swaps` counts the models that came in place of the first one
   window.fcadViewer = { view: writeView, tap: tap, updateHtml: updateHtml, get swaps() { return swaps; } };
   requestAnimationFrame(frame);
 })();

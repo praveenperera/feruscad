@@ -96,7 +96,7 @@ its own canvas, so nothing flashes and a drag goes on through the swap. **Reset 
 **Full screen** still opens the new page on its own.
 
 On a touch screen a shield over the iframe lets a finger scroll the page. The first press takes the shield away and goes
-on to `window.fcadViewer.tap(x, y)`, which presses the control at that place in the viewer, so no control needs two presses.
+on to `window.fcadViewer.tap(x, y)`, which presses the button, slider or cube at that place in the viewer, so none of them needs two presses.
 
 The iframe loads a page only for another model, or when the open page has no `updateHtml` or returns `false`. Then `app.js`
 reads the view of the old page with `window.fcadViewer.view()` and puts that text in `data-fcad-view` on the iframe, again at the

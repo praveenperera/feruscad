@@ -246,7 +246,7 @@ async function showTools(viewer) {
   if (await menu.isVisible() && await menu.getAttribute("aria-expanded") === "false") await menu.click();
 }
 
-// what a finger presses has at least 44 px each way, and no two of them share a place
+// what a finger presses has at least 44 px each way, and no two of them share a place. The cube counts as one, see assertCubeTargets
 async function assertTouchTargets(label, viewer) {
   const { targets, frame } = await viewer.locator("#app").evaluate((app) => {
     const own = app.ownerDocument, frame = app.getBoundingClientRect();
@@ -276,6 +276,41 @@ async function assertTouchTargets(label, viewer) {
     }
   }
   return targets.map((own) => own.name);
+}
+
+// A face that looks straight at the eye has 44 px each way. A face at an angle is smaller than that, and so are the arrows around a
+// face, which only lead to its neighbors: there a press counts for the nearest one
+async function assertCubeTargets(label, page, viewer) {
+  const cube = viewer.locator("#axesSvg");
+  const look = () => cube.evaluate((el) => JSON.parse(el.ownerDocument.defaultView.fcadViewer.view()).link.match(/view=([a-z]+)/)?.[1] ?? "iso");
+  const press = async (x, y) => {
+    await page.touchscreen.tap(x, y);
+    await page.waitForTimeout(330);
+    return look();
+  };
+  const centers = () => cube.evaluate((el) => {
+    const frame = el.ownerDocument.defaultView.frameElement?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    return [...el.querySelectorAll("[data-look]:not(.turn)")].map((face) => {
+      const box = face.querySelector("path").getBoundingClientRect();
+      return { look: face.dataset.look, x: frame.left + box.left + box.width / 2, y: frame.top + box.top + box.height / 2, width: box.width, height: box.height };
+    }).filter((face) => face.width > 0);
+  });
+  for (const name of ["top", "front", "right"]) {
+    await viewer.locator("#btnReset").evaluate((el) => el.click());
+    await page.waitForTimeout(330);
+    const seen = await centers();
+    assert.deepEqual(seen.map((own) => own.look).sort(), ["front", "right", "top"], label);
+    const own = seen.find((face) => face.look === name);
+    assert.equal(await press(own.x, own.y), name, `${label}: a press in the middle of ${name}`);
+    const [face, ...others] = await centers();
+    assert.deepEqual([face.look, others], [name, []], `${label}: ${name} looks straight at the eye`);
+    assert.ok(face.width >= 44 && face.height >= 44, `${label}: ${name} is only ${face.width.toFixed(1)}x${face.height.toFixed(1)}`);
+    for (const [x, y] of [[-21, 0], [21, 0], [0, -21], [0, 21], [21, 21]]) {
+      assert.equal(await press(face.x + x, face.y + y), name, `${label}: a press ${x}, ${y} px beside the middle of ${name}`);
+    }
+  }
+  await viewer.locator("#btnReset").evaluate((el) => el.click());
+  await page.waitForTimeout(330);
 }
 
 async function until(page, isTrue, arg) {
@@ -4302,7 +4337,112 @@ fn build() -> Result<Design> {
     console.log(`PASS steady viewer ${vp.name}: edits stay in one page and canvas, no slug, no jump, no blink`);
   };
   await verifyViewerControls();
+  // seven parts on top of each other, so each has other parts below it and wants a shadow map of its own
+  const verifyTallStack = async () => {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.on("console", (msg) => {
+      if (/WebGL: |GL_INVALID/.test(msg.text())) errors.push(msg.text());
+    });
+    await page.route("**/demos/drawer-organizer/viewer.html", (route) => {
+      const html = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "viewer.html"), "utf8");
+      const data = html.match(/\n  var DATA = (.*);\n/)[1], scene = JSON.parse(data);
+      const [part] = scene.parts, height = 50;
+      scene.parts = Array.from({ length: 7 }, (_, at) => ({
+        ...part, name: `tray-${at + 1}`, explode: [0, 0, at * 20],
+        assembledMat: part.assembledMat.map((value, i) => (i === 14 ? value + at * height : value)),
+        assembledBounds: part.assembledBounds.map((value, i) => (i % 3 === 2 ? value + at * height : value)),
+      }));
+      scene.assembledBounds = [...part.assembledBounds.slice(0, 5), part.assembledBounds[5] + 6 * height];
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: html.replace(data, () => JSON.stringify(scene)) });
+    });
+    await page.goto(`${origin}/demos/drawer-organizer/viewer.html`);
+    // the cube is the last thing that a frame draws, so it turns only while whole frames go on
+    const cube = () => page.locator("#axesSvg").innerHTML();
+    const drawnAfter = async (what, act) => {
+      const last = await cube();
+      await act();
+      await until(page, (old) => document.getElementById("axesSvg").innerHTML !== old, last).catch((cause) => {
+        throw new Error(`seven stacked parts: no frame after ${what}: ${errors.join("; ")}`, { cause });
+      });
+    };
+    await until(page, () => document.getElementById("axesSvg").childElementCount > 0).catch((cause) => {
+      throw new Error(`seven stacked parts: no first frame: ${errors.join("; ")}`, { cause });
+    });
+    assert.equal(await page.locator("#overallDims").textContent(), "140 × 100 × 340 mm");
+    await drawnAfter("a turn", () => page.locator('#axesSvg [data-look="front"]').click());
+    await page.locator("#btnExplode").click();
+    assert.equal(await page.locator("#explodeVal").textContent(), "60%");
+    await drawnAfter("Explode", () => page.locator("#btnReset").click());
+    await page.locator("#btnCut").click();
+    await drawnAfter("a cut", () => page.locator('#axesSvg [data-look="top"]:not(.turn)').click());
+    assert.deepEqual(errors, [], `seven stacked parts: ${errors.join("; ")}`);
+    await page.close();
+    console.log("PASS seven stacked parts: every frame draws, also exploded and cut");
+  };
+
+  // a model that no longer says what can be played, while somebody plays it
+  const verifyLostTracks = async (how) => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.on("console", (msg) => {
+      if (/WebGL: |GL_INVALID/.test(msg.text())) errors.push(msg.text());
+    });
+    const label = (what) => `playback gone after ${how}: ${what}`;
+    await page.goto(`${origin}/`, { waitUntil: "load" });
+    await page.click("#d-phone-stand");
+    const viewer = page.frameLocator("#demo-view");
+    await until(page, () => document.getElementById("demo-view").contentDocument?.getElementById("overallDims")?.textContent === "76 × 118 × 96.4 mm");
+    await viewer.locator("#btnMotion").click();
+    if (how === "a scrub") {
+      await viewer.locator("#playRange").evaluate((el) => {
+        el.value = "300";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    assert.equal(await viewer.locator("#btnPlay").textContent(), how === "a scrub" ? "Play" : "Pause");
+    const swaps = await page.evaluate(() => document.getElementById("demo-view").contentWindow.fcadViewer.swaps);
+    await page.click("#code-tab");
+    const run = async (source, isDone) => {
+      await page.locator("#demo-editor").evaluate((el, text) => {
+        el.value = text;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }, source);
+      await page.click("#playground-run");
+      await until(page, isDone).catch((cause) => { throw new Error(label(errors.join("; ")), { cause }); });
+    };
+    const example = await page.locator("#demo-editor").inputValue();
+    const start = example.indexOf("    let axis = axis("), end = example.indexOf("    design(parts:");
+    assert.ok(start > 0 && end > start, "the example must say what can be played");
+    const still = example.slice(0, start) + example.slice(end).replace(/, requirements: \[.*?\]\)/, ")");
+    assert.ok(!still.includes("requirements:"));
+    await run(still, () => document.getElementById("playground-status").dataset.state === "ready" &&
+      document.getElementById("demo-view").contentDocument.getElementById("btnMotion").style.display === "none");
+    assert.ok(await page.evaluate(() => document.getElementById("demo-view").contentWindow.fcadViewer.swaps) > swaps, label("the model must change in place"));
+    assert.equal(await viewer.locator("#playGroup").isVisible(), false, label("nothing is left to play"));
+    assert.equal(await viewer.locator("#overallDims").textContent(), "76 × 118 × 96.4 mm");
+    const cube = () => viewer.locator("#axesSvg").innerHTML();
+    const last = await cube();
+    await viewer.locator('#axesSvg [data-look="front"]').click();
+    await until(page, (old) => document.getElementById("demo-view").contentDocument.getElementById("axesSvg").innerHTML !== old, last);
+    const link = () => page.evaluate(() => JSON.parse(document.getElementById("demo-view").contentWindow.fcadViewer.view()).link);
+    assert.equal(await link(), "#view=front", label("the link must not name a motion"));
+
+    await run(example, () => document.getElementById("demo-view").contentDocument.getElementById("btnMotion").style.display === "");
+    await viewer.locator("#btnMotion").click();
+    assert.equal(await viewer.locator("#btnPlay").textContent(), "Pause", label("a motion that comes back plays"));
+    assert.deepEqual(errors, [], label(errors.join("; ")));
+    await page.close();
+    console.log(`PASS ${label("the viewer goes on without it")}`);
+  };
+
   await Promise.all([VIEWPORTS[0], SHORT_IPHONE_VIEWPORTS[0]].map(verifyNoJank));
+  await verifyTallStack();
+  if (existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"))) await Promise.all(["a scrub", "Play"].map(verifyLostTracks));
 
   // A thumb on the viewer inside of a page, whose first press also has to work, and then on the whole screen
   const verifyThumbs = async (vp) => {
@@ -4348,6 +4488,7 @@ fn build() -> Result<Design> {
     await tapAt("#btnCut");
     await tapAt('#axesSvg [data-look="top"] text');
     await linkHas("view=top");
+    await assertCubeTargets(label("cube in the page"), page, viewer);
     for (const id of ["demo-open", "demo-3mf", "demo-get"]) {
       const box = await page.locator(`#${id}`).boundingBox();
       assert.ok(box.height >= 43.9 && box.width >= 43.9, label(`#${id} is only ${box.width}x${box.height}`));
@@ -4366,6 +4507,7 @@ fn build() -> Result<Design> {
     await page.locator("#btnCut").tap();
     await assertTouchTargets(label("cut and exploded on the whole screen"), page);
     assert.equal(await whole(), first, label("a press on a control must not turn the model"));
+    await assertCubeTargets(label("cube on the whole screen"), page, page);
 
     // the tools show the same viewer below their own title
     if (existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"))) {
@@ -4377,10 +4519,24 @@ fn build() -> Result<Design> {
         await showTools(own);
         await assertTouchTargets(label(tool), own);
       }
+      // the box opens exploded, so its slider is in sight below the shield
+      const box = page.frameLocator("#model-view"), cover = page.locator(".shield");
+      const slider = box.locator("#explodeRange");
+      await page.click("#model-tab");
+      await page.locator("#model-view").evaluate((el) => el.scrollIntoView({ block: "center" }));
+      for (const [share, told] of [[0.25, 25], [1, 100], [0, 0]]) {
+        await cover.evaluate((el) => { el.hidden = false; });
+        const place = await slider.boundingBox();
+        await page.touchscreen.tap(place.x + 12 + share * (place.width - 24), place.y + place.height / 2);
+        await cover.waitFor({ state: "hidden" });
+        const value = Number(await slider.inputValue());
+        assert.ok(Math.abs(value - told) <= 2, label(`the first press on the slider at ${told}% gave ${value}%`));
+        assert.equal(await box.locator("#explodeVal").textContent(), `${value}%`);
+      }
     }
     assert.deepEqual(errors, [], label(errors.join("; ")));
     await context.close();
-    console.log(`PASS ${label("44 px touch targets in the page, on the whole screen and in the tools")}`);
+    console.log(`PASS ${label("44 px controls and head-on cube faces in the page and on the whole screen, 44 px controls in the tools, and a slider that follows the first press")}`);
   };
   await Promise.all([...SHORT_IPHONE_VIEWPORTS, VIEWPORTS.find((vp) => vp.hasTouch)].map(verifyThumbs));
 
