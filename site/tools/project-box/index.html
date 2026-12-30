@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Electronics project box generator for 3D printing · FerusCAD</title>
-<meta name="description" content="Enter your circuit board size and mounting holes. Get a 3D printable project box with standoffs and a matching lid, as .3mf and editable .fcad.">
+<meta name="description" content="Enter your circuit board size and mounting holes. Get a 3D printable project box with standoffs, port openings and a matching lid, as .3mf, .step and editable .fcad.">
 <link rel="canonical" href="https://feruscad.com/tools/project-box/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="FerusCAD">
@@ -61,7 +61,7 @@
     <div>
       <div class="gen-intro">
         <h1>Electronics project box<span>.</span></h1>
-        <p>Enter your board size and mounting holes. The box gets standoffs in the right places, a cable notch and a lid that fits.</p>
+        <p>Enter your board size and mounting holes. The box gets standoffs in the right places, openings for your ports and a lid that fits.</p>
       </div>
     </div>
 
@@ -71,8 +71,8 @@
           <div class="gen-label">
             <span id="presets-label" class="gen-name">Start from</span>
             <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
-              <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
-              <label><input type="radio" name="unit" value="in"><span>in</span></label>
+              <label><input type="radio" name="unit" value="mm" data-choice><span>mm</span></label>
+              <label><input type="radio" name="unit" value="in" data-choice><span>in</span></label>
             </div>
           </div>
           <div id="presets" class="gen-strip" role="group" aria-labelledby="presets-label"></div>
@@ -80,49 +80,84 @@
         </div>
         <fieldset class="gen-group" aria-labelledby="board-label">
           <div class="gen-label"><span id="board-label" class="gen-name">Board</span></div>
-          <div class="gen-fields two">
+          <div class="gen-fields three">
             <label class="gen-field" for="boardLength"><span>Length (X)</span><span class="gen-unit"><input id="boardLength" data-length="boardLength" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
             <label class="gen-field" for="boardWidth"><span>Width (Y)</span><span class="gen-unit"><input id="boardWidth" data-length="boardWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="gen-field" for="headroom"><span>Component height</span><span class="gen-unit"><input id="headroom" data-length="headroom" type="text" inputmode="decimal" aria-describedby="headroom-note"><i data-unit>mm</i></span></label>
-            <label class="gen-field" for="clearance"><span>Clearance per side</span><span class="gen-unit"><input id="clearance" data-length="clearance" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="boardThickness"><span>Thickness</span><span class="gen-unit"><input id="boardThickness" data-length="boardThickness" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
           </div>
+          <div class="gen-fields two">
+            <label class="gen-field" for="headroom"><span>Component height</span><span class="gen-unit"><input id="headroom" data-length="headroom" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="clearance"><span>Side clearance</span><span class="gen-unit"><input id="clearance" data-length="clearance" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+          </div>
+          <p id="clearance-note" class="gen-note"></p>
           <p id="headroom-note" class="gen-note">Component height is from the underside of the board to the top of the tallest part.</p>
         </fieldset>
       </div>
 
       <div class="gen-card pb-card pb-parts">
-        <fieldset class="gen-group" aria-labelledby="standoffs-label">
-          <div class="gen-label"><span id="standoffs-label" class="gen-name">Standoffs</span><label class="gen-switch"><input type="checkbox" id="hasStandoffs" data-flag="hasStandoffs" aria-label="Include standoffs"><span></span></label></div>
-          <div class="pb-part" data-shown-by="hasStandoffs">
-            <div class="gen-fields three">
-              <label class="gen-field" for="holeX"><span>Spacing X</span><span class="gen-unit"><input id="holeX" data-length="holeX" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-              <label class="gen-field" for="holeY"><span>Spacing Y</span><span class="gen-unit"><input id="holeY" data-length="holeY" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-              <label class="gen-field" for="standoff"><span>Height</span><span class="gen-unit"><input id="standoff" data-length="standoff" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+        <fieldset class="gen-group" aria-labelledby="mount-label">
+          <div class="gen-label"><span id="mount-label" class="gen-name">Board mount</span><label class="gen-switch"><input type="checkbox" id="hasMount" data-flag="hasMount" aria-label="Include a board mount"><span></span></label></div>
+          <div class="pb-part" data-shown-by="hasMount">
+            <div class="gen-segments" id="mounts" role="radiogroup" aria-labelledby="mount-label"></div>
+            <div class="gen-fields two" data-shown-by="hasHoles">
+              <label class="gen-field" for="holeX"><span>Hole spacing X</span><span class="gen-unit"><input id="holeX" data-length="holeX" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+              <label class="gen-field" for="holeY"><span>Hole spacing Y</span><span class="gen-unit"><input id="holeY" data-length="holeY" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
             </div>
-            <div class="gen-group">
+            <div class="gen-group" data-shown-by="hasOffset">
+              <div class="gen-fields two">
+                <label class="gen-field" for="offsetX"><span>Offset X</span><span class="gen-unit"><input id="offsetX" data-length="offsetX" type="text"><i data-unit>mm</i></span></label>
+                <label class="gen-field" for="offsetY"><span>Offset Y</span><span class="gen-unit"><input id="offsetY" data-length="offsetY" type="text"><i data-unit>mm</i></span></label>
+              </div>
+              <p class="gen-note">From the middle of the board to the middle of the four holes. A Raspberry Pi 4 or 5 is 85 × 56 mm with 58 × 49 mm spacing and an X offset of -10 mm.</p>
+            </div>
+            <div class="gen-fields two">
+              <label class="gen-field" for="mountHeight"><span>Height off the floor</span><span class="gen-unit"><input id="mountHeight" data-length="mountHeight" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+              <div class="pb-cell" data-shown-by="hasSupports"><label class="gen-field" for="grip"><span>Corner grip</span><span class="gen-unit"><input id="grip" data-length="grip" type="text" inputmode="decimal"><i data-unit>mm</i></span></label></div>
+            </div>
+            <p class="gen-note" data-shown-by="hasSupports">Ledges carry the corners of the board, and the lid holds them down. Keep parts and header pins out of the corner grip, above and below the board.</p>
+            <div class="gen-group" data-shown-by="hasHoles">
               <span class="gen-field-name" id="screw-label">Screw</span>
               <div class="gen-segments" id="screws" role="radiogroup" aria-labelledby="screw-label" aria-describedby="screw-note"></div>
-              <div id="custom-screw" class="gen-fields three" hidden>
+              <div class="gen-fields three" data-shown-by="hasCustomScrew">
                 <label class="gen-field" for="screw"><span>Screw diameter</span><span class="gen-unit"><input id="screw" data-length="screw" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
               </div>
               <p id="screw-note" class="gen-note"></p>
             </div>
-            <p class="gen-note">Holes must be centered on the board. Raspberry Pi 4 and 5 will not line up.</p>
           </div>
-          <p class="gen-note" data-hidden-by="hasStandoffs">The board rests on the floor. Add any foam or tape to the component height.</p>
+          <p class="gen-note" data-hidden-by="hasMount">The board rests on the floor. Add any foam or tape to the component height.</p>
         </fieldset>
 
-        <fieldset class="gen-group" aria-labelledby="notch-label">
-          <div class="gen-label"><span id="notch-label" class="gen-name">Cable notch</span><label class="gen-switch"><input type="checkbox" id="hasNotch" data-flag="hasNotch" aria-label="Include a cable notch"><span></span></label></div>
-          <div class="pb-part" data-shown-by="hasNotch">
-            <div class="gen-fields three">
-              <label class="gen-field" for="notchWidth"><span>Width</span><span class="gen-unit"><input id="notchWidth" data-length="notchWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-              <label class="gen-field" for="notchDepth"><span>Depth</span><span class="gen-unit"><input id="notchDepth" data-length="notchDepth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-              <label class="gen-field" for="notchAt"><span>Position</span><span class="gen-unit"><input id="notchAt" data-length="notchAt" type="text"><i data-unit>mm</i></span></label>
-            </div>
-            <p id="notch-note" class="gen-note"></p>
-          </div>
+        <fieldset class="gen-group" aria-labelledby="openings-label">
+          <div class="gen-label"><span id="openings-label" class="gen-name">Wall openings</span><button type="button" id="add-opening" class="wb-btn wb-reset">Add opening</button></div>
+          <ol id="openings" class="pb-openings"></ol>
+          <p class="gen-note" data-hidden-by="hasOpenings">The walls are closed, so no cable can get in or out.</p>
         </fieldset>
+      </div>
+
+      <div class="gen-row">
+        <div class="gen-choice">
+          <span id="lid-label" class="gen-name">Lid</span>
+          <div id="lids" class="gen-segments" role="radiogroup" aria-labelledby="lid-label"></div>
+        </div>
+        <p class="gen-note pb-extra" data-hidden-by="hasLidScrews">The lid lifts off by hand. Use screws if the box will be moved around.</p>
+        <div class="pb-part pb-extra" data-shown-by="hasLidScrews">
+          <div class="gen-fields two">
+            <div class="gen-field"><span id="lid-screw-label">Screw</span><div id="lid-screws" class="gen-segments" role="radiogroup" aria-labelledby="lid-screw-label"></div></div>
+            <div class="gen-field"><span id="lid-thread-label">Thread</span><div id="lid-threads" class="gen-segments" role="radiogroup" aria-labelledby="lid-thread-label"></div></div>
+          </div>
+          <p id="lid-note" class="gen-note"></p>
+        </div>
+      </div>
+
+      <div class="gen-row">
+        <div class="gen-choice">
+          <span id="tabs-label" class="gen-name">Mounting tabs</span>
+          <div id="tab-counts" class="gen-segments" role="radiogroup" aria-labelledby="tabs-label"></div>
+        </div>
+        <div class="pb-part pb-extra" data-shown-by="hasTabs">
+          <div class="gen-field"><span id="tab-screw-label">Screw</span><div id="tab-screws" class="gen-segments" role="radiogroup" aria-labelledby="tab-screw-label"></div></div>
+          <p id="tabs-note" class="gen-note"></p>
+        </div>
       </div>
 
       <div class="gen-row gen-choice">
@@ -131,7 +166,7 @@
       </div>
 
       <details id="more" class="gen-more gen-row is-late">
-        <summary>Box and lid <small id="more-line"></small></summary>
+        <summary>Walls and lid fit <small id="more-line"></small></summary>
         <div class="gen-more-body pb-part">
           <div class="gen-fields three">
             <label class="gen-field" for="wall"><span>Wall thickness</span><span class="gen-unit"><input id="wall" data-length="wall" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
@@ -156,8 +191,8 @@
 
 My request (replace this with your own):
 - The board is 85 × 56 mm, with mounting holes 75 × 46 mm apart, center to center.
-- Add a 10 × 4 mm opening for a USB-C plug in the left wall, level with the top of the board.
-- Add two mounting tabs on the outside, each with a hole for an M4 screw.
+- Add a 24 × 12 mm window in the lid for a small display.
+- Engrave "Sensor 1" on the front wall.
 - My printer bed is 256 × 256 mm.
 
 Steps:
@@ -177,7 +212,8 @@ It is a box with a lid for a 70 × 50 mm board, with standoffs, a cable notch an
       </div>
       <div class="actions gen-downloads">
         <a id="get-3mf" class="button primary" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
-        <a id="get-fcad" class="button" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .fcad<small>editable source</small></span></a>
+        <a id="get-step" class="button" role="link" aria-label="Download .step for CAD" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>.step<small>for CAD</small></span></a>
+        <a id="get-fcad" class="button" role="link" aria-label="Download .fcad editable source" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>.fcad<small>editable source</small></span></a>
       </div>
       <div class="gen-issues" aria-live="polite">
         <ul id="fit-problems" class="check-issues" hidden></ul>
@@ -203,8 +239,9 @@ It is a box with a lid for a 70 × 50 mm board, with standoffs, a cable notch an
           <ul class="dia-legend" aria-label="Colors">
             <li data-key="board">Board</li>
             <li data-key="components">Component space</li>
-            <li data-key="standoff" data-shown-by="hasStandoffs">Standoffs</li>
-            <li data-key="notch" data-shown-by="hasNotch">Cable notch, front wall</li>
+            <li data-key="standoff" data-shown-by="hasMount" id="mount-key">Standoffs</li>
+            <li data-key="opening" data-shown-by="hasOpenings">Openings</li>
+            <li data-key="box">Box</li>
             <li data-key="lid">Lid</li>
           </ul>
         </div>
@@ -233,9 +270,9 @@ It is a box with a lid for a 70 × 50 mm board, with standoffs, a cable notch an
   <section class="gen-guide" aria-labelledby="guide-heading">
     <h2 id="guide-heading">Before you print</h2>
     <div class="gen-guide-grid">
-      <div><h3>Measure</h3><p>Measure hole spacing from center to center. Side clearance must be larger than any connector that sticks out past the edge of the board.</p></div>
-      <div><h3>Print</h3><p>The box prints floor down and the lid prints flat side down, both without supports. The lid has no latch or screws, so choose the snug fit if the box will be moved around. Use PETG or ABS if the electronics run warm.</p></div>
-      <div><h3>Edit</h3><p>The <code>.fcad</code> file has every size as a named input. Change it with the <a href="../../#install">FerusCAD command line</a> or your coding agent.</p></div>
+      <div><h3>Measure</h3><p>Measure hole spacing from center to center. Side clearance must be larger than any connector that sticks out past the edge of the board. Size each opening for the whole plug, not only its metal end.</p></div>
+      <div><h3>Print</h3><p>The box prints floor down and the lid prints flat side down. The page says so if an opening needs supports. Use PETG or ABS if the electronics run warm.</p></div>
+      <div><h3>Edit</h3><p>The <code>.step</code> file opens in other CAD programs with the box and lid as two solids. The <code>.fcad</code> file has every size as a named input. Change it with the <a href="../../#install">FerusCAD command line</a> or your coding agent.</p></div>
     </div>
   </section>
 </main>

@@ -22,16 +22,16 @@ input hole_y: Length = 42mm in 6mm..=196mm
 input screw: Length = 2.5mm in 1.6mm..=4mm
 
 /// Height of the standoffs above the floor
-input standoff: Length = 4mm in 2mm..=20mm
+input mount_height: Length = 4mm in 2mm..=20mm
 
-/// Width of the cable notch in the front wall
-input notch_width: Length = 10mm in 4mm..=60mm
+/// Width of opening 1, a notch in the rim in the front wall
+input opening_1_width: Length = 10mm in 4mm..=60mm
 
-/// Depth of the cable notch below the rim
-input notch_depth: Length = 8mm in 3mm..=100mm
+/// Depth below the rim of opening 1, a notch in the rim in the front wall
+input opening_1_depth: Length = 8mm in 3mm..=100mm
 
-/// Distance of the cable notch from the middle of the front wall
-input notch_at: Length = 0mm in -100mm..=100mm
+/// Distance from the middle of the wall to the middle of opening 1, a notch in the rim in the front wall
+input opening_1_at: Length = 0mm in -100mm..=100mm
 
 /// Thickness of the walls, the floor and the lid
 input wall: Length = 2.4mm in 1.6mm..=4mm
@@ -49,7 +49,10 @@ let room_x = board_length + 2 * clearance
 let room_y = board_width + 2 * clearance
 let width = room_x + 2 * wall
 let depth = room_y + 2 * wall
-let height = wall + standoff + headroom + lip
+let height = wall + mount_height + headroom + lip
+
+/// Room for rounding, for sizes that just fit
+let slack = 0.001mm
 
 /// Radius of the upright inner edges
 let inner_corner = max(corner - wall, 0.5mm)
@@ -64,70 +67,62 @@ let post = screw / 2 + 2mm
 let pilot = 0.84 * screw
 
 fn build() -> Result<Design> {
-    require max(width, depth) <= 256mm, "the box is larger than the printer bed"
-    require clearance >= 0.3 * inner_corner + 0.3mm, "the board touches the rounded inside corners"
+    require max(width, depth) <= 256mm + slack, "the box is larger than the printer bed"
+    require clearance >= 0.3 * inner_corner + 0.3mm - slack, "the board touches the rounded inside corners"
     let (beside_x, beside_y) = ((room_x - hole_x) / 2, (room_y - hole_y) / 2)
     let into_corner = hypot(max(inner_corner - beside_x, 0mm), max(inner_corner - beside_y, 0mm))
-    require hole_x + pilot + 1mm <= board_length, "the mounting holes are too far apart along x"
-    require hole_y + pilot + 1mm <= board_width, "the mounting holes are too far apart along y"
-    require min(hole_x, hole_y) >= 2 * post + 0.5mm, "the standoffs touch each other"
-    require min(beside_x, beside_y) >= post + 0.5mm, "the standoffs touch the walls"
-    require into_corner + post + 0.5mm <= max(inner_corner, post + 0.5mm), "the standoffs touch the rounded inside corners"
-    require abs(notch_at) + notch_width / 2 <= width / 2 - max(corner, wall + lip_wall) - 1mm, "the notch runs into a corner"
-    require notch_depth <= height - wall - 1mm, "the notch reaches the floor"
+    require hole_x + pilot + 1mm <= board_length + slack, "the mounting holes are too far apart along x"
+    require hole_y + pilot + 1mm <= board_width + slack, "the mounting holes are too far apart along y"
+    require min(hole_x, hole_y) >= 2 * post + 0.5mm - slack, "the standoffs touch each other"
+    require min(beside_x, beside_y) >= post + 0.5mm - slack, "the standoffs touch the walls"
+    require into_corner + post + 0.5mm <= max(inner_corner, post + 0.5mm) + slack, "the standoffs touch the rounded inside corners"
+    // what stands at both ends of a wall, seen from outside
+    let wall_end = max(corner, wall + lip_wall)
+    require abs(opening_1_at) + opening_1_width / 2 <= width / 2 - wall_end - 1mm + slack, "opening 1 runs into a corner, a post or a support"
+    require height - opening_1_depth >= wall + 1mm - slack, "opening 1 reaches the floor"
 
     let outline = rounded_rectangle(width, height: depth, radius: corner)?
     let room = rounded_rectangle(width: room_x, height: room_y, radius: inner_corner)?
+    // a bevel around the bottom. The other end of the beveled block lies above the rim
     let shell = outline.extrude(height)?
-        .chamfer(edges().beside(faces().facing(-Z)), size: 0.8mm)?
+        .common(outline.extrude_beveled(height + 2mm, bevel: 0.8mm)?)?
         .cut(room.extrude(height, on: level(wall)?)?)?
 
     // the standoffs start inside the floor, so they become one piece with it
     let (x, y) = (hole_x / 2, hole_y / 2)
     let posts = for at in [(-x, -y), (x, -y), (-x, y), (x, y)] {
         let hole = circle(radius: printer.hole(pilot) / 2, at)?
-        circle(radius: post, at)?.with_holes([hole])?.extrude(wall / 2 + standoff, on: level(wall / 2)?)?
+        circle(radius: post, at)?.with_holes([hole])?.extrude(wall / 2 + mount_height, on: level(wall / 2)?)?
     }
     let shell = shell.join_all(posts)?
 
-    // a U-shaped cable notch in the front wall, open at the rim
-    let opening = rounded_rectangle(width: notch_width, height: 2 * notch_depth, radius: 2mm, at: (notch_at, height))?
-    let front = FRONT.moved((0mm, wall + 1mm - depth / 2, 0mm))?
-    let shell = shell.cut(opening.extrude(wall + 2mm, on: front)?)?
+    // the openings. A notch is open at the rim
+    let shell = shell.cut_all([
+        through_front(rounded_rectangle(width: opening_1_width, height: 2 * opening_1_depth, radius: 2mm, at: (opening_1_at, height))?)?,
+    ])?
 
     // the lip is smaller than the inside of the box by the gap of the chosen fit
     let gap = printer.gap(fit)
-    let (lip_x, lip_y) = (room_x - 2 * gap, room_y - 2 * gap)
-    let lip_corner = max(inner_corner - gap, 0.2mm)
-    let inside = rounded_rectangle(
-        width: lip_x - 2 * lip_wall,
-        height: lip_y - 2 * lip_wall,
-        radius: max(lip_corner - lip_wall, 0.5mm),
-    )?
-    let ring = rounded_rectangle(width: lip_x, height: lip_y, radius: lip_corner)?
-        .with_holes([inside])?
-        .extrude(lip + wall / 2, on: level(height - lip)?)?
+    let lip_outline = room.offset(-gap)?
+    let ring = lip_outline.cut(room.offset(-gap - lip_wall)?)?.extrude(lip + wall / 2, on: level(height - lip)?)?
 
-    // the lip stops on both sides of the notch
-    let gap_in_lip = box(
-        width: notch_width + 1mm,
-        depth: 2 * (gap + lip_wall + 1mm),
-        height: 2 * height,
-        center: (notch_at, -room_y / 2, height),
-    )?
-    let ring = ring.cut(gap_in_lip)?
+    // the lip stops on both sides of a notch
+    let ring = ring.cut_all([
+        box(width: opening_1_width + 1mm, depth: 2 * (gap + lip_wall + 1mm), height: 2 * height, center: (opening_1_at, -room_y / 2, height))?,
+    ])?
 
     let lid = outline.extrude(wall, on: level(height)?)?
-        .chamfer(edges().beside(faces().facing(Z)), size: 0.8mm)?
+        .common(outline.extrude_beveled(wall + 2mm, bevel: 0.8mm, on: level(height - 2mm)?)?)?
         .join(ring)?
 
+    let lip_x = room_x - 2 * gap
+    let lip_y = room_y - 2 * gap
     // vent slots inside the lip
-    let (vents_x, vents_y) = (lip_x - 2 * lip_wall - 4mm, lip_y - 2 * lip_wall - 4mm)
-    let count = min(floor((vents_x - 2mm) / 5mm) + 1, 12)
+    let count = min(floor((lip_x - 2 * lip_wall - 6mm) / 5mm) + 1, 12)
+    let slot = min(lip_y - 2 * lip_wall - 4mm, 40mm)
     let slots = for i in 0..count {
         let at = ((i - (count - 1) / 2) * 5mm, 0mm)
-        rounded_rectangle(width: 2mm, height: min(vents_y, 40mm), radius: 1mm, at)?
-            .extrude(wall + 2mm, on: level(height - 1mm)?)?
+        rounded_rectangle(width: 2mm, height: slot, radius: 1mm, at)?.extrude(wall + 2mm, on: level(height - 1mm)?)?
     }
     let lid = lid.cut_all(slots)?
 
@@ -143,6 +138,11 @@ fn build() -> Result<Design> {
 
 /// The level plane at a height
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
+
+/// What an outline cuts out of the front wall. It ends before the standoffs, which keep 0.5 mm away
+fn through_front(outline: Loop) -> Result<Solid> {
+    outline.extrude(wall + 1.3mm, on: FRONT.moved((0mm, wall + 0.3mm - depth / 2, 0mm))?)
+}
 
 test "box and lid sizes" {
     holds

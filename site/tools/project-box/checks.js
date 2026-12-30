@@ -1,5 +1,5 @@
-import { BOARD_THICKNESS, longestScrew, notchAboveBoard } from "./box.js";
-import { units } from "./config.js";
+import { longestScrew } from "./box.js";
+import { UNITS_PER_MM, units } from "./config.js";
 
 const EVIDENCE = /\s*\[evidence:[^\]]*\]/g;
 const PARTS = { box: "The box", lid: "The lid", "box+lid": "The box and lid" };
@@ -40,7 +40,7 @@ export function readChecks(summary, plan, { text, size }) {
   const problems = failed.length > 0 ? failed : (summary.errors ?? []).filter(Boolean).map((error) => error.split("\n")[0].replace(/^error(?:\[\w+\])?:\s*/, ""));
   const warnings = lines.filter((line) => line.verdict === "warns").map((line) => inWords(line, plan, text));
 
-  const { standoffs, notch, room, headroom, lip, fit, bed, isSideBySide } = plan;
+  const { mount, openings, posts, tabs, room, board, headroom, lip, fit, bed, isSideBySide } = plan;
   const gap = lines.find((line) => line.kind === "clearance" && line.verdict === "holds");
   const measured = gap && measuredIn(gap.detail);
   const space = `${text(bed)} printer bed`;
@@ -48,9 +48,14 @@ export function readChecks(summary, plan, { text, size }) {
     `Inside: ${size(room.x, room.y, room.z)}`,
     gap && measured !== null && `Lid gap: ${text(fit.gap)} on each side (${fit.id.toLowerCase()} fit), measured ${text(measured)} at the tightest point`,
     `Component height: ${text(headroom)} up to the lid lip, ${text(headroom + lip)} up to the lid`,
-    standoffs && `Standoffs: ${text(2 * standoffs.radius)} across, ${text(standoffs.pilot)} pilot hole for ${screwName(standoffs.screw, text)}, ${text(standoffs.radius - standoffs.pilot / 2)} wall`,
-    standoffs && `Screw length: up to ${text(longestScrew(standoffs.height))} through a ${text(BOARD_THICKNESS)} board`,
-    notch && `Cable notch: ${text(notch.width)} wide, open at the rim, ${notchReach(plan, text)}`,
+    ...(mount.kind === "standoffs" ? [
+      `Standoffs: ${text(2 * mount.radius)} across, ${text(mount.pilot)} pilot hole for ${screwName(mount.screw, text)}, ${text(mount.radius - mount.pilot / 2)} wall`,
+      `Screw length: up to ${text(longestScrew(plan))} through a ${text(board.thickness)} board`,
+    ] : []),
+    mount.kind === "supports" && `Board supports: ${text(mount.grip)} under each corner, held down by the lid`,
+    ...openings.map((own) => `${own.name}: ${openingSize(own, size, text)}, ${own.wall} wall, ${openingReach(own, plan, text)}`),
+    posts && `Lid screws: ${lidScrews(posts)}`,
+    tabs && `Mounting tabs: ${tabs.count} with ${text(tabs.hole)} holes for ${tabs.screw.id} screws`,
     holds("overhang") && holds("mid-air") && "Box and lid print without supports",
     holds("size") && holds("bed") && `Box and lid fit the ${space}, ${isSideBySide ? "side by side" : "one at a time"}`,
     holds("bodies") && holds("closed") && holds("crossing") && "Box and lid are each one solid piece with no open edges",
@@ -65,9 +70,20 @@ export function readChecks(summary, plan, { text, size }) {
 
 export const screwName = (screw, text) => (screw.name ? `an ${screw.name} screw` : `a ${text(screw.size)} screw`);
 
+/** Metric screws come in whole millimeters, whatever unit the page shows */
+export function lidScrews({ screw, isInsert, shortest, longest }) {
+  const lengths = `${Math.ceil(shortest / UNITS_PER_MM)} to ${Math.floor(longest / UNITS_PER_MM)} mm long`;
+  return `four ${screw.id} countersunk screws, ${lengths}, ${isInsert ? "with heat-set inserts" : "that cut their own thread"}`;
+}
+
+export function openingSize({ shape, width, low, high }, size, text) {
+  return shape === "round" ? `${text(width)} round hole` : `${size(width, high - low)} ${shape === "notch" ? "rim notch" : "slot"}`;
+}
+
+const fromBoard = (above, text) => (above === 0 ? "level with the top of the board" : `${text(Math.abs(above))} ${above > 0 ? "above" : "below"} the top of the board`);
+
 /** Tells whether a plug can reach a port on the board */
-export function notchReach(plan, text) {
-  const above = notchAboveBoard(plan);
-  if (above === 0) return "down to the underside of the board";
-  return `down to ${text(Math.abs(above))} ${above > 0 ? "above" : "below"} the underside of the board`;
+export function openingReach({ shape, low, high }, { boardTop }, text) {
+  if (shape === "notch") return `down to ${fromBoard(low - boardTop, text).replace(/^level with /, "")}`;
+  return `from ${fromBoard(low - boardTop, text)} to ${fromBoard(high - boardTop, text)}`;
 }
