@@ -195,6 +195,7 @@ pub enum SurfaceSolid {
         radius: Formula,
         depth: Option<Formula>,
     },
+    Body(Box<super::wave2e::Wave2EBody>),
 }
 
 impl SurfaceSolid {
@@ -243,8 +244,10 @@ impl SurfaceSolid {
                     .map(|r| (name, Origin::Authored, r)),
             );
         }
-        if let Self::Stock(stock) = self {
-            inputs.push(stock);
+        match self {
+            Self::Stock(stock) => inputs.push(stock),
+            Self::Body(body) => rules.extend(body.constraints()),
+            _ => (),
         }
         for child in self.children() {
             child.inputs(name, rules, inputs);
@@ -254,6 +257,7 @@ impl SurfaceSolid {
         let mut all = vec![];
         let sections: &mut [PlannedSection] = match self {
             Self::Stock(o) => return o.formulas_mut(),
+            Self::Body(body) => return body.formulas_mut(),
             Self::Split { base, plane, .. } => {
                 all.extend(base.formulas_mut());
                 all.extend(plane.formulas_mut());
@@ -407,6 +411,7 @@ impl SurfaceSolid {
         }
         match self {
             Self::Stock(o) => input(o)?,
+            Self::Body(body) => body.check(&model.parameters)?,
             Self::Split { plane, .. } => sizes.extend(plane.sizes()),
             Self::OpenShell { normal, wall, .. } => {
                 sizes.extend(normal.sizes());
@@ -724,6 +729,7 @@ impl Build<'_> {
                 .map_err(|e| self.failure(e))
             }
             Stock(o) => Ok(Arc::unwrap_or_clone(self.input(o, states)?)),
+            Body(body) => self.grown_solid(body, states),
             Moved { base, by } => self
                 .surface_solid(base, states)?
                 .moved(

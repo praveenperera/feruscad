@@ -1,6 +1,7 @@
 //! Archive forms use the same formula, sketch and tool limits as classic features.
 use super::*;
 use advanced::{FilterText, local_sketch};
+use feruscad_files::parametric::{MAX_SURFACE_DEPTH, Wave2EBody};
 use feruscad_kernel::LatticeSurface;
 use shapes::{point, point_text};
 #[derive(Debug, Serialize, Deserialize)]
@@ -16,7 +17,7 @@ pub(super) struct RecipeText {
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BodyRecipe {
+pub(super) struct BodyRecipe {
     name: Name,
     source: Source,
     edits: Vec<(Name, Edit)>,
@@ -126,6 +127,7 @@ enum Source {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
+    Detail(Box<surface_detail::DetailText>),
     AnyShell {
         open: Vec<FaceText>,
         thickness: FormulaText,
@@ -274,14 +276,14 @@ impl RecipeText {
             name,
             source,
             edits,
-        } = BodyRecipe::of(first)?;
+        } = BodyRecipe::of(first, MAX_SURFACE_DEPTH)?;
         Ok(Some(Self {
             body: (key != &part.name).then(|| key.into()),
             name,
             source,
             edits,
             additional: each(recipes, |(k, b)| -> Written<_> {
-                Ok((k.into(), BodyRecipe::of(b)?))
+                Ok((k.into(), BodyRecipe::of(b, MAX_SURFACE_DEPTH)?))
             })?,
         }))
     }
@@ -293,22 +295,19 @@ impl RecipeText {
                 source: self.source,
                 edits: self.edits,
             }
-            .decode()?,
+            .decode(MAX_SURFACE_DEPTH)?,
         )];
         for (k, b) in self.additional {
-            bodies.push((k.0, b.decode()?));
+            bodies.push((k.0, b.decode(MAX_SURFACE_DEPTH)?));
         }
         Ok(PlannedPart::from_recipes(name, bodies)?)
     }
 }
 impl BodyRecipe {
-    fn of(body: &feruscad_files::parametric::Wave2EBody) -> Written<Self> {
+    pub(super) fn of(body: &Wave2EBody, remaining: usize) -> Written<Self> {
         let value = &body.first;
         let source = if let Some((solid,)) = value.as_surface_solid() {
-            Source::Surface(Box::new(surfaces::SolidText::of(
-                solid,
-                feruscad_files::parametric::MAX_SURFACE_DEPTH,
-            )?))
+            Source::Surface(Box::new(surfaces::SolidText::of(solid, remaining)?))
         } else if let Some((body,)) = value.as_joinery() {
             Source::Joinery(Box::new(joinery::JoineryText::of(body, MAX_TOOL_DEPTH)?))
         } else if let Some((points, faces)) = value.as_polyhedron() {
@@ -433,7 +432,9 @@ impl BodyRecipe {
             return Err(NotPortable::Text("unknown kernel feature".into()));
         };
         let edits = each(&body.then, |(name, value)| {
-            let edit = if let Some((open, thickness, cell)) = value.as_any_shell() {
+            let edit = if let Some((detail,)) = value.as_detail() {
+                Edit::Detail(Box::new(surface_detail::DetailText::of(detail, remaining)?))
+            } else if let Some((open, thickness, cell)) = value.as_any_shell() {
                 Edit::AnyShell {
                     open: each(open, FaceText::of)?,
                     thickness: FormulaText::of(thickness)?,
@@ -544,7 +545,7 @@ impl BodyRecipe {
             edits,
         })
     }
-    fn decode(self) -> Read<feruscad_files::parametric::Wave2EBody> {
+    pub(super) fn decode(self, remaining: usize) -> Read<Wave2EBody> {
         let read_sampling = |s| -> Read<_> {
             Ok(match s {
                 SamplingText::Cell { size, padding } => PlannedPart::sampling_cell(
@@ -559,9 +560,7 @@ impl BodyRecipe {
         };
         let value = self.source;
         let source = match value {
-            Source::Surface(s) => PlannedPart::surface_solid(Box::new(
-                s.solid(feruscad_files::parametric::MAX_SURFACE_DEPTH)?,
-            )),
+            Source::Surface(s) => PlannedPart::surface_solid(Box::new(s.solid(remaining)?)),
             Source::Joinery(text) => PlannedPart::joinery(Box::new(text.body(MAX_TOOL_DEPTH)?)),
             Source::Polyhedron { points, faces } => {
                 PlannedPart::polyhedron(each(points, point)?, faces)
@@ -707,6 +706,7 @@ impl BodyRecipe {
         };
         let edits = each(self.edits, |(name, value)| {
             let edit = match value {
+                Edit::Detail(own) => PlannedPart::detail(Box::new(own.detail(remaining)?)),
                 Edit::AnyShell {
                     open,
                     thickness,
@@ -817,7 +817,7 @@ impl BodyRecipe {
             };
             Ok::<_, ModelReadError>((name.0, edit))
         })?;
-        Ok(feruscad_files::parametric::Wave2EBody {
+        Ok(Wave2EBody {
             name: self.name.0,
             first: source,
             then: edits,

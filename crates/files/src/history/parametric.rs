@@ -13,6 +13,7 @@
 mod assembly;
 pub use shapes::advanced::{PlannedAdvancedOp, PlannedAdvancedShape, PlannedEdgeFilter};
 pub use shapes::wave2e::joinery;
+pub use shapes::wave2e::surface_detail;
 mod feature;
 mod fits;
 mod formula;

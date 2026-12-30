@@ -7,6 +7,7 @@ mod mechanical;
 mod motion;
 mod profiles2d;
 mod shapes;
+mod surface_detail;
 mod surfaces;
 mod wave2e;
 use mechanical::{MechanicalText, PrintText};
