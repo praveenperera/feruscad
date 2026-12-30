@@ -1,0 +1,137 @@
+Editable Fusion export of compression_spring: NOT IMPLEMENTED
+=============================================================
+
+Base:   origin/feat/editable-fusion-shades-s6 (9b9d598)
+Branch: cloud/fusion-spring-writer
+
+The writer still refuses every spring, alone and as a tool. No code under
+src/ has changed. This branch adds tests that pin the refusals, a note in
+DESIGN.md, and this report. cloud/fusion-spring-writer-ready was not pushed,
+as the feature is not ready.
+
+
+What blocks it
+--------------
+
+1. Every state has to be exact.
+   write.rs stores the body after each step (stream_of -> bodies_of). One
+   faceted patch in any state ends the export with Faceted. By the layout
+   below a spring needs dozens of such steps (an estimate, about 40).
+
+2. The edges of a spring do not close reliably.
+   Where the closed coils part, two tubes meet at an angle that goes to 0.
+   Where a coil is ground, the edge turns back within about 0.02 mm. The
+   source solid has the same trouble: the STEP writer made 44 of 45 curved
+   patches of a ground spring facets (wire 1, coil 8, turns 4, pitch 3, at the
+   standard tolerance).
+
+3. No step of the recipe is a coil.
+   A native Coil has one pitch, so it could only make the middle. It would
+   also need a new Step in recipe.rs and a new item in verify.rs, which this
+   lane may not change.
+
+4. A fixed body is refused as well.
+   The round wire of the kernel is a surface with weights, and
+   structure/spline.rs (also off limits here) has no form for one. So
+   AllowFixed fails with "Fusion cannot open the stored form of a free-form
+   surface".
+
+
+What the task names and this base lacks
+---------------------------------------
+
+PlannedMechanical::spring_pitch is not on this base. It came with 56092590,
+which is only on origin/feat/ir-w3b-shade-whole-gaps. Here a spring only has
+a pitch, and `rise: .Length(...)` is not captured. That commit has to come in
+first.
+
+
+What a prototype showed
+-----------------------
+
+The prototype was a scratch test on the kernel. It is not in this branch, and
+no recipe or F3D file was made from it.
+
+The closed spring can be made of twisted sweeps of one pitch each. With wire d,
+coil D, pitch p, fused pitch f = 0.9 d and turns counted from the start:
+
+- The first turn has pitch f and is wider than a full turn in a level section,
+  so it is a lower and an upper half of the wire, each one sweep.
+- The pitch goes from f to p over half a turn. Lines of one pitch stand for it.
+- Neighbors that meet smoothly never export exactly. A step of about 0.015 d
+  between them makes the surfaces cross.
+- One of these joints has to be where the coils part, at
+  sqrt((0.1 + (d / (pi D))^2 / 2) d / (p - f)) turns after the first one.
+- The top is the bottom turned by 180 degrees around a level line.
+
+Results, with facets of 0.003 mm:
+
+  Wire 1, coil 8, turns 4, pitch 3, against the source
+    one body, Euler number -2 as in the source, same height (12.4 mm)
+    volume 109.23 and 108.82 mm3 (+0.4 %, partly from finer facets)
+    surfaces up to 0.059 mm apart, in the crevice where the coils part
+    (threads and gears are held to 0.03 mm)
+
+  Exact export
+    lower end, 1 / 8 / 3 (wire / coil / pitch)     13 of 13 patches,  43 s
+    lower end, 1.5 / 12 / 4                         7 of 13 patches,  83 s
+    lower end, 1.2 / 10 / 4.5                       0 of 15 patches, 107 s
+    lower end, 2 / 20 / 6                           0 of 13 patches, 111 s
+    whole spring, 1 / 8 / 3, 4 turns                0 of 24 patches, 140 s
+
+The times are for one state in a dev build with four of these running at once.
+
+
+Ways on
+-------
+
+A. Store only the last state of a body exactly, or let a state that no later
+   step refers to have facets. Needs write.rs, and a look at whether Fusion
+   opens such a file.
+B. Make the exporter close these edges: crates/files/src/brep/exact.
+   It would help STEP files of springs too.
+C. Add a Coil step for springs with open ends, which have one pitch. The
+   planned spring always has closed ground ends, so the shared model would
+   need open ends first.
+D. Add weighted surfaces to structure/spline.rs, so that AllowFixed can at
+   least store a fixed spring.
+
+B and D are useful without the rest. A or B is needed for closed ends.
+
+
+Tests in this branch
+--------------------
+
+crates/exchange/tests/fusion_editable_spring.rs
+- a strict export of a spring, on the ground and on a driven offset plane,
+  is refused and names the step with the reason "spring"
+- a spring as the tool of a join is refused by the name of that step
+- AllowFixed is refused too, and does not fall back to facets
+- a pitch below the wire, no turns, a coil of 0, a coil as wide as the wire
+  and a negative wire stop before the export with their own messages
+
+Not done, as nothing is exported: strict export with readback, replay of
+edits of rise, coil, wire and turns, and tilted or moved springs.
+"spring" is not in the KEPT list of losses.rs, as it is still lost.
+
+
+Native Fusion checks
+--------------------
+
+0 native Fusion runs. There is no spring file to open. For any later writer:
+- Gate A: the file opens, recomputes and saves without a warning. A twist
+  above 0 winds a right-handed spring.
+- Gate B: after an edit of each of wire, coil, turns and pitch, every step
+  recomputes, one body is left, and its volume and box match a new rebuild.
+
+
+Checks
+------
+
+cargo fmt --all -- --check                                  passes
+cargo test -p feruscad-exchange --all-features              passes
+cargo clippy, with --all-features and --no-default-features FAIL on the base
+  Clippy 1.100 stops at collapsible_match in crates/files/src/fcstd/read.rs:471.
+  This lane does not touch that file. With `-A clippy::collapsible_match` added
+  both runs pass without a warning.
+Tests and clippy ran without debug info (CARGO_PROFILE_DEV_DEBUG=0).
