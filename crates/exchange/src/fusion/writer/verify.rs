@@ -235,7 +235,9 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
     let package = Package::read(bytes)?;
     for ending in [".smb", ".smbh"] {
         for path in package.find("Breps.BlobParts", ending) {
-            Stream::read(package.get(path)?)?.check_edges_name_uses()?;
+            let stream = Stream::read(package.get(path)?)?;
+            stream.check_edges_name_uses()?;
+            stream.check_body_tags()?;
         }
     }
     if let Some(recipe) = recipe {

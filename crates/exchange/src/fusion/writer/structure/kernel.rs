@@ -1,7 +1,7 @@
 //! A solid as the kernel of Fusion stores it: numbered entities that point at each other, and in
 //! `.smbh` files the changes that each step of the timeline made to them
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure, eyre};
 
@@ -14,6 +14,11 @@ const MAGIC: &[u8; 14] = b"ASM BinaryFile";
 pub const COEDGE_EDGE: usize = 6;
 /// Where an edge names one of its uses
 const EDGE_USE: usize = 7;
+/// The place in a body of the tag that the tables of the design find it by
+pub const BODY_TAG: usize = 1;
+/// The place of the next free tag at the start of a history. All Fusion files that have been read
+/// give one above the tags of their bodies
+const HISTORY_FREE_TAG: usize = 3;
 
 /// How many bytes a whole number takes
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +189,7 @@ impl Stream {
         self.normalize_for_fusion();
         spline::share(&mut self.entities);
         self.link_edges_to_uses()?;
+        self.free_a_tag()?;
         for entity in &self.entities {
             check_entity(entity)?;
         }
@@ -335,6 +341,58 @@ impl Stream {
             }
         }
         Ok(())
+    }
+
+    /// Fails unless the bodies have tags of their own, and the history gives the next free one
+    ///
+    /// Fusion looks bodies up by their tags in the history. One that is not there leaves the file
+    /// without a body until it is computed again
+    pub fn check_body_tags(&self) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for entity in &self.entities[..self.active()] {
+            if let Some(tag) = body_tag(entity)? {
+                ensure!(seen.insert(tag), "two bodies have the tag {tag}");
+            }
+        }
+        let (Some(head), Some(newest)) = (self.history_head(), self.newest_tag()?) else {
+            return Ok(());
+        };
+        let Some(Token::Int(free)) = values(&self.entities[head]).get(HISTORY_FREE_TAG) else {
+            bail!("the history gives no free tag");
+        };
+        ensure!(
+            newest < *free,
+            "a body has the tag {newest}, and the history gives {free} as the next free one"
+        );
+        Ok(())
+    }
+
+    /// Raises the next free tag of the history above the tags of all bodies
+    fn free_a_tag(&mut self) -> Result<()> {
+        let (Some(head), Some(newest)) = (self.history_head(), self.newest_tag()?) else {
+            return Ok(());
+        };
+        let entity = &mut self.entities[head];
+        let names = entity.len() - values(entity).len();
+        let Some(Token::Int(free)) = entity.get_mut(names + HISTORY_FREE_TAG) else {
+            bail!("the history gives no free tag");
+        };
+        *free = (*free).max(newest + 1);
+        Ok(())
+    }
+
+    fn history_head(&self) -> Option<usize> {
+        let mut entities = self.entities.iter();
+        entities.position(|entity| name(entity).ends_with("history_stream"))
+    }
+
+    /// The highest tag of a body now or in an earlier state
+    fn newest_tag(&self) -> Result<Option<i64>> {
+        let mut newest = None;
+        for entity in &self.entities {
+            newest = newest.max(body_tag(&entity[history_section_prefix_len(entity)..])?);
+        }
+        Ok(newest)
     }
 
     /// Normalizes ASM 231+ records emitted by `cadmpeg-codec-f3d` to match native Autodesk Fusion
@@ -515,6 +573,22 @@ fn changes(step: &[Token]) -> Result<Vec<[Option<usize>; 2]>> {
             _ => bail!("a state ends within a change"),
         })
         .collect()
+}
+
+/// The tag by which the tables of the design find a body in the history, if this is a body with one.
+/// Bodies that no timeline made can do without, which files from Fusion state as -1
+pub fn body_tag(entity: &[Token]) -> Result<Option<i64>> {
+    if name(entity) != "body" {
+        return Ok(None);
+    }
+    match values(entity).get(BODY_TAG) {
+        Some(Token::Int(-1)) => Ok(None),
+        Some(Token::Int(tag)) => {
+            ensure!(*tag >= 0, "a body has the tag {tag}");
+            Ok(Some(*tag))
+        }
+        other => bail!("a body has {other:?} instead of a tag"),
+    }
 }
 
 /// The values of an entity after its name
@@ -749,6 +823,52 @@ mod tests {
             stream.entities[6][6..],
             exact_curve([Token::Name("nubs".into()), Token::Int(1)])
         );
+    }
+
+    #[test]
+    fn a_history_gives_a_tag_that_no_body_has() {
+        let body = |tag: i64| {
+            vec![
+                Token::Name("body".into()),
+                Token::Ref(-1),
+                Token::Int(tag),
+                Token::Ref(-1),
+            ]
+        };
+        let stream = |tags: [i64; 2], free: i64| {
+            let mut history = ["Begin", "of", "ASM", "History"]
+                .map(|part| Token::Base(part.into()))
+                .to_vec();
+            history.push(Token::Name("Data".into()));
+            history.push(Token::Name("history_stream".into()));
+            history.extend([4, 4, 0, free].map(Token::Int));
+            Stream {
+                head: Head {
+                    width: Width::Eight,
+                    version: 23100,
+                    count: 0,
+                    first_owned: 3,
+                    flags: 3,
+                    texts: [String::new(), String::new(), String::new()],
+                    scales: [10.0, 1e-6, 1e-10],
+                },
+                entities: vec![body(tags[0]), body(tags[1]), history],
+            }
+        };
+        stream([1, 0], 2).check_body_tags().unwrap();
+        stream([-1, 0], 1).check_body_tags().unwrap();
+        for free in [0, 1, 2, 9] {
+            let written = stream([1, 0], free).write().unwrap();
+            Stream::read(&written).unwrap().check_body_tags().unwrap();
+        }
+        for (tags, free, reason) in [
+            ([1, 0], 1, "gives 1 as the next free one"),
+            ([1, 1], 2, "two bodies have the tag 1"),
+            ([0, -2], 1, "a body has the tag -2"),
+        ] {
+            let error = stream(tags, free).check_body_tags().unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]

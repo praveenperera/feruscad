@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 
-use super::kernel::{COEDGE_EDGE, Entity, Head, Stream, TextWidth, Token, name, values};
+use super::kernel::{BODY_TAG, COEDGE_EDGE, Entity, Head, Stream, TextWidth, Token, name, values};
 use super::spline::Smooth;
 
 /// The state of a file before its first step
@@ -213,8 +213,6 @@ fn reference(id: Option<usize>) -> Result<Token> {
 // where the values of topology stand
 const ATTRIBUTE: usize = 0;
 const NEXT: usize = 3;
-/// By this number the tables of the design tell the bodies of a stream apart
-const BODY_NUMBER: usize = 1;
 const BODY_LUMP: usize = 3;
 const LUMP_SHELL: usize = 4;
 const SHELL_FACE: usize = 5;
@@ -668,8 +666,8 @@ impl Solid {
         let bodies = [earlier, self].map(|s| s.all("body").next().ok_or_eyre("no body"));
         let [old, new] = bodies;
         let (old, new) = (old?, new?);
-        let number = values(&earlier.entities[old]).get(BODY_NUMBER);
-        *value_mut(&mut self.entities[new], BODY_NUMBER)? =
+        let number = values(&earlier.entities[old]).get(BODY_TAG);
+        *value_mut(&mut self.entities[new], BODY_TAG)? =
             number.ok_or_eyre("a body has no number")?.clone();
         for attribute in earlier.attributes(old)? {
             // an attribute of another kind keeps its own head
@@ -1239,8 +1237,8 @@ fn preamble(states: usize) -> Result<Entity> {
         Token::Int(newest),
         Token::Int(newest),
         Token::Int(0),
-        // what this counts is not known. Files with one or two steps mostly have 1 here
-        Token::Int(1),
+        // the next free tag, which `Stream::write` raises above those of the bodies
+        Token::Int(0),
         Token::Ref(-1),
         Token::Ref(0),
         Token::Ref(1),

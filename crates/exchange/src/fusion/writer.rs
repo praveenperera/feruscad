@@ -1051,6 +1051,7 @@ mod tests {
         assert_eq!(kept.iter().filter(|own| name(own) == "body").count(), 1);
         let stream = Stream::read(package.get(path).unwrap()).unwrap();
         stream.check_edges_name_uses().unwrap();
+        stream.check_body_tags().unwrap();
         let states = stream.states().unwrap();
         let edges = states.iter().map(|state| {
             let edges = state.values().filter(|entity| name(entity) == "edge");

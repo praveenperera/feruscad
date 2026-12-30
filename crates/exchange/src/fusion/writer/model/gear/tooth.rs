@@ -16,6 +16,9 @@ use super::super::{SPECK, Translation};
 /// Degrees in a radian
 const RADIAN: f64 = 180.0 / PI;
 
+/// The least slope between a foot and the involute that a step of Newton divides by
+const LEAST_SLOPE: f64 = 1e-4;
+
 /// How far an arc may be from the curve that it follows, in mm
 const ARC_ERROR: f64 = 0.002;
 
@@ -413,7 +416,10 @@ impl Translation<'_> {
         let (now, base_now, core_now) = (now?, base_now?, core_now?);
         let quarter = Expr::amount(90.0, Kind::Angle)?;
         let last = quarter - wheel.pressure.clone();
-        if now >= 0.0 {
+        // with a gap at the flanks the rack often reaches just to the end of the involute, where
+        // rounding decides about the sign
+        if now >= -SPECK {
+            let start = start.or(Extreme::Most, Expr::amount(0.0, Kind::Length)?);
             if hypot(now, base_now) <= core_now + SPECK {
                 return Ok(Foot {
                     cut: None,
@@ -491,7 +497,10 @@ impl Translation<'_> {
                 / squared(&radius)
                 - (moves.clone() - cutter.round.clone() * cos) / wheel.pitch.clone();
             let grows = (across * moves + up * rises) / squared(&radius);
-            let slope = self.noted(turns - roll * grows, &label("slope"))?;
+            // the foot comes from beyond the involute. The slope is 0 where the undercut ends
+            let steepest = number(LEAST_SLOPE)?.negated();
+            let slope = (turns - roll * grows).or(Extreme::Least, steepest);
+            let slope = self.noted(slope, &label("slope"))?;
             around = self.noted(around - angle(off / slope)?, &label("angle"))?;
         }
         let found = self.recipe.stated(around.clone(), Kind::Angle)?.value();

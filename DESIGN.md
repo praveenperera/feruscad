@@ -584,6 +584,8 @@ The same feature writes F3D parts.
 - `named.rs` gives each parameter its name in the file. A source name that is a constant, function, operator or
   unit of Fusion, such as `floor`, gets the ending `_value`, or `_value_2` if that is taken. The definition, all
   formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer reports it
+- A formula with a divisor below 1e-9 is refused, also when a test edits a size. Fusion gives no error at such a
+  division, and every size after it keeps its old value
 - `sin`, `cos`, `tan`, `atan`, `sqrt`, `abs`, `min` and `max` are written as functions of Fusion. The argument of `sqrt`
   is divided by its unit first, as in `sqrt(a / (1 mm * 1 mm)) * 1 mm`
 - A later pad, a datum prism, a pocket that enters at an angle or a construction chain becomes a body of its
@@ -622,7 +624,10 @@ The same feature writes F3D parts.
   Both writers check the saved geometry. History readback checks the timeline,
   equations, selected edges, driving dimensions (measured entities, direction
   and parameter), motions, combinations and geometric sketch constraints (type and members).
-  Each edge of the solid and of its earlier states has to name a use of itself
+  Each edge of the solid and of its earlier states has to name a use of itself.
+  Each body has a tag of its own in the history, and the head of the history gives the next free tag, which has to be
+  above them. Fusion finds bodies by these tags. With a head that gave 1 whatever the tags were, some files with
+  several bodies opened empty until Compute All
   If a mesh corner differs from an analytic intersection, the writer checks
   the saved edges against the exact STEP trims
 - The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
