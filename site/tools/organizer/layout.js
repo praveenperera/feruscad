@@ -777,14 +777,11 @@ export function planLayout(config) {
 
   const { wall, floor } = config;
   const corner = cornerFor(config.clearance, printed);
-  const raised = printed.map((part) => ({
+  const withDepths = printed.map((part) => ({
     ...part,
-    pockets: part.pockets.map((pocket) => {
-      const down = pocket.object?.pocketDepth ?? null;
-      return { ...pocket, down: down === null || down + floor >= height ? null : down };
-    }),
+    pockets: part.pockets.map((pocket) => ({ ...pocket, down: pocket.object?.pocketDepth ?? null })),
   }));
-  const parts = raised.map((part) => withScoops(part, { wall, corner, height, floor }));
+  const parts = withDepths.map((part) => withScoops(part, { wall, corner, height, floor }));
   const noScoop = scoopNote(parts);
   if (noScoop) notes.push(noScoop);
   const plan = {

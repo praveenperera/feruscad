@@ -11,7 +11,14 @@ const VERSION = "1";
 const START_TRAY_HEIGHT = PRESETS[0].tray.height;
 const MAX_TYPED = 40;
 
-const written = (value) => (typeof value === "number" ? String(value) : value === "" ? "" : `!${encodeURIComponent(value.slice(0, MAX_TYPED))}`);
+/** Text on one line. Half of an emoji has no place in a link, and becomes the sign for an unknown character */
+const oneLine = (text) => text.replace(/[\p{Cc}\p{Z}]+/gu, " ").replace(/\p{Cs}/gu, "\uFFFD");
+
+function written(value) {
+  if (typeof value === "number") return String(value);
+  const typed = [...oneLine(value)].slice(0, MAX_TYPED).join("");
+  return typed === "" ? "" : `!${encodeURIComponent(typed)}`;
+}
 
 export function encodeForm(form) {
   const length = (entry) => written(exactEntry(entry, form.unit));
@@ -29,7 +36,7 @@ export function encodeForm(form) {
     const quantity = written(readCount(row.quantity) ?? row.quantity);
     params.append("o", [
       length(row.length), length(row.width), length(row.height), quantity,
-      Number(row.canTurn), length(row.pocketDepth), Number(row.hasScoop), row.name,
+      Number(row.canTurn), length(row.pocketDepth), Number(row.hasScoop), oneLine(row.name),
     ].join());
   }
   // these read well as they are, and a link may hold them
@@ -45,8 +52,8 @@ function refuse() {
 function entryFrom(text) {
   if (text === "") return "";
   if (text.startsWith("!")) {
-    const typed = decodeURIComponent(text.slice(1));
-    return typed.length <= MAX_TYPED ? typed : refuse();
+    const typed = oneLine(decodeURIComponent(text.slice(1)));
+    return [...typed].length <= MAX_TYPED ? typed : refuse();
   }
   return /^-?\d{1,8}(?:\.\d{1,2})?$/.test(text) ? Number(text) : refuse();
 }
@@ -80,7 +87,7 @@ function objectFrom(text) {
   const [length, width, height, quantity, canTurn, pocketDepth, hasScoop, ...name] = text.split(",");
   if (name.length === 0 || name.join().length > MAX_NAME_LENGTH) refuse();
   return {
-    name: name.join(),
+    name: oneLine(name.join()),
     length: entryFrom(length),
     width: entryFrom(width),
     height: entryFrom(height),

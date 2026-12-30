@@ -1,13 +1,14 @@
-import { BEDS, cleanName, entryLength, entryText, measure, mm } from "./config.js";
+import { BEDS, cleanName, entryLength, entryText, measure, mm, printable } from "./config.js";
 
 const SKILL = "https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md";
 const STARTER = "https://feruscad.com/tools/organizer/starter.fcad";
 const FILE = "drawer-organizer.fcad";
+const PRINTER_FILE = "drawer-organizer-printer.json";
 
 /** Sizes as typed, and in millimeters too when the form is in inches. The .fcad file has only millimeters */
 function sizesOf(form) {
   const { unit } = form;
-  const typed = (entry) => entryText(entry, unit).trim() || "?";
+  const typed = (entry) => printable(entryText(entry, unit)) || "?";
   return (...entries) => {
     const own = `${entries.map(typed).join(" × ")} ${unit}`;
     const lengths = entries.map((entry) => entryLength(entry, unit));
@@ -23,7 +24,7 @@ function objectLine(row, index, size) {
     !row.canTurn && "do not turn it",
   ].filter(Boolean);
   const name = cleanName(row.name, `Object ${index + 1}`);
-  return `  - ${String(row.quantity).trim() || "?"} × ${name}: ${size(row.length, row.width, row.height)}${extras.map((own) => `, ${own}`).join("")}`;
+  return `  - ${printable(row.quantity) || "?"} × ${name}: ${size(row.length, row.width, row.height)}${extras.map((own) => `, ${own}`).join("")}`;
 }
 
 function printerLine({ bed }, size) {
@@ -57,23 +58,40 @@ function designLines(form, plan) {
 }
 
 /** Longer than any run of backticks inside, so a name cannot end the block */
-function fenced(source) {
+function fenced(source, language) {
   const longest = Math.max(2, ...(source.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(longest + 1);
-  return `${fence}fcad\n${source.trimEnd()}\n${fence}`;
+  return `${fence}${language}\n${source.trimEnd()}\n${fence}`;
 }
 
 const modelStep = (design) => (design.kind === "fits"
-  ? `2. Save the current model below as ${FILE} and edit it:\n\n${fenced(design.source)}\n`
+  ? `2. Save the current model below as ${FILE} and edit it:\n\n${fenced(design.source, "fcad")}\n`
   : `2. Download this working model, save it as ${FILE} and edit it: ${STARTER}\n`
     + "It is a 250 × 230 mm example and not my design. Change it to the settings above, and solve the problems with me.");
+
+/** The bed as a printer profile. Without one, the command checks and lays out for a 256 mm bed */
+function printerProfile({ bed, unit }) {
+  const known = BEDS.find((own) => own.id === bed.id);
+  if (known) return { name: known.label, bed_mm: { width: known.width, depth: known.depth, height: known.height } };
+  const [width, depth, height] = [bed.width, bed.depth, bed.height].map((side) => entryLength(side, unit));
+  if ([width, depth, height].includes(null)) return null;
+  return { name: "Custom printer", bed_mm: { width: Number(mm(width)), depth: Number(mm(depth)), height: Number(mm(height)) } };
+}
+
+function printerStep(form) {
+  const profile = printerProfile(form);
+  if (!profile) return `Ask me for the size of my printer bed, and save it as the printer profile ${PRINTER_FILE} in the same folder.`;
+  const text = JSON.stringify({ format: "kit-printer", version: 1, ...profile }, null, 2);
+  return `Save my printer as ${PRINTER_FILE} in the same folder. Every command below needs it, so that the checks and the plates match my bed:\n\n${fenced(text, "json")}\n`;
+}
 
 /**
  * The prompt for the design on the page. `design` is `{ kind: "fits", plan, source }`,
  * or `{ kind: "blocked", problems }` while there is no model of it
  */
 export function promptFor(form, design) {
-  const problems = design.kind === "blocked" ? ["", "What does not work yet:", ...design.problems.map((own) => `- ${own}`)] : [];
+  const withPrinter = `--printer ${PRINTER_FILE}`;
+  const problems = design.kind === "blocked" ? ["", "What does not work yet:", ...design.problems.map((own) => `- ${printable(own)}`)] : [];
   return [
     "Continue my drawer organizer for 3D printing with FerusCAD.",
     "",
@@ -88,8 +106,9 @@ export function promptFor(form, design) {
     `1. Read this skill and follow it: ${SKILL}`,
     "If the feruscad command is missing, ask me before you install it.",
     modelStep(design),
-    `3. Run "feruscad check ${FILE}", update any size tests in the file to match my request, and run "feruscad test ${FILE}". `
-      + `Fix every error, and fix or explain every warning. Then run "feruscad look ${FILE}" and check the picture against my request.`,
-    `4. Run "feruscad export ${FILE}". Give me the edited .fcad file and the printable .3mf file, with the final sizes and anything you assumed.`,
+    printerStep(form),
+    `3. Run "feruscad check ${FILE} ${withPrinter}", update any size tests in the file to match my request, and run "feruscad test ${FILE} ${withPrinter}". `
+      + `Fix every error, and fix or explain every warning. Then run "feruscad look ${FILE} ${withPrinter}" and check the picture against my request.`,
+    `4. Run "feruscad export ${FILE} ${withPrinter}". Give me the edited .fcad file and the printable .3mf file, with the final sizes and anything you assumed.`,
   ].join("\n");
 }

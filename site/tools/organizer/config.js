@@ -30,6 +30,14 @@ function inchFraction(length) {
   return whole > 0 ? `${whole} ${top}/${bottom}` : `${top}/${bottom}`;
 }
 
+const ENTRY_DIGITS = [3, 4];
+
+/** The fewest decimals that read back as the same length, so a size at the edge of its range stays inside of it */
+function exactInches(length) {
+  const texts = ENTRY_DIGITS.map((digits) => String(Number((length / PER_INCH).toFixed(digits))));
+  return texts.find((text) => fromInches(Number(text)) === length) ?? texts.at(-1);
+}
+
 const UNITS = {
   mm: {
     number: mm,
@@ -42,7 +50,7 @@ const UNITS = {
   in: {
     number: (length) => inches(length),
     atLeast: (length) => inches(length, Math.ceil),
-    entry: (length) => inchFraction(length) ?? String(Number((length / PER_INCH).toFixed(3))),
+    entry: (length) => inchFraction(length) ?? exactInches(length),
     area: (value) => `${Math.round(value / PER_INCH ** 2)} in²`,
     range: ({ min, max }) => `${inches(units(min), Math.ceil)} to ${inches(units(max), Math.floor)}`,
     needs: "a number in inches, such as 12 1/2",
@@ -266,10 +274,11 @@ function readQuantity(raw, field, label, problems) {
   return value;
 }
 
-/** Keeps what prints on one line, so a name can stand in a label and in a comment of the .fcad file */
+/** Keeps what prints on one line, so typed text can stand in a label, a comment of the .fcad file or a prompt */
+export const printable = (raw) => String(raw).replace(/[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/gu, " ").replace(/ +/g, " ").trim();
+
 export function cleanName(raw, fallback) {
-  const text = String(raw ?? "").replace(/[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/gu, " ").replace(/\s+/g, " ").trim();
-  return [...text].slice(0, MAX_NAME_LENGTH).join("").trim() || fallback;
+  return [...printable(raw ?? "")].slice(0, MAX_NAME_LENGTH).join("").trim() || fallback;
 }
 
 function readBed(raw, readLength) {

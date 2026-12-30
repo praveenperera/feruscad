@@ -204,9 +204,12 @@ function replaceForm(next) {
 
 let keepTimer = null;
 
+/** The bare address opens what the browser keeps, so it stands for the start design only if nothing else is there */
 function drawAddress() {
   const state = encodeForm(form);
-  history.replaceState(null, "", state === START_STATE ? location.pathname + location.search : `#${state}`);
+  const { current } = loadKept();
+  const isBare = state === START_STATE && (current === null || encodeForm(current) === START_STATE);
+  history.replaceState(null, "", isBare ? location.pathname + location.search : `#${state}`);
 }
 
 function keepNow() {
@@ -580,16 +583,17 @@ function update() {
   for (const row of byId("objects").children) row.classList.toggle("is-unfit", unfit.has(Number(row.dataset.object)));
   byId("plan-panel").dataset.stale = String(!layout);
   if (!layout?.fits) drawNoCode();
-  drawPrompt();
+  // the files of the last design go first, whatever comes after
   startBuild();
+  drawPrompt();
 }
 
 /** After every change that somebody made */
 function edited() {
+  update();
   showLinkNote("");
   drawStart();
   keepSoon();
-  update();
 }
 
 /* ---- tabs */

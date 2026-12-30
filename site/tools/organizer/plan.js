@@ -59,7 +59,7 @@ function extrasOf({ down, hasScoop }, unit) {
 /** The step around a raised floor */
 const STEP = 3;
 
-function pocketNode(pocket, box, radius, tag, unit) {
+function pocketNode(pocket, box, radius, tag, { unit, height, floor }) {
   const label = clearOf(tag, box);
   const { lines, isUpright } = labelFor(pocket, label, unit);
   const extras = extrasOf(pocket, unit);
@@ -68,7 +68,8 @@ function pocketNode(pocket, box, radius, tag, unit) {
   const rect = svg("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: radius, class: pocket.object ? "plan-pocket" : "plan-spare" });
   if (pocket.object) rect.style.setProperty("--tint", tintOf(pocket.object.index));
   group.append(rect);
-  if (pocket.down !== null && Math.min(box.w, box.h) > 4 * STEP) {
+  const isRaised = pocket.down !== null && pocket.down + floor < height;
+  if (isRaised && Math.min(box.w, box.h) > 4 * STEP) {
     group.append(svg("rect", {
       x: box.x + STEP, y: box.y + STEP, width: box.w - 2 * STEP, height: box.h - 2 * STEP, rx: Math.max(0, radius - STEP), class: "plan-step",
     }));
@@ -156,7 +157,7 @@ export function drawPlan(host, plan, room) {
     const own = box(part);
     const group = svg("g", { "data-part": part.name },
       svg("rect", { x: own.x, y: own.y, width: own.w, height: own.h, rx: (plan.corner + plan.wall) * scale, class: "plan-tray" }));
-    for (const pocket of part.pockets) group.append(pocketNode(pocket, box(pocket), corner, hasTags && tagOf(part), unit));
+    for (const pocket of part.pockets) group.append(pocketNode(pocket, box(pocket), corner, hasTags && tagOf(part), plan));
     for (const scoop of part.scoops) group.append(scoopNode(scoop, box));
     root.append(group);
   }
