@@ -1007,20 +1007,21 @@ window.FERUSCAD_SHOWCASE = {
 };
 
 const pickerApi = window.FERUSCAD_VIEWER_PICKER;
-const TAB_SELECTION_KEY = "feruscad:tab-selection";
+const HISTORY_SELECTION_KEY = "feruscadSelection";
 let lastSyncedSeq = 0;
 
 function rememberSelection(slug) {
   try {
-    sessionStorage.setItem(TAB_SELECTION_KEY, JSON.stringify({ slug, seq: lastSyncedSeq }));
+    const prev = history.state && typeof history.state === "object" ? history.state : {};
+    history.replaceState({ ...prev, [HISTORY_SELECTION_KEY]: { slug, seq: lastSyncedSeq } }, "");
   } catch {
-    // storage disabled
+    // history state unavailable
   }
 }
 
 function readRememberedSelection() {
   try {
-    const { slug, seq } = JSON.parse(sessionStorage.getItem(TAB_SELECTION_KEY)) ?? {};
+    const { slug, seq } = history.state?.[HISTORY_SELECTION_KEY] ?? {};
     return Object.hasOwn(PARTS, slug) && Number.isFinite(seq) ? { slug, seq } : null;
   } catch {
     return null;

@@ -4306,6 +4306,40 @@ fn build() -> Result<Design> {
         }, `${vp.name}: Back must return to the chosen part everywhere`);
       }
 
+      // 6) Separate homepage visits keep their own remembered model across Back
+      await mainPage.goto(`${origin}/`, { waitUntil: "networkidle" });
+      await mainPage.click("#d-cable-organizer");
+      await mainPage.waitForFunction(() => (
+        document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select")?.value === "cable-organizer"
+      ));
+      await mainPage.goto(`${origin}/convert/`, { waitUntil: "networkidle" });
+      await mainPage.locator("header .brand").click();
+      await mainPage.waitForURL((u) => u.pathname === "/", { timeout: 15000 });
+      await mainPage.waitForLoadState("networkidle");
+      await mainPage.click("#d-battery-tray");
+      await mainPage.waitForFunction(() => (
+        document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select")?.value === "battery-tray"
+      ));
+      await mainPage.goBack({ waitUntil: "networkidle" });
+      await mainPage.goBack({ waitUntil: "networkidle" });
+      await mainPage.locator("#demo-view").scrollIntoViewIfNeeded();
+      await mainPage.waitForFunction(() => document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select"));
+      await mainPage.waitForLoadState("networkidle");
+      assert.deepEqual(await mainPage.evaluate(() => {
+        const view = document.getElementById("demo-view");
+        return {
+          selected: document.querySelector("[data-demo][aria-selected=true]").dataset.demo,
+          viewer: view.contentWindow.location.pathname,
+          picker: view.contentDocument.getElementById("fcad-model-select").value,
+          open: document.getElementById("demo-open").getAttribute("href"),
+        };
+      }), {
+        selected: "cable-organizer",
+        viewer: "/demos/cable-organizer/viewer.html",
+        picker: "cable-organizer",
+        open: "demos/cable-organizer/viewer.html",
+      }, `${vp.name}: Back to earlier homepage visit must keep its own model`);
+
       assert.deepEqual(errors, [], `${vp.name} full-screen picker errors: ${errors.join("; ")}`);
       await context.close();
       console.log(`PASS ${vp.name}: full-screen model picker, cross-section switch, blob switch, and return sync`);
