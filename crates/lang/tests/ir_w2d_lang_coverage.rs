@@ -98,18 +98,13 @@ fn manifold() {
 
 #[test]
 fn filled_surface_is_not_a_ruled_loft() {
-    // Substituting a ruled loft changes the default volume by 6.72 mm³.
-    let source = Source::new(
-        "duct.fcad",
+    // Smooth loft now replays directly and matches fresh geometry rather than a ruled approximation.
+    compare(
         include_str!("../../../models/ladder/duct-transition.fcad"),
+        "shift",
+        10.,
+        &[],
     );
-    let Err(feruscad_lang::parametric::Error::Model(_, losses)) =
-        lower(&source, part_key("duct").unwrap())
-    else {
-        panic!("smooth loft must remain unsupported")
-    };
-    assert_eq!(losses.len(), 2);
-    assert!(losses.iter().any(|o| o.what == IntentKind::Sketches));
 }
 
 #[test]
@@ -128,13 +123,12 @@ fn phone() {
         include_str!("../../../site/demos/phone-stand/model.fcad"),
         "width",
         80.,
-        &[IntentKind::Places, IntentKind::Requirements],
+        &[],
     );
     assert!(
         model
-            .transfers()
-            .iter()
-            .any(|t| t.outcome.is_loss() && t.why.contains("keeps_clear"))
+            .requirements()
+            .any(|(r, _)| matches!(r.check, Check::Motion { .. }))
     );
     assert!(
         model
@@ -389,13 +383,11 @@ fn crank() {
 
 #[test]
 fn blower_cover_and_wheel() {
-    use IntentKind::*;
-    let losses = [Features, Sketches, Requirements, Requirements];
     let model = compare(
         include_str!("../../../models/ladder/blower.fcad"),
         "blades",
         7.,
-        &losses,
+        &[],
     );
-    assert_eq!(model.parts().len(), 2);
+    assert_eq!(model.parts().len(), 3);
 }

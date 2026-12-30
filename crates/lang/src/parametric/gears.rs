@@ -271,19 +271,27 @@ impl Node {
         (!self.extra(7) && is_zero(&wall)).then_some(train)
     }
 
-    pub(super) fn planned_train(&self) -> Option<feruscad_files::parametric::PlannedTrain> {
-        let spec = self.train(1.)?;
-        if self.arg(7).is_some() {
+    pub(super) fn planned_train(&self) -> Option<feruscad_files::parametric::PlannedMotionTrain> {
+        if self.call() != "planetary_gears"
+            || self.extra(17)
+            || [7, 10, 11, 12, 14]
+                .into_iter()
+                .any(|i| self.arg(i).is_some())
+            || self.arg(13).is_some_and(|p| p.call() != "Transverse")
+            || self.arg(15).is_some_and(|x| x.call() != "InnerFeet")
+            || self.arg(16).is_some_and(|x| x.call() != "Allowed")
+        {
             return None;
         }
+        let count = |i| self.arg(i)?.index().filter(|n| (2..=128).contains(n));
         let bore = |i| match self.arg(i) {
             Some(b) => Some(Some(b.length()?)),
             None => Some(None),
         };
-        Some(feruscad_files::parametric::PlannedTrain {
-            sun: spec.sun_teeth,
-            planet: spec.planet_teeth,
-            planets: spec.planets,
+        Some(feruscad_files::parametric::PlannedMotionTrain {
+            sun: count(0)?,
+            planet: count(1)?,
+            planets: count(2)?,
             module: self.arg(3)?.length()?,
             backlash: self.arg(4)?.length()?,
             thickness: self.arg(5)?.length()?,

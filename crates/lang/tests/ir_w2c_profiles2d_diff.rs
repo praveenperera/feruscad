@@ -198,16 +198,10 @@ fn phone_stand() {
         "stand.fcad",
         include_str!("../../../site/demos/phone-stand/model.fcad"),
     );
-    let partial = lower(&source, key("model"))
+    let plan = lower(&source, key("model"))
         .unwrap()
         .into_complete()
-        .unwrap_err();
-    assert!(partial.omissions().iter().all(|note| matches!(
-        note.what,
-        feruscad_files::parametric::IntentKind::Requirements
-            | feruscad_files::parametric::IntentKind::Places
-    )));
-    let plan = partial.into_partial_model();
+        .unwrap();
     assert_eq!(plan.parts().len(), 2);
     compare(&source, &plan, &[("width", 82.), ("lip", 11.)]);
 }

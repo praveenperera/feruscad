@@ -1,6 +1,6 @@
 //! Formula-driven kernel recipes for surfaces and their solid tools.
 use super::*;
-use crate::parametric::{Boolean, PlannedDirection, PlannedTrain, TrainMember};
+use crate::parametric::{Boolean, PlannedDirection, PlannedMotionTrain, TrainMember};
 use serde::{Deserialize, Serialize};
 
 /// Boundary condition at a loft section.
@@ -154,7 +154,7 @@ pub enum SurfaceSolid {
         thickness: Formula,
     },
     Gear {
-        train: PlannedTrain,
+        train: PlannedMotionTrain,
         member: TrainMember,
     },
     Bar {

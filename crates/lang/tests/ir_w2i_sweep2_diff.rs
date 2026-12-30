@@ -242,13 +242,15 @@ fn pointed_inward() {
 
 #[test]
 fn unsupported_options_disclose_loss() {
+    replay(
+        r#"let bar = cylinder(radius: 4mm,height: h,at: (0mm,0mm,0mm))?
+        design(parts: [part("bar",bar,least_width: 1mm)?])"#,
+    );
     for body in [
         r#"let t = thread_ridge(radius: 10mm, pitch: 3mm, height: h, inward: true, hand: .Left)?
         design(parts: [part("ridge",t)?])"#,
         r#"let g = planetary_gears(sun_teeth: 24, planet_teeth: 18, planets: 3, module: 2mm, backlash: 0.2mm, thickness: h, rim: 4mm, torque: 500N * 1mm)?
         design(parts: [part("sun",g.sun().solid())?])"#,
-        r#"let bar = cylinder(radius: 4mm,height: h,at: (0mm,0mm,0mm))?
-        design(parts: [part("bar",bar,least_width: 1mm)?])"#,
     ] {
         match lower(&source(body), part_key("model").unwrap()) {
             Ok(Capture::Partial(p)) => assert!(!p.omissions().is_empty()),

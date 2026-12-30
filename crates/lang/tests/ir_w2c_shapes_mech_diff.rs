@@ -214,6 +214,13 @@ fn unsupported_real_constructions_are_disclosed() {
     );
     let gears = include_str!("../../../site/demos/spur-gears/model.fcad");
     let source = Source::new("gears", gears);
+    lower(&source, part_key("model").unwrap())
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    compare(gears, "teeth", 35., &["pinion", "wheel", "frame"]);
+    let wheel = include_str!("../../../models/benchmarks/filter-wheel.fcad");
+    let source = Source::new("filter-wheel", wheel);
     let partial = lower(&source, part_key("model").unwrap())
         .unwrap()
         .into_complete()
@@ -226,10 +233,9 @@ fn unsupported_real_constructions_are_disclosed() {
         "{:?}",
         partial.omissions()
     );
-    compare(gears, "teeth", 35., &["pinion", "wheel", "frame"]);
     {
-        let name = "duct";
-        let text = include_str!("../../../models/ladder/duct-transition.fcad");
+        let name = "bike-fender";
+        let text = include_str!("../../../models/ladder/bike-fender.fcad");
         let source = Source::new(name, text);
         let losses = match lower(&source, part_key("model").unwrap()) {
             Err(Error::Model(ModelError::Empty, losses)) => losses,

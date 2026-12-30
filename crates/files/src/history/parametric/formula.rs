@@ -390,6 +390,7 @@ impl FormulaExpr {
                 Self::PositiveLength(replaced(of, literal(of).is_some_and(|v| v > 0.)))
             }
             Self::Sqrt(of) => Self::Sqrt(replaced(of, of.is_never_negative())),
+            Self::Floor(of) => Self::Floor(replaced(of, true)),
             Self::Both(a, FormulaOp::Over, b) => Self::Both(
                 replaced(a, true),
                 FormulaOp::Over,
@@ -602,6 +603,7 @@ impl FormulaExpr {
                 let own = of.dimension(known)?;
                 own.root().ok_or(FormulaError::NoRoot(own))
             }
+            Self::Floor(of) => alike(of.dimension(known)?, Dimension::NONE),
             Self::Both(a, sign, b) => {
                 let (a, b) = (a.dimension(known)?, b.dimension(known)?);
                 match sign {

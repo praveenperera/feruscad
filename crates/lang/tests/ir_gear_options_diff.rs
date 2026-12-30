@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use feruscad::{Point3, PointIn, Printer, mm};
 use feruscad_files::parametric::{
-    Check, FirstWork, Formula, IntentKind, Key, ParametricModel, PlannedGearKind,
-    PlannedMechanical, PlannedUndercut, RebuildError,
+    Check, FirstWork, Formula, Key, ParametricModel, PlannedGearKind, PlannedMechanical,
+    PlannedUndercut, RebuildError,
 };
 use feruscad_lang::{
     BuildOutcome, Job, capture,
@@ -288,13 +288,20 @@ fn an_assembled_train_keeps_its_places() {
     let edits = [("play", Formula::mm(0.3)), ("h", Formula::mm(10.))];
     same_as_fresh(&fixed, &model, &edits);
 
-    // the place of a part is one fixed frame, so a size that moves it is reported
-    let partial = lower(&placed_train("size"), key("model"))
-        .unwrap()
-        .into_complete()
-        .unwrap_err();
-    let lost: Vec<_> = partial.omissions().iter().map(|note| note.what).collect();
-    assert_eq!(lost, [IntentKind::Places; 3]);
+    // driven part placements now follow the module edit directly
+    let driven = placed_train("size");
+    let model = lowered(&driven);
+    same_as_fresh(&driven, &model, &[]);
+    same_as_fresh(&driven, &model, &[("size", Formula::mm(3.))]);
+    same_as_fresh(
+        &driven,
+        &model,
+        &[
+            ("size", Formula::mm(2.5)),
+            ("play", Formula::mm(0.3)),
+            ("h", Formula::mm(10.)),
+        ],
+    );
 }
 
 #[test]

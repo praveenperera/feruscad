@@ -1,7 +1,7 @@
 use super::shapes::{point, point_text};
 use super::*;
 use feruscad_files::parametric::{
-    Drive, MotionCheck, MotionStock, MotionTest, PlannedTrain, Travel,
+    Drive, MotionCheck, MotionStock, MotionTest, PlannedMotionTrain, Travel,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -19,7 +19,7 @@ pub(super) struct TrainText {
     inner_feet: bool,
 }
 impl TrainText {
-    pub(super) fn of(t: &PlannedTrain) -> Written<Self> {
+    pub(super) fn of(t: &PlannedMotionTrain) -> Written<Self> {
         Ok(Self {
             sun: t.sun,
             planet: t.planet,
@@ -33,8 +33,8 @@ impl TrainText {
             inner_feet: t.inner_feet,
         })
     }
-    pub(super) fn train(self) -> Read<PlannedTrain> {
-        Ok(PlannedTrain {
+    pub(super) fn train(self) -> Read<PlannedMotionTrain> {
+        Ok(PlannedMotionTrain {
             sun: self.sun,
             planet: self.planet,
             planets: self.planets,

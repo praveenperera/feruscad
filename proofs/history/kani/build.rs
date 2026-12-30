@@ -119,7 +119,7 @@ fn main() {
     let integer = between(
         &formula,
         "pub fn integer(",
-        "    /// The same with another formula",
+        "    /// The same after all edits",
     );
     save("integer.rs", format!("impl Parameters {{ {integer} }}"));
     let limits = between(&rebuild, "const MEASURED:", "/// Why a model");

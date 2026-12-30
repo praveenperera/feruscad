@@ -21,7 +21,7 @@ pub enum TrainMember {
 /// Straight planetary gear dimensions shared by the tooth solids and mesh check.
 #[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "fields follow PlanetaryGearOptions")]
-pub struct PlannedTrain {
+pub struct PlannedMotionTrain {
     pub sun: usize,
     pub planet: usize,
     pub planets: usize,
@@ -34,7 +34,7 @@ pub struct PlannedTrain {
     pub inner_feet: bool,
 }
 
-impl PlannedTrain {
+impl PlannedMotionTrain {
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         let mut sizes = vec![
             Sized::positive("module", &self.module),
@@ -145,7 +145,7 @@ pub enum MotionCheck {
         limit: Formula,
     },
     GearGap {
-        train: PlannedTrain,
+        train: PlannedMotionTrain,
         limit: Limit,
         size: Formula,
     },
