@@ -2,6 +2,7 @@
 
 mod advanced;
 mod gears;
+mod ids;
 mod joinery;
 mod mechanical;
 mod motion;
@@ -9,15 +10,16 @@ mod profiles2d;
 mod shapes;
 mod surfaces;
 mod wave2e;
+use ids::IdsText;
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
-    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelParts, Occurrence,
-    OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PatternLayout, PatternOp,
-    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
+    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelError, ModelParts,
+    Occurrence, OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PatternLayout,
+    PatternOp, PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
     PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPattern,
     PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, PlannedTransform,
     Support, Work,
@@ -53,6 +55,8 @@ pub(super) struct ModelText {
     mates: Vec<MateText>,
     requirements: Vec<RequirementText>,
     outputs: Vec<OutputText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ids: Option<IdsText>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -899,6 +903,7 @@ impl ModelText {
                 RequirementText::of(own, model.parameters())
             })?,
             outputs: model.outputs().iter().map(OutputText::of).collect(),
+            ids: Some(IdsText::of(model)),
         })
     }
 
@@ -999,7 +1004,13 @@ impl ModelText {
             requirements,
             outputs: self.outputs.into_iter().map(OutputText::output).collect(),
         };
-        let model = ParametricModel::new(self.name.0, parts)?;
+        let model = match self.ids {
+            Some(ids) => {
+                let ids = ids.snapshot().map_err(ModelError::from)?;
+                ParametricModel::from_parts_with_ids(self.name.0, parts, ids)?
+            }
+            None => ParametricModel::new(self.name.0, parts)?,
+        };
         model.check_pattern_counts()?;
         Ok(model)
     }

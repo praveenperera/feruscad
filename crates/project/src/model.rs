@@ -267,6 +267,7 @@ impl PortableModel {
                 .map(|r| r.0)
                 .eq(back.requirements().map(|r| r.0))
             && original.outputs() == back.outputs()
+            && original.ids_snapshot() == back.ids_snapshot()
         {
             Ok(())
         } else {
@@ -540,7 +541,9 @@ pub fn with_portable_solids(
         ..parts_of(model)
     };
     let back = |why| NotPortable::NotBack(ModelReadError::Model(why).into());
-    let made = ParametricModel::new(model.name().clone(), own).map_err(back)?;
+    let ids = model.ids_snapshot();
+    let made =
+        ParametricModel::from_parts_with_ids(model.name().clone(), own, ids).map_err(back)?;
     let (mut made, _) = noted(made, notes_of(model));
     for (part, body, step) in &lost {
         if let Some(id) = made.feature_id(part, body, step) {

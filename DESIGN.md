@@ -395,7 +395,10 @@ Inputs (declared sizes with ranges) + Printer
 - `FeatureGraph` is a report about either, as JSON with `"purpose": "report"`. It has no reader and no way back to a model, because it can lack what a
   step needs. Whoever wants the part again takes the model or the CAD file
 - `Key` is a name that a person reads and may change. `ParamId`, `FeatureId`, `BodyId` and the others are types of their own that stay through a new name
-  and are never given twice. A step has its name in the names of its faces, so it cannot get another one
+  and are never given twice, also after a project was saved and opened. A step has its name in the names of its faces, so `with_feature_renamed` changes both
+  in one go, together with every support, edge, mate and check that names such a face
+- `FaceRef` and `EdgeRef` hold on to a face or an edge by ids, with what it looked like. When a name leads to several pieces, shape and place have to tell
+  them apart clearly. Otherwise the answer is `Ambiguous` with all candidates, or `Lost` with the reason, and never the nearest guess
 - `Origin` says who knows something (authored, imported, inferred, generated), and `Outcome` what became of it (preserved, translated, approximated, fixed,
   unsupported, missing, invalidated). They are two questions with an answer for each thing, and there is no number for a whole file
 - A rule that is read out of a drawing is `Origin::Inferred`. FreeCAD gets it, as a sketch without it falls apart, under a name that says so

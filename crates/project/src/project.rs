@@ -400,7 +400,8 @@ impl Project {
 
     /// The project with a replacement model and per-body STEP imports keyed by `(part, body)`
     ///
-    /// Unchanged imported bodies keep their previous STEP files unless replaced in `body_imports`
+    /// Unchanged imported bodies keep their previous STEP files unless replaced in `body_imports`,
+    /// also under another name
     pub fn with_model_body_imports(
         self,
         model: ParametricModel,
@@ -414,15 +415,23 @@ impl Project {
                 FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
             }
         };
-        let known = self.model.body_imports().iter();
-        // a file that gave the solid before says nothing about another one
-        let mut all: BTreeMap<(Key, Key), ImportedFile> = known
-            .filter(|((part, body), _)| {
-                !body_imports.contains_key(&(part.clone(), body.clone()))
-                    && solid_of(&model, part, body) == solid_of(self.model(), part, body)
-            })
-            .map(|(key, own)| (key.clone(), own.clone()))
-            .collect();
+        let mut all = BTreeMap::new();
+        for ((part, body), own) in self.model.body_imports() {
+            let id = self.model().body_id(part, body);
+            let named = model
+                .parts()
+                .iter()
+                .flat_map(|own| own.bodies().map(|body| (&own.name, &body.name)));
+            let renamed = named.filter(|(part, body)| id == model.body_id(part, body));
+            // a file that gave the solid before says nothing about another one
+            let solid = solid_of(self.model(), part, body);
+            let now = std::iter::once((part, body))
+                .chain(renamed)
+                .find(|(part, body)| solid_of(&model, part, body) == solid);
+            if let Some((part, body)) = now {
+                all.insert((part.clone(), body.clone()), own.clone());
+            }
+        }
         all.extend(body_imports);
         Ok(Self {
             model: portable_by_body(model, all)?,

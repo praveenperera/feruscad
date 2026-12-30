@@ -73,8 +73,13 @@ It is meant for programs that read or write CAD files. For your own parts, a [`.
 - Steps refer to the faces they work on by name, never by index. With `with_parameter` and `rebuild`, a hole in the middle of a plate stays there,
   a fillet stays on its edge, and a pin that is mated to the hole moves with it
 - `with_edits` changes several parameters and choices at once and solves the equations only for the final values
-- Each parameter, body, sketch, step, occurrence, mate, requirement and output has an ID in addition to its name. The ID survives edits and renames,
-  and is never reused. STEP files include the IDs of the parts and occurrences
+- Each parameter, part, body, sketch, step, occurrence, mate, requirement and output has an ID in addition to its name. The ID survives edits, renames
+  and [projects](project-format.md#ids), and is never reused. STEP files include the IDs of the parts and occurrences
+- `with_part_renamed`, `with_body_renamed`, `with_feature_renamed` and `with_occurrence_renamed` give a new name to one thing and to everything
+  that refers to it. A taken name is refused
+- `capture_face_ref` and `capture_edge_ref` make a reference to a face or an edge that survives renames, edits and storage as JSON.
+  `resolve_face_ref` and `resolve_edge_ref` find it on the rebuilt solid. If an edit split the face and nothing clearly tells the pieces
+  apart, the result is `Ambiguous` with all candidates, never a guess
 - **Any edit invalidates all answers.** A requirement that held becomes `invalidated`, with the change that caused it. `rebuild` re-measures what it can
 - **A claim does not count as a check.** A result obtained elsewhere, such as in a load test, is recorded as `claimed` with the name of its source. The requirement stays open, and nothing in
   such a model makes a design verified

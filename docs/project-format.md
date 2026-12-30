@@ -93,7 +93,7 @@ A role has to match its folder. The other roles are `ledger`, `verifications`, `
 ## The model
 
 `model.json` has all of a `ParametricModel` except its verdicts: `parameters`, `parts` with their steps, `occurrences`, `mates`,
-`requirements` and `outputs`. A formula is a list in postfix order, so `width / 2` is
+`requirements`, `outputs` and the `ids` of all of them. A formula is a list in postfix order, so `width / 2` is
 
 ```json
 [{ "parameter": "width" }, { "value": { "amount": 2.0 } }, "over"]
@@ -190,8 +190,32 @@ nesting.
 Before a project accepts a model, the model is written, read back and compared with the original. One that does not survive the round trip unchanged is
 refused with `NotPortable`, and never saved with something missing.
 
-The number in an ID such as `param-2` belongs to one model in memory. An opened model is numbered again, so the archive refers to everything by
-name.
+### IDs
+
+Every parameter, part, body, step (`features`), sketch, occurrence, mate, requirement and output has an ID such as `param-2`. It stays through every
+change and every new name. `ids` has a table for each of the nine kinds:
+
+```json
+"ids": {
+  "parameters": { "next": 3, "entries": [["thick", 2], ["width", 1]] },
+  "parts": { "next": 2, "entries": [["plate", 1]] },
+  "bodies": { "next": 2, "entries": [[["plate", "plate"], 1]] },
+  "features": { "next": 4, "entries": [[["plate", "plate", "base"], 1], [["plate", "plate", "hole"], 3]] }
+}
+```
+
+A body is a pair of part and body, and a step or its sketch a triple of part, body and step. `next` is the ID of the next new thing of that
+kind. It never goes back, so the ID of something that is gone never means something else. In the example, step 2 is gone.
+
+An ID has to be at least 1 and below `next`, which is at most 2147483648. A project with another one, with one ID or one name twice in a table,
+or with an ID for something that is not in the model is refused. Something without an ID gets the next new one.
+
+An archive from before IDs were stored has no `ids`. It still opens, and its things are numbered in the order in which they are in the file.
+Saving it as it is does not change `model.json`, because its verdicts and finished files are bound to the digest of that file. The first change to
+the model stores the IDs. Everything else in an archive, such as the ledger, refers to things by name.
+
+A reference to a face or an edge, `FaceRef` or `EdgeRef` of `feruscad_files::parametric`, holds IDs and not names, and can be stored as JSON, for
+example in a note of the project.
 
 ## Imported solids
 
@@ -224,7 +248,7 @@ For a single-body part whose body matches the part name, `of` uses `{"part": "<p
 `{"sketch": {"part": "<part>", "step": "<step>"}}` and
 `{"feature": {"part": "<part>", "step": "<step>"}}`. For a multi-body part or a body whose name
 differs from its part, `of` uses `{"body": {"part": "<part>", "body": "<body_name>"}}` and includes
-`"body": "<body_name>"` on `sketch` and `feature` entries.
+`"body": "<body_name>"` on `sketch` and `feature` entries. `{"component": "<part>"}` is the part itself, whatever bodies it has.
 
 ## When a verdict counts
 
