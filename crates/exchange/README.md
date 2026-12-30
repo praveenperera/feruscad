@@ -8,7 +8,7 @@ Portable, offline inspection and conversion of CAD solids, meshes, and 2D drawin
 
 - **Always enabled:** STEP (`.step`/`.stp`), Parasolid (`.x_t`/`.x_b`), IGES (`.igs`/`.iges`), FreeCAD (`.FCStd`), 3MF, GLB, binary STL, OBJ, DXF, and SVG.
 - **Optional Cargo features:**
-  - `fusion`: Fusion 360 (`.f3d`, `.f3z`) reader with `FusionHistory` inspection, plus `write_fusion` and `write_fusion_fixed` writers.
+  - `fusion`: Fusion 360 (`.f3d`, `.f3z`) reader with `FusionHistory` inspection, plus `write_fusion`, `write_fusion_assembly` and `write_fusion_fixed` writers.
   - `inventor`: Autodesk Inventor (`.ipt`, `.iam`) reader with `InventorHistory` inspection, plus fixed and editable `export_inventor` writers.
   - `solidworks`: SOLIDWORKS (`.sldprt`, `.sldasm`) reader with `SolidworksHistory` inspection, plus `write_solidworks` and `write_solidworks_fixed` writers.
 

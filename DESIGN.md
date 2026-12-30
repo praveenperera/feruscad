@@ -636,12 +636,37 @@ The same feature writes F3D parts.
   bytes across 20 layouts, counted once per layout. The writer generates the
   archive with neutral asset references and FerusCAD producer names
 
-**0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion
-remain unverified. No reference shows `sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven
-sketch, a finish or a cut after a Combine, a body that several Combines changed, a Sweep that turns, or a stored
-flank of a thread, so check these first. The
-tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD kernel and
-compare it with a rebuild of the source.
+`write_fusion_assembly` writes a model with several parts as one F3D.
+
+- Each part goes through `write_fusion` first. Its records then move into one design under other numbers
+  (`structure/assembly/renumber.rs`), and `links.tsv` says which kinds of records each kind refers to. A reference
+  that the table does not know is an error. Identities of a part change with a number of its own, and sizes that two
+  parts both have get the name of their part in front
+- The root component has the parameters of the model once, as user parameters. Sketches and features of all components
+  and the joints use them. Each part is a component with its own sketches, features and bodies, and equal parts share
+  one. Its further occurrences are pasted ones (`CopyPaste`), so an edit of the component changes them all
+- The timeline has the component of each part with its steps, then the pasted occurrences, then the joints
+- A place without parameters is the place where the component was made or pasted. Any other place is a rigid joint
+  between the origin of the occurrence and that of the root, whose angle and offsets along x, y and z are equations.
+  The frames of both sides are constant, so a place can have one direction that it turns around and any translation.
+  The writer refuses places that turn around two directions as parameters change, scales and mirrors
+- `HistoryMode::Strict` refuses a part without an editable history, a part that no occurrence places and a place that
+  mates compute. `AllowFixed` stores the body of such a part, or the place as it is now, and reports it
+- The writer reads each file again. It checks the components, the order of the steps, the tables of steps, needs and
+  places, the equations and values of all sizes, the joints, the frames and the resulting places, and the places and
+  bodies of all occurrences as the decoder resolves them. `FusionAssembly::check` does the same for other bytes
+- `FusionAssembly::edited` changes a parameter in the equations of the archive, computes the joints from them and
+  builds the components again from their recipes. The tests compare each occurrence with a rebuild of the source
+
+**0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion remain unverified. No reference shows
+`sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven sketch, a finish or a cut after a
+Combine, a body that several Combines changed, a Sweep that turns, or a stored flank of a thread, so check these
+first. The tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
+kernel and compare it with a rebuild of the source.
+
+For an assembly, check first that a joint between two origins follows an edit of its offsets and angle, that a joint
+with frames that are not at an origin keeps them, that it moves an occurrence that is neither grounded nor in a rigid
+group, and that pasted occurrences follow their component.
 
 ## SOLIDWORKS parts and assemblies
 

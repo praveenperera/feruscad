@@ -337,6 +337,46 @@ impl Segment {
         }))
     }
 
+    /// All rows of the type table, each with its records in the order that the row lists them
+    pub fn types(&self) -> impl Iterator<Item = (&Type, &[u64])> {
+        self.types.iter().zip(self.listed.iter().map(Vec::as_slice))
+    }
+
+    /// The type that the second header of a record names
+    pub fn inner(&self, record: &Record) -> Result<Option<&Type>> {
+        let Some(at) = record.paired else {
+            return Ok(None);
+        };
+        let tag: usize = Reader::at(&record.body, at).ascii()?.parse()?;
+        let row = tag
+            .checked_sub(FIRST_TAG)
+            .and_then(|row| self.types.get(row));
+        row.map(Some).ok_or_eyre("a second header has no type")
+    }
+
+    /// Whether the table has a type
+    pub fn has_type(&self, guid: &str) -> bool {
+        self.types.iter().any(|known| known.guid == guid)
+    }
+
+    /// Reads and writes all records of a type in another version
+    pub fn set_version(&mut self, guid: &str, version: u32) -> Result<()> {
+        let mut rows = self.types.iter_mut().filter(|row| row.guid == guid);
+        let row = rows.next().ok_or_eyre(format!("no type {guid}"))?;
+        row.version = version;
+        Ok(())
+    }
+
+    /// The next free number
+    pub fn next(&self) -> u64 {
+        self.next
+    }
+
+    /// Leaves out all numbers below one, so that a range of them can go to other records
+    pub fn skip_to(&mut self, next: u64) {
+        self.next = self.next.max(next);
+    }
+
     /// Takes the next free number
     pub fn reserve(&mut self) -> u64 {
         self.next += 1;
@@ -351,9 +391,36 @@ impl Segment {
         &mut self,
         id: u64,
         kind: &Type,
-        mut body: Vec<u8>,
+        body: Vec<u8>,
         second: Option<(&Type, usize)>,
     ) -> Result<()> {
+        let kind = self.insert(id, kind, body, second)?;
+        let ids = &mut self.listed[kind.0];
+        let place = ids.partition_point(|&other| other < id);
+        ids.insert(place, id);
+        Ok(())
+    }
+
+    /// Adds a record like [`Self::add`], as the last one in the list of its type
+    pub fn add_last(
+        &mut self,
+        id: u64,
+        kind: &Type,
+        body: Vec<u8>,
+        second: Option<(&Type, usize)>,
+    ) -> Result<()> {
+        let kind = self.insert(id, kind, body, second)?;
+        self.listed[kind.0].push(id);
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        id: u64,
+        kind: &Type,
+        mut body: Vec<u8>,
+        second: Option<(&Type, usize)>,
+    ) -> Result<TypeId> {
         ensure!(id < self.next, "record {id} was not reserved");
         ensure!(self.get(id).is_err(), "record {id} is there already");
         let kind = self.register(kind);
@@ -370,10 +437,15 @@ impl Segment {
         };
         let place = self.records.partition_point(|r| r.id < id);
         self.records.insert(place, record);
-        let ids = &mut self.listed[kind.0];
-        let place = ids.partition_point(|&other| other < id);
-        ids.insert(place, id);
-        Ok(())
+        Ok(kind)
+    }
+
+    /// Takes records out. Nothing may refer to them any more
+    pub fn remove(&mut self, gone: &BTreeSet<u64>) {
+        self.records.retain(|record| !gone.contains(&record.id));
+        for ids in self.listed.iter_mut().chain([&mut self.named]) {
+            ids.retain(|id| !gone.contains(id));
+        }
     }
 
     /// Names another type in the second header of a record, and says whether that changed anything

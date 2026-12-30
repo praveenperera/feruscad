@@ -5,7 +5,7 @@
 use super::super::formula::NameError;
 use std::collections::{BTreeMap, BTreeSet};
 
-use eyre::{OptionExt, Result, ensure};
+use eyre::{OptionExt, Result, bail, ensure};
 
 use super::bytes::{Reader, Writer};
 use super::parameter::Parameter;
@@ -28,6 +28,17 @@ impl Taken {
             names: taken,
             next: 0,
         })
+    }
+
+    /// Takes a name that nothing else has. The names that the file makes up are left to
+    /// [`Self::next`]
+    pub fn claim(&mut self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        let is_made_up = |name: &str| {
+            let number = name.strip_prefix('d').unwrap_or_default();
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        !is_made_up(&name) && self.names.insert(name)
     }
 
     /// Skip both user names and previous automatic names
@@ -79,6 +90,10 @@ pub const COLLECTION: &str = "B0556F58-EE09-46A7-B18F-E296F48E5B13";
 /// The type of the table beside it
 pub const COMPANION: &str = "E276745D-D84E-40D5-88BC-8C94DD4ACCDF";
 
+/// Where a list states the last place that is taken, and its parameters
+const LAST: usize = 19;
+const MEMBERS: usize = 35;
+
 /// The numbers of a list and its table, and of the parameters in the list
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collection {
@@ -121,9 +136,6 @@ fn collection(record: &Record) -> Result<Collection> {
 
 /// Puts parameters at the end of a list, and tells the list the last place that is taken
 pub fn append(segment: &mut Segment, to: &Collection, ids: &[u64], last: u32) -> Result<()> {
-    // the last place stands before the number of the table
-    const LAST: usize = 19;
-    const MEMBERS: usize = 35;
     let body = &mut segment.get_mut(to.id)?.body;
     let end = MEMBERS + 4 + 11 * to.members.len();
     ensure!(body.len() >= end, "the list of parameters is too short");
@@ -138,9 +150,26 @@ pub fn append(segment: &mut Segment, to: &Collection, ids: &[u64], last: u32) ->
     Ok(())
 }
 
+/// Makes the only list hold other parameters, and tells it the last place that is taken
+pub fn replace(segment: &mut Segment, ids: &[u64], last: u32) -> Result<()> {
+    let all = collections(segment)?;
+    let [of] = all.as_slice() else {
+        bail!("{} lists of parameters", all.len());
+    };
+    let body = &mut segment.get_mut(of.id)?.body;
+    let end = MEMBERS + 4 + 11 * of.members.len();
+    ensure!(body.len() >= end, "the list of parameters is too short");
+    body.splice(MEMBERS + 4..end, []);
+    let none = Collection {
+        members: Vec::new(),
+        ..of.clone()
+    };
+    append(segment, &none, ids, last)
+}
+
 /// The last place that is taken in a list
 pub fn last_place(segment: &Segment, of: &Collection) -> Result<u32> {
-    Reader::at(&segment.get(of.id)?.body, 19).u32()
+    Reader::at(&segment.get(of.id)?.body, LAST).u32()
 }
 
 /// The entries of a table by number, after a check of the numbers that stand before them

@@ -5,6 +5,7 @@
 //! The held fields come from measurements of their CC0 Fusion corpus
 
 mod archive;
+mod assembly;
 mod build;
 mod formula;
 mod losses;
@@ -34,6 +35,8 @@ use recipe::{Recipe, Step};
 use std::collections::BTreeSet;
 use structure::{package::Package, plain, segment::Segment};
 use thiserror::Error;
+
+pub use assembly::{FusionAssembly, FusionOccurrence, write_fusion_assembly};
 
 /// Construction available in the file, verified offline only
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +344,15 @@ pub fn write_fusion(
     key: &Key,
     mode: HistoryMode,
 ) -> Result<FusionExport, Error> {
+    Ok(write_part(rebuilt, key, mode)?.0)
+}
+
+/// Writes a part like [`write_fusion`], and gives its recipe too when the file has any step
+fn write_part(
+    rebuilt: &Rebuilt,
+    key: &Key,
+    mode: HistoryMode,
+) -> Result<(FusionExport, Option<Recipe>), Error> {
     let model = rebuilt.model();
     let unknown = || Error::UnknownPart(key.clone());
     let planned = model.part(key).ok_or_else(unknown)?;
@@ -390,7 +402,7 @@ pub fn write_fusion(
             crate::ParametricTarget::Fusion,
             &mut out.transfers,
         );
-        return Ok(out);
+        return Ok((out, None));
     }
     let losses = Losses::of(losses);
     if mode == HistoryMode::Strict && !losses.certain.is_empty() {
@@ -412,8 +424,8 @@ pub fn write_fusion(
         Ok(()) => (1, part.history(0, "")),
         Err((prefix, why)) => (prefix, Err(why)),
     };
-    let mut out = match attempt {
-        Ok(out) => out,
+    let (mut out, recipe) = match attempt {
+        Ok((out, recipe)) => (out, Some(recipe)),
         Err(error) => {
             let why = format!("{error:#}");
             let mut refusals: Vec<_> = name_refusal(&error).into_iter().collect();
@@ -478,8 +490,8 @@ pub fn write_fusion(
                     }
                 }
             }
-            let mut out = if let Some(out) = replay {
-                out
+            let (mut out, recipe) = if let Some((out, recipe)) = replay {
+                (out, Some(recipe))
             } else {
                 let mut out = write_fusion_fixed(
                     key.as_str(),
@@ -487,10 +499,10 @@ pub fn write_fusion(
                     Placement::STILL,
                 )?;
                 out.transfers.extend(part.items(None, &why)?);
-                out
+                (out, None)
             };
             out.transfers.extend(refusals);
-            out
+            (out, recipe)
         }
     };
     let losses = losses.after(&out.transfers);
@@ -501,11 +513,11 @@ pub fn write_fusion(
         crate::ParametricTarget::Fusion,
         &mut out.transfers,
     );
-    Ok(out)
+    Ok((out, recipe))
 }
 
 impl Part<'_> {
-    fn history(&self, prefix: usize, why: &str) -> Result<FusionExport> {
+    fn history(&self, prefix: usize, why: &str) -> Result<(FusionExport, Recipe)> {
         let model::Translated {
             recipe,
             milestones,
@@ -626,13 +638,9 @@ impl Part<'_> {
             );
             CheckedIntermediateSolid
         };
-        Ok(finish(
-            written,
-            std::slice::from_ref(&body),
-            Some(&recipe),
-            level,
-            items,
-        )?)
+        let bodies = std::slice::from_ref(&body);
+        let out = finish(written, bodies, Some(&recipe), level, items)?;
+        Ok((out, recipe))
     }
 
     fn items(&self, history: Option<(&Recipe, usize)>, why: &str) -> Result<Vec<Transfer>, Error> {

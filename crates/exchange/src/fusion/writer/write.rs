@@ -23,11 +23,13 @@ use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
 
 use super::archive;
 use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
-use super::formula::Kind;
+use super::formula::{Formula, Kind};
 use super::lower::{Faceted, bodies_of, lower};
 use super::model::{Fit, Milestone};
 use super::named::Names;
-use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, SizeId, SketchId, Stated, Step};
+use super::recipe::{
+    BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch, SketchId, Stated, Step,
+};
 use super::verify::Likeness;
 
 /// How many mm a cm has
@@ -176,6 +178,37 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
     names::fill(&mut segment)?;
     super::neutral_assets(&mut segment)?;
     plain::rewrite(&mut segment, "Design")?;
+    segment.put(&mut package, &path)?;
+    finished(package, losses)
+}
+
+/// Writes a design that has sizes and no step
+pub(super) fn sizes_alone(recipe: &Recipe) -> Result<Written> {
+    // the library writes a design in this form only when it has a body
+    let mut disk = recipe.clone();
+    let names = (0..).map(|number| format!("disk_{number}"));
+    let mut names = names.filter(|name| !disk.taken().contains(name));
+    let name = names.next().unwrap_or_default();
+    drop(names);
+    let radius = disk.add_size(&name, Formula::amount(CM, Kind::Length)?)?;
+    let mut sketch = Sketch::default();
+    let center = sketch.point(0.0, 0.0);
+    let circle = sketch.curve(Curve::Circle {
+        center,
+        radius: disk.length(radius)?,
+    });
+    sketch.rules([
+        Rule::Coincident(Part::Origin, Part::Point(center)),
+        Rule::Radius(circle, radius),
+    ]);
+    let sketch = disk.sketch(sketch)?;
+    disk.extrude(sketch, None, radius)?;
+    encode(&disk, &states(&disk, Tolerance::STANDARD)?)
+}
+
+/// Brings the other segments and the solids into the form that Fusion opens
+fn finished(mut package: Package, losses: Vec<archive::Loss>) -> Result<Written> {
+    let (path, mut segment) = Segment::of(&package, "Design")?;
     segment.ensure_migrators(DESIGN_MIGRATORS)?;
     segment.put(&mut package, &path)?;
     let (path, mut browser) = Segment::of(&package, "Browser")?;
@@ -216,8 +249,9 @@ pub(super) const ACT_MIGRATORS: &[(&str, u32)] = &[("Application", 1), ("Server"
 
 /// Signs every stream of solids before packing
 pub(super) fn sign(package: &mut Package) -> Result<()> {
-    for ending in [".smb", ".smbh"] {
-        let name = one(package, ending)?.to_owned();
+    let names = [".smb", ".smbh"].map(|ending| package.find("Breps.BlobParts", ending));
+    let names: Vec<_> = names.concat().into_iter().map(str::to_owned).collect();
+    for name in names {
         let mut stream = Stream::read(package.get(&name)?)?;
         plain::sign(&mut stream.head);
         package.set(&name, stream.write()?)?;
@@ -658,7 +692,7 @@ pub(super) fn joining(op: Boolean) -> Joining {
 }
 
 /// An amount of a step without a name of its own
-fn stated(recipe: &Recipe, amount: &Stated, kind: Kind) -> parameter::Formula {
+pub(super) fn stated(recipe: &Recipe, amount: &Stated, kind: Kind) -> parameter::Formula {
     let (value, unit) = match kind {
         Kind::Length => (amount.value() / CM, Unit::Length),
         Kind::Angle => (amount.value().to_radians(), Unit::Angle),

@@ -152,6 +152,19 @@ impl Ordered {
     pub fn records(&mut self) -> &mut Vec<u64> {
         &mut self.0.ids
     }
+
+    /// Takes all records out
+    pub fn take(&mut self) -> Vec<u64> {
+        set_flag(&mut self.0.before, false);
+        std::mem::take(&mut self.0.ids)
+    }
+}
+
+/// The byte before a table tells whether anything is in it
+fn set_flag(before: &mut [u8], is_filled: bool) {
+    if let Some(flag) = before.last_mut() {
+        *flag = is_filled.into();
+    }
 }
 
 impl Table for Ordered {
@@ -207,6 +220,9 @@ impl Need {
     }
 }
 
+/// The first lasting number of a design
+pub const FIRST_IDENTITY: u64 = 300;
+
 type Rows = Vec<(u64, Vec<(u64, Need)>)>;
 
 /// Which record needs which other ones
@@ -252,6 +268,7 @@ impl Needs {
             self.of_record(id).is_empty(),
             "record {id} has its needs already"
         );
+        set_flag(&mut self.before, true);
         needs.sort_unstable_by_key(|need| need.0);
         for &(used, need) in &needs {
             insert(&mut self.turned, used, (id, need));
@@ -259,6 +276,13 @@ impl Needs {
         let place = self.rows.partition_point(|row| row.0 < id);
         self.rows.insert(place, (id, needs));
         Ok(())
+    }
+
+    /// Takes all pairs out
+    pub fn take(&mut self) -> Vec<(u64, Vec<(u64, Need)>)> {
+        set_flag(&mut self.before, false);
+        self.turned.clear();
+        std::mem::take(&mut self.rows)
     }
 
     /// Adds one more thing that a record needs
@@ -366,18 +390,37 @@ impl Identities {
             .map(|pair| pair.1)
     }
 
+    /// The first free number
+    pub fn next(&self) -> u64 {
+        let used = self.pairs.iter().map(|pair| pair.0 + 1).max();
+        used.unwrap_or(FIRST_IDENTITY)
+    }
+
+    /// Takes the numbers of all scopes out
+    pub fn take(&mut self) -> Vec<(u64, Vec<u64>)> {
+        self.pairs.clear();
+        std::mem::take(&mut self.scopes)
+    }
+
+    /// Adds a scope with numbers that it has already
+    pub fn keep(&mut self, scope: u64, own: Vec<u64>) -> Result<()> {
+        ensure!(
+            own.iter().all(|&identity| self.scope(identity).is_none()),
+            "scope {scope} has the numbers of another one"
+        );
+        self.pairs
+            .extend(own.iter().map(|&identity| (identity, scope)));
+        self.scopes.push((scope, own));
+        Ok(())
+    }
+
     /// Gives a scope its numbers, which follow the largest one so far
     pub fn add(&mut self, scope: u64, count: u64) -> Result<Vec<u64>> {
         ensure!(
             self.of_scope(scope).is_empty(),
             "scope {scope} has its numbers already"
         );
-        let next = self
-            .pairs
-            .iter()
-            .map(|pair| pair.0 + 1)
-            .max()
-            .unwrap_or(300);
+        let next = self.next();
         let made: Vec<u64> = (next..next + count).collect();
         self.pairs
             .extend(made.iter().map(|&identity| (identity, scope)));
@@ -451,6 +494,26 @@ impl Context {
         // files of Fusion have the kinds by their names, and the format library by their first use
         self.counters.sort_unstable();
         1
+    }
+
+    /// Forgets all items
+    pub fn clear(&mut self) -> Result<()> {
+        self.nodes.clear();
+        self.counters.clear();
+        self.set_last_state(0)
+    }
+
+    /// The tables of places that follow the last state. Only the root of a design has them
+    pub fn set_places(&mut self, tables: &[u64]) -> Result<()> {
+        const STATE: usize = 8;
+        let mut r = Reader::at(&self.after, STATE);
+        references(&mut r)?;
+        let rest = r.rest().to_vec();
+        self.after.truncate(STATE);
+        let mut out = Writer(std::mem::take(&mut self.after));
+        list(&mut out, tables)?.raw(&rest);
+        self.after = out.0;
+        Ok(())
     }
 
     /// Notes the last state of the solid that was given out
