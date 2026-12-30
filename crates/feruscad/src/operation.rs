@@ -384,7 +384,10 @@ impl OperationResult {
         let history = node.lower(&output, stock.as_deref(), operands);
         let recipe = match &node {
             Node::Block(block) => (**block).into(),
-            Node::Imported => SolidRecipe::Imported(output.clone()),
+            // nothing tells how the kernel made it, so the model has it like one from a file
+            Node::Imported | Node::SourceRequired(OperationKind::Kernel, _) => {
+                SolidRecipe::Imported(output.clone())
+            }
             _ => SolidRecipe::Unsupported {
                 kind: node.operation().expect("an evaluated operation"),
                 triangles: output.triangle_count(),
@@ -635,6 +638,17 @@ impl Source {
         shape: SourceShape,
     ) -> Solid {
         OperationResult::Source(self, None, shape).finish(output.into())
+    }
+}
+
+impl Source {
+    /// The same operation on a solid instead of its usual input
+    pub(crate) fn after(self, parent: &Solid) -> Dependencies {
+        Dependencies {
+            operation: self.kind(),
+            parents: vec![OperationParent::new(parent)],
+            arguments: Digester::default(),
+        }
     }
 }
 

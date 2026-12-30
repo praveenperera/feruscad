@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::operation::SourceShape;
 use crate::parametric::ProfileRecipe;
+use crate::parametric::freeform_topo;
 use crate::parametric::{
     Dim, DimPoint2, DrawingRecipe, LoopRecipe, Outline, ScopeTag, ShapeRecipe, SolidRecipe,
 };
@@ -21,7 +22,7 @@ use crate::operation::Source;
 use crate::place::{Axis, Plane};
 use crate::point::Point2;
 use crate::solid::Solid;
-use crate::wire::Wire;
+use crate::wire::{Wire, WireRecipe};
 
 /// One closed outline that does not cross or touch itself
 #[derive(Clone, Debug)]
@@ -201,11 +202,13 @@ impl Loop {
 
     /// Lays it on a plane in space, as an outline of a loft or the loop of a patch
     pub fn on(&self, plane: Plane) -> Wire {
-        let mut wire = Wire::of_kernel(self.0.loops()[0].on(plane.0));
-        if self.1.tag() != ScopeTag::Literal || matches!(*self.1.outline, Outline::Unsupported) {
-            wire.1 = crate::wire::WireRecipe::Unsupported;
-        }
-        wire
+        let recipe = match *self.1.outline {
+            Outline::Unsupported => WireRecipe::Unsupported,
+            Outline::Text(..) if self.1.tag() != ScopeTag::Literal => WireRecipe::Unsupported,
+            Outline::Text(..) => WireRecipe::Literal,
+            _ => freeform_topo::laid(&self.1, plane),
+        };
+        Wire(self.0.loops()[0].on(plane.0), recipe)
     }
 
     /// The area inside as a drawing

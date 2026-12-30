@@ -91,6 +91,7 @@ impl Drawing {
         height: Length,
         options: &ExtrudeOptions,
     ) -> Result<Solid> {
+        let settings = options;
         let is_prism = options.twist == Angle::ZERO
             && options.end_scale == 1.0
             && options.taper == Angle::ZERO;
@@ -110,8 +111,9 @@ impl Drawing {
         let made = sheet
             .extrude_shaped(height.in_mm(), &options)
             .swept(Source::ShapedExtrude)?;
+        let recorded = |made: Solid| made.of_shaped_extrude(&self.1, plane, height, settings);
         if !is_prism {
-            return Ok(made);
+            return recorded(made);
         }
         let from = plane.0.normal().vector() * -options.back;
         let start = plane.0.at(plane.0.origin() + from);
@@ -120,7 +122,7 @@ impl Drawing {
             plane: start.step("shaped extrude")?,
             height: options.back + height.in_mm(),
         };
-        Ok(Source::ShapedExtrude.described(made.0, SourceShape::Prism(prism)))
+        recorded(Source::ShapedExtrude.described(made.0, SourceShape::Prism(prism)))
     }
 
     /// The solid from a plane up to a height, with a flat bevel of 45 degrees along all edges of

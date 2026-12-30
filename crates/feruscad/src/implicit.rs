@@ -1,5 +1,8 @@
 //! Shapes given by distances instead of triangles, and the lattices that fill a part
 
+use std::sync::Arc;
+
+use feruscad_files::parametric::freeform_topo::ImplicitNode;
 use feruscad_kernel::{self as kernel, FieldError, LatticeSurface, PathEnds, V3, v3};
 use feruscad_units::Length;
 
@@ -7,6 +10,7 @@ use crate::digest::{Digest, Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::field::{InGridStep, Sampling};
 use crate::operation::Source;
+use crate::parametric::freeform_topo::{ImplicitRecipe, Inputs, Recorded, shape as leaf};
 use crate::place::{Axis, Move, Plane};
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -21,6 +25,7 @@ pub struct Implicit(
     pub(crate) kernel::Implicit,
     Digest,
     pub(crate) Option<ConstantLattice>,
+    pub(crate) Arc<ImplicitRecipe>,
 );
 
 #[derive(Clone, Copy, Debug)]
@@ -73,10 +78,10 @@ impl Digested for Graded {
 ///
 /// A [`Length`] is the same everywhere
 #[derive(Clone, Debug)]
-pub struct Graded(Grade);
+pub struct Graded(pub(crate) Grade);
 
 #[derive(Clone, Debug)]
-enum Grade {
+pub(crate) enum Grade {
     Level(Length),
     Along(Axis, Ramp),
     Around(Axis, Ramp),
@@ -155,10 +160,11 @@ fn made(
     shape: std::result::Result<kernel::Implicit, FieldError>,
     step: &str,
     args: &[&dyn Digested],
+    recipe: impl FnOnce(&mut Inputs) -> ImplicitNode<Recorded>,
 ) -> Result<Implicit> {
     shape
         .on_grid(step)
-        .map(|shape| Implicit::record(shape, step, args))
+        .map(|shape| Implicit::record(shape, step, args, recipe))
 }
 
 fn size(width: Length, depth: Length, height: Length) -> V3 {
@@ -167,12 +173,17 @@ fn size(width: Length, depth: Length, height: Length) -> V3 {
 
 impl Implicit {
     // an implicit lattice can itself be a shared expression. Hash each node once
-    fn record(shape: kernel::Implicit, step: &str, args: &[&dyn Digested]) -> Self {
+    fn record(
+        shape: kernel::Implicit,
+        step: &str,
+        args: &[&dyn Digested],
+        recipe: impl FnOnce(&mut Inputs) -> ImplicitNode<Recorded>,
+    ) -> Self {
         let mut d = Digester::default();
         d.text("feruscad implicit 1");
         d.text(step);
         d.all(args);
-        Self(shape, d.end(), None)
+        Self(shape, d.end(), None, ImplicitRecipe::new(recipe))
     }
 
     /// A ball
@@ -181,13 +192,25 @@ impl Implicit {
             kernel::Implicit::sphere(radius.in_mm()),
             "implicit sphere",
             &[&radius],
+            |_| ImplicitNode::Sphere {
+                radius: leaf::size(radius),
+            },
         )
     }
 
     /// A box with its width along x, its depth along y and its height along z
     pub fn block(width: Length, depth: Length, height: Length) -> Result<Self> {
         let size = size(width, depth, height);
-        made(kernel::Implicit::block(size), "implicit box", &[&size])
+        made(
+            kernel::Implicit::block(size),
+            "implicit box",
+            &[&size],
+            |_| ImplicitNode::Block {
+                width: leaf::size(width),
+                depth: leaf::size(depth),
+                height: leaf::size(height),
+            },
+        )
     }
 
     /// A box with these outer sizes and all edges rounded
@@ -199,32 +222,61 @@ impl Implicit {
     ) -> Result<Self> {
         let size = size(width, depth, height);
         let shape = kernel::Implicit::rounded_block(size, radius.in_mm());
-        made(shape, "implicit rounded box", &[&size, &radius])
+        made(shape, "implicit rounded box", &[&size, &radius], |_| {
+            ImplicitNode::RoundedBlock {
+                width: leaf::size(width),
+                depth: leaf::size(depth),
+                height: leaf::size(height),
+                radius: leaf::size(radius),
+            }
+        })
     }
 
     /// An upright cylinder
     pub fn cylinder(radius: Length, height: Length) -> Result<Self> {
         let shape = kernel::Implicit::cylinder(radius.in_mm(), height.in_mm());
-        made(shape, "implicit cylinder", &[&radius, &height])
+        made(shape, "implicit cylinder", &[&radius, &height], |_| {
+            ImplicitNode::Cylinder {
+                radius: leaf::size(radius),
+                height: leaf::size(height),
+            }
+        })
     }
 
     /// An upright cone with its tip above
     pub fn cone(radius: Length, height: Length) -> Result<Self> {
         let shape = kernel::Implicit::cone(radius.in_mm(), height.in_mm());
-        made(shape, "implicit cone", &[&radius, &height])
+        made(shape, "implicit cone", &[&radius, &height], |_| {
+            ImplicitNode::Cone {
+                radius: leaf::size(radius),
+                height: leaf::size(height),
+            }
+        })
     }
 
     /// A bar with ball ends around two points
     pub fn capsule(from: impl Into<Point3>, to: impl Into<Point3>, radius: Length) -> Result<Self> {
-        let (from, to) = (from.into().into(), to.into().into());
+        let ends = (from.into(), to.into());
+        let (from, to) = (ends.0.into(), ends.1.into());
         let shape = kernel::Implicit::capsule(from, to, radius.in_mm());
-        made(shape, "implicit capsule", &[&from, &to, &radius])
+        made(shape, "implicit capsule", &[&from, &to, &radius], |_| {
+            ImplicitNode::Capsule {
+                from: leaf::place(ends.0),
+                to: leaf::place(ends.1),
+                radius: leaf::size(radius),
+            }
+        })
     }
 
     /// A ring that lies flat, with the radius of its middle line and that of its tube
     pub fn torus(ring: Length, tube: Length) -> Result<Self> {
         let shape = kernel::Implicit::torus(ring.in_mm(), tube.in_mm());
-        made(shape, "implicit torus", &[&ring, &tube])
+        made(shape, "implicit torus", &[&ring, &tube], |_| {
+            ImplicitNode::Torus {
+                ring: leaf::size(ring),
+                tube: leaf::size(tube),
+            }
+        })
     }
 
     /// Everything behind a plane, seen from the side that it faces. It has no end
@@ -233,6 +285,9 @@ impl Implicit {
             kernel::Implicit::half_space(plane.0),
             "half space",
             &[&plane],
+            |_| ImplicitNode::HalfSpace {
+                plane: leaf::plane(plane),
+            },
         )
     }
 
@@ -241,12 +296,14 @@ impl Implicit {
     /// The outline turns around the outside of each corner. One that reaches past the inside of a
     /// tight bend is wrong there
     pub fn sweep(path: &[Point3], profile: &Self, ends: PathEnds) -> Result<Self> {
-        let path: Vec<V3> = path.iter().map(|&p| p.into()).collect();
+        let points = path;
+        let path: Vec<V3> = points.iter().map(|&p| p.into()).collect();
         let shape = kernel::Implicit::sweep(&path, &profile.0, ends);
         made(
             shape,
             "implicit sweep",
             &[&path, profile, &matches!(ends, PathEnds::Closed)],
+            |inputs| leaf::sweep(points, inputs.add(&profile.3), ends),
         )
     }
 
@@ -273,6 +330,11 @@ impl Implicit {
             kernel::Implicit::lattice(surface, &pitch, &thickness),
             step,
             &[&kind, &period, &wall],
+            |inputs| ImplicitNode::Lattice {
+                kind: surface.into(),
+                period: leaf::graded(&period.0, inputs),
+                wall: leaf::graded(&wall.0, inputs),
+            },
         )?;
         if let (Grade::Level(period), Grade::Level(wall)) = (period.0, wall.0) {
             lattice.2 = Some(ConstantLattice {
@@ -293,13 +355,22 @@ impl Implicit {
             kernel::Implicit::struts(period.in_mm(), &grade),
             step,
             &[&period, &radius],
+            |inputs| ImplicitNode::Struts {
+                period: leaf::size(period),
+                radius: leaf::graded(&radius.0, inputs),
+            },
         )
     }
 
     /// Everything in either shape
     #[must_use]
     pub fn join(&self, other: &Self) -> Self {
-        Self::record(self.0.union(&other.0), "union", &[self, other])
+        Self::record(self.0.union(&other.0), "union", &[self, other], |inputs| {
+            ImplicitNode::Join {
+                a: inputs.add(&self.3),
+                b: inputs.add(&other.3),
+            }
+        })
     }
 
     /// Everything in either shape, with inner corners filled over a width. Where both surfaces meet
@@ -312,13 +383,23 @@ impl Implicit {
             self.0.smooth_union_by(&other.0, &grade),
             step,
             &[self, other, &width],
+            |inputs| ImplicitNode::SmoothJoin {
+                a: inputs.add(&self.3),
+                b: inputs.add(&other.3),
+                width: leaf::graded(&width.0, inputs),
+            },
         )
     }
 
     /// What is left of it without the other
     #[must_use]
     pub fn cut(&self, tool: &Self) -> Self {
-        Self::record(self.0.cut(&tool.0), "cut", &[self, tool])
+        Self::record(self.0.cut(&tool.0), "cut", &[self, tool], |inputs| {
+            ImplicitNode::Cut {
+                base: inputs.add(&self.3),
+                tool: inputs.add(&tool.3),
+            }
+        })
     }
 
     /// What is left of it without the other, with outer edges rounded off over a width
@@ -327,19 +408,41 @@ impl Implicit {
             self.0.smooth_cut(&tool.0, width.in_mm()),
             "smooth cut",
             &[self, tool, &width],
+            |inputs| ImplicitNode::SmoothCut {
+                base: inputs.add(&self.3),
+                tool: inputs.add(&tool.3),
+                width: leaf::width(width),
+            },
         )
     }
 
     /// Everything that is in both
     #[must_use]
     pub fn common(&self, other: &Self) -> Self {
-        Self::record(self.0.intersect(&other.0), "intersect", &[self, other])
+        Self::record(
+            self.0.intersect(&other.0),
+            "intersect",
+            &[self, other],
+            |inputs| ImplicitNode::Common {
+                a: inputs.add(&self.3),
+                b: inputs.add(&other.3),
+            },
+        )
     }
 
     /// Everything that is in both, with outer edges rounded off over a width
     pub fn smooth_common(&self, other: &Self, width: Length) -> Result<Self> {
         let shape = self.0.smooth_intersect(&other.0, width.in_mm());
-        made(shape, "smooth common part", &[self, other, &width])
+        made(
+            shape,
+            "smooth common part",
+            &[self, other, &width],
+            |inputs| ImplicitNode::SmoothCommon {
+                a: inputs.add(&self.3),
+                b: inputs.add(&other.3),
+                width: leaf::width(width),
+            },
+        )
     }
 
     /// Grows it by a distance and rounds its outer edges, or shrinks it for one below zero
@@ -350,6 +453,10 @@ impl Implicit {
             self.0.offset_by(&grade),
             "offset",
             &[self, &distance],
+            |inputs| ImplicitNode::Offset {
+                shape: inputs.add(&self.3),
+                distance: leaf::graded(&distance.0, inputs),
+            },
         ))
     }
 
@@ -358,13 +465,23 @@ impl Implicit {
         let step = "implicit wall";
         let half = half.into();
         let grade = half.to_kernel().on_grid(step)?;
-        made(self.0.onion_by(&grade), step, &[self, &half])
+        made(self.0.onion_by(&grade), step, &[self, &half], |inputs| {
+            ImplicitNode::Wall {
+                shape: inputs.add(&self.3),
+                half: leaf::graded(&half.0, inputs),
+            }
+        })
     }
 
     /// Moves, turns, mirrors or scales it. A stretch by different factors is refused
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
         let by = by.into();
-        made(self.0.moved(by.0), "implicit move", &[self, &by])
+        made(
+            self.0.moved(by.0),
+            "implicit move",
+            &[self, &by],
+            |inputs| leaf::moved(inputs.add(&self.3), by.0),
+        )
     }
 
     /// How far a point is from the surface, below zero inside. Away from the surface of a joined or
@@ -376,8 +493,8 @@ impl Implicit {
     /// Builds the solid of a shape that has an end
     pub fn to_solid(&self, sampling: Sampling) -> Result<Solid> {
         let made = self.0.to_solid(sampling.0);
-        made.on_grid("implicit solid")
-            .map(|s| Source::Implicit.make(s))
+        let made = made.on_grid("implicit solid")?;
+        Source::Implicit.make(made).of_implicit(&self.3, sampling)
     }
 }
 

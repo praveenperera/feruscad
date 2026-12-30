@@ -595,7 +595,8 @@ impl Solid {
     pub fn move_feature(&self, feature: &Feature, by: impl Into<Point3>) -> Result<Self> {
         let by = by.into();
         let moved = self.0.move_feature(feature.kernel(), by.into());
-        self.edited(DirectEdit::Move(feature.clone(), by), moved)
+        let made = self.edited(DirectEdit::Move(feature.clone(), by), moved)?;
+        Ok(made.of_moved_feature(self, feature.found_by(), by))
     }
 
     /// Gives a round hole or boss another radius. Its place, depth, floor and head stay, and so do
@@ -606,7 +607,8 @@ impl Solid {
         let sized = self
             .0
             .resize_feature(feature.kernel(), 2.0 * radius.in_mm());
-        self.edited(DirectEdit::Resize(feature.clone(), radius), sized)
+        let made = self.edited(DirectEdit::Resize(feature.clone(), radius), sized)?;
+        Ok(made.of_resized_feature(self, feature.found_by(), radius))
     }
 
     /// Gives a rounded or chamfered edge another shape: sharp, a round or a chamfer
@@ -619,7 +621,8 @@ impl Solid {
             EdgeFinish::Chamfer(size) => kernel::EdgeFinish::Bevel(size.in_mm()),
         };
         let changed = self.0.change_edge(feature.kernel(), requested);
-        self.edited(DirectEdit::ChangeEdge(feature.clone(), finish), changed)
+        let made = self.edited(DirectEdit::ChangeEdge(feature.clone(), finish), changed)?;
+        Ok(made.of_changed_edge(self, feature.found_by(), finish))
     }
 
     /// The result of an edit of a feature. One of another solid is told with the one that is most

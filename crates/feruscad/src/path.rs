@@ -5,7 +5,7 @@ use feruscad_units::{Angle, Length};
 
 use crate::drawing::Loop;
 use crate::fault::{InStep, Result};
-use crate::parametric::{DimPoint2, PathRecipe, ProfileRecipe};
+use crate::parametric::{DimPoint2, PathRecipe, ProfileRecipe, freeform_topo};
 use crate::place::Plane;
 use crate::point::Point2;
 use crate::wire::{Wire, WireRecipe};
@@ -141,7 +141,7 @@ impl Path {
                 let points = std::iter::once(&path.start).chain(segments.iter().map(|(_, to)| to));
                 WireRecipe::Lines(points.map(point).collect())
             }
-            _ => WireRecipe::Unsupported,
+            _ => freeform_topo::drawn(path, plane),
         };
         Ok(Wire(wire, recipe))
     }

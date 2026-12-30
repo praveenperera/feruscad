@@ -539,6 +539,8 @@ choices! {
         Ring { points: Vec<Point<T>> },
         Bezier { points: Vec<Point<T>> },
         Arc { from: Point<T>, middle: Point<T>, to: Point<T> },
+        Tangent { from: Point<T>, leave: Way<T>, to: Point<T> },
+        Bent { corners: Vec<Point<T>>, radius: Positive<T> },
         Circle { center: Point<T>, axis: Way<T>, radius: Positive<T> },
         Ellipse {
             center: Point<T>,
@@ -558,6 +560,7 @@ choices! {
             left_handed: bool,
         },
         Loop { section: Section<T> },
+        Drawn { plane: On<T>, start: Spot<T>, steps: Vec<PathStep<T>> },
     }
 
     /// How a loft leaves or reaches an outline.
@@ -761,6 +764,12 @@ records! {
     /// A chain of curves that meet end to end.
     Wiring { pieces: Vec<Curve<T>> }
 
+    /// A point of a drawing.
+    Spot { x: Distance<T>, y: Distance<T> }
+
+    /// A line to a point, or an arc through another one on the way.
+    PathStep { through: Option<Spot<T>>, to: Spot<T> }
+
     /// The turn at a share of the way.
     TurnStop { share: Number<T>, angle: Turn<T> }
 
@@ -815,16 +824,17 @@ pub enum ImplicitGraphError {
 }
 
 impl<T: Terms> Graded<T> {
-    fn shape(&self) -> Option<NodeId> {
+    fn shape_mut(&mut self) -> Option<&mut NodeId> {
         match self {
-            Self::AwayFrom { shape, .. } => Some(*shape),
+            Self::AwayFrom { shape, .. } => Some(shape),
             Self::Level { .. } | Self::Along { .. } | Self::Around { .. } => None,
         }
     }
 }
 
 impl<T: Terms> ImplicitNode<T> {
-    fn inputs(&self) -> Vec<NodeId> {
+    /// The nodes that it builds on.
+    pub fn inputs_mut(&mut self) -> Vec<&mut NodeId> {
         match self {
             Self::Sphere { .. }
             | Self::Block { .. }
@@ -834,39 +844,41 @@ impl<T: Terms> ImplicitNode<T> {
             | Self::Capsule { .. }
             | Self::Torus { .. }
             | Self::HalfSpace { .. } => vec![],
-            Self::Sweep { profile, .. } => vec![*profile],
-            Self::Lattice { period, wall, .. } => {
-                period.shape().into_iter().chain(wall.shape()).collect()
-            }
-            Self::Struts { radius, .. } => radius.shape().into_iter().collect(),
+            Self::Sweep { profile, .. } => vec![profile],
+            Self::Lattice { period, wall, .. } => (period.shape_mut().into_iter())
+                .chain(wall.shape_mut())
+                .collect(),
+            Self::Struts { radius, .. } => radius.shape_mut().into_iter().collect(),
             Self::Join { a, b }
             | Self::Common { a, b }
             | Self::SmoothCommon { a, b, .. }
             | Self::Cut { base: a, tool: b }
             | Self::SmoothCut {
                 base: a, tool: b, ..
-            } => vec![*a, *b],
-            Self::SmoothJoin { a, b, width } => [*a, *b].into_iter().chain(width.shape()).collect(),
+            } => vec![a, b],
+            Self::SmoothJoin { a, b, width } => {
+                [a, b].into_iter().chain(width.shape_mut()).collect()
+            }
             Self::Offset {
                 shape,
                 distance: by,
             }
-            | Self::Wall { shape, half: by } => std::iter::once(*shape).chain(by.shape()).collect(),
-            Self::Moved { shape, .. } | Self::Mapped { shape, .. } => vec![*shape],
+            | Self::Wall { shape, half: by } => {
+                std::iter::once(shape).chain(by.shape_mut()).collect()
+            }
+            Self::Moved { shape, .. } | Self::Mapped { shape, .. } => vec![shape],
         }
     }
 }
 
 impl<T: Terms> ImplicitGraph<T> {
     /// Takes nodes in an order in which each only builds on earlier ones.
-    pub fn new(nodes: Vec<ImplicitNode<T>>) -> Result<Self, ImplicitGraphError> {
+    pub fn new(mut nodes: Vec<ImplicitNode<T>>) -> Result<Self, ImplicitGraphError> {
         if nodes.is_empty() {
             return Err(ImplicitGraphError::Empty);
         }
-        let is_early = |(i, node): (usize, &ImplicitNode<T>)| {
-            node.inputs().iter().all(|input| input.0 < i).then_some(())
-        };
-        match nodes.iter().enumerate().position(|n| is_early(n).is_none()) {
+        let mut all = nodes.iter_mut().enumerate();
+        match all.position(|(i, node)| node.inputs_mut().iter().any(|input| input.0 >= i)) {
             Some(i) => Err(ImplicitGraphError::Forward(i)),
             None => Ok(Self(nodes)),
         }
@@ -1297,6 +1309,8 @@ impl Curve<Evaluated> {
             Self::Ring { points } => Wire::ring_through(&places(points))?,
             Self::Bezier { points } => Wire::bezier(&places(points))?,
             Self::Arc { from, middle, to } => Wire::arc_through(at(from), at(middle), at(to))?,
+            Self::Tangent { from, leave, to } => Wire::tangent_arc(at(from), leave.0, at(to))?,
+            Self::Bent { corners, radius } => Wire::bent(&places(corners), radius.0)?,
             Self::Circle {
                 center,
                 axis,
@@ -1343,6 +1357,21 @@ impl Curve<Evaluated> {
                     return Err(Refused("an outline has no holes".into()));
                 };
                 outline.on(section.0.plane())
+            }
+            Self::Drawn {
+                plane,
+                start,
+                steps,
+            } => {
+                let spot = |own: &Spot<Evaluated>| v2(own.x.0, own.y.0);
+                let mut path = k::Path::start(spot(start))?;
+                for PathStep { through, to } in steps {
+                    match through {
+                        Some(through) => path.arc_through(spot(through), spot(to))?,
+                        None => path.line_to(spot(to))?,
+                    };
+                }
+                path.on(plane.0)?
             }
         })
     }

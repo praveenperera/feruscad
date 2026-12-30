@@ -1,9 +1,13 @@
 //! Curves in space, as outlines and as paths
 
+use std::sync::Arc;
+
+use feruscad_files::parametric::freeform_topo::Wiring;
 use feruscad_kernel::{self as kernel, Hand, ShapeError, Tolerance, TurnOptions, V3};
 use feruscad_units::Length;
 
 use crate::fault::{Fault, InStep, Result};
+use crate::parametric::freeform_topo::{self as free, Recorded};
 use crate::parametric::{DimPoint3, ScopeTag};
 use crate::place::{Axis, Direction, Move};
 use crate::point::Point3;
@@ -13,6 +17,8 @@ pub(crate) enum WireRecipe {
     Literal,
     Lines(Vec<DimPoint3>),
     Arc(Box<[DimPoint3; 3]>),
+    /// Curves that only a free-form step can hold
+    Curves(Arc<Wiring<Recorded>>),
     Unsupported,
 }
 
@@ -21,6 +27,7 @@ impl WireRecipe {
         let points: &[_] = match self {
             Self::Lines(points) => points,
             Self::Arc(points) => &points[..],
+            Self::Curves(own) => return free::curves_tag(own),
             _ => &[],
         };
         ScopeTag::all(points.iter().map(DimPoint3::tag))
@@ -51,6 +58,10 @@ impl Wire {
 
     fn made(made: std::result::Result<kernel::Wire, ShapeError>, step: &str) -> Result<Self> {
         made.step(step).map(Self::of_kernel)
+    }
+
+    fn recorded(self, recipe: WireRecipe) -> Self {
+        Self(self.0, recipe)
     }
 
     /// Straight lines from point to point. Repeat the first point at the end to close it
@@ -93,13 +104,14 @@ impl Wire {
 
     /// A full circle. The axis goes through its center
     pub fn circle(radius: Length, around: impl Into<Axis>) -> Result<Self> {
-        let Axis { through, direction } = around.into();
+        let axis = around.into();
         let options = TurnOptions {
-            at: through.into(),
-            axis: direction.0,
+            at: axis.through.into(),
+            axis: axis.direction.0,
             ..TurnOptions::default()
         };
-        Self::made(kernel::Wire::circle(radius.in_mm(), options), "circle")
+        let made = Self::made(kernel::Wire::circle(radius.in_mm(), options), "circle")?;
+        Ok(made.recorded(free::circle(radius, axis)))
     }
 
     /// An arc of a circle that leaves a point in a direction, on its way to another
@@ -108,8 +120,10 @@ impl Wire {
         leave: Direction,
         to: impl Into<Point3>,
     ) -> Result<Self> {
-        let [from, to] = [from.into(), to.into()].map(V3::from);
-        Self::made(kernel::Wire::tangent_arc(from, leave.0, to), "tangent arc")
+        let (from, to) = (from.into(), to.into());
+        let made = kernel::Wire::tangent_arc(from.into(), leave.0, to.into());
+        let recipe = free::tangent_arc(from, leave, to);
+        Ok(Self::made(made, "tangent arc")?.recorded(recipe))
     }
 
     /// Straight lines from corner to corner with an arc of this radius at every one of them, as a
@@ -118,9 +132,10 @@ impl Wire {
     /// Repeat the first corner at the end to close it. Then it is rounded there too. The fault of a
     /// piece without room for the arcs at its ends says how long it would have to be
     pub fn bent(corners: &[Point3], radius: Length) -> Result<Self> {
+        let recipe = free::bent(corners, radius);
         let corners = in_mm(corners);
         kernel::Wire::bent(&corners, radius.in_mm())
-            .map(Self::of_kernel)
+            .map(|wire| Self(wire, recipe))
             .map_err(|e| {
                 let sharp = kernel::Wire::lines(&corners).ok();
                 Fault::of_sweep("bent path", e, sharp.as_ref())
@@ -136,21 +151,23 @@ impl Wire {
         hand: Hand,
         around: impl Into<Axis>,
     ) -> Result<Self> {
-        let Axis { through, direction } = around.into();
+        let axis = around.into();
         let options = TurnOptions {
-            at: through.into(),
-            axis: direction.0,
+            at: axis.through.into(),
+            axis: axis.direction.0,
             ..TurnOptions::default()
         };
         let made =
             kernel::Wire::helix(pitch.in_mm(), height.in_mm(), radius.in_mm(), hand, options);
-        Self::made(made, "helix")
+        let recipe = free::helix(radius, pitch, height, hand, axis);
+        Ok(Self::made(made, "helix")?.recorded(recipe))
     }
 
     /// A curve that leaves the first point towards the second one and arrives at the last one from
     /// the one before it, as drawing programs have it (Bezier)
     pub fn bezier(points: &[Point3]) -> Result<Self> {
-        Self::made(kernel::Wire::bezier(&in_mm(points)), "Bezier curve")
+        let made = Self::made(kernel::Wire::bezier(&in_mm(points)), "Bezier curve")?;
+        Ok(made.recorded(free::bezier(points)))
     }
 
     /// The curve that a function draws. The function gets how far along it is, from 0 to 1
@@ -163,24 +180,20 @@ impl Wire {
 
     /// A smooth curve through all points in their order
     pub fn through(points: &[Point3]) -> Result<Self> {
-        Self::made(kernel::Wire::through(&in_mm(points)), "curve")
+        let made = Self::made(kernel::Wire::through(&in_mm(points)), "curve")?;
+        Ok(made.recorded(free::through(points)))
     }
 
     /// A smooth ring through at least three points. Do not repeat the first one
     pub fn ring_through(points: &[Point3]) -> Result<Self> {
-        Self::made(kernel::Wire::ring_through(&in_mm(points)), "ring")
+        let made = Self::made(kernel::Wire::ring_through(&in_mm(points)), "ring")?;
+        Ok(made.recorded(free::ring(points)))
     }
 
     /// One wire from several that meet end to end, in any order
     pub fn joined(wires: &[Self]) -> Result<Self> {
-        let mut wire = Self::made(
-            kernel::Wire::joined(wires.iter().map(|w| &w.0)),
-            "joined wires",
-        )?;
-        if !wires.iter().all(|w| w.1.can_evaluate()) {
-            wire.1 = WireRecipe::Unsupported;
-        }
-        Ok(wire)
+        let made = kernel::Wire::joined(wires.iter().map(|w| &w.0));
+        Ok(Self::made(made, "joined wires")?.recorded(free::joined(wires)))
     }
 
     /// Moves, turns, mirrors or stretches it
@@ -225,7 +238,9 @@ impl Wire {
         match &mut recipe {
             WireRecipe::Lines(points) => points.reverse(),
             WireRecipe::Arc(points) => points.reverse(),
-            _ => {}
+            WireRecipe::Curves(_) if self.1.can_evaluate() => recipe = WireRecipe::Literal,
+            WireRecipe::Curves(_) => recipe = WireRecipe::Unsupported,
+            WireRecipe::Literal | WireRecipe::Unsupported => {}
         }
         Self(self.0.reversed(), recipe)
     }

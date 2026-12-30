@@ -298,18 +298,26 @@ impl Topology<'_> {
     ///
     /// A flat face alone is no feature
     pub fn features(&self) -> Vec<Feature> {
-        self.0.features().iter().map(Feature::of_kernel).collect()
+        self.listed(&FeatureFinder::default(), self.0.features().iter())
     }
 
     /// The features that fit, maybe none
     pub fn find_features(&self, finder: &FeatureFinder) -> Result<Vec<Feature>> {
         let all = self.0.features();
         let found = all.find(&finder.0).asked("find features")?;
-        Ok(found
-            .as_slice()
-            .iter()
-            .map(|f| Feature::of_kernel(f))
-            .collect())
+        Ok(self.listed(finder, found.as_slice().iter().copied()))
+    }
+
+    fn listed<'f>(
+        &self,
+        finder: &FeatureFinder,
+        found: impl ExactSizeIterator<Item = &'f kernel::Feature>,
+    ) -> Vec<Feature> {
+        let count = found.len();
+        found
+            .enumerate()
+            .map(|(n, f)| Feature::of_kernel(f, finder.1.listed(n, count)))
+            .collect()
     }
 
     /// The only feature that fits. The fault names the nearest one when none does
@@ -318,7 +326,8 @@ impl Topology<'_> {
         let all = self.0.features();
         let found = all.find(&finder.0).asked(step)?;
         let near = || all.near_miss(&finder.0).asked(step);
-        only(step, &finder.to_string(), found.as_slice(), near).map(Feature::of_kernel)
+        only(step, &finder.to_string(), found.as_slice(), near)
+            .map(|f| Feature::of_kernel(f, finder.1.only()))
     }
 
     /// The feature that fits and whose place is nearest to a point, such as one that was read off a
@@ -330,8 +339,9 @@ impl Topology<'_> {
     ) -> Result<Feature> {
         let step = "nearest feature";
         let all = self.0.features();
-        match all.nearest(&finder.0, to.into().into()) {
-            Ok(f) => Ok(Feature::of_kernel(f)),
+        let to = to.into();
+        match all.nearest(&finder.0, to.into()) {
+            Ok(f) => Ok(Feature::of_kernel(f, finder.1.nearest(to))),
             Err(e) if e.kind == InspectErrorKind::NotFound => {
                 let near = all.near_miss(&finder.0).asked(step)?;
                 Err(nothing_fits(step, finder.to_string(), near))
@@ -647,8 +657,7 @@ impl Solid {
             let near = all.near_miss(&finder.0).asked(step)?;
             return Err(nothing_fits(step, finder.to_string(), near));
         }
-        let found = found.as_slice().iter();
-        Ok(found.map(|f| Feature::of_kernel(f)).collect())
+        Ok(t.listed(finder, found.as_slice().iter().copied()))
     }
 
     /// Names every face of it

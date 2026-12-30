@@ -447,7 +447,7 @@ impl Plan<'_> {
                 let sketch = drawing.sketch(sizes)?;
                 (on, sketch, sizes.size(recipe, "height", height))
             }
-            _ => return Err(Error::unsupported("expected editable stock")),
+            _ => return Err(freeform_topo::no_stock(recipe, "expected editable stock")),
         };
         Ok(FirstWork::Pad {
             on,
@@ -651,7 +651,12 @@ impl Plan<'_> {
                 pattern.work(sizes, feruscad_files::parametric::PatternOp::Body)
             }
             Recipe::Placed { by, .. } => Work::Move(rigid::fixed(*by).ok_or_else(unclear_turn)?),
-            _ => return Err(Error::unsupported("expected a feature on stock")),
+            _ => {
+                return Err(freeform_topo::no_stock(
+                    recipe,
+                    "expected a feature on stock",
+                ));
+            }
         })
     }
 }
@@ -926,6 +931,8 @@ fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
         .ok_or_else(|| Error::unsupported("axis is not parallel to a principal axis"))
 }
 
+#[path = "freeform_topo.rs"]
+pub(crate) mod freeform_topo;
 #[path = "joinery.rs"]
 pub(crate) mod joinery;
 #[path = "wave.rs"]

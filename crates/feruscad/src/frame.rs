@@ -134,7 +134,8 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         };
         kernel::frame(&points, &pairs, BarRadius::Each(&radii), &options)
-            .map(|s| {
+            .map_err(|e| of_frame(e, how))
+            .and_then(|s| {
                 let mut d = Digester::default();
                 bars.digest_into(&mut d);
                 how.ball.digest_into(&mut d);
@@ -147,28 +148,33 @@ impl Solid {
                     Some(trim) => Transform::TrimFrame
                         .on(trim, [])
                         .with(&parameters)
-                        .named(s, "wire frame"),
+                        .named(s, "wire frame")
+                        .of_trimmed_frame(&points, &pairs, bars, how, trim),
                     None => {
                         let solid = Source::Frame.evaluated(s, "wire frame", Some(parameters));
-                        if how.ball.is_none()
-                            && how.bodies == FrameBodies::One
-                            && bars.iter().all(|b| b.radius == bars[0].radius)
-                        {
-                            solid.wave(
-                                Wave::Frame(
-                                    points.into_iter().map(|p| Point3::from(p).into()).collect(),
-                                    pairs,
-                                    bars[0].radius.into(),
-                                ),
-                                &[],
-                            )
-                        } else {
-                            solid
-                        }
+                        Ok(
+                            if how.ball.is_none()
+                                && how.bodies == FrameBodies::One
+                                && bars.iter().all(|b| b.radius == bars[0].radius)
+                            {
+                                solid.wave(
+                                    Wave::Frame(
+                                        points
+                                            .into_iter()
+                                            .map(|p| Point3::from(p).into())
+                                            .collect(),
+                                        pairs,
+                                        bars[0].radius.into(),
+                                    ),
+                                    &[],
+                                )
+                            } else {
+                                solid
+                            },
+                        )
                     }
                 }
             })
-            .map_err(|e| of_frame(e, how))
     }
 }
 
