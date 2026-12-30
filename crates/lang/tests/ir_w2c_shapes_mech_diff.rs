@@ -221,18 +221,10 @@ fn unsupported_real_constructions_are_disclosed() {
     compare(gears, "teeth", 35., &["pinion", "wheel", "frame"]);
     let wheel = include_str!("../../../models/benchmarks/filter-wheel.fcad");
     let source = Source::new("filter-wheel", wheel);
-    let partial = lower(&source, part_key("model").unwrap())
+    lower(&source, part_key("model").unwrap())
         .unwrap()
         .into_complete()
-        .unwrap_err();
-    assert!(
-        partial
-            .omissions()
-            .iter()
-            .all(|o| o.what == IntentKind::Requirements),
-        "{:?}",
-        partial.omissions()
-    );
+        .unwrap();
     {
         let name = "bike-fender";
         let text = include_str!("../../../models/ladder/bike-fender.fcad");

@@ -3,7 +3,7 @@ use feruscad_files::parametric::{Drive, MotionCheck, MotionStock, MotionTest, Tr
 use std::collections::BTreeMap;
 
 impl Node {
-    fn around(&self) -> Option<Travel> {
+    pub(super) fn around(&self) -> Option<Travel> {
         if self.call() == "axis" {
             Some(Travel::Around(
                 self.arg(0)?.coords()?,
