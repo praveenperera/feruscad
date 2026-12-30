@@ -123,7 +123,11 @@ fn construction(body: &PlannedBody, target: ParametricTarget, losses: &mut Vec<T
         FirstWork::Shape(shape) => feature.shape(shape, "shape"),
         FirstWork::Mechanical(tool) => feature.mechanical(tool, "mechanical"),
         FirstWork::Pad { sketch, .. } => feature.sketch(sketch),
-        FirstWork::Imported(_) => {}
+        FirstWork::Imported(_) => feature.loss(
+            "history",
+            "imported_body",
+            "The part starts from an imported body whose construction nobody knows",
+        ),
     }
     for step in &body.then {
         let mut feature = Feature {

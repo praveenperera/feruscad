@@ -8,7 +8,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::v2;
 
-use super::super::structure::assembly::stored::{JOINT, Stored, TIMELINE};
+use super::super::structure::assembly::stored::{JOINT, Stored, timeline_record};
 use super::super::structure::bytes::Writer;
 use super::super::structure::package::Package;
 use super::super::structure::parameter::{self, Parameter};
@@ -120,6 +120,14 @@ fn each_fault_is_noticed() -> Result<()> {
     assert_noticed(&of, "elsewhere after its last step", |design| {
         swap(design, high, 1.7, 1.9)
     })?;
+    let low = of.occurrences[0].record;
+    assert_noticed(&of, "low is not on the ground", |design| {
+        // the flag stands after the reference of the component and its two numbers
+        let flag = &mut design.get_mut(low)?.body[8 + 5 + 11 + 9];
+        ensure!(*flag == 1, "the lower disc is not on the ground");
+        *flag = 0;
+        Ok(())
+    })?;
     assert_noticed(&of, "high is held", |design| {
         let joint = design.all_of(JOINT).first().ok_or_eyre("no joint")?.id;
         let body = &design.get(joint)?.body;
@@ -165,9 +173,10 @@ fn each_fault_is_noticed() -> Result<()> {
         Ok(())
     })?;
     assert_noticed(&of, "the timeline is", |design| {
-        let mut steps = Timeline::read(design.get(TIMELINE)?)?;
+        let id = timeline_record(design)?;
+        let mut steps = Timeline::read(design.get(id)?)?;
         steps.items().reverse();
-        design.get_mut(TIMELINE)?.body = steps.encode()?;
+        design.get_mut(id)?.body = steps.encode()?;
         Ok(())
     })?;
     Ok(())

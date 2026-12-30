@@ -4,29 +4,66 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
 use cadmpeg_codec_f3d::F3dCodec;
-use cadmpeg_ir::{
-    Codec, design::selection::StepRef, index::ModelIndex, topology::BodyKind,
-    validate::validate_neutral,
-};
+use cadmpeg_ir::design::construction::FrameAxis;
+use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::ops::shared::{JointKind as DecodedKind, JointMotion};
+use cadmpeg_ir::design::selection::StepRef;
+use cadmpeg_ir::{CadIr, Codec, index::ModelIndex, topology::BodyKind, validate::validate_neutral};
 use eyre::{OptionExt, Result, bail, ensure};
 use feruscad_kernel::Placement;
 
 use super::equation::Sizes;
-use super::{FusionAssembly, Occurrence, SPECK, distance, joined, place_of};
-use crate::fusion::writer::model::assembly::Place;
-use crate::fusion::writer::structure::assembly::stored::{self, Stored};
+use super::stand::{Hold, Occurrence};
+use super::{FusionAssembly, SPECK, distance, joined, place_of, rest};
+use crate::fusion::writer::structure::assembly::stored::{self, Stored, With};
 use crate::fusion::writer::structure::names;
 use crate::fusion::writer::structure::package::Package;
 use crate::fusion::writer::structure::segment::Segment;
 use crate::fusion::writer::verify::{likeness, streams};
 use crate::fusion::{self, assembly::Assembly};
 use crate::geometry;
+use crate::parametric::JointKind;
 
-/// What an occurrence of the file with these sizes gets as its place
-pub(super) fn place(own: &stored::Occurrence, sizes: &Sizes) -> Result<Placement> {
-    let Some(joint) = &own.joint else {
-        return place_of(&own.at);
-    };
+/// What the occurrences of the file get as their places with these sizes, by their records
+///
+/// The free motions of a joint stay at 0
+pub(super) fn places(stored: &Stored, sizes: &Sizes) -> Result<BTreeMap<u64, Placement>> {
+    let mut places = BTreeMap::new();
+    let mut left: Vec<_> = stored.occurrences.iter().collect();
+    while !left.is_empty() {
+        let before = left.len();
+        let mut later = Vec::new();
+        for (record, own) in left {
+            let place = match &own.joint {
+                None => place_of(&own.at)?,
+                Some(joint) => {
+                    let first = between(joint, sizes)?;
+                    match joint.with {
+                        With::Design => first,
+                        With::Occurrence {
+                            record: other,
+                            is_first,
+                        } => {
+                            let Some(other) = places.get(&other) else {
+                                later.push((record, own));
+                                continue;
+                            };
+                            let own = if is_first { first.inverse() } else { first };
+                            own.then(*other)
+                        }
+                    }
+                }
+            };
+            places.insert(*record, place);
+        }
+        left = later;
+        ensure!(left.len() < before, "the joints lead to no place");
+    }
+    Ok(places)
+}
+
+/// Where a joint has its first side in the space of the second one
+fn between(joint: &stored::Joint, sizes: &Sizes) -> Result<Placement> {
     let [seat, base] = &joint.frames;
     let [angle, x, y, z] = joint.sizes.each_ref().map(|name| sizes.value(name));
     joined([place_of(seat)?, place_of(base)?], angle?, [x?, y?, z?])
@@ -87,10 +124,13 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
         stored.occurrences.len(),
         of.occurrences.len()
     );
+    let places = places(&stored, &sizes)?;
     for own in &of.occurrences {
+        let missing = || format!("{} is missing", own.name);
         let found = stored.occurrences.get(&own.record);
-        let found = found.ok_or_eyre(format!("{} is missing", own.name))?;
-        occurrence(of, own, found, &sizes)?;
+        let found = found.ok_or_eyre(missing())?;
+        let place = places.get(&own.record).ok_or_eyre(missing())?;
+        occurrence(of, own, (found, *place), &sizes)?;
     }
     Ok(())
 }
@@ -124,8 +164,8 @@ fn steps(of: &FusionAssembly, found: &[String]) -> Result<()> {
     }
     let copies = of.occurrences.len() - of.components.len();
     wanted.extend(std::iter::repeat_n(PASTED, copies));
-    let is_driven = |own: &&Occurrence| matches!(own.place, Place::Driven(_));
-    let joints = of.occurrences.iter().filter(is_driven).count();
+    let is_held = |own: &&Occurrence| own.hold.joint().is_some();
+    let joints = of.occurrences.iter().filter(is_held).count();
     wanted.extend(std::iter::repeat_n(JOINT, joints));
     ensure!(found == wanted, "the timeline is {found:?}");
     Ok(())
@@ -134,7 +174,7 @@ fn steps(of: &FusionAssembly, found: &[String]) -> Result<()> {
 fn occurrence(
     of: &FusionAssembly,
     own: &Occurrence,
-    found: &stored::Occurrence,
+    (found, place): (&stored::Occurrence, Placement),
     sizes: &Sizes,
 ) -> Result<()> {
     let component = &of.components[own.component].name;
@@ -145,21 +185,44 @@ fn occurrence(
         found.component
     );
     ensure!(
-        found.joint.is_some() == matches!(own.place, Place::Driven(_)),
-        "{} is held in another way",
+        found.is_grounded == matches!(own.hold, Hold::Grounded),
+        "{} is not on the ground as it should be",
         own.name
     );
-    for (what, at) in [
-        ("stands", place_of(&found.at)?),
-        ("is held", place(found, sizes)?),
-    ] {
+    for (what, at) in [("stands", place_of(&found.at)?), ("is held", place)] {
         let off = distance(at, own.world);
         ensure!(off <= SPECK, "{} {what} {off} mm away", own.name);
     }
-    let (Some(joint), Place::Driven(wanted)) = (&found.joint, &own.place) else {
-        return Ok(());
+    let (joint, (wanted, kind)) = match (&found.joint, own.hold.joint()) {
+        (None, None) => return Ok(()),
+        (Some(joint), Some(wanted)) => (joint, wanted),
+        _ => bail!("{} is held in another way", own.name),
     };
-    for (frame, wanted) in joint.frames.iter().zip([wanted.seat, wanted.base]) {
+    let with = match &own.hold {
+        Hold::Mated(mated) => With::Occurrence {
+            record: of.occurrences[mated.parent].record,
+            is_first: mated.is_parent_first,
+        },
+        Hold::Grounded | Hold::Put | Hold::Driven(_) => With::Design,
+    };
+    ensure!(joint.with == with, "{} is held to something else", own.name);
+    ensure!(
+        joint.kind == kind,
+        "{} has a {} joint and not a {kind} one",
+        own.name,
+        joint.kind
+    );
+    let frames = [wanted.seat, wanted.base];
+    let rests = [rest(frames, between(joint, sizes)?), wanted.base];
+    for (found, wanted) in joint.rests.iter().zip(rests) {
+        let off = distance(place_of(found)?, wanted);
+        ensure!(
+            off <= SPECK,
+            "the motions of {} start {off} mm away",
+            own.name
+        );
+    }
+    for (frame, wanted) in joint.frames.iter().zip(frames) {
         let off = distance(place_of(frame)?, wanted);
         ensure!(off <= SPECK, "a frame of {} is {off} mm away", own.name);
     }
@@ -209,6 +272,7 @@ fn decoded(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
         assembly.instances.len(),
         of.occurrences.len()
     );
+    motions(of, ir)?;
 
     let index = ModelIndex::new_model_only(ir);
     let mut left: Vec<&Occurrence> = of.occurrences.iter().collect();
@@ -257,5 +321,36 @@ fn decoded(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
             likeness(&of.components[own.component].solid, &saved.solid)?;
         }
     }
+    Ok(())
+}
+
+/// Checks that the reader finds the same motions as the joints were made for, all along or around the
+/// third axis of their frames
+fn motions(of: &FusionAssembly, ir: &CadIr) -> Result<()> {
+    let mut found = Vec::new();
+    for own in &ir.design.features {
+        let FeatureOperation::Joint(joint) = &own.definition.operation else {
+            continue;
+        };
+        let DecodedKind::Motion { motion, .. } = &joint.kind else {
+            bail!("a joint is read as {:?}", joint.kind);
+        };
+        found.push(match motion {
+            JointMotion::Rigid => JointKind::Rigid,
+            JointMotion::Revolute { axis: FrameAxis::Z } => JointKind::Revolute,
+            JointMotion::Slider { axis: FrameAxis::Z } => JointKind::Slider,
+            JointMotion::Cylindrical { axis: FrameAxis::Z } => JointKind::Cylindrical,
+            JointMotion::Planar { axis: FrameAxis::Z } => JointKind::Planar,
+            other => bail!("a joint is read as {other:?}"),
+        });
+    }
+    let joints = of.occurrences.iter().filter_map(|own| own.hold.joint());
+    let mut wanted: Vec<_> = joints.map(|(_, kind)| kind).collect();
+    found.sort_unstable();
+    wanted.sort_unstable();
+    ensure!(
+        found == wanted,
+        "the joints are read as {found:?} and not as {wanted:?}"
+    );
     Ok(())
 }

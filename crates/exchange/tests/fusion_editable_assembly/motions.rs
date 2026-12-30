@@ -23,7 +23,7 @@ fn disc(radius: Formula, near: f64) -> PlannedSketch {
 }
 
 /// The sizes of a file as a reader of the format finds them, and how many joints it has
-fn stored(file: &FusionAssembly) -> (Vec<FusionParameter>, usize) {
+pub(super) fn stored(file: &FusionAssembly) -> (Vec<FusionParameter>, usize) {
     let inputs = Inputs::new("own.f3d", &file.export.bytes);
     let session = Exchange::open(inputs, Limits::default()).unwrap();
     let history = session.inspect().fusion_history.as_ref().unwrap();
@@ -31,7 +31,7 @@ fn stored(file: &FusionAssembly) -> (Vec<FusionParameter>, usize) {
 }
 
 /// The words of the only size with a name
-fn equation(all: &[FusionParameter], name: &str) -> String {
+pub(super) fn equation(all: &[FusionParameter], name: &str) -> String {
     let named = all.iter().filter(|own| own.name.as_deref() == Some(name));
     let named: Vec<_> = named.collect();
     let [own] = named.as_slice() else {
@@ -402,7 +402,7 @@ fn strict_mode_names_every_part_that_it_refuses() {
             strict[of]
         );
     };
-    has(0, "bought", "stored_body");
+    has(0, "bought", "imported_body");
     has(1, "socket", "stored_body");
     has(2, "loose", "fixed_placement");
 

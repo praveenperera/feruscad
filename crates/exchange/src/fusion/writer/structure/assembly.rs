@@ -18,7 +18,7 @@ mod texts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eyre::{OptionExt, Result, ensure};
+use eyre::{OptionExt, Result, bail, ensure};
 
 use super::bytes::{Reader, Writer};
 use super::item::{self, Beside, Clock};
@@ -27,6 +27,7 @@ use super::package::Package;
 use super::parameter::{self, Formula, Parameter};
 use super::segment::Segment;
 use super::tables::{Context, Identities, Need, Needs, Ordered, Owned, Table, Timeline};
+use crate::parametric::JointKind;
 use base::Host;
 use catalog::{Catalog, Component, Node};
 use graft::Part;
@@ -52,17 +53,49 @@ pub struct Stand {
     pub part: usize,
     /// Where it stands now
     pub at: Pose,
-    /// What computes its place, if sizes do
-    pub held: Option<Held>,
+    /// What keeps it there
+    pub hold: Hold,
 }
 
-/// A place that sizes compute: a frame of the part follows a frame of the assembly
+/// What keeps an occurrence at its place
+#[derive(Clone, Debug)]
+pub enum Hold {
+    /// It is grounded, so that no joint moves it
+    Grounded,
+    /// Nothing but the step that put it there
+    Put,
+    /// A joint
+    Joint(Box<Held>),
+}
+
+/// The other side of a joint
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum With {
+    /// The design itself, whose frame is the second one
+    Design,
+    /// Another occurrence
+    Occurrence {
+        /// Its place in the list
+        place: usize,
+        /// Whether its frame is the first one
+        is_first: bool,
+    },
+}
+
+/// A joint: the first frame follows the second one
 #[derive(Clone, Debug)]
 pub struct Held {
-    /// The frame of the part and the one of the assembly
+    /// What it holds the occurrence to
+    pub with: With,
+    /// What it leaves free
+    pub kind: JointKind,
+    /// The frames of both sides, each in the space of its component
     pub frames: [Pose; 2],
-    /// How far the frame of the part is turned around z of the other one, and how far it is along
-    /// x, y and z of it
+    /// Where the first side meets the second frame, in the space of its component. The free motions
+    /// start here
+    pub rest: Pose,
+    /// How far the first frame is turned around z of the second one, and how far it is along x, y
+    /// and z of it
     pub sizes: [Formula; 4],
 }
 
@@ -102,6 +135,10 @@ struct Root {
     placed: u64,
     /// How many identities were made so far
     varied: u32,
+    /// The steps of the joints so far
+    joints: Vec<u64>,
+    /// How many values of free motions the design shows
+    values: u32,
 }
 
 /// A component in the design
@@ -131,6 +168,8 @@ struct Standing {
     poses: u64,
     /// The steps that moved it, with its places after them
     after: Vec<(u64, Pose)>,
+    /// Its number in the last relation that names it
+    run: u32,
 }
 
 /// The numbers of the records beside a step
@@ -173,6 +212,8 @@ impl Root {
                 origins: BTreeSet::from([host.origin]),
                 placed: 0,
                 varied: 0,
+                joints: Vec::new(),
+                values: 0,
             },
         ))
     }
@@ -382,6 +423,7 @@ impl Root {
                 placed,
                 poses,
                 after: vec![(placed, first.at)],
+                run: 0,
             },
         ))
     }
@@ -416,7 +458,7 @@ impl Root {
         catalog: &mut Catalog,
         added: &mut Added,
         first: &Standing,
-        at: Pose,
+        (at, is_grounded): (Pose, bool),
     ) -> Result<Standing> {
         let [occurrence, occupied, time, pasted] = self.reserve();
         let source = self.reserve();
@@ -447,7 +489,7 @@ impl Root {
             occurrence,
             &Occurrence {
                 aggregate: added.by.record(added.part.host.component),
-                is_grounded: false,
+                is_grounded,
                 number: added.count,
                 copies: copy - 1,
                 first: at,
@@ -494,6 +536,7 @@ impl Root {
             placed: pasted,
             poses,
             after: vec![(pasted, at)],
+            run: 0,
         })
     }
 
@@ -629,6 +672,29 @@ fn asset(design: &Segment) -> Result<String> {
     r.utf16()
 }
 
+/// The occurrences in an order in which each joint comes after the one that holds its other side
+fn joint_order(stands: &[Stand]) -> Result<Vec<usize>> {
+    let depth = |place: usize| {
+        let mut next = place;
+        for depth in 0..stands.len() {
+            let stand = stands.get(next).ok_or_eyre("no such occurrence")?;
+            let Hold::Joint(held) = &stand.hold else {
+                return Ok(depth);
+            };
+            match held.with {
+                With::Design => return Ok(depth),
+                With::Occurrence { place, .. } => next = place,
+            }
+        }
+        bail!("the joints hold occurrences in a circle")
+    };
+    let mut order = (0..stands.len())
+        .map(|place| Ok((depth(place)?, place)))
+        .collect::<Result<Vec<_>>>()?;
+    order.sort_unstable();
+    Ok(order.into_iter().map(|(_, place)| place).collect())
+}
+
 /// Several parts in one design
 #[derive(Clone, Debug)]
 pub struct Assembled {
@@ -653,8 +719,7 @@ pub fn assemble(
     let mut catalog = Catalog::open(&package)?;
     base::without_blobs(&mut package);
 
-    let is_grounded = |stand: &Stand| stand.held.is_none() && stand.at == STILL;
-    let ground = stands.iter().position(is_grounded);
+    let is_grounded = |stand: &Stand| matches!(stand.hold, Hold::Grounded);
     let mut added: Vec<Added> = Vec::with_capacity(parts.len());
     let mut standing: BTreeMap<usize, Standing> = BTreeMap::new();
     let mut first_of = Vec::with_capacity(parts.len());
@@ -667,7 +732,7 @@ pub fn assemble(
         let first = First {
             component,
             at: stand.at,
-            is_grounded: ground == Some(place),
+            is_grounded: is_grounded(stand),
             copies: own.count().try_into()?,
         };
         let (own, stands) = root.create(&mut catalog, &mut package, made, first)?;
@@ -684,19 +749,19 @@ pub fn assemble(
             &mut catalog,
             own,
             &standing[&first_of[stand.part]],
-            stand.at,
+            (stand.at, is_grounded(stand)),
         )?;
         standing.insert(place, made);
     }
     let mut standing: Vec<Standing> = standing.into_values().collect();
     let mut uses = Vec::new();
-    for (place, stand) in stands.iter().enumerate() {
-        if let Some(held) = &stand.held {
-            let own = &added[stand.part];
-            uses.push(root.join(own, &standing, place, held)?);
-            let joint = root.timeline.last().copied().ok_or_eyre("no step")?;
-            standing[place].after.push((joint, stand.at));
-        }
+    for place in joint_order(stands)? {
+        let Hold::Joint(held) = &stands[place].hold else {
+            continue;
+        };
+        uses.push(root.join(&added, &mut standing, place, held)?);
+        let joint = root.joints.last().copied().ok_or_eyre("no step")?;
+        standing[place].after.push((joint, stands[place].at));
     }
 
     let mut nodes = Vec::with_capacity(standing.len());

@@ -3,9 +3,11 @@
 //!
 //! Each function writes one kind of record in the form that cleared reference files have
 
-use eyre::{OptionExt, Result};
+pub mod motion;
 
-use super::super::bytes::Writer;
+use eyre::{OptionExt, Result, ensure};
+
+use super::super::bytes::{Reader, Writer};
 use super::super::item::{self, Beside, Clock};
 use super::super::segment::{Segment, Type};
 
@@ -72,6 +74,10 @@ rows! {
     RELATION_GROUP = "8C188F11-5D1B-4E1C-8E87-AF7214CA3C83", "e7a40f47-69e6-4b3c-8a72-ed2f15ca4969A", 3, "Component";
     /// Ties a joint to the places that it computes
     RELATION_USE = "27B2054B-CA98-495F-B764-2293678E83F2", "65768890-8978-4981-9BCB-2E005E8E67CF", 4, "Fusion";
+    /// The value of a slide that a joint leaves
+    SLIDE_VALUE = "86773490-37A9-48F9-BCF1-70D521A03F1D", "855F0A64-6286-4FFC-B918-BC394F600107", 0, "Component";
+    /// The value of a turn that a joint leaves
+    TURN_VALUE = "6D029C3E-BAD8-4DAF-A7A3-7CEC6D1F9A52", "855F0A64-6286-4FFC-B918-BC394F600107", 0, "Component";
     /// One side of a joint
     SIDE = "02E8AA49-08B8-439C-A8C7-221BE20143D8", "A2052F46-21B4-4AAA-9AF1-C371F0AB6CAB", 2, "Fusion";
     /// The frame of one side of a joint
@@ -197,6 +203,12 @@ const ANCESTORS: &[Row] = &[
         0,
         "Component",
     ),
+    (
+        "855F0A64-6286-4FFC-B918-BC394F600107",
+        "63D6AD42-466A-40B7-9CCD-EB21BC500EF6",
+        1,
+        "Dimension",
+    ),
 ];
 
 fn row(guid: &str) -> Result<Type> {
@@ -246,6 +258,19 @@ pub fn pose<'a>(out: &'a mut Writer, at: &Pose) -> &'a mut Writer {
         rows_of(out, at);
     }
     out
+}
+
+/// Reads what [`pose`] writes
+pub fn read_pose(r: &mut Reader) -> Result<Pose> {
+    if r.u8()? == 1 {
+        return Ok(STILL);
+    }
+    let mut at = STILL;
+    for value in at.iter_mut().flatten() {
+        *value = r.f64()?;
+    }
+    ensure!(at[3] == STILL[3], "a place has another last row");
+    Ok(at)
 }
 
 fn rows_of<'a>(out: &'a mut Writer, at: &Pose) -> &'a mut Writer {
@@ -578,7 +603,7 @@ pub struct Side {
     pub place: u64,
 }
 
-/// One side of a joint. The side of the component names its joint
+/// One side of a joint. The side of the design names its joint
 pub fn side(
     around: &Around,
     of: Side,
@@ -653,7 +678,7 @@ pub fn point_track(pointer: u64) -> item::Draft {
 /// The values of a joint and the records that it names
 #[derive(Clone, Debug)]
 pub struct Joint<'a> {
-    /// The scopes of its sides, first the one of the component
+    /// The scopes of its sides
     pub sides: [u64; 2],
     /// The frames of the sides, each in the space of its component
     pub frames: [Pose; 2],
@@ -673,7 +698,7 @@ pub struct Joint<'a> {
     pub number: u32,
 }
 
-/// The step of a joint that holds a component in the frame of the design
+/// The step of a joint
 pub fn joint(around: &Around, of: &Joint, beside: Beside) -> Result<Draft> {
     let mut draft = Draft::blank(22);
     let out = &mut draft.values;
@@ -704,51 +729,4 @@ pub fn joint(around: &Around, of: &Joint, beside: Beside) -> Result<Draft> {
         .u32(NO_STATE);
     draft.cost(around, beside).zeros(2);
     Ok(draft.owned_by(around.owned))
-}
-
-/// The relation between an occurrence and the design that a joint keeps
-pub fn relation(
-    occurrence: u64,
-    number: u32,
-    frames: &[Pose; 2],
-    links: [u64; 2],
-    list: u64,
-) -> Result<Draft> {
-    let mut draft = Draft::blank(8);
-    let out = &mut draft.values;
-    out.u8(1).u32(1).reference(occurrence).u32(1).zeros(30);
-    out.u32(1).u8(0).u32(2);
-    for (number, frame) in [Some(number), None].into_iter().zip(frames) {
-        pose(out, frame).u32(0);
-        path(out, number, links)?;
-    }
-    out.zeros(5).reference(list);
-    Ok(draft)
-}
-
-/// The group of a relation
-pub fn relation_group(relation: u64, links: [u64; 2], list: u64) -> Result<Draft> {
-    let mut draft = Draft::blank(8);
-    let out = &mut draft.values;
-    out.u8(1).u32(1).reference(relation).zeros(38);
-    out.u32(1).u8(1).u32(0);
-    path(out, None, links)?;
-    out.reference(relation).u8(0).reference(list);
-    Ok(draft)
-}
-
-/// Ties a joint to the table of places of the design
-pub fn relation_use(joint: u64, group: u64, poses: u64) -> Draft {
-    let mut draft = Draft::blank(10);
-    draft
-        .values
-        .u32(1)
-        .u8(1)
-        .zeros(32)
-        .reference(joint)
-        .reference(joint)
-        .reference(group)
-        .reference(poses)
-        .u32(0);
-    draft
 }
