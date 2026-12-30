@@ -129,8 +129,8 @@ download is orange. Spacing, text sizes, radii and state colors are tokens in `:
 
 Each design tool ends its form with **Use with an AI agent**, a prompt to copy. The default state links the FerusCAD skill
 and the tool's `starter.fcad` (the default model of the page); when the user customizes a supported tool (such as
-`/tools/hose-adapter/`), the prompt embeds the live `.fcad` source directly. After a change to the defaults or to `fcad.js`,
-write the starter again:
+`/tools/organizer/` or `/tools/hose-adapter/`), the prompt embeds the live `.fcad` source directly. After a change to the
+defaults or to `fcad.js`, write the starter again:
 
 ```sh
 UPDATE_STARTERS=1 node site/tests/hose-adapter.mjs
@@ -147,9 +147,11 @@ the downloads do not.
 
 | File in `tools/organizer/` | What it does |
 | --- | --- |
-| `config.js` | Presets, printers and limits. `parseConfig` reads the form once and gives lengths in hundredths of a millimeter |
-| `layout.js` | `planLayout` places the compartments and splits the trays. The same input gives the same plan |
+| `config.js` | Presets, printers, `mm`/`in` + fraction parsing, and limits. `parseConfig` reads the form once and gives lengths in hundredths of a millimeter |
+| `layout.js` | `planLayout` places compartments (with optional per-object pocket depth and finger scoops) and splits trays, skipping empty spare-only trays by default. The same input gives the same plan |
 | `fcad.js` | Writes the `.fcad` for a plan |
+| `state.js` | Encodes/decodes shareable `#` URL state and `localStorage` persistence |
+| `prompt.js` | Builds the live AI-agent prompt with printer profile JSON and embedded `.fcad` source |
 | `plan.js`, `viewer.js`, `checks.js` | The drawn plan, the 3D view and the check summary |
 | `app.js` | The form, and the state of the build |
 
@@ -167,8 +169,8 @@ node site/tests/organizer.mjs
 ```
 
 The test checks the layout, and the page in Chromium at five window sizes. With the module present it also builds the models and compares
-the downloads with the code on screen. `CHROMIUM` and `SCREENSHOT_DIR` work as for the homepage test below. Set
-`FERUSCAD_BIN` to also run `fmt --check`, `test` and `check --ends` on the generated files.
+the downloads with the code on screen. `CHROMIUM` and `SCREENSHOT_DIR` work as for the homepage test below; `PART=models|pages`,
+`SHARD=i/n`, and `LANES=n` split runs cleanly. Set `FERUSCAD_BIN` to also run `fmt --check`, `test` and `check --ends` on the generated files.
 
 ## Rebuild the demos and the docs
 
