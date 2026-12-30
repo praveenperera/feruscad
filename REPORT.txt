@@ -1,0 +1,95 @@
+Fusion worm threads (O2) and archive limits (O5)
+================================================
+
+Branch: cloud/fusion-o2-worm-and-o5, on feat/editable-fusion-shades-s6 (34816e46c)
+
+What changed
+------------
+
+O2, worms
+- A single body made of Moved, Boolean (Common, Join, Cut), MeshedWorm and
+  plain or revolved shapes exports in strict mode with its whole history.
+- The worm is a Sweep of its transverse section, which turns on its way
+  along the edge of a small core. Equations give the radii, the involute
+  flanks, the lead and the twist from module, diameter, length, thickness,
+  backlash and teeth.
+- The angle at which the thread enters the wheel is part of the section
+  sketch, so the worm stays in mesh when a size changes.
+- Fixed motions are Move steps. Motions that follow parameters are in the
+  positions of the sketches, as for all other bodies.
+- Losses name each surface solid. "meshed_worm" is kept in an editable
+  file. "worm_wheel", lofts, blends, open shells and so on are refused by
+  those names and no longer as "unknown_kernel_shape".
+
+O5, archive limits
+- The total follows Limits::expanded_bytes: 128 MiB by default, and never
+  above 256 MiB, whatever the caller allows.
+- One .smb or .smbh stream can have 64 MiB, any other member 32 MiB.
+- The readback of the writer allows 256 MiB, 2 GiB of records and
+  16 million entities, for large editable assemblies.
+- An export fails before it returns any bytes if the default limits could
+  not open the file again. The error names the member and both sizes.
+
+Where the source differs from the task
+--------------------------------------
+- "teeth" of a worm recipe is the tooth count of the WHEEL, not the
+  starts. The kernel always makes one start and a right hand for this
+  recipe. "teeth" therefore drives how far away the worm stands.
+- A worm whose core vanishes, or that has a size of 0, is refused by the
+  model or by its rebuild, before the writer sees it. The writer has checks
+  of its own for a root at or inside the base circle.
+- A worm with a rotation that follows a parameter and tilts its axis is
+  refused ("replay_refused"), as no sketch plane can follow it.
+
+Limits to know
+--------------
+- The flanks are arcs through points of the involute. The worm is within
+  0.03 mm of the source.
+- The number of arcs is chosen for the sizes at export.
+- The motion of a worm with a revolved ring only holds while each place in
+  the sketches of the ring stays on its side of the origin. In the test
+  part, shift = 12 and 1 mm are right and shift = -7 mm is NOT: the ring
+  gets a distance below 0, and its sketch has no solution. The worm alone
+  follows shift = -7 mm (tested), and the ring alone fails in the same way,
+  so the cause is how revolved bodies are placed (model.rs and
+  model/turned.rs, the O1 lane). The export says so in one
+  "signed_distance_side" transfer for each such place.
+
+Checks
+------
+Rust 1.100.1, 4 cores.
+- cargo fmt --all -- --check: passes
+- cargo test -p feruscad-exchange --all-features: 466 passed, 0 failed,
+  3 ignored (they need outside files, or only take times). The test
+  binaries were built once by cargo and run two at a time. One test came
+  after that run (a_worm_without_a_ring_moves_past_the_origin), and passes
+  with the others of tests/fusion_editable_worm.rs.
+- cargo clippy -p feruscad-exchange --all-targets, with --all-features and
+  with --no-default-features: 0 warnings in crates/exchange.
+- With "-- -D warnings" BOTH clippy commands FAIL, on one older warning in
+  crates/files/src/fcstd/read.rs:471 (clippy::collapsible_match, new in
+  Clippy 1.100). It stops the run before crates/exchange, so the numbers
+  above come from runs without that flag. This branch does not touch
+  crates/files.
+- git diff --check origin/feat/editable-fusion-shades-s6..HEAD: passes
+- The edits were replayed with the FerusCAD engine from what F3dCodec reads
+  in the file, not with Fusion.
+
+To check in Autodesk Fusion (0 native runs so far)
+--------------------------------------------------
+1. Hand: open the exported worm with a wheel beside it. The thread has to
+   be right-handed. No reference file shows a Sweep with a twist, so the
+   sign of the twist is an assumption ("twist_direction" transfer).
+2. Compute All right after opening: the flanks must stay, with no warning
+   in the timeline.
+3. Mesh after an edit: change module from 2 to 2.4 mm, then diameter from
+   16 to 19 mm, in the worm and in a fresh export of the wheel. The thread
+   has to sit in the spaces of the wheel without interference.
+4. Large turns of the section: change module from 2 to 1.7 mm. The section
+   then turns by a large angle in one step. All points have two positive
+   distances from one corner, so Fusion should find the same section.
+   Check that no arc flips to its other side.
+5. Shift: change the driven shift. Worm and ring have to move together.
+6. Large file: open a strict worm of 112 mm, whose .smbh is over 8 MiB,
+   save it in Fusion, and open the saved file with "feruscad inspect". The
+   history has to be there.
