@@ -1,6 +1,7 @@
 //! Substitute a small linear table for the ordered map on distinct keys
 
 use std::fmt;
+use std::num::NonZeroU32;
 include!(concat!(env!("OUT_DIR"), "/numbers.rs"));
 
 #[derive(Clone, Debug)]
@@ -36,23 +37,24 @@ impl<N, I> FromIterator<(N, I)> for BTreeMap<N, I> {
 fn fresh_ids() {
     let (next, old): (u32, u32) = kani::any();
     kani::assume(0 < old && old < next && next <= u32::MAX - 2);
+    let id = |number: u32| ParamId::from(NonZeroU32::new(number).unwrap());
     let mut table: Numbered<u8, ParamId> = Numbered {
         known: BTreeMap::new(),
-        next,
+        next: NonZeroU32::new(next).unwrap(),
     };
-    table.known.insert(0, ParamId::from(old));
+    table.known.insert(0, id(old));
     let renamed = table.renamed(&0, 1);
     let new = renamed.with([0, 1, 2]);
     let read = |k| new.known.get(&k).copied();
     let (a, b, c) = (read(0), read(1), read(2));
     assert!(
-        a == Some(ParamId::from(next))
-            && b == Some(ParamId::from(old))
-            && c == Some(ParamId::from(next + 1))
+        a == Some(id(next))
+            && b == Some(id(old))
+            && c == Some(id(next + 1))
             && a != b
             && a != c
             && b != c
-            && new.next == next + 2,
+            && new.next.get() == next + 2,
         "reused an id"
     );
 }

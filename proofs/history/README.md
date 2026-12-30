@@ -50,8 +50,8 @@ the Lean model and Rust agree.
 
 ## 3. What stays open
 
-- The public edits change or rename a parameter, add or remove a later feature, or add a named output. There are no separate edits for
-  sketches, occurrences, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict. The only
+- The public edits change or rename a parameter, rename a part, body, feature or occurrence, add or remove a later feature, or add a named
+  output. There are no separate edits for sketches, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict. The only
   closed status is `Measured`. An outside answer can give `Claimed` or `Failed` for an outside check.
 - The dependency model assumes the input edges. It does not prove that every geometry reference was
   collected, that the assembly solver moves exactly the reported occurrences, or that recursion fits the stack.
@@ -71,8 +71,11 @@ the Lean model and Rust agree.
 - Slack uses the largest term, even after cancellation. Lengths and angles have an absolute allowance of 1e-6 mm
   or degrees as well. Literal 0 g fails a 0.5 g minimum, but subtracting one million tonnes from itself gets
   enough slack to pass that minimum. The rule cannot distinguish all real violations from rounding.
-- The ID counter uses ordinary `u32` addition. At exhaustion it can panic or wrap. The proof needs enough unused
+- The ID counter is a nonzero `u32` that panics at exhaustion. The proof needs enough unused
   numbers and an injective conversion from numbers to IDs. IDs are local to one kind and model.
+- The proofs do not cover how IDs are stored and restored, how a new name reaches every face, mate and check, or how a
+  reference finds its face again. The tests in `crates/files/tests/persistent_ids_and_topo_refs.rs` and
+  `crates/project/tests/persistent_ids_and_topo_refs.rs` check those.
 
 ## 4. Checks against the code and deliberate mistakes
 

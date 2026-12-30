@@ -371,6 +371,10 @@ impl PlannedPart {
         self.wave.iter().map(|(k, b)| (k, b))
     }
 
+    pub(super) fn recipes_mut(&mut self) -> impl Iterator<Item = (&mut Key, &mut Wave2EBody)> {
+        self.wave.iter_mut().map(|(k, b)| (k, b))
+    }
+
     /// Construct a part from independently replayable kernel recipes.
     pub fn from_recipes(
         name: Key,
