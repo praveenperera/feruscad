@@ -6,6 +6,108 @@ export const units = (mm) => Math.round(mm * UNITS_PER_MM);
 /** A length for a person or a .fcad literal, such as `41.5` */
 export const mm = (length) => String(Math.round(length) / UNITS_PER_MM);
 
+const MM_PER_INCH = 25.4;
+const PER_INCH = UNITS_PER_MM * MM_PER_INCH;
+const FINEST_FRACTION = 32;
+const fromInches = (value) => Math.round(value * PER_INCH);
+
+/** Tiny lengths, such as a wall, need one more digit of an inch */
+const inchStep = (length) => (Math.abs(length) < PER_INCH ? 1000 : 100);
+const inches = (length, round = Math.round) => {
+  const step = inchStep(length);
+  // without the correction, 101.6 mm rounds up to 4.01 in
+  return String(round(Number(((length / PER_INCH) * step).toFixed(6))) / step);
+};
+
+/** `12 1/2` for a length that is a whole number of 1/32 inch, or null */
+function inchFraction(length) {
+  const parts = Math.round((length / PER_INCH) * FINEST_FRACTION);
+  if (parts <= 0 || fromInches(parts / FINEST_FRACTION) !== length) return null;
+  const whole = Math.floor(parts / FINEST_FRACTION);
+  let [top, bottom] = [parts % FINEST_FRACTION, FINEST_FRACTION];
+  if (top === 0) return String(whole);
+  while (top % 2 === 0) [top, bottom] = [top / 2, bottom / 2];
+  return whole > 0 ? `${whole} ${top}/${bottom}` : `${top}/${bottom}`;
+}
+
+const UNITS = {
+  mm: {
+    number: mm,
+    atLeast: mm,
+    entry: mm,
+    area: (value) => `${Math.round(value / units(10) ** 2)} cm²`,
+    range: ({ min, max }) => `${min} to ${max}`,
+    needs: "a number in millimeters",
+  },
+  in: {
+    number: (length) => inches(length),
+    atLeast: (length) => inches(length, Math.ceil),
+    entry: (length) => inchFraction(length) ?? String(Number((length / PER_INCH).toFixed(3))),
+    area: (value) => `${Math.round(value / PER_INCH ** 2)} in²`,
+    range: ({ min, max }) => `${inches(units(min), Math.ceil)} to ${inches(units(max), Math.floor)}`,
+    needs: "a number in inches, such as 12 1/2",
+  },
+};
+export const isUnit = (unit) => Object.hasOwn(UNITS, unit);
+
+/** Writes lengths for people, in the unit that they chose. `atLeast` never rounds down */
+export function measure(unit) {
+  const { number, atLeast, area } = UNITS[unit];
+  return {
+    number,
+    area,
+    length: (length) => `${number(length)} ${unit}`,
+    size: (...sides) => `${sides.map((side) => number(side)).join(" × ")} ${unit}`,
+    atLeast: (length) => `${atLeast(length)} ${unit}`,
+  };
+}
+
+const LENGTH_TEXT = /^(?:(?:(\d{1,6})(?:\s+|\s*-\s*))?(\d{1,6})\s*\/\s*(\d{1,6})|(-?(?:\d{1,6}(?:[.,]\d{0,6})?|[.,]\d{1,6})))\s*(mm|in|")?$/i;
+
+/** Reads `38`, `1.5`, `12 1/2`, `3/16 in` or `38 mm` as a length. Gives null for anything else */
+export function readLengthText(text, unit) {
+  const found = LENGTH_TEXT.exec(text.trim());
+  if (!found) return null;
+  const [, whole, top, bottom, plain, ownUnit] = found;
+  const value = plain === undefined ? Number(whole ?? 0) + Number(top) / Number(bottom) : Number(plain.replace(",", "."));
+  if (!Number.isFinite(value)) return null;
+  return (ownUnit ?? unit).toLowerCase() === "mm" ? units(value) : fromInches(value);
+}
+
+/* A length in the form is a number of exact millimeters, or the text that somebody typed in the unit of the form.
+ * So a value that nobody touched stays exact when the unit changes */
+
+export function entryLength(entry, unit) {
+  return typeof entry === "number" ? units(entry) : readLengthText(entry, unit);
+}
+
+export const entryText = (entry, unit) => (typeof entry === "number" ? UNITS[unit].entry(units(entry)) : entry);
+
+/** The entry without its unit. Text that is no length stays as typed */
+export function exactEntry(entry, unit) {
+  const length = entryLength(entry, unit);
+  return length === null ? entry : length / UNITS_PER_MM;
+}
+
+export const DRAWER_FIELDS = ["width", "depth", "height"];
+export const TRAY_FIELDS = ["wall", "floor", "clearance", "height"];
+export const OBJECT_FIELDS = ["length", "width", "height", "pocketDepth"];
+
+const mapFields = (group, fields, change) => ({ ...group, ...Object.fromEntries(fields.map((key) => [key, change(group[key])])) });
+
+/** The same sizes for a form in the other unit */
+export function inUnit(form, unit) {
+  const exact = (entry) => exactEntry(entry, form.unit);
+  return {
+    ...form,
+    unit,
+    drawer: mapFields(form.drawer, DRAWER_FIELDS, exact),
+    tray: mapFields(form.tray, TRAY_FIELDS, exact),
+    bed: mapFields(form.bed, DRAWER_FIELDS, exact),
+    objects: form.objects.map((row) => mapFields(row, OBJECT_FIELDS, exact)),
+  };
+}
+
 export const BEDS = [
   { id: "a1-mini", label: "Bambu Lab A1 Mini", width: 180, depth: 180, height: 180 },
   { id: "ender-3", label: "Creality Ender 3", width: 220, depth: 220, height: 250 },
@@ -26,14 +128,16 @@ export const LIMITS = {
   bedSide: { min: 100, max: 1000 },
   objectSide: { min: 1, max: 1200 },
   objectHeight: { min: 1, max: 400 },
+  pocketDepth: { min: 1, max: 400 },
   quantity: { min: 1, max: 99 },
 };
 export const MAX_ROWS = 24;
 export const MAX_OBJECTS = 120;
-const MAX_NAME_LENGTH = 32;
+export const MAX_NAME_LENGTH = 32;
 
-const object = (name, length, width, height, quantity, canTurn = true) =>
-  ({ name, length, width, height, quantity, canTurn });
+/** An empty `pocketDepth` reaches down to the floor of the tray */
+const object = (name, length, width, height, quantity) =>
+  ({ name, length, width, height, quantity, canTurn: true, pocketDepth: "", hasScoop: false });
 
 const TRAY = { wall: 1.6, floor: 1.6, clearance: 2, heightMode: "auto", height: 40 };
 
@@ -105,32 +209,57 @@ export const PRESETS = [
   },
 ];
 
-const problem = (field, message) => ({ field, message });
+/** What a new row holds, in millimeters: round numbers in either unit */
+const NEW_SIZES = { mm: [60, 40, 20], in: [63.5, 38.1, 19.05] };
+export const newObject = (unit) => object("", ...NEW_SIZES[unit], 1);
 
-function readNumber(raw) {
-  if (typeof raw === "number") return raw;
-  const text = String(raw ?? "").trim().replace(",", ".");
-  return text === "" ? NaN : Number(text);
+const START_BED = { id: DEFAULT_BED_ID, width: 256, depth: 256, height: 256 };
+
+/** The unit, the printer and the empty trays are the choice of a person, and stay when they pick a preset */
+export function formFor(preset, { unit = "mm", bed = START_BED, skipEmpty = true } = {}) {
+  return {
+    unit,
+    drawer: { ...preset.drawer },
+    tray: { ...preset.tray },
+    mode: preset.mode,
+    skipEmpty,
+    bed: { ...bed },
+    objects: preset.objects.map((row) => ({ ...row })),
+  };
 }
 
-function readLength(raw, { min, max }, field, label, problems) {
-  const value = readNumber(raw);
-  if (!Number.isFinite(value)) {
-    problems.push(problem(field, `${label} needs a number in millimeters.`));
-    return 0;
-  }
-  if (value < min || value > max) {
-    const far = value < min ? `${mm(units(min - value))} mm below` : `${mm(units(value - max))} mm above`;
-    problems.push(problem(field, `${label} is ${mm(units(value))} mm, ${far} the ${min} to ${max} mm range.`));
-    return 0;
-  }
-  return units(value);
+const problem = (field, message) => ({ field, message });
+
+/** Reads the lengths of one form, and collects what is wrong with them */
+function lengthReader(unit, problems) {
+  const { length: inWords } = measure(unit);
+  const { range, needs } = UNITS[unit];
+  return (raw, limits, field, label) => {
+    const value = entryLength(raw, unit);
+    if (value === null) {
+      problems.push(problem(field, `${label} needs ${needs}.`));
+      return 0;
+    }
+    const [min, max] = [units(limits.min), units(limits.max)];
+    if (value < min || value > max) {
+      const far = value < min ? `${inWords(min - value)} below` : `${inWords(value - max)} above`;
+      problems.push(problem(field, `${label} is ${inWords(value)}, ${far} the ${range(limits)} ${unit} range.`));
+      return 0;
+    }
+    return value;
+  };
+}
+
+/** The whole number that a field holds, or null */
+export function readCount(raw) {
+  const text = String(raw).trim();
+  return /^\d{1,6}$/.test(text) ? Number(text) : null;
 }
 
 function readQuantity(raw, field, label, problems) {
-  const value = readNumber(raw);
+  const value = readCount(raw);
   const { min, max } = LIMITS.quantity;
-  if (!Number.isInteger(value) || value < min || value > max) {
+  if (value === null || value < min || value > max) {
     problems.push(problem(field, `${label} needs a whole number from ${min} to ${max}.`));
     return 0;
   }
@@ -143,12 +272,12 @@ export function cleanName(raw, fallback) {
   return [...text].slice(0, MAX_NAME_LENGTH).join("").trim() || fallback;
 }
 
-function readBed(raw, problems) {
+function readBed(raw, readLength) {
   const known = BEDS.find((bed) => bed.id === raw.id);
   if (known) {
     return { label: known.label, width: units(known.width), depth: units(known.depth), height: units(known.height) };
   }
-  const side = (key, label) => readLength(raw[key], LIMITS.bedSide, `bed-${key}`, label, problems);
+  const side = (key, label) => readLength(raw[key], LIMITS.bedSide, `bed-${key}`, label);
   return {
     label: "Custom printer",
     width: side("width", "Bed width"),
@@ -157,42 +286,49 @@ function readBed(raw, problems) {
   };
 }
 
-function readObject(raw, index, problems) {
+const isBlank = (entry) => typeof entry === "string" && entry.trim() === "";
+
+function readObject(raw, index, readLength, problems) {
   const name = cleanName(raw.name, `Object ${index + 1}`);
   const at = (key) => `object-${raw.id}-${key}`;
   return {
     id: raw.id,
     index,
     name,
-    length: readLength(raw.length, LIMITS.objectSide, at("length"), `${name}: length`, problems),
-    width: readLength(raw.width, LIMITS.objectSide, at("width"), `${name}: width`, problems),
-    height: readLength(raw.height, LIMITS.objectHeight, at("height"), `${name}: height`, problems),
+    length: readLength(raw.length, LIMITS.objectSide, at("length"), `${name}: length`),
+    width: readLength(raw.width, LIMITS.objectSide, at("width"), `${name}: width`),
+    height: readLength(raw.height, LIMITS.objectHeight, at("height"), `${name}: height`),
     quantity: readQuantity(raw.quantity, at("quantity"), `${name}: quantity`, problems),
-    canTurn: Boolean(raw.canTurn),
+    canTurn: raw.canTurn,
+    /** Below the rim, or null for a pocket down to the floor */
+    pocketDepth: isBlank(raw.pocketDepth) ? null : readLength(raw.pocketDepth, LIMITS.pocketDepth, at("pocketDepth"), `${name}: pocket depth`),
+    hasScoop: raw.hasScoop,
   };
 }
 
 /**
- * Turns the text of the form into a config with lengths in hundredths of a millimeter.
+ * Turns the form into a config with lengths in hundredths of a millimeter.
  * Gives `{ ok: true, config }`, or `{ ok: false, problems }` with a field and a message for each
  */
 export function parseConfig(raw) {
   const problems = [];
-  const side = (key, label) => readLength(raw.drawer[key], LIMITS.drawerSide, `drawer-${key}`, label, problems);
+  const { unit, mode, skipEmpty } = raw;
+  const readLength = lengthReader(unit, problems);
+  const side = (key, label) => readLength(raw.drawer[key], LIMITS.drawerSide, `drawer-${key}`, label);
   const drawer = {
     width: side("width", "Drawer width"),
     depth: side("depth", "Drawer depth"),
-    height: readLength(raw.drawer.height, LIMITS.drawerHeight, "drawer-height", "Drawer height", problems),
+    height: readLength(raw.drawer.height, LIMITS.drawerHeight, "drawer-height", "Drawer height"),
   };
-  const tray = (key, label) => readLength(raw.tray[key], LIMITS[key], `tray-${key}`, label, problems);
+  const tray = (key, label) => readLength(raw.tray[key], LIMITS[key], `tray-${key}`, label);
   const wall = tray("wall", "Wall thickness");
   const floor = tray("floor", "Floor thickness");
   const clearance = tray("clearance", "Clearance");
   const height = raw.tray.heightMode === "custom"
-    ? { kind: "custom", value: readLength(raw.tray.height, LIMITS.trayHeight, "tray-height", "Tray height", problems) }
+    ? { kind: "custom", value: readLength(raw.tray.height, LIMITS.trayHeight, "tray-height", "Tray height") }
     : { kind: "auto" };
-  const bed = readBed(raw.bed, problems);
-  const objects = raw.objects.map((row, index) => readObject(row, index, problems));
+  const bed = readBed(raw.bed, readLength);
+  const objects = raw.objects.map((row, index) => readObject(row, index, readLength, problems));
   const count = objects.reduce((sum, row) => sum + row.quantity, 0);
 
   if (objects.length === 0) problems.push(problem("objects", "Add at least one object."));
@@ -200,8 +336,5 @@ export function parseConfig(raw) {
     problems.push(problem("objects", `The list has ${count} objects, ${count - MAX_OBJECTS} more than the limit of ${MAX_OBJECTS}.`));
   }
   if (problems.length > 0) return { ok: false, problems };
-  return {
-    ok: true,
-    config: { drawer, wall, floor, clearance, height, bed, objects, mode: raw.mode === "grid" ? "grid" : "exact" },
-  };
+  return { ok: true, config: { unit, drawer, wall, floor, clearance, height, bed, objects, mode, skipEmpty } };
 }

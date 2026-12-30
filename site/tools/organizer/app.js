@@ -1,15 +1,19 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
 import { copyOnPress } from "../copy.js";
 import { readChecks } from "./checks.js";
-import { BEDS, CUSTOM_BED_ID, DEFAULT_BED_ID, MAX_ROWS, PRESETS, mm, parseConfig } from "./config.js";
+import { BEDS, CUSTOM_BED_ID, MAX_NAME_LENGTH, MAX_ROWS, PRESETS, entryText, formFor, inUnit, measure, mm, newObject, parseConfig, units } from "./config.js";
 import { fcadSource } from "./fcad.js";
 import { planLayout } from "./layout.js";
 import { drawLegend, drawPlan, marginText, tintOf } from "./plan.js";
+import { promptFor } from "./prompt.js";
+import { START_STATE, encodeForm, keep, loadKept, presetOf, readHash } from "./state.js";
 import { createViewer } from "./viewer.js";
 
 const BUILD_DELAY_MS = 120;
 const PROGRESS_DELAY_MS = 320;
 const BUILD_TIMEOUT_MS = 60_000;
+const KEEP_DELAY_MS = 250;
+const COPIED_MS = 1600;
 
 const byId = (id) => document.getElementById(id);
 const wide = matchMedia("(min-width: 78rem)");
@@ -20,49 +24,72 @@ const client = createModelClient({
   timeoutMs: BUILD_TIMEOUT_MS,
 });
 
-/* ---- the form. `form` holds the text as typed, and only `parseConfig` reads it as numbers */
+/* ---- the form. `form` holds the sizes as typed, and only `parseConfig` reads them as lengths */
 
 let nextObjectId = 1;
 const withId = (row) => ({ ...row, id: nextObjectId++ });
+const withIds = (own) => ({ ...own, objects: own.objects.map(withId) });
 
-function formFor(preset, bed = { id: DEFAULT_BED_ID, width: 256, depth: 256, height: 256 }) {
-  return {
-    drawer: { ...preset.drawer },
-    tray: { ...preset.tray },
-    mode: preset.mode,
-    bed: { ...bed },
-    objects: preset.objects.map(withId),
-  };
-}
-
-let form = formFor(PRESETS[0]);
+let form = withIds(formFor(PRESETS[0]));
 
 function setPath(path, value) {
   const [group, key] = path.split(".");
   form[group][key] = value;
 }
 
+/** A fraction needs a space and a slash, which a phone leaves out of its number keys */
+const LENGTH_KEYS = { mm: "decimal", in: "text" };
+const EXAMPLES = { mm: "250", in: "12 1/2" };
+
 const TURN_ICON = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.6 7.2A6 6 0 1 0 15 10M15 3.2v4.2h-4.2"/></svg>';
+const SCOOP_ICON = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 14.5V5h3c0 6.5 7 6.5 7 0h3v9.5z"/></svg>';
 const REMOVE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
 
-function numberField(row, key, label, name) {
+function rowField(row, key, label, name) {
   const field = document.createElement("label");
   field.className = "obj-size";
   const words = document.createElement("span");
   words.textContent = label;
   const input = document.createElement("input");
-  input.type = "number";
-  input.inputMode = key === "quantity" ? "numeric" : "decimal";
-  input.step = key === "quantity" ? "1" : "any";
-  input.min = "1";
   input.id = `object-${row.id}-${key}`;
-  input.value = String(row[key]);
-  input.setAttribute("aria-label", `${label} of ${name}`);
+  if (key === "quantity") {
+    input.type = "number";
+    input.inputMode = "numeric";
+    input.step = "1";
+    input.min = "1";
+    input.value = String(row.quantity);
+  } else {
+    input.type = "text";
+    input.spellcheck = false;
+    input.inputMode = LENGTH_KEYS[form.unit];
+    input.value = entryText(row[key], form.unit);
+  }
+  if (key === "pocketDepth") input.placeholder = "Full";
+  input.setAttribute("aria-label", key === "pocketDepth" ? `Pocket depth for ${name}, full if empty` : `${label} of ${name}`);
   input.addEventListener("input", () => {
     row[key] = input.value;
     edited();
   });
   field.append(words, input);
+  return field;
+}
+
+function rowToggle(row, key, { label, title, name, icon }) {
+  const field = document.createElement("label");
+  field.className = "obj-toggle";
+  field.title = title;
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = row[key];
+  input.setAttribute("aria-label", name);
+  input.addEventListener("change", () => {
+    row[key] = input.checked;
+    edited();
+  });
+  const words = document.createElement("span");
+  words.textContent = label;
+  field.append(words, input);
+  field.insertAdjacentHTML("beforeend", icon);
   return field;
 }
 
@@ -81,7 +108,8 @@ function objectRow(row, index) {
   number.textContent = String(index + 1);
   const name = document.createElement("input");
   name.type = "text";
-  name.maxLength = 32;
+  name.className = "obj-name";
+  name.maxLength = MAX_NAME_LENGTH;
   name.value = row.name;
   name.placeholder = `Object ${index + 1}`;
   name.setAttribute("aria-label", `Name of object ${index + 1}`);
@@ -90,22 +118,6 @@ function objectRow(row, index) {
     edited();
   });
   title.append(number, name);
-
-  const turn = document.createElement("label");
-  turn.className = "obj-turn";
-  turn.title = "Allow 90° rotation";
-  const canTurn = document.createElement("input");
-  canTurn.type = "checkbox";
-  canTurn.checked = row.canTurn;
-  canTurn.setAttribute("aria-label", `Allow 90° rotation of ${shownName}`);
-  canTurn.addEventListener("change", () => {
-    row.canTurn = canTurn.checked;
-    edited();
-  });
-  const turnWord = document.createElement("span");
-  turnWord.textContent = "Turn";
-  turn.append(turnWord, canTurn);
-  turn.insertAdjacentHTML("beforeend", TURN_ICON);
 
   const remove = document.createElement("button");
   remove.type = "button";
@@ -124,11 +136,13 @@ function objectRow(row, index) {
 
   item.append(
     title,
-    numberField(row, "length", "Length", shownName),
-    numberField(row, "width", "Width", shownName),
-    numberField(row, "height", "Height", shownName),
-    numberField(row, "quantity", "Qty", shownName),
-    turn,
+    rowField(row, "length", "Length", shownName),
+    rowField(row, "width", "Width", shownName),
+    rowField(row, "height", "Height", shownName),
+    rowField(row, "quantity", "Qty", shownName),
+    rowField(row, "pocketDepth", "Pocket", shownName),
+    rowToggle(row, "hasScoop", { label: "Scoop", title: "Finger scoop", name: `Finger scoop for ${shownName}`, icon: SCOOP_ICON }),
+    rowToggle(row, "canTurn", { label: "Turn", title: "Allow 90° rotation", name: `Allow 90° rotation of ${shownName}`, icon: TURN_ICON }),
     remove,
   );
   return item;
@@ -142,34 +156,75 @@ function drawObjects() {
 function drawChoices() {
   for (const radio of document.querySelectorAll('input[name="mode"]')) radio.checked = radio.value === form.mode;
   for (const radio of document.querySelectorAll('input[name="heightMode"]')) radio.checked = radio.value === form.tray.heightMode;
+  for (const radio of document.querySelectorAll('input[name="unit"]')) radio.checked = radio.value === form.unit;
+  byId("skip-empty").checked = form.skipEmpty;
   byId("mode-exact").hidden = form.mode !== "exact";
   byId("mode-grid").hidden = form.mode !== "grid";
   byId("custom-height").hidden = form.tray.heightMode !== "custom";
   const bed = BEDS.find((own) => own.id === form.bed.id);
   byId("custom-bed").hidden = bed !== undefined;
   byId("bed-size").hidden = bed === undefined;
-  byId("bed-size").textContent = bed ? `${bed.width} × ${bed.depth} × ${bed.height} mm` : "";
+  byId("bed-size").textContent = bed ? measure(form.unit).size(units(bed.width), units(bed.depth), units(bed.height)) : "";
 }
 
 function drawForm() {
   for (const field of document.querySelectorAll("[data-path]")) {
     const [group, key] = field.dataset.path.split(".");
-    field.value = String(form[group][key]);
+    if (field.id === "bed-id") {
+      field.value = form.bed.id;
+      continue;
+    }
+    field.value = entryText(form[group][key], form.unit);
+    field.inputMode = LENGTH_KEYS[form.unit];
+    if (group === "drawer") field.placeholder = EXAMPLES[form.unit];
   }
+  for (const label of document.querySelectorAll(".gen-unit i")) label.textContent = form.unit;
+  byId("objects-cue").textContent = `size of one, in ${form.unit === "mm" ? "mm" : "inches"}`;
   drawChoices();
   drawObjects();
 }
 
-function markPreset(id) {
-  for (const button of byId("presets").children) button.setAttribute("aria-pressed", String(button.value === id));
-}
-
-/** The edited form that a preset replaced, until the next edit */
+/** The own list that a preset or a link replaced. It stays on offer until somebody takes it back */
 let replaced = null;
 
-function offerUndo(own) {
-  replaced = own;
-  byId("undo").hidden = own === null;
+function drawStart() {
+  const preset = presetOf(form);
+  for (const button of byId("presets").children) button.setAttribute("aria-pressed", String(button.value === preset?.id));
+  byId("undo").hidden = replaced === null;
+}
+
+/** Shows another form, and keeps the one on screen if somebody made it */
+function replaceForm(next) {
+  if (presetOf(form) === null && encodeForm(form) !== encodeForm(next)) replaced = form;
+  form = withIds(next);
+  drawForm();
+}
+
+/* ---- the link and what the browser keeps. Both follow the form, and an opened link alone changes neither */
+
+let keepTimer = null;
+
+function drawAddress() {
+  const state = encodeForm(form);
+  history.replaceState(null, "", state === START_STATE ? location.pathname + location.search : `#${state}`);
+}
+
+function keepNow() {
+  if (keepTimer === null) return;
+  clearTimeout(keepTimer);
+  keepTimer = null;
+  keep({ current: form, replaced });
+  drawAddress();
+}
+
+function keepSoon() {
+  clearTimeout(keepTimer);
+  keepTimer = setTimeout(keepNow, KEEP_DELAY_MS);
+}
+
+function showLinkNote(text) {
+  byId("link-note").hidden = text === "";
+  byId("link-note").textContent = text;
 }
 
 /* ---- the build, as one of these states. Only `ready` has files to download
@@ -327,6 +382,8 @@ function startBuild() {
   const bedKey = bedMm.join(",");
   drawCode(source);
   if (checked?.source === source && checked?.bedKey === bedKey) {
+    // the same shape can come with another unit
+    checked.plan = plan;
     build = { kind: "ready" };
     drawBuild();
     drawChecks();
@@ -353,15 +410,16 @@ function fillList(list, messages) {
   list.replaceChildren(...listItems(messages));
 }
 
-function sizeSummary({ parts, mode, height }) {
+function sizeSummary({ parts, mode, height, unit }) {
+  const { length, size } = measure(unit);
   const pockets = parts.flatMap((part) => part.pockets);
   const fitted = pockets.filter((pocket) => pocket.object).length;
   const spare = pockets.length - fitted;
   const thing = mode === "grid" ? "bin" : "tray";
   return {
     size: parts.length === 1
-      ? `1 ${thing}, ${mm(parts[0].width)} × ${mm(parts[0].depth)} × ${mm(height)} mm`
-      : `${parts.length} ${thing}s, ${mm(height)} mm high`,
+      ? `1 ${thing}, ${size(parts[0].width, parts[0].depth, height)}`
+      : `${parts.length} ${thing}s, ${length(height)} high`,
     count: `${fitted} ${fitted === 1 ? "compartment" : "compartments"}${spare > 0 ? ` + ${spare} spare` : ""}`,
   };
 }
@@ -489,6 +547,16 @@ function drawNoCode() {
   byId("copy-code").hidden = true;
 }
 
+const startPrompt = byId("prompt").textContent;
+
+function drawPrompt() {
+  const { problems } = outcome();
+  const design = layout?.fits
+    ? { kind: "fits", plan: layout.plan, source: fcadSource(layout.plan) }
+    : { kind: "blocked", problems };
+  setText(byId("prompt"), encodeForm(form) === START_STATE ? startPrompt : promptFor(form, design));
+}
+
 function update() {
   const parsed = parseConfig(form);
   layout = parsed.ok ? planLayout(parsed.config) : null;
@@ -502,7 +570,8 @@ function update() {
     drawPlanView();
     drawLegend(byId("legend"), layout.plan, parsed.config.objects);
     byId("plan-margin").textContent = marginText(layout.plan);
-    setText(byId("more-note"), `${mm(layout.plan.height)} mm high, ${mm(parsed.config.wall)} mm walls`);
+    const { length } = measure(form.unit);
+    setText(byId("more-note"), `${length(layout.plan.height)} high, ${length(parsed.config.wall)} walls`);
   } else {
     setText(byId("more-note"), "");
   }
@@ -511,12 +580,15 @@ function update() {
   for (const row of byId("objects").children) row.classList.toggle("is-unfit", unfit.has(Number(row.dataset.object)));
   byId("plan-panel").dataset.stale = String(!layout);
   if (!layout?.fits) drawNoCode();
+  drawPrompt();
   startBuild();
 }
 
+/** After every change that somebody made */
 function edited() {
-  offerUndo(null);
-  markPreset(null);
+  showLinkNote("");
+  drawStart();
+  keepSoon();
   update();
 }
 
@@ -540,19 +612,16 @@ for (const preset of PRESETS) {
   button.textContent = preset.label;
   button.ariaLabel = preset.name;
   button.addEventListener("click", () => {
-    const isEdited = byId("presets").querySelector("[aria-pressed=true]") === null;
-    offerUndo(isEdited ? form : replaced);
-    form = formFor(preset, form.bed);
-    drawForm();
-    markPreset(preset.id);
-    update();
+    replaceForm(formFor(preset, form));
+    edited();
   });
   byId("presets").append(button);
 }
 
 byId("undo").addEventListener("click", () => {
-  form = { ...replaced, bed: form.bed };
-  drawForm();
+  const own = replaced;
+  replaced = null;
+  replaceForm(own);
   edited();
   byId("presets").firstElementChild.focus();
 });
@@ -566,23 +635,29 @@ for (const field of document.querySelectorAll("[data-path]")) {
   field.addEventListener("input", () => {
     setPath(field.dataset.path, field.value);
     drawChoices();
-    // the printer is no part of a preset
-    if (field.dataset.path.startsWith("bed.")) update();
-    else edited();
+    edited();
   });
 }
 for (const radio of document.querySelectorAll('#controls input[type="radio"]')) {
   radio.addEventListener("change", () => {
-    if (radio.name === "mode") form.mode = radio.value;
+    if (radio.name === "unit") {
+      form = inUnit(form, radio.value);
+      drawForm();
+    } else if (radio.name === "mode") form.mode = radio.value;
     else form.tray.heightMode = radio.value;
     drawChoices();
     edited();
   });
 }
 
+byId("skip-empty").addEventListener("change", () => {
+  form.skipEmpty = byId("skip-empty").checked;
+  edited();
+});
+
 byId("controls").addEventListener("submit", (event) => event.preventDefault());
 byId("add-object").addEventListener("click", () => {
-  form.objects.push(withId({ name: "", length: 60, width: 40, height: 20, quantity: 1, canTurn: true }));
+  form.objects.push(withId(newObject(form.unit)));
   drawObjects();
   edited();
   byId("objects").lastElementChild.querySelector("input").focus();
@@ -612,6 +687,22 @@ byId("retry").addEventListener("click", startBuild);
 copyOnPress(byId("copy-code"), byId("code"));
 copyOnPress(byId("copy-prompt"), byId("prompt"));
 
+let copiedTimer = null;
+byId("copy-link").addEventListener("click", async () => {
+  const words = byId("copy-link").lastElementChild;
+  // even the start design goes in full, or the reader would see their own list
+  const link = `${location.origin}${location.pathname}#${encodeForm(form)}`;
+  clearTimeout(copiedTimer);
+  try {
+    await navigator.clipboard.writeText(link);
+    words.textContent = "Copied";
+  } catch {
+    prompt("Copy this link", link);
+    return;
+  }
+  copiedTimer = setTimeout(() => { words.textContent = "Copy link"; }, COPIED_MS);
+});
+
 byId("dock").addEventListener("click", (event) => {
   event.preventDefault();
   selectView("plan");
@@ -634,7 +725,37 @@ new ResizeObserver(([{ contentRect: { width, height } }]) => {
 }).observe(byId("plan"));
 document.fonts.ready.then(drawPlanView);
 
-drawForm();
-markPreset(PRESETS[0].id);
-selectView("plan");
-update();
+addEventListener("pagehide", keepNow);
+addEventListener("hashchange", () => {
+  const asked = readHash(location.hash);
+  if (asked.kind === "design") {
+    keepNow();
+    replaceForm(asked.form);
+    drawAddress();
+    showLinkNote("");
+    drawStart();
+    update();
+    return;
+  }
+  drawAddress();
+  if (asked.kind === "broken") showLinkNote("That link is incomplete. Your design has not changed.");
+});
+
+function start() {
+  const asked = readHash(location.hash);
+  const own = loadKept();
+  replaced = own.replaced;
+  if (own.current) form = withIds(own.current);
+  if (asked.kind === "design") replaceForm(asked.form);
+  if (asked.kind === "broken") {
+    replaceForm(formFor(PRESETS[0]));
+    showLinkNote("This link is incomplete, so you see the default drawer.");
+  }
+  drawForm();
+  drawStart();
+  drawAddress();
+  selectView("plan");
+  update();
+}
+
+start();

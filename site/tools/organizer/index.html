@@ -73,26 +73,32 @@
             <button type="button" id="undo" class="wb-btn wb-reset" hidden>Bring back my list</button>
           </div>
           <div id="presets" class="gen-strip" role="group" aria-labelledby="presets-label"></div>
+          <p id="link-note" class="gen-note" role="status" hidden></p>
         </div>
         <fieldset class="gen-group" aria-labelledby="drawer-label drawer-cue">
-          <div class="gen-label"><span id="drawer-label" class="gen-name">Drawer</span><span id="drawer-cue" class="gen-cue">usable space inside</span></div>
+          <div class="gen-label"><span id="drawer-label" class="gen-name">Drawer</span><span id="drawer-cue" class="gen-cue">usable space inside</span>
+            <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
+              <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
+              <label><input type="radio" name="unit" value="in"><span>in</span></label>
+            </div>
+          </div>
           <div class="gen-fields three">
-            <label class="gen-field" for="drawer-width"><span>Width</span><span class="gen-unit"><input id="drawer-width" data-path="drawer.width" type="number" inputmode="decimal" step="any" min="40"><i>mm</i></span></label>
-            <label class="gen-field" for="drawer-depth"><span>Depth</span><span class="gen-unit"><input id="drawer-depth" data-path="drawer.depth" type="number" inputmode="decimal" step="any" min="40"><i>mm</i></span></label>
-            <label class="gen-field" for="drawer-height"><span>Height</span><span class="gen-unit"><input id="drawer-height" data-path="drawer.height" type="number" inputmode="decimal" step="any" min="10"><i>mm</i></span></label>
+            <label class="gen-field" for="drawer-width"><span>Width</span><span class="gen-unit"><input id="drawer-width" data-path="drawer.width" type="text" spellcheck="false"><i>mm</i></span></label>
+            <label class="gen-field" for="drawer-depth"><span>Depth</span><span class="gen-unit"><input id="drawer-depth" data-path="drawer.depth" type="text" spellcheck="false"><i>mm</i></span></label>
+            <label class="gen-field" for="drawer-height"><span>Height</span><span class="gen-unit"><input id="drawer-height" data-path="drawer.height" type="text" spellcheck="false"><i>mm</i></span></label>
           </div>
         </fieldset>
       </div>
 
       <fieldset class="gen-card gen-group is-late" aria-labelledby="objects-label objects-cue">
-        <div class="gen-label"><span id="objects-label" class="gen-name">Objects</span><span id="objects-cue" class="gen-cue">size of one, in mm</span></div>
+        <div class="gen-label"><span id="objects-label" class="gen-name">Objects</span><span id="objects-cue" class="gen-cue"></span></div>
         <div class="obj-head" aria-hidden="true">
-          <span></span><span>Name</span><span>Length</span><span>Width</span><span>Height</span><span>Qty</span><span>Turn</span><span></span>
+          <span></span><span>Name</span><span>Length</span><span>Width</span><span>Height</span><span>Qty</span><span>Pocket</span><span>Scoop</span><span>Turn</span><span></span>
         </div>
         <ol id="objects" class="obj-list"></ol>
         <div class="org-foot">
           <button type="button" id="add-object" class="org-add"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>Add object</button>
-          <p class="gen-note">Turn lets an object rotate 90° to fit</p>
+          <p class="gen-note">Pocket is the depth below the rim, or full if empty. Scoop cuts a finger notch in a wall. Turn allows 90° rotation.</p>
         </div>
       </fieldset>
 
@@ -104,7 +110,10 @@
             <label><input type="radio" name="mode" value="grid"><span>42 mm grid</span></label>
           </div>
         </div>
-        <p id="mode-exact" class="gen-note">Trays fill the drawer. Room left over becomes spare compartments.</p>
+        <div id="mode-exact">
+          <p class="gen-note">Trays fill the drawer. Room left over becomes spare compartments.</p>
+          <label class="gen-check org-skip"><input type="checkbox" id="skip-empty"><span>Skip empty trays</span></label>
+        </div>
         <div id="mode-grid" class="gen-note" hidden>
           <p>Separate flat-bottomed bins on a 42 mm grid: 41.5 mm wide for one unit, 83.5 mm for two, in 7 mm height steps. These are the nominal Gridfinity grid dimensions.</p>
           <p>The bins have no Gridfinity base profile, magnet holes or stacking lip. Fit with third-party Gridfinity baseplates, magnets or stacking lips has not been print-tested yet.</p>
@@ -117,9 +126,9 @@
           <select id="bed-id" data-path="bed.id" aria-describedby="bed-size"></select>
         </div>
         <div id="custom-bed" class="gen-fields three" hidden>
-          <label class="gen-field" for="bed-width"><span>Width</span><span class="gen-unit"><input id="bed-width" data-path="bed.width" type="number" inputmode="decimal" step="any" min="100"><i>mm</i></span></label>
-          <label class="gen-field" for="bed-depth"><span>Depth</span><span class="gen-unit"><input id="bed-depth" data-path="bed.depth" type="number" inputmode="decimal" step="any" min="100"><i>mm</i></span></label>
-          <label class="gen-field" for="bed-height"><span>Height</span><span class="gen-unit"><input id="bed-height" data-path="bed.height" type="number" inputmode="decimal" step="any" min="100"><i>mm</i></span></label>
+          <label class="gen-field" for="bed-width"><span>Width</span><span class="gen-unit"><input id="bed-width" data-path="bed.width" type="text" spellcheck="false"><i>mm</i></span></label>
+          <label class="gen-field" for="bed-depth"><span>Depth</span><span class="gen-unit"><input id="bed-depth" data-path="bed.depth" type="text" spellcheck="false"><i>mm</i></span></label>
+          <label class="gen-field" for="bed-height"><span>Height</span><span class="gen-unit"><input id="bed-height" data-path="bed.height" type="text" spellcheck="false"><i>mm</i></span></label>
         </div>
       </div>
 
@@ -127,20 +136,20 @@
         <summary>Tray dimensions <small id="more-note"></small></summary>
         <div class="gen-more-body">
           <div class="gen-fields three">
-            <label class="gen-field" for="tray-wall"><span>Walls, dividers</span><span class="gen-unit"><input id="tray-wall" data-path="tray.wall" type="number" inputmode="decimal" step="any" min="0.8"><i>mm</i></span></label>
-            <label class="gen-field" for="tray-floor"><span>Floor</span><span class="gen-unit"><input id="tray-floor" data-path="tray.floor" type="number" inputmode="decimal" step="any" min="0.6"><i>mm</i></span></label>
-            <label class="gen-field" for="tray-clearance"><span>Clearance</span><span class="gen-unit"><input id="tray-clearance" data-path="tray.clearance" type="number" inputmode="decimal" step="any" min="0.4" aria-describedby="clearance-note"><i>mm</i></span></label>
+            <label class="gen-field" for="tray-wall"><span>Walls, dividers</span><span class="gen-unit"><input id="tray-wall" data-path="tray.wall" type="text" spellcheck="false"><i>mm</i></span></label>
+            <label class="gen-field" for="tray-floor"><span>Floor</span><span class="gen-unit"><input id="tray-floor" data-path="tray.floor" type="text" spellcheck="false"><i>mm</i></span></label>
+            <label class="gen-field" for="tray-clearance"><span>Clearance</span><span class="gen-unit"><input id="tray-clearance" data-path="tray.clearance" type="text" spellcheck="false" aria-describedby="clearance-note"><i>mm</i></span></label>
           </div>
           <p id="clearance-note" class="gen-note">Clearance is the total extra length and width around each object.</p>
           <div class="gen-choice">
             <span class="gen-field-name" id="height-label">Tray height</span>
             <div class="gen-segments" role="radiogroup" aria-labelledby="height-label">
-              <label><input type="radio" name="heightMode" value="auto"><span>Tallest object</span></label>
+              <label><input type="radio" name="heightMode" value="auto"><span>Automatic</span></label>
               <label><input type="radio" name="heightMode" value="custom"><span>Custom</span></label>
             </div>
           </div>
           <div id="custom-height" class="gen-fields three" hidden>
-            <label class="gen-field" for="tray-height"><span>Custom height</span><span class="gen-unit"><input id="tray-height" data-path="tray.height" type="number" inputmode="decimal" step="any" min="5"><i>mm</i></span></label>
+            <label class="gen-field" for="tray-height"><span>Custom height</span><span class="gen-unit"><input id="tray-height" data-path="tray.height" type="text" spellcheck="false"><i>mm</i></span></label>
           </div>
         </div>
       </details>
@@ -148,7 +157,7 @@
       <details id="agent" class="gen-more gen-row is-late">
         <summary>Use with an AI agent <small>copy a prompt</small></summary>
         <div class="gen-more-body gen-agent">
-          <p class="gen-note">Paste it into Claude Code, Codex, Cursor or another coding agent. Change the request to fit your part.</p>
+          <p class="gen-note">Paste it into Claude Code, Codex, Cursor or another coding agent. It starts from your current design.</p>
           <button type="button" id="copy-prompt" class="wb-btn wb-reset">Copy prompt</button>
           <pre id="prompt" tabindex="0" aria-label="Prompt for an AI agent">Design a drawer organizer for 3D printing with FerusCAD.
 
@@ -193,6 +202,7 @@ It is one tray for a 250 × 230 mm drawer, with compartments labeled in the comm
           <div class="gen-status">
             <p id="build-status" class="wb-status-text" role="status"></p>
             <button type="button" id="retry" class="wb-btn wb-reset" hidden>Try again</button>
+          <button type="button" id="copy-link" class="org-link"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.6 9.4a2.8 2.8 0 0 0 4 0l2.5-2.5a2.8 2.8 0 0 0-4-4L8 4M9.4 6.6a2.8 2.8 0 0 0-4 0L2.9 9.1a2.8 2.8 0 0 0 4 4L8 12"/></svg><span role="status">Copy link</span></button>
           </div>
           <div id="build-progress" class="wb-progress" data-active="false" aria-hidden="true"></div>
         </div>
@@ -227,7 +237,7 @@ It is one tray for a 250 × 230 mm drawer, with compartments labeled in the comm
     <h2 id="guide-heading">Before you print</h2>
     <div class="gen-guide-grid">
       <div><h3>Measure</h3><p>Measure the drawer at its narrowest point, below any lip or rail. Exact fit leaves 0.5 mm free on each side.</p></div>
-      <div><h3>Print</h3><p>Print floor down, without supports. PLA works for most drawers. Use PETG if the drawer gets warm.</p></div>
+      <div><h3>Print</h3><p>Print floor down, without supports. PLA works for most drawers. Use PETG if the drawer gets warm. A shallow pocket sits on a raised floor, which your slicer fills with infill.</p></div>
       <div><h3>Edit</h3><p>The <code>.fcad</code> file lists every compartment by object name. Change it with the <a href="../../#install">FerusCAD command line</a> or your coding agent.</p></div>
     </div>
   </section>

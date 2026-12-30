@@ -1,4 +1,4 @@
-import { LIMITS, mm, units } from "./config.js";
+import { LIMITS, measure, units } from "./config.js";
 
 /** Free on each side, so the organizer can go into the drawer */
 export const DRAWER_GAP = units(0.5);
@@ -319,7 +319,6 @@ function layOutTrays(config, objects, options) {
       slotsOf(spot, { left: tray.left + wall + spot.x, front: tray.front + wall + spot.y }, wall));
     return {
       ...tray,
-      name: `tray-${at + 1}`,
       isTurned: set.grid.isTurned,
       pockets: [...slots.filter((slot) => slot.object || isUsefulSpare(slot)), ...sparesIn(packed.free[at], tray, wall)],
     };
@@ -366,7 +365,6 @@ function layOutBins(config, objects, options) {
 
 /* ---- what does not fit, in words */
 
-const text = (length) => `${mm(length)} mm`;
 const quoted = (name) => `“${name}”`;
 
 /** How far a size reaches over a room, for the turn that comes closest */
@@ -375,15 +373,17 @@ function overBy(sizes, room) {
   return overs.reduce((best, own) => (own.w + own.d < best.w + best.d ? own : best));
 }
 
-function overInWords({ w, d }, [across, back]) {
+function overInWords({ w, d }, [across, back], unit) {
+  const { length } = measure(unit);
   const words = [];
-  if (w > 0) words.push(`${text(w)} too ${across}`);
-  if (d > 0) words.push(`${text(d)} too ${back}`);
+  if (w > 0) words.push(`${length(w)} too ${across}`);
+  if (d > 0) words.push(`${length(d)} too ${back}`);
   return words.join(" and ");
 }
 
 function sizeProblem(object, config) {
-  const { drawer, wall, clearance, bed, mode } = config;
+  const { drawer, wall, clearance, bed, mode, unit } = config;
+  const { size } = measure(unit);
   const cells = { w: cellsWithin(drawer.width), d: cellsWithin(drawer.depth) };
   const pockets = pocketTurns(object, clearance);
   const isGrid = mode === "grid";
@@ -395,7 +395,7 @@ function sizeProblem(object, config) {
   const room = isGrid
     ? { w: outerOf(cells.w), d: outerOf(cells.d) }
     : { w: drawer.width - 2 * DRAWER_GAP, d: drawer.depth - 2 * DRAWER_GAP };
-  const own = `${mm(object.length)} × ${text(object.width)}`;
+  const own = size(object.length, object.width);
   const holder = isGrid ? "bin" : "compartment";
   const walled = isGrid ? "" : " with walls";
   const over = overBy(outers, room);
@@ -403,12 +403,12 @@ function sizeProblem(object, config) {
     const turn = pockets.length > 1 ? ", even turned 90°" : object.canTurn ? "" : " without turning it";
     const where = isGrid
       ? `the ${cells.w} × ${cells.d} grid in this drawer`
-      : `the ${mm(room.w)} × ${text(room.d)} of room in this drawer`;
+      : `the ${size(room.w, room.d)} of room in this drawer`;
     return {
       code: "object-over-drawer",
       objects: [object.id],
-      message: `${quoted(object.name)} is ${own}. Its ${holder} needs ${mm(over.size.w)} × ${text(over.size.d)}${walled}, `
-        + `${overInWords(over, ["wide", "deep"])} for ${where}${turn}.`,
+      message: `${quoted(object.name)} is ${own}. Its ${holder} needs ${size(over.size.w, over.size.d)}${walled}, `
+        + `${overInWords(over, ["wide", "deep"], unit)} for ${where}${turn}.`,
     };
   }
   const printable = bedFor(config);
@@ -418,19 +418,20 @@ function sizeProblem(object, config) {
     return {
       code: "object-over-bed",
       objects: [object.id],
-      message: `${quoted(object.name)} is ${own}. Its ${holder} needs ${mm(onBed.size.w)} × ${text(onBed.size.d)}${walled}, `
-        + `${overInWords(onBed, ["wide", "deep"])} for ${printableInWords(bed)}. A ${holder} prints in one piece, so splitting the organizer does not help.`,
+      message: `${quoted(object.name)} is ${own}. Its ${holder} needs ${size(onBed.size.w, onBed.size.d)}${walled}, `
+        + `${overInWords(onBed, ["wide", "deep"], unit)} for ${bedInWords(bed, unit)}. A ${holder} prints in one piece, so splitting the organizer does not help.`,
     };
   }
   return null;
 }
 
-function printableInWords(bed) {
-  return `the ${mm(bed.width)} × ${text(bed.depth)} bed (${bed.label})`;
+function bedInWords(bed, unit) {
+  return `the ${measure(unit).size(bed.width, bed.depth)} bed (${bed.label})`;
 }
 
-function tooTall(objects, { drawer, floor }) {
+function tooTall(objects, { drawer, floor, unit }) {
   if (objects.length === 0) return [];
+  const { length: text } = measure(unit);
   const top = Math.max(...objects.map((object) => object.height)) + floor;
   const over = `${text(top)}, which is ${text(top - drawer.height)} more than the ${text(drawer.height)} drawer height.`;
   const names = objects.map((object) => `${quoted(object.name)} (${text(object.height)})`);
@@ -441,7 +442,8 @@ function tooTall(objects, { drawer, floor }) {
 }
 
 function heightProblems(config) {
-  const { drawer, floor, objects, height, bed } = config;
+  const { drawer, floor, objects, height, bed, unit } = config;
+  const { length: text } = measure(unit);
   const problems = tooTall(objects.filter((object) => object.height + floor > drawer.height), config);
   if (height.kind === "auto") return problems;
   const over = (most, what) => problems.push({
@@ -464,12 +466,16 @@ function heightProblems(config) {
   return problems;
 }
 
+/** Below the rim, as an object asks for it: its own pocket depth, or its height */
+const depthFor = (object) => object.pocketDepth ?? object.height;
+
 /** The height of the trays, with a note for each time that it is not the one that was asked for */
 function trayHeight(config, notes) {
-  const { drawer, floor, objects, mode, height } = config;
+  const { drawer, floor, objects, mode, height, unit } = config;
+  const { length: text } = measure(unit);
   const most = Math.min(drawer.height, bedFor(config).h);
-  const tallest = Math.max(...objects.map((object) => object.height));
-  const asked = height.kind === "custom" ? height.value : tallest + floor;
+  const deepest = Math.max(...objects.map(depthFor));
+  const asked = height.kind === "custom" ? height.value : deepest + floor;
   let made = Math.min(asked, most);
   if (mode === "grid") {
     const up = Math.ceil(asked / GRID_HEIGHT_STEP) * GRID_HEIGHT_STEP;
@@ -478,7 +484,8 @@ function trayHeight(config, notes) {
       notes.push({ code: "height-step", message: `Bins are ${text(made)} high, because the grid uses ${text(GRID_HEIGHT_STEP)} height steps.` });
     }
   }
-  const above = objects.filter((object) => object.height + floor > made && object.height + floor <= drawer.height);
+  const above = objects.filter((object) =>
+    object.pocketDepth === null && object.height + floor > made && object.height + floor <= drawer.height);
   if (above.length > 0) {
     const top = above.reduce((a, b) => (b.height > a.height ? b : a));
     const others = above.length === 1 ? "" : ` and ${above.length - 1} more ${above.length === 2 ? "object" : "objects"}`;
@@ -491,31 +498,178 @@ function trayHeight(config, notes) {
   return made;
 }
 
+/** A pocket of its own depth has to end above the floor, and its object below the top of the drawer */
+function pocketProblems({ objects, drawer, floor, unit }, height) {
+  const { length: text, atLeast } = measure(unit);
+  return objects.flatMap((object) => {
+    const { pocketDepth: down } = object;
+    // an object that is too tall for the drawer has its problem already
+    if (down === null || object.height + floor > drawer.height) return [];
+    if (down + floor > height) {
+      return [{
+        code: "pocket-too-deep",
+        objects: [object.id],
+        message: `The pocket of ${quoted(object.name)} is ${text(down)} deep. With the ${text(floor)} floor it needs ${text(down + floor)}, `
+          + `which is ${text(down + floor - height)} more than the ${text(height)} tray height.`,
+      }];
+    }
+    const over = height - down + object.height - drawer.height;
+    if (over <= 0) return [];
+    return [{
+      code: "pocket-too-shallow",
+      objects: [object.id],
+      message: `${quoted(object.name)} would reach ${text(over)} over the top of the drawer. Make its pocket at least ${atLeast(down + over)} deep.`,
+    }];
+  });
+}
+
 const GRID_NOTE = {
   code: "grid",
   message: "Loose flat-bottomed bins on a 42 mm grid. They do not lock into a Gridfinity baseplate.",
 };
 
 function splitNote(config, layout) {
-  const { drawer, bed } = config;
+  const { drawer, bed, unit } = config;
+  const { length: text } = measure(unit);
   if (!layout.split || layout.parts.length === 1) return null;
   const sides = [];
   if (layout.split.across > 1) sides.push(`${text(drawer.width - 2 * DRAWER_GAP)} wide`);
   if (layout.split.back > 1) sides.push(`${text(drawer.depth - 2 * DRAWER_GAP)} deep`);
   return {
     code: "split",
-    message: `Split into ${layout.parts.length} trays: the organizer is ${sides.join(" and ")}, larger than ${printableInWords(bed)}. Each tray fits.`,
+    message: `Split into ${layout.parts.length} trays: the organizer is ${sides.join(" and ")}, larger than ${bedInWords(bed, unit)}. Each tray fits.`,
   };
 }
 
 export const partTitle = (name) => name.replace("-", " ").replace(/^./, (first) => first.toUpperCase());
 
-function emptyNote(parts) {
-  const empty = parts.filter((part) => part.pockets.every((pocket) => !pocket.object)).map((part) => partTitle(part.name));
+const isEmpty = (part) => part.pockets.every((pocket) => !pocket.object);
+
+/** Names the trays in the order in which they print */
+function sortOut(parts, { mode, skipEmpty }) {
+  if (mode === "grid") return { printed: parts, skipped: [] };
+  const printed = skipEmpty ? parts.filter((part) => !isEmpty(part)) : parts;
+  return {
+    printed: printed.map((part, at) => ({ ...part, name: `tray-${at + 1}` })),
+    skipped: parts.filter((part) => !printed.includes(part)),
+  };
+}
+
+function emptyNote(printed, skipped) {
+  const count = printed.length + skipped.length;
+  if (skipped.length > 0) {
+    return { code: "skipped-tray", message: `${skipped.length} of ${count} trays ${skipped.length === 1 ? "is" : "are"} empty and left out of the files.` };
+  }
+  const empty = printed.filter(isEmpty).map((part) => partTitle(part.name));
   if (empty.length === 0) return null;
-  if (empty.length > 4) return { code: "empty-tray", message: `${empty.length} of ${parts.length} trays have only spare compartments.` };
+  if (empty.length > 4) return { code: "empty-tray", message: `${empty.length} of ${count} trays have only spare compartments.` };
   const names = new Intl.ListFormat("en").format(empty);
   return { code: "empty-tray", message: `${names} ${empty.length === 1 ? "has" : "have"} only spare compartments.` };
+}
+
+/* ---- finger scoops: a notch from the rim down through one wall of a compartment */
+
+const SCOOP = {
+  width: units(22),
+  leastWidth: units(10),
+  /** Below the rim. A deeper notch would leave a long wall weak */
+  most: units(30),
+  least: units(3),
+  /** To the round corners of a compartment */
+  inset: units(1),
+  /** To the next notch */
+  apart: units(4),
+  /** How far the cut reaches past the wall on both sides */
+  past: units(1),
+};
+
+const SIDES = [
+  { along: "x", way: 1 },
+  { along: "y", way: 1 },
+  { along: "x", way: -1 },
+  { along: "y", way: -1 },
+];
+
+/** The start and the end of a box: `through` a wall that faces x or y, and `across` it */
+function spanOf(box, along) {
+  const x = [box.left, box.left + box.width];
+  const y = [box.front, box.front + box.depth];
+  return along === "x" ? { through: x, across: y } : { through: y, across: x };
+}
+
+const boxOf = (along, [from, to], [start, end]) => (along === "x"
+  ? { left: from, width: to - from, front: start, depth: end - start }
+  : { front: from, depth: to - from, left: start, width: end - start });
+
+function isNear(a, b, gap) {
+  return a.left < b.left + b.width + gap && b.left < a.left + a.width + gap
+    && a.front < b.front + b.depth + gap && b.front < a.front + a.depth + gap;
+}
+
+/** The walls of a compartment that a finger can go through, to a neighbor or to the outside */
+function wallsAround(pocket, part, { wall, corner }) {
+  return SIDES.flatMap(({ along, way }) => {
+    const own = spanOf(pocket, along);
+    const face = way > 0 ? own.through[1] : own.through[0];
+    const inset = corner + SCOOP.inset;
+    const beyond = [...part.pockets, null].flatMap((neighbor) => {
+      if (neighbor === pocket) return [];
+      const other = spanOf(neighbor ?? part, along);
+      const towards = neighbor ? way < 0 : way > 0;
+      const far = towards ? other.through[1] : other.through[0];
+      const thick = (far - face) * way;
+      return thick > 0 && thick <= wall + SCOOP.inset ? [{ neighbor, far, across: neighbor ? other.across : own.across }] : [];
+    });
+    return beyond.map(({ neighbor, far, across }) => ({
+      along,
+      neighbor,
+      through: [Math.min(face, far) - SCOOP.past, Math.max(face, far) + SCOOP.past],
+      room: [Math.max(own.across[0], across[0]) + inset, Math.min(own.across[1], across[1]) - inset],
+      middle: Math.round((own.across[0] + own.across[1]) / 2),
+    }));
+  });
+}
+
+/** The part with one notch for each compartment that wants one. Two that lie side by side share it */
+function withScoops(part, { wall, corner, height, floor }) {
+  const downOf = (pocket) => pocket.down ?? height - floor;
+  const scoops = [];
+  const opens = (scoop, pocket) => scoop.pockets.includes(pocket);
+  const wants = (pocket) => pocket?.object?.hasScoop === true && !scoops.some((scoop) => opens(scoop, pocket));
+  for (const pocket of part.pockets) {
+    if (!wants(pocket)) continue;
+    let best = null;
+    for (const { along, neighbor, through, room, middle } of wallsAround(pocket, part, { wall, corner })) {
+      const width = Math.floor(Math.min(SCOOP.width, room[1] - room[0]) / 2) * 2;
+      const least = Math.min(downOf(pocket), neighbor ? downOf(neighbor) : Infinity);
+      const deep = Math.min(SCOOP.most, Math.floor((least * 2) / 30) * 10);
+      if (width < SCOOP.leastWidth || deep < SCOOP.least) continue;
+      const [first, last] = [room[0] + width / 2, room[1] - width / 2];
+      for (const center of [Math.min(last, Math.max(first, middle)), first, last]) {
+        const cut = boxOf(along, through, [center - width / 2, center + width / 2]);
+        if (scoops.some((other) => isNear(cut, other.cut, SCOOP.apart))) continue;
+        // the drawer or the next tray stands right behind an outer wall
+        const rank = [neighbor ? 0 : 1, wants(neighbor) ? 0 : 1, -width, -deep, Math.abs(center - middle)];
+        if (!best || isLess(rank, best.rank)) best = { rank, scoop: { along, cut, width, deep, pockets: [pocket, neighbor] } };
+      }
+    }
+    if (best) scoops.push(best.scoop);
+  }
+  return {
+    ...part,
+    pockets: part.pockets.map((pocket) => ({
+      ...pocket,
+      hasScoop: pocket.object?.hasScoop === true && scoops.some((scoop) => opens(scoop, pocket)),
+    })),
+    scoops: scoops.map(({ along, cut, width, deep }) => ({ along, cut, width, deep })),
+  };
+}
+
+function scoopNote(parts) {
+  const without = parts.flatMap((part) => part.pockets).filter((pocket) => pocket.object?.hasScoop && !pocket.hasScoop);
+  const names = [...new Set(without.map((pocket) => pocket.object))].map((object) => quoted(object.name));
+  if (names.length === 0) return null;
+  return { code: "no-scoop", message: `No wall beside ${new Intl.ListFormat("en").format(names)} has room for a finger scoop.` };
 }
 
 const countOf = (pieces) => {
@@ -563,15 +717,15 @@ function overflowProblem(config, left, { isAlone }) {
   const behind = [...counts.values()].reduce((sum, count) => sum + count, 0);
   const names = [...counts].map(([object, count]) => `${object.name}${count > 1 ? ` ×${count}` : ""}`).join(", ");
   const start = `${behind} of ${total} ${total === 1 ? "object" : "objects"} did not fit: ${names}.`;
+  const { atLeast, area: areaText } = measure(config.unit);
   const wider = extraNeeded(config, "width");
   const deeper = extraNeeded(config, "depth");
-  const ways = [wider && `${text(wider)} more width`, deeper && `${text(deeper)} more depth`].filter(Boolean);
-  const cm2 = (value) => Math.round(value / units(10) ** 2);
+  const ways = [wider && `${atLeast(wider)} more width`, deeper && `${atLeast(deeper)} more depth`].filter(Boolean);
   const { drawer } = config;
   const needed = neededArea(config);
   const room = drawer.width * drawer.depth;
   const short = needed > room
-    ? ` The compartments take ${cm2(needed)} cm² and the drawer has ${cm2(room)} cm², ${cm2(needed) - cm2(room)} cm² short.`
+    ? ` The compartments take ${areaText(needed)} and the drawer has ${areaText(room)}, ${areaText(needed - room)} short.`
     : "";
   const advice = ways.length > 0
     ? ` A drawer with ${ways.join(" or ")} would ${isAlone ? "hold everything" : "have room for them"}.`
@@ -594,6 +748,7 @@ function cornerFor(clearance, parts) {
  * `{ fits: false, plan, notes, problems }` says what is wrong, and its plan shows what did fit
  */
 export function planLayout(config) {
+  const { length: text, size } = measure(config.unit);
   const notes = [];
   const problems = heightProblems(config);
   const isTiny = config.mode === "grid" && (cellsWithin(config.drawer.width) === 0 || cellsWithin(config.drawer.depth) === 0);
@@ -601,7 +756,7 @@ export function planLayout(config) {
     problems.push({
       code: "drawer-under-grid",
       objects: [],
-      message: `One grid unit needs ${text(outerOf(1))} each way, and the drawer is ${mm(config.drawer.width)} × ${text(config.drawer.depth)}.`,
+      message: `One grid unit needs ${text(outerOf(1))} each way, and the drawer is ${size(config.drawer.width, config.drawer.depth)}.`,
     });
   }
   const oversize = isTiny ? [] : config.objects.map((object) => sizeProblem(object, config)).filter(Boolean);
@@ -612,20 +767,37 @@ export function planLayout(config) {
   if (layout.left.length > 0) problems.push(overflowProblem({ ...config, objects: placeable }, layout.left, { isAlone: problems.length === 0 }));
 
   const height = trayHeight(config, notes);
+  if (!problems.some((own) => own.code === "tray-too-tall" || own.code === "tray-too-low")) problems.push(...pocketProblems(config, height));
   if (config.mode === "grid") notes.unshift(GRID_NOTE);
   const split = splitNote(config, layout);
   if (split) notes.unshift(split);
-  const empty = emptyNote(layout.parts);
+  const { printed, skipped } = sortOut(layout.parts, config);
+  const empty = emptyNote(printed, skipped);
   if (empty) notes.push(empty);
+
+  const { wall, floor } = config;
+  const corner = cornerFor(config.clearance, printed);
+  const raised = printed.map((part) => ({
+    ...part,
+    pockets: part.pockets.map((pocket) => {
+      const down = pocket.object?.pocketDepth ?? null;
+      return { ...pocket, down: down === null || down + floor >= height ? null : down };
+    }),
+  }));
+  const parts = raised.map((part) => withScoops(part, { wall, corner, height, floor }));
+  const noScoop = scoopNote(parts);
+  if (noScoop) notes.push(noScoop);
   const plan = {
+    unit: config.unit,
     mode: config.mode,
     drawer: config.drawer,
     height,
-    floor: config.floor,
-    wall: config.wall,
-    corner: cornerFor(config.clearance, layout.parts),
+    floor,
+    wall,
+    corner,
     bed: config.bed,
-    parts: layout.parts,
+    parts,
+    skipped,
     grid: layout.grid,
   };
   return problems.length === 0 ? { fits: true, plan, notes } : { fits: false, plan, notes, problems };

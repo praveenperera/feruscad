@@ -1,4 +1,4 @@
-import { mm } from "./config.js";
+import { measure } from "./config.js";
 import { DRAWER_GAP, GRID_GAP, GRID_PITCH, partTitle } from "./layout.js";
 
 const TINTS = ["#e4572e", "#2f7fb8", "#3d9a5f", "#c08a00", "#8a63c7", "#c2477f", "#17918f", "#7a8b2e", "#a9684a", "#5b6fd6"];
@@ -21,19 +21,20 @@ function svg(tag, attributes, ...children) {
   return node;
 }
 
-export const sizeText = ({ width, depth }) => `${mm(width)} × ${mm(depth)}`;
+const sizeText = ({ width, depth }, unit) => `${measure(unit).number(width)} × ${measure(unit).number(depth)}`;
 
-/** The most that fits upright or turned: name and size, the name, the size, or the number from the list */
-function labelFor(pocket, box) {
+/** The most that fits upright or turned: name, size and own depth, then less and less down to the number from the list */
+function labelFor(pocket, box, unit) {
   const name = { text: pocket.object?.name ?? "Spare", font: LABEL_FONT, class: pocket.object ? "" : "plan-soft" };
-  const size = { text: sizeText(pocket), font: SIZE_FONT, class: "plan-size" };
+  const size = { text: sizeText(pocket, unit), font: SIZE_FONT, class: "plan-size" };
   const number = pocket.object && { text: String(pocket.object.index + 1), font: SIZE_FONT, class: "plan-key" };
-  const choices = [[name, size], ...(pocket.object ? [[name], [number, size], [number]] : [[size], [name]])];
+  const down = pocket.down !== null && { text: `${measure(unit).number(pocket.down)} deep`, font: SIZE_FONT, class: "plan-size" };
+  const choices = [...(down ? [[name, size, down], [name, down]] : []), [name, size], ...(pocket.object ? [[name], [number, size], [number]] : [[size], [name]])];
   for (const lines of choices) {
     const across = Math.max(...lines.map((line) => widthOf(line.text, line.font))) + 6;
-    const down = lines.length * 14;
-    if (across <= box.w && down <= box.h) return { lines, isUpright: false };
-    if (across <= box.h && down <= box.w) return { lines, isUpright: true };
+    const tall = lines.length * 14;
+    if (across <= box.w && tall <= box.h) return { lines, isUpright: false };
+    if (across <= box.h && tall <= box.w) return { lines, isUpright: true };
   }
   return { lines: [], isUpright: false };
 }
@@ -50,14 +51,28 @@ function clearOf(tag, box) {
   return rooms[0].w * rooms[0].h > rooms[1].w * rooms[1].h ? rooms[0] : rooms[1];
 }
 
-function pocketNode(pocket, box, radius, tag) {
+/** What is special about a compartment, such as `12 mm deep, finger scoop` */
+function extrasOf({ down, hasScoop }, unit) {
+  return [down !== null && `${measure(unit).length(down)} deep`, hasScoop && "finger scoop"].filter(Boolean).join(", ");
+}
+
+/** The step around a raised floor */
+const STEP = 3;
+
+function pocketNode(pocket, box, radius, tag, unit) {
   const label = clearOf(tag, box);
-  const { lines, isUpright } = labelFor(pocket, label);
-  const title = `${pocket.object?.name ?? "Spare"}: ${sizeText(pocket)} mm inside`;
+  const { lines, isUpright } = labelFor(pocket, label, unit);
+  const extras = extrasOf(pocket, unit);
+  const title = `${pocket.object?.name ?? "Spare"}: ${sizeText(pocket, unit)} ${unit} inside${extras ? `, ${extras}` : ""}`;
   const group = svg("g", { "data-object": pocket.object ? String(pocket.object.id) : "spare" }, svg("title", {}, title));
   const rect = svg("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: radius, class: pocket.object ? "plan-pocket" : "plan-spare" });
   if (pocket.object) rect.style.setProperty("--tint", tintOf(pocket.object.index));
   group.append(rect);
+  if (pocket.down !== null && Math.min(box.w, box.h) > 4 * STEP) {
+    group.append(svg("rect", {
+      x: box.x + STEP, y: box.y + STEP, width: box.w - 2 * STEP, height: box.h - 2 * STEP, rx: Math.max(0, radius - STEP), class: "plan-step",
+    }));
+  }
   const middle = { x: label.x + label.w / 2, y: label.y + label.h / 2 };
   const text = svg("g", isUpright ? { transform: `rotate(-90 ${middle.x.toFixed(2)} ${middle.y.toFixed(2)})` } : {});
   lines.forEach((line, at) => {
@@ -67,12 +82,21 @@ function pocketNode(pocket, box, radius, tag) {
   return group;
 }
 
-function rules(area, drawer) {
+/** A half moon on the wall that a finger goes through, at least large enough to see */
+function scoopNode({ along, cut }, box) {
+  const own = box(cut);
+  const least = 3;
+  const [rx, ry] = along === "x" ? [Math.max(least, own.w / 2), own.h / 2] : [own.w / 2, Math.max(least, own.h / 2)];
+  return svg("ellipse", { cx: own.x + own.w / 2, cy: own.y + own.h / 2, rx, ry, class: "plan-scoop" }, svg("title", {}, "Finger scoop"));
+}
+
+function rules(area, drawer, unit) {
+  const { length } = measure(unit);
   const y = area.y - 9;
   const x = area.x - 9;
   const middle = { x: area.x + area.w / 2, y: area.y + area.h / 2 };
-  const across = `${mm(drawer.width)} mm`;
-  const deep = `${mm(drawer.depth)} mm`;
+  const across = length(drawer.width);
+  const deep = length(drawer.depth);
   const half = { across: widthOf(across, SIZE_FONT) / 2 + 6, deep: widthOf(deep, SIZE_FONT) / 2 + 6 };
   return svg("g", { "aria-hidden": "true" },
     svg("path", {
@@ -87,7 +111,7 @@ function rules(area, drawer) {
 
 /** Draws the drawer from above with its front at the bottom, no larger than the room that it gets */
 export function drawPlan(host, plan, room) {
-  const { drawer, parts, grid } = plan;
+  const { drawer, parts, skipped, grid, unit } = plan;
   const scale = Math.min(
     (room.width - PAD.left - PAD.right) / drawer.width,
     (room.height - PAD.top - PAD.bottom) / drawer.depth,
@@ -106,7 +130,7 @@ export function drawPlan(host, plan, room) {
     viewBox: `0 0 ${room.width.toFixed(2)} ${height.toFixed(2)}`,
     height,
     role: "img",
-    "aria-label": `Plan of the ${mm(drawer.width)} by ${mm(drawer.depth)} mm drawer from above, with ${count} fitted compartments`,
+    "aria-label": `Plan of the ${measure(unit).size(drawer.width, drawer.depth)} drawer from above, with ${count} fitted compartments`,
   });
   root.append(svg("rect", { x: area.x, y: area.y, width: area.w, height: area.h, rx: 3, class: "plan-drawer" }));
 
@@ -120,7 +144,8 @@ export function drawPlan(host, plan, room) {
   }
 
   const corner = plan.corner * scale;
-  const hasTags = !grid && parts.length > 1;
+  const all = [...parts, ...skipped];
+  const hasTags = !grid && all.length > 1;
   const tagOf = (part) => {
     const own = box(part);
     const title = partTitle(part.name);
@@ -131,13 +156,21 @@ export function drawPlan(host, plan, room) {
     const own = box(part);
     const group = svg("g", { "data-part": part.name },
       svg("rect", { x: own.x, y: own.y, width: own.w, height: own.h, rx: (plan.corner + plan.wall) * scale, class: "plan-tray" }));
-    for (const pocket of part.pockets) group.append(pocketNode(pocket, box(pocket), corner, hasTags && tagOf(part)));
+    for (const pocket of part.pockets) group.append(pocketNode(pocket, box(pocket), corner, hasTags && tagOf(part), unit));
+    for (const scoop of part.scoops) group.append(scoopNode(scoop, box));
     root.append(group);
+  }
+  for (const tray of skipped) {
+    const own = box(tray);
+    const words = ["Empty tray, not printed", "Empty"].find((text) => widthOf(text, LABEL_FONT) + 8 <= own.w) ?? "";
+    root.append(svg("g", { "data-skipped": "" },
+      svg("rect", { x: own.x + 1, y: own.y + 1, width: own.w - 2, height: own.h - 2, rx: (plan.corner + plan.wall) * scale, class: "plan-skipped" }),
+      svg("text", { x: own.x + own.w / 2, y: own.y + own.h / 2, class: "plan-soft" }, words)));
   }
 
   if (hasTags) {
     const splits = (from, side, end) =>
-      [...new Set(parts.map((part) => part[from] + part[side]))].filter((at) => at < end - 2 * DRAWER_GAP);
+      [...new Set(all.map((part) => part[from] + part[side]))].filter((at) => at < end - 2 * DRAWER_GAP);
     for (const at of splits("left", "width", drawer.width)) {
       const x = area.x + (at + DRAWER_GAP / 2) * scale;
       root.append(svg("line", { x1: x, x2: x, y1: area.y, y2: area.y + area.h, class: "plan-split" }));
@@ -153,18 +186,18 @@ export function drawPlan(host, plan, room) {
         svg("text", { x: tag.x + tag.w / 2, y: tag.y + 8 }, tag.text)));
     }
   }
-  root.append(rules(area, drawer));
+  root.append(rules(area, drawer, unit));
   host.replaceChildren(root);
 }
 
 /** One entry for each inside size, in the order of the list of objects */
-export function legendEntries(plan) {
+function legendEntries(plan) {
   const entries = new Map();
-  for (const { object, width, depth } of plan.parts.flatMap((part) => part.pockets)) {
+  for (const { object, width, depth, down, hasScoop } of plan.parts.flatMap((part) => part.pockets)) {
     if (!object) continue;
     const sides = [Math.max(width, depth), Math.min(width, depth)];
-    const key = `${object.id}/${sides}`;
-    const entry = entries.get(key) ?? { object, width: sides[0], depth: sides[1], count: 0 };
+    const key = `${object.id}/${sides}/${hasScoop}`;
+    const entry = entries.get(key) ?? { object, width: sides[0], depth: sides[1], down, hasScoop, count: 0 };
     entry.count += 1;
     entries.set(key, entry);
   }
@@ -182,7 +215,7 @@ export function drawLegend(host, plan, objects) {
     number.textContent = String(entry.object.index + 1);
     number.style.setProperty("--tint", tintOf(entry.object.index));
     const size = document.createElement("code");
-    size.textContent = entry.count > 0 ? sizeText(entry) : "Not placed";
+    size.textContent = entry.count > 0 ? sizeText(entry, plan.unit) : "Not placed";
     const name = document.createElement("span");
     name.textContent = entry.object.name;
     name.title = entry.object.name;
@@ -190,18 +223,25 @@ export function drawLegend(host, plan, objects) {
     count.textContent = entry.count > 1 ? `×${entry.count}` : "";
     if (entry.count === 0) item.className = "is-missing";
     item.append(number, name, count, size);
+    const extras = entry.count > 0 ? extrasOf(entry, plan.unit) : "";
+    if (extras) {
+      const words = document.createElement("small");
+      words.textContent = extras;
+      item.append(words);
+    }
     return item;
   }));
 }
 
 /** What stays free around the trays */
-export function marginText({ drawer, height, grid, parts }) {
+export function marginText({ drawer, height, grid, parts, unit }) {
+  const { length } = measure(unit);
   const above = drawer.height - height;
-  const tail = above > 0 ? `, ${mm(above)} mm above` : "";
-  if (!grid) return `Free in the drawer: ${mm(DRAWER_GAP)} mm on each side${tail}.`;
+  const tail = above > 0 ? `, ${length(above)} above` : "";
+  if (!grid) return `Free in the drawer: ${length(DRAWER_GAP)} on each side${tail}.`;
   const right = drawer.width - (grid.across * GRID_PITCH - GRID_GAP) - grid.left;
   const isFull = parts.reduce((sum, { cells }) => sum + cells.across * cells.back, 0) === grid.across * grid.back;
   const back = drawer.depth - (grid.back * GRID_PITCH - GRID_GAP) - grid.front;
-  return `${grid.across} × ${grid.back} grid units. Free in the drawer: ${mm(Math.min(grid.left, right))} mm left and right, `
-    + `${mm(Math.min(grid.front, back))} mm front and back${tail}.${isFull ? "" : " Empty squares stay open."}`;
+  return `${grid.across} × ${grid.back} grid units. Free in the drawer: ${length(Math.min(grid.left, right))} left and right, `
+    + `${length(Math.min(grid.front, back))} front and back${tail}.${isFull ? "" : " Empty squares stay open."}`;
 }
