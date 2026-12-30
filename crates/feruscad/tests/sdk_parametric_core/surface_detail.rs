@@ -27,7 +27,7 @@ pub fn above(stretch: f64) -> Projection {
 
 pub fn waves() -> HeightMap {
     HeightMap::from_formula(12, 8, |x, y| {
-        0.5 + 0.25 * ((x * 720.).to_radians().sin() + (y * 360.).to_radians().cos())
+        0.5 + 0.25 * (Angle::degrees(x * 720.).sin() + Angle::degrees(y * 360.).cos())
     })
     .unwrap()
 }

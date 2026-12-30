@@ -332,13 +332,6 @@ impl Plan<'_> {
         let mut earlier = vec![first_name.clone()];
         for (label, base, edit) in edits.into_iter().rev() {
             let key = self.step(label, names)?;
-            if let Edit::Detail(detail) = edit {
-                let detail = self.surface_detail(detail, base, &earlier, &name)?;
-                then.push((key.clone(), P::detail(Box::new(detail))));
-                earlier.push(key);
-                continue;
-            }
-            earlier.push(key.clone());
             let sizes = &mut *self.sizes;
             let face = |origin: &FaceOrigin| match origin {
                 FaceOrigin::Named(f) => names.face(f),
@@ -347,7 +340,10 @@ impl Plan<'_> {
                 )),
             };
             let op = match edit {
-                Edit::Detail(_) => unreachable!("lowered above"),
+                Edit::Detail(detail) => {
+                    let detail = self.surface_detail(detail, base, &earlier, &name)?;
+                    P::detail(Box::new(detail))
+                }
                 Edit::AnyShell(f, t, c) => P::any_shell(vec![face(f)?], mm(*t), c.map(mm)),
                 Edit::AnyShellAround(f, t, c) => {
                     P::any_shell_around(vec![face(f)?], mm(*t), c.map(mm))
@@ -441,6 +437,7 @@ impl Plan<'_> {
                     }
                 }
             };
+            earlier.push(key.clone());
             then.push((key, op));
         }
         Ok(P::wave2e(name, first_name, first, then))

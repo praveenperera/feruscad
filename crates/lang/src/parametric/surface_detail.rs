@@ -18,8 +18,8 @@ use feruscad_units::Dimension;
 /// The calls that make a height map out of rows
 pub(super) const MAPS: [&str; 2] = ["height_map", "stretched_height_map"];
 
-/// The most heights that keep a formula each
-const MOST_DRIVEN: usize = 4096;
+/// The most heights that stay a list, which other sizes can use too
+const MOST_LISTED: usize = 1024;
 /// Drawings inside of one another, below what a project file takes
 const MOST_NESTED: usize = 15;
 
@@ -320,7 +320,16 @@ impl Node {
         if let Kind::Heights(rows) = &rows.kind {
             return PlannedHeightMap::fixed(rows, scale).ok();
         }
-        PlannedHeightMap::driven(rows.height_rows()?, scale).ok()
+        let rows = rows.height_rows()?;
+        let numbers: Option<Vec<Vec<_>>> = rows
+            .iter()
+            .map(|row| row.iter().map(fixed).collect())
+            .collect();
+        match numbers {
+            Some(numbers) => PlannedHeightMap::fixed(&numbers, scale),
+            None => PlannedHeightMap::driven(rows, scale),
+        }
+        .ok()
     }
 
     fn height_rows(&self) -> Option<Vec<Vec<Formula>>> {
@@ -470,14 +479,14 @@ impl Lower<'_> {
         let Some(own) = heights::Heights::of(self, rows) else {
             return self.attempt(rows);
         };
-        if own.is_held {
-            let count: usize = own.rows.iter().map(Vec::len).sum();
-            if count <= MOST_DRIVEN {
-                let value = self.attempt(rows);
-                if value.height_rows().is_some() {
-                    return value;
-                }
+        let count: usize = own.rows.iter().map(Vec::len).sum();
+        if count <= MOST_LISTED {
+            let value = self.attempt(rows);
+            if value.height_rows().is_some() {
+                return value;
             }
+        }
+        if own.is_held {
             let why = format!(
                 "line {}: a height map of {count} numbers keeps those of the parameters that it was \
                  made with",

@@ -97,7 +97,17 @@ fn malformed_details_fail_during_load() {
         open_project_bytes(&zipped::zipped(&files))
     };
     let good: Value = serde_json::from_slice(&zipped::unzipped(&bytes)["model.json"]).unwrap();
-    load(&good).unwrap();
+    assert!(load(&good).unwrap().report.is_clean());
+
+    let mut files = zipped::unzipped(&bytes);
+    zipped::swap(
+        &mut files,
+        "model.json",
+        "\"centered\"",
+        "\"in_the_middle\"",
+    );
+    zipped::relist(&mut files, "model.json");
+    assert!(open_project_bytes(&zipped::zipped(&files)).is_err());
 
     let nested = (0..40).fold(json!({"moved": 1}), |own, _| json!({ "centered": own }));
     for (part, field, bad) in [

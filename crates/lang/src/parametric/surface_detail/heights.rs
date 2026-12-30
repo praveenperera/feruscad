@@ -197,6 +197,9 @@ impl Plan<'_, '_> {
 
     /// A value from outside of the map
     fn known(&mut self, value: &Node) -> Option<Number> {
+        if value.is_decided {
+            return None;
+        }
         Some(match &value.kind {
             Kind::Whole(n) => Number::Whole(*n),
             Kind::Truth(is) => Number::Truth(*is),

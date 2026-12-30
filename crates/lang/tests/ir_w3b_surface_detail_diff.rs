@@ -299,6 +299,43 @@ fn a_picture_that_an_input_changes_keeps_its_formulas() {
 }
 
 #[test]
+fn a_picture_that_a_switch_chooses() {
+    for rows in [
+        "if flag { [[0.1, 0.9], [0.4, 0.2]] } else { [[0.3, 0.6], [0.9, 0.1]] }",
+        "for r in 0..2 { for c in 0..2 { base[(r + c) % 2] } }",
+    ] {
+        let source = source(&format!(
+            r#"
+input flag: Bool = false
+input wide: Length = 8mm in 6mm..=9mm
+fn build() -> Result<Design> {{
+    let post = cylinder(radius: 10mm, height: 20mm, at: (0mm, 0mm, 0mm))?
+    let base = if flag {{ [0.1, 0.9] }} else {{ [0.3, 0.6] }}
+    let rows = {rows}
+    let made = post.raised_texture(height_map(rows)?, on: post.skin_at(at: (0mm, -10mm, 10mm), up: Z)?, span: .Width(wide), height: rows.len() * 4mm, cell: 1mm)?
+    let mark = cylinder(radius: 2mm + 1mm * base[0], height: 3mm, at: (0mm, 0mm, 0mm))?
+    design(parts: [part("post", made.solid)?, part("mark", mark)?])
+}}
+"#
+        ));
+        let model = replays(&source, &[&[("wide", "7mm", Formula::mm(7.))]]);
+        let chosen = model
+            .with_choice(&key("flag"), "true")
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let edits = [("flag", "true", Formula::number(1.))];
+        let design = run(&source, &edits);
+        same(&chosen, &design);
+        let mark = |own: &Rebuilt| {
+            let part = own.part(&key("mark")).unwrap();
+            part.bodies().next().unwrap().solid.volume()
+        };
+        assert!(mark(&chosen) < mark(&model.rebuild().unwrap()) - 1.);
+    }
+}
+
+#[test]
 fn a_picture_too_large_for_formulas_is_told() {
     let head = "input dark: Number = 0.4 in 0.1..=0.8";
     let lost = omissions(&lit(300, 200, head, "dark * (c % 2) + (1 - dark) * up"));
