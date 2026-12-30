@@ -33,6 +33,8 @@ pub(super) struct Checkpoint {
     calls: BTreeMap<Site, (&'static str, Owner)>,
     pinned: Vec<bool>,
     rounds: usize,
+    guards: usize,
+    springs: BTreeMap<Site, Value>,
 }
 
 impl Checkpoint {
@@ -107,7 +109,7 @@ impl Lower<'_> {
                 match &arm.pattern.kind {
                     PatternKind::Text(label) if label != s => continue,
                     PatternKind::Any | PatternKind::Text(_) => {
-                        let value = self.expr(&arm.value);
+                        let value = self.while_chosen_by(&input.chosen_by, |s| s.expr(&arm.value));
                         return Some(self.decided(value, &input.chosen_by));
                     }
                     _ => return None,
@@ -119,6 +121,7 @@ impl Lower<'_> {
             return None;
         };
         let labels = self.choices.get(choice)?.labels.clone();
+        let guards = self.guards.len();
         let rows: Vec<_> = arms
             .iter()
             .map(|arm| {
@@ -127,6 +130,11 @@ impl Lower<'_> {
                 self.in_arm(choice, selected, |s| s.expr(&arm.value))
             })
             .collect();
+        // a requirement of one arm cannot be asked of the others
+        if self.guards.len() > guards {
+            self.guards.truncate(guards);
+            return None;
+        }
         let values = labels
             .iter()
             .map(|label| {
@@ -161,15 +169,136 @@ impl Lower<'_> {
         span: Span,
     ) -> Option<Value> {
         let test = self.expr(condition);
-        let value = match &test.kind {
-            Kind::Truth(true) => self.scoped_branch(then, condition.span)?,
-            Kind::Truth(false) => self.scoped_branch(otherwise?, condition.span)?,
+        let value = self.while_chosen_by(&test.chosen_by, |s| match &test.kind {
+            Kind::Truth(true) => s.scoped_branch(then, condition.span),
+            Kind::Truth(false) => s.scoped_branch(otherwise?, condition.span),
             Kind::Switch(choice, on) => {
-                self.switched(choice, *on, condition.span, [Some(then), otherwise], span)?
+                s.switched(choice, *on, condition.span, [Some(then), otherwise], span)
             }
+            Kind::Test(holds) => s.either(holds, then, otherwise?, condition.span),
+            _ => None,
+        })?;
+        Some(self.decided(value, &test.chosen_by))
+    }
+
+    /// A comparison of sizes that an input drives, unless its result is known for all of them
+    pub(super) fn driven_comparison(&self, a: &Node, op: Binary, b: &Node) -> Option<Kind> {
+        let (a, b) = (a.scalar()?, b.scalar()?);
+        // whether the first is at least the second, and whether the result is the opposite of that
+        let (more, less, is_opposite) = match op {
+            Binary::AtLeast => (a, b, false),
+            Binary::Less => (a, b, true),
+            Binary::AtMost => (b, a, false),
+            Binary::More => (b, a, true),
             _ => return None,
         };
-        Some(self.decided(value, &test.chosen_by))
+        let above = more - less;
+        let unit = Formula::value(Quantity::new(1., self.dimension(&above)?));
+        let one = || Formula::number(1.);
+        let holds = ((above / unit).floor() + one())
+            .max(Formula::number(0.))
+            .min(one());
+        let holds = if is_opposite { one() - holds } else { holds };
+        Some(match self.whole_range(&holds) {
+            Some([1, _]) => Kind::Truth(true),
+            Some([_, 0]) => Kind::Truth(false),
+            _ => Kind::Test(holds),
+        })
+    }
+
+    /// The value of the branch that a driven comparison takes. Both are worked out for every size,
+    /// so none of them may stop where the other one is taken
+    fn either(
+        &mut self,
+        holds: &Formula,
+        then: &Block,
+        otherwise: &Block,
+        condition: Span,
+    ) -> Option<Value> {
+        let guards = self.guards.len();
+        let then = self.scoped_branch(then, condition)?;
+        let otherwise = self.scoped_branch(otherwise, condition)?;
+        if self.guards.len() > guards {
+            self.guards.truncate(guards);
+            return None;
+        }
+        self.mixed(holds, &then, &otherwise)
+    }
+
+    fn mixed(&mut self, holds: &Formula, a: &Value, b: &Value) -> Option<Value> {
+        if !self.expansion.visit() {
+            return None;
+        }
+        let kind = match (&a.kind, &b.kind) {
+            (Kind::Items(a), Kind::Items(b)) if a.len() == b.len() => Kind::Items(
+                a.iter()
+                    .zip(b)
+                    .map(|(a, b)| self.mixed(holds, a, b))
+                    .collect::<Option<_>>()?,
+            ),
+            (Kind::Record(a), Kind::Record(b)) => Kind::Record(
+                a.iter()
+                    .map(|(name, a)| Some((name.clone(), self.mixed(holds, a, b.get(name)?)?)))
+                    .collect::<Option<_>>()?,
+            ),
+            _ => {
+                let (one, other) = (a.scalar()?, b.scalar()?);
+                let value = if one == other {
+                    one
+                } else {
+                    if !self.is_total(&one, holds) || !self.is_total(&other, holds) {
+                        return None;
+                    }
+                    one * holds.clone() + other * (Formula::number(1.) - holds.clone())
+                };
+                match (a.bounds(), b.bounds()) {
+                    (Some(a), Some(b)) => {
+                        let ([low, high], [least, most]) = (a.hull(), b.hull());
+                        Kind::Integer(value, Bounds::new([low.min(least), high.max(most)]))
+                    }
+                    _ => Kind::Scalar(value),
+                }
+            }
+        };
+        let mut switches = a.chosen_by.clone();
+        switches.extend(b.chosen_by.iter().cloned());
+        Some(self.node(a.span, kind).with_switches(&switches))
+    }
+
+    /// Whether a formula has a value for every size at which the condition has one
+    fn is_total(&self, formula: &Formula, condition: &Formula) -> bool {
+        let mut asked = vec![];
+        condition.with_operands(&mut |operand| {
+            asked.push(operand.clone());
+            operand
+        });
+        let mut is_total = true;
+        formula.with_operands(&mut |operand| {
+            is_total = is_total && (asked.contains(&operand) || self.is_never_zero(&operand));
+            operand
+        });
+        is_total
+    }
+
+    fn is_never_zero(&self, formula: &Formula) -> bool {
+        self.dimension(formula)
+            .map(|dimension| Formula::value(Quantity::new(1., dimension)))
+            .and_then(|unit| self.whole_range(&(formula.clone() / unit).floor()))
+            .is_some_and(|[low, high]| low > 0 || high < 0)
+    }
+
+    /// Lower a branch, whose requirements hold only while these switches keep their selection
+    pub(super) fn while_chosen_by<T>(
+        &mut self,
+        switches: &Switches,
+        lower: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let guards = self.guards.len();
+        let value = lower(self);
+        for guard in &mut self.guards[guards..] {
+            guard.chosen_by.extend(switches.iter().cloned());
+        }
+        value
     }
 
     fn switched(
@@ -182,8 +311,9 @@ impl Lower<'_> {
     ) -> Option<Value> {
         if let Some(known) = self.arm_bool(choice) {
             let branch = if known == on { then? } else { otherwise? };
-            let value = self.scoped_branch(branch, condition)?;
-            return Some(self.decided(value, &Switches::from([choice.clone()])));
+            let switches = Switches::from([choice.clone()]);
+            let value = self.while_chosen_by(&switches, |s| s.scoped_branch(branch, condition))?;
+            return Some(self.decided(value, &switches));
         }
         if let Some(value) = self.optional_arms(choice, on, [then, otherwise], span) {
             return Some(value);
@@ -195,11 +325,16 @@ impl Lower<'_> {
             (otherwise, then)
         };
         let labels = [selected, !selected].map(|label| label.to_string());
-        let active = self.in_arm(choice, vec![labels[0].clone()], |s| {
-            s.scoped_branch(active?, condition)
+        let switches = Switches::from([choice.clone()]);
+        let guards = self.guards.len();
+        let active = self.while_chosen_by(&switches, |s| {
+            s.in_arm(choice, vec![labels[0].clone()], |s| {
+                s.scoped_branch(active?, condition)
+            })
         })?;
         let mut other = None;
-        let is_tabular = active.is_tabular() || active.is_joint();
+        // a requirement of one arm cannot be asked of the other
+        let is_tabular = (active.is_tabular() || active.is_joint()) && self.guards.len() == guards;
         if let Some(inactive) = inactive
             && (is_tabular || matches!(self.scope, Scope::Part { .. }))
         {
@@ -209,7 +344,11 @@ impl Lower<'_> {
                     s.scoped_branch(inactive, condition)
                 })
             });
-            if is_tabular && let Some(other) = &other {
+            let has_requirements = self.guards.len() > before.guards;
+            if is_tabular
+                && !has_requirements
+                && let Some(other) = &other
+            {
                 let values = [active.clone(), other.clone()];
                 if let Some(table) = self
                     .alternatives(span, choice, &labels, &values)
@@ -219,9 +358,12 @@ impl Lower<'_> {
                 }
             }
             self.roll_back(before);
+            if has_requirements {
+                self.other_guards.push((span, switches.clone()));
+            }
         }
         self.pin(choice, span);
-        Some(self.decided_over(active, &Switches::from([choice.clone()]), other.as_ref()))
+        Some(self.decided_over(active, &switches, other.as_ref()))
     }
 
     pub(super) fn resolved_switch(&mut self, value: Value) -> Value {
@@ -305,12 +447,17 @@ impl Lower<'_> {
             calls: self.calls.clone(),
             pinned: self.choices.values().map(|c| c.pinned).collect(),
             rounds: self.expansion.rounds,
+            guards: self.guards.len(),
+            springs: self.springs.clone(),
         }
     }
 
     pub(super) fn roll_back(&mut self, before: Checkpoint) {
         self.notes.truncate(before.notes);
         self.formulas.truncate(before.formulas);
+        self.forget_constants();
+        self.guards.truncate(before.guards);
+        self.springs = before.springs;
         self.rules = before.rules;
         self.parameter_names = before.parameter_names;
         self.calls = before.calls;

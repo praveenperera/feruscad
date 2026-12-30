@@ -440,29 +440,36 @@ fn a_switch_drives_sizes_in_a_strict_fusion_part() {
 }
 
 #[test]
-fn strict_history_refuses_a_part_list_other_than_the_captured_one() {
+fn strict_history_starts_from_the_part_list_of_a_switch() {
     let folder = Folder::new("switch-list", &[("model.fcad", KIT)]);
-    let (code, text) = folder.told(&[
-        "export",
-        "model.fcad",
-        "--json",
-        "--cad-history",
-        "strict",
-        "--set",
-        "assembled=true",
-        "--fcstd",
-        "part.FCStd",
-    ]);
-    assert_eq!(code, 1, "{text}");
-    assert_has(
-        &text,
+    let report = export(
+        &folder,
         &[
-            "cad_history_refused",
-            "cannot apply --set assembled",
-            "only assembled = false is captured",
+            "--cad-history",
+            "strict",
+            "--set",
+            "assembled=true",
+            "--set",
+            "heavy=true",
+            "--set",
+            "width=80mm",
+            "--fcstd",
+            "part.FCStd",
         ],
     );
-    assert!(!folder.0.join("part.FCStd").exists());
+    let document = &report["export"]["fcstd_history"];
+    assert_eq!(document["editability"], "editable_history", "{document}");
+    let fixed: Vec<_> = document["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["outcome"] == "fixed")
+        .map(|t| t["consequence"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(fixed.len(), 1, "{document}");
+    assert_has(fixed[0], &["only assembled = true is captured"]);
+    let xml = freecad_xml(&folder);
+    assert_has(&xml, &["plate", "cover"]);
 }
 
 const TALL: &str = r#"//! Plate with two heights
@@ -476,7 +483,7 @@ fn build() -> Result<Design> {
 }"#;
 
 #[test]
-fn a_switch_between_solids_keeps_editable_history_at_its_default() {
+fn a_switch_between_solids_keeps_editable_history_of_its_selection() {
     for (name, build) in [
         (
             "tall-solid",
@@ -518,25 +525,21 @@ fn a_switch_between_solids_keeps_editable_history_at_its_default() {
         let size = solid(&folder, "part.f3d").bounds().size();
         assert!((size.x - 90.).abs() < 1e-4 && (size.z - 5.).abs() < 1e-4);
 
-        for output in [["--fcstd", "tall.FCStd"], ["--f3d", "tall.f3d"]] {
-            let (code, text) = folder.told(
-                &[
-                    &["export", "model.fcad", "--json", "--set", "tall=true"][..],
-                    &["--cad-history", "strict", "--cad-part", "plate"],
-                    &output,
-                ]
-                .concat(),
-            );
-            assert_eq!(code, 1, "{text}");
-            assert_has(
-                &text,
-                &[
-                    "cad_history_refused",
-                    "cannot apply --set tall",
-                    "only tall = false is captured",
-                ],
-            );
-            assert!(!folder.0.join(output[1]).exists());
+        let tall = ["--set", "tall=true", "--ipt", "part.ipt"];
+        let report = export(&folder, &[&strict[..], &tall].concat());
+        let document = &report["export"]["fcstd_history"];
+        assert_eq!(document["editability"], "editable_history", "{document}");
+        let transfers = document["transfers"].as_array().unwrap();
+        let fixed: Vec<_> = transfers
+            .iter()
+            .filter(|t| t["outcome"] == "fixed" && t["property"] == "choices")
+            .map(|t| t["consequence"].as_str().unwrap())
+            .collect();
+        assert_eq!(fixed.len(), 1, "{document}");
+        assert_has(fixed[0], &["only tall = true is captured"]);
+        for file in ["part.f3d", "part.ipt"] {
+            let size = solid(&folder, file).bounds().size();
+            assert!((size.x - 90.).abs() < 1e-4 && (size.z - 9.).abs() < 1e-4);
         }
     }
 }

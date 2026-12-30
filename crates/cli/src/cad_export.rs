@@ -16,9 +16,7 @@ use feruscad_files::{
     FcstdModel, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
 };
 use feruscad_kernel::{Placement, Solid};
-use feruscad_lang::parametric::{
-    Capture, Error, lower_part_with_context, lower_with_context, part_key,
-};
+use feruscad_lang::parametric::{Capture, Error, lower_at, lower_part_at, part_key};
 use feruscad_lang::source::Source;
 
 use crate::args::{CadArgs, CadHistoryMode};
@@ -424,16 +422,34 @@ fn capture(
         }
     }
     let model_key = part_key(design.name().as_str()).map_err(|e| failed(e.to_string()))?;
+    // a selection can decide which parts there are, and may only work with the sizes set with it, so
+    // the capture starts from all of them
+    let sizes: Vec<_> = design
+        .inputs()
+        .iter()
+        .filter(|input| !input.is_default())
+        .filter_map(|input| {
+            let value = match input.value() {
+                InputValue::Quantity(size) => size.to_string(),
+                InputValue::Count(count) => count.to_string(),
+                InputValue::Choice(label) => label.clone(),
+                InputValue::Switch(is_on) => is_on.to_string(),
+                _ => return None,
+            };
+            Some((input.name().to_string(), value))
+        })
+        .collect();
     let no_assets: feruscad_lang::ReadFile<'_> = &|_| Err(std::io::ErrorKind::NotFound.into());
     let captured = match selected {
-        Some(name) => lower_part_with_context(
+        Some(name) => lower_part_at(
             source,
             model_key,
             part_key(name).map_err(|e| failed(e.to_string()))?,
+            &sizes,
             design.printer(),
             no_assets,
         ),
-        None => lower_with_context(source, model_key, design.printer(), no_assets),
+        None => lower_at(source, model_key, &sizes, design.printer(), no_assets),
     };
     let (mut model, mut notes, usable) = match captured {
         Ok(Capture::Complete(model)) => (model, Vec::new(), true),

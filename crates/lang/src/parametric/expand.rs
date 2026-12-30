@@ -9,9 +9,18 @@ use crate::syntax::{For, Function};
 use feruscad_files::parametric::{Formula, FormulaExpr};
 
 const MAX_SERIES: usize = 2048;
-const MAX_ROUNDS: usize = 16_384;
-const MAX_VISITS: usize = 600_000;
+const MAX_ROUNDS: usize = 65_536;
+const MAX_VISITS: usize = 2_400_000;
 pub(super) const MAX_ITEMS: usize = 8192;
+const MOST_TERMS: usize = 4096;
+/// Beyond this many terms, a formula without an input is kept as its value
+const MOST_FIXED_TERMS: usize = 64;
+
+/// The parameters that no input or choice changes
+pub(super) struct Constants {
+    formulas: usize,
+    parameters: Rc<super::Parameters>,
+}
 
 pub(super) struct Frame {
     expression: Span,
@@ -163,6 +172,18 @@ impl Node {
         }
     }
 
+    /// Whether this is a solid with nothing but other solids joined to it
+    fn only_joins_onto(&self, solid: &Node) -> bool {
+        let mut own = self;
+        while own.site() != solid.site() {
+            match own.arg(0) {
+                Some(base) if own.call() == "join" && !own.extra(2) => own = base,
+                _ => return false,
+            }
+        }
+        self.site() != solid.site()
+    }
+
     pub(super) fn integer(&self) -> Option<i64> {
         if let Kind::Whole(n) = self.kind {
             Some(n)
@@ -170,6 +191,12 @@ impl Node {
             None
         }
     }
+}
+
+struct DrivenRounds {
+    indices: Vec<Value>,
+    /// Whether the rounds behind the end of the loop repeat its last one
+    repeats: bool,
 }
 
 pub(super) fn bind(frame: &mut Frame, target: &Target, value: Value) -> Option<()> {
@@ -194,6 +221,10 @@ pub(super) fn bind(frame: &mut Frame, target: &Target, value: Value) -> Option<(
 }
 
 pub(super) fn fits(formula: &Formula) -> bool {
+    within(formula, MOST_TERMS)
+}
+
+fn within(formula: &Formula, mut terms: usize) -> bool {
     fn visit(expr: &FormulaExpr, remaining: &mut usize, depth: usize) -> bool {
         if *remaining == 0 || depth == 0 {
             return false;
@@ -215,7 +246,7 @@ pub(super) fn fits(formula: &Formula) -> bool {
             | FormulaExpr::Floor(x) => visit(x, remaining, depth - 1),
         }
     }
-    visit(formula.view(), &mut 4096, 128)
+    visit(formula.view(), &mut terms, 128)
 }
 
 // Helpers are resolved first. The capture table records only a subset of
@@ -327,7 +358,25 @@ impl Lower<'_> {
     }
 
     // Include fixed let aliases, but never substitute an input default.
-    pub(super) fn constants(&self) -> super::Parameters {
+    pub(super) fn constants(&self) -> Rc<super::Parameters> {
+        let mut known = self.constants.borrow_mut();
+        let own = known
+            .take()
+            .filter(|own| own.formulas == self.formulas.len())
+            .unwrap_or_else(|| Constants {
+                formulas: self.formulas.len(),
+                parameters: Rc::new(self.fixed_parameters()),
+            });
+        known.insert(own).parameters.clone()
+    }
+
+    /// Formulas are only added, so their count tells whether the constants are still the same.
+    /// Whoever takes some back has to call this
+    pub(super) fn forget_constants(&mut self) {
+        self.constants.take();
+    }
+
+    fn fixed_parameters(&self) -> super::Parameters {
         let mut fixed = std::collections::BTreeSet::new();
         let inputs: std::collections::BTreeSet<_> =
             self.syntax.inputs().map(|(_, span, _)| span).collect();
@@ -362,7 +411,15 @@ impl Lower<'_> {
     pub(super) fn node(&mut self, span: Span, kind: Kind) -> Value {
         self.expansion.instance += 1;
         let kind = match kind {
-            Kind::Scalar(ref f) | Kind::Integer(ref f, _) if !fits(f) => Kind::Unknown,
+            Kind::Scalar(f) => {
+                let f = self.folded(f);
+                if fits(&f) {
+                    Kind::Scalar(f)
+                } else {
+                    Kind::Unknown
+                }
+            }
+            Kind::Integer(ref f, _) if !fits(f) => Kind::Unknown,
             Kind::Items(ref items) if items.len() > MAX_ITEMS => Kind::Unknown,
             other => other,
         };
@@ -370,6 +427,25 @@ impl Lower<'_> {
             instance: self.expansion.instance,
             ..Node::synthetic(span, kind)
         })
+    }
+
+    /// A long formula that no input reaches, as its value
+    ///
+    /// A helper that works out a tooth from fixed sizes multiplies its terms at each point, although
+    /// an edit can never change them
+    fn folded(&self, formula: Formula) -> Formula {
+        if within(&formula, MOST_FIXED_TERMS) {
+            return formula;
+        }
+        let known = self.constants();
+        if !formula
+            .parameters()
+            .iter()
+            .all(|name| known.value(name).is_ok())
+        {
+            return formula;
+        }
+        known.value_of(&formula).map_or(formula, Formula::value)
     }
 
     pub(super) fn polar(&mut self, node: &Node) -> Option<Value> {
@@ -625,11 +701,11 @@ impl Lower<'_> {
         for stmt in &block.statements {
             let binding = match stmt {
                 Statement::Let(binding) => binding,
-                Statement::Do(e) if super::freeform_topo::only_prints(e) => {
-                    self.told_print(e.span);
+                Statement::Do(e) if super::may_return_design(e) => return None,
+                Statement::Do(e) => {
+                    self.statement(e);
                     continue;
                 }
-                Statement::Do(_) => return None,
             };
             self.bind_local(binding)?;
         }
@@ -685,35 +761,111 @@ impl Lower<'_> {
         value
     }
 
+    /// The rounds of a loop whose range an input drives
+    ///
+    /// A fold that only joins solids may run too often, as long as the rounds behind its end repeat
+    /// the last one: a solid stays the same with a second copy of what is already in it
+    fn driven_rounds(
+        &mut self,
+        step: &For,
+        span: Span,
+        start: &Node,
+        end: &Node,
+        with_end: bool,
+    ) -> Option<DrivenRounds> {
+        let (from, to) = (start.bounds()?, end.bounds()?);
+        let first = start.scalar()?;
+        let last = if with_end {
+            end.scalar()?
+        } else {
+            end.scalar()? - Formula::number(1.)
+        };
+        let behind = last.clone() - first.clone();
+        let fixed = self
+            .linear_min(behind.clone())
+            .zip(self.linear_min(-behind))
+            .filter(|(least, most)| *least == -most && least.fract() == 0.)
+            .map(|(least, _)| least as i64 + 1);
+        let [least, most] = match fixed {
+            Some(count) => [count.max(0); 2],
+            None => {
+                let [low, high] = to.combine(Binary::Subtract, &from)?.hull();
+                let extra = i64::from(with_end);
+                [low + extra, high + extra]
+            }
+        };
+        let repeats = least != most;
+        if usize::try_from(most).ok()? > MAX_SERIES.min(MAX_ROUNDS - self.expansion.rounds) {
+            return None;
+        }
+        if repeats {
+            let (state, _) = step.state.as_ref()?;
+            let reads = self.syntax.reads(step.body.span);
+            if least < 1
+                || step.guard.is_some()
+                || reads.filter(|&read| read == state.span).count() != 1
+            {
+                return None;
+            }
+        }
+        let [low, high] = from.hull();
+        let indices = (0..most)
+            .map(|round| {
+                let index = first.clone() + Formula::number(round as f64);
+                let index = if round < least {
+                    index
+                } else {
+                    index.min(last.clone())
+                };
+                let bounds = super::Bounds::new([low + round.min(least - 1), high + round]);
+                self.node(span, Kind::Integer(index, bounds))
+            })
+            .collect();
+        Some(DrivenRounds { indices, repeats })
+    }
+
     pub(super) fn unroll(&mut self, step: &For, span: Span) -> Option<Value> {
         // the switches that decide how often the loop runs
         let mut rounds = Switches::new();
+        let mut repeats = false;
         let values = match &step.source {
             Series::Range { from, to, with_end } => {
                 let start = self.expr(from);
                 let end = self.expr(to);
                 rounds.extend(start.chosen_by.iter().chain(&end.chosen_by).cloned());
-                if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
-                {
-                    let result = self
-                        .lift(step, span, &start, &end, *with_end)
-                        .or_else(|| self.list_cases(step, span, to, &end))?;
-                    return Some(self.decided(result, &rounds));
-                }
                 if end.call() == "pieces_for" && !with_end {
                     let result = self.even_seams(step, span, [&start, &end], to)?;
                     return Some(self.decided(result, &rounds));
                 }
-                let start = start.integer()?;
-                let end = end.integer()?.checked_add(i64::from(*with_end))?;
-                let count = usize::try_from(end.checked_sub(start)?.max(0)).ok()?;
-                if count > MAX_SERIES.min(MAX_ROUNDS - self.expansion.rounds) {
-                    return None;
+                if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
+                {
+                    let guards = self.guards.len();
+                    let result = self
+                        .lift(step, span, &start, &end, *with_end)
+                        .or_else(|| self.list_cases(step, span, to, &end));
+                    // a requirement in the body is asked only as often as the loop runs
+                    if self.guards.len() > guards {
+                        self.guards.truncate(guards);
+                        return None;
+                    }
+                    if let Some(result) = result {
+                        return Some(self.decided(result, &rounds));
+                    }
+                    let driven = self.driven_rounds(step, span, &start, &end, *with_end)?;
+                    repeats = driven.repeats;
+                    driven.indices
+                } else {
+                    let start = start.integer()?;
+                    let end = end.integer()?.checked_add(i64::from(*with_end))?;
+                    let count = usize::try_from(end.checked_sub(start)?.max(0)).ok()?;
+                    if count > MAX_SERIES.min(MAX_ROUNDS - self.expansion.rounds) {
+                        return None;
+                    }
+                    (start..end)
+                        .map(|n| self.node(span, Kind::Whole(n)))
+                        .map(|n| n.with_switches(&rounds))
+                        .collect()
                 }
-                (start..end)
-                    .map(|n| self.node(span, Kind::Whole(n)))
-                    .map(|n| n.with_switches(&rounds))
-                    .collect()
             }
             Series::List(expr) => {
                 let (list, measured) = self.measured(expr);
@@ -756,7 +908,10 @@ impl Lower<'_> {
             });
             let is_taken = guard.as_ref().map_or(Some(true), |test| test.truth());
             let result = if is_taken == Some(true) {
-                self.block_value(&step.body)
+                let mut switches = rounds.clone();
+                switches.extend(round.iter().cloned());
+                switches.extend(guard.iter().flat_map(|test| test.chosen_by.iter().cloned()));
+                self.while_chosen_by(&switches, |s| s.block_value(&step.body))
             } else {
                 None
             };
@@ -769,6 +924,13 @@ impl Lower<'_> {
             }
             let result = result?;
             if matches!(result.kind, Kind::Unknown) {
+                return None;
+            }
+            if repeats
+                && !state
+                    .as_ref()
+                    .is_some_and(|previous| result.only_joins_onto(previous))
+            {
                 return None;
             }
             let result = self.decided_over(result, &guard, state.as_ref());
@@ -830,7 +992,7 @@ impl Lower<'_> {
         let mut coefficients = BTreeMap::new();
         let mut min = terms(size.view(), 1., &mut coefficients)?;
         for (span, key, formula) in self.formulas.iter().rev() {
-            let Some(k) = coefficients.remove(key) else {
+            let Some(k) = coefficients.remove(key).filter(|k| *k != 0.) else {
                 continue;
             };
             if self.rules.contains_key(key) || self.choices.contains_key(key) {

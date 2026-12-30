@@ -26,6 +26,7 @@ mod text_inputs;
 pub(crate) mod wave2e;
 
 use bounds::Bounds;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
@@ -34,9 +35,11 @@ use std::sync::LazyLock;
 use crate::capture::{
     self, Binary, Binding, Expr, ExprKind, Piece, Statement, Syntax, Target, Unary,
 };
-use crate::diagnostic::Diagnostic;
+use crate::check::ProgramInput;
+use crate::diagnostic::{Code, Diagnostic};
 use crate::source::{Source, Span};
 use crate::syntax::{Block, Series};
+use feruscad::InputValue;
 use feruscad_files::parametric::{
     CardinalAxis, Check, Formula, FormulaError, FormulaExpr, IntentKind, ItemId, Key, KeyError,
     Limit, Measurement, ModelError, ModelParts, Origin, Outcome, Parameters, ParametricModel,
@@ -140,7 +143,22 @@ pub fn lower_with_context(
     printer: &feruscad::Printer,
     read: crate::ReadFile<'_>,
 ) -> Result<Capture, Error> {
-    capture_scope(source, name, Scope::Design, printer, read)
+    lower_at(source, name, &[], printer, read)
+}
+
+/// Capture the model as a caller sets it, with these values in place of the declared defaults
+///
+/// A switch can decide which parts a model has. The capture then holds the parts of its selection,
+/// so whoever wants the others starts from them. Each value is read as [`Job::sizes`](crate::Job::sizes)
+/// are, and one that its input does not take is an [`Error::Language`]
+pub fn lower_at(
+    source: &Source,
+    name: Key,
+    sizes: &[(String, String)],
+    printer: &feruscad::Printer,
+    read: crate::ReadFile<'_>,
+) -> Result<Capture, Error> {
+    capture_scope(source, name, Scope::Design, sizes, printer, read)
 }
 
 /// Capture one part in definition coordinates with only the equations, bounds,
@@ -166,6 +184,18 @@ pub fn lower_part_with_context(
     printer: &feruscad::Printer,
     read: crate::ReadFile<'_>,
 ) -> Result<Capture, Error> {
+    lower_part_at(source, name, part, &[], printer, read)
+}
+
+/// Capture one part of the model as a caller sets it, as [`lower_at`] does for all of them
+pub fn lower_part_at(
+    source: &Source,
+    name: Key,
+    part: Key,
+    sizes: &[(String, String)],
+    printer: &feruscad::Printer,
+    read: crate::ReadFile<'_>,
+) -> Result<Capture, Error> {
     capture_scope(
         source,
         name,
@@ -174,6 +204,7 @@ pub fn lower_part_with_context(
             reached: BTreeSet::new(),
             evaluated: BTreeSet::new(),
         },
+        sizes,
         printer,
         read,
     )
@@ -210,14 +241,47 @@ impl Scope {
     }
 }
 
+/// The inputs of a model with the values of a caller as their defaults
+fn starting_at(
+    inputs: &[ProgramInput],
+    sizes: &[(String, String)],
+) -> Result<Vec<ProgramInput>, Box<Diagnostic>> {
+    let mut own = inputs.to_vec();
+    let mut set = BTreeSet::new();
+    for (name, value) in sizes {
+        let refused = |message| Box::new(Diagnostic::new(Code::BadInput, Span::default(), message));
+        let input = own
+            .iter_mut()
+            .find(|input| *input.name == **name)
+            .ok_or_else(|| refused(format!("the model has no input `{name}`")))?;
+        if !set.insert(name) {
+            return Err(refused(format!("`{name}` has two values")));
+        }
+        let (_, value) = input.parse(value)?;
+        input.default = match value {
+            InputValue::Quantity(size) => size.to_string(),
+            InputValue::Count(count) => count.to_string(),
+            InputValue::Switch(is_on) => is_on.to_string(),
+            InputValue::Choice(text) | InputValue::Text(text) => text,
+            _ => return Err(refused(format!("a capture cannot start from `{name}`"))),
+        };
+    }
+    Ok(own)
+}
+
 fn capture_scope(
     source: &Source,
     name: Key,
     scope: Scope,
+    sizes: &[(String, String)],
     printer: &feruscad::Printer,
     read: crate::ReadFile<'_>,
 ) -> Result<Capture, Error> {
     capture::with_syntax(source, |syntax| {
+        let inputs =
+            starting_at(syntax.inputs, sizes).map_err(|problem| Error::Language(vec![*problem]))?;
+        let mut syntax = syntax;
+        syntax.inputs = &inputs;
         let mut state = Lower {
             source,
             printer,
@@ -237,6 +301,10 @@ fn capture_scope(
             calls: BTreeMap::new(),
             active: Owner::Global,
             guards: vec![],
+            other_guards: vec![],
+            unchecked: BTreeMap::new(),
+            springs: BTreeMap::new(),
+            constants: RefCell::new(None),
             expansion: expand::Expansion::default(),
             maps: syntax.read_by_calls(&surface_detail::MAPS),
         };
@@ -279,6 +347,13 @@ struct Lower<'a> {
     active: Owner,
     calls: BTreeMap<Site, (&'static str, Owner)>,
     guards: Vec<Guard>,
+    /// Branches of another selection with requirements that this capture never sees
+    other_guards: Vec<(Span, provenance::Switches)>,
+    /// The calls behind the checks that are reported as lost
+    unchecked: BTreeMap<Site, (&'static str, Owner)>,
+    /// The springs whose solid length something is compared with
+    springs: BTreeMap<Site, Value>,
+    constants: RefCell<Option<expand::Constants>>,
     expansion: expand::Expansion,
     /// Declarations that the rows of a height map come from
     maps: BTreeSet<Span>,
@@ -290,6 +365,8 @@ struct Guard {
     left: Value,
     limit: Limit,
     right: Value,
+    /// The switches of the branches around it
+    chosen_by: provenance::Switches,
 }
 
 impl Guard {
@@ -368,6 +445,8 @@ enum Kind {
     Choice(Key),
     /// Whether a true or false choice has this value
     Switch(Key, bool),
+    /// A comparison that an input can change, as a formula that is 1 where it holds and 0 elsewhere
+    Test(Formula),
     Record(BTreeMap<Rc<str>, Value>),
     Scalar(Formula),
     Extent(Site, Measurement),
@@ -1121,9 +1200,12 @@ impl Lower<'_> {
                         operator,
                         Binary::Less | Binary::More | Binary::AtLeast | Binary::AtMost
                     )
-                    .then(|| self.bounded_comparison(&a, *operator, &b))
+                    .then(|| {
+                        self.bounded_comparison(&a, *operator, &b)
+                            .map(Kind::Truth)
+                            .or_else(|| self.driven_comparison(&a, *operator, &b))
+                    })
                     .flatten()
-                    .map(Kind::Truth)
                     .or_else(|| self.along_whole_skin(&a, *operator, &b))
                     .or_else(|| self.along(e.span, [&a, &b], *operator))
                     .or_else(|| {
@@ -1294,6 +1376,8 @@ impl Lower<'_> {
             {
                 Resolved::unknown(e.span).value
             }
+            "solid_length" => self.solid_length(&node).unwrap_or(node),
+            "moved" => self.bored_worm(&node).unwrap_or(node),
             "screw_places" => self.motor_seats(&node).unwrap_or(node),
             "solid" => self.whole_train(&node).unwrap_or(node),
             "planet_places" => self.planet_places(&node).unwrap_or(node),
@@ -1449,9 +1533,20 @@ impl Lower<'_> {
 
     fn discarded(&mut self, represented: &BTreeMap<Site, (&'static str, Owner)>) {
         let drawn = self.keep_used_drawings();
+        let mut unchecked = std::mem::take(&mut self.unchecked);
+        // a part that lost something may have needed what the check looks at as well
+        let is_whole = self.notes.iter().all(|(_, note)| {
+            note.what == IntentKind::Requirements
+                || !note.outcome.is_loss()
+                || note.outcome == Outcome::Fixed
+        });
+        if !is_whole {
+            unchecked.clear();
+        }
         for (site, (call, owner)) in std::mem::take(&mut self.calls) {
             if !represented.contains_key(&site)
                 && !drawn.contains_key(&site)
+                && !unchecked.contains_key(&site)
                 && let Some((owner, kind)) = discarded_omission(call, &owner)
             {
                 self.omitted(owner, kind, site.span);
@@ -1515,12 +1610,39 @@ impl Lower<'_> {
                 left,
                 limit,
                 right,
+                chosen_by: BTreeSet::new(),
             });
         } else if self.guard_value(e, &text).is_none() {
             self.loss(IntentKind::Requirements, e.span);
             if matches!(self.scope, Scope::Design) {
                 self.require(text, Check::Outside);
             }
+        }
+    }
+
+    /// Remember what a lost check looks at, as a tool that has to reach a screw, and keep nothing else
+    fn look_behind(&mut self, step: &Expr) {
+        let before = self.checkpoint();
+        let other_guards = self.other_guards.len();
+        self.calls.clear();
+        let lost = self.expr(step);
+        lost.calls(&mut self.calls, &Owner::Global);
+        self.unchecked.append(&mut self.calls);
+        self.roll_back(before);
+        self.other_guards.truncate(other_guards);
+    }
+
+    /// A step without a result, which asks something of the model
+    fn statement(&mut self, step: &Expr) {
+        let call = bare(step);
+        if let Some(guard) = self.syntax.guard(call.span) {
+            let message = self.guard_message(call);
+            self.guard(guard, message.as_deref());
+        } else if freeform_topo::only_prints(step) {
+            self.told_print(step.span);
+        } else if self.check_statement(step).is_none() {
+            self.loss(IntentKind::Requirements, step.span);
+            self.look_behind(step);
         }
     }
 
@@ -1675,20 +1797,11 @@ impl Lower<'_> {
         for step in statements {
             match step {
                 Statement::Let(b) => self.bind(b),
-                Statement::Do(e) => {
-                    let call = bare(e);
-                    if let Some(guard) = syntax.guard(call.span) {
-                        let message = self.guard_message(call);
-                        self.guard(guard, message.as_deref());
-                    } else if may_return_design(e) {
-                        // an early return of a design can replace the returned shape
-                        self.loss(IntentKind::Features, e.span);
-                    } else if freeform_topo::only_prints(e) {
-                        self.told_print(e.span);
-                    } else if self.check_statement(e).is_none() {
-                        self.loss(IntentKind::Requirements, e.span);
-                    }
+                // an early return of a design can replace the returned shape
+                Statement::Do(e) if may_return_design(e) => {
+                    self.loss(IntentKind::Features, e.span);
                 }
+                Statement::Do(e) => self.statement(e),
             }
         }
         let design = result.map(|e| self.expr(e));
@@ -1740,7 +1853,8 @@ impl Lower<'_> {
         if let Some(design) = &design {
             self.design_requirements(design, &captured, &mut checks);
             for guard in std::mem::take(&mut self.guards) {
-                if self.keeps_switches_of(&guard.left)
+                if self.keeps(&guard.chosen_by)
+                    && self.keeps_switches_of(&guard.left)
                     && self.keeps_switches_of(&guard.right)
                     && let Some(found) = self.guard_checks(&guard, design, &captured)
                     && found.iter().all(|check| keep_check(check, &mut checks))
@@ -1757,7 +1871,12 @@ impl Lower<'_> {
                     }
                 }
             }
+<<<<<<< HEAD
             self.hold_pressed_parts(design, &captured);
+||||||| 746bd1126
+=======
+            self.spring_requirements(&mut seen, &mut checks);
+>>>>>>> 56092590c
             self.discarded(&seen);
         }
         let raw_formulas = std::mem::take(&mut self.formulas);
@@ -1798,7 +1917,8 @@ fn discarded_omission(call: &str, owner: &Owner) -> Option<(Owner, IntentKind)> 
     }
     Some(match call {
         "mated" => (Owner::Global, IntentKind::Mates),
-        "verify" | "check_clearance" | "check_inter_group_clearance" => {
+        // an assembly that no design takes its parts from is only there to be checked
+        "assembly" | "verify" | "check_clearance" | "check_inter_group_clearance" => {
             (Owner::Global, IntentKind::Requirements)
         }
         _ => (owner.clone(), IntentKind::Features),

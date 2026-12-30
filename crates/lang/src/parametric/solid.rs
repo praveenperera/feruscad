@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key};
+use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key, provenance::Switches};
 use crate::source::Span;
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind,
@@ -514,7 +514,12 @@ impl Lower<'_> {
         let lists = [design.arg(1), design.arg(2)].into_iter().flatten();
         for chosen in std::iter::once(design).chain(lists.clone()) {
             if !self.keeps(&chosen.chosen_by) {
-                self.other_requirements(chosen);
+                self.other_requirements(chosen.span, &chosen.chosen_by);
+            }
+        }
+        for (span, switches) in std::mem::take(&mut self.other_guards) {
+            if !self.keeps(&switches) {
+                self.other_requirements(span, &switches);
             }
         }
         for list in lists {
@@ -531,15 +536,14 @@ impl Lower<'_> {
     }
 
     /// Report the checks that only another selection asks for, which the capture never sees
-    fn other_requirements(&mut self, chosen: &Node) {
-        let switches: Vec<_> = chosen
-            .chosen_by
+    fn other_requirements(&mut self, span: Span, switches: &Switches) {
+        let switches: Vec<_> = switches
             .iter()
             .filter_map(|switch| Some(format!("{switch} = {}", self.choices.get(switch)?.selected)))
             .collect();
         let why = format!(
             "line {}: only the requirements for {} are captured",
-            self.source.place(chosen.span.start).line,
+            self.source.place(span.start).line,
             switches.join(", ")
         );
         self.loss_why(Owner::Global, IntentKind::Requirements, why);

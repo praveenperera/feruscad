@@ -69,6 +69,8 @@ pub struct Manufacturing {
     pub most_reach: Option<Formula>,
     /// Minimum separation between printed bodies.
     pub body_gap: Option<Formula>,
+    /// Pull the first layer in by the spread measured on the printer.
+    pub auto_relief: bool,
 }
 
 impl Manufacturing {
@@ -128,6 +130,9 @@ impl Manufacturing {
             || ((self.auto_brim || self.brim.is_some()) && widths.is_some())
         {
             return Err(invalid("conflicting brim policies", 2.));
+        }
+        if self.auto_relief && settings.is_some_and(|s| s.first_layer_relief.is_some()) {
+            return Err(invalid("conflicting relief policies", 2.));
         }
         if let Some(plate) = self.plate
             && !(1..=36).contains(&plate)
@@ -450,6 +455,57 @@ impl PlannedBody {
                 .iter()
                 .filter_map(super::PlannedFeature::construction)
                 .any(Self::has_mechanical)
+    }
+}
+
+/// The lengths of a [`PlannedMechanical::Spring`], as the kernel winds it.
+impl PlannedMechanical {
+    // Shares of the wire diameter and turns from kernel spring/compression.rs.
+    const FUSE: f64 = 0.9;
+    const RAMP: f64 = 0.5;
+    const FLAT: f64 = 0.75;
+
+    /// Pitch of a spring that is `free` long without a load.
+    pub fn spring_pitch(wire_diameter: &Formula, turns: &Formula, free: Formula) -> Formula {
+        (free - Self::closed_ends(wire_diameter)) / Self::moving_turns(turns)
+    }
+
+    /// Length of a spring without a load.
+    pub fn spring_free_length(
+        wire_diameter: &Formula,
+        turns: &Formula,
+        pitch: &Formula,
+    ) -> Formula {
+        Self::closed_ends(wire_diameter) + Self::moving_turns(turns) * pitch.clone()
+    }
+
+    /// Length of a spring once all of its coils touch.
+    pub fn spring_solid_length(
+        wire_diameter: &Formula,
+        coil_diameter: &Formula,
+        turns: &Formula,
+        pitch: &Formula,
+    ) -> Formula {
+        let touching = Self::spring_touching_pitch(wire_diameter, coil_diameter);
+        let pushed = Self::spring_free_length(wire_diameter, turns, &touching);
+        let free = Self::spring_free_length(wire_diameter, turns, pitch);
+        pushed.max(wire_diameter.clone().min(free))
+    }
+
+    /// Pitch at which the coils of a spring touch. Its own pitch has to be larger.
+    pub fn spring_touching_pitch(wire_diameter: &Formula, coil_diameter: &Formula) -> Formula {
+        let lean = wire_diameter.clone() / (coil_diameter.clone() * std::f64::consts::PI);
+        wire_diameter.clone() / (Formula::number(1.) - lean.squared()).sqrt()
+    }
+
+    fn closed_ends(wire_diameter: &Formula) -> Formula {
+        let fused = Self::FUSE * (2. + Self::RAMP);
+        let ground = 2. * (0.5 - Self::FLAT * Self::FUSE);
+        wire_diameter.clone() * (fused + ground)
+    }
+
+    fn moving_turns(turns: &Formula) -> Formula {
+        turns.clone() - Formula::number(Self::RAMP)
     }
 }
 
