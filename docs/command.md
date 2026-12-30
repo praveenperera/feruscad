@@ -878,6 +878,10 @@ Fusion also keeps these steps editable:
 - `threaded_rod` and `thread_cutter`, with diameter, pitch, length, clearance, `crest`, `root` and `depth`.
   The file is within 0.03 mm of the source. No Fusion run has confirmed the direction of the thread, so check it
   after the first edit
+- `compression_spring` as a part of its own, with wire, coil diameter, turns and pitch, and with motions after it. The
+  height is that of the source, but the closed turn at each end is missing, as a Coil of Fusion has one pitch. The
+  `dead_turns` transfer gives the volume of both. Some springs with a wire of 0.5 mm or less are refused, as their
+  ends cannot be stored exactly
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve` or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
 
@@ -894,7 +898,9 @@ Fusion strict mode refuses:
 - profile offsets, ellipses and splines
 - helical and herringbone gears, and planets whose feet are hollowed to give way
 - linear and grid patterns, and rings of other tools or of whole bodies
-- springs, sweeps, lofts and shells
+- springs that anything but a motion follows, that are part of a combination, or that a parameter turns or shifts
+  across their axis
+- sweeps, lofts and shells
 - parts with several bodies, and assemblies
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.

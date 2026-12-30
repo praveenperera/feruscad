@@ -41,6 +41,19 @@ const CHECKS: usize = 8;
 /// How many parts of an edge are looked at first, in one try after another
 const PARTS: [usize; 4] = [4, 16, 64, 256];
 
+/// How far a surface without weights may be from the one that it stands for, in cm. This is a tenth of
+/// what Fusion counts as the same place
+const EVEN: f64 = 1e-7;
+
+/// How many parts of a span with weights are tried, one after another
+const SPLITS: [usize; 7] = [1, 2, 4, 8, 16, 32, 64];
+
+/// How closely weights are the product of one along each direction
+const SAME: f64 = 1e-9;
+
+/// How closely a spline with weights goes on at the same speed after a knot
+const BEND: f64 = 1e-7;
+
 /// The curve of an edge in cm
 enum Curve {
     Line {
@@ -138,6 +151,7 @@ impl Curve {
 }
 
 /// The knots and poles of a curve or a surface
+#[derive(Debug)]
 struct Spline {
     degrees: Vec<u32>,
     /// All knots of each direction, with those at the ends once more than they are stored
@@ -218,6 +232,260 @@ impl Spline {
         let end = entity.len() - left.len();
         Ok((own, &entity[start..end]))
     }
+
+    /// The same shape without weights, close enough for a file
+    fn without_weights(self) -> Result<Self> {
+        let Some(weights) = &self.weights else {
+            return Ok(self);
+        };
+        let across = match self.degrees.as_slice() {
+            [_] => self.poles.len(),
+            [degree, _] => self.knots[0].len() - usize::try_from(*degree)? - 1,
+            _ => bail!("a spline has {} directions", self.degrees.len()),
+        };
+        // the weights of each direction, which have to give all others
+        let first: Vec<f64> = weights[..across].to_vec();
+        let second: Vec<f64> = weights.iter().step_by(across).copied().collect();
+        let is_split = weights.iter().enumerate().all(|(place, own)| {
+            let product = first[place % across] * second[place / across] / first[0];
+            (own - product).abs() <= SAME * own.abs()
+        });
+        ensure!(
+            is_split,
+            "the weights of a free-form surface depend on both of its directions, use STEP for this part"
+        );
+        let rows = self.poles.chunks(across).map(<[_]>::to_vec).collect();
+        let mut spline = Self {
+            weights: None,
+            ..self
+        };
+        let rows = spline.even(0, &first, rows)?;
+        let rows = if let [_, _] = spline.degrees[..] {
+            turned(&spline.even(1, &second, turned(&rows))?)
+        } else {
+            rows
+        };
+        spline.poles = rows.into_iter().flatten().collect();
+        Ok(spline)
+    }
+
+    /// Takes the weights of one direction away from all rows of poles along it
+    fn even(&mut self, way: usize, weights: &[f64], rows: Vec<Row>) -> Result<Vec<Row>> {
+        let is_even = |own: &f64| (own - weights[0]).abs() <= SAME * weights[0].abs();
+        if weights.iter().all(is_even) {
+            return Ok(rows);
+        }
+        let own = Weighted {
+            degree: usize::try_from(self.degrees[way])?,
+            knots: &self.knots[way],
+            weights,
+            rows: &rows,
+        };
+        let (knots, rows) = own.even()?;
+        self.degrees[way] = 3;
+        self.knots[way] = knots;
+        Ok(rows)
+    }
+
+    /// The values that state it, from its name to its last pole
+    fn stored(&self) -> Result<Vec<Token>> {
+        let name = if self.weights.is_some() {
+            "nurbs"
+        } else {
+            "nubs"
+        };
+        let mut out = vec![Token::Name(name.to_owned())];
+        out.extend(self.degrees.iter().map(|&own| Token::Int(own.into())));
+        let choices = if self.degrees.len() == 1 { 1 } else { 4 };
+        out.extend(std::iter::repeat_n(Token::Choice(0), choices));
+        let knots: Vec<_> = self.knots.iter().map(|own| stored_knots(own)).collect();
+        for own in &knots {
+            out.push(Token::Int((own.len() / 2).try_into()?));
+        }
+        out.extend(knots.into_iter().flatten());
+        for (place, pole) in self.poles.iter().enumerate() {
+            out.extend(pole.map(Token::Real));
+            out.extend(self.weights.iter().map(|own| Token::Real(own[place])));
+        }
+        Ok(out)
+    }
+}
+
+/// Each knot with how often it is there. Those at the ends are stored once less
+fn stored_knots(all: &[f64]) -> Vec<Token> {
+    let mut knots: Vec<(f64, i64)> = Vec::new();
+    for &knot in all {
+        match knots.last_mut() {
+            Some((last, times)) if *last == knot => *times += 1,
+            _ => knots.push((knot, 1)),
+        }
+    }
+    let count = knots.len();
+    let stored = knots.into_iter().enumerate().flat_map(|(place, own)| {
+        let is_end = place == 0 || place + 1 == count;
+        [Token::Real(own.0), Token::Int(own.1 - i64::from(is_end))]
+    });
+    stored.collect()
+}
+
+/// The poles along one direction
+type Row = Vec<[f64; 3]>;
+
+/// The poles along the other direction
+fn turned(rows: &[Row]) -> Vec<Row> {
+    let across = rows.first().map_or(0, Vec::len);
+    (0..across)
+        .map(|place| rows.iter().map(|row| row[place]).collect())
+        .collect()
+}
+
+/// Curves that share their knots and weights
+///
+/// Curves of degree 3 with the same parameters take their place. A surface is a mean of the curves
+/// that its rows of poles make, so it stays as close as the worst of them
+struct Weighted<'a> {
+    degree: usize,
+    knots: &'a [f64],
+    weights: &'a [f64],
+    rows: &'a [Row],
+}
+
+/// Where each curve is at a parameter, and how fast it goes on there
+struct Passed {
+    t: f64,
+    curves: Vec<[Vector3; 2]>,
+}
+
+impl Weighted<'_> {
+    /// The knots and poles without weights
+    fn even(&self) -> Result<(Vec<f64>, Vec<Row>)> {
+        let mut passed: Vec<Passed> = Vec::new();
+        for span in self.degree..self.weights.len() {
+            let ends = [self.knots[span], self.knots[span + 1]];
+            if ends[0] >= ends[1] {
+                continue;
+            }
+            let mut own = self.followed(span, ends)?;
+            if let Some(before) = passed.last() {
+                let next = own.remove(0);
+                let mut rates = before.curves.iter().zip(&next.curves);
+                ensure!(
+                    rates.all(|([_, a], [_, b])| (*a - *b).norm() <= BEND * a.norm().max(b.norm())),
+                    "a free-form surface with weights bends sharply, use STEP for this part"
+                );
+            }
+            passed.append(&mut own);
+        }
+        let (Some(first), Some(last)) = (passed.first(), passed.last()) else {
+            bail!("a spline has no span");
+        };
+        let places = passed.iter().flat_map(|own| [own.t; 2]);
+        let knots = [first.t; 2].into_iter().chain(places).chain([last.t; 2]);
+        let row = |place: usize| {
+            let pole = |own: Vector3| [own.x, own.y, own.z];
+            let [from, _] = first.curves[place];
+            let [to, _] = last.curves[place];
+            let between = passed.windows(2).flat_map(|ends| {
+                let third = (ends[1].t - ends[0].t) / 3.0;
+                let ([a, da], [b, db]) = (ends[0].curves[place], ends[1].curves[place]);
+                [a + da.scale(third), b - db.scale(third)]
+            });
+            let all = std::iter::once(from).chain(between).chain([to]);
+            all.map(pole).collect()
+        };
+        Ok((knots.collect(), (0..self.rows.len()).map(row).collect()))
+    }
+
+    /// Places on a span that are close enough together for curves of degree 3 between them
+    fn followed(&self, span: usize, [from, to]: [f64; 2]) -> Result<Vec<Passed>> {
+        for parts in SPLITS {
+            let share = |part: usize| (to - from).mul_add(part as f64 / parts as f64, from);
+            let passed = (0..=parts).map(|part| match part {
+                _ if part == parts => self.at(span, to),
+                _ => self.at(span, share(part)),
+            });
+            let passed: Vec<Passed> = passed.collect();
+            if passed.windows(2).all(|ends| self.off(span, ends) <= EVEN) {
+                return Ok(passed);
+            }
+        }
+        bail!("no surface without weights is close enough to one with them, use STEP for this part")
+    }
+
+    /// How far the curves of degree 3 between two places are from those with weights
+    fn off(&self, span: usize, ends: &[Passed]) -> f64 {
+        let long = ends[1].t - ends[0].t;
+        let checked = (1..CHECKS).flat_map(|check| {
+            let s = check as f64 / CHECKS as f64;
+            let exact = self.at(span, long.mul_add(s, ends[0].t));
+            let r = 1.0 - s;
+            let pairs = ends[0].curves.iter().zip(&ends[1].curves);
+            let apart = pairs
+                .zip(exact.curves)
+                .map(move |(([a, da], [b, db]), [at, _])| {
+                    let between = a.scale(r * r * (1.0 + 2.0 * s))
+                        + da.scale(r * r * s * long)
+                        + b.scale(s * s * (1.0 + 2.0 * r))
+                        - db.scale(s * s * r * long);
+                    (between - at).norm()
+                });
+            apart.collect::<Vec<_>>()
+        });
+        checked.fold(0.0, f64::max)
+    }
+
+    fn at(&self, span: usize, t: f64) -> Passed {
+        let first = span - self.degree;
+        let shares = shares(self.degree, self.knots, span, t);
+        let weights = &self.weights[first..=span];
+        let (mut whole, mut rising) = (0.0, 0.0);
+        for (&[share, rate], weight) in shares.iter().zip(weights) {
+            whole += share * weight;
+            rising += rate * weight;
+        }
+        let curves = self.rows.iter().map(|row| {
+            let (mut at, mut along) = (vector([0.0; 3]), vector([0.0; 3]));
+            for ((&[share, rate], weight), pole) in shares.iter().zip(weights).zip(&row[first..]) {
+                let pole = vector(*pole).scale(*weight);
+                at = at + pole.scale(share);
+                along = along + pole.scale(rate);
+            }
+            let at = at.scale(1.0 / whole);
+            [at, (along - at.scale(rising)).scale(1.0 / whole)]
+        });
+        Passed {
+            t,
+            curves: curves.collect(),
+        }
+    }
+}
+
+/// How much each pole of a span counts at a parameter, and how fast that changes
+fn shares(degree: usize, knots: &[f64], span: usize, t: f64) -> Vec<[f64; 2]> {
+    let mut all = vec![1.0];
+    let mut below = Vec::new();
+    for own in 1..=degree {
+        below = all;
+        all = vec![0.0; own + 1];
+        for (place, share) in below.iter().enumerate() {
+            let from = knots[span + 1 + place - own];
+            let to = knots[span + 1 + place];
+            let part = share / (to - from);
+            all[place] += (to - t) * part;
+            all[place + 1] += (t - from) * part;
+        }
+    }
+    let rate = |place: usize| {
+        let part = |place: usize| {
+            let long = knots[span + 1 + place] - knots[span + 1 + place - degree];
+            below[place] * degree as f64 / long
+        };
+        let gained = place.checked_sub(1).map_or(0.0, part);
+        let lost = if place < degree { part(place) } else { 0.0 };
+        gained - lost
+    };
+    let shares = all.iter().enumerate();
+    shares.map(|(place, own)| [*own, rate(place)]).collect()
 }
 
 /// A smooth surface in cm
@@ -237,12 +505,8 @@ impl Smooth {
             return Ok(None);
         }
         let sense = head.get(3).ok_or_eyre("a surface has no sense")?;
-        let (own, values) = Spline::read(entity)?;
         // no reference file shows how Fusion stores the weights, and it refused the likely form
-        ensure!(
-            own.weights.is_none(),
-            "Fusion cannot open the stored form of a free-form surface with weights, use STEP for this part"
-        );
+        let own = Spline::read(entity)?.0.without_weights()?;
         let ([u, v], [us, vs]) = (own.degrees.as_slice(), own.knots.as_slice()) else {
             bail!("a surface has {} directions", own.degrees.len());
         };
@@ -267,7 +531,7 @@ impl Smooth {
             Token::Int(REVISION),
             Token::Choice(0),
         ];
-        stored.extend_from_slice(values);
+        stored.extend(own.stored()?);
         // exact, without places where it bends sharply
         stored.push(Token::Real(0.0));
         stored.extend([const { Token::Int(0) }; 6]);
@@ -310,20 +574,9 @@ impl Smooth {
             Token::Int(own.degree().into()),
             Token::Choice(0),
         ];
-        let mut knots: Vec<(f64, i64)> = Vec::new();
-        for &knot in own.knots().as_slice() {
-            match knots.last_mut() {
-                Some((last, times)) if *last == knot => *times += 1,
-                _ => knots.push((knot, 1)),
-            }
-        }
-        // those at the ends are stored once less
-        let count = knots.len();
-        entity.push(Token::Int(count.try_into()?));
-        for (place, (knot, times)) in knots.into_iter().enumerate() {
-            let is_end = place == 0 || place + 1 == count;
-            entity.extend([Token::Real(knot), Token::Int(times - i64::from(is_end))]);
-        }
+        let knots = stored_knots(own.knots().as_slice());
+        entity.push(Token::Int((knots.len() / 2).try_into()?));
+        entity.extend(knots);
         for pole in own.pole_rows().raw_points() {
             entity.extend([Token::Real(pole.u), Token::Real(pole.v)]);
         }

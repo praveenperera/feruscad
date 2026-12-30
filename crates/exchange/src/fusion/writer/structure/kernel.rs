@@ -2,6 +2,7 @@
 //! `.smbh` files the changes that each step of the timeline made to them
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use eyre::{OptionExt, Result, bail, ensure, eyre};
 
@@ -245,6 +246,29 @@ impl Stream {
         names
             .position(|n| ends.contains(&n.as_str()))
             .unwrap_or(self.entities.len())
+    }
+
+    /// Adds entities to what the only step of a history made. A stream without a history stays as it is
+    pub fn tell_made(&mut self, added: Range<usize>) -> Result<()> {
+        let mut steps = self.entities.iter_mut();
+        let Some((step, rows)) = steps.find_map(|entity| {
+            let is_state = name(entity) == "delta_state";
+            let rows = is_state.then(|| changes(entity).map_or(0, |rows| rows.len()))?;
+            (rows > 0).then_some((entity, rows))
+        }) else {
+            return Ok(());
+        };
+        let end = step.len() - values(step).len() + FIRST_CHANGE + CHANGE * rows;
+        let mut made = Vec::with_capacity(CHANGE * added.len());
+        for place in added {
+            made.extend([
+                Token::Int(1),
+                Token::Ref(-1),
+                Token::Ref(i64::try_from(place)?),
+            ]);
+        }
+        step.splice(end..end, made);
+        Ok(())
     }
 
     /// Points each edge that names no use of itself at the first one. All edges in Fusion files name
@@ -559,14 +583,18 @@ fn state_number(step: &[Token]) -> Option<i64> {
     }
 }
 
+/// Where the first change stands in a step, and how many values each one has
+const FIRST_CHANGE: usize = 12;
+const CHANGE: usize = 3;
+
 /// What a step did: the number of what it changed or took away, and of what it changed or made
 fn changes(step: &[Token]) -> Result<Vec<[Option<usize>; 2]>> {
     let number = |token: &Token| match token {
         Token::Ref(number) => Ok(usize::try_from(*number).ok()),
         other => bail!("a state has {other:?} instead of an entity"),
     };
-    let rows = values(step).get(12..).unwrap_or_default();
-    let rows = rows.chunks(3);
+    let rows = values(step).get(FIRST_CHANGE..).unwrap_or_default();
+    let rows = rows.chunks(CHANGE);
     rows.take_while(|row| row.first() == Some(&Token::Int(1)))
         .map(|row| match row {
             [_, before, after] => Ok([number(before)?, number(after)?]),

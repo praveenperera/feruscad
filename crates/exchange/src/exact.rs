@@ -4,7 +4,7 @@ use crate::brep::same_numbers;
 use crate::brep::{near, same_surface};
 use eyre::{Result, ensure};
 use feruscad_kernel::{
-    EdgeKind, Id, Solid, Surface, Tolerance, Topology, TrimmedBody, TrimmedSurface, V3,
+    EdgeKind, Face, Id, Solid, Surface, Tolerance, Topology, TrimmedBody, TrimmedSurface, V3,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -107,13 +107,22 @@ impl ExactAssembly {
 // STEP readers may choose different points along an arc. Compare each
 // topological edge once with its end vertices and the two incident surfaces
 pub(super) fn matches(a: &Topology<'_>, b: &Topology<'_>) -> Result<bool> {
+    matches_by(a, b, same_surface)
+}
+
+/// [`matches`] with another way to tell whether two faces lie on one surface
+pub(super) fn matches_by(
+    a: &Topology<'_>,
+    b: &Topology<'_>,
+    same_surface: impl Fn(&Face, &Face) -> bool,
+) -> Result<bool> {
     if a.vertices().len() != b.vertices().len()
         || a.edges().len() != b.edges().len()
         || a.faces().len() != b.faces().len()
     {
         return Ok(false);
     }
-    if !same_set(a.faces().as_slice(), b.faces().as_slice(), same_surface)? {
+    if !same_set(a.faces().as_slice(), b.faces().as_slice(), &same_surface)? {
         return Ok(false);
     }
     same_set(a.edges().as_slice(), b.edges().as_slice(), |l, r| {
@@ -139,7 +148,7 @@ pub(super) fn matches(a: &Topology<'_>, b: &Topology<'_>) -> Result<bool> {
 }
 
 // consume matches to preserve multiplicity, independent of record order
-fn same_set<T>(a: &[T], b: &[T], equal: impl Fn(&T, &T) -> bool) -> Result<bool> {
+pub(super) fn same_set<T>(a: &[T], b: &[T], equal: impl Fn(&T, &T) -> bool) -> Result<bool> {
     if a.len() != b.len() {
         return Ok(false);
     }

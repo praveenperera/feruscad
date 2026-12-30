@@ -5,11 +5,12 @@ mod gears;
 mod outlines;
 mod rings;
 mod rounds;
+mod springs;
 mod threads;
 
 use super::super::build::states;
 use super::super::formula::{Formula as Equation, Kind};
-use super::super::recipe::{Recipe, Stated, Step};
+use super::super::recipe::{Coil, Recipe, Stated, Step};
 use super::{Translated, translate, with_through_drills};
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts,
@@ -234,6 +235,15 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
             } => {
                 let twist = now.stated(twist.formula().clone(), Kind::Angle).unwrap();
                 now.swept(*body, *sketch, *corner, twist).unwrap();
+            }
+            Step::Coil { body, sketch, coil } => {
+                let turns = coil.turns.formula().clone();
+                let turns = now.stated(turns, Kind::Number).unwrap();
+                let coil = Coil {
+                    turns,
+                    ..coil.clone()
+                };
+                now.coil(*body, *sketch, coil).unwrap();
             }
             Step::Around {
                 circle,

@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 
 use super::structure::design::{
     Around, Axis, BodyIndex, Depth, Design, Drill, Form, Made, Picked, Repeated, Sketch as Drawn,
+    Wound,
 };
 use super::structure::item::{self, EdgeRecipe, Joining};
 use super::structure::kernel::{Head, Stream};
@@ -19,7 +20,7 @@ use super::structure::solid::{FaceName, Solid, history};
 use super::structure::{plain, plane};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Boolean;
-use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
+use feruscad_kernel::{Affine, Axis as Turned, Placement, Solid as Shape, Tolerance, V3, v3};
 
 use super::archive;
 use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
@@ -186,7 +187,7 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
         act.ensure_migrators(ACT_MIGRATORS)?;
         act.put(&mut package, &path)?;
     }
-    sign(&mut package)?;
+    sign(&mut package, |_| Ok(()))?;
     Ok(Written {
         bytes: package.write()?,
         losses,
@@ -214,12 +215,13 @@ pub(super) const DESIGN_MIGRATORS: &[(&str, u32)] =
 pub(super) const BROWSER_MIGRATORS: &[(&str, u32)] = &[("Application", 2), ("Server", 2)];
 pub(super) const ACT_MIGRATORS: &[(&str, u32)] = &[("Application", 1), ("Server", 1)];
 
-/// Signs every stream of solids before packing
-pub(super) fn sign(package: &mut Package) -> Result<()> {
+/// Changes and signs every stream of solids before packing
+pub(super) fn sign(package: &mut Package, first: impl Fn(&mut Stream) -> Result<()>) -> Result<()> {
     for ending in [".smb", ".smbh"] {
         let name = one(package, ending)?.to_owned();
         let mut stream = Stream::read(package.get(&name)?)?;
         plain::sign(&mut stream.head);
+        first(&mut stream)?;
         package.set(&name, stream.write()?)?;
     }
     Ok(())
@@ -399,6 +401,22 @@ impl<'a> Work<'a> {
                 let path = self.edges(body, &[*corner])?.remove(0);
                 let twist = stated(self.recipe, twist, Kind::Angle);
                 self.design.swept(target, &drawn, &ids, &path, &twist)?
+            }
+            Step::Coil { sketch, coil, .. } => {
+                let drawn = self.drawn(*sketch)?;
+                let [across, wire, height] =
+                    [coil.across, coil.wire, coil.height].map(|size| self.size(size));
+                let turned = Affine::turn(coil.from, Turned::default());
+                let [x, y] = coil.at;
+                let place = turned.then(Affine::shift(v3(x, y, 0.0)));
+                let wound = Wound {
+                    rows: rows(Placement::new(place)?),
+                    across: across?,
+                    wire: wire?,
+                    turns: stated(self.recipe, &coil.turns, Kind::Number),
+                    height: height?,
+                };
+                self.design.coil(target, &drawn, &wound)?
             }
             Step::Around {
                 sketch,
@@ -708,6 +726,7 @@ pub fn kind(step: &Step) -> &'static str {
         Step::Extrude { .. } | Step::Raised { .. } => "Extrude",
         Step::Revolve { .. } | Step::Turned { .. } => "Revolve",
         Step::Swept { .. } => "Sweep",
+        Step::Coil { .. } => "Coil",
         Step::Around { .. } => "Circular Pattern",
         Step::Hole { .. } => "Hole",
         Step::Fillet { .. } => "Fillet",
@@ -844,7 +863,7 @@ mod tests {
                     assert!(curve.ends_with(&[Token::Close, Token::Is(false), Token::Is(false)]));
                 }
             }
-            sign(&mut package)?;
+            sign(&mut package, |_| Ok(()))?;
             for (ending, before) in [".smb", ".smbh"].into_iter().zip(finished) {
                 assert_eq!(
                     read(&package, ending)?,

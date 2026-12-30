@@ -132,6 +132,22 @@ pub struct Axis {
     pub level: f64,
 }
 
+/// A round wire that winds around an upright axis
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wound {
+    /// Where the axis is and where the wire starts beside it, as the rows of a matrix with lengths in
+    /// cm in the frame of the plane that the wire starts on
+    pub rows: [[f64; 4]; 3],
+    /// How wide the turns are between the middles of the wire
+    pub across: Formula,
+    /// How thick the wire is
+    pub wire: Formula,
+    /// How many turns it has
+    pub turns: Formula,
+    /// How far its middle goes up
+    pub height: Formula,
+}
+
 /// An upright circle around the axis of a pattern
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Around {
@@ -214,6 +230,11 @@ enum Use {
 /// The number of the path among the parts that a sweep makes
 const PATH: u64 = 3;
 
+/// The number of the wall among the parts that a coil makes, behind its two ends
+const WIRE_WALL: u64 = 3;
+/// What a coil calls the circle that its wall comes from
+const WIRE_CURVE: u64 = 4;
+
 /// How a combination names the item that made one of its bodies
 const MADE_BODY_OF: Need = Need::Other(0x10);
 
@@ -243,6 +264,16 @@ pub struct Design {
     /// The last item that changed the solid, and the state after it
     last: (u64, u32),
     next_identity: u32,
+}
+
+/// A plane that a sketch lies on
+struct Ground {
+    /// The record of the plane
+    entity: u64,
+    /// The item that made it, or nothing for one through the origin
+    made_by: Option<u64>,
+    /// Its origin in cm and the directions of its axes
+    at: [f64; 9],
 }
 
 /// The records of an item while they are collected
@@ -1492,6 +1523,151 @@ impl Design {
             beside,
             |shared, _, refs, tail| item::swept(shared, parts, refs, tail, beside),
         )
+    }
+
+    /// Keeps what a body has in common with a round wire that winds around an upright axis. The wire
+    /// starts on the plane of a sketch, and has its ends at the numbers `1` and `2` and its wall at `3`
+    pub fn coil(&mut self, target: BodyIndex, sketch: &Sketch, coil: &Wound) -> Result<Made> {
+        let kind = ItemKind {
+            row: &item::COIL,
+            family: "CoilPrimitive",
+            counter: "DcCoilPrimitiveMetaType",
+            identities: 1,
+        };
+        let [scope] = self.reserve();
+        let mut work = self.work(scope, target, kind)?;
+        let body: [u64; 7] = self.reserve();
+        let place: [u64; 4] = self.reserve();
+        let [frame, frame_times, frame_companion] = self.reserve();
+        let sizes: [[u64; 3]; 5] = std::array::from_fn(|_| self.reserve());
+        let [start, start_times, start_companion] = self.reserve();
+        let [times, companion, made] = self.reserve();
+        let [body_wrapper, track, pointer, whole, frame_wrapper] = self.reserve();
+        let [wall, curve, identity] = self.reserve();
+
+        self.body_group(&mut work, target, body, Use::Changed, body_wrapper)?;
+        let ground = self.ground(sketch)?;
+        self.on_plane(&mut work, &ground, place, [track, pointer, whole])?;
+        let beside = Beside {
+            times: frame_times,
+            companion: frame_companion,
+        };
+        let level = ground.at[2];
+        let draft = item::frame(&work.shared, level, place[0], frame_wrapper, beside);
+        self.put(frame, &item::FRAME, draft)?;
+        self.beside(frame, &[place[0]], beside)?;
+        self.put(frame_wrapper, &item::WRAPPER, item::wrapper())?;
+        work.input(frame, &[(place[0], Need::Input)]);
+
+        let straight = Formula {
+            name: None,
+            equation: "0.0 deg".to_owned(),
+            value: 0.0,
+            unit: Unit::Angle,
+        };
+        for (ids, (role, size)) in sizes.into_iter().zip([
+            ("Diameter", &coil.across),
+            ("SectionSize", &coil.wire),
+            ("TaperAngle", &straight),
+            ("Revolutions", &coil.turns),
+            ("Height", &coil.height),
+        ]) {
+            self.size(&mut work, ids, role, size)?;
+        }
+        let owners = sizes.map(|ids| ids[1]);
+
+        let mut inputs = vec![frame];
+        inputs.extend(owners);
+        let beside = Beside {
+            times: start_times,
+            companion: start_companion,
+        };
+        let draft = item::start(&work.shared, identity, beside);
+        self.put(start, &item::COIL_START, draft)?;
+        self.beside(start, &inputs, beside)?;
+        let number = self.number();
+        self.put(
+            identity,
+            &item::IDENTITY,
+            item::identity(&work.shared, number, None)?,
+        )?;
+        let needs: Vec<_> = inputs.iter().map(|&id| (id, Need::Input)).collect();
+        work.input(start, &needs);
+
+        self.put(wall, &item::WALL, item::wall_of(curve))?;
+        let draft = item::wall_curve(WIRE_CURVE, &Neighbors::default())?;
+        self.put(curve, &item::WALL_CURVE, draft)?;
+        self.put(made, &item::MADE, item::made(&[wall], WIRE_WALL)?)?;
+
+        let [across, wire, taper, turns, height] = owners;
+        let parts = item::CoilParts {
+            op: Joining::Intersect,
+            across,
+            wire,
+            taper,
+            turns,
+            height,
+            start,
+            frame,
+            body: body[0],
+        };
+        let beside = Beside { times, companion };
+        self.finish_item(
+            work,
+            kind,
+            &[body[0], start],
+            made,
+            beside,
+            |shared, _, refs, tail| item::coil(shared, parts, coil.rows, refs, tail, beside),
+        )
+    }
+
+    /// The plane that a sketch lies on
+    fn ground(&self, sketch: &Sketch) -> Result<Ground> {
+        let scope = self.segment.get(sketch.scope)?;
+        let place = of_scope(&self.segment, scope, item::PLACE.guid())?;
+        let track = of_scope(&self.segment, place, item::PLANE_TRACK.guid())?;
+        let name = Reader::at(&place.body, 10).reference()?;
+        let name = self.segment.get(name.ok_or_eyre("a plane has no name")?)?;
+        let needs = self.lists.needs.1.of_record(place.id);
+        let mut makers = needs.iter().filter(|need| need.1 == Need::Geometry);
+        Ok(Ground {
+            entity: Reader::at(&name.body, 10).u64()?,
+            made_by: makers.next().map(|need| need.0),
+            at: item::plane_place(track)?,
+        })
+    }
+
+    /// A plane as an input, on the origin or from an item
+    fn on_plane(
+        &mut self,
+        work: &mut Work,
+        ground: &Ground,
+        [place, times, companion, name]: [u64; 4],
+        [track, pointer, whole]: [u64; 3],
+    ) -> Result<()> {
+        let beside = Beside { times, companion };
+        let draft = item::place(&work.shared, name, track, beside)?;
+        self.put(place, &item::PLACE, draft)?;
+        // the record stands in its own list as well
+        let mut inputs = vec![place];
+        inputs.extend(ground.made_by);
+        self.beside(place, &inputs, beside)?;
+        self.put(name, &item::WHOLE, item::whole(ground.entity))?;
+        self.put(
+            track,
+            &item::PLANE_TRACK,
+            item::placed_plane(ground.at, pointer),
+        )?;
+        self.put(pointer, &item::POINTER, item::pointer(whole))?;
+        self.put(whole, &item::WHOLE, item::whole(ground.entity))?;
+        let needs: Vec<_> = ground
+            .made_by
+            .map(|id| (id, Need::Geometry))
+            .into_iter()
+            .collect();
+        work.input(place, &needs);
+        Ok(())
     }
 
     /// An edge of the body of an item as the path that it follows

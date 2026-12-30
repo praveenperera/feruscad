@@ -12,6 +12,7 @@ use super::{
 use cadmpeg_ir::CadIr;
 use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::Boolean as Operation;
+use feruscad_kernel::trig::sin_cos;
 use feruscad_kernel::{Placement, V3, v3};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -24,20 +25,24 @@ use cadmpeg_ir::design::ids::{FeatureId, SketchEntityId, SketchId as DecodedId};
 use cadmpeg_ir::design::ops::body::{PatternInstances, PatternSeeds};
 use cadmpeg_ir::design::ops::datum::DatumElement;
 use cadmpeg_ir::design::ops::dressup::FilletSet;
-use cadmpeg_ir::design::ops::shared::{Limit, PatternLayout, RunSides, Spacing, Span};
+use cadmpeg_ir::design::ops::shared::{
+    Limit, PatternLayout, RadialDimension, RunSides, Spacing, Span,
+};
 use cadmpeg_ir::design::ops::sketch::{
     AngleOperands, AngleSector, DefiningRole, DistanceAxis, EntityDefinition, EntityRole, Operand,
     Planar, PlanarCurve, RadialMeasure, SketchEntity, SketchPlane, SketchRelation,
 };
 use cadmpeg_ir::design::ops::swept::{
-    ExtrudeDirection, ExtrudeOrigin, SweepOrientation, SweepSection, Twist,
+    ExtrudeDirection, ExtrudeOrigin, HelicalSection, HelicalSweep, HelixLaw, HelixShape,
+    HelixStart, HelixTaper, SectionPlacement, SectionShape, SweepOrientation, SweepSection, Twist,
 };
-use cadmpeg_ir::design::options::{Boolean, BooleanOp};
+use cadmpeg_ir::design::options::{Boolean, BooleanOp, Hand};
 use cadmpeg_ir::design::parameter::{DesignParameter, ParameterValue};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::selection::{MemberOrder, PickTarget, Picked, Picks, PrincipalEntity};
 use cadmpeg_ir::ids::BodyId as DecodedBody;
-use cadmpeg_ir::scalar::{Angle, Fraction};
+use cadmpeg_ir::math::Vector3;
+use cadmpeg_ir::scalar::{Angle, Fraction, PositiveLength};
 use cadmpeg_ir::units::FinitePoint2;
 use cadmpeg_ir::units::UnitVector3;
 
@@ -72,6 +77,15 @@ enum ReadStep {
         twist: Option<f64>,
         /// The ends in mm of the edge that it follows, if the library traced a single one
         path: Option<[[f64; 3]; 2]>,
+    },
+    /// A round wire with its middle on a helix that turns to the right, which leaves of a body what
+    /// both share
+    Coil {
+        /// Where its axis starts in mm, and the direction from there to the start of the wire. The axis
+        /// is upright
+        at: [[f64; 3]; 2],
+        /// How wide it is, how thick the wire is, how far it goes up and how many turns it has
+        sizes: [f64; 4],
     },
     /// Copies of an item around an axis
     Around {
@@ -196,6 +210,7 @@ impl ReadStep {
                     },
                 }
             }
+            FeatureOperation::HelicalSweep(coil) => wound(coil, sizes).unwrap_or(Self::Other),
             FeatureOperation::Pattern(pattern) => {
                 let PatternLayout::Circular(layout) = &pattern.layout else {
                     return Self::Other;
@@ -279,6 +294,64 @@ fn is_full_turn(span: &Span<Angle>, sizes: &[DesignParameter]) -> bool {
         _ => None,
     };
     matches!(**start, Limit::AtOrigin) && turn.is_some_and(|turn| (turn.abs() - TAU).abs() < SPECK)
+}
+
+/// A coil of the only form that a recipe has
+fn wound(coil: &HelicalSweep, sizes: &[DesignParameter]) -> Option<ReadStep> {
+    let HelicalSection::Generated {
+        shape:
+            SectionShape::Circle {
+                diameter: Some(wire),
+                inner_diameter: None,
+            },
+        placement: Some(SectionPlacement::Center),
+    } = &coil.section
+    else {
+        return None;
+    };
+    let HelixShape::Helix {
+        law:
+            Some(HelixLaw::HeightTurns {
+                height: Some(height),
+                turns: Some(turns),
+            }),
+        taper: Some(HelixTaper::Angle(taper)),
+    } = &coil.helix.shape
+    else {
+        return None;
+    };
+    let Some(HelixStart::Radius {
+        radius: Some(RadialDimension::Diameter(across)),
+        angle: None,
+    }) = &coil.helix.start
+    else {
+        return None;
+    };
+    let frame = coil.helix.placement.resolved.as_ref()?;
+    let is_plain = coil.helix.hand == Some(Dimension::Literal(Hand::Right))
+        && frame.z_axis == UnitVector3::Z_AXIS
+        && evaluated(taper, sizes, |own| own.get()) == Some(0.0)
+        && matches!(
+            coil.output.boolean,
+            Some(Boolean::Apply {
+                op: BooleanOp::Intersect,
+                ..
+            })
+        );
+    if !is_plain {
+        return None;
+    }
+    let (at, way) = (frame.origin.get(), Vector3::from(frame.x_axis));
+    let length = |own| evaluated(own, sizes, |own: &PositiveLength| own.get());
+    Some(ReadStep::Coil {
+        at: [[at.x, at.y, at.z], [way.x, way.y, way.z]],
+        sizes: [
+            length(across)?,
+            length(wire)?,
+            length(height)?,
+            evaluated(turns, sizes, |own| own.get())?,
+        ],
+    })
 }
 
 /// The value of a dimension that the file states or computes
@@ -954,6 +1027,18 @@ fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> R
         ) => {
             (found - twist.value().to_radians()).abs() < SPECK
                 && are_edges(recipe, *body, &[*corner], &[*path])?
+        }
+        (Step::Coil { sketch, coil, .. }, ReadStep::Coil { at, sizes }) => {
+            let level = recipe.plane_of(*sketch).map_or(0.0, Stated::value);
+            let (sin, cos) = sin_cos(coil.from.to_radians());
+            let [x, y] = coil.at;
+            let places = [[x, y, level], [cos, sin, 0.0]];
+            let [across, wire, height] =
+                [coil.across, coil.wire, coil.height].map(|size| recipe.named(size).value());
+            let wanted = [across, wire, height, coil.turns.value()];
+            let pairs = at.iter().flatten().zip(places.iter().flatten());
+            let mut pairs = pairs.chain(sizes.iter().zip(&wanted));
+            pairs.all(|(found, wanted)| (found - wanted).abs() < SPECK)
         }
         (
             Step::Around {

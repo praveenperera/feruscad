@@ -9,6 +9,7 @@ use feruscad_kernel::{Curve as Edge, Loop, PlaneName, Profile, v2};
 
 use super::grow::is_grounded;
 use super::outline::{is_one_simple_loop, plain};
+use super::spring::Spring;
 use super::{mechanical, pattern, turned};
 
 struct Cut {
@@ -28,6 +29,16 @@ pub(in super::super) fn preflight(
     for (i, step) in steps {
         supported(&step.work).map_err(|error| (i + 2, error.wrap_err(step.name.to_string())))?;
     }
+    if Spring::starts(&part.first.work) {
+        let mut steps = part.then.iter().enumerate();
+        let other = steps.find(|(_, step)| !matches!(step.work, Work::Move(_)));
+        return other.map_or(Ok(()), |(i, step)| {
+            let error = eyre!(
+                "only motions can follow a spring, as the ends of its coil are not those of the source"
+            );
+            Err((i + 2, error.wrap_err(step.name.to_string())))
+        });
+    }
     // combined and moved bodies have no single outline that could be compared with the cuts
     if is_one_block(part) {
         apart(model, part, built)
@@ -45,6 +56,9 @@ fn supported(work: &Work) -> Result<()> {
             Operand::Mechanical(own) => mechanical::supported(own),
             Operand::Prism { .. } => Ok(()),
             Operand::Construction(plan) => {
+                if let FirstWork::Mechanical(own) = &plan.first.work {
+                    mechanical::supported(own).wrap_err_with(|| plan.first.name.to_string())?;
+                }
                 for step in &plan.then {
                     supported(&step.work).wrap_err_with(|| step.name.to_string())?;
                 }

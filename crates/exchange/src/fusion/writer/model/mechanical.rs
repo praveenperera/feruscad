@@ -8,6 +8,7 @@ use super::Translation;
 use super::gear;
 use super::grow::Grown;
 use super::place::{Frame, Laid};
+use super::spring::Spring;
 use super::thread::Thread;
 use super::turned::laying;
 
@@ -19,7 +20,11 @@ pub(super) fn supported(own: &PlannedMechanical) -> Result<()> {
     match own {
         PlannedMechanical::Gear(own) => gear::supported(own),
         PlannedMechanical::ThreadedRod { .. } | PlannedMechanical::ThreadCutter { .. } => Ok(()),
-        PlannedMechanical::Spring { .. } => bail!("a spring is unsupported"),
+        PlannedMechanical::Spring { .. } => {
+            bail!(
+                "a spring is only supported as a part of its own, not in a combination with others"
+            )
+        }
     }
 }
 
@@ -41,6 +46,9 @@ impl Translation<'_> {
         own: &PlannedMechanical,
         beside: Frame,
     ) -> Result<Grown> {
+        if let Some(spring) = Spring::of(own) {
+            return self.sprung(name, &spring, beside);
+        }
         supported(own)?;
         if let PlannedMechanical::Gear(own) = own {
             return self.geared(name, own, beside);

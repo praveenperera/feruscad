@@ -560,6 +560,21 @@ The same feature writes F3D parts.
   The number of turns is an equation, and cones cut the lead-ins. The rod is within 0.03 mm of the source. The
   file stores the flanks as spline faces (`exact_spl_sur`) with a curve over the face for each edge, in the form that
   the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
+- A `compression_spring` is a round block with a height of `1.9 * wire + (turns - 0.5) * pitch`, which is that of the
+  source, and a native Coil by revolutions and height that intersects it (`model/spring.rs`). The two flat ends of
+  the block grind the coil, so the timeline has a sketch, an Extrude and a Coil. Coil diameter, wire, pitch, height
+  and revolutions are equations. A shift along the axis that follows parameters adds a plane and a sketch on it.
+  One across the axis, and a rotation that follows parameters, are refused
+- That coil is an approximation of the source. A Coil has one pitch from end to end, so the closed dead turn at each
+  end is missing. At 4 turns that is about 30 % of the volume, and 7 % near coil-bind. The writer measures the coil against the
+  kernel solid: the height has to agree within 0.000001 mm, and the turns between the dead ones within 0.02 mm. The
+  `dead_turns` transfer gives these distances and both volumes. From then on the file is compared with the solid of
+  the coil and not with the source. The coil needs at least one revolution
+- The Coil starts at a fixed angle, which puts its turns on those of the source now. After an edit of the wire or the
+  pitch the turns can be turned around the axis from those of the source (`start_of_wire`)
+- A round wire is a surface with weights. `structure/spline.rs` gives it the same shape and parameters without weights
+  within 0.000001 mm, as no reference shows how Fusion stores weights in `exact_spl_sur`. `write_fusion_fixed` and
+  `AllowFixed` store free-form faces in the same form
 - No reference shows how Fusion names the walls of a Sweep of several arcs. Until a native run confirms that, a
   sketch or a finish that refers to any face of a thread other than its two ends is refused. Joins, cuts and
   intersections of a whole thread need no such name and are supported
@@ -638,8 +653,9 @@ The same feature writes F3D parts.
 
 **0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion
 remain unverified. No reference shows `sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven
-sketch, a finish or a cut after a Combine, a body that several Combines changed, a Sweep that turns, or a stored
-flank of a thread, so check these first. The
+sketch, a finish or a cut after a Combine, a body that several Combines changed, a Sweep that turns, a stored
+flank of a thread, a Coil that intersects a body or starts at an angle, or a wire stored without weights, so check
+these first. The
 tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD kernel and
 compare it with a rebuild of the source.
 

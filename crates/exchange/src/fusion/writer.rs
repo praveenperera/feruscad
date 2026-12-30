@@ -275,7 +275,7 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
         act.ensure_migrators(write::ACT_MIGRATORS)?;
         act.put(&mut package, &path)?;
     }
-    write::sign(&mut package)?;
+    write::sign(&mut package, structure::solid::Solid::smooth)?;
     Ok((
         solids,
         write::Written {

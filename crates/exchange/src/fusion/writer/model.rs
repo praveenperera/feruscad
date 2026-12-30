@@ -7,6 +7,7 @@ mod outline;
 mod pattern;
 mod place;
 mod preflight;
+mod spring;
 mod thread;
 mod tilted;
 mod turned;
@@ -31,6 +32,7 @@ use feruscad_units::Dimension;
 use grow::{Chain, Drawn, Grown};
 use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
+use spring::Spring;
 
 pub(super) use grow::{Fit, Milestone};
 pub(super) use preflight::preflight;
@@ -132,6 +134,10 @@ pub(super) fn translate(
             solid: Solid::clone(&built.solid),
             fit: grown.fit(),
         });
+    }
+    if prefix == 0 && Spring::starts(&part.first.work) {
+        let notes = spring::settled(&part.first.name, &work.recipe, &mut work.milestones)?;
+        work.assumptions.extend(notes);
     }
     Ok(Translated {
         recipe: work.recipe,

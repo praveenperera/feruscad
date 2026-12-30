@@ -17,6 +17,7 @@ use super::{
     write::kind,
 };
 use crate::{
+    brep::same_surface,
     exact,
     fusion::{self, assembly::Assembly},
     geometry,
@@ -24,7 +25,7 @@ use crate::{
 use cadmpeg_codec_f3d::F3dCodec;
 use cadmpeg_ir::{Codec, index::ModelIndex, topology::BodyKind, validate::validate_neutral};
 use eyre::{OptionExt, Result, bail, ensure};
-use feruscad_kernel::{ShapeErrorKind, Solid, Surface};
+use feruscad_kernel::{Face, ShapeErrorKind, Solid, Surface, SurfaceSpline, V3};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
@@ -51,11 +52,94 @@ fn restored(source: &Solid) -> Result<Solid> {
     Ok(restored.clone())
 }
 
+/// Whether two faces lie on the same surface. A file has no weights, so what had some there runs through
+/// the same places with other control points
+fn is_one_surface(a: &Face, b: &Face) -> bool {
+    /// How far a place may be from the other one, in mm
+    const APART: f64 = 1e-5;
+    const STEPS: u32 = 16;
+    if same_surface(a, b) {
+        return true;
+    }
+    let (Some((own, out)), Some((other, too))) = (a.spline(), b.spline()) else {
+        return false;
+    };
+    let share = |step: u32| f64::from(step) / f64::from(STEPS);
+    out == too
+        && (0..=STEPS).all(|u| {
+            (0..=STEPS).all(|v| {
+                let at = [share(u), share(v)];
+                place(own, at).distance_to(place(other, at)) < APART
+            })
+        })
+}
+
+/// The place of a surface at shares of its two directions
+fn place(on: &SurfaceSpline, [u, v]: [f64; 2]) -> V3 {
+    let wide = on.v_knots().len() - on.v_degree() - 1;
+    let rows = on.control_rows().into_iter().zip(on.weights().chunks(wide));
+    let row = rows.map(|(points, weights)| {
+        let own = points.iter().zip(weights);
+        mixed(
+            on.v_knots(),
+            on.v_degree(),
+            v,
+            own.map(|(&at, &weight)| (at * weight, weight)),
+        )
+    });
+    let (sum, weight) = mixed(on.u_knots(), on.u_degree(), u, row);
+    sum * (1.0 / weight)
+}
+
+/// The point of a spline with these controls, by the way of de Boor
+fn mixed(
+    knots: &[f64],
+    degree: usize,
+    at: f64,
+    controls: impl Iterator<Item = (V3, f64)>,
+) -> (V3, f64) {
+    let last = knots.len() - degree - 2;
+    let span = knots.partition_point(|&knot| knot <= at);
+    let span = span.saturating_sub(1).clamp(degree, last);
+    let mut left: Vec<_> = controls.skip(span - degree).take(degree + 1).collect();
+    for level in 1..=degree {
+        for i in (level..=degree).rev() {
+            let (low, high) = (knots[span - degree + i], knots[span + 1 + i - level]);
+            let share = (at - low) / (high - low);
+            let [from, to] = [left[i - 1], left[i]];
+            left[i] = (
+                from.0 * (1.0 - share) + to.0 * share,
+                from.1.mul_add(1.0 - share, to.1 * share),
+            );
+        }
+    }
+    left[degree]
+}
+
 fn restored_matches(source: &Solid, saved: &Solid) -> Result<bool> {
-    let source = restored(source)?;
-    let source = source.topology()?;
-    Ok(exact::matches(&source, &saved.topology()?)?
-        || exact::matches(&source, &restored(saved)?.topology()?)?)
+    let own = restored(source)?;
+    let own = own.topology()?;
+    Ok(exact::matches_by(&own, &saved.topology()?, is_one_surface)?
+        || exact::matches(&own, &restored(saved)?.topology()?)?)
+}
+
+/// Whether two bodies with free-form surfaces have the same surfaces, each as often. Facets can add or
+/// lose an edge where a surface ends in a tip, but never one of these
+fn has_same_smooth_surfaces(source: &Solid, saved: &Solid) -> Result<bool> {
+    let (a, b) = (source.topology()?, saved.topology()?);
+    let (own, other) = (a.faces().as_slice(), b.faces().as_slice());
+    Ok(own.iter().any(|face| face.spline().is_some())
+        && exact::same_set(own, other, is_one_surface)?)
+}
+
+/// How far the facets of a body are from its curved surfaces at most, in mm
+fn deepest(body: &Solid) -> Result<f64> {
+    let topology = body.topology()?;
+    let faces = topology.faces().iter();
+    let curved = faces.filter(|own| !matches!(own.surface(), Surface::Flat { .. }));
+    let chords = curved.map(|own| body.chord_bound(own.number()));
+    let chords = chords.map(|own| own.unwrap_or(2. * STANDARD_CHORD));
+    Ok(chords.fold(0.0, f64::max))
 }
 
 pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
@@ -108,17 +192,10 @@ pub(super) fn likeness(source: &Solid, built: &Solid) -> Result<Likeness> {
     let Err(unlike) = same(source, built) else {
         return Ok(Likeness::Same);
     };
-    let chords = [source, built].map(|body| -> Result<f64> {
-        let topology = body.topology()?;
-        let faces = topology.faces().iter();
-        let curved = faces.filter(|own| !matches!(own.surface(), Surface::Flat { .. }));
-        let chords = curved.map(|own| body.chord_bound(own.number()));
-        let chords = chords.map(|own| own.unwrap_or(2. * STANDARD_CHORD));
-        Ok(chords.fold(0.0, f64::max))
-    });
-    let [own, other] = chords;
-    let within = own? + other?;
-    if within > 0.0 && close(source, built, within).is_ok() && is_film_apart(source, built, within)?
+    let within = deepest(source)? + deepest(built)?;
+    if within > 0.0
+        && close(source, built, within).is_ok()
+        && (has_same_smooth_surfaces(source, built)? || is_film_apart(source, built, within)?)
     {
         return Ok(Likeness::Facets);
     }
@@ -205,7 +282,15 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
     // only the replay of a recipe draws facets of its own
     let is_like = |source: &Solid, saved: &Solid| match recipe {
         Some(_) => likeness(source, saved).map(drop),
-        None => same(source, saved),
+        // the facets of a free-form face are never those of the source
+        None => same(source, saved).or_else(|unlike| {
+            let within = deepest(source)? + deepest(saved)?;
+            if has_same_smooth_surfaces(source, saved)? {
+                close(source, saved, within)
+            } else {
+                Err(unlike)
+            }
+        }),
     };
     let index = ModelIndex::new_model_only(ir);
     let mut left: Vec<_> = expected.iter().collect();
@@ -286,6 +371,7 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
         (item::CUT.guid(), "Extrude"),
         (item::TURNED.guid(), "Revolve"),
         (item::SWEPT.guid(), "Sweep"),
+        (item::COIL.guid(), "Coil"),
         (item::PATTERN.guid(), "Circular Pattern"),
         (item::HOLE.guid(), "Hole"),
         (item::FILLET.guid(), "Fillet"),
@@ -347,7 +433,8 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
             }
         }
         let mut wanted = BTreeSet::new();
-        if let Step::Sketch(sketch) = step {
+        // a sketch lies on its plane, and a coil starts on that of a sketch
+        if let Step::Sketch(sketch) | Step::Coil { sketch, .. } = step {
             let is_plane =
                 |own: &Step| matches!(own, Step::Plane { sketch: of, .. } if of == sketch);
             let mut steps = recipe.steps().zip(&items);
