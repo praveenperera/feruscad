@@ -15,6 +15,7 @@ use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, v3};
 const GAP_WITHIN: f64 = 0.02;
 
 // authored labels have priority over generated keys, even on later steps
+#[derive(Clone)]
 pub(super) struct FeatureNames {
     reserved: BTreeSet<Key>,
     seen: BTreeSet<Key>,

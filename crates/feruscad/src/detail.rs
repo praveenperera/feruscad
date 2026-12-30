@@ -9,6 +9,7 @@ mod texture;
 
 use std::sync::Arc;
 
+use feruscad_files::parametric::surface_detail::DetailSide;
 use feruscad_kernel::{self as kernel, DetailErrorKind, MOST_STRETCH, Tolerance};
 use feruscad_units::{Length, Quantity};
 
@@ -16,6 +17,7 @@ use crate::digest::{Digested, Digester};
 use crate::drawing::{Drawing, Loop};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::operation::{Dependencies, Transform};
+use crate::parametric::{DetailPlace, DetailWork, SkinOrigin};
 use crate::path::Path;
 use crate::place::{Direction, Plane};
 use crate::point::{Point2, Point3};
@@ -39,7 +41,7 @@ pub use texture::{HeightMap, OpenEnds, Texture, TextureSpan, Textured, WholeSkin
 /// the solid that it was made from and everything made from that one, so several drawings can share
 /// it
 #[derive(Clone, Debug)]
-pub struct Skin(Arc<kernel::Skin>, Option<(Point3, Direction)>);
+pub struct Skin(Arc<kernel::Skin>, Option<SkinOrigin>);
 
 impl PartialEq for Skin {
     fn eq(&self, other: &Self) -> bool {
@@ -78,13 +80,30 @@ impl Skin {
         kind: crate::OperationKind,
         depth: Option<Length>,
     ) -> Solid {
-        match self.1 {
-            Some((at, up)) => made.wave_edit(
+        let drawn = drawing.1.clone();
+        let side = match (kind, depth) {
+            (crate::OperationKind::Raised, Some(depth)) => Some((DetailSide::Raised, depth)),
+            (crate::OperationKind::Engraved, Some(depth)) => Some((DetailSide::Engraved, depth)),
+            _ => None,
+        };
+        match &self.1 {
+            Some(own) if own.is_face_of(base) && drawing.1.is_plain_text() => {
+                let edit = crate::parametric::Edit::Letters(drawn, own.at, own.up, kind, depth);
+                made.wave_edit(base, edit)
+            }
+            _ => made.detailed(
                 base,
-                crate::parametric::Edit::Letters(drawing.1.clone(), at, up, kind, depth),
+                DetailPlace::on(self, base),
+                match side {
+                    Some((side, depth)) => DetailWork::Drawn(drawn, side, depth),
+                    None => DetailWork::Pierced(drawn),
+                },
             ),
-            None => made,
         }
+    }
+
+    pub(crate) fn origin(&self) -> Option<&SkinOrigin> {
+        self.1.as_ref()
     }
 
     pub(crate) fn of_kernel(skin: &kernel::Skin) -> Self {
@@ -163,6 +182,10 @@ impl From<Plane> for Projection {
 }
 
 impl Projection {
+    fn place(self) -> Option<Arc<DetailPlace>> {
+        DetailPlace::along(self.plane.0, self.most_stretch)
+    }
+
     /// The same for a surface that leans more. A line of the drawing may get so many times as long,
     /// and the detail so many times as thin
     pub fn with_stretch(self, most: f64) -> Result<Self> {
@@ -193,9 +216,16 @@ pub struct Projected {
 }
 
 impl Projected {
-    fn of_kernel(op: Dependencies, p: kernel::Projected) -> Self {
+    fn of_kernel(
+        op: Dependencies,
+        p: kernel::Projected,
+        base: &Solid,
+        by: Projection,
+        work: DetailWork,
+    ) -> Self {
+        let made = op.named(p.solid, "projected drawing");
         Self {
-            solid: op.named(p.solid, "projected drawing"),
+            solid: made.detailed(base, by.place(), work),
             longest_stretch: p.longest_stretch,
             least_depth: Length::mm(p.least_depth),
         }
@@ -214,7 +244,7 @@ impl Solid {
         let found = self.0.skin_at(at.into(), up.0);
         let other = "drop the drawing onto the face along a direction instead";
         found
-            .map(|s| Skin(Arc::new(s), Some((at, up))))
+            .map(|s| Skin(Arc::new(s), Some(SkinOrigin::new(self, at, up, None))))
             .map_err(|e| self.skin_fault("place on a face", e, other))
     }
 
@@ -321,6 +351,9 @@ impl Solid {
                         .with(&by)
                         .with(&height),
                     p,
+                    self,
+                    by,
+                    DetailWork::Drawn(drawing.1.clone(), DetailSide::Raised, height),
                 )
             })
     }
@@ -349,6 +382,9 @@ impl Solid {
                         .with(&by)
                         .with(&depth),
                     p,
+                    self,
+                    by,
+                    DetailWork::Drawn(drawing.1.clone(), DetailSide::Engraved, depth),
                 )
             })
     }

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use feruscad_files::parametric::surface_detail::TextureSide;
 use feruscad_kernel::{
     self as kernel, HeightMapError, TextureEnd, TextureScale, TextureShape, Tolerance,
 };
@@ -12,6 +13,7 @@ use super::fault::{Made, Step};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::operation::{Dependencies, Transform};
+use crate::parametric::{DetailPlace, DetailWork, SkinOrigin};
 use crate::point::Point2;
 use crate::solid::Solid;
 
@@ -20,7 +22,7 @@ use crate::solid::Solid;
 /// A number stands for the height in the middle of its pixel, and the heights between run straight
 /// from one to the next
 #[derive(Clone, Debug, PartialEq)]
-pub struct HeightMap(pub(super) Arc<kernel::HeightMap>);
+pub struct HeightMap(pub(crate) Arc<kernel::HeightMap>);
 
 impl HeightMap {
     /// Takes rows of numbers from 0 to 1, all of the same length, and at least two of each
@@ -240,6 +242,13 @@ pub struct Textured {
 }
 
 impl Textured {
+    fn recorded(self, base: &Solid, on: &Skin, work: DetailWork) -> Self {
+        Self {
+            solid: self.solid.detailed(base, DetailPlace::on(on, base), work),
+            ..self
+        }
+    }
+
     fn of_kernel(op: Dependencies, t: kernel::Texture) -> Self {
         Self {
             cell: t.cell.into(),
@@ -281,12 +290,15 @@ impl Solid {
         up: crate::Direction,
     ) -> Result<WholeSkin> {
         const STEP: &str = "skin over a whole face";
-        let found = self.0.whole_skin_at(at.into().into(), up.0);
+        let at = at.into();
+        let found = self.0.whole_skin_at(at.into(), up.0);
         let e = match found {
             Ok(whole) => {
+                let length = Length::mm(whole.length);
+                let origin = SkinOrigin::new(self, at, up, Some(length));
                 return Ok(WholeSkin {
-                    length: Length::mm(whole.length),
-                    skin: Skin(Arc::new(whole.skin), None),
+                    length,
+                    skin: Skin(Arc::new(whole.skin), Some(origin)),
                 });
             }
             Err(e) => e,
@@ -310,6 +322,10 @@ impl Solid {
             self.0
                 .raised_texture(&map.0, &on.0, options, Tolerance::STANDARD)
         })
+        .map(|made| {
+            let work = DetailWork::Texture(map.clone(), texture, TextureSide::Raised);
+            made.recorded(self, on, work)
+        })
     }
 
     /// Engraves a texture into a face. A 0 of the map lies deepest, and a 1 just below the surface
@@ -326,6 +342,10 @@ impl Solid {
             let options = texture.options(mm, open);
             self.0
                 .engraved_texture(&map.0, &on.0, options, Tolerance::STANDARD)
+        })
+        .map(|made| {
+            let side = TextureSide::Engraved(open.into());
+            made.recorded(self, on, DetailWork::Texture(map.clone(), texture, side))
         })
     }
 

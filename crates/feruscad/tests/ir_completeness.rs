@@ -31,14 +31,12 @@ fn status(kind: OperationKind) -> SdkStatus {
         | Pierced | Polyhedron | PointHull | Relief | ReliefCut | VoxelJoin | VoxelCut
         | VoxelCommon | VoxelOffset | VoxelShell | Infill | Lattice | AnyShell | AnyHollow
         | AnyOffset | AnyShellAround | Simplify | FewerTriangles | Part | Lap | Pin | Joint
-        | Snap | PocketTool | Latch | BentJoint | JointJoin | JointCut | WithLatch => {
+        | Snap | PocketTool | Latch | BentJoint | JointJoin | JointCut | WithLatch
+        | RaisedAlong | EngravedAlong | Texture | Inlay | Grip => {
             return SdkStatus::ReplayableInSharedIr;
         }
         Kernel | VoxelRepair => (2, "source stock lacks a shared parametric definition"),
         MoveFeature => (3, "frame or displacement lacks a live reference"),
-        RaisedAlong | EngravedAlong | Texture | Inlay | Grip => {
-            (8, "profile or surface detail lacks editable geometry")
-        }
         ShapedExtrude | FreeSurface | Implicit | TrimFrame => {
             (10, "sections, guides or walls need typed replay")
         }
@@ -75,7 +73,7 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
     // Headed drills and rounded profiles extend Drill and Extrude. Fits and insertion
     // orders are requirements. None adds another solid operation kind.
     let fixed = seen.len() - replayable - gaps;
-    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 87, 14, 1));
+    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 92, 9, 1));
 }
 
 fn expect_construction(solid: &Solid, kind: OperationKind, class: ConstructionClass) {

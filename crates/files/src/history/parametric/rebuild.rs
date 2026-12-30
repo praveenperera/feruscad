@@ -351,7 +351,7 @@ fn is_round(face: &Face) -> bool {
 
 /// The step that is being built
 pub(super) struct Step<'a> {
-    part: &'a str,
+    pub(super) part: &'a str,
     pub(super) name: &'a Key,
 }
 
@@ -738,7 +738,7 @@ impl Growing {
             }
         })
     }
-    fn stage(&self) -> Stage {
+    pub(super) fn stage(&self) -> Stage {
         Stage {
             solid: Arc::clone(&self.solid),
             history: self.history.clone(),
@@ -921,17 +921,8 @@ impl PlannedPart {
         });
         let recipes = self.recipes().map(|(name, body)| {
             let owner = self.name.to_string();
-            let step = Step {
-                part: &owner,
-                name: &body.name,
-            };
-            let mut growing = body.first.build(&step, parameters)?;
-            let mut steps = vec![growing.stage()];
-            for (name, op) in &body.then {
-                let step = Step { part: &owner, name };
-                op.apply(&step, parameters, &mut growing)?;
-                steps.push(growing.stage());
-            }
+            let (growing, past) = body.grown(&owner, parameters)?;
+            let steps = past.into_iter().map(|(_, stage)| stage).collect();
             Ok(RebuiltBody {
                 name: name.clone(),
                 solid: growing.solid,

@@ -151,6 +151,7 @@ pub(super) enum SolidText {
         radius: FormulaText,
         depth: Option<FormulaText>,
     },
+    Body(Box<RawValue>),
 }
 impl SolidText {
     pub(super) fn of(body: &SurfaceSolid, remaining: usize) -> Written<Self> {
@@ -159,6 +160,11 @@ impl SolidText {
             to_raw_value(&Self::of(s, next)?).map_err(|e| NotPortable::Text(e.to_string()))
         };
         Ok(match body {
+            SurfaceSolid::Body(own) => {
+                let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
+                let text = wave2e::BodyRecipe::of(own, next)?;
+                Self::Body(to_raw_value(&text).map_err(|e| NotPortable::Text(e.to_string()))?)
+            }
             SurfaceSolid::Stock(o) => Self::Stock(Box::new(OperandText::of(o, MAX_TOOL_DEPTH)?)),
             SurfaceSolid::Split {
                 base,
@@ -313,6 +319,14 @@ impl SolidText {
             Ok(Box::new(s.solid(next)?))
         };
         Ok(match self {
+            Self::Body(raw) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or(ModelReadError::ToolNesting)?;
+                let own: wave2e::BodyRecipe = serde_json::from_str(raw.get())
+                    .map_err(|e| ModelReadError::Text(e.to_string()))?;
+                SurfaceSolid::Body(Box::new(own.decode(next)?))
+            }
             Self::Stock(o) => SurfaceSolid::Stock(Box::new(o.operand(MAX_TOOL_DEPTH)?)),
             Self::Split {
                 base,

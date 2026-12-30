@@ -23,4 +23,5 @@ pub(crate) use recipe::*;
 pub(crate) use shapes::{ShapeOpRecipe, ShapeRecipe};
 
 pub(crate) use lower::joinery::{JoineryRecipe, JointAction, LapRecipe};
+pub(crate) use lower::surface_detail::{DetailPlace, DetailWork, SkinOrigin};
 pub(crate) use lower::wave::{Edit, Wave};

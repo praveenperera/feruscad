@@ -17,6 +17,7 @@ mod references;
 mod shapes;
 mod sketch;
 mod solid;
+mod surface_detail;
 mod surfaces;
 pub(crate) mod wave2e;
 
@@ -231,6 +232,7 @@ fn capture_scope(
             active: Owner::Global,
             guards: vec![],
             expansion: expand::Expansion::default(),
+            maps: syntax.read_by_calls(&surface_detail::MAPS),
         };
         state.build()?;
         let notes: Vec<_> = state
@@ -267,6 +269,8 @@ struct Lower<'a> {
     calls: BTreeMap<Site, (&'static str, Owner)>,
     guards: Vec<Guard>,
     expansion: expand::Expansion,
+    /// Declarations that the rows of a height map come from
+    maps: BTreeSet<Span>,
 }
 
 struct Guard {
@@ -359,6 +363,8 @@ enum Kind {
     Text(String),
     Font(Vec<u8>),
     Items(Vec<Value>),
+    /// The rows of a height map that no input changes
+    Heights(Rc<[Vec<f64>]>),
     Lists(lists::Lists),
     Call(&'static str, Vec<Option<Resolved>>),
     Direction(PlannedDirection),
@@ -1085,6 +1091,9 @@ impl Lower<'_> {
                         self.bounded_comparison(&a, *operator, &b)
                             .map_or(Kind::Unknown, Kind::Truth)
                     }
+                    Kind::Unknown => self
+                        .along_whole_skin(&a, *operator, &b)
+                        .unwrap_or(Kind::Unknown),
                     kind => kind,
                 }
             }
@@ -1103,6 +1112,13 @@ impl Lower<'_> {
                     && let Some(value) = fields.get(&name.text)
                 {
                     return value.clone();
+                }
+                let own = Resolved {
+                    written: target.span,
+                    value: v.clone(),
+                };
+                if let Some(kind) = surface_detail::field(&own, &name.text) {
+                    return self.node(e.span, kind);
                 }
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) {
                     if name.text.as_ref() == "hole_compensation" {
@@ -1158,6 +1174,9 @@ impl Lower<'_> {
             }
             _ => {
                 if let Some((name, slots)) = syntax.call(e) {
+                    if let Some(map) = self.height_map_call(name, &slots, e.span) {
+                        return map;
+                    }
                     let name = if name == "motion"
                         && syntax
                             .signature(e)
@@ -1326,13 +1345,16 @@ impl Lower<'_> {
             Owner::Binding(span)
         };
         let previous = std::mem::replace(&mut self.active, owner.clone());
-        let (mut v, measured) = self.measured(&b.value);
+        let (mut v, measured) = self.bound_value(b);
         self.expansion.record_target(&b.target, measured);
         self.active = previous;
         // an extent needs the finished solid, so it cannot be a parameter equation
         if let Some(table) = self.named_lookup(&b.value, name, &v) {
             v = table;
-        } else if self.syntax.real(&b.value) && !matches!(v.kind, Kind::Extent(..)) {
+        } else if self.syntax.real(&b.value)
+            && !matches!(v.kind, Kind::Extent(..))
+            && !v.is_along_skin()
+        {
             if let (Ok(k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
                 let k = self.parameter(k, name.span, span, f);
                 let named = Node::synthetic(b.value.span, Kind::Scalar(Formula::of(&k)));

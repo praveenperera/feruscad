@@ -1,5 +1,8 @@
 //! Pieces of a second color or material in a part, flush with its surface
 
+use std::sync::Arc;
+
+use feruscad_files::parametric::surface_detail::InlayPiece;
 use feruscad_kernel::{self as kernel, Tolerance};
 use feruscad_units::Length;
 
@@ -9,6 +12,7 @@ use crate::digest::{Digested, Digester};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::operation::Transform;
+use crate::parametric::{DetailPlace, DetailWork};
 use crate::solid::Solid;
 
 /// A lip under the surface that holds an inlay in the body. It goes down to the floor
@@ -135,9 +139,18 @@ impl Inlay {
             Placement::Along(by) => inputs.with(&true).with(&by),
         }
         .shared();
+        let place = match placement {
+            Placement::On(on) => DetailPlace::on(on, parent),
+            Placement::Along(by) => by.place(),
+        };
+        let sizes = Arc::new(*self);
+        let recorded = |solid: Solid, piece| {
+            let work = DetailWork::Inlay(drawing.1.clone(), sizes.clone(), piece);
+            solid.detailed(parent, place.clone(), work)
+        };
         Ok(Inlaid {
-            body: split.piece(made.body),
-            inlay: split.piece(made.inlay),
+            body: recorded(split.piece(made.body), InlayPiece::Body),
+            inlay: recorded(split.piece(made.inlay), InlayPiece::Inlay),
         })
     }
 

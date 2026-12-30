@@ -69,6 +69,15 @@ impl Syntax<'_> {
             .map(|(_, declaration)| *declaration)
     }
 
+    /// Declarations read by the arguments of all calls of SDK functions with one of these names
+    pub(crate) fn read_by_calls(&self, names: &[&str]) -> std::collections::BTreeSet<Span> {
+        let calls = self.syntax.capture.iter().flatten();
+        calls
+            .filter(|(_, call)| names.contains(&call.name))
+            .flat_map(|(span, _)| self.reads(*span))
+            .collect()
+    }
+
     /// Input name, declaration, and, for quantities, default and inclusive endpoints.
     pub fn inputs(&self) -> impl Iterator<Item = (&str, Span, Option<[Quantity; 3]>)> {
         self.inputs.iter().map(|input| {

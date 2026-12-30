@@ -1,9 +1,12 @@
-use super::{Kind, Node, key, solid::FeatureNames};
+use super::{Kind, Node, Resolved, Value, key, solid::FeatureNames};
 use feruscad_files::parametric::{
     Boolean, Formula, Key, MAX_SURFACE_DEPTH, PlannedPart, PlannedPlane, PlannedSection,
     PlannedSurface, SurfaceEdges, SurfaceEnd, SurfaceFinish, SurfaceSide, SurfaceSolid,
     TrainMember, Wave2EBody, WireSection, WormMember,
 };
+
+/// The most cuts or joins in a row that keep a step each
+const LONG_RUN: usize = 16;
 
 fn end(node: Option<&Node>) -> Option<SurfaceEnd> {
     Some(match node {
@@ -137,7 +140,11 @@ impl Node {
         }
     }
 
-    fn surface_expr(&self, depth: usize, names: &mut FeatureNames) -> Option<SurfaceSolid> {
+    pub(super) fn surface_expr(
+        &self,
+        depth: usize,
+        names: &mut FeatureNames,
+    ) -> Option<SurfaceSolid> {
         let next = depth.checked_sub(1)?;
         let sub =
             |i, names: &mut FeatureNames| Some(Box::new(self.arg(i)?.surface_expr(next, names)?));
@@ -330,6 +337,15 @@ impl Node {
                     "join" => Boolean::Join,
                     _ => Boolean::Cut,
                 };
+                if let Some((base, tools)) = self.long_run() {
+                    return Some(SurfaceSolid::Boolean {
+                        base: Box::new(base.surface_expr(next, names)?),
+                        op,
+                        tool: Box::new(SurfaceSolid::Stock(Box::new(
+                            tools.operand(key("stock"), names)?,
+                        ))),
+                    });
+                }
                 SurfaceSolid::Boolean {
                     base: sub(0, names)?,
                     op,
@@ -346,9 +362,40 @@ impl Node {
                     None => None,
                 },
             },
+            _ if self.detail_base().is_some() => {
+                SurfaceSolid::Body(Box::new(self.wave_body(next, Some(names))?))
+            }
             _ => return None,
         })
     }
+
+    /// The solid under many cuts or joins in a row, and all of their tools as one. Each one on its
+    /// own would nest deeper than a surface can
+    fn long_run(&self) -> Option<(&Node, Value)> {
+        let mut base = self;
+        let mut tools = vec![];
+        while base.call() == self.call() && !base.extra(2) {
+            let tool = base.argument(1)?;
+            if tool.value.call() == "pattern" {
+                break;
+            }
+            tools.push(tool.clone());
+            base = base.arg(0)?;
+        }
+        if tools.len() <= LONG_RUN {
+            return None;
+        }
+        let joined = tools.into_iter().rev().reduce(|all, tool| {
+            let written = tool.written;
+            let joined = Kind::Call("join", vec![Some(all), Some(tool)]);
+            Resolved {
+                written,
+                value: Node::synthetic(written, joined).into(),
+            }
+        })?;
+        Some((base, joined.value))
+    }
+
     pub(super) fn surface_body(&self) -> Option<Wave2EBody> {
         let mut names = FeatureNames::new(self)?;
         let (name, solid) = names.identify(self, key("base"))?;

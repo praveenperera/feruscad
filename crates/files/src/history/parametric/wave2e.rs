@@ -6,9 +6,12 @@ use k::Id;
 
 #[path = "joinery.rs"]
 pub mod joinery;
+#[path = "surface_detail.rs"]
+pub mod surface_detail;
 #[path = "wave2h.rs"]
 mod wave2h;
 use joinery::Joinery;
+use surface_detail::{Past, SurfaceDetail};
 use wave2h::{check_relief, relief_formulas};
 
 pub type PlannedLattice = k::LatticeSurface;
@@ -82,6 +85,7 @@ ReliefCut relief_cut as_relief_cut { on:Support, heights:Vec<Vec<Formula>>, widt
     Raised raised as_raised { text:String, font:Vec<u8>, height:Formula, depth:Formula, plane:PlannedPlane }
     Engraved engraved as_engraved { text:String, font:Vec<u8>, height:Formula, depth:Formula, plane:PlannedPlane }
     Pierced pierced as_pierced { text:String, font:Vec<u8>, height:Formula, plane:PlannedPlane }
+    Detail detail as_detail { detail:Box<SurfaceDetail> }
 }}
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,7 +109,7 @@ impl Wave2EBody {
                 .map(|rule| (&self.name, Origin::Authored, rule))
         };
         use Wave2EShape::*;
-        let inputs = match &self.first {
+        let mut inputs = match &self.first {
             Surface { solid } => {
                 let mut inputs = vec![];
                 solid.inputs(&self.name, &mut out, &mut inputs);
@@ -135,6 +139,11 @@ impl Wave2EBody {
             | Minkowski { left, right } => vec![left, right],
             _ => vec![],
         };
+        for (name, op) in &self.then {
+            if let Wave2EOp::Detail { detail } = op {
+                detail.inputs(name, &mut out, &mut inputs);
+            }
+        }
         for input in inputs {
             match input {
                 Operand::Prism { sketch, .. } => out.extend(rules(sketch)),
@@ -343,6 +352,7 @@ impl Wave2EBody {
                     all.push(height);
                     all.extend(plane.formulas_mut());
                 }
+                Detail { detail } => all.extend(detail.formulas_mut()),
             }
         }
         all
@@ -612,12 +622,19 @@ impl Build<'_> {
             }
         }
     }
-    fn edit(&self, op: &Wave2EOp, solid: &Solid) -> Result<Solid, RebuildError> {
+    fn edit(
+        &self,
+        op: &Wave2EOp,
+        solid: &Solid,
+        past: &Past<'_>,
+        states: &mut Vec<SketchState>,
+    ) -> Result<Solid, RebuildError> {
         use Wave2EOp::*;
         let v = |f| self.value(f);
         let t = Tolerance::STANDARD;
         let cell_size = |cell: &Option<Formula>| cell.as_ref().map(|f| self.value(f)).transpose();
         match op {
+            Detail { detail } => self.detail(detail, solid, past, states),
             AnyShell {
                 open,
                 thickness,
@@ -798,8 +815,10 @@ impl Wave2EOp {
         step: &Step<'_>,
         parameters: &Parameters,
         stock: &mut Growing,
+        past: &Past<'_>,
     ) -> Result<(), RebuildError> {
-        let made = Build { step, parameters }.edit(self, &stock.solid)?;
+        let build = Build { step, parameters };
+        let made = build.edit(self, &stock.solid, past, &mut stock.sketches)?;
         stock.solid = Arc::new(
             match made.with_new_faces_named(step.name.as_str(), &stock.solid) {
                 Ok(named) => named,
@@ -822,6 +841,7 @@ impl Wave2EOp {
                             | Self::VoxelShell { .. }
                             | Self::Simplify {}
                             | Self::FewerTriangles { .. }
+                            | Self::Detail { .. }
                     ) && matches!(
                         e.kind,
                         k::FaceNameErrorKind::NotAnEdit | k::FaceNameErrorKind::NoNewFace
@@ -1087,6 +1107,9 @@ impl Wave2EBody {
                 }
             };
             match op {
+                Detail { detail } => {
+                    detail.check(&model, key, |of| known.contains(of.as_str()), &input)?;
+                }
                 AnyShell {
                     open,
                     thickness,
