@@ -183,3 +183,56 @@ test("returning explode to assembled clears explode from the hash while keeping 
   const reexploded = FCAD.withExplode(assembled, 40);
   assert.equal(FCAD.writeHash(reexploded), "#view=front&explode=40%&hide=lid");
 });
+
+test("the numbers beside the model are in the link only when they show", () => {
+  assert.equal(FCAD.writeHash({ mode: "assembled", look: "iso", up: "z", explode: 0, dims: true, hide: [], ghost: [] }), "#dims=on");
+  assert.deepEqual(FCAD.readHash("#dims=on&view=top"), { dims: true, look: "top" });
+  assert.deepEqual(FCAD.readHash("#dims=perhaps"), {});
+});
+
+test("a box fits its view, touches one side of it, and has as much room above as below", () => {
+  const box = [-90, -60, 0, 90, 60, 45];
+  const basis = FCAD.basisOf(-0.6, 0.45, "z");
+  const seen = ({ target, dist }) => {
+    const sides = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const x of [box[0], box[3]]) for (const y of [box[1], box[4]]) for (const z of [box[2], box[5]]) {
+      const own = [x - target[0], y - target[1], z - target[2]];
+      const away = dist - FCAD.dot(own, basis.back);
+      const at = [FCAD.dot(own, basis.right) / away, FCAD.dot(own, basis.up) / away];
+      sides[0] = Math.min(sides[0], at[0]); sides[1] = Math.max(sides[1], at[0]);
+      sides[2] = Math.min(sides[2], at[1]); sides[3] = Math.max(sides[3], at[1]);
+    }
+    return sides;
+  };
+  const wide = seen(FCAD.fitBox(box, basis, 0.8, 0.2));
+  near(wide.slice(2), [-0.2, 0.2]);
+  assert.ok(wide[1] < 0.8 && Math.abs(wide[0] + wide[1]) < 1e-6);
+  const slim = seen(FCAD.fitBox(box, basis, 0.2, 0.8));
+  near(slim.slice(0, 2), [-0.2, 0.2]);
+  assert.ok(slim[3] < 0.8 && Math.abs(slim[2] + slim[3]) < 1e-6);
+  const far = FCAD.fitBox(box, basis, 0.8, 0.2, 5000);
+  assert.equal(far.dist, 5000);
+  const small = seen(far);
+  near([small[0] + small[1], small[2] + small[3]], [0, 0]);
+});
+
+test("sizes are width, depth and height as they stand, and a box around boxes holds them all", () => {
+  const lying = [0, 0, 0, 180, 45, 120];
+  assert.deepEqual(FCAD.sizeOf(FCAD.standing(lying, "y")), [180, 120, 45]);
+  assert.deepEqual(FCAD.sizeOf(FCAD.standing(lying, "z")), [180, 45, 120]);
+  assert.deepEqual(FCAD.joined([[0, 0, 0, 1, 2, 3], [-4, 1, 1, 0, 9, 2]]), [-4, 0, 0, 1, 9, 3]);
+});
+
+test("the view turns the short way around", () => {
+  near([FCAD.turnTo(3, -3)], [2 * Math.PI - 6]);
+  near([FCAD.turnTo(0.5, 0.5 + 4 * Math.PI)], [0]);
+});
+
+test("a page gives its model to another, and a page without one gives nothing", () => {
+  const data = { title: "box", parts: [{ name: "lid; \"left\"" }], plates: [], tracks: [], assembledBounds: [0, 0, 0, 1, 1, 1] };
+  const page = (own) => `<script>\n  var DATA = ${own};\n  var BIN_B64 = "AAEC";\n</script>`;
+  assert.deepEqual(FCAD.readPage(page(JSON.stringify(data))), { data, bin: "AAEC" });
+  assert.equal(FCAD.readPage("<p>No viewer</p>"), null);
+  assert.equal(FCAD.readPage(page("{broken")), null);
+  assert.equal(FCAD.readPage(page(JSON.stringify({ ...data, parts: [] }))), null);
+});

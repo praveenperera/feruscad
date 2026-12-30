@@ -1,6 +1,6 @@
 /**
- * Shows viewer pages in an iframe and keeps the camera when one page replaces another.
- * The iframe holds the view in `data-fcad-view`, where the next page reads it. See `site/README.md`
+ * Shows models in a viewer page inside of an iframe. A rebuilt model takes the place of the last one in the same page.
+ * Where that cannot be, a new page opens, and the iframe holds the view for it in `data-fcad-view`. See `site/README.md`
  */
 export function createViewer(frame) {
   let url = null;
@@ -14,6 +14,10 @@ export function createViewer(frame) {
   }
 
   function show(html, { isChecked }) {
+    if (url && !leaving && frame.contentWindow.fcadViewer?.updateHtml?.(html, isUnchecked)) {
+      isUnchecked = !isChecked;
+      return;
+    }
     const page = frame.contentDocument;
     if (url && page && page !== leaving?.page) {
       leaving = { page, isUnchecked };
@@ -51,8 +55,8 @@ function liftLid(view) {
   view.postMessage({ type: "fcad:viewer", action: "explode", percent: 60 }, location.origin);
 }
 
-/** The page around the viewer already names the box and its size, and a box always stands on its floor */
-const compact = (html) => html.replace("</head>", "<style>.title-card, #btnUp { display: none; }</style></head>");
+/** The page around the viewer already names the box */
+const compact = (html) => html.replace("</head>", "<style>.title-card { display: none; }</style></head>");
 
 /** Lets a wheel or a finger scroll the page until somebody uses the viewer on purpose */
 function keepPageScroll(frame) {
@@ -63,7 +67,15 @@ function keepPageScroll(frame) {
     const words = document.createElement("span");
     words.textContent = "Tap to rotate";
     shield.append(words);
-    shield.addEventListener("click", () => { shield.hidden = true; });
+    // the first press also works the control under it, and a press on a control beside the shield opens it as well
+    shield.addEventListener("click", (event) => {
+      const box = frame.getBoundingClientRect();
+      shield.hidden = true;
+      frame.contentWindow.fcadViewer?.tap?.(event.clientX - box.left, event.clientY - box.top);
+    });
+    frame.addEventListener("load", () => {
+      frame.contentWindow.addEventListener("click", () => { shield.hidden = true; }, true);
+    });
     frame.after(shield);
     new IntersectionObserver(([seen]) => { if (!seen.isIntersecting) shield.hidden = false; }).observe(frame);
     return;

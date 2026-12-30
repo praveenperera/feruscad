@@ -206,6 +206,86 @@ function isOptionalAbsentCadManifest(urlPath) {
   return Boolean(match && !existsSync(join(SITE_DIR, "demos", match[1], "downloads", "downloads.json")));
 }
 
+// A rebuilt model takes the place of the last one inside of the open viewer page. This runs in each page and notes, in a viewer inside of the
+// main page, which text the model came from and how the orientation cube looks in its first frame. The main page counts the viewer pages
+function noteShownModels() {
+  if (window === window.top) return;
+  let api;
+  Object.defineProperty(window, "fcadViewer", {
+    configurable: true,
+    get: () => api,
+    set: (own) => {
+      api = own;
+      window.top.viewerPages = (window.top.viewerPages || 0) + 1;
+      const { updateHtml } = own;
+      if (!updateHtml) return;
+      own.updateHtml = (html, isUnchecked) => {
+        const isShown = updateHtml(html, isUnchecked);
+        if (isShown) {
+          window.shownHtml = html;
+          window.firstAxes = null;
+          // the viewer asked for its own frame earlier, so it has drawn by then
+          requestAnimationFrame(() => { window.firstAxes = document.getElementById("axesSvg").innerHTML; });
+        }
+        return isShown;
+      };
+    },
+  });
+  window.modelOf = (html) => {
+    const start = html.indexOf("\n  var DATA = "), bin = html.indexOf("\n  var BIN_B64 = ");
+    if (start < 0 || bin < 0) throw new Error("this is no viewer page");
+    return html.slice(start, html.indexOf("\n", bin + 1));
+  };
+  window.shownModel = async () => window.modelOf(window.shownHtml ?? await (await fetch(location.href)).text());
+}
+
+// waits for a check that itself waits, which waitForFunction would take for one that has passed
+// a low frame on a phone keeps the tools of the viewer in a menu
+async function showTools(viewer) {
+  const menu = viewer.locator("#btnTools");
+  if (await menu.isVisible() && await menu.getAttribute("aria-expanded") === "false") await menu.click();
+}
+
+// what a finger presses has at least 44 px each way, and no two of them share a place
+async function assertTouchTargets(label, viewer) {
+  const { targets, frame } = await viewer.locator("#app").evaluate((app) => {
+    const own = app.ownerDocument, frame = app.getBoundingClientRect();
+    const all = [...own.querySelectorAll("button, select, input, .part-row, #axesSvg")].filter((node) => node.checkVisibility({ checkVisibilityCSS: true }));
+    return {
+      frame: { width: frame.width, height: frame.height },
+      targets: all.map((node) => {
+        const box = node.getBoundingClientRect(), hit = own.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return {
+          name: node.id || node.textContent, left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+          isRow: node.matches(".part-row"), isOnPanel: Boolean(node.closest("#tools.open, #legend")), isHit: Boolean(hit && (node.contains(hit) || hit.closest("#legend, #tools.open"))),
+        };
+      }),
+    };
+  });
+  for (const [at, own] of targets.entries()) {
+    const width = own.right - own.left, height = own.bottom - own.top;
+    assert.ok(width >= 43.9 && height >= 43.9, `${label}: ${own.name} is only ${width.toFixed(1)}x${height.toFixed(1)}`);
+    const x = (own.left + own.right) / 2, y = (own.top + own.bottom) / 2;
+    // a row of controls too long for the frame scrolls sideways
+    if (x > 0 && y > 0 && x < frame.width - 8 && y < frame.height) assert.ok(own.isHit, `${label}: something lies over ${own.name}`);
+    for (const other of targets.slice(at + 1)) {
+      // an open panel lies over the rest of the viewer
+      if (own.isRow || other.isRow || own.isOnPanel !== other.isOnPanel) continue;
+      assert.ok(own.right <= other.left + 0.6 || other.right <= own.left + 0.6 || own.bottom <= other.top + 0.6 || other.bottom <= own.top + 0.6,
+        `${label}: ${own.name} and ${other.name} share a place`);
+    }
+  }
+  return targets.map((own) => own.name);
+}
+
+async function until(page, isTrue, arg) {
+  const end = Date.now() + 30000;
+  while (!(await page.evaluate(isTrue, arg))) {
+    if (Date.now() > end) throw new Error(`still not true after 30 s: ${isTrue}`);
+    await page.waitForTimeout(20);
+  }
+}
+
 const notFound = [];
 const server = createServer((req, res) => {
   const urlPath = new URL(req.url, "http://127.0.0.1").pathname;
@@ -749,13 +829,16 @@ try {
       assert.equal(fallbackShown, false, `${demo.slug} WebGL fallback unexpectedly shown`);
 
       // verify motion playback controls on moving demos
-      const playVisible = await viewer.locator("#playGroup").isVisible();
-      assert.equal(playVisible, demo.moving, `${demo.slug} #playGroup visibility mismatch`);
+      assert.equal(await viewer.locator("#controls").isVisible(), false, `${demo.slug} has no controls open at first`);
+      await showTools(viewer);
+      assert.equal(await viewer.locator("#btnMotion").isVisible(), demo.moving, `${demo.slug} #btnMotion visibility mismatch`);
+      assert.equal(await viewer.locator("#btnLegend").isVisible(), demo.multiPart, `${demo.slug} #btnLegend visibility mismatch`);
       if (demo.moving) {
         assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
         const restPlayValue = await viewer.locator("#playRange").inputValue();
         const scrubTarget = restPlayValue === "500" ? "750" : "500";
-        await viewer.locator("#btnPlay").click();
+        await viewer.locator("#btnMotion").click();
+        assert.equal(await viewer.locator("#playGroup").isVisible(), true, `${demo.slug} Play must open its controls`);
         assert.equal(await viewer.locator("#btnPlay").textContent(), "Pause");
         await page.waitForTimeout(250);
         const playingVal = await viewer.locator("#playVal").textContent();
@@ -777,10 +860,14 @@ try {
       }
 
       // verify explode + explicit Reassemble button on multi-part demos
-      const explodeVisible = await viewer.locator("#explodeGroup").isVisible();
-      assert.equal(explodeVisible, demo.multiPart, `${demo.slug} #explodeGroup visibility mismatch`);
+      await showTools(viewer);
+      assert.equal(await viewer.locator("#btnExplode").isVisible(), demo.multiPart, `${demo.slug} #btnExplode visibility mismatch`);
       if (demo.multiPart) {
+        await viewer.locator("#btnExplode").click();
+        assert.equal(await viewer.locator("#explodeGroup").isVisible(), true, `${demo.slug} Explode must open its slider`);
+        assert.equal(await viewer.locator("#explodeVal").textContent(), "60%");
         assert.equal(await viewer.locator("#btnAssemble").textContent(), "Reassemble");
+        await viewer.locator("#btnAssemble").click();
         assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
         assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
 
@@ -1250,9 +1337,8 @@ try {
         const frame = document.getElementById("demo-view");
         try {
           const doc = frame.contentDocument;
-          return frame.contentWindow.location.protocol === "blob:" &&
-            doc?.readyState === "complete" &&
-            !!doc.getElementById("controls") &&
+          return doc?.readyState === "complete" &&
+            doc.getElementById("overallDims").textContent.startsWith("200 × ") &&
             !doc.getElementById("fallback")?.classList.contains("show");
         } catch {
           return false;
@@ -1311,7 +1397,7 @@ try {
         const frame = document.getElementById("demo-view");
         try {
           return frame.contentWindow.location.pathname.endsWith("/demos/drawer-organizer/viewer.html") &&
-            frame.contentDocument?.readyState === "complete";
+            frame.contentDocument?.getElementById("overallDims")?.textContent === "140 × 100 × 40 mm";
         } catch {
           return false;
         }
@@ -1585,7 +1671,7 @@ try {
         const frame = document.getElementById("demo-view");
         try {
           return frame.contentWindow.location.pathname.endsWith("/demos/drawer-organizer/viewer.html") &&
-            frame.contentDocument?.readyState === "complete";
+            frame.contentDocument?.getElementById("overallDims")?.textContent === "140 × 100 × 40 mm";
         } catch {
           return false;
         }
@@ -1617,7 +1703,7 @@ try {
         const frame = document.getElementById("demo-view");
         try {
           return frame.contentWindow.location.pathname.endsWith("/demos/drawer-organizer/viewer.html") &&
-            frame.contentDocument?.readyState === "complete";
+            frame.contentDocument?.getElementById("overallDims")?.textContent === "140 × 100 × 40 mm";
         } catch {
           return false;
         }
@@ -1654,7 +1740,7 @@ try {
         await page.waitForFunction((slug) => {
           const frame = document.getElementById("demo-view");
           return document.getElementById("playground-status").dataset.state === "ready" &&
-            frame.contentWindow.location.href === document.getElementById("demo-open").href &&
+            frame.contentWindow.fcadViewer.swaps > 0 &&
             frame.contentDocument?.getElementById("fcad-model-select")?.value === slug;
         }, slug);
         assert.equal(await page.textContent("#playground-status"), "");
@@ -1708,7 +1794,8 @@ try {
         await page.waitForFunction(() => {
           const frame = document.getElementById("demo-view");
           return frame.contentWindow.location.pathname.endsWith("/battery-tray/viewer.html") &&
-            frame.contentDocument?.getElementById("fcad-model-select")?.value === "battery-tray";
+            frame.contentDocument?.getElementById("overallDims")?.textContent === "72.4 × 37.4 × 32.4 mm" &&
+            frame.contentDocument.getElementById("fcad-model-select")?.value === "battery-tray";
         });
         assert.equal(await page.textContent(".check-part-dims"), "72.4 × 37.4 × 32.4 mm");
         assert.equal(await page.isVisible("#playground-status-bar"), false);
@@ -1828,13 +1915,13 @@ try {
       const standBlobFcad = await readBlobText(standAfter.hrefFcad);
       assert.ok(standBlobFcad.includes("input width: Length = 90mm"));
 
-      // confirm rebuilt blob viewer also gets the human-readable top-left model dropdown
+      // confirm the rebuilt model shows its new width, below the human-readable top-left model dropdown
       await page.waitForFunction(() => {
         const frame = document.getElementById("demo-view");
         try {
           const doc = frame.contentDocument;
-          return frame.contentWindow.location.protocol === "blob:" &&
-            doc?.readyState === "complete" &&
+          return doc?.readyState === "complete" &&
+            doc.getElementById("overallDims").textContent.startsWith("90 × ") &&
             doc.getElementById("fcad-model-select")?.value === "phone-stand" &&
             !!doc.getElementById("explodeVal") &&
             !doc.getElementById("fallback")?.classList.contains("show");
@@ -2285,8 +2372,8 @@ try {
       assert.ok(stickyState.scrollWidth <= stickyState.innerWidth, `${vp.name} (${check.slug}): horizontal overflow`);
       assert.ok(stickyState.stageTop >= -1 && stickyState.stageTop <= 4,
         `${vp.name} (${check.slug}): sticky stage should pin at top, got top=${stickyState.stageTop}`);
-      assert.ok(stickyState.stageHeight >= 180 && stickyState.stageHeight <= 255,
-        `${vp.name} (${check.slug}): compact sticky stage height expected 180..255px, got ${stickyState.stageHeight}`);
+      assert.ok(stickyState.stageHeight >= 240 && stickyState.stageHeight <= 301,
+        `${vp.name} (${check.slug}): compact sticky stage height expected 240..301px, got ${stickyState.stageHeight}`);
       assert.ok(stickyState.fieldTop >= stickyState.stageBottom - 1 && stickyState.fieldBottom <= stickyState.innerHeight + 1,
         `${vp.name} (${check.slug}): last slider (${stickyState.fieldTop}..${stickyState.fieldBottom}) must be visible below sticky viewer (bottom=${stickyState.stageBottom}) in ${stickyState.innerHeight}px viewport`);
       assert.ok(stickyState.shieldTopOffset !== null && stickyState.shieldTopOffset >= 40,
@@ -2892,6 +2979,7 @@ try {
       page.setDefaultTimeout(30000);
       page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
       // hold the checks of a build that is on screen, or refuse them, so that their order is certain
+      await page.addInitScript(noteShownModels);
       await page.addInitScript(() => {
         const RealWorker = window.Worker;
         window.modelWorkers = 0;
@@ -2946,22 +3034,23 @@ try {
       const hold = () => page.evaluate(() => { window.holdChecks = true; });
       const statusIs = (state) => page.waitForFunction(
         (state) => document.getElementById("playground-status").dataset.state === state, state);
-      const viewerShows = (part) => page.waitForFunction((part) => {
+      const viewerOpens = (slug) => page.waitForFunction((slug) => {
         const frame = document.getElementById("demo-view").contentWindow;
-        return frame.location.href.includes(part) && frame.document.readyState === "complete" &&
-          Boolean(frame.document.querySelector("canvas"));
-      }, part);
+        return frame.location.pathname === `/demos/${slug}/viewer.html` && frame.document.readyState === "complete" && Boolean(frame.fcadViewer);
+      }, slug);
       const look = async () => {
-        // the view must reach the page that Full screen opens, or the preview while that link is off
-        await page.waitForFunction(() => {
+        // the view must reach the model that Full screen opens, or the preview while that link is off
+        await until(page, async () => {
           const open = document.getElementById("demo-open");
           const frame = document.getElementById("demo-view").contentWindow;
-          return frame.location.href === (open.hasAttribute("href") ? open.href : window.newestViewer) &&
-            frame.document.readyState === "complete";
+          if (frame.document.readyState !== "complete" || !frame.fcadViewer) return false;
+          const wanted = await (await fetch(open.hasAttribute("href") ? open.href : window.newestViewer)).text();
+          return await frame.shownModel() === frame.modelOf(wanted);
         });
         return page.evaluate(async () => {
           const link = (id) => document.getElementById(id);
-          const viewer = link("demo-view").contentWindow.location.href;
+          const frame = link("demo-view").contentWindow;
+          const viewer = link("demo-open").hasAttribute("href") ? link("demo-open").href : window.newestViewer;
           return {
             status: link("playground-status").textContent,
             barShown: link("playground-status-bar").dataset.visible === "true",
@@ -2969,7 +3058,9 @@ try {
             busy: link("demo-workbench").getAttribute("aria-busy"),
             width: document.querySelector('#demo-params input[data-param="width"]')?.value,
             viewer,
-            page: await (await fetch(viewer)).text(),
+            page: await frame.shownModel(),
+            pages: window.viewerPages,
+            swaps: frame.fcadViewer.swaps,
             fullScreen: { href: link("demo-open").getAttribute("href"), disabled: link("demo-open").getAttribute("aria-disabled") },
             files: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("href")),
             disabled: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("aria-disabled")),
@@ -2991,7 +3082,7 @@ try {
       };
 
       await page.click("#d-phone-stand");
-      await viewerShows("/demos/phone-stand/viewer.html");
+      await viewerOpens("phone-stand");
       const example = await look();
 
       // a refusal before any change passed goes back to the example
@@ -2999,7 +3090,6 @@ try {
       await hold();
       await slide(89);
       await statusIs("checking");
-      await viewerShows("blob:");
       const firstPreview = await look();
       assert.notEqual(firstPreview.page, example.page);
       assertLocked(firstPreview, "before the first checks");
@@ -3009,8 +3099,8 @@ try {
       assert.equal(context.pages().length, 1, label("an unchecked model must not open in another tab"));
       await page.evaluate(() => window.releaseChecks());
       await statusIs("error");
-      await viewerShows("/demos/phone-stand/viewer.html");
       const firstRefusal = await look();
+      assert.equal(firstRefusal.page, example.page, label("a refusal returns to the example"));
       assert.equal(firstRefusal.error, "walls too thin");
       assert.equal(firstRefusal.width, "89", label("the refused edit stays"));
       assertLocked(firstRefusal, "after a refusal");
@@ -3020,7 +3110,6 @@ try {
       await hold();
       await slide(86);
       await statusIs("checking");
-      await viewerShows("blob:");
       // wait past the progress delay so the sustained check wait surfaces the one quiet indicator
       await page.waitForFunction(
         () => document.getElementById("playground-progress")?.dataset.active === "true" &&
@@ -3041,7 +3130,7 @@ try {
       await page.evaluate(() => window.releaseChecks());
       await statusIs("ready");
       const passed = await look();
-      assert.equal(passed.viewer, preview.viewer, label("passing checks must keep the open view"));
+      assert.deepEqual([passed.viewer, passed.swaps], [preview.viewer, preview.swaps], label("passing checks must keep the open view"));
       assertFullScreen(passed, passed.viewer, "after its checks");
       assert.deepEqual(passed.disabled, [null, null]);
       assert.ok(passed.files.every((href) => href.startsWith("blob:")));
@@ -3174,19 +3263,21 @@ fn build() -> Result<Design> {
       // Reset and another model drop checks that are still held
       await page.click("#customize-tab");
       await page.click("#playground-reset");
-      await viewerShows("/demos/phone-stand/viewer.html");
+      assert.equal((await look()).page, example.page, label("Reset to example shows the example"));
       await hold();
       await slide(90);
       await statusIs("checking");
       await page.click("#playground-reset");
       await page.evaluate(() => window.releaseChecks());
-      await viewerShows("/demos/phone-stand/viewer.html");
+      const resetAgain = await look();
+      assert.equal(resetAgain.page, example.page, label("Reset to example drops held checks"));
+      assert.equal(resetAgain.pages, example.pages, label("no edit, refusal or reset may load another viewer page"));
       await hold();
       await slide(91);
       await statusIs("checking");
       await page.click("#d-drawer-organizer");
       await page.evaluate(() => window.releaseChecks());
-      await viewerShows("/demos/drawer-organizer/viewer.html");
+      await viewerOpens("drawer-organizer");
       await page.waitForTimeout(300);
       const switched = await look();
       assert.equal(switched.barShown, false);
@@ -3197,16 +3288,16 @@ fn build() -> Result<Design> {
 
       // a slow model takes its preview away when a drag starts, and waits for the release
       await page.click("#d-planetary-gearbox");
-      await viewerShows("/demos/planetary-gearbox/viewer.html");
+      await viewerOpens("planetary-gearbox");
+      const gearbox = await look();
       await hold();
       await slide(9, { name: "thickness" });
       await statusIs("checking");
-      await viewerShows("blob:");
-      await look();
+      assert.notEqual((await look()).page, gearbox.page);
       await slide(10, { name: "thickness", release: false });
-      await viewerShows("/demos/planetary-gearbox/viewer.html");
       await page.waitForTimeout(200);
       const dragged = await look();
+      assert.equal(dragged.page, gearbox.page, label("a drag of a slow model returns to the last good view"));
       assert.deepEqual(dragged.steps, [], label("a slow model must not build during a drag"));
       assert.equal(dragged.barShown, false);
       assertLocked(dragged, "during a drag");
@@ -3227,10 +3318,13 @@ fn build() -> Result<Design> {
       viewport: { width: vp.width, height: vp.height },
       hasTouch: vp.hasTouch,
       isMobile: vp.isMobile,
+      // the camera is where it goes at once, without the way there
+      reducedMotion: "reduce",
     });
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+    await page.addInitScript(noteShownModels);
     // each viewer page notes the axes of its first drawn frame, which show the orbit that a person sees first
     await page.addInitScript(() => {
       if (window === window.top) return;
@@ -3273,23 +3367,27 @@ fn build() -> Result<Design> {
         shielded: shield ? !shield.hidden : null,
       };
     });
-    // runs `change` and waits until the last page that it asked for has replaced the present one and has drawn
-    const afterNewPage = async (label, change, protocol, { isUnchecked = false } = {}) => {
-      await page.evaluate(() => { window.pageBefore = document.getElementById("demo-view").contentDocument; });
+    // runs `change` and waits until the last model that it asked for shows and has drawn: another model in a page of its own, and the same
+    // one inside of the present page and its canvas
+    const afterChange = async (label, change, { isUnchecked = false, isNewModel = false } = {}) => {
+      await page.evaluate(() => {
+        const { contentDocument, contentWindow } = document.getElementById("demo-view");
+        window.before = { page: contentDocument, canvas: contentDocument.getElementById("canvas"), swaps: contentWindow.fcadViewer.swaps };
+      });
       await change();
-      await page.waitForFunction(([want, pending]) => {
-        const frame = document.getElementById("demo-view");
+      await until(page, async ([pending, another]) => {
+        const { contentDocument, contentWindow } = document.getElementById("demo-view");
         const link = document.getElementById("demo-open");
-        return frame.contentDocument !== window.pageBefore &&
-          (pending ? !link.hasAttribute("href") : frame.contentWindow.location.href.split("#")[0] === link.href) &&
-          frame.contentDocument?.readyState === "complete" &&
-          frame.contentWindow.location.protocol === want;
-      }, [protocol, isUnchecked]);
-      assert.equal(
-        await page.evaluate(() => typeof document.getElementById("demo-view").contentWindow.fcadViewer),
-        "object",
-        `${label}: the viewer page cannot hand over its view. Rebuild demos/*/viewer.html, or the model bundle with site/build-showcase-wasm.sh`,
-      );
+        if (contentDocument?.readyState !== "complete" || !contentWindow.fcadViewer) return false;
+        if (another ? contentDocument === window.before.page : contentWindow.fcadViewer.swaps === window.before.swaps) return false;
+        if (pending) return !link.hasAttribute("href");
+        if (!link.hasAttribute("href")) return false;
+        return await contentWindow.shownModel() === contentWindow.modelOf(await (await fetch(link.href)).text());
+      }, [isUnchecked, isNewModel]);
+      assert.equal(await page.evaluate(() => {
+        const { contentDocument } = document.getElementById("demo-view");
+        return contentDocument === window.before.page && contentDocument.getElementById("canvas") === window.before.canvas;
+      }), !isNewModel, `${label}: only another model may load a page`);
       await page.waitForFunction(() => !!document.getElementById("demo-view").contentWindow.firstAxes);
       return readView();
     };
@@ -3445,13 +3543,13 @@ fn build() -> Result<Design> {
     const framedPicture = await page.locator("#demo-view").screenshot();
     let held = await moveCamera(`${vp.name} drawer-organizer`);
     if (hasWasm) {
-      const refused = await afterNewPage(`${vp.name} refused checks`, async () => {
+      const refused = await afterChange(`${vp.name} refused checks`, async () => {
         await page.evaluate(() => { window.refuseChecks = true; });
         await slide("width", "160");
         await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "error");
-      }, "http:");
+      });
       assertKept(`${vp.name} refused checks`, refused, held);
-      assertKept(`${vp.name} slider`, await afterNewPage(`${vp.name} slider`, () => slide("width", "180"), "blob:"), held);
+      assertKept(`${vp.name} slider`, await afterChange(`${vp.name} slider`, () => slide("width", "180")), held);
       await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "ready");
       held = await moveCamera(`${vp.name} rebuilt page`);
       await page.click("#code-tab");
@@ -3459,10 +3557,10 @@ fn build() -> Result<Design> {
         el.value = el.value.replace("input width: Length = 180mm", "input width: Length = 170mm");
         el.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      const ran = await afterNewPage(`${vp.name} Run`, () => page.click("#playground-run"), "blob:");
+      const ran = await afterChange(`${vp.name} Run`, () => page.click("#playground-run"));
       assertKept(`${vp.name} Run`, ran, held, { inSight: false });
       await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "ready");
-      const example = await afterNewPage(`${vp.name} Reset to example`, () => page.click("#playground-reset"), "http:");
+      const example = await afterChange(`${vp.name} Reset to example`, () => page.click("#playground-reset"));
       assertKept(`${vp.name} Reset to example`, example, held, { inSight: false });
       await page.click("#customize-tab");
       held = await moveCamera(`${vp.name} example again`);
@@ -3472,32 +3570,32 @@ fn build() -> Result<Design> {
     await showStage();
     const picture = await page.locator("#demo-view").screenshot();
     assert.ok(await changedShare(framedPicture, picture) > 0.02, `${vp.name}: a moved camera must show in the picture`);
-    assertKept(`${vp.name} rebuild`, await afterNewPage(`${vp.name} rebuild`, () => setViewer("html"), "blob:"), held);
+    assertKept(`${vp.name} rebuild`, await afterChange(`${vp.name} rebuild`, () => setViewer("html")), held);
     await drawn();
     assert.ok(await changedShare(picture, await page.locator("#demo-view").screenshot()) < 0.001, `${vp.name}: an equal rebuild must look the same`);
 
-    assertKept(`${vp.name} rapid`, await afterNewPage(`${vp.name} rapid`, () => setViewer("html", "html", "html"), "blob:"), held);
-    const staggered = await afterNewPage(`${vp.name} staggered`, async () => {
+    assertKept(`${vp.name} rapid`, await afterChange(`${vp.name} rapid`, () => setViewer("html", "html", "html")), held);
+    const staggered = await afterChange(`${vp.name} staggered`, async () => {
       for (const pause of [5, 20, 45, 90, 0]) {
         await setViewer("html");
         await page.waitForTimeout(pause);
       }
-    }, "blob:");
+    });
     assertKept(`${vp.name} staggered`, staggered, held);
     await page.waitForTimeout(300);
     assertKept(`${vp.name} after all loads`, await readView(), held);
 
-    const rolledBack = await afterNewPage(`${vp.name} rollback to the last good page`, () => setViewer("html", "html"), "blob:");
+    const rolledBack = await afterChange(`${vp.name} rollback to the last good page`, () => setViewer("html", "html"));
     assertKept(`${vp.name} rollback to the last good page`, rolledBack, held);
     held = await moveCamera(`${vp.name} between rebuilds`);
     assertKept(`${vp.name} rollback to the static page`,
-      await afterNewPage(`${vp.name} rollback to the static page`, () => setViewer("html", null), "http:"), held);
+      await afterChange(`${vp.name} rollback to the static page`, () => setViewer("html", null)), held);
     held = await moveCamera(`${vp.name} static page again`);
-    await afterNewPage(`${vp.name} rebuild before defaults`, () => setViewer("html"), "blob:");
-    const defaults = await afterNewPage(`${vp.name} restoreDefaults`, () => page.evaluate(() => {
+    await afterChange(`${vp.name} rebuild before defaults`, () => setViewer("html"));
+    const defaults = await afterChange(`${vp.name} restoreDefaults`, () => page.evaluate(() => {
       const api = window.FERUSCAD_SHOWCASE;
       api.restoreDefaults(api.getActiveSlug(), api.getSelectionToken());
-    }), "http:");
+    }));
     assertKept(`${vp.name} restoreDefaults`, defaults, held);
 
     // both ways to reset the view also reset what the next rebuild opens with
@@ -3511,7 +3609,7 @@ fn build() -> Result<Design> {
       await drawn();
       assert.deepEqual([(await readView()).camera, (await readView()).axes], [null, isoAxes], `${vp.name}: ${name} must frame the parts`);
       assertFramed(`${vp.name} rebuild after ${name}`,
-        await afterNewPage(`${vp.name} rebuild after ${name}`, () => setViewer("html"), "blob:"), isoAxes);
+        await afterChange(`${vp.name} rebuild after ${name}`, () => setViewer("html")), isoAxes);
     }
 
     // each way to another model frames it anew, also when a rebuild follows before its page has loaded
@@ -3524,31 +3622,32 @@ fn build() -> Result<Design> {
     for (const [slug, choose] of [["battery-tray", tab], ["wall-bracket", tab], ["drawer-organizer", pick]]) {
       held = await moveCamera(`${vp.name} before ${slug}`);
       assertKept(`${vp.name} rebuild before ${slug}`,
-        await afterNewPage(`${vp.name} rebuild before ${slug}`, () => setViewer("html"), "blob:"), held);
-      const opened = await afterNewPage(`${vp.name} ${slug}`, () => choose(slug), "http:");
+        await afterChange(`${vp.name} rebuild before ${slug}`, () => setViewer("html")), held);
+      const opened = await afterChange(`${vp.name} ${slug}`, () => choose(slug), { isNewModel: true });
       assertFramed(`${vp.name} ${slug}`, opened, isoAxes);
       if (vp.hasTouch) assert.equal(opened.shielded, true, `${vp.name} ${slug}: a new model must ask for a tap again`);
     }
     await moveCamera(`${vp.name} before a switch with a rebuild`);
-    const switched = await afterNewPage(`${vp.name} switch with a rebuild`, () => page.evaluate((html) => {
+    const switched = await afterChange(`${vp.name} switch with a rebuild`, () => page.evaluate((html) => {
       const api = window.FERUSCAD_SHOWCASE;
       api.selectTab("d-battery-tray");
       api.selectTab("d-drawer-organizer");
       api.setViewerHtml("drawer-organizer", html, api.getSelectionToken());
-    }, staticHtml), "blob:");
+    }, staticHtml), { isNewModel: true });
     assertFramed(`${vp.name} switch with a rebuild`, switched, isoAxes);
 
     // a camera belongs to what it looks at, so the build plate and the axis that points up stay with it
     staticHtml = readFileSync(join(SITE_DIR, "demos", "plant-pot", "viewer.html"), "utf8");
-    await afterNewPage(`${vp.name} plant-pot`, () => tab("plant-pot"), "http:");
-    await viewer.locator("#btnUp").evaluate((el) => el.click());
+    await afterChange(`${vp.name} plant-pot`, () => tab("plant-pot"), { isNewModel: true });
+    await page.evaluate(() => { document.getElementById("demo-view").contentWindow.location.hash = "#up=y"; });
+    await drawn();
     held = await moveCamera(`${vp.name} Y up`);
     assert.equal(held.link, "#up=y");
-    assertKept(`${vp.name} Y up`, await afterNewPage(`${vp.name} Y up`, () => setViewer("html"), "blob:"), held);
+    assertKept(`${vp.name} Y up`, await afterChange(`${vp.name} Y up`, () => setViewer("html")), held);
     await viewer.locator("#btnPlate").evaluate((el) => el.click());
     held = await moveCamera(`${vp.name} build plate`);
     assert.match(held.link, /^#view=plate-\d+&up=y$/);
-    assertKept(`${vp.name} build plate`, await afterNewPage(`${vp.name} build plate`, () => setViewer("html"), "blob:"), held);
+    assertKept(`${vp.name} build plate`, await afterChange(`${vp.name} build plate`, () => setViewer("html")), held);
     assert.equal(await viewer.locator("#btnPlate").getAttribute("class"), "active");
 
     // a model without the chosen plate shows another one, and the choice comes back with the plate
@@ -3562,11 +3661,11 @@ fn build() -> Result<Design> {
       data.plates.push({ ...data.plates[0], number: 2 });
       data.parts[1].plate = 2;
     });
-    const show = (label, html, isUnchecked = false) => afterNewPage(`${vp.name} ${label}`, () => page.evaluate(([own, pending]) => {
+    const show = (label, html, isUnchecked = false) => afterChange(`${vp.name} ${label}`, () => page.evaluate(([own, pending]) => {
       const api = window.FERUSCAD_SHOWCASE;
       const slug = api.getActiveSlug(), token = api.getSelectionToken();
       if (!api.setViewerHtml(slug, own, token) || !api.setViewerPending(slug, pending, token)) throw new Error("refused the active model");
-    }, [html, isUnchecked]), "blob:", { isUnchecked });
+    }, [html, isUnchecked]), { isUnchecked });
     const shownPlate = () => viewer.locator("#plateBar").evaluate((bar) =>
       getComputedStyle(bar).display === "none" ? "only plate" : bar.querySelector(".active").textContent);
     const choosePlate2 = async () => {
@@ -3646,38 +3745,38 @@ fn build() -> Result<Design> {
       };
       const statusIs = (state) =>
         page.waitForFunction((want) => document.getElementById("playground-status").dataset.state === want, state);
-      const run = (label, source, state) => afterNewPage(`${vp.name} ${label}`, async () => {
+      const run = (label, source, state) => afterChange(`${vp.name} ${label}`, async () => {
         await type(source);
         await statusIs(state);
-      }, "blob:");
+      });
       // moves the camera of a preview whose parts overlap, before its checks find that out
       const refuseAfterMove = async (label, source) => {
-        await afterNewPage(`${vp.name} ${label}, preview`, async () => {
+        await afterChange(`${vp.name} ${label}, preview`, async () => {
           await page.evaluate(() => { window.holdChecks = true; });
           await type(source);
-        }, "blob:", { isUnchecked: true });
+        }, { isUnchecked: true });
         const moved = await moveCamera(`${vp.name} ${label}, preview`);
-        const refused = await afterNewPage(`${vp.name} ${label}`, async () => {
+        const refused = await afterChange(`${vp.name} ${label}`, async () => {
           await page.evaluate(() => window.startChecks());
           await statusIs("error");
-        }, "http:");
+        });
         return { moved, refused };
       };
       await run("plates in the code", placedOn(1, 2), "ready");
-      await viewer.locator("#btnUp").evaluate((el) => el.closest("body").querySelector("#btnPlate").click());
+      await viewer.locator("#btnPlate").evaluate((el) => el.click());
       held = await choosePlate2();
       const overlapped = await run("overlap on plate 1", placedOn(1, 1), "error");
       assert.match(await page.locator("#demo-check").textContent(), /tray|pot/);
       assertKept(`${vp.name} overlap on plate 1`, overlapped, held, { inSight: false });
       assert.equal(await shownPlate(), "Plate 2");
 
-      await afterNewPage(`${vp.name} example with one plate`, () => page.click("#playground-reset"), "http:");
+      await afterChange(`${vp.name} example with one plate`, () => page.click("#playground-reset"));
       assert.equal(await shownPlate(), "only plate");
       await touchWithoutMoving(`${vp.name} example with one plate`);
       assertKept(`${vp.name} plates in the code again`,
         await run("plates in the code again", placedOn(1, 2), "ready"), held, { inSight: false });
 
-      await afterNewPage(`${vp.name} example to hide a part of`, () => page.click("#playground-reset"), "http:");
+      await afterChange(`${vp.name} example to hide a part of`, () => page.click("#playground-reset"));
       await viewer.locator("#btnReset").evaluate((el) => el.click());
       await clickPart("tray");
       held = await moveCamera(`${vp.name} hidden tray`);
@@ -3694,18 +3793,18 @@ fn build() -> Result<Design> {
       await page.click("#customize-tab");
     }
 
-    // the old page works until the new one takes its place, and what somebody does there counts
-    await afterNewPage(`${vp.name} organizer`, () => tab("drawer-organizer"), "http:");
+    // the old model stays in use until the new one takes its place, and what somebody does there counts
+    await afterChange(`${vp.name} organizer`, () => tab("drawer-organizer"), { isNewModel: true });
     staticHtml = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "viewer.html"), "utf8");
     const slowly = async (label, act) => {
-      await afterNewPage(`${vp.name} ${label}, rebuilt`, () => setViewer("html"), "blob:");
+      await afterChange(`${vp.name} ${label}, rebuilt`, () => setViewer("html"));
       await moveCamera(`${vp.name} ${label}, before`);
       let release;
       const isReleased = new Promise((done) => { release = done; });
       const slow = async (route) => { await isReleased; await route.continue(); };
       await page.route("**/demos/drawer-organizer/viewer.html", slow);
       let acted;
-      const opened = await afterNewPage(`${vp.name} ${label}`, async () => {
+      const opened = await afterChange(`${vp.name} ${label}`, async () => {
         const asked = page.waitForRequest("**/demos/drawer-organizer/viewer.html");
         await page.evaluate(() => {
           const api = window.FERUSCAD_SHOWCASE;
@@ -3714,7 +3813,7 @@ fn build() -> Result<Design> {
         await asked;
         acted = await act();
         release();
-      }, "http:");
+      });
       await page.unroute("**/demos/drawer-organizer/viewer.html", slow);
       return { opened, acted };
     };
@@ -3723,14 +3822,14 @@ fn build() -> Result<Design> {
     }
     const turned = await slowly("a turn while the example loads", () => moveCamera(`${vp.name} a turn while the example loads`));
     assertKept(`${vp.name} a turn while the example loads`, turned.opened, turned.acted);
-    assertFramed(`${vp.name} a new model right after a rebuild`, await afterNewPage(`${vp.name} a new model right after a rebuild`, () => page.evaluate((html) => {
+    assertFramed(`${vp.name} a new model right after a rebuild`, await afterChange(`${vp.name} a new model right after a rebuild`, () => page.evaluate((html) => {
       const api = window.FERUSCAD_SHOWCASE;
       api.setViewerHtml("drawer-organizer", html, api.getSelectionToken());
       api.selectTab("d-battery-tray");
-    }, staticHtml), "http:"), isoAxes);
+    }, staticHtml), { isNewModel: true }), isoAxes);
 
     // a named angle stays in the link through a rebuild, until somebody turns the model away from it
-    await afterNewPage(`${vp.name} organizer again`, () => tab("drawer-organizer"), "http:");
+    await afterChange(`${vp.name} organizer again`, () => tab("drawer-organizer"), { isNewModel: true });
     await page.evaluate(() => { document.getElementById("demo-view").contentWindow.location.hash = "#view=front"; });
     await page.waitForFunction((iso) => document.getElementById("demo-view").contentDocument.getElementById("axesSvg").innerHTML !== iso, isoAxes);
     await zoom();
@@ -3738,9 +3837,9 @@ fn build() -> Result<Design> {
     assert.equal(held.link, "#view=front");
     assert.ok(held.camera, `${vp.name}: the zoom must move the camera`);
     assertKept(`${vp.name} named angle`,
-      await afterNewPage(`${vp.name} named angle`, () => hasWasm ? slide("width", "190") : setViewer("html"), "blob:"), held);
+      await afterChange(`${vp.name} named angle`, () => hasWasm ? slide("width", "190") : setViewer("html")), held);
     assertKept(`${vp.name} named angle in the example`,
-      await afterNewPage(`${vp.name} named angle in the example`, () => hasWasm ? page.click("#playground-reset") : setViewer(null), "http:"),
+      await afterChange(`${vp.name} named angle in the example`, () => hasWasm ? page.click("#playground-reset") : setViewer(null)),
       held, { inSight: false });
     await viewer.locator("#btnCut").evaluate((el) => el.click());
     await page.waitForFunction(() => document.getElementById("demo-view").contentWindow.location.hash.includes("cut="));
@@ -3759,6 +3858,531 @@ fn build() -> Result<Design> {
     console.log(`PASS ${vp.name} (${vp.width}x${vp.height}): zoom, pan and orbit stay through rebuilds and rollback, and reset with the view or model`);
   };
   await Promise.all([...VIEWPORTS, SHORT_IPHONE_VIEWPORTS[0]].map(verifyViewerCamera));
+
+  // The size, the orientation cube and the toolbar of the viewer, and the room that each of them leaves for the others
+  const verifyViewerControls = async () => {
+    const boxesOf = (viewer) => viewer.locator("#app").evaluate((app) => {
+      const own = app.ownerDocument;
+      const names = {
+        picker: ".title-card", modes: "#modeBar", plates: "#plateBar", menu: ".menu", tools: ".top-right", parts: "#legend", size: "#btnDims", controls: "#controls", cube: "#axesSvg",
+      };
+      const frame = app.getBoundingClientRect();
+      const boxes = Object.entries(names).flatMap(([name, selector]) => {
+        const node = own.querySelector(selector), box = node.getBoundingClientRect();
+        if (!box.width || !box.height) return [];
+        return [{ name, left: box.left, top: box.top, right: box.right, bottom: box.bottom, clips: node.id !== "axesSvg" && node.scrollWidth > node.clientWidth + 1 }];
+      });
+      return { width: frame.width, height: frame.height, boxes };
+    });
+    const assertApart = async (label, viewer, { mayScroll = [] } = {}) => {
+      const { width, height, boxes } = await boxesOf(viewer);
+      for (const [at, own] of boxes.entries()) {
+        assert.ok(own.left >= 0 && own.top >= 0 && own.right <= width + 0.5 && own.bottom <= height + 0.5,
+          `${label}: ${own.name} leaves the ${width}x${height} frame: ${JSON.stringify(own)}`);
+        assert.ok(!own.clips || mayScroll.includes(own.name), `${label}: ${own.name} is cut off`);
+        for (const other of boxes.slice(at + 1)) {
+          assert.ok(own.right <= other.left + 0.5 || other.right <= own.left + 0.5 || own.bottom <= other.top + 0.5 || other.bottom <= own.top + 0.5,
+            `${label}: ${own.name} lies over ${other.name}`);
+        }
+      }
+      return boxes.map((own) => own.name);
+    };
+    const sizes = [
+      { name: "desktop", width: 1440, height: 900 },
+      { name: "tablet", width: 700, height: 520 },
+      { name: "phone", width: 390, height: 664, isMobile: true, hasTouch: true },
+      { name: "small phone", width: 375, height: 667, isMobile: true, hasTouch: true },
+      { name: "phone on its side", width: 667, height: 331, isMobile: true, hasTouch: true },
+      { name: "phone in a page", width: 348, height: 277, isMobile: true, hasTouch: true },
+      { name: "small phone in a page", width: 333, height: 278, isMobile: true, hasTouch: true },
+    ];
+    const checkSize = async ({ name, width, height, isMobile = false, hasTouch = false }) => {
+      const errors = [];
+      const context = await browser.newContext({ viewport: { width, height }, isMobile, hasTouch });
+      const page = await context.newPage();
+      const isLow = hasTouch && height <= 480;
+      const bars = isLow ? ["picker", "menu"] : ["picker", "modes", "tools"];
+      page.setDefaultTimeout(30000);
+      page.on("pageerror", (err) => errors.push(err.message));
+      const open = async (slug, hash = "") => {
+        await page.goto("about:blank");
+        await page.goto(`${origin}/demos/${slug}/viewer.html${hash}`);
+        await page.waitForFunction(() => document.getElementById("axesSvg").childElementCount > 0);
+      };
+      const text = (id) => page.locator(`#${id}`).textContent();
+      const press = async (id) => {
+        const button = page.locator(`#${id}`);
+        if (await button.evaluate((el) => Boolean(el.closest("#tools")))) await showTools(page);
+        await button.click();
+        assert.equal(await page.locator("#tools.open").count(), 0, `${name}: a pressed tool closes the menu`);
+      };
+
+      // one part: only what works with it, in one toolbar
+      await open("drawer-organizer");
+      const toolNames = async () => {
+        await showTools(page);
+        const names = await page.locator(".top-right > button:visible").allTextContents();
+        await page.keyboard.press("Escape");
+        return names;
+      };
+      assert.deepEqual(await toolNames(), ["Reset view", "Cross-section"], `${name}: tools of a single part`);
+      assert.equal(await page.locator("#btnUp").count(), 0);
+      assert.equal(await text("overallDims"), "140 × 100 × 40 mm");
+      await showTools(page);
+      assert.equal(await page.locator("#modeBar").isVisible(), true, `${name}: a single part also has its build plate`);
+      if (hasTouch) await assertTouchTargets(`${name}, one part`, page);
+      await page.keyboard.press("Escape");
+      assert.deepEqual(await assertApart(`${name}, one part`, page), [...bars, "size", "cube"]);
+      const orange = await page.locator("#btnAssembled").evaluate((el) => getComputedStyle(el).backgroundColor.match(/\d+/g).map(Number));
+      assert.ok(orange[0] > 180 && orange[0] > 1.8 * orange[1] && orange[1] > orange[2], `${name}: the accent is orange, got ${orange}`);
+      const heights = await page.locator(isLow ? ".title-card, .menu, #btnDims" : ".title-card, #modeBar, .top-right, #btnDims").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height));
+      assert.equal(new Set(heights).size, 1, `${name}: the bars have different heights ${heights}`);
+
+      // the part fills the room between the bars, and lies in the middle of it
+      const covered = async () => {
+        const picture = (await page.screenshot({ scale: "css", style: "#toolbar, #bottom, #axesSvg, #legend, .hint { visibility: hidden !important }" })).toString("base64");
+        return page.evaluate(async (data) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${data}`;
+          await image.decode();
+          const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
+          canvas.drawImage(image, 0, 0);
+          const { data: pixels } = canvas.getImageData(0, 0, image.width, image.height);
+          const box = [Infinity, Infinity, -Infinity, -Infinity];
+          for (let y = 0; y < image.height; y += 1) for (let x = 0; x < image.width; x += 1) {
+            const at = 4 * (y * image.width + x);
+            // the material is bluer or greener than anything else on the light page
+            if (Math.max(pixels[at + 1], pixels[at + 2]) - pixels[at] < 24) continue;
+            box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y);
+          }
+          const room = [document.getElementById("toolbar").getBoundingClientRect().bottom, document.getElementById("bottom").getBoundingClientRect().top];
+          return { box, room };
+        }, picture);
+      };
+      const { box, room } = await covered();
+      assert.ok(box[0] >= 0 && box[2] < width && box[1] >= room[0] - 1, `${name}: the part leaves its room: ${box}, room ${room}`);
+      assert.ok(Math.abs(box[0] + box[2] - width) < width * 0.04, `${name}: the part is not in the middle: ${box}`);
+      assert.ok(box[3] <= room[1] + 1, `${name}: the part lies below the bar: ${box}, room ${room}`);
+      if (height > 330) {
+        assert.ok(Math.abs(box[1] + box[3] - room[0] - room[1]) < height * 0.05, `${name}: the part is not halfway between the room: ${box}, room ${room}`);
+        const share = Math.max((box[2] - box[0]) / width, (box[3] - box[1]) / (room[1] - room[0]));
+        assert.ok(share > 0.6, `${name}: the part fills only ${share.toFixed(2)} of its room`);
+      }
+
+      // the numbers beside the part
+      assert.equal(await page.locator("#measures").isVisible(), false, `${name}: no lines until somebody asks`);
+      await press("btnDims");
+      await page.waitForFunction(() => location.hash === "#dims=on");
+      assert.equal(await page.getAttribute("#btnDims", "aria-pressed"), "true");
+      const written = await page.locator("#measures text").evaluateAll((all) =>
+        all.map((el) => ({ told: el.textContent, box: el.getBoundingClientRect().toJSON(), isShown: el.style.display !== "none" })));
+      assert.deepEqual(written.map((own) => own.told), ["W 140 mm", "D 100 mm", "H 40 mm"]);
+      if (!isLow) assert.ok(written.every((own) => own.isShown), `${name}: all three sizes must show`);
+      for (const own of written.filter((each) => each.isShown)) {
+        assert.ok(own.box.left >= 0 && own.box.right <= width && own.box.top >= 0 && own.box.bottom <= height, `${name}: ${own.told} is cut off`);
+      }
+      const onLine = await page.locator("#measures").evaluate((own) => {
+        const lines = [...own.querySelectorAll("path:not(.reach)")];
+        return [...own.querySelectorAll("text")].filter((text, i) => {
+          if (text.style.display === "none") return lines[i].style.display !== "none";
+          const box = text.getBoundingClientRect(), length = lines[i].getTotalLength();
+          return Array.from({ length: 200 }, (_, step) => lines[i].getPointAtLength(length * step / 199))
+            .some((at) => at.x > box.left && at.x < box.right && at.y > box.top + 2 && at.y < box.bottom - 2);
+        }).map((text) => text.textContent);
+      });
+      assert.deepEqual(onLine, [], `${name}: a size must stand beside its line, and no line without its size`);
+      await press("btnCut");
+      assert.deepEqual(await assertApart(`${name}, cut`, page), [...bars, "size", "controls", "cube"]);
+      if (hasTouch) await assertTouchTargets(`${name}, cut`, page);
+      const cutOpen = await covered();
+      assert.ok(cutOpen.box[1] >= cutOpen.room[0] - 1 && cutOpen.box[3] <= cutOpen.room[1] + 1, `${name}: the cut part must move out from under the bars: ${JSON.stringify(cutOpen)}`);
+      await press("btnCut");
+      await press("btnDims");
+      await page.locator("#measures").waitFor({ state: "hidden" });
+
+      // the cube leads to each side and back, on a short way that somebody can follow
+      const side = async (look) => {
+        const box = await page.locator(`#axesSvg [data-look="${look}"] text`).first().boundingBox();
+        const at = [box.x + box.width / 2, box.y + box.height / 2];
+        if (hasTouch) await page.touchscreen.tap(...at);
+        else await page.mouse.click(...at);
+      };
+      const settled = (hash) => until(page, async (want) => {
+        const cube = document.getElementById("axesSvg"), before = cube.innerHTML;
+        // longer than the slow end of a turn
+        await new Promise((done) => setTimeout(done, 280));
+        // a busy computer may draw nothing in that time
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return location.hash === want && cube.innerHTML === before;
+      }, hash);
+      const angle = () => page.evaluate(() => document.getElementById("axesSvg").innerHTML);
+      const iso = await angle();
+      await page.evaluate(() => {
+        window.anglesSeen = new Set();
+        const cube = document.getElementById("axesSvg");
+        new MutationObserver(() => window.anglesSeen.add(cube.innerHTML)).observe(cube, { attributes: true, subtree: true });
+      });
+      for (const look of ["front", "right", "top"]) {
+        await side(look);
+        await settled(`#view=${look}`);
+        assert.notEqual(await angle(), iso);
+        await press("btnReset");
+        await settled("");
+        assert.equal(await angle(), iso, `${name}: Reset view must return from ${look}`);
+      }
+      assert.ok(await page.evaluate(() => window.anglesSeen.size) > 6, `${name}: the view must turn and not jump`);
+      // straight ahead, arrows beside the cube lead on to the hidden sides
+      await side("front");
+      await settled("#view=front");
+      const around = await page.locator('#axesSvg .turn:visible').evaluateAll((all) => all.map((el) => el.getAttribute("data-look")).sort());
+      assert.deepEqual(around, ["bottom", "left", "right", "top"]);
+      await page.locator('#axesSvg .turn[data-look="left"] path').click();
+      await settled("#view=left");
+      await page.locator('#axesSvg .turn[data-look="back"] path').click();
+      await settled("#view=back");
+      await page.keyboard.press("r");
+      await settled("");
+      assert.equal(await angle(), iso, `${name}: R must reset the view`);
+      await page.locator('#axesSvg [data-look="top"]:visible').first().focus();
+      await page.keyboard.press("Enter");
+      await settled("#view=top");
+      await press("btnReset");
+      await settled("");
+      // a corner looks from there, and the one in front is the first view
+      await page.locator('#axesSvg [data-corner="4"]').evaluate((el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await settled("");
+      assert.notEqual(await angle(), iso);
+      await page.locator('#axesSvg [data-corner="5"]').evaluate((el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await settled("");
+      assert.equal(await angle(), iso);
+
+      // an assembly has more tools, and the size is that of what shows
+      await open("phone-stand");
+      assert.deepEqual(await toolNames(), ["Reset view", "Cross-section", "Explode", "Play", "Parts"]);
+      const isLegendOpen = await page.locator("#legend").isVisible();
+      assert.equal(isLegendOpen, width >= 760, `${name}: the parts list opens by itself only where it has room`);
+      await assertApart(`${name}, assembly`, page);
+      if (!isLow) {
+        if (!isLegendOpen) await press("btnLegend");
+        if (hasTouch) await assertTouchTargets(`${name}, parts`, page);
+        await settled("");
+        const list = await page.locator("#legend").boundingBox();
+        const { box: beside } = await covered();
+        assert.ok(beside[2] <= list.x + 1 || beside[1] >= list.y + list.height - 1, `${name}: the parts list hides the parts: ${beside}, list ${JSON.stringify(list)}`);
+        if (!isLegendOpen) await press("btnLegend");
+      } else {
+        await press("btnLegend");
+        await page.locator("#btnListClose").tap();
+        assert.equal(await page.locator("#legend").isVisible(), false, `${name}: the list closes from its own corner`);
+      }
+      assert.equal(await text("overallDims"), "76 × 118 × 96.4 mm");
+      await press("btnPlate");
+      assert.equal(await text("overallDims"), "140 × 118 × 18 mm", `${name}: the plate has its own size`);
+      assert.deepEqual(await toolNames(), ["Reset view", "Cross-section", "Parts"], `${name}: parts on a plate do not explode or play`);
+      await assertApart(`${name}, plate`, page);
+      await press("btnAssembled");
+      assert.equal(await text("overallDims"), "76 × 118 × 96.4 mm");
+      await page.locator(".part-row").nth(1).evaluate((el) => el.click());
+      assert.equal(await text("overallDims"), "76 × 118 × 18 mm", `${name}: a hidden part does not count`);
+      await page.locator(".part-row").nth(1).evaluate((el) => el.click());
+      await press("btnExplode");
+      assert.equal(await text("explodeVal"), "60%");
+      assert.equal(await text("dimsNote"), "assembled", `${name}: the size is not that of the parts apart`);
+      await settled("#explode=60%");
+      const apart = await covered();
+      assert.ok(apart.box[1] >= apart.room[0] - 1 && apart.box[3] <= apart.room[1] + 1 && apart.box[0] > 0 && apart.box[2] < width - 1,
+        `${name}: exploded parts must stay between the bars: ${JSON.stringify(apart)}`);
+      await assertApart(`${name}, exploded`, page, { mayScroll: isLow ? ["controls"] : [] });
+      await press("btnCut");
+      await assertApart(`${name}, exploded and cut`, page, { mayScroll: isLow ? ["controls"] : [] });
+      if (hasTouch) await assertTouchTargets(`${name}, exploded and cut`, page);
+      await press("btnCut");
+      await press("btnExplode");
+      if (hasTouch) {
+        await press("btnMotion");
+        await assertTouchTargets(`${name}, playing`, page);
+        await press("btnMotion");
+      }
+      assert.equal(await text("explodeVal"), "0%");
+      assert.equal(await page.locator("#controls").isVisible(), false);
+
+      // an object that hangs on a wall keeps its own upright
+      await open("drawer-organizer", "#up=y");
+      assert.equal(await text("overallDims"), "140 × 40 × 100 mm");
+      assert.deepEqual(errors, [], `${name}: ${errors.join("; ")}`);
+      await context.close();
+    };
+    await Promise.all(sizes.map(checkSize));
+    console.log(`PASS viewer controls: size, cube, framing and layout at ${sizes.map((own) => `${own.width}x${own.height}`).join(", ")}`);
+  };
+
+  // Nothing around the model may blink or move while somebody edits it: no page loads, no slug shows, no control jumps and no link strobes
+  const verifyNoJank = async (vp) => {
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      hasTouch: vp.hasTouch,
+      isMobile: vp.isMobile,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.on("console", (msg) => {
+      if (/WebGL: |GL_INVALID/.test(msg.text())) errors.push(msg.text());
+    });
+    await page.addInitScript(noteShownModels);
+    // looks at each frame that a viewer page draws, from the first one on
+    await context.addInitScript(() => {
+      const isViewer = () => /\/viewer\.html$/.test(location.pathname) || location.protocol === "blob:";
+      if (!isViewer()) return;
+      const notes = window.top.viewerNotes ??= { slugs: [], places: [] };
+      const look = () => {
+        requestAnimationFrame(look);
+        const title = document.getElementById("title");
+        const modes = [document.getElementById("modeBar"), document.getElementById("btnTools")].find((own) => own?.checkVisibility());
+        if (title?.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })) notes.slugs.push(title.textContent);
+        const left = modes?.getBoundingClientRect().left;
+        if (modes && notes.places.at(-1) !== left) notes.places.push(left);
+      };
+      look();
+    });
+    const notes = () => page.evaluate(() => window.viewerNotes);
+    const label = (text) => `${vp.name} steady viewer: ${text}`;
+    const shown = (slug, size) => page.waitForFunction(([own, told]) => {
+      const { contentDocument } = document.getElementById("demo-view");
+      return contentDocument?.getElementById("fcad-model-select")?.value === own &&
+        contentDocument.getElementById("overallDims")?.textContent === told &&
+        contentDocument.getElementById("axesSvg")?.childElementCount > 0;
+    }, [slug, size]);
+
+    await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+    await page.locator(".bench").evaluate((el) => el.scrollIntoView({ block: "start", behavior: "instant" }));
+    await shown("drawer-organizer", "140 × 100 × 40 mm");
+    await page.click("#d-plant-pot");
+    await shown("plant-pot", await page.evaluate(async () => {
+      await new Promise((done) => setTimeout(done, 300));
+      return document.getElementById("demo-view").contentDocument.getElementById("overallDims").textContent;
+    }));
+    await page.click("#d-drawer-organizer");
+    await shown("drawer-organizer", "140 × 100 × 40 mm");
+    const opened = await notes();
+    assert.deepEqual(opened.slugs, [], label("no slug may show while a model opens"));
+    assert.equal(opened.places.length, 1, label(`Assembled and Build Plate must stay in place, but were at ${opened.places}`));
+
+    // a drag with everything set: each step swaps the model inside of the page that is open
+    const viewer = page.frameLocator("#demo-view");
+    await viewer.locator("#btnDims").evaluate((el) => el.click());
+    await viewer.locator("#btnCut").evaluate((el) => el.click());
+    if (vp.hasTouch) await page.locator(".stage .shield").waitFor({ state: "hidden" });
+    const frame = await page.locator("#demo-view").boundingBox();
+    const [x, y] = [Math.round(frame.x + frame.width / 2), Math.round(frame.y + frame.height / 2)];
+    if (vp.hasTouch) {
+      const cdp = await context.newCDPSession(page);
+      for (const [type, points] of [["touchStart", [{ x, y }]], ["touchMove", [{ x: x + 30, y: y + 12 }]], ["touchMove", [{ x: x + 60, y: y + 20 }]], ["touchEnd", []]]) {
+        await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+      }
+    } else {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 60, y + 20, { steps: 3 });
+      await page.mouse.up();
+    }
+    await page.waitForFunction(() => {
+      const { camera, link } = JSON.parse(document.getElementById("demo-view").contentWindow.fcadViewer.view());
+      return camera && link.includes("dims=on");
+    });
+    const before = await page.evaluate(() => {
+      const view = document.getElementById("demo-view"), { contentDocument, contentWindow } = view;
+      const canvas = contentDocument.getElementById("canvas");
+      window.kept = { page: contentDocument, canvas, gl: canvas.getContext("webgl") };
+      view.addEventListener("load", () => { window.viewerLoads = (window.viewerLoads || 0) + 1; });
+      // the downloads turn off at once, but a rebuild that is over soon must not make them blink
+      window.linkNotes = [];
+      const links = ["demo-3mf", "demo-get", "demo-open"].map((id) => document.getElementById(id));
+      let since = null;
+      const look = () => {
+        requestAnimationFrame(look);
+        const isOff = links.some((link) => link.getAttribute("aria-disabled") === "true");
+        if (!isOff) since = null;
+        else since ??= performance.now();
+        const faint = Math.min(...links.map((link) => Number(getComputedStyle(link).opacity)));
+        window.linkNotes.push({ isOff, for: since === null ? 0 : performance.now() - since, faint, linked: links.filter((link) => link.hasAttribute("href")).length });
+      };
+      look();
+      return { view: JSON.parse(contentWindow.fcadViewer.view()), pages: window.viewerPages, swaps: contentWindow.fcadViewer.swaps };
+    });
+    assert.ok(before.view.camera);
+    assert.match(before.view.link, /cut=.*dims=on/);
+    const hasWasm = existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"));
+    if (hasWasm) {
+      const width = page.locator('#demo-params input[data-param="width"]');
+      const slide = (value, isLast) => width.evaluate((el, [next, last]) => {
+        el.value = next;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        if (last) el.dispatchEvent(new Event("change", { bubbles: true }));
+      }, [value, isLast]);
+      for (const value of ["145", "150", "155", "160", "165", "170", "175"]) {
+        await slide(value, false);
+        await page.waitForTimeout(110);
+      }
+      await slide("180", true);
+      await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "ready");
+    } else {
+      const html = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "viewer.html"), "utf8")
+        .replaceAll('"assembledBounds":[-70.0,-50.0,0.0,70.0,50.0,40.0]', '"assembledBounds":[-90.0,-50.0,0.0,90.0,50.0,40.0]');
+      await page.evaluate((own) => {
+        const api = window.FERUSCAD_SHOWCASE;
+        api.setViewerHtml("drawer-organizer", own, api.getSelectionToken());
+      }, html);
+    }
+    await shown("drawer-organizer", "180 × 100 × 40 mm");
+    const kept = () => page.evaluate(async () => {
+      const { contentDocument, contentWindow } = document.getElementById("demo-view");
+      // the lines beside the part come with the next picture of it
+      await new Promise((done) => contentWindow.requestAnimationFrame(() => contentWindow.requestAnimationFrame(done)));
+      const canvas = contentDocument.getElementById("canvas");
+      return {
+        isSamePage: contentDocument === window.kept.page,
+        isSameCanvas: canvas === window.kept.canvas && canvas.getContext("webgl") === window.kept.gl && !window.kept.gl.isContextLost(),
+        loads: window.viewerLoads || 0,
+        pages: window.viewerPages,
+        view: JSON.parse(contentWindow.fcadViewer.view()),
+        measured: [...contentDocument.querySelectorAll("#measures text")].map((el) => el.textContent),
+      };
+    });
+    const same = { isSamePage: true, isSameCanvas: true, loads: 0, pages: before.pages, view: before.view };
+    assert.deepEqual(await kept(), { ...same, measured: ["W 180 mm", "D 100 mm", "H 40 mm"] }, label("a drag keeps the page, its canvas and the view"));
+    assert.ok(await page.evaluate(() => document.getElementById("demo-view").contentWindow.fcadViewer.swaps) > before.swaps);
+    assert.match(await page.getAttribute("#demo-open", "href"), /^blob:/, label("Full screen opens the edited model"));
+    const links = await page.evaluate(() => window.linkNotes);
+    if (hasWasm) assert.ok(links.some((own) => own.isOff), label("the downloads must turn off during a rebuild"));
+    assert.deepEqual(links.filter((own) => own.isOff && own.for < 240 && own.faint < 1), [], label("a short rebuild must not dim the downloads"));
+
+    if (hasWasm) await page.click("#playground-reset");
+    else await page.evaluate(() => { const api = window.FERUSCAD_SHOWCASE; api.restoreDefaults("drawer-organizer", api.getSelectionToken()); });
+    await shown("drawer-organizer", "140 × 100 × 40 mm");
+    assert.deepEqual(await kept(), { ...same, measured: ["W 140 mm", "D 100 mm", "H 40 mm"] }, label("Reset to example keeps the page, its canvas and the view"));
+    const edited = await notes();
+    assert.deepEqual([edited.slugs, edited.places], [[], opened.places], label("no slug and no jump during edits"));
+
+    // a wait that lasts does dim them, and an error does so at once
+    const faintness = (state) => page.evaluate(async (own) => {
+      const link = document.getElementById("demo-3mf"), status = document.getElementById("playground-status");
+      const [href, was] = [link.getAttribute("href"), status.dataset.state];
+      if (own) status.dataset.state = own;
+      link.dataset.pending = "true";
+      link.setAttribute("aria-disabled", "true");
+      const at = async (wait) => {
+        await new Promise((done) => setTimeout(done, wait));
+        return Number(getComputedStyle(link).opacity);
+      };
+      const seen = [await at(0), await at(600)];
+      delete link.dataset.pending;
+      link.removeAttribute("aria-disabled");
+      link.setAttribute("href", href);
+      status.dataset.state = was;
+      return seen;
+    }, state);
+    const [atOnce, later] = await faintness(null);
+    assert.ok(atOnce === 1 && later < 0.7, label(`a long rebuild dims the downloads after a while: ${atOnce}, ${later}`));
+    assert.ok((await faintness("error"))[0] < 0.7, label("an error dims the downloads at once"));
+
+    // the page of the viewer on its own, also from one model to the next
+    await page.goto(`${origin}/demos/plant-pot/viewer.html`);
+    await page.waitForFunction(() => document.getElementById("axesSvg").childElementCount > 0);
+    const alone = await notes();
+    await Promise.all([page.waitForURL("**/demos/battery-tray/viewer.html"), page.locator("#fcad-model-select").selectOption("battery-tray")]);
+    await page.waitForFunction(() => document.getElementById("axesSvg").childElementCount > 0);
+    const next = await notes();
+    assert.deepEqual([alone.slugs, next.slugs], [[], []], label("no slug may show in full screen"));
+    assert.deepEqual([alone.places.length, next.places], [1, alone.places], label("the controls stay in place in full screen"));
+
+    assert.deepEqual(errors, [], label(errors.join("; ")));
+    await context.close();
+    console.log(`PASS steady viewer ${vp.name}: edits stay in one page and canvas, no slug, no jump, no blink`);
+  };
+  await verifyViewerControls();
+  await Promise.all([VIEWPORTS[0], SHORT_IPHONE_VIEWPORTS[0]].map(verifyNoJank));
+
+  // A thumb on the viewer inside of a page, whose first press also has to work, and then on the whole screen
+  const verifyThumbs = async (vp) => {
+    const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.goto(`${origin}/`, { waitUntil: "load" });
+    await page.click("#d-phone-stand");
+    const viewer = page.frameLocator("#demo-view");
+    await until(page, () => document.getElementById("demo-view").contentDocument?.getElementById("overallDims")?.textContent === "76 × 118 × 96.4 mm");
+    await page.locator("#demo-view").evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const label = (what) => `${vp.name} (${vp.width}x${vp.height}): ${what}`;
+    const shield = page.locator(".stage .shield");
+    const cube = () => viewer.locator("#axesSvg").evaluate((el) => el.innerHTML);
+    const still = await cube();
+    // by its place on the screen, as a finger does it, whatever lies over it
+    const tapAt = async (selector) => {
+      const box = await viewer.locator(selector).boundingBox();
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    const linkHas = (text) => until(page, (want) => document.getElementById("demo-view").contentWindow.location.hash.includes(want), text)
+      .catch((err) => { throw new Error(label(`the link never had ${text}`), { cause: err }); });
+
+    assert.equal(await shield.isVisible(), true, label("a finger scrolls the page at first"));
+    await tapAt("#btnDims");
+    await linkHas("dims=on");
+    assert.equal(await shield.isVisible(), false, label("a pressed control opens the viewer"));
+    await tapAt("#btnDims");
+    await shield.evaluate((el) => { el.hidden = false; });
+    await tapAt("#btnTools");
+    await viewer.locator("#tools.open").waitFor();
+    assert.equal(await shield.isVisible(), false, label("the menu must not open below the shield"));
+    await assertTouchTargets(label("menu in the page"), viewer);
+    await tapAt("#btnCut");
+    await linkHas("cut=");
+    await assertTouchTargets(label("cut in the page"), viewer);
+    await tapAt('#cutAxes [data-axis="0"]');
+    await linkHas("x:");
+    assert.equal(await cube(), still, label("a press on a control must not turn the model"));
+    await tapAt("#btnTools");
+    await tapAt("#btnCut");
+    await tapAt('#axesSvg [data-look="top"] text');
+    await linkHas("view=top");
+    for (const id of ["demo-open", "demo-3mf", "demo-get"]) {
+      const box = await page.locator(`#${id}`).boundingBox();
+      assert.ok(box.height >= 43.9 && box.width >= 43.9, label(`#${id} is only ${box.width}x${box.height}`));
+    }
+
+    await page.goto(`${origin}/demos/phone-stand/viewer.html`);
+    await page.waitForFunction(() => document.getElementById("axesSvg").childElementCount > 0);
+    const whole = () => page.locator("#axesSvg").evaluate((el) => el.innerHTML);
+    const first = await whole();
+    const names = await assertTouchTargets(label("whole screen"), page);
+    for (const id of ["fcad-model-select", "btnAssembled", "btnPlate", "btnReset", "btnCut", "btnExplode", "btnMotion", "btnLegend", "btnDims", "axesSvg"]) {
+      assert.ok(names.includes(id), label(`${id} must be in sight on the whole screen`));
+    }
+    await page.locator("#btnExplode").tap();
+    assert.equal(await page.locator("#explodeVal").textContent(), "60%");
+    await page.locator("#btnCut").tap();
+    await assertTouchTargets(label("cut and exploded on the whole screen"), page);
+    assert.equal(await whole(), first, label("a press on a control must not turn the model"));
+
+    // the tools show the same viewer below their own title
+    if (existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"))) {
+      for (const tool of ["drill-guide", "organizer", "hose-adapter", "project-box"]) {
+        await page.goto(`${origin}/tools/${tool}/`, { waitUntil: "load" });
+        const own = page.frameLocator("#model-view");
+        await own.locator("#axesSvg > *").first().waitFor({ state: "attached" });
+        await page.locator("#model-view").evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await showTools(own);
+        await assertTouchTargets(label(tool), own);
+      }
+    }
+    assert.deepEqual(errors, [], label(errors.join("; ")));
+    await context.close();
+    console.log(`PASS ${label("44 px touch targets in the page, on the whole screen and in the tools")}`);
+  };
+  await Promise.all([...SHORT_IPHONE_VIEWPORTS, VIEWPORTS.find((vp) => vp.hasTouch)].map(verifyThumbs));
 
   const verifyFooterAndAgents = async () => {
     const expectedFooter = ["GitHub", "Tools", "Documentation", "AI agents", "License"];

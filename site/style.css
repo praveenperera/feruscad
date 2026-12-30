@@ -149,6 +149,10 @@ footer::before { top: 0; }
 .button.primary { color: var(--on-orange); background: var(--orange); border-color: transparent; }
 .button.primary:hover { background: var(--orange-hover); }
 .button[aria-disabled="true"], #demo-open[aria-disabled="true"] { opacity: .5; pointer-events: none; cursor: not-allowed; }
+/* most rebuilds end before these links dim, so they do not blink with every step of a slider. They are off from the start either way */
+.button[data-pending="true"], #demo-open[data-pending="true"] { animation: dim-late .42s linear; }
+body:has(#playground-status[data-state="error"]) :is(.button, #demo-open)[data-pending="true"] { animation: none; }
+@keyframes dim-late { 0%, 71% { opacity: 1; } }
 /* a press on an embedded 3D view has to reach the page to close the menu */
 body:has(.tools-menu[open]) iframe { pointer-events: none; }
 
@@ -785,13 +789,14 @@ footer nav { flex-wrap: wrap; font-size: var(--text-m); }
   .more-pills button { padding: var(--space-8) var(--space-4); font-size: var(--text-s); }
   .cad-list { grid-template-columns: minmax(0, 1fr); }
   .bench > .stage {
-    height: clamp(185px, 32vh, 250px);
-    height: clamp(185px, 32dvh, 250px);
+    height: clamp(240px, 42vh, 300px);
+    height: clamp(240px, 42dvh, 300px);
     border-top-left-radius: 0;
     border-top-right-radius: 0;
   }
-  .stage .shield { inset: 48px 0 0 0; }
+  .stage .shield { inset: 58px 0 0 0; }
   .shield span { bottom: 44px; padding: var(--space-4) var(--space-12); font-size: var(--text-s); opacity: .82; }
+  :is(.bench > .stage, .stage.gen-stage) .shield span { left: auto; right: var(--space-8); top: 0; bottom: auto; transform: none; opacity: 1; }
   .workbench-head {
     flex-direction: column; align-items: stretch; gap: 0; padding: 0;
   }
@@ -811,7 +816,7 @@ footer nav { flex-wrap: wrap; font-size: var(--text-m); }
   .params-grid,
   .params-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); gap: var(--space-16); }
   .param-bounds { margin-top: 0; }
-  .param-field { gap: .15rem; scroll-margin-top: 260px; }
+  .param-field { gap: .15rem; scroll-margin-top: 310px; }
   .param-range { --range-h: 48px; --thumb: 28px; min-height: 48px; margin: 0; }
   .ps-guide { padding: var(--space-16); }
   .ps-inline-link { min-height: 44px; display: inline-flex; align-items: center; }
@@ -819,6 +824,8 @@ footer nav { flex-wrap: wrap; font-size: var(--text-m); }
   #demo .actions { gap: var(--space-12) var(--space-16); }
   .tabs { gap: 0 var(--space-16); }
   #demo .actions a { font-size: var(--text-s); }
+  #demo .actions a { min-height: 44px; }
+  #demo .actions a:not(.button) { display: inline-flex; align-items: center; }
   .meta-card { padding: var(--space-16); }
   .guide-list > div { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
   .copy { min-width: 4.5rem; }

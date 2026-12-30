@@ -107,51 +107,41 @@
     const style = doc.createElement("style");
     style.id = "fcad-model-picker-style";
     style.textContent = `
-      .title-card.has-picker {
-        padding: 4px 8px;
-        align-items: center;
-      }
-      .title-card.has-picker #title {
-        display: none;
-      }
+      /* the page names its model by a slug until the picker takes its place */
+      .title-card:not(.has-picker) { visibility: hidden; }
+      .title-card { width: 206px; }
+      /* the longest name decides the width, so the controls beside it stay in place for every model */
+      .title-card.has-picker { width: auto; padding: 0; }
+      .title-card.has-picker #title { display: none; }
       .fcad-picker-wrap {
         position: relative;
-        display: inline-flex;
+        display: flex;
         align-items: center;
-        flex: 0 1 auto;
-        min-width: 0;
-        max-width: 100%;
-      }
-      .title-card.has-picker .dims {
-        flex: 0 0 auto;
+        width: 100%;
+        height: 100%;
       }
       .fcad-model-select {
         appearance: none;
         -webkit-appearance: none;
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        margin: 0;
+        padding: 0 30px 0 12px;
         border: 0;
-        border-radius: 6px;
+        border-radius: inherit;
         background: transparent;
         color: var(--text);
         font: 600 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         letter-spacing: -0.01em;
-        padding: 2px 24px 2px 4px;
-        margin: 0;
-        min-width: 0;
-        max-width: 230px;
-        width: auto;
         cursor: pointer;
         text-overflow: ellipsis;
         overflow: hidden;
         white-space: nowrap;
         touch-action: manipulation;
       }
-      .fcad-model-select:hover {
-        background: var(--surface-hover);
-      }
-      .fcad-model-select:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-      }
+      .fcad-picker-wrap { border-radius: calc(var(--radius) - 1px); }
+      .fcad-model-select:hover { background: var(--surface-hover); }
       .fcad-model-select option,
       .fcad-model-select optgroup {
         background: var(--surface-solid);
@@ -159,58 +149,19 @@
       }
       .fcad-picker-chevron {
         position: absolute;
-        right: 4px;
+        right: 10px;
         width: 13px;
         height: 13px;
         pointer-events: none;
         color: var(--text);
         opacity: 0.72;
-        flex: none;
       }
       @media (max-width: 639px) {
-        .title-card.has-picker {
-          padding: 3px 6px;
-        }
         .fcad-model-select {
           font-size: 16px;
-          line-height: 1.25;
-          padding: 3px 22px 3px 4px;
-          max-width: 100%;
+          padding: 0 22px 0 8px;
         }
-        .seg {
-          flex-wrap: nowrap;
-          padding: 2px;
-        }
-        .seg button {
-          padding: 3px 7px;
-          font-size: 11.5px;
-        }
-        .top-right button {
-          padding: 3px 5px;
-          font-size: 11px;
-        }
-      }
-      @media (min-width: 320px) and (max-width: 420px) and (max-height: 380px) {
-        .hud.top-left {
-          flex-direction: column;
-          align-items: flex-start;
-          right: 8px !important;
-        }
-        .hud.top-right { top: 40px; }
-        .controls .play input[type="range"] { flex-basis: 76px; }
-        .controls .play select { max-width: 94px; }
-      }
-      @media (max-height: 380px) {
-        .hud.top-left {
-          left: 8px;
-          gap: 5px;
-        }
-        .hud.top-right {
-          right: 8px;
-        }
-        .title-card.has-picker {
-          padding: 2px 6px;
-        }
+        .fcad-picker-chevron { right: 6px; }
       }
     `;
     doc.head.append(style);
@@ -286,25 +237,6 @@
       });
     }
 
-    const topLeft = doc.querySelector(".hud.top-left");
-    const topRight = doc.querySelector(".hud.top-right");
-    const syncTopBounds = () => {
-      if (!topLeft || !topRight) return;
-      const rightRect = topRight.getBoundingClientRect();
-      if (rightRect.width > 0) {
-        const pad = doc.documentElement.clientHeight <= 380 ? 14 : 20;
-        topLeft.style.right = `${Math.ceil(rightRect.width) + pad}px`;
-      }
-    };
-    syncTopBounds();
-    if (topRight && !topRight.dataset.fcadBoundsObserved) {
-      topRight.dataset.fcadBoundsObserved = "1";
-      if (typeof win.ResizeObserver === "function") {
-        new win.ResizeObserver(syncTopBounds).observe(topRight);
-      }
-      win.addEventListener("resize", syncTopBounds);
-    }
-
     return picker;
   }
 
@@ -317,22 +249,23 @@
     }
   }
 
-  function bootStandalone() {
-    if (isEmbeddedShowcase()) return;
+  /** The picker stands in the page before the first paint, so neither the slug nor a jump of the controls beside it ever shows */
+  function boot() {
     const slug = detectSlug(document, window);
     if (!slug) return;
-    const friendly = TITLE_BY_SLUG.get(slug);
-    if (friendly) {
-      document.title = `${friendly} · FerusCAD`;
+    // the main page takes over the picker of the viewer inside of it as soon as that has loaded
+    if (isEmbeddedShowcase()) {
+      mount(document, { groups: DEFAULT_GROUPS, currentSlug: slug });
+      return;
     }
+    document.title = `${TITLE_BY_SLUG.get(slug)} · FerusCAD`;
     mount(document, {
       groups: DEFAULT_GROUPS,
       currentSlug: slug,
       onSelect: (nextSlug) => {
         if (!isKnownSlug(nextSlug) || nextSlug === slug) return;
         publishSelection(nextSlug);
-        const nextUrl = resolveViewerUrl(document, window, nextSlug);
-        window.location.replace(nextUrl);
+        window.location.replace(resolveViewerUrl(document, window, nextSlug));
       },
     });
   }
@@ -348,9 +281,18 @@
     mount,
   };
 
-  if (document.getElementById("title") && document.querySelector(".hud.top-left .title-card")) {
-    bootStandalone();
-  } else if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", bootStandalone, { once: true });
+  const hasTitle = () => Boolean(document.getElementById("title")?.closest(".hud.top-left .title-card"));
+  if (hasTitle()) {
+    boot();
+  } else if (document.readyState === "loading" && !document.getElementById("demo-view") && detectSlug(document, window)) {
+    // this runs in the head, and an observer hears of the title before the browser can paint it
+    ensurePickerStyles(document);
+    const observer = new MutationObserver(() => {
+      if (!hasTitle()) return;
+      observer.disconnect();
+      boot();
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    document.addEventListener("DOMContentLoaded", () => observer.disconnect(), { once: true });
   }
 })();

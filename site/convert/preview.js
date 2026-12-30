@@ -56,6 +56,8 @@ function mesh(bytes, format) {
   return { points, paint };
 }
 
+const FIRST_TURN = -.65, FIRST_TILT = .5;
+
 function orbit(canvas, { points, paint }) {
   const low = [Infinity, Infinity, Infinity], high = low.map(v => -v);
   for (let i = 0; i < points.length; i++) {
@@ -66,6 +68,15 @@ function orbit(canvas, { points, paint }) {
   const center = low.map((v, i) => (v + high[i]) / 2);
   const diagonal = Math.hypot(...low.map((v, i) => high[i] - v));
   for (let i = 0; i < points.length; i++) points[i] = (points[i] - center[i % 3]) / diagonal;
+
+  // how far the parts go sideways and upward from the middle, as fit() shows them
+  const ca = Math.cos(FIRST_TURN), sa = Math.sin(FIRST_TURN), cb = Math.cos(FIRST_TILT), sb = Math.sin(FIRST_TILT);
+  let wide = 0, tall = 0;
+  for (let i = 0; i < points.length; i += 3) {
+    const x = points[i], y = points[i+1];
+    wide = Math.max(wide, Math.abs(x*ca - y*sa));
+    tall = Math.max(tall, Math.abs(points[i+2]*cb + (x*sa + y*ca)*sb));
+  }
 
   const context = canvas.getContext("2d");
   const face = new Float64Array(9);
@@ -82,7 +93,9 @@ function orbit(canvas, { points, paint }) {
     }
     image.data.fill(0);
     depth.fill(-Infinity);
-    const scale = .95 * Math.min(width, height) * zoom;
+    // the first angle fills the view, but no closer than what turning a long part around needs
+    const whole = Math.min(width, height);
+    const scale = zoom * Math.min(1.2 * whole, .45 * width / wide, .45 * height / tall);
     const ca = Math.cos(turn), sa = Math.sin(turn), cb = Math.cos(tilt), sb = Math.sin(tilt);
     for (let i = 0; i < points.length; i += 9) {
       for (let j = 0; j < 9; j += 3) {
@@ -177,8 +190,8 @@ export function preview(view, format, bytes, localUrl, previewFormat = format) {
     frame = requestAnimationFrame(() => render(x, y, zoom));
   }
   function fit() {
-    x = drawing ? 0 : -.65;
-    y = drawing ? 0 : .5;
+    x = drawing ? 0 : FIRST_TURN;
+    y = drawing ? 0 : FIRST_TILT;
     zoom = 1;
     draw();
   }

@@ -115,18 +115,24 @@ fn build() -> Result<Design> {
 generated script: the axes, moves and steps are stored as data.
 
 - Both the full export and `--viewer-only` show moving reference parts. All pieces of a split part move together
-- The controls below the part appear when there is something to play. Use them to choose the motion or the order, play and pause (or press Space), seek
-  with the slider, change the speed, and reset all parts
+- **Play** in the toolbar appears when there is something to play, and opens the controls below the part. Use them to choose the motion or the order,
+  play and pause (or press Space), seek with the slider, change the speed, and rewind all parts
 - A motion plays back and forth, and one that ends where it began loops. An assembly plays step by step and ends when all parts are in place
 - A model whose checks fail has no export, and therefore no viewer. The answer gives the drive position or the step at which parts collide
 
 Other controls help you inspect a mechanism:
 
-- **Reassemble** beside the **Explode** slider returns exploded parts to `0%` and rewinds any active motion or assembly track back to its assembled place
-- **Z up** switches to **Y up** for an object that hangs on a wall
+- The pill in the bottom left shows the overall width × depth × height in millimeters. It covers the parts that show, and in **Build Plate** those on that plate.
+  Press it to draw the three sizes beside the part
+- The cube in the bottom right shows which way X, Y and Z run. Press a face or a corner to look from there, or drag the cube to turn the part. With the keyboard, move to a
+  face and press Enter. **Reset view** (or `R`) frames all parts from the default corner
+- On a phone the tools are below the part. Where the page gives the part only a low frame, they are in the **Tools** menu in the top right
+- **Explode** moves the parts apart and opens a slider for how far. **Reassemble** beside the slider returns exploded parts to `0%` and rewinds any active motion or assembly track back to its assembled place
 - **Ghost** next to a part makes it a transparent shell with visible edges, so that you can see gears, slides and springs inside. **Only** hides all others
 - The page adapts to a frame of any size, such as an `<iframe>` in your own page. A same-origin host page can drive it with `postMessage({ type: "fcad:viewer", action })`, where `action` is `"assemble"`, `"explode"` (with optional `percent` clamped to `0..100`), `"play"`, `"pause"`, or `"rewind"`
 - The host page can also carry the view, including zoom, pan and orbit, from one viewer to the next. Read it from the old page with `iframe.contentWindow.fcadViewer.view()`, put that text in the `data-fcad-view` attribute of the `<iframe>`, and then load the new page. This also requires the same origin
+- To show a new version of the same model without loading a page, call `iframe.contentWindow.fcadViewer.updateHtml(html)` with the text of its `viewer.html`. The page takes the
+  model from the text, never its scripts, and keeps the camera, the mode, the cut and the other settings. It returns `false`, and changes nothing, if the text has no model that it can show
 
 ## A link to a view
 
@@ -135,9 +141,10 @@ The URL fragment describes what the page shows, and updates as you interact. All
 | Key | Example | What it does |
 |---|---|---|
 | `view` | `view=front`, `view=plate-2,top` | `assembled` or `plate-` with a number, and one of `iso`, `front`, `back`, `left`, `right`, `top` and `bottom` |
-| `up` | `up=y` | Which axis points up |
+| `up` | `up=y` | Which axis points up, such as `y` for an object that hangs on a wall |
 | `cut` | `cut=x:50%`, `cut=-z:30` | Use `%` or a signed axis for percent. An unsigned axis with a bare number gives a position in mm. A `-` keeps the lower side, and a `+` the upper one |
 | `explode` | `explode=40` | How far the parts are moved apart, in percent. Bare numbers from 0 to 1 are fractions |
+| `dims` | `dims=on` | Draws the overall sizes beside the part |
 | `track` | `track=1:25` | The number of the motion or order, and its playback position in percent |
 | `hide`, `ghost` | `hide=lid,base` | Part names separated by commas. A comma inside a name is `%2C` |
 

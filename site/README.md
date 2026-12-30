@@ -57,7 +57,7 @@ After **Back**, the main page also keeps the model you had picked in that tab, a
 On mobile the viewer stays above the controls until you scroll past the model.
 
 Zoom, pan and orbit stay while you change sliders, run code or return to the example. The build plate,
-the cross-section and the rest of the view stay too. **Reset** in the viewer or `R` frames the model again,
+the cross-section and the rest of the view stay too. **Reset view** in the viewer or `R` frames the model again,
 and so does a change of model.
 
 - **Customize** has sliders for numbers and buttons for choices. Battery size defaults to AA.
@@ -90,18 +90,29 @@ text alone does not load it.
 
 ### How the view stays through a rebuild
 
-Each rebuild opens a new viewer page. `app.js` reads the view of the old one with `window.fcadViewer.view()`
-and puts that text in `data-fcad-view` on the iframe. It reads it again at the moment the old page goes, so a
-**Reset** or a turn while the new page loads counts. The new page starts from the text, so its first frame already
+A rebuild does not load a page. `app.js` and the `viewer.js` of each tool pass the new `viewer.html` to
+`window.fcadViewer.updateHtml(html)` of the page that is open. That page swaps the parts, plates, sizes and motions in
+its own canvas, so nothing flashes and a drag goes on through the swap. **Reset to example** does the same with the page of the example.
+**Full screen** still opens the new page on its own.
+
+On a touch screen a shield over the iframe lets a finger scroll the page. The first press takes the shield away and goes
+on to `window.fcadViewer.tap(x, y)`, which presses the control at that place in the viewer, so no control needs two presses.
+
+The iframe loads a page only for another model, or when the open page has no `updateHtml` or returns `false`. Then `app.js`
+reads the view of the old page with `window.fcadViewer.view()` and puts that text in `data-fcad-view` on the iframe, again at the
+moment the old page goes. The new page starts from the text, so its first frame already
 has the right camera. A change of model removes the attribute.
 Treat the text as opaque: `crates/view/src/viewer/template.html` both writes and reads it.
 
+`demos/viewer-picker.js` runs in the head of each viewer page, so the model menu has its place before the first paint.
+The downloads turn off as soon as a change starts, but fade only when a rebuild takes longer than about 0.3 seconds.
+
 A new model may lack some of the view, such as the chosen build plate. The page then shows what it can and hands over
-the view that it was given, until somebody changes it. While the checks of a preview run, `app.js` asks with
-`view(true)`. A preview that lacks some of the view then always hands over the given one, so a refused model
+the view that it was given, until somebody changes it. While the checks of a preview run, `app.js` passes `true` as the
+second argument of `updateHtml`, or asks with `view(true)`. A preview that lacks some of the view then always hands over the given one, so a refused model
 cannot replace the view of the last checked model.
 
-Viewer pages from an older template have neither side of this and open with the default view. After a change
+Viewer pages from an older template have none of this and open with the default view. After a change
 of the template, rebuild `demos/*/viewer.html` and `demos/feruscad_model.wasm.gz` and deploy them together.
 
 ## Tools menu and gallery

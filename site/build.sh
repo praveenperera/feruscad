@@ -49,7 +49,7 @@ demo() {
     "$bin" export "$slug.fcad" --out out >/dev/null
   )
   cp "$work/$slug/check.txt" "$folder/check.txt"
-  sed 's#</body>#<script src="../viewer-picker.js" defer></script>\n</body>#' "$work/$slug/out/viewer.html" > "$folder/viewer.html"
+  sed 's#</head>#<script src="../viewer-picker.js"></script>\n</head>#' "$work/$slug/out/viewer.html" > "$folder/viewer.html"
   cp "$work/$slug/out/pictures/overview.png" "$folder/preview.png"
   cp "$work/$slug/out/$slug.3mf" "$folder/$slug.3mf"
 }

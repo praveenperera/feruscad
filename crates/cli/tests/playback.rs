@@ -199,7 +199,12 @@ fn a_preview_plays_what_the_model_asks_and_has_no_other_files() {
     );
     assert_has(
         &page,
-        &["id=\"btnUp\"", "Y up", "\"Ghost\"", "id=\"btnPlay\""],
+        &[
+            "id=\"axesSvg\"",
+            "id=\"overallDims\"",
+            "\"Ghost\"",
+            "id=\"btnPlay\"",
+        ],
     );
     assert!(!page.contains("100dvh"));
 

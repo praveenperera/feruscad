@@ -12,12 +12,23 @@
   --surface-solid: var(--fcad-surface-solid, #ffffff);
   --surface-hover: var(--fcad-surface-hover, rgba(15, 23, 42, 0.06));
   --border: var(--fcad-border, rgba(15, 23, 42, 0.12));
+  --track: var(--fcad-track, rgba(15, 23, 42, 0.22));
   --text: var(--fcad-text, #111827);
   --muted: var(--fcad-muted, #5b6472);
-  --accent: var(--fcad-accent, #2563eb);
+  --accent: var(--fcad-accent, #c44614);
   --accent-fg: var(--fcad-accent-fg, #ffffff);
+  --cube-high: #ffffff;
+  --cube-mid: #e9edf3;
+  --cube-low: #dde3eb;
+  --cube-line: #9aa5b4;
+  --axis-x: #c92a2a;
+  --axis-y: #1f7a35;
+  --axis-z: #1d5fd1;
   --shadow: 0 4px 18px rgba(15, 23, 42, 0.09);
   --radius: 10px;
+  --inset: 12px;
+  --bar: 38px;
+  --cube: 96px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -26,10 +37,18 @@
     --surface-solid: var(--fcad-surface-solid, #181d25);
     --surface-hover: var(--fcad-surface-hover, rgba(255, 255, 255, 0.08));
     --border: var(--fcad-border, rgba(255, 255, 255, 0.12));
+    --track: var(--fcad-track, rgba(255, 255, 255, 0.24));
     --text: var(--fcad-text, #eef2f6);
-    --muted: var(--fcad-muted, #9aa4b2);
-    --accent: var(--fcad-accent, #3b82f6);
-    --accent-fg: var(--fcad-accent-fg, #ffffff);
+    --muted: var(--fcad-muted, #a3adba);
+    --accent: var(--fcad-accent, #e8642c);
+    --accent-fg: var(--fcad-accent-fg, #14171c);
+    --cube-high: #46505f;
+    --cube-mid: #333c49;
+    --cube-low: #29313c;
+    --cube-line: #77849a;
+    --axis-x: #ff6b61;
+    --axis-y: #4fc26a;
+    --axis-z: #6ea8ff;
     --shadow: 0 6px 22px rgba(0, 0, 0, 0.38);
   }
 }
@@ -42,16 +61,14 @@ html, body {
   font-size: 13px; line-height: 1.35;
   -webkit-font-smoothing: antialiased;
 }
-#app { position: relative; width: 100%; height: 100%; overflow: hidden; touch-action: none; --controls: 48px; }
+#app { position: relative; width: 100%; height: 100%; overflow: hidden; touch-action: none; --above: 62px; --lift: 0px; }
 #canvas {
   display: block; width: 100%; height: 100%;
   touch-action: none; user-select: none; -webkit-user-select: none;
   cursor: grab;
 }
 #canvas:active { cursor: grabbing; }
-.hud {
-  position: absolute; z-index: 10; pointer-events: none;
-}
+.hud { pointer-events: none; }
 .panel {
   pointer-events: auto;
   background: var(--surface);
@@ -61,45 +78,38 @@ html, body {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
-.top-left {
-  top: 12px; left: 12px; right: 120px;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+.toolbar {
+  position: absolute; z-index: 22; top: var(--inset); left: var(--inset); right: var(--inset);
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px;
 }
-.title-card {
-  padding: 7px 11px; display: flex; align-items: baseline; gap: 8px;
-  max-width: 100%;
-}
+.top-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.title-card { display: flex; align-items: center; height: var(--bar); padding: 0 12px; min-width: 0; max-width: 100%; }
 .title-card h1 {
   font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
 }
-.dims {
-  font-size: 11.5px; color: var(--muted); white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
 .seg {
-  display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 3px; gap: 2px;
+  display: inline-flex; align-items: center; min-height: var(--bar); max-width: 100%; padding: 3px; gap: 2px;
 }
+#plateBar { flex-wrap: wrap; }
+.top-right { max-width: 100%; }
+.menu, .list-close { display: none; }
 button {
   appearance: none; border: none; background: transparent; color: var(--text);
   font: inherit; font-weight: 500; cursor: pointer;
-  padding: 5px 10px; border-radius: 7px;
+  height: calc(var(--bar) - 8px); padding: 0 10px; border-radius: 7px;
   transition: background 0.12s, color 0.12s;
-  white-space: nowrap;
+  white-space: nowrap; touch-action: manipulation;
 }
 button:hover { background: var(--surface-hover); }
 button.active { background: var(--accent); color: var(--accent-fg); }
 button:disabled { opacity: 0.4; cursor: default; }
 button:disabled:hover { background: transparent; }
-.top-right {
-  top: 12px; right: 12px; z-index: 22;
-  display: flex; gap: 6px; align-items: center;
-}
-.top-right .panel { padding: 3px; display: flex; gap: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .legend {
-  position: absolute; top: 56px; right: 12px; z-index: 20;
-  width: 262px; max-width: calc(100% - 24px);
-  max-height: calc(100% - 56px - var(--controls) - 32px);
+  position: absolute; top: calc(var(--above) + 8px); right: var(--inset); z-index: 20;
+  width: 280px; max-width: calc(100% - 2 * var(--inset));
+  max-height: calc(100% - var(--above) - 8px - var(--cube) - 2 * var(--inset));
   display: flex; flex-direction: column;
   overflow: hidden;
 }
@@ -107,12 +117,10 @@ button:disabled:hover { background: transparent; }
 .legend-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 8px 10px; border-bottom: 1px solid var(--border);
-  font-size: 11.5px; font-weight: 600; color: var(--muted);
-  text-transform: uppercase; letter-spacing: 0.04em;
+  font-size: 12px; font-weight: 600; color: var(--muted);
 }
 .legend-head button {
-  padding: 2px 7px; font-size: 11px; text-transform: none; letter-spacing: 0;
-  color: var(--accent);
+  height: 22px; padding: 0 7px; font-size: 11px; color: var(--accent);
 }
 .legend-list { overflow-y: auto; padding: 4px; touch-action: pan-y; overscroll-behavior: contain; }
 .part-row {
@@ -134,10 +142,10 @@ button:disabled:hover { background: transparent; }
 .legend-section {
   display: flex; align-items: center; justify-content: space-between;
   margin-top: 4px; padding: 7px 4px 5px 8px; border-top: 1px solid var(--border);
-  font-size: 11.5px; font-weight: 600; color: var(--muted);
+  font-size: 12px; font-weight: 600; color: var(--muted);
 }
 .legend-section button {
-  padding: 2px 7px; font-size: 11px; color: var(--accent);
+  height: 22px; padding: 0 7px; font-size: 11px; color: var(--accent);
 }
 .role-badge {
   flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
@@ -149,73 +157,116 @@ button:disabled:hover { background: transparent; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .part-dims {
-  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .part-solo {
-  padding: 2px 6px; font-size: 10.5px; color: var(--muted); border-radius: 5px;
+  height: 24px; padding: 0 6px; font-size: 11px; color: var(--muted); border-radius: 5px;
   flex: 0 0 auto;
 }
 .part-solo:hover { color: var(--text); }
+.part-solo.active { color: var(--accent-fg); }
 .part-row.ghost .swatch { opacity: 0.45; border-style: dashed; border-color: var(--muted); }
+/* the overall size stays in the corner, and what a tool needs goes beside it, or above it where the frame is narrow */
 .bottom {
-  bottom: 12px; left: 12px; right: 12px;
-  display: flex; justify-content: center;
+  position: absolute; z-index: 10; bottom: var(--inset); left: var(--inset);
+  right: calc(var(--cube) + 2 * var(--inset));
+  display: flex; flex-wrap: wrap-reverse; align-items: flex-end; gap: 8px;
 }
+.dims-pill {
+  display: inline-flex; align-items: center; gap: 8px; height: var(--bar); max-width: 100%;
+  padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.dims-pill:hover { background: var(--surface-solid); }
+.dims-pill:disabled { opacity: 1; }
+.dims-pill svg { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.dims-pill.active { background: var(--surface); color: var(--text); border-color: var(--accent); }
+.dims-pill.active svg { color: var(--accent); }
+.dims-note { font-weight: 450; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.dims-note:empty { display: none; }
 .controls {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-  gap: 8px 14px; padding: 7px 12px; max-width: 100%;
+  display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  min-height: var(--bar); padding: 3px 10px 3px 12px; max-width: 100%;
 }
-.ctrl-group {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-  gap: 6px 7px; max-width: 100%;
-}
-.ctrl-label {
-  font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap;
-}
+.ctrl-group { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; max-width: 100%; }
+.ctrl-label { font-size: 12.5px; font-weight: 500; color: var(--muted); white-space: nowrap; }
 .ctrl-val {
-  font-size: 11.5px; color: var(--muted); min-width: 52px; text-align: right;
+  font-size: 12px; color: var(--muted); min-width: 60px;
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 input[type="range"] {
   -webkit-appearance: none; appearance: none;
-  width: 116px; height: 22px; background: transparent; cursor: pointer;
+  flex: 1 1 116px; width: 116px; min-width: 72px; max-width: 220px; height: 28px; background: transparent; cursor: pointer;
 }
 input[type="range"]::-webkit-slider-runnable-track {
-  height: 4px; border-radius: 2px; background: var(--border);
+  height: 4px; border-radius: 2px; background: var(--track);
 }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none;
-  width: 15px; height: 15px; border-radius: 50%;
+  width: 16px; height: 16px; border-radius: 50%;
   background: var(--accent); border: 2px solid var(--surface-solid);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
-  margin-top: -5.5px;
+  margin-top: -6px;
 }
 input[type="range"]::-moz-range-track {
-  height: 4px; border-radius: 2px; background: var(--border);
+  height: 4px; border-radius: 2px; background: var(--track);
 }
 input[type="range"]::-moz-range-thumb {
-  width: 15px; height: 15px; border-radius: 50%;
+  width: 16px; height: 16px; border-radius: 50%;
   background: var(--accent); border: 2px solid var(--surface-solid);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
 #explodeVal { min-width: 34px; }
-.play { flex-basis: 100%; }
-.play input[type="range"] { flex: 1 1 140px; width: auto; min-width: 90px; max-width: 420px; }
-.play .ctrl-val { min-width: 74px; text-align: left; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
-.play button { min-width: 48px; }
-#btnAssemble { border: 1px solid transparent; }
-#btnAssemble:not(:disabled) { border-color: var(--border); }
+.play .ctrl-val { min-width: 74px; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+#btnPlay { min-width: 56px; }
 select {
   font: inherit; font-weight: 500; color: var(--text); background: var(--surface-solid);
-  border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px; max-width: 210px;
+  border: 1px solid var(--border); border-radius: 7px; height: calc(var(--bar) - 10px); padding: 0 6px; max-width: 170px;
 }
 .axis-pills { display: inline-flex; gap: 2px; }
-.axis-pills button { padding: 3px 7px; font-size: 11.5px; }
-.sep { width: 1px; height: 18px; background: var(--border); }
-.axes-badge {
-  position: absolute; bottom: calc(var(--controls) + 24px); left: 12px; z-index: 9;
-  pointer-events: none; width: 52px; height: 52px;
+.axis-pills button { min-width: 30px; }
+/* the view cube, which also shows how X, Y and Z run */
+.cube {
+  position: absolute; z-index: 12; right: var(--inset); bottom: var(--inset);
+  width: var(--cube); height: var(--cube); overflow: visible;
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
 }
+.cube [data-look], .cube [data-corner] { cursor: pointer; }
+.cube path { stroke: var(--cube-line); stroke-width: 1.2; stroke-linejoin: round; transition: fill 0.12s; }
+.cube .high path { fill: var(--cube-high); }
+.cube .mid path { fill: var(--cube-mid); }
+.cube .low path { fill: var(--cube-low); }
+.cube text { fill: var(--text); font-size: 14px; font-weight: 600; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.cube .axis { stroke-width: 3; stroke-linecap: round; pointer-events: none; }
+.cube .axis-name { font-size: 13px; font-weight: 700; }
+.cube .x { stroke: var(--axis-x); } .cube .y { stroke: var(--axis-y); } .cube .z { stroke: var(--axis-z); }
+.cube .axis-name.x { fill: var(--axis-x); stroke: none; }
+.cube .axis-name.y { fill: var(--axis-y); stroke: none; }
+.cube .axis-name.z { fill: var(--axis-z); stroke: none; }
+.cube circle { fill: transparent; }
+.cube .turn path { fill: var(--muted); stroke: none; }
+.cube .turn rect { fill: transparent; }
+.cube [data-look]:focus { outline: none; }
+.cube [data-look]:focus-visible path { stroke: var(--accent); stroke-width: 3; }
+@media (hover: hover) {
+  .cube [data-look]:hover path, .cube circle:hover { fill: var(--accent); }
+  .cube [data-look]:hover text { fill: var(--accent-fg); }
+}
+/* lines and numbers of the overall size, over the picture */
+.measures { position: absolute; inset: 0; z-index: 8; width: 100%; height: 100%; pointer-events: none; }
+.measures path { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linecap: round; }
+.measures .reach { stroke-width: 1; opacity: 0.5; }
+.measures text {
+  fill: var(--text); stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; paint-order: stroke;
+  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; text-anchor: middle; dominant-baseline: central;
+}
+.hint {
+  position: absolute; z-index: 7; right: calc(var(--cube) + 3 * var(--inset)); bottom: var(--inset);
+  height: var(--bar); display: flex; align-items: center;
+  pointer-events: none; font-size: 12px; color: var(--muted);
+}
+.bottom:has(.controls:not([style*="none"])) ~ .hint { display: none; }
+@media (max-width: 759px), (max-height: 380px), (pointer: coarse) { .hint { display: none; } }
 .fallback {
   position: absolute; inset: 0; z-index: 30;
   display: none; align-items: center; justify-content: center;
@@ -231,66 +282,124 @@ select {
 .fallback-card p { color: var(--muted); margin-bottom: 12px; }
 .fallback-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .fallback-list li { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
-.hint {
-  position: absolute; bottom: calc(var(--controls) + 18px); right: 12px; z-index: 8;
-  pointer-events: none; font-size: 11px; color: var(--muted);
-  opacity: 0.72;
-}
 @media (max-width: 639px) {
-  .top-left { right: 138px; }
-  .title-card h1 { max-width: 140px; }
-  .dims { display: none; }
-  .hint { display: none; }
-  .legend {
-    top: 54px;
-    background: var(--surface-solid);
-  }
-  input[type="range"] { width: 88px; }
-  .controls { gap: 5px 8px; padding: 6px 8px; }
-  .controls button { padding: 4px 7px; font-size: 12px; }
-  .controls select { max-width: 132px; font-size: 12px; padding: 3px 5px; }
-  .play button { min-width: auto; }
-  .play input[type="range"] { flex: 1 1 80px; min-width: 64px; }
-  .play .ctrl-val { min-width: 52px; max-width: 110px; }
-  .sep { display: none !important; }
+  :root { --inset: 8px; --cube: 88px; }
+  .toolbar { gap: 6px; }
+  .legend { background: var(--surface-solid); }
 }
 /* a page that shows this in a low frame still needs to see the part */
-@media (max-height: 380px) {
-  .hint, .axes-badge { display: none; }
+@media (max-height: 380px) and (min-width: 480px) and (pointer: fine) {
+  :root { --inset: 8px; --bar: 32px; --cube: 68px; }
+  .toolbar, .bottom { gap: 4px; }
+  .toolbar button { padding: 0 7px; font-size: 12px; }
+  .dims-pill { padding: 0 9px; gap: 6px; font-size: 12px; }
+  .measures text { font-size: 12px; }
+}
+/* a finger needs 44 px for everything it presses */
+@media (max-width: 479px), (pointer: coarse) {
+  :root { --bar: 48px; --cube: 112px; }
+  .toolbar, .bottom { gap: 6px; }
+  .seg { padding: 1px; }
+  .bottom .panel { box-shadow: none; }
+  button, .legend-head button, .legend-section button, .part-solo { height: 44px; min-width: 44px; padding: 0 10px; font-size: 14.5px; border-radius: 8px; }
+  /* what shows is a little smaller than what a finger can press */
+  .seg button, .controls button, .part-solo { border: 3px solid transparent; border-radius: 10px; background-clip: padding-box; padding: 0 7px; }
+  .dims-pill { display: inline-grid; grid-template-columns: auto auto; align-content: center; justify-items: start; gap: 0 8px; font-size: 15px; line-height: 1.2; text-align: left; white-space: normal; }
+  .dims-pill svg { grid-row: 1 / span 2; width: 18px; height: 18px; }
+  .dims-note { grid-column: 2; font-size: 12.5px; }
+  .controls { padding: 1px 6px; }
+  .ctrl-group { gap: 2px; }
+  .ctrl-label { padding: 0 4px; font-size: 14px; }
+  .ctrl-val { min-width: 62px; padding: 0 2px; font-size: 13px; }
+  .axis-pills { gap: 0; }
+  .axis-pills button { min-width: 44px; padding: 0; }
+  select { height: 44px; font-size: 16px; }
+  input[type="range"] { flex: 1 1 52px; width: 52px; min-width: 52px; height: 44px; }
+  input[type="range"]::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -10px; }
+  input[type="range"]::-moz-range-thumb { width: 24px; height: 24px; }
+  .legend { width: 330px; }
+  .legend-head { padding: 0 4px 0 12px; min-height: 45px; font-size: 14px; }
+  .part-row { min-height: 48px; padding: 2px 4px 2px 8px; }
+  .part-name { font-size: 15px; }
+  .part-dims { font-size: 12.5px; }
+  .part-solo { font-size: 13.5px; background-color: var(--surface-hover); }
+}
+@media (pointer: coarse) { .cube circle { pointer-events: none; } }
+/* a phone held upright: the name and the modes above the part, and all that a thumb reaches for below it */
+@media (max-width: 479px) and (min-height: 481px) {
+  .top-left, .title-card, #modeBar { flex: 1 1 100%; }
+  .title-card h1 { max-width: none; }
+  #modeBar button, .top-right button { flex: 1 1 auto; }
+  .top-right { flex: 1 1 100%; flex-wrap: wrap; order: -2; }
+  .top-right button { padding: 0 1px; font-size: 14px; }
+  .bottom { right: var(--inset); }
+  .controls { flex: 1 1 100%; order: -1; }
+  .play select { flex: 1 1 60px; min-width: 0; }
+  .play input[type="range"] { order: 1; flex-basis: 60%; max-width: none; }
+  .play .ctrl-val { order: 2; }
+  .legend { max-height: 36%; }
+  .cube { bottom: calc(var(--inset) + var(--lift)); }
+  .dims-pill { max-width: calc(100% - var(--cube) - 8px); }
+}
+/* a low frame has room for one row above the part and one below it, so the tools wait in a menu */
+@media (max-height: 480px) and (max-width: 479px), (max-height: 480px) and (pointer: coarse) {
+  :root { --inset: 8px; --cube: 88px; }
+  .toolbar { flex-wrap: nowrap; }
+  .top-left { flex: 1 1 0; flex-wrap: nowrap; }
+  .top-left:has(#plateBar:not([style*="none"])) { flex-wrap: wrap; }
+  .title-card { flex: 1 1 0; }
+  .menu { display: block; flex: none; }
+  .top-right {
+    position: absolute; top: calc(100% + 6px); right: 0; width: 300px;
+    display: none; grid-template-columns: 1fr 1fr; gap: 0; padding: 4px; background: var(--surface-solid);
+  }
+  .top-right.open { display: grid; }
+  .top-right button { padding: 0 3px; background-color: var(--surface-hover); }
+  .top-right button.active { background-color: var(--accent); }
+  .top-right #modeBar { grid-column: 1 / -1; padding: 0; gap: 0; border: none; box-shadow: none; background: none; }
+  #modeBar button { flex: 1 1 0; }
+  .bottom { right: var(--inset); }
   .controls {
-    flex-wrap: nowrap; justify-content: flex-start; gap: 4px 8px; padding: 4px 8px;
+    flex: 1 1 100%; order: -1; flex-direction: row; justify-content: flex-start; gap: 10px;
     overflow-x: auto; scrollbar-width: none; touch-action: pan-x; overscroll-behavior-x: contain;
   }
-  .controls .ctrl-group { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-start; max-width: none; }
-  .play input[type="range"] { flex: 0 0 120px; }
-  .bottom { bottom: 6px; }
-  .top-left, .top-right { top: 6px; }
+  .ctrl-group { flex: 1 0 auto; flex-wrap: nowrap; max-width: none; }
+  .play select { max-width: 92px; }
+  .cube { bottom: calc(var(--inset) + var(--lift)); }
+  .dims-pill { max-width: calc(100% - var(--cube) - 8px); padding: 0 10px; font-size: 14px; }
+  .legend { max-height: calc(100% - var(--above) - 8px - var(--inset)); }
+  .legend-head .list-close { display: block; }
 }
 </style>
+<script src="../viewer-picker.js"></script>
 </head>
 <body>
 <div id="app">
   <canvas id="canvas" aria-label="Interactive 3D CAD viewer"></canvas>
-  <svg id="axesSvg" class="axes-badge" viewBox="-26 -26 52 52" aria-hidden="true"></svg>
+  <svg id="measures" class="measures" aria-hidden="true" style="display:none"></svg>
 
-  <div class="hud top-left">
-    <div class="panel title-card">
-      <h1 id="title">planetary-gearbox</h1>
-      <span id="overallDims" class="dims"></span>
+  <div id="toolbar" class="hud toolbar">
+    <div class="hud top-left">
+      <div class="panel title-card">
+        <h1 id="title">planetary-gearbox</h1>
+      </div>
+      <div id="modeBar" class="panel seg" style="display:none">
+        <button id="btnAssembled" class="active" type="button">Assembled</button>
+        <button id="btnPlate" type="button">Build Plate</button>
+      </div>
+      <div id="plateBar" class="panel seg" style="display:none"></div>
     </div>
-    <div id="modeBar" class="panel seg" style="display:none">
-      <button id="btnAssembled" class="active" type="button">Assembled</button>
-      <button id="btnPlate" type="button">Build Plate</button>
-    </div>
-    <div id="plateBar" class="panel seg" style="display:none"></div>
-  </div>
 
-  <div class="hud top-right">
-    <div class="panel">
-      <button id="btnUp" type="button" aria-label="Which axis points up" title="Which axis points up: Z for a part on the bed, Y for one on a wall">Z up</button>
-      <button id="btnReset" type="button" title="Reset view (R)">Reset</button>
+    <div class="hud menu panel seg">
+      <button id="btnTools" type="button" aria-expanded="false" aria-controls="tools">Tools</button>
+    </div>
+    <div id="tools" class="hud top-right panel seg">
+      <button id="btnReset" type="button" title="Reset view (R)">Reset view</button>
+      <button id="btnCut" type="button" title="Cut the model open">Cross-section</button>
+      <button id="btnExplode" type="button" title="Move the parts apart" style="display:none">Explode</button>
+      <button id="btnMotion" type="button" title="Play how the parts move or go together (Space)" style="display:none">Play</button>
       <button id="btnHardware" type="button" title="Hide or show reference hardware, which is not printed (H)" style="display:none">Hardware</button>
-      <button id="btnLegend" type="button" title="Toggle parts list">Parts</button>
+      <button id="btnLegend" type="button" title="Show or hide the parts list" style="display:none">Parts</button>
     </div>
   </div>
 
@@ -298,19 +407,24 @@ select {
     <div class="legend-head">
       <span id="legendTitle">Parts</span>
       <button id="btnShowAll" type="button" style="display:none">Show all</button>
+      <button id="btnListClose" class="list-close" type="button">Close</button>
     </div>
     <div id="legendList" class="legend-list"></div>
   </aside>
 
-  <div class="hud bottom">
-    <div id="controls" class="panel controls">
+  <div id="bottom" class="hud bottom">
+    <button id="btnDims" type="button" class="panel dims-pill" aria-pressed="false">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3v10M14.5 3v10M4 8h8M6 5.5 3.5 8 6 10.5M10 5.5 12.5 8 10 10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="overallDims"></span><span id="dimsNote" class="dims-note"></span>
+    </button>
+    <div id="controls" class="panel controls" style="display:none">
       <div id="playGroup" class="ctrl-group play" style="display:none">
         <select id="trackSelect" aria-label="What to play"></select>
         <button id="btnPlay" type="button" title="Play or pause (Space)">Play</button>
         <input id="playRange" type="range" min="0" max="1000" value="0" aria-label="Playback position">
         <span id="playVal" class="ctrl-val"></span>
         <button id="btnSpeed" type="button" aria-label="Playback speed" title="Playback speed">1×</button>
-        <button id="btnRewind" type="button" aria-label="Reset playback" title="Back to the assembled place">Reset</button>
+        <button id="btnRewind" type="button" title="Back to the assembled place">Rewind</button>
       </div>
       <div id="explodeGroup" class="ctrl-group" style="display:none">
         <span class="ctrl-label">Explode</span>
@@ -318,22 +432,22 @@ select {
         <span id="explodeVal" class="ctrl-val">0%</span>
         <button id="btnAssemble" type="button" aria-label="Reassemble all parts" title="Return all parts to their assembled positions" disabled>Reassemble</button>
       </div>
-      <div id="ctrlSep" class="sep" style="display:none"></div>
-      <div class="ctrl-group">
-        <button id="btnCut" type="button">Cross-section</button>
-        <div id="cutAxes" class="axis-pills" style="display:none">
+      <div id="cutGroup" class="ctrl-group" style="display:none">
+        <div id="cutAxes" class="axis-pills" role="group" aria-label="Cross-section axis">
           <button data-axis="0" type="button">X</button>
           <button data-axis="1" class="active" type="button">Y</button>
           <button data-axis="2" type="button">Z</button>
-          <button id="btnFlip" type="button" title="Flip cut side">Flip</button>
         </div>
-        <input id="cutRange" type="range" min="0" max="1000" value="500" style="display:none" aria-label="Cross-section plane position">
-        <span id="cutVal" class="ctrl-val" style="display:none"></span>
+        <button id="btnFlip" type="button" title="Show the other side of the cut">Flip</button>
+        <input id="cutRange" type="range" min="0" max="1000" value="500" aria-label="Cross-section plane position">
+        <span id="cutVal" class="ctrl-val"></span>
       </div>
     </div>
   </div>
 
-  <div class="hint">Drag to orbit · Scroll / pinch to zoom · Right-drag / 2-finger to pan</div>
+  <div class="hint">Drag to turn · Scroll to zoom · Right-drag to pan</div>
+
+  <svg id="axesSvg" class="cube" viewBox="-56 -56 112 112" role="group" aria-label="View direction"></svg>
 
   <div id="fallback" class="fallback" role="alert">
     <div class="fallback-card">
@@ -431,6 +545,8 @@ select {
           }
         } else if (key === "up") {
           if (text === "y" || text === "z") out.up = text;
+        } else if (key === "dims") {
+          if (text === "on") out.dims = true;
         } else if (key === "track") {
           var track = /^(\d+)(?::(.+))?$/.exec(decoded(text));
           var at = track && track[2] !== undefined ? numberOf(track[2]) : 0;
@@ -459,6 +575,7 @@ select {
         out.push("cut=" + (own.cut.keeps || "") + AXES[own.cut.axis] + ":" + position);
       }
       if (own.explode > 0) out.push("explode=" + short(own.explode) + "%");
+      if (own.dims) out.push("dims=on");
       if (own.track) out.push("track=" + own.track.number + ":" + short(own.track.percent));
       ["hide", "ghost"].forEach(function (key) {
         if (own[key] && own[key].length) out.push(key + "=" + own[key].map(encodeURIComponent).join(","));
@@ -668,6 +785,102 @@ select {
       return up === "y" ? [v[0], v[2], -v[1]] : v;
     }
 
+    // ---- the camera and the box that it looks at
+
+    // which way is right, up and back toward the eye. Yaw and pitch are in radians
+    function basisOf(yaw, pitch, up) {
+      var cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw);
+      return {
+        right: oriented([cy, sy, 0], up),
+        up: oriented([-sp * sy, sp * cy, cp], up),
+        back: oriented([cp * sy, -cp * cy, sp], up)
+      };
+    }
+
+    function dot(a, b) {
+      return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    function cornersOf(b) {
+      return [0, 1, 2, 3, 4, 5, 6, 7].map(function (corner) {
+        return [b[corner & 1 ? 3 : 0], b[corner & 2 ? 4 : 1], b[corner & 4 ? 5 : 2]];
+      });
+    }
+
+    function joined(boxes) {
+      var out = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      boxes.forEach(function (b) {
+        for (var i = 0; i < 3; i++) {
+          out[i] = Math.min(out[i], b[i]);
+          out[i + 3] = Math.max(out[i + 3], b[i + 3]);
+        }
+      });
+      return out;
+    }
+
+    // the nearest place from which a box fits a view of these half widths, as tangents, with equal room on both sides
+    function fitBox(b, basis, tanX, tanY, leastDist) {
+      var middle = [0, 1, 2].map(function (i) { return (b[i] + b[i + 3]) / 2; });
+      var corners = cornersOf(b).map(function (p) {
+        var own = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
+        return [dot(own, basis.right), dot(own, basis.up), dot(own, basis.back)];
+      });
+      function most(reachOf) { return Math.max.apply(null, corners.map(reachOf)); }
+      function distFor(axis, tan) {
+        return (most(function (p) { return p[axis] + tan * p[2]; }) + most(function (p) { return -p[axis] + tan * p[2]; })) / (2 * tan);
+      }
+      var dist = Math.max(distFor(0, tanX), distFor(1, tanY), leastDist || 0);
+      // how far aside the camera sees as much on one side as on the other
+      function middleOf(axis) {
+        var low = -most(function (p) { return -p[axis]; }), high = most(function (p) { return p[axis]; });
+        for (var i = 0; i < 40; i++) {
+          var at = (low + high) / 2;
+          var over = most(function (p) { return (p[axis] - at) / (dist - p[2]); }) - most(function (p) { return (at - p[axis]) / (dist - p[2]); });
+          if (over > 0) low = at; else high = at;
+        }
+        return (low + high) / 2;
+      }
+      var x = middleOf(0), y = middleOf(1);
+      return {
+        target: middle.map(function (own, i) { return own + basis.right[i] * x + basis.up[i] * y; }),
+        dist: dist
+      };
+    }
+
+    // a box as somebody has it who sees Z up: width along X, depth, and height
+    function standing(b, up) {
+      return up === "y" ? [b[0], -b[5], b[1], b[3], -b[2], b[4]] : b;
+    }
+
+    function sizeOf(b) {
+      return [b[3] - b[0], b[4] - b[1], b[5] - b[2]];
+    }
+
+    // the turn from one angle to another, the short way around
+    function turnTo(from, to) {
+      var full = 2 * Math.PI;
+      return to - from - full * Math.round((to - from) / full);
+    }
+
+    // ---- the model inside of another page of this viewer, or null if that page has none that this one can show
+
+    function cutOut(text, start, end) {
+      var from = text.indexOf(start);
+      if (from < 0) return null;
+      from += start.length;
+      var to = text.indexOf(end, from);
+      return to < 0 ? null : text.slice(from, to);
+    }
+
+    function readPage(html) {
+      var data = cutOut(html, "\n  var DATA = ", ";\n"), bin = cutOut(html, "\n  var BIN_B64 = \"", "\";\n");
+      if (data === null || bin === null) return null;
+      try { data = JSON.parse(data); } catch (e) { return null; }
+      var isWhole = data && Array.isArray(data.parts) && data.parts.length > 0 && Array.isArray(data.plates) &&
+        Array.isArray(data.tracks) && Array.isArray(data.assembledBounds);
+      return isWhole ? { data: data, bin: bin } : null;
+    }
+
     // the edges of triangles that only one of them has, two corners for each. Corners along a crease are there twice, so these are
     // the edges that a person would draw
     function creases(corners) {
@@ -714,6 +927,8 @@ select {
       readHash: readHash, writeHash: writeHash,
       clampExplode: clampExplode, withExplode: withExplode, reassembled: reassembled,
       identity: identity, then: then, pointAt: pointAt, movedBounds: movedBounds, oriented: oriented,
+      basisOf: basisOf, dot: dot, joined: joined, fitBox: fitBox, standing: standing, sizeOf: sizeOf, turnTo: turnTo,
+      readPage: readPage,
       lengthOf: lengthOf, homeOf: homeOf, placesAt: placesAt, toldAt: toldAt, advance: advance,
       creases: creases
     };
@@ -724,15 +939,26 @@ select {
   var app = document.getElementById("app");
   var canvas = document.getElementById("canvas");
   var axesSvg = document.getElementById("axesSvg");
+  var measures = document.getElementById("measures");
+  var toolbar = document.getElementById("toolbar");
+  var bottom = document.getElementById("bottom");
+  var titleText = document.getElementById("title");
+  var btnDims = document.getElementById("btnDims");
+  var dimsNote = document.getElementById("dimsNote");
+  var btnExplode = document.getElementById("btnExplode");
+  var btnMotion = document.getElementById("btnMotion");
+  var cutGroup = document.getElementById("cutGroup");
   var overallDims = document.getElementById("overallDims");
   var modeBar = document.getElementById("modeBar");
   var plateBar = document.getElementById("plateBar");
   var btnAssembled = document.getElementById("btnAssembled");
   var btnPlate = document.getElementById("btnPlate");
-  var btnUp = document.getElementById("btnUp");
+  var tools = document.getElementById("tools");
+  var btnTools = document.getElementById("btnTools");
   var btnReset = document.getElementById("btnReset");
   var btnHardware = document.getElementById("btnHardware");
   var btnLegend = document.getElementById("btnLegend");
+  var btnListClose = document.getElementById("btnListClose");
   var legend = document.getElementById("legend");
   var legendTitle = document.getElementById("legendTitle");
   var legendList = document.getElementById("legendList");
@@ -746,7 +972,6 @@ select {
   var btnSpeed = document.getElementById("btnSpeed");
   var btnRewind = document.getElementById("btnRewind");
   var explodeGroup = document.getElementById("explodeGroup");
-  var ctrlSep = document.getElementById("ctrlSep");
   var explodeRange = document.getElementById("explodeRange");
   var explodeVal = document.getElementById("explodeVal");
   var btnAssemble = document.getElementById("btnAssemble");
@@ -826,6 +1051,27 @@ select {
     return p;
   }
 
+  // How open a place is, from the height of what stands around it. `uHeights` has the parts as seen from above, softened over two
+  // distances, so one look at it darkens the floor of a pocket, the foot of a wall and the ground that a part stands on
+  var SHADE_GLSL = [
+    "uniform sampler2D uHeights;",
+    "uniform vec4 uMapX;",
+    "uniform vec4 uMapY;",
+    "uniform vec4 uMapZ;",
+    "uniform float uSpan;",
+    "uniform vec2 uReach;",
+    "uniform float uOut;",
+    "vec2 shelter(vec3 p) {",
+    "  vec2 at = vec2(dot(uMapX.xyz, p) + uMapX.w, dot(uMapY.xyz, p) + uMapY.w);",
+    "  return clamp((texture2D(uHeights, at).rg * uSpan - max(dot(uMapZ.xyz, p) + uMapZ.w, 0.0)) / uReach, 0.0, 1.0);",
+    "}",
+    "float openness(vec3 p, vec3 n) {",
+    "  float rise = dot(n, uUp);",
+    "  vec2 near = shelter(p + (n - uUp * rise) * uOut);",
+    "  return 1.0 - dot(near, vec2(0.20, 0.30)) * smoothstep(-0.7, 0.1, rise);",
+    "}"
+  ];
+
   var meshVS = [
     "attribute vec3 aPos;",
     "attribute vec3 aNorm;",
@@ -855,7 +1101,8 @@ select {
     "uniform float uAlpha;",
     "uniform float uHatch;",
     "varying vec3 vWorldPos;",
-    "varying vec3 vWorldNorm;",
+    "varying vec3 vWorldNorm;"
+  ].concat(SHADE_GLSL, [
     "void main() {",
     "  if (uClipOn == 1 && dot(vWorldPos, uClipPlane.xyz) + uClipPlane.w > 0.0) discard;",
     "  vec3 N = normalize(vWorldNorm);",
@@ -877,12 +1124,12 @@ select {
     "  vec3 H = normalize(uKeyDir + V);",
     "  float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.18;",
     "  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.08;",
-    "  vec3 col = uColor * (amb + key * 0.62 + fill * 0.22) + vec3(spec + rim);",
+    "  vec3 col = (uColor * (amb + key * 0.62 + fill * 0.22) + vec3(spec + rim)) * openness(vWorldPos, N);",
     // fine slanted lines mark reference hardware, whatever its color is
     "  if (uHatch > 0.0 && mod(gl_FragCoord.x + gl_FragCoord.y, uHatch) < uHatch * 0.2) col *= 0.8;",
     "  gl_FragColor = vec4(min(col, vec3(1.0)), uAlpha);",
     "}"
-  ].join("\n");
+  ]).join("\n");
 
   var lineVS = [
     "attribute vec3 aPos;",
@@ -902,106 +1149,204 @@ select {
     "uniform vec4 uColor;",
     "uniform int uClipOn;",
     "uniform vec4 uClipPlane;",
+    // where lines fade out: the middle, and how far they go. None do for a distance of 0
+    "uniform vec4 uFade;",
     "varying vec3 vWorldPos;",
     "void main() {",
     "  if (uClipOn == 1 && dot(vWorldPos, uClipPlane.xyz) + uClipPlane.w > 0.0) discard;",
-    "  gl_FragColor = uColor;",
+    "  float share = uFade.w > 0.0 ? 1.0 - smoothstep(0.35, 1.0, distance(vWorldPos, uFade.xyz) / uFade.w) : 1.0;",
+    "  gl_FragColor = vec4(uColor.rgb, uColor.a * share);",
     "}"
   ].join("\n");
 
-  var gpuParts = DATA.parts.map(function (p, idx) {
-    return {
-      index: idx,
-      name: p.name,
-      isReference: p.role === "reference",
-      color: p.color,
-      size: p.size,
-      assembledBounds: p.assembledBounds || DATA.assembledBounds,
-      explode: p.explode,
-      assembledMat: new Float32Array(p.assembledMat),
-      plate: p.plate,
-      plateMat: p.plateMat ? new Float32Array(p.plateMat) : null,
-      visible: true,
-      ghost: false,
-      rawChunks: p.chunks,
-      chunks: []
-    };
-  });
+  // The ground takes the shadow of what stands on it. A dark page also gets a faint pool of light, or no shadow would show
+  var groundFS = [
+    "precision highp float;",
+    "uniform vec3 uUp;",
+    "uniform vec4 uFade;",
+    "uniform float uGlow;",
+    "uniform float uShadow;",
+    "varying vec3 vWorldPos;"
+  ].concat(SHADE_GLSL, [
+    "void main() {",
+    "  float glow = uGlow * (1.0 - smoothstep(0.0, 1.0, distance(vWorldPos, uFade.xyz) / uFade.w));",
+    "  float dark = dot(shelter(vWorldPos), vec2(0.45, 0.55)) * uShadow;",
+    "  float alpha = dark + glow * (1.0 - dark);",
+    "  gl_FragColor = vec4(vec3(0.62, 0.70, 0.82) * glow * (1.0 - dark) / max(alpha, 0.0001), alpha);",
+    "}"
+  ]).join("\n");
 
-  var meshProg = null, lineProg = null;
-  var mLoc = null, lLoc = null;
-  var lineBuf = null, bedBuf = null;
+  // The parts from above. What is higher hides what is lower, and its height is the color
+  var heightVS = [
+    "attribute vec3 aPos;",
+    "uniform mat4 uModel;",
+    "uniform vec4 uMapX;",
+    "uniform vec4 uMapY;",
+    "uniform vec4 uMapZ;",
+    "uniform float uSpan;",
+    "varying vec3 vWorldPos;",
+    "varying float vHeight;",
+    "void main() {",
+    "  vec4 p = uModel * vec4(aPos, 1.0);",
+    "  vWorldPos = p.xyz;",
+    "  vHeight = dot(uMapZ, p) / uSpan;",
+    "  gl_Position = vec4(dot(uMapX, p) * 2.0 - 1.0, dot(uMapY, p) * 2.0 - 1.0, 1.0 - 2.0 * vHeight, 1.0);",
+    "}"
+  ].join("\n");
+  var heightFS = [
+    "precision highp float;",
+    "uniform int uClipOn;",
+    "uniform vec4 uClipPlane;",
+    "varying vec3 vWorldPos;",
+    "varying float vHeight;",
+    "void main() {",
+    "  if (uClipOn == 1 && dot(vWorldPos, uClipPlane.xyz) + uClipPlane.w > 0.0) discard;",
+    "  gl_FragColor = vec4(vec3(vHeight), 1.0);",
+    "}"
+  ].join("\n");
+  var softenVS = [
+    "attribute vec2 aPos;",
+    "varying vec2 vAt;",
+    "void main() { vAt = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }"
+  ].join("\n");
+  var softenFS = [
+    "precision highp float;",
+    "uniform sampler2D uFrom;",
+    "uniform vec4 uStep;",
+    "varying vec2 vAt;",
+    "void main() {",
+    "  vec2 sum = vec2(0.0);",
+    "  float all = 0.0;",
+    "  for (int i = -8; i <= 8; i++) {",
+    "    float at = float(i) / 4.0;",
+    "    float weight = exp(-0.5 * at * at);",
+    "    sum += weight * vec2(texture2D(uFrom, vAt + uStep.xy * at).r, texture2D(uFrom, vAt + uStep.zw * at).g);",
+    "    all += weight;",
+    "  }",
+    "  gl_FragColor = vec4(sum / all, 0.0, 1.0);",
+    "}"
+  ].join("\n");
+
+  // Everything that belongs to the model on screen. `takeScene` sets all of it at once, so a rebuilt model never mixes with the last one
+  var gpuParts, plateList, plateByNumber, hasPlates, isMultiPart, tracks, hardware, sweptBoxes, bedGrid, floorLines, placedBoxes;
+
+  function firstPlate() {
+    return plateList.length > 0 ? plateList[0].number : null;
+  }
+
+  function takeScene(data, buffer) {
+    DATA = data;
+    binBuf = buffer;
+    gpuParts = data.parts.map(function (p, idx) {
+      return {
+        index: idx,
+        name: p.name,
+        isReference: p.role === "reference",
+        color: p.color,
+        size: p.size,
+        assembledBounds: p.assembledBounds || data.assembledBounds,
+        explode: p.explode,
+        assembledMat: new Float32Array(p.assembledMat),
+        plate: p.plate,
+        plateMat: p.plateMat ? new Float32Array(p.plateMat) : null,
+        visible: true,
+        ghost: false,
+        rawChunks: p.chunks,
+        chunks: []
+      };
+    });
+    // by number, as a model may have only plates 3 and 7
+    plateList = data.plates;
+    plateByNumber = {};
+    plateList.forEach(function (plate) { plateByNumber[String(plate.number)] = plate; });
+    hasPlates = plateList.length > 0 && gpuParts.some(function (p) { return p.plate !== null; });
+    isMultiPart = gpuParts.length > 1;
+    // what the model says can be played: motions that it proves, and the order in which its parts go together
+    tracks = data.tracks;
+    hardware = gpuParts.filter(function (p) { return p.isReference; });
+    sweptBoxes = {};
+    placedBoxes = {};
+    bedGrid = data.bed ? buildBedLines(data.bed[0], data.bed[1]) : null;
+    floorLines = { y: buildFloorLines(data.assembledBounds, "y"), z: buildFloorLines(data.assembledBounds, "z") };
+  }
+
+  var meshProg = null, lineProg = null, groundProg = null, heightProg = null, softenProg = null;
+  var mLoc = null, lLoc = null, gLoc = null, hLoc = null, sLoc = null;
+  var lineBuf = null, bedBuf = null, screenBuf = null;
+  var relief = null;
   var contextLost = false;
 
-  function initGL() {
-    try {
-      meshProg = linkProgram(meshVS, meshFS);
-      lineProg = linkProgram(lineVS, lineFS);
-    } catch (e) {
-      return false;
+  function placesIn(program) {
+    var out = {};
+    var count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    for (var i = 0; i < count; i++) {
+      var uniform = gl.getActiveUniform(program, i).name;
+      out[uniform] = gl.getUniformLocation(program, uniform);
     }
+    ["aPos", "aNorm"].forEach(function (name) { out[name] = gl.getAttribLocation(program, name); });
+    return out;
+  }
 
-    mLoc = {
-      aPos: gl.getAttribLocation(meshProg, "aPos"),
-      aNorm: gl.getAttribLocation(meshProg, "aNorm"),
-      uProj: gl.getUniformLocation(meshProg, "uProj"),
-      uView: gl.getUniformLocation(meshProg, "uView"),
-      uModel: gl.getUniformLocation(meshProg, "uModel"),
-      uColor: gl.getUniformLocation(meshProg, "uColor"),
-      uCamPos: gl.getUniformLocation(meshProg, "uCamPos"),
-      uKeyDir: gl.getUniformLocation(meshProg, "uKeyDir"),
-      uFillDir: gl.getUniformLocation(meshProg, "uFillDir"),
-      uClipOn: gl.getUniformLocation(meshProg, "uClipOn"),
-      uClipPlane: gl.getUniformLocation(meshProg, "uClipPlane"),
-      uDark: gl.getUniformLocation(meshProg, "uDark"),
-      uUp: gl.getUniformLocation(meshProg, "uUp"),
-      uAlpha: gl.getUniformLocation(meshProg, "uAlpha"),
-      uHatch: gl.getUniformLocation(meshProg, "uHatch")
-    };
-
-    lLoc = {
-      aPos: gl.getAttribLocation(lineProg, "aPos"),
-      uProj: gl.getUniformLocation(lineProg, "uProj"),
-      uView: gl.getUniformLocation(lineProg, "uView"),
-      uModel: gl.getUniformLocation(lineProg, "uModel"),
-      uColor: gl.getUniformLocation(lineProg, "uColor"),
-      uClipOn: gl.getUniformLocation(lineProg, "uClipOn"),
-      uClipPlane: gl.getUniformLocation(lineProg, "uClipPlane")
-    };
-
-    // Upload all part chunks to GPU buffers (rebuilt on context restore)
-    for (var i = 0; i < gpuParts.length; i++) {
-      gpuParts[i].chunks = gpuParts[i].rawChunks.map(function (ch) {
-        var posBuf = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(binBuf, ch.po, ch.vc * 3), gl.STATIC_DRAW);
-
-        var normBuf = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, new Int8Array(binBuf, ch.no, ch.vc * 3), gl.STATIC_DRAW);
-
-        var idxBuf = gl.createBuffer();
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(binBuf, ch.io, ch.ic), gl.STATIC_DRAW);
-
-        return {
+  function uploadParts() {
+    gpuParts.forEach(function (part) {
+      part.chunks = part.rawChunks.map(function (ch) {
+        var own = {
           color: [ch.c[0] / 255, ch.c[1] / 255, ch.c[2] / 255],
-          posBuf: posBuf,
-          normBuf: normBuf,
-          idxBuf: idxBuf,
+          posBuf: gl.createBuffer(),
+          normBuf: gl.createBuffer(),
+          idxBuf: gl.createBuffer(),
           ic: ch.ic,
           raw: ch,
           edgeBuf: null,
           ec: 0
         };
+        gl.bindBuffer(gl.ARRAY_BUFFER, own.posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(binBuf, ch.po, ch.vc * 3), gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, own.normBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Int8Array(binBuf, ch.no, ch.vc * 3), gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, own.idxBuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(binBuf, ch.io, ch.ic), gl.STATIC_DRAW);
+        return own;
       });
-    }
+    });
+  }
 
+  function dropParts(parts) {
+    parts.forEach(function (part) {
+      part.chunks.forEach(function (ch) {
+        [ch.posBuf, ch.normBuf, ch.idxBuf, ch.edgeBuf].forEach(function (own) { if (own) gl.deleteBuffer(own); });
+      });
+    });
+    gl.disableVertexAttribArray(mLoc.aPos);
+    gl.disableVertexAttribArray(mLoc.aNorm);
+  }
+
+  function initGL() {
+    try {
+      meshProg = linkProgram(meshVS, meshFS);
+      lineProg = linkProgram(lineVS, lineFS);
+      groundProg = linkProgram(lineVS, groundFS);
+      heightProg = linkProgram(heightVS, heightFS);
+      softenProg = linkProgram(softenVS, softenFS);
+    } catch (e) {
+      return false;
+    }
+    mLoc = placesIn(meshProg);
+    lLoc = placesIn(lineProg);
+    gLoc = placesIn(groundProg);
+    hLoc = placesIn(heightProg);
+    sLoc = placesIn(softenProg);
+    uploadParts();
     lineBuf = gl.createBuffer();
     bedBuf = gl.createBuffer();
+    screenBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, screenBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    relief = createRelief();
     return true;
   }
 
+  takeScene(DATA, binBuf);
   if (!initGL()) {
     showFallback("WebGL shader setup failed.");
     return;
@@ -1023,13 +1368,6 @@ select {
     }
   }, false);
 
-  // Index existing plates by number (supports sparse or large plate numbers without empty gaps)
-  var plateList = Array.isArray(DATA.plates) ? DATA.plates : [];
-  var plateByNumber = {};
-  for (var pi = 0; pi < plateList.length; pi++) {
-    plateByNumber[String(plateList[pi].number)] = plateList[pi];
-  }
-
   // Camera math (Z-up, and turned as a whole where Y is up)
   var FOV = 40 * Math.PI / 180;
   var LOOKS = {
@@ -1037,15 +1375,17 @@ select {
     top: [0, 1.54], bottom: [0, -1.54]
   };
 
-  // What the model says can be played: motions that it proves, and the order in which its parts go together
-  var tracks = Array.isArray(DATA.tracks) ? DATA.tracks : [];
   var SPEEDS = [1, 2, 0.25, 0.5];
 
   // Application state
   var state = {
     mode: "assembled",
-    plate: plateList.length > 0 ? plateList[0].number : null,
+    plate: firstPlate(),
     explode: 0,
+    // a tool stays open at 0% or at the assembled place, until somebody closes it
+    isExploding: false,
+    isPlayOpen: false,
+    dimsOn: false,
     cutOn: false,
     cutAxis: 1,
     cutFrac: 0.5,
@@ -1066,9 +1406,6 @@ select {
     dark: window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches,
     dirty: true
   };
-
-  var hasPlates = plateList.length > 0 && gpuParts.some(function (p) { return p.plate !== null; });
-  var isMultiPart = gpuParts.length > 1;
 
   function activePlateEntry() {
     if (state.mode !== "plate" || state.plate === null) return null;
@@ -1096,7 +1433,6 @@ select {
   }
 
   // The box that each part stays in over all of a track, so that neither the floor nor a cut moves while it plays
-  var sweptBoxes = {};
   function sweptBounds(number) {
     if (sweptBoxes[number]) return sweptBoxes[number];
     var track = tracks[number];
@@ -1176,33 +1512,111 @@ select {
     return cameraBasis().back[axis] < -1e-9;
   }
 
-  // What the bars above and below leave free: its share of the height, and how far its middle is above that of the canvas
-  function freeRoom() {
-    var height = canvas.clientHeight || 600;
-    var above = 52 / height, below = (controls.offsetHeight + 20) / height;
-    // too low a frame keeps half of its height, behind the bars
-    var share = Math.max(0.5, 1 - above - below);
-    return { share: share, up: Math.min(below, 0.5) - Math.min(above, 0.5) };
+  // the two layouts for a phone, whose styles have the same conditions
+  var isCompact = window.matchMedia("(max-height: 480px) and (max-width: 479px), (max-height: 480px) and (pointer: coarse)");
+  var isUpright = window.matchMedia("(max-width: 479px) and (min-height: 481px)");
+
+  function openTools(isOpen) {
+    tools.classList.toggle("open", isOpen);
+    btnTools.classList.toggle("active", isOpen);
+    btnTools.setAttribute("aria-expanded", String(isOpen));
   }
 
-  function fitDistance(r) {
-    var cw = canvas.clientWidth || app.clientWidth || 800;
-    var ch = canvas.clientHeight || app.clientHeight || 600;
-    var aspect = Math.max(0.2, cw / Math.max(1, ch));
-    var vHalf = Math.atan(Math.tan(FOV * 0.5) * freeRoom().share);
-    var hHalf = Math.atan(Math.tan(vHalf) * aspect);
-    var minHalf = Math.min(vHalf, hHalf);
-    var margin = cw < 640 ? 1.24 : 1.18;
-    return (r / Math.sin(minHalf)) * margin;
+  // Where the bars stand on this screen. The modes stay in sight unless a name needs their place
+  function arrangeBars() {
+    openTools(false);
+    if (isUpright.matches) bottom.appendChild(tools);
+    else toolbar.appendChild(tools);
+    if (isCompact.matches && toolbar.querySelector(".title-card").offsetWidth > 0) tools.insertBefore(modeBar, tools.firstChild);
+    else plateBar.parentElement.insertBefore(modeBar, plateBar);
+  }
+
+  btnTools.addEventListener("click", function () { openTools(!tools.classList.contains("open")); });
+  tools.addEventListener("click", function () { openTools(false); });
+  canvas.addEventListener("pointerdown", function () { openTools(false); });
+  [isCompact, isUpright].forEach(function (own) { own.addEventListener("change", arrangeBars); });
+  arrangeBars();
+
+  // How much of the frame the bars above and below take, in pixels
+  var bars = { above: 62, below: 62, list: 0 };
+
+  // How far the picture is shifted into the room that the bars and an open parts list leave free, and the half widths of that
+  // room as tangents
+  function freeRoom() {
+    var width = canvas.clientWidth || app.clientWidth || 800, height = canvas.clientHeight || app.clientHeight || 600;
+    var isLow = isCompact.matches || height <= 380;
+    var list = legend.offsetWidth + 12, isListed = legend.offsetHeight > 0, isBeside = isListed && width - list >= 300;
+    var beside = isBeside ? list / width : 0;
+    // a narrow frame has the list above the parts, unless it leaves too little below it
+    var top = isListed && !isBeside && !isLow ? legend.offsetTop + legend.offsetHeight : bars.above;
+    var above = Math.min(0.6, top / height), below = Math.min(0.5, bars.below / height);
+    // numbers beside the part need room too
+    var edge = isLow ? (isMeasured() ? 20 : 6) : !isMeasured() ? 12 : isUpright.matches ? 46 : 34;
+    // too low a frame keeps some of its height, behind the bars
+    var high = Math.max(0.25, 1 - above - below - 2 * edge / height), wide = Math.max(0.4, 1 - beside - 2 * edge / width);
+    var half = Math.tan(FOV * 0.5);
+    return { up: below - above, right: -beside, tanY: half * high, tanX: half * wide * width / height };
+  }
+
+  // The distance at which a ball around all parts fits, whichever way it is turned
+  function distanceAround(r) {
+    var room = freeRoom();
+    return r / Math.sin(Math.atan(Math.min(room.tanX, room.tanY)));
+  }
+
+  // The parts fill the room as they are seen from here, but a flat or thin one comes no closer than what turning it around needs
+  function framing(yaw, pitch) {
+    var b = framedBounds(), room = freeRoom();
+    return FCAD.fitBox(b, FCAD.basisOf(yaw, pitch, upAxis()), room.tanX, room.tanY, distanceAround(radiusOf(b)) / 1.22);
   }
 
   // Brings all parts into view from where the camera is
   function fitCamera() {
-    var b = framedBounds();
-    state.target = [(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5];
-    state.dist = fitDistance(radiusOf(b));
+    var fit = framing(state.yaw, state.pitch);
+    state.target = fit.target;
+    state.dist = fit.dist;
     state.moved = false;
     state.dirty = true;
+  }
+
+  // ---- the way of the camera to another view, which `state` already has. What is drawn follows it
+  var GLIDE = 260;
+  var isStill = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var glide = null;
+
+  function cameraNow() {
+    return { yaw: state.yaw, pitch: state.pitch, dist: state.dist, target: state.target };
+  }
+
+  function seenCamera() {
+    if (!glide) return cameraNow();
+    var share = Math.min(1, Math.max(0, (performance.now() - glide.start) / GLIDE));
+    var left = Math.pow(1 - share, 3);
+    var from = glide.from;
+    return {
+      yaw: state.yaw - FCAD.turnTo(from.yaw, state.yaw) * left,
+      pitch: state.pitch + (from.pitch - state.pitch) * left,
+      dist: state.dist * Math.pow(from.dist / state.dist, left),
+      target: state.target.map(function (own, i) { return own + (from.target[i] - own) * left; })
+    };
+  }
+
+  function glideTo(change) {
+    var from = seenCamera();
+    change();
+    glide = isStill ? null : { from: from, start: performance.now() };
+    state.dirty = true;
+  }
+
+  // A hand on the model takes it from where it is on the screen
+  function catchCamera() {
+    if (!glide) return;
+    var seen = seenCamera();
+    glide = null;
+    state.yaw = seen.yaw;
+    state.pitch = seen.pitch;
+    state.dist = seen.dist;
+    state.target = seen.target.slice();
   }
 
   function lookFrom(name) {
@@ -1236,6 +1650,7 @@ select {
 
   function goTo(mode, plate) {
     opened = null;
+    glide = null;
     state.mode = mode;
     state.plate = plate;
     resetCamera();
@@ -1243,7 +1658,7 @@ select {
   }
 
   function resetView() {
-    resetCamera();
+    glideTo(resetCamera);
     if (opened) {
       var want = FCAD.readHash(opened.link);
       delete want.look;
@@ -1253,21 +1668,98 @@ select {
     changed();
   }
 
-  function updateHeaderDims() {
-    var b = activePartBounds();
-    var sx = b[3] - b[0], sy = b[4] - b[1], sz = b[5] - b[2];
-    var text = fmt(sx) + " × " + fmt(sy) + " × " + fmt(sz) + " mm";
-    if (state.mode === "plate" && DATA.bed) {
-      text += " · Bed " + fmt(DATA.bed[0]) + " × " + fmt(DATA.bed[1]) + " mm";
+  // From a corner of the cube, which has no name of its own in a link
+  function lookFromAngle(yaw, pitch) {
+    glideTo(function () {
+      state.look = null;
+      state.yaw = yaw;
+      state.pitch = pitch;
+      fitCamera();
+      state.moved = true;
+    });
+    changed();
+  }
+
+  function goLook(name) {
+    glideTo(function () { lookFrom(name); });
+    changed();
+  }
+
+  // The box around a part on its plate
+  function placedBounds(part) {
+    if (!placedBoxes[part.index]) {
+      var low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+      part.rawChunks.forEach(function (ch) {
+        var points = new Float32Array(binBuf, ch.po, ch.vc * 3), m = part.plateMat;
+        for (var at = 0; at < points.length; at += 3) {
+          for (var i = 0; i < 3; i++) {
+            var own = m[i] * points[at] + m[4 + i] * points[at + 1] + m[8 + i] * points[at + 2] + m[12 + i];
+            if (own < low[i]) low[i] = own;
+            if (own > high[i]) high[i] = own;
+          }
+        }
+      });
+      placedBoxes[part.index] = low.concat(high);
     }
-    overallDims.textContent = text;
+    return placedBoxes[part.index];
+  }
+
+  // The box around what is shown, with all parts in their assembled places or as they lie on the plate
+  function measuredBounds() {
+    var here = gpuParts.filter(function (p) { return state.mode === "assembled" || p.plate === state.plate; });
+    var shown = here.filter(function (p) { return p.visible; });
+    if (!shown.length || shown.length === here.length) return activePartBounds();
+    return FCAD.joined(shown.map(state.mode === "plate" ? placedBounds : function (p) { return p.assembledBounds; }));
+  }
+
+  function updateHeaderDims() {
+    var size = FCAD.sizeOf(FCAD.standing(measuredBounds(), upAxis()));
+    var isApart = state.mode === "assembled" && (state.explode > 0 || isTrackAway());
+    overallDims.textContent = size.map(fmt).join(" × ") + " mm";
+    dimsNote.textContent = isApart ? "assembled"
+      : state.mode === "plate" && DATA.bed && app.clientWidth >= 560 ? "Bed " + fmt(DATA.bed[0]) + " × " + fmt(DATA.bed[1]) + " mm" : "";
+    press(btnDims, isMeasured());
+    btnDims.disabled = !canMeasure();
+    btnDims.title = "Width × depth × height. Click to " + (state.dimsOn ? "hide" : "show") + " the dimension lines";
+    btnDims.setAttribute("aria-label", "Overall size " + overallDims.textContent + ". Show dimension lines");
+  }
+
+  // A low frame with a row of controls has no room for sizes beside the part. The corner still tells them
+  function canMeasure() {
+    return !(isCompact.matches && controls.style.display !== "none");
+  }
+
+  function isMeasured() {
+    return state.dimsOn && canMeasure();
+  }
+
+  function press(button, isOn) {
+    button.classList.toggle("active", isOn);
+    button.setAttribute("aria-pressed", String(isOn));
+  }
+
+  // Each tool that is on has a row of its own at the bottom, and there is no panel without one
+  function updateTools() {
+    var isAssembled = state.mode === "assembled";
+    var rows = [
+      [playGroup, isAssembled && tracks.length > 0 && state.isPlayOpen],
+      [explodeGroup, isAssembled && isMultiPart && state.isExploding],
+      [cutGroup, state.cutOn]
+    ];
+    rows.forEach(function (row) { row[0].style.display = row[1] ? "flex" : "none"; });
+    controls.style.display = rows.some(function (row) { return row[1]; }) ? "flex" : "none";
+    btnExplode.style.display = isAssembled && isMultiPart ? "" : "none";
+    btnMotion.style.display = isAssembled && tracks.length > 0 ? "" : "none";
+    press(btnExplode, state.isExploding);
+    press(btnMotion, state.isPlayOpen);
+    updateHeaderDims();
+    // the cube makes room for these rows in the same frame
+    measureBars();
   }
 
   function updateCutUI() {
-    btnCut.classList.toggle("active", state.cutOn);
-    cutAxes.style.display = state.cutOn ? "inline-flex" : "none";
-    cutRange.style.display = state.cutOn ? "block" : "none";
-    cutVal.style.display = state.cutOn ? "inline-block" : "none";
+    press(btnCut, state.cutOn);
+    updateTools();
     btnFlip.classList.toggle("active", state.cutFlip);
     var axisBtns = cutAxes.querySelectorAll("button[data-axis]");
     for (var i = 0; i < axisBtns.length; i++) {
@@ -1282,8 +1774,8 @@ select {
   }
 
   function updateModeUI() {
+    modeBar.style.display = hasPlates ? "" : "none";
     if (hasPlates) {
-      modeBar.style.display = "inline-flex";
       btnAssembled.classList.toggle("active", state.mode === "assembled");
       btnPlate.classList.toggle("active", state.mode === "plate");
     }
@@ -1296,20 +1788,11 @@ select {
     } else {
       plateBar.style.display = "none";
     }
-    var showExplode = isMultiPart && state.mode === "assembled";
-    explodeGroup.style.display = showExplode ? "flex" : "none";
-    ctrlSep.style.display = showExplode ? "block" : "none";
-    playGroup.style.display = tracks.length > 0 && state.mode === "assembled" ? "flex" : "none";
-    btnUp.disabled = state.mode === "plate";
-    btnUp.textContent = upAxis() === "y" ? "Y up" : "Z up";
-    btnUp.classList.toggle("active", upAxis() === "y");
     updateAssembleButton();
     updateHeaderDims();
     updateCutUI();
     renderLegend();
   }
-
-  var hardware = gpuParts.filter(function (p) { return p.isReference; });
 
   function isHardwareShown() {
     return hardware.some(function (p) { return p.visible; });
@@ -1350,14 +1833,19 @@ select {
     var printed = activeParts.filter(function (p) { return !p.isReference; });
     activeParts = printed.concat(activeParts.filter(function (p) { return p.isReference; }));
     var hasHardware = activeParts.length > printed.length;
-    btnHardware.style.display = hasHardware ? "inline-block" : "none";
+    btnHardware.style.display = hasHardware ? "" : "none";
     btnHardware.classList.toggle("active", isHardwareShown());
     for (var i = 0; i < activeParts.length; i++) {
       if (activeParts[i].visible) visibleCount++;
       if (!activeParts[i].visible || activeParts[i].ghost) anyHidden = true;
     }
+    // the list of a single part says nothing, unless that part is hidden
+    var hasList = isMultiPart || anyHidden;
+    btnLegend.style.display = hasList ? "" : "none";
+    legend.style.display = hasList ? "" : "none";
+    updateHeaderDims();
     legendTitle.textContent = printed.length === 1 ? "1 Part" : printed.length + " Parts";
-    btnShowAll.style.display = anyHidden ? "inline-block" : "none";
+    btnShowAll.style.display = anyHidden ? "" : "none";
 
     for (var j = 0; j < activeParts.length; j++) {
       if (hasHardware && j === printed.length) legendList.appendChild(hardwareSection());
@@ -1440,25 +1928,24 @@ select {
     }
   }
 
-  // Build multi-plate selector pills for existing plates only
-  if (hasPlates && plateList.length > 1) {
-    for (var pn = 0; pn < plateList.length; pn++) {
-      (function (num) {
-        var b = document.createElement("button");
-        b.type = "button";
-        b.textContent = "Plate " + num;
-        b.setAttribute("data-plate", String(num));
-        b.addEventListener("click", function () {
-          goTo("plate", num);
-          changed();
-        });
-        plateBar.appendChild(b);
-      })(plateList[pn].number);
-    }
+  // One button for each plate that there is
+  function renderPlateBar() {
+    plateBar.textContent = "";
+    plateList.forEach(function (plate) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "Plate " + plate.number;
+      b.setAttribute("data-plate", String(plate.number));
+      b.addEventListener("click", function () {
+        goTo("plate", plate.number);
+        changed();
+      });
+      plateBar.appendChild(b);
+    });
   }
 
   // Collapse legend by default on narrow or low screens
-  if (app.clientWidth < 640 || app.clientHeight < 380) {
+  if (app.clientWidth < 760 || app.clientHeight < 480) {
     legend.classList.add("collapsed");
   }
   btnLegend.classList.toggle("active", !legend.classList.contains("collapsed"));
@@ -1477,15 +1964,21 @@ select {
     changed();
   });
   btnReset.addEventListener("click", resetView);
-  btnUp.addEventListener("click", function () {
-    state.up = state.up === "y" ? "z" : "y";
-    resetCamera();
-    updateModeUI();
+  btnDims.addEventListener("click", function () {
+    glideTo(function () {
+      state.dimsOn = !state.dimsOn;
+      if (!state.moved) fitCamera();
+    });
+    updateHeaderDims();
     changed();
   });
+  btnListClose.addEventListener("click", function () { btnLegend.click(); });
   btnLegend.addEventListener("click", function () {
-    var collapsed = legend.classList.toggle("collapsed");
-    btnLegend.classList.toggle("active", !collapsed);
+    glideTo(function () {
+      var collapsed = legend.classList.toggle("collapsed");
+      btnLegend.classList.toggle("active", !collapsed);
+      if (!state.moved) fitCamera();
+    });
   });
   btnHardware.addEventListener("click", toggleHardware);
   btnShowAll.addEventListener("click", function () {
@@ -1508,7 +2001,7 @@ select {
     var hadFocus = document.activeElement === btnAssemble;
     btnAssemble.disabled = !needsReassemble;
     if (hadFocus && btnAssemble.disabled) {
-      if (explodeGroup.style.display !== "none") explodeRange.focus();
+      if (state.isExploding) explodeRange.focus();
       else btnReset.focus();
     }
   }
@@ -1518,19 +2011,42 @@ select {
     state.explode = clamped / 100;
     explodeRange.value = String(clamped);
     explodeVal.textContent = fmt(clamped) + "%";
+    if (clamped > 0) state.isExploding = true;
     updateAssembleButton();
+    updateHeaderDims();
     updateCutUI();
+    if (!state.moved) fitCamera();
   }
 
   function reassembleAll() {
     if (state.mode !== "assembled") goTo("assembled", state.plate);
-    setExplode(0);
-    if (tracks.length > 0 && (state.playing || state.trackOn)) {
-      rewind();
-    }
+    glideTo(function () {
+      setExplode(0);
+      if (tracks.length > 0 && (state.playing || state.trackOn)) rewind();
+    });
     changed();
   }
 
+  btnExplode.addEventListener("click", function () {
+    glideTo(function () {
+      state.isExploding = !state.isExploding;
+      setExplode(state.isExploding ? 60 : 0);
+    });
+    if (state.isExploding) explodeGroup.scrollIntoView({ block: "nearest", inline: "nearest" });
+    changed();
+  });
+  btnMotion.addEventListener("click", function () {
+    if (state.isPlayOpen) {
+      glideTo(function () {
+        state.isPlayOpen = false;
+        rewind();
+      });
+      changed();
+      return;
+    }
+    glideTo(togglePlay);
+    playGroup.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
   explodeRange.addEventListener("input", function () {
     setExplode(Number(explodeRange.value));
     changed();
@@ -1545,6 +2061,7 @@ select {
       state.cutFlip = defaultCutFlipForAxis(state.cutAxis);
     }
     updateCutUI();
+    if (state.cutOn) cutGroup.scrollIntoView({ block: "nearest", inline: "nearest" });
     changed();
   });
   btnFlip.addEventListener("click", function () {
@@ -1572,6 +2089,7 @@ select {
   }
 
   window.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") openTools(false);
     if (isIn(ev.target, "input, button, select")) return;
     if (ev.key === "r" || ev.key === "R") {
       resetView();
@@ -1590,6 +2108,7 @@ select {
     var track = tracks[state.track];
     playRange.value = String(Math.round(1000 * state.time / FCAD.lengthOf(track)));
     var told = state.trackOn ? FCAD.toldAt(track, state.time) : "Assembled";
+    updateHeaderDims();
     playVal.textContent = told;
     playVal.title = told;
     btnPlay.textContent = state.playing ? "Pause" : "Play";
@@ -1602,6 +2121,7 @@ select {
   function startTrack() {
     if (state.trackOn) return;
     state.trackOn = true;
+    state.isPlayOpen = true;
     if (!state.moved) fitCamera();
     updateCutUI();
   }
@@ -1631,18 +2151,26 @@ select {
       // one that is all together starts again with its first step
       if (track.kind === "assembly" && state.time >= FCAD.lengthOf(track)) state.time = 0;
       startTrack();
+      state.isPlayOpen = true;
+      updateTools();
       state.playing = true;
       updatePlayUI();
     }
     changed();
   }
 
-  tracks.forEach(function (track, number) {
-    var option = document.createElement("option");
-    option.value = String(number);
-    option.textContent = track.name;
-    trackSelect.appendChild(option);
-  });
+  function renderTracks() {
+    var names = tracks.map(function (track) { return track.name; });
+    // an open list stays open while the model behind it is rebuilt
+    if (Array.from(trackSelect.options, function (own) { return own.textContent; }).join("\n") === names.join("\n")) return;
+    trackSelect.textContent = "";
+    names.forEach(function (name, number) {
+      var option = document.createElement("option");
+      option.value = String(number);
+      option.textContent = name;
+      trackSelect.appendChild(option);
+    });
+  }
   trackSelect.addEventListener("change", function () {
     state.track = Number(trackSelect.value);
     rewind();
@@ -1677,6 +2205,7 @@ select {
       plate: state.plate,
       look: state.look,
       up: state.up,
+      dims: state.dimsOn,
       cut: state.cutOn ? { axis: state.cutAxis, keeps: state.cutFlip ? "+" : "-", percent: state.cutFrac * 100 } : null,
       track: state.trackOn
         ? { number: state.track + 1, percent: 100 * state.time / FCAD.lengthOf(tracks[state.track]) } : null,
@@ -1711,8 +2240,12 @@ select {
       p.ghost = ghost.indexOf(p.name) >= 0;
     });
     state.mode = want.mode === "plate" && hasPlates ? "plate" : "assembled";
-    if (want.plate && plateByNumber[String(want.plate)]) state.plate = want.plate;
+    // a chosen plate stays only on a model that has it
+    var plate = plateByNumber[String(want.plate || state.plate)];
+    state.plate = plate ? plate.number : firstPlate();
     state.up = want.up || "z";
+    state.dimsOn = !!want.dims;
+    glide = null;
     state.moved = false;
     if (tracks.length) {
       var number = want.track ? want.track.number - 1 : 0;
@@ -1724,6 +2257,8 @@ select {
         updatePlayUI();
       }
     }
+    state.isPlayOpen = state.trackOn;
+    state.isExploding = false;
     setExplode(want.explode || 0);
     lookFrom(want.look || "iso");
     // a camera aimed at a plate that this model does not have would show nothing
@@ -1760,6 +2295,50 @@ select {
     opened = { link: given.link, camera: given.camera, isWhole: hashNow() === given.link, isUntouched: true };
   }
 
+  var swaps = 0;
+
+  // Shows the model of another page of this viewer instead of the one here, as if that page had opened with the view of this one,
+  // but without a new document: the canvas, the controls and an open list all stay. It returns false if it cannot
+  function updateHtml(html, isUnchecked) {
+    var page = FCAD.readPage(html);
+    if (!page || contextLost) return false;
+    var buffer;
+    try { buffer = decodeBase64(page.bin); } catch (e) { return false; }
+    var given = JSON.parse(writeView(isUnchecked));
+    var last = gpuParts, lastTracks = tracks;
+    var held = {
+      track: state.track, time: state.time, way: state.way, isPlaying: state.playing, isPlayOpen: state.isPlayOpen,
+      isExploding: state.isExploding, glide: glide
+    };
+    takeScene(page.data, buffer);
+    dropParts(last);
+    uploadParts();
+    relief.forget();
+    titleText.textContent = DATA.title;
+    renderPlateBar();
+    renderTracks();
+    openWith(given);
+    glide = held.glide;
+    // a link has no place for these: which motion is chosen while nothing plays, and that one is playing right now
+    var own = tracks[held.track], was = lastTracks[held.track];
+    if (own && was && own.name === was.name && own.kind === was.kind && state.mode === "assembled") {
+      state.track = held.track;
+      if (state.trackOn) {
+        state.time = Math.min(held.time, FCAD.lengthOf(own));
+        state.way = held.way;
+        state.playing = held.isPlaying;
+      } else rewind();
+      state.isPlayOpen = held.isPlayOpen;
+      updatePlayUI();
+    }
+    state.isExploding = state.explode > 0 || (held.isExploding && isMultiPart);
+    updateTools();
+    updateHeaderDims();
+    swaps++;
+    state.dirty = true;
+    return true;
+  }
+
   function readCamera(own) {
     if (!own || !Array.isArray(own.target) || own.target.length !== 3) return null;
     var isWhole = [own.yaw, own.pitch, own.dist].concat(own.target).every(Number.isFinite) && own.dist > 0;
@@ -1787,7 +2366,7 @@ select {
     } else if (msg.action === "explode") {
       if (!isMultiPart) return;
       if (state.mode !== "assembled") goTo("assembled", state.plate);
-      setExplode(msg.percent === undefined ? 60 : msg.percent);
+      glideTo(function () { setExplode(msg.percent === undefined ? 60 : msg.percent); });
       changed();
     } else if (msg.action === "play" && tracks.length > 0 && state.mode === "assembled") {
       if (!state.playing) togglePlay();
@@ -1807,27 +2386,11 @@ select {
     else if (mq.addListener) mq.addListener(onTheme);
   }
 
-  function cameraBasis() {
-    var cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
-    var sy = Math.sin(state.yaw), cy = Math.cos(state.yaw);
-    // from the angles alone, so that right stays level straight above and below
-    var zx = cp * sy, zy = -cp * cy, zz = sp;
-    var xx = cy, xy = sy, xz = 0;
-    // up = cross(z, right)
-    var yx = zy * xz - zz * xy;
-    var yy = zz * xx - zx * xz;
-    var yz = zx * xy - zy * xx;
-    // where Y is up, all of that turns by a quarter around X
-    var axis = upAxis();
-    var right = FCAD.oriented([xx, xy, xz], axis);
-    var up = FCAD.oriented([yx, yy, yz], axis);
-    var back = FCAD.oriented([zx, zy, zz], axis);
-    var eye = [
-      state.target[0] + state.dist * back[0],
-      state.target[1] + state.dist * back[1],
-      state.target[2] + state.dist * back[2]
-    ];
-    return { eye: eye, right: right, up: up, back: back };
+  function cameraBasis(camera) {
+    var own = camera || state;
+    var out = FCAD.basisOf(own.yaw, own.pitch, upAxis());
+    out.eye = [0, 1, 2].map(function (i) { return own.target[i] + own.dist * out.back[i]; });
+    return out;
   }
 
   function mat4Perspective(fovy, aspect, near, far) {
@@ -1856,12 +2419,13 @@ select {
 
   function clampZoom(dist) {
     var r = radiusOf(framedBounds());
-    var maxDist = Math.max(r * 14, fitDistance(r) * 4.5);
+    var maxDist = Math.max(r * 14, distanceAround(r) * 4.5);
     return Math.max(r * 0.2, Math.min(maxDist, dist));
   }
 
   function panBy(dx, dy) {
     if (dx === 0 && dy === 0) return;
+    catchCamera();
     touched();
     var cam = cameraBasis();
     var h = canvas.clientHeight || 600;
@@ -1874,6 +2438,7 @@ select {
   }
 
   function orbitBy(dx, dy) {
+    catchCamera();
     var yaw = state.yaw - dx * 0.007;
     var pitch = Math.max(-1.54, Math.min(1.54, state.pitch + dy * 0.007));
     if (yaw === state.yaw && pitch === state.pitch) return;
@@ -1886,6 +2451,7 @@ select {
   }
 
   function zoomBy(factor) {
+    catchCamera();
     var dist = clampZoom(state.dist * factor);
     if (factor === 1 || dist === state.dist) return;
     touched();
@@ -2046,7 +2612,11 @@ select {
       add(cx - half, cy + d);
       add(cx + half, cy + d);
     }
-    return new Float32Array(pts);
+    var middle = up === "y" ? [cx, z, cy] : [cx, cy, z];
+    var corners = [[-half, -half], [half, -half], [half, half], [-half, -half], [half, half], [-half, half]].map(function (own) {
+      return up === "y" ? [cx + own[0], z, cy + own[1]] : [cx + own[0], cy + own[1], z];
+    });
+    return { lines: new Float32Array(pts), quad: new Float32Array([].concat.apply([], corners)), middle: middle, reach: half };
   }
 
   function buildCutFrame(b, axis, pos) {
@@ -2070,12 +2640,6 @@ select {
     ]);
   }
 
-  var bedGrid = DATA.bed ? buildBedLines(DATA.bed[0], DATA.bed[1]) : null;
-  var floorLines = {
-    y: buildFloorLines(DATA.assembledBounds, "y"),
-    z: buildFloorLines(DATA.assembledBounds, "z")
-  };
-
   var IDENTITY = new Float32Array(FCAD.identity());
 
   function useLines(color, proj, view, model) {
@@ -2085,9 +2649,10 @@ select {
     gl.uniformMatrix4fv(lLoc.uModel, false, model || IDENTITY);
     gl.uniform4fv(lLoc.uColor, color);
     gl.uniform1i(lLoc.uClipOn, 0);
+    gl.uniform4f(lLoc.uFade, 0, 0, 0, 0);
   }
 
-  function drawLines(verts, color, proj, view, offset) {
+  function drawLines(verts, color, proj, view, offset, fade) {
     if (!verts || verts.length === 0) return;
     var model = null;
     if (offset) {
@@ -2095,6 +2660,7 @@ select {
       model.set(offset, 12);
     }
     useLines(color, proj, view, model);
+    if (fade) gl.uniform4fv(lLoc.uFade, fade);
     gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
     gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(lLoc.aPos);
@@ -2111,30 +2677,458 @@ select {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
-  function updateAxesGizmo(cam) {
-    var axes = [
-      { v: [1, 0, 0], c: "#e03e36", l: "X" },
-      { v: [0, 1, 0], c: "#26a641", l: "Y" },
-      { v: [0, 0, 1], c: "#3b82f6", l: "Z" }
-    ];
-    var projected = axes.map(function (a) {
-      var px = a.v[0] * cam.right[0] + a.v[1] * cam.right[1] + a.v[2] * cam.right[2];
-      var py = a.v[0] * cam.up[0] + a.v[1] * cam.up[1] + a.v[2] * cam.up[2];
-      var pz = a.v[0] * cam.back[0] + a.v[1] * cam.back[1] + a.v[2] * cam.back[2];
-      return { x: px * 17, y: -py * 17, z: pz, c: a.c, l: a.l };
-    });
-    projected.sort(function (a, b) { return a.z - b.z; });
-    var svg = "";
-    for (var i = 0; i < projected.length; i++) {
-      var p = projected[i];
-      svg += '<line x1="0" y1="0" x2="' + p.x.toFixed(1) + '" y2="' + p.y.toFixed(1) +
-        '" stroke="' + p.c + '" stroke-width="2" stroke-linecap="round"/>';
-      var lx = p.x * 1.28, ly = p.y * 1.28 + 3;
-      svg += '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) + '" fill="' + p.c +
-        '" font-size="8.5" font-weight="700" text-anchor="middle">' + p.l + "</text>";
+  // ---- the heights of the parts from above, which the shaders read to darken what lies deep or close to a wall
+  function createRelief() {
+    var SIZE = 256;
+    var slots = [];
+
+    function target(hasDepth) {
+      var own = { texture: gl.createTexture(), frame: gl.createFramebuffer(), key: null, map: null };
+      gl.bindTexture(gl.TEXTURE_2D, own.texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SIZE, SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(function (own) {
+        gl.texParameteri(gl.TEXTURE_2D, own[0], own[1]);
+      });
+      gl.bindFramebuffer(gl.FRAMEBUFFER, own.frame);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, own.texture, 0);
+      if (hasDepth) {
+        var depth = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, SIZE, SIZE);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return own;
     }
-    axesSvg.innerHTML = svg;
+
+    var raw = target(true), half = target(false);
+
+    // where the square around these parts is, and how far each softening goes
+    function mapOf(box, up, radius) {
+      var height = up === "y" ? 1 : 2, side = up === "y" ? 2 : 1;
+      var fine = radius * 0.05, wide = radius * 0.17;
+      var size = Math.max(box[3] - box[0], box[side + 3] - box[side]) + 5 * wide;
+      var plane = function (axis, scale, shift) {
+        var out = [0, 0, 0, shift];
+        out[axis] = scale;
+        return out;
+      };
+      var along = function (axis) { return plane(axis, 1 / size, 0.5 - (box[axis] + box[axis + 3]) / 2 / size); };
+      return {
+        x: along(0), y: along(side), z: plane(height, 1, -box[height]),
+        span: Math.max(box[height + 3] - box[height], 0.001) * 1.02, size: size, fine: fine, wide: wide
+      };
+    }
+
+    function soften(from, to, step) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to.frame);
+      gl.bindTexture(gl.TEXTURE_2D, from.texture);
+      gl.uniform4fv(sLoc.uStep, step);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // members: the boxes, matrices and chunks of the parts. A map is drawn again only after its key changes
+    function at(number, key, members, up, radius, clip) {
+      var slot = slots[number] || (slots[number] = target(false));
+      if (slot.key === key) return slot;
+      var map = mapOf(FCAD.joined(members.map(function (own) { return own.box; })), up, radius);
+      gl.viewport(0, 0, SIZE, SIZE);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.CULL_FACE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, raw.frame);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(heightProg);
+      gl.uniform4fv(hLoc.uMapX, map.x);
+      gl.uniform4fv(hLoc.uMapY, map.y);
+      gl.uniform4fv(hLoc.uMapZ, map.z);
+      gl.uniform1f(hLoc.uSpan, map.span);
+      gl.uniform1i(hLoc.uClipOn, clip ? 1 : 0);
+      gl.uniform4fv(hLoc.uClipPlane, clip || [0, 0, 0, 0]);
+      gl.enableVertexAttribArray(hLoc.aPos);
+      members.forEach(function (own) {
+        gl.uniformMatrix4fv(hLoc.uModel, false, own.model);
+        own.part.chunks.forEach(function (ch) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, ch.posBuf);
+          gl.vertexAttribPointer(hLoc.aPos, 3, gl.FLOAT, false, 0, 0);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ch.idxBuf);
+          gl.drawElements(gl.TRIANGLES, ch.ic, gl.UNSIGNED_SHORT, 0);
+        });
+      });
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(softenProg);
+      gl.bindBuffer(gl.ARRAY_BUFFER, screenBuf);
+      gl.enableVertexAttribArray(sLoc.aPos);
+      gl.vertexAttribPointer(sLoc.aPos, 2, gl.FLOAT, false, 0, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(sLoc.uFrom, 0);
+      var fine = map.fine * 0.6 / map.size, wide = map.wide * 0.6 / map.size;
+      soften(raw, half, [fine, 0, wide, 0]);
+      soften(half, slot, [0, fine, 0, wide]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      slot.key = key;
+      slot.map = map;
+      return slot;
+    }
+
+    function use(places, slot) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, slot.texture);
+      gl.uniform1i(places.uHeights, 0);
+      gl.uniform4fv(places.uMapX, slot.map.x);
+      gl.uniform4fv(places.uMapY, slot.map.y);
+      gl.uniform4fv(places.uMapZ, slot.map.z);
+      gl.uniform1f(places.uSpan, slot.map.span);
+      gl.uniform2f(places.uReach, slot.map.fine, slot.map.wide);
+      if (places.uOut) gl.uniform1f(places.uOut, slot.map.fine);
+    }
+
+    return { at: at, use: use, forget: function () { slots.forEach(function (own) { own.key = null; }); } };
   }
+
+  // The parts as they are drawn now, each with the map of all parts that do not float above it. So a lifted lid does not put the
+  // open box below it in the dark
+  function shadedParts(places, clip, radius) {
+    var up = upAxis(), height = up === "y" ? 1 : 2;
+    var shown = [];
+    gpuParts.forEach(function (part, i) {
+      if (!part.visible) return;
+      var model = modelMatrix(i, places);
+      if (!model) return;
+      var box;
+      if (state.mode === "plate") box = placedBounds(part);
+      else {
+        box = places && places[i] ? FCAD.movedBounds(part.assembledBounds, places[i]) : part.assembledBounds;
+        var d = explodeOffset(i);
+        box = [box[0] + d[0], box[1] + d[1], box[2] + d[2], box[3] + d[0], box[4] + d[1], box[5] + d[2]];
+      }
+      shown.push({ part: part, index: i, model: new Float32Array(model), box: box });
+    });
+    var solid = shown.filter(function (own) { return !own.part.ghost; });
+    var pose = [state.mode, state.plate, state.explode, places ? state.track + ":" + state.time : "", clip || "", up].join("|");
+    var masks = [], floor = Math.min.apply(null, solid.map(function (own) { return own.box[height]; }));
+    var mapUnder = function (level) {
+      var below = solid.filter(function (own) { return own.box[height] < level; });
+      if (!below.length) return null;
+      var mask = below.map(function (own) { return own.index; }).join(",");
+      // a map for each part of a large machine would cost more than it shows
+      if (masks.indexOf(mask) < 0 && masks.length >= 6) return mapUnder(Infinity);
+      if (masks.indexOf(mask) < 0) masks.push(mask);
+      return relief.at(masks.indexOf(mask), mask + "|" + pose, below, up, radius, clip);
+    };
+    return {
+      ground: mapUnder(floor + radius * 0.06),
+      shown: shown.map(function (own) {
+        own.map = mapUnder(own.box[height + 3] - radius * 0.002) || mapUnder(Infinity);
+        return own;
+      })
+    };
+  }
+
+  function drawGround(floor, slot, cam, proj, view) {
+    var up = FCAD.oriented([0, 0, 1], upAxis());
+    if (!slot || FCAD.dot(cam.back, up) <= 0) return;
+    gl.useProgram(groundProg);
+    gl.uniformMatrix4fv(gLoc.uProj, false, proj);
+    gl.uniformMatrix4fv(gLoc.uView, false, view);
+    gl.uniformMatrix4fv(gLoc.uModel, false, floor.model);
+    gl.uniform4fv(gLoc.uFade, floor.fade);
+    gl.uniform1f(gLoc.uGlow, floor.glow);
+    gl.uniform1f(gLoc.uShadow, state.dark ? 0.62 : 0.26);
+    relief.use(gLoc, slot);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bedBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, floor.quad, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(gLoc.aPos);
+    gl.vertexAttribPointer(gLoc.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.enable(gl.DEPTH_TEST);
+  }
+
+  // ---- lines with the overall size beside the parts
+  var SVG = axesSvg.namespaceURI;
+
+  function svgIn(parent, name, attributes) {
+    var node = document.createElementNS(SVG, name);
+    for (var key in attributes) node.setAttribute(key, attributes[key]);
+    parent.appendChild(node);
+    return node;
+  }
+
+  function put(node, attributes) {
+    for (var key in attributes) if (node.getAttribute(key) !== attributes[key]) node.setAttribute(key, attributes[key]);
+  }
+
+  var measureLines = ["W", "D", "H"].map(function (name) {
+    return { name: name, reach: svgIn(measures, "path", { "class": "reach" }), line: svgIn(measures, "path", {}), text: svgIn(measures, "text", {}) };
+  });
+
+  function isCovered(left, top, right, low) {
+    return [modeBar, tools, btnTools.parentElement, btnDims, controls, axesSvg].some(function (own) {
+      var box = own.getBoundingClientRect();
+      return box.width > 0 && box.left < right && box.right > left && box.top < low && box.bottom > top;
+    });
+  }
+
+  // Each size goes along the edge that a person sees best: width and depth in front at the floor, and height at the left outline
+  function updateMeasures(cam) {
+    measures.style.display = isMeasured() ? "" : "none";
+    if (!state.dimsOn) return;
+    var width = canvas.clientWidth, height = canvas.clientHeight, room = freeRoom(), focal = height / 2 / Math.tan(FOV * 0.5);
+    var up = upAxis(), box = FCAD.standing(measuredBounds(), up), size = FCAD.sizeOf(box);
+    var local = FCAD.basisOf(cam.yaw, cam.pitch, "z");
+    var onScreen = function (p) {
+      var q = FCAD.oriented(p, up).map(function (own, i) { return own - cam.eye[i]; });
+      var away = Math.max(-FCAD.dot(q, cam.back), cam.dist * 0.01);
+      return [
+        width / 2 * (1 + room.right) + focal * FCAD.dot(q, cam.right) / away,
+        height / 2 * (1 - room.up) - focal * FCAD.dot(q, cam.up) / away
+      ];
+    };
+    // pixels as millimeters at the middle of the parts
+    var gap = 20 * cam.dist / focal;
+    var x = local.back[0] >= 0 ? 1 : 0, y = local.back[1] > 0 ? 1 : 0;
+    var side = function (axis, isHigh) { return box[isHigh ? axis + 3 : axis]; };
+    var away = function (axis, isHigh) { return [0, 1, 2].map(function (i) { return i === axis ? (isHigh ? gap : -gap) : 0; }); };
+    var down = [0, 0, -gap];
+    var left = Math.abs(local.right[0]) > 0.02 && Math.abs(local.right[1]) > 0.02
+      ? [local.right[0] > 0 ? 0 : 1, local.right[1] > 0 ? 0 : 1]
+      : Math.abs(local.right[0]) > 0.02 ? [local.right[0] > 0 ? 0 : 1, y] : [x, local.right[1] > 0 ? 0 : 1];
+    var edges = [
+      { from: [box[0], side(1, y), box[2]], to: [box[3], side(1, y), box[2]], out: [away(1, y), down] },
+      { from: [side(0, x), box[1], box[2]], to: [side(0, x), box[4], box[2]], out: [away(0, x), down] },
+      { from: [side(0, left[0]), side(1, left[1]), box[2]], to: [side(0, left[0]), side(1, left[1]), box[5]], out: [[-gap * local.right[0], -gap * local.right[1], 0]] }
+    ];
+    var isAnyCovered = false;
+    edges.forEach(function (edge, i) {
+      var own = measureLines[i];
+      var plus = function (p, d, share) { return [p[0] + d[0] * share, p[1] + d[1] * share, p[2] + d[2] * share]; };
+      var a = onScreen(edge.from), b = onScreen(edge.to);
+      var along = [b[0] - a[0], b[1] - a[1]], length = Math.hypot(along[0], along[1]);
+      var isSeen = length > 16;
+      [own.reach, own.line, own.text].forEach(function (node) { node.style.display = isSeen ? "" : "none"; });
+      if (!isSeen) return;
+      // the first way out that shows as one, so a front view has its width below and not in front
+      var out = edge.out.find(function (d) {
+        var tip = onScreen(plus(edge.from, d, 1));
+        return Math.abs(along[0] * (tip[1] - a[1]) - along[1] * (tip[0] - a[0])) / length > 8;
+      }) || edge.out[edge.out.length - 1];
+      var start = onScreen(plus(edge.from, out, 1)), end = onScreen(plus(edge.to, out, 1));
+      var text = function (p) { return p[0].toFixed(1) + " " + p[1].toFixed(1); };
+      put(own.reach, { d: "M" + text(onScreen(plus(edge.from, out, 0.2))) + "L" + text(onScreen(plus(edge.from, out, 1.3))) +
+        "M" + text(onScreen(plus(edge.to, out, 0.2))) + "L" + text(onScreen(plus(edge.to, out, 1.3))) });
+      // slanted ticks, as on a drawing
+      var tick = [(along[0] - along[1]) / length * 4.5, (along[1] + along[0]) / length * 4.5];
+      var tickAt = function (p) { return "M" + text([p[0] - tick[0], p[1] - tick[1]]) + "L" + text([p[0] + tick[0], p[1] + tick[1]]); };
+      put(own.line, { d: "M" + text(start) + "L" + text(end) + tickAt(start) + tickAt(end) });
+      var middle = [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2], beside = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      var push = [middle[0] - beside[0], middle[1] - beside[1]], pushed = Math.hypot(push[0], push[1]) || 1;
+      own.text.textContent = own.name + " " + fmt(size[i]) + " mm";
+      var half = own.text.getComputedTextLength() / 2;
+      var by = 10 + Math.abs(push[0]) / pushed * (half - 4);
+      var at = [middle[0] + push[0] / pushed * by, middle[1] + push[1] / pushed * by];
+      // a height too close to the side of the frame has its number on top of the line
+      if (own.name === "H" && at[0] < half + 4) at = start[1] < end[1] ? [start[0], start[1] - 17] : [end[0], end[1] - 17];
+      var kept = Math.max(half + 4, Math.min(width - half - 4, at[0]));
+      // the other numbers move in along their line
+      if (own.name !== "H" && Math.abs(along[0]) > length * 0.3) at[1] += (kept - at[0]) * along[1] / along[0];
+      at[0] = kept;
+      put(own.text, { x: at[0].toFixed(1), y: at[1].toFixed(1) });
+      // a line without its number, or half of a number, says something wrong
+      if (isCovered(at[0] - half, at[1] - 7, at[0] + half, at[1] + 7)) {
+        [own.reach, own.line, own.text].forEach(function (node) { node.style.display = "none"; });
+        isAnyCovered = true;
+      }
+    });
+    // one size alone between the bars of a low frame looks like a mistake
+    if (isAnyCovered && isCompact.matches) measures.style.display = "none";
+  }
+
+  // ---- the cube, whose faces and corners lead to views
+  var HALF = 25;
+  // the way out of each face, and which ways its name is written
+  var FACES = [
+    { look: "top", name: "Top", tone: "high", out: [0, 0, 1], along: [1, 0, 0], over: [0, 1, 0] },
+    { look: "bottom", name: "Bottom", tone: "low", out: [0, 0, -1], along: [1, 0, 0], over: [0, -1, 0] },
+    { look: "front", name: "Front", tone: "mid", out: [0, -1, 0], along: [1, 0, 0], over: [0, 0, 1] },
+    { look: "back", name: "Back", tone: "mid", out: [0, 1, 0], along: [-1, 0, 0], over: [0, 0, 1] },
+    { look: "right", name: "Right", tone: "low", out: [1, 0, 0], along: [0, 1, 0], over: [0, 0, 1] },
+    { look: "left", name: "Left", tone: "low", out: [-1, 0, 0], along: [0, -1, 0], over: [0, 0, 1] }
+  ];
+  var TURNS = [
+    { way: [1, 0], shape: "M37 -6L43 0L37 6Z", area: [30, -22, 24, 44] },
+    { way: [-1, 0], shape: "M-37 -6L-43 0L-37 6Z", area: [-54, -22, 24, 44] },
+    { way: [0, 1], shape: "M-6 -37L0 -43L6 -37Z", area: [-22, -54, 44, 24] },
+    { way: [0, -1], shape: "M-6 37L0 43L6 37Z", area: [-22, 30, 44, 24] }
+  ];
+  var cube = null;
+
+  function leads(node, name) {
+    put(node, { role: "button", tabindex: "0", "aria-label": name + " view" });
+    if (!node.firstChild || node.firstChild.nodeName !== "title") node.insertBefore(document.createElementNS(SVG, "title"), node.firstChild);
+    if (node.firstChild.textContent !== name + " view") node.firstChild.textContent = name + " view";
+  }
+
+  function buildCube() {
+    var axes = svgIn(axesSvg, "g", { "aria-hidden": "true" });
+    cube = {
+      faces: FACES.map(function (face) {
+        var group = svgIn(axesSvg, "g", { "class": face.tone, "data-look": face.look });
+        leads(group, face.name);
+        var text = svgIn(group, "text", {});
+        text.textContent = face.name;
+        return { face: face, group: group, path: group.insertBefore(svgIn(group, "path", {}), text), text: text };
+      }),
+      corners: [0, 1, 2, 3, 4, 5, 6, 7].map(function (corner) {
+        return svgIn(axesSvg, "circle", { r: "6", "data-corner": String(corner), "aria-hidden": "true" });
+      }),
+      turns: TURNS.map(function (turn) {
+        var group = svgIn(axesSvg, "g", { "class": "turn" });
+        svgIn(group, "rect", { x: turn.area[0], y: turn.area[1], width: turn.area[2], height: turn.area[3] });
+        svgIn(group, "path", { d: turn.shape });
+        return { turn: turn, group: group };
+      }),
+      axes: [0, 1, 2].map(function () { return { line: svgIn(axes, "line", {}), text: svgIn(axes, "text", {}) }; })
+    };
+  }
+
+  function show(node, isShown) {
+    put(node, { display: isShown ? "inline" : "none" });
+  }
+
+  function updateCube(cam) {
+    if (!cube) buildCube();
+    var basis = FCAD.basisOf(cam.yaw, cam.pitch, "z");
+    var flat = function (p) { return [FCAD.dot(p, basis.right) * HALF, -FCAD.dot(p, basis.up) * HALF]; };
+    var text = function (p) { return p[0].toFixed(1) + " " + p[1].toFixed(1); };
+    var isShown = {};
+    var headOn = null;
+    cube.faces.forEach(function (own) {
+      var face = own.face, toward = FCAD.dot(face.out, basis.back);
+      var isSeen = isShown[face.look] = toward > 0.05;
+      if (toward > 0.985) headOn = face;
+      show(own.group, isSeen);
+      var at = function (u, v) {
+        return flat([0, 1, 2].map(function (i) { return face.out[i] + u * face.along[i] + v * face.over[i]; }));
+      };
+      put(own.path, { d: "M" + [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)].map(text).join("L") + "Z" });
+      var u = flat(face.along), v = flat(face.over), o = flat(face.out);
+      put(own.text, { transform: "matrix(" + [u[0] / HALF, u[1] / HALF, -v[0] / HALF, -v[1] / HALF, o[0], o[1]].map(function (n) { return n.toFixed(3); }).join(" ") + ")" });
+    });
+    cube.corners.forEach(function (node, corner) {
+      var p = [corner & 1 ? 1 : -1, corner & 2 ? 1 : -1, corner & 4 ? 1 : -1];
+      var at = flat(p);
+      show(node, !headOn && (isShown[p[0] > 0 ? "right" : "left"] || isShown[p[1] > 0 ? "back" : "front"] || isShown[p[2] > 0 ? "top" : "bottom"]));
+      put(node, { cx: at[0].toFixed(1), cy: at[1].toFixed(1) });
+    });
+    // seen from straight ahead, a cube hides its other faces, so arrows lead to them
+    cube.turns.forEach(function (own) {
+      show(own.group, !!headOn);
+      var next = FACES.reduce(function (best, face) {
+        var reach = function (f) { return FCAD.dot(f.out, basis.right) * own.turn.way[0] + FCAD.dot(f.out, basis.up) * own.turn.way[1]; };
+        return reach(face) > reach(best) ? face : best;
+      });
+      put(own.group, { "data-look": next.look });
+      leads(own.group, next.name);
+    });
+    // X, Y and Z run along edges of the outline: the first two below, the one that points up at the left
+    var isYUp = upAxis() === "y";
+    [["x", 1], isYUp ? ["z", -1] : ["y", 1], [isYUp ? "y" : "z", 1]].forEach(function (own, axis) {
+      var others = [0, 1, 2].filter(function (i) { return i !== axis; });
+      var best = { score: Infinity, middle: [0, 0, 0] };
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (sides) {
+        var middle = [0, 0, 0];
+        middle[others[0]] = sides[0];
+        middle[others[1]] = sides[1];
+        var seen = others.filter(function (i, k) { return basis.back[i] * sides[k] > 0.05; }).length;
+        var facing = others.filter(function (i, k) { return basis.back[i] * sides[k] >= -0.05; }).length;
+        // an edge of the outline has one face toward the eye and one away from it
+        if (seen === 0 || (seen === 2 && facing === 2 && !headOn)) return;
+        var at = flat(middle);
+        var score = axis === 2 ? at[0] : -at[1] + at[0] * 0.35;
+        if (score < best.score - 0.01) best = { score: score, middle: middle };
+      });
+      var line = cube.axes[axis];
+      var length = Math.hypot(FCAD.dot(basis.right, unitOf(axis)), FCAD.dot(basis.up, unitOf(axis)));
+      var isSeen = best.score < Infinity && length > 0.25;
+      show(line.line, isSeen);
+      show(line.text, isSeen);
+      var from = best.middle.slice(), to = best.middle.slice(), name = best.middle.slice();
+      from[axis] = -own[1];
+      to[axis] = own[1];
+      name[axis] = own[1] * (1 + 9 / HALF / Math.max(length, 0.25));
+      var a = flat(from), b = flat(to), c = flat(name), out = Math.hypot(flat(best.middle)[0], flat(best.middle)[1]) || 1;
+      // a little outside of the cube, so the name of the axis never lies on a face
+      var push = flat(best.middle).map(function (n) { return n / out * 3; });
+      put(line.line, { x1: (a[0] + push[0]).toFixed(1), y1: (a[1] + push[1]).toFixed(1), x2: (b[0] + push[0]).toFixed(1), y2: (b[1] + push[1]).toFixed(1), "class": "axis " + own[0] });
+      put(line.text, { x: (c[0] + push[0]).toFixed(1), y: (c[1] + push[1]).toFixed(1), "class": "axis-name " + own[0] });
+      if (line.text.textContent !== own[0].toUpperCase()) line.text.textContent = own[0].toUpperCase();
+    });
+  }
+
+  function unitOf(axis) {
+    return [axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0];
+  }
+
+  // A press leads to a view, and a drag turns the model as it does everywhere else
+  var cubeDrag = null;
+  axesSvg.addEventListener("pointerdown", function (ev) {
+    if (ev.button > 0) return;
+    cubeDrag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, isTurning: false };
+  });
+  window.addEventListener("pointermove", function (ev) {
+    if (!cubeDrag || ev.pointerId !== cubeDrag.id) return;
+    var dx = ev.clientX - cubeDrag.x, dy = ev.clientY - cubeDrag.y;
+    if (!cubeDrag.isTurning && Math.hypot(dx, dy) < 5) return;
+    cubeDrag.isTurning = true;
+    cubeDrag.x = ev.clientX;
+    cubeDrag.y = ev.clientY;
+    orbitBy(dx, dy);
+  });
+  ["pointerup", "pointercancel"].forEach(function (type) {
+    window.addEventListener(type, function (ev) {
+      if (!cubeDrag || ev.pointerId !== cubeDrag.id) return;
+      var wasTurning = cubeDrag.isTurning;
+      // the click after a drag comes right after this
+      setTimeout(function () { cubeDrag = null; });
+      if (!wasTurning) cubeDrag = null;
+    });
+  });
+
+  // A finger is wider than a face at a flat angle, so a press beside one counts for the nearest
+  function nearestFace(x, y) {
+    var best = null, least = Infinity;
+    axesSvg.querySelectorAll("[data-look]").forEach(function (face) {
+      var box = face.getBoundingClientRect();
+      var away = Math.hypot(box.left + box.width / 2 - x, box.top + box.height / 2 - y);
+      if (box.width > 0 && away < least) { best = face; least = away; }
+    });
+    return best;
+  }
+
+  function followCube(target) {
+    var face = target.closest("[data-look]"), corner = target.closest("[data-corner]");
+    if (corner) {
+      var number = Number(corner.getAttribute("data-corner"));
+      var isRight = !!(number & 1), isBack = !!(number & 2), isTop = !!(number & 4);
+      if (isRight && !isBack && isTop) return goLook("iso");
+      var yaw = isBack ? Math.PI - LOOKS.iso[0] : LOOKS.iso[0];
+      lookFromAngle(isRight ? yaw : -yaw, isTop ? LOOKS.iso[1] : -LOOKS.iso[1]);
+    } else if (face) goLook(face.getAttribute("data-look"));
+  }
+
+  axesSvg.addEventListener("click", function (ev) {
+    if (!cubeDrag) followCube(ev.target === axesSvg ? nearestFace(ev.clientX, ev.clientY) || axesSvg : ev.target);
+  });
+  axesSvg.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    followCube(ev.target);
+  });
 
   function resize() {
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -2148,16 +3142,25 @@ select {
   }
 
   window.addEventListener("resize", resize);
+  function measureBars() {
+    var above = toolbar.offsetTop + toolbar.offsetHeight, below = app.clientHeight - bottom.offsetTop, list = legend.offsetHeight;
+    app.style.setProperty("--above", above + "px");
+    // the cube stands in the row of the size, above the rows that go from side to side
+    var isStacked = isCompact.matches || isUpright.matches;
+    app.style.setProperty("--lift", (isStacked ? bottom.offsetHeight - btnDims.offsetTop - btnDims.offsetHeight : 0) + "px");
+    if (above === bars.above && below === bars.below && list === bars.list) return;
+    bars = { above: above, below: below, list: list };
+    if (!state.moved) fitCamera();
+    state.dirty = true;
+  }
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(function () {
       resize();
+      measureBars();
       if (!state.moved) fitCamera();
     }).observe(canvas);
-    // what lies above the controls makes room for them, however many rows they take
-    new ResizeObserver(function () {
-      app.style.setProperty("--controls", controls.offsetHeight + "px");
-      if (!state.moved) fitCamera();
-    }).observe(controls);
+    // the parts make room for the bars, however many rows they take
+    [toolbar, bottom, legend].forEach(function (bar) { new ResizeObserver(measureBars).observe(bar); });
   }
 
   var workMat = new Float32Array(16);
@@ -2233,32 +3236,22 @@ select {
 
     var cutB = activeCutBounds();
     var r = radiusOf(framedBounds());
-    var near = Math.max(state.dist * 0.004, r * 0.001);
-    var far = Math.max(state.dist + r * 16, r * 28);
+    if (glide && performance.now() - glide.start >= GLIDE) glide = null;
+    var camera = seenCamera();
+    // the way to the next view goes on in the next frame
+    if (glide) state.dirty = true;
+    var near = Math.max(camera.dist * 0.004, r * 0.001);
+    var far = Math.max(camera.dist + r * 16, r * 28);
     var proj = mat4Perspective(FOV, w / h, near, far);
     // moves the picture up into the room that the controls leave free, without a change of its shape
-    proj[9] = -freeRoom().up;
-    var cam = cameraBasis();
+    var room = freeRoom();
+    proj[8] = -room.right;
+    proj[9] = -room.up;
+    var cam = cameraBasis(camera);
+    cam.yaw = camera.yaw;
+    cam.pitch = camera.pitch;
+    cam.dist = camera.dist;
     var view = mat4View(cam);
-
-    // Draw reference bed or subtle floor grid (lower floor with exploded parts so none sink through)
-    gl.disable(gl.CULL_FACE);
-    if (state.mode === "plate" && bedGrid) {
-      var bedFill = state.dark ? [0.14, 0.17, 0.21, 0.85] : [0.89, 0.91, 0.94, 0.85];
-      var minorC = state.dark ? [1, 1, 1, 0.07] : [0.06, 0.09, 0.16, 0.08];
-      var majorC = state.dark ? [1, 1, 1, 0.16] : [0.06, 0.09, 0.16, 0.18];
-      var borderC = state.dark ? [0.45, 0.65, 0.95, 0.55] : [0.22, 0.38, 0.68, 0.45];
-      drawQuad(bedGrid.quad, bedFill, proj, view);
-      drawLines(bedGrid.minor, minorC, proj, view);
-      drawLines(bedGrid.major, majorC, proj, view);
-      drawLines(bedGrid.border, borderC, proj, view);
-    } else {
-      var floorC = state.dark ? [1, 1, 1, 0.07] : [0.06, 0.09, 0.16, 0.07];
-      var upAt = upAxis() === "y" ? 1 : 2;
-      var floorShift = [0, 0, 0];
-      floorShift[upAt] = Math.min(0, cutB[upAt] - DATA.assembledBounds[upAt]);
-      drawLines(floorLines[upAxis()], floorC, proj, view, floorShift);
-    }
 
     // Clipping plane uniform (aligned with exploded bounds when Explode > 0)
     var clipPlane = [0, 0, 0, 0];
@@ -2268,6 +3261,35 @@ select {
       var sign = state.cutFlip ? -1 : 1;
       clipPlane[state.cutAxis] = sign;
       clipPlane[3] = -sign * cutPos;
+    }
+
+    var places = isPlayed() ? FCAD.placesAt(tracks[state.track], state.time) : null;
+    var shaded = shadedParts(places, state.cutOn ? clipPlane : null, radiusOf(DATA.assembledBounds));
+    gl.viewport(0, 0, w, h);
+
+    // Draw reference bed or subtle floor grid (lower floor with exploded parts so none sink through)
+    gl.disable(gl.CULL_FACE);
+    if (state.mode === "plate" && bedGrid) {
+      var bedFill = state.dark ? [0.14, 0.17, 0.21, 0.85] : [0.89, 0.91, 0.94, 0.85];
+      var minorC = state.dark ? [1, 1, 1, 0.07] : [0.06, 0.09, 0.16, 0.08];
+      var majorC = state.dark ? [1, 1, 1, 0.16] : [0.06, 0.09, 0.16, 0.18];
+      var borderC = state.dark ? [0.62, 0.68, 0.78, 0.55] : [0.30, 0.36, 0.46, 0.45];
+      drawQuad(bedGrid.quad, bedFill, proj, view);
+      drawLines(bedGrid.minor, minorC, proj, view);
+      drawLines(bedGrid.major, majorC, proj, view);
+      drawLines(bedGrid.border, borderC, proj, view);
+      drawGround({ quad: bedGrid.quad, model: IDENTITY, fade: [0, 0, 0, 1], glow: 0 }, shaded.ground, cam, proj, view);
+    } else {
+      var floorC = state.dark ? [1, 1, 1, 0.12] : [0.06, 0.09, 0.16, 0.12];
+      var upAt = upAxis() === "y" ? 1 : 2;
+      var floorShift = [0, 0, 0];
+      floorShift[upAt] = Math.min(0, cutB[upAt] - DATA.assembledBounds[upAt]);
+      var floor = floorLines[upAxis()];
+      var fade = [0, 1, 2].map(function (i) { return floor.middle[i] + floorShift[i]; }).concat(floor.reach);
+      var floorAt = new Float32Array(IDENTITY);
+      floorAt.set(floorShift, 12);
+      drawLines(floor.lines, floorC, proj, view, floorShift, fade);
+      drawGround({ quad: floor.quad, model: floorAt, fade: fade, glow: state.dark ? 0.13 : 0 }, shaded.ground, cam, proj, view);
     }
 
     // View-anchored 3-point lighting
@@ -2300,20 +3322,15 @@ select {
       gl.cullFace(gl.BACK);
     }
 
-    var places = isPlayed() ? FCAD.placesAt(tracks[state.track], state.time) : null;
-    var ghosts = [];
-    for (var i = 0; i < gpuParts.length; i++) {
-      if (!gpuParts[i].visible) continue;
-      if (gpuParts[i].ghost) {
-        ghosts.push(i);
-        continue;
-      }
-      var model = modelMatrix(i, places);
-      if (!model) continue;
-      gl.uniformMatrix4fv(mLoc.uModel, false, model);
-      gl.uniform1f(mLoc.uHatch, gpuParts[i].isReference ? 7 * w / Math.max(1, canvas.clientWidth) : 0);
-      drawChunks(gpuParts[i]);
-    }
+    var hatch = function (part) { return part.isReference ? 7 * w / Math.max(1, canvas.clientWidth) : 0; };
+    var ghosts = shaded.shown.filter(function (own) { return own.part.ghost; });
+    shaded.shown.forEach(function (own) {
+      if (own.part.ghost) return;
+      relief.use(mLoc, own.map);
+      gl.uniformMatrix4fv(mLoc.uModel, false, own.model);
+      gl.uniform1f(mLoc.uHatch, hatch(own.part));
+      drawChunks(own.part);
+    });
 
     // Ghosts come last and hide nothing: a faint skin, and the edges as a wireframe
     if (ghosts.length) {
@@ -2321,21 +3338,18 @@ select {
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
       gl.uniform1f(mLoc.uAlpha, 0.14);
-      ghosts.forEach(function (i) {
-        var model = modelMatrix(i, places);
-        if (!model) return;
-        gl.uniformMatrix4fv(mLoc.uModel, false, model);
-        gl.uniform1f(mLoc.uHatch, gpuParts[i].isReference ? 7 * w / Math.max(1, canvas.clientWidth) : 0);
-        drawChunks(gpuParts[i]);
+      gl.uniform2f(mLoc.uReach, 1e9, 1e9);
+      ghosts.forEach(function (own) {
+        gl.uniformMatrix4fv(mLoc.uModel, false, own.model);
+        gl.uniform1f(mLoc.uHatch, hatch(own.part));
+        drawChunks(own.part);
       });
       var edgeColor = state.dark ? [0.82, 0.88, 0.96, 0.42] : [0.16, 0.22, 0.32, 0.42];
-      ghosts.forEach(function (i) {
-        var model = modelMatrix(i, places);
-        if (!model) return;
-        useLines(edgeColor, proj, view, model);
+      ghosts.forEach(function (own) {
+        useLines(edgeColor, proj, view, own.model);
         gl.uniform1i(lLoc.uClipOn, state.cutOn ? 1 : 0);
         gl.uniform4fv(lLoc.uClipPlane, clipPlane);
-        drawEdges(gpuParts[i]);
+        drawEdges(own.part);
       });
       gl.depthMask(true);
     }
@@ -2346,7 +3360,8 @@ select {
       drawLines(buildCutFrame(cutB, state.cutAxis, cutPos), frameColor, proj, view);
     }
 
-    updateAxesGizmo(cam);
+    updateMeasures(cam);
+    updateCube(cam);
   }
 
   var lastFrame = 0;
@@ -2369,17 +3384,27 @@ select {
     requestAnimationFrame(frame);
   }
 
+  renderPlateBar();
+  renderTracks();
   resize();
+  measureBars();
   var given = givenView();
   if (given) {
     openWith(given);
   } else {
     applyHash();
   }
-  window.fcadViewer = { view: writeView };
+  // `swaps` counts the models that came in place of the first one
+  // A page that covers this one until the first press hands that press on to what lies there
+  function tap(x, y) {
+    var hit = document.elementFromPoint(x, y);
+    if (!hit || !hit.closest("button, .part-row, .cube")) return;
+    hit.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+  }
+
+  window.fcadViewer = { view: writeView, tap: tap, updateHtml: updateHtml, get swaps() { return swaps; } };
   requestAnimationFrame(frame);
 })();
 </script>
-<script src="../viewer-picker.js" defer></script>
 </body>
 </html>

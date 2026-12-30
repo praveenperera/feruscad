@@ -1281,7 +1281,10 @@ mod tests {
         assert!(!html.contains("dvh") && !html.contains("100vh") && !html.contains("100vw"));
         assert!(!html.contains("__FCAD_"));
         for control in [
-            "btnUp",
+            "btnReset",
+            "btnDims",
+            "overallDims",
+            "axesSvg",
             "btnAssemble",
             "trackSelect",
             "btnPlay",
@@ -1292,7 +1295,7 @@ mod tests {
             assert!(html.contains(&format!("id=\"{control}\"")), "{control}");
         }
         assert!(html.contains("ghost.textContent = \"Ghost\""));
-        assert!(html.contains("function cameraBasis()"));
+        assert!(html.contains("function cameraBasis("));
     }
 
     #[test]

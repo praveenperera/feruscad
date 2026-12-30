@@ -70,6 +70,8 @@
           }
         } else if (key === "up") {
           if (text === "y" || text === "z") out.up = text;
+        } else if (key === "dims") {
+          if (text === "on") out.dims = true;
         } else if (key === "track") {
           var track = /^(\d+)(?::(.+))?$/.exec(decoded(text));
           var at = track && track[2] !== undefined ? numberOf(track[2]) : 0;
@@ -98,6 +100,7 @@
         out.push("cut=" + (own.cut.keeps || "") + AXES[own.cut.axis] + ":" + position);
       }
       if (own.explode > 0) out.push("explode=" + short(own.explode) + "%");
+      if (own.dims) out.push("dims=on");
       if (own.track) out.push("track=" + own.track.number + ":" + short(own.track.percent));
       ["hide", "ghost"].forEach(function (key) {
         if (own[key] && own[key].length) out.push(key + "=" + own[key].map(encodeURIComponent).join(","));
@@ -307,6 +310,102 @@
       return up === "y" ? [v[0], v[2], -v[1]] : v;
     }
 
+    // ---- the camera and the box that it looks at
+
+    // which way is right, up and back toward the eye. Yaw and pitch are in radians
+    function basisOf(yaw, pitch, up) {
+      var cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw);
+      return {
+        right: oriented([cy, sy, 0], up),
+        up: oriented([-sp * sy, sp * cy, cp], up),
+        back: oriented([cp * sy, -cp * cy, sp], up)
+      };
+    }
+
+    function dot(a, b) {
+      return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    function cornersOf(b) {
+      return [0, 1, 2, 3, 4, 5, 6, 7].map(function (corner) {
+        return [b[corner & 1 ? 3 : 0], b[corner & 2 ? 4 : 1], b[corner & 4 ? 5 : 2]];
+      });
+    }
+
+    function joined(boxes) {
+      var out = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      boxes.forEach(function (b) {
+        for (var i = 0; i < 3; i++) {
+          out[i] = Math.min(out[i], b[i]);
+          out[i + 3] = Math.max(out[i + 3], b[i + 3]);
+        }
+      });
+      return out;
+    }
+
+    // the nearest place from which a box fits a view of these half widths, as tangents, with equal room on both sides
+    function fitBox(b, basis, tanX, tanY, leastDist) {
+      var middle = [0, 1, 2].map(function (i) { return (b[i] + b[i + 3]) / 2; });
+      var corners = cornersOf(b).map(function (p) {
+        var own = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
+        return [dot(own, basis.right), dot(own, basis.up), dot(own, basis.back)];
+      });
+      function most(reachOf) { return Math.max.apply(null, corners.map(reachOf)); }
+      function distFor(axis, tan) {
+        return (most(function (p) { return p[axis] + tan * p[2]; }) + most(function (p) { return -p[axis] + tan * p[2]; })) / (2 * tan);
+      }
+      var dist = Math.max(distFor(0, tanX), distFor(1, tanY), leastDist || 0);
+      // how far aside the camera sees as much on one side as on the other
+      function middleOf(axis) {
+        var low = -most(function (p) { return -p[axis]; }), high = most(function (p) { return p[axis]; });
+        for (var i = 0; i < 40; i++) {
+          var at = (low + high) / 2;
+          var over = most(function (p) { return (p[axis] - at) / (dist - p[2]); }) - most(function (p) { return (at - p[axis]) / (dist - p[2]); });
+          if (over > 0) low = at; else high = at;
+        }
+        return (low + high) / 2;
+      }
+      var x = middleOf(0), y = middleOf(1);
+      return {
+        target: middle.map(function (own, i) { return own + basis.right[i] * x + basis.up[i] * y; }),
+        dist: dist
+      };
+    }
+
+    // a box as somebody has it who sees Z up: width along X, depth, and height
+    function standing(b, up) {
+      return up === "y" ? [b[0], -b[5], b[1], b[3], -b[2], b[4]] : b;
+    }
+
+    function sizeOf(b) {
+      return [b[3] - b[0], b[4] - b[1], b[5] - b[2]];
+    }
+
+    // the turn from one angle to another, the short way around
+    function turnTo(from, to) {
+      var full = 2 * Math.PI;
+      return to - from - full * Math.round((to - from) / full);
+    }
+
+    // ---- the model inside of another page of this viewer, or null if that page has none that this one can show
+
+    function cutOut(text, start, end) {
+      var from = text.indexOf(start);
+      if (from < 0) return null;
+      from += start.length;
+      var to = text.indexOf(end, from);
+      return to < 0 ? null : text.slice(from, to);
+    }
+
+    function readPage(html) {
+      var data = cutOut(html, "\n  var DATA = ", ";\n"), bin = cutOut(html, "\n  var BIN_B64 = \"", "\";\n");
+      if (data === null || bin === null) return null;
+      try { data = JSON.parse(data); } catch (e) { return null; }
+      var isWhole = data && Array.isArray(data.parts) && data.parts.length > 0 && Array.isArray(data.plates) &&
+        Array.isArray(data.tracks) && Array.isArray(data.assembledBounds);
+      return isWhole ? { data: data, bin: bin } : null;
+    }
+
     // the edges of triangles that only one of them has, two corners for each. Corners along a crease are there twice, so these are
     // the edges that a person would draw
     function creases(corners) {
@@ -353,6 +452,8 @@
       readHash: readHash, writeHash: writeHash,
       clampExplode: clampExplode, withExplode: withExplode, reassembled: reassembled,
       identity: identity, then: then, pointAt: pointAt, movedBounds: movedBounds, oriented: oriented,
+      basisOf: basisOf, dot: dot, joined: joined, fitBox: fitBox, standing: standing, sizeOf: sizeOf, turnTo: turnTo,
+      readPage: readPage,
       lengthOf: lengthOf, homeOf: homeOf, placesAt: placesAt, toldAt: toldAt, advance: advance,
       creases: creases
     };

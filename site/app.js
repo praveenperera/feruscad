@@ -580,10 +580,14 @@ function swapBlobUrl(slot, nextUrl) {
   activeBlobUrls[slot] = nextUrl || null;
 }
 
-// The page in the viewer owns its view until a rebuilt page takes its place, and then the iframe holds it for that page.
+// A rebuilt model takes the place of the last one inside of the page that the viewer already has, so nothing around it blinks.
+// Only a viewer that has not loaded yet, or cannot do that, gets another page. Then the iframe holds the view for that page:
 // `leaving` is the page that is still on screen after the request for the next one
 let leaving = null;
+// whether the checks of the model that was asked for last still run
 let viewerUnchecked = false;
+// a model whose page is still on its way, and whether the one on screen until then was checked
+let awaited = null;
 
 function holdView(view) {
   if (!leaving.isSameModel) return;
@@ -591,10 +595,18 @@ function holdView(view) {
   if (own) view.dataset.fcadView = own;
 }
 
-function replaceViewer(view, url) {
+function takeInPlace(view, html, isUnchecked) {
+  if (leaving || view.contentDocument?.readyState !== "complete") return false;
+  return view.contentWindow.fcadViewer?.updateHtml?.(html, isUnchecked) === true;
+}
+
+function replaceViewer(view, html, url) {
+  const isUnchecked = awaited ? awaited.isUnchecked : viewerUnchecked;
+  awaited = null;
+  if (takeInPlace(view, html, isUnchecked)) return;
   const page = view.contentDocument;
   if (page && page !== leaving?.page) {
-    leaving = { page, isSameModel: true, isUnchecked: viewerUnchecked };
+    leaving = { page, isSameModel: true, isUnchecked };
     holdView(view);
     // somebody can still turn or reset the old page while the new one loads
     page.defaultView.addEventListener("pagehide", () => {
@@ -604,7 +616,21 @@ function replaceViewer(view, url) {
   navigateViewer(view, url);
 }
 
+async function replaceByExample(view, url) {
+  const own = { isUnchecked: awaited ? awaited.isUnchecked : viewerUnchecked };
+  awaited = own;
+  let html = "";
+  try {
+    const answer = await fetch(url);
+    if (answer.ok) html = await answer.text();
+  } catch {
+    // the iframe asks for the page itself below, and shows what the browser says about it
+  }
+  if (awaited === own) replaceViewer(view, html, url);
+}
+
 function openNewModel(view, url) {
+  awaited = null;
   delete view.dataset.fcadView;
   leaving = { page: view.contentDocument, isSameModel: false, isUnchecked: false };
   navigateViewer(view, url);
@@ -627,7 +653,7 @@ function showsSelectedModel(view) {
   try {
     const { href, pathname } = view.contentWindow.location;
     if (href === "about:blank") return true;
-    if (activeBlobUrls.viewer) return href.split("#")[0] === activeBlobUrls.viewer;
+    if (activeBlobUrls.viewer && href.split("#")[0] === activeBlobUrls.viewer) return true;
     return pathname.match(/\/demos\/([^/]+)\/viewer(?:\.html)?$/)?.[1] === shown;
   } catch {
     return false;
@@ -713,16 +739,17 @@ function decorateBlobViewerHtml(slug, html) {
   const pickerSrc = new URL("demos/viewer-picker.js", location.href).href;
   const demosBase = new URL("demos/", location.href).href;
   const metaTags = `<meta name="feruscad-demo" content="${slug}"><meta name="feruscad-demos-base" content="${demosBase}">`;
-  const scriptTag = `<script src="${pickerSrc}" defer></script>`;
   let next = html;
-  if (!next.includes('name="feruscad-demo"') && next.includes("</head>")) {
+  if (!next.includes('name="feruscad-demo"')) {
     next = next.replace("</head>", `${metaTags}\n</head>`);
   }
-  const relativeTag = '<script src="../viewer-picker.js" defer></script>';
+  const relativeTag = '<script src="../viewer-picker.js"></script>';
+  const scriptTag = `<script src="${pickerSrc}"></script>`;
   if (next.includes(relativeTag)) {
-    next = next.replace(relativeTag, scriptTag);
-  } else if (!next.includes("viewer-picker.js") && next.includes("</body>")) {
-    next = next.replace("</body>", `${scriptTag}\n</body>`);
+    // the meta tags come first, as the picker reads them while the head loads
+    next = next.replace(relativeTag, "").replace("</head>", `${scriptTag}\n</head>`);
+  } else if (!next.includes("viewer-picker.js")) {
+    next = next.replace("</head>", `${scriptTag}\n</head>`);
   }
   return next;
 }
@@ -739,7 +766,7 @@ function setViewerHtml(slug, html = null, token = undefined) {
     swapBlobUrl("viewer", viewerUrl);
     viewerCustomized = true;
     openLink.href = viewerUrl;
-    replaceViewer(view, viewerUrl);
+    replaceViewer(view, html, viewerUrl);
     return true;
   }
   const staticPath = `demos/${slug}/viewer.html`;
@@ -747,7 +774,7 @@ function setViewerHtml(slug, html = null, token = undefined) {
   openLink.href = staticPath;
   if (viewerCustomized) {
     viewerCustomized = false;
-    replaceViewer(view, new URL(staticPath, location.href).href);
+    replaceByExample(view, new URL(staticPath, location.href).href);
   }
   return true;
 }
@@ -1179,7 +1206,15 @@ for (const frame of document.querySelectorAll(".stage iframe")) {
     shield.type = "button";
     shield.className = "shield";
     shield.append(span("label", "Tap to rotate"));
-    shield.addEventListener("click", () => { shield.hidden = true; });
+    // the first press also works the control under it, and a press on a control beside the shield opens it as well
+    shield.addEventListener("click", (event) => {
+      const box = frame.getBoundingClientRect();
+      shield.hidden = true;
+      if (frame.contentDocument) frame.contentWindow.fcadViewer?.tap?.(event.clientX - box.left, event.clientY - box.top);
+    });
+    const open = () => frame.contentDocument && frame.contentWindow.addEventListener("click", () => { shield.hidden = true; }, true);
+    frame.addEventListener("load", open);
+    if (frame.contentDocument?.readyState === "complete") open();
     frame.after(shield);
     // back in place once the viewer is out of sight
     new IntersectionObserver(([seen]) => { if (!seen.isIntersecting) shield.hidden = false; }).observe(frame);
