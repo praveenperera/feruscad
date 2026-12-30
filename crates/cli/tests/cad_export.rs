@@ -1009,36 +1009,45 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn single_part_uncaptured_override_refuses_consistently_across_formats() {
-    let model = r#"//! Single part with unused switch
-/// Optional setting
-input lid: Bool = false
+fn requirement_only_input_override_keeps_single_part_editable_history() {
+    let model = r#"//! Single part with requirement-only input
+/// Envelope height limit
+input limit: Length = 20mm in 10mm..=30mm
 fn build() -> Result<Design> {
-    let _setting = lid
-    let plate = rectangle(width: 12mm, height: 10mm, at: (6mm, 5mm))?.extrude(4mm)?
-    design(parts: [part("plate", plate)?])
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(5mm)?)?
+    design(parts: [pin], requirements: [pin.fits_in((10mm, 10mm, limit))?])
 }"#;
-    let folder = Folder::new("cad-single-part-override", &[("model.fcad", model)]);
-    for (flag, file) in [
-        ("--fcstd", "plate.FCStd"),
-        ("--ipt", "plate.IPT"),
-        ("--sldprt", "plate.SLDPRT"),
-        ("--f3d", "plate.f3d"),
-    ] {
-        let (code, text) = folder.told(&[
-            "export",
-            "model.fcad",
-            "--json",
+    let folder = Folder::new("cad-req-only-override", &[("model.fcad", model)]);
+    let report = export(
+        &folder,
+        &[
             "--cad-history",
             "strict",
             "--set",
-            "lid=true",
-            flag,
-            file,
-        ]);
-        assert_eq!(code, 1, "{flag}: {text}");
-        assert_has(&text, &["cad_history_refused", "no CAD parameter for lid"]);
-        assert!(!folder.0.join(file).exists(), "{flag} wrote {file}");
+            "limit=25mm",
+            "--fcstd",
+            "pin.FCStd",
+            "--ipt",
+            "pin.IPT",
+            "--sldprt",
+            "pin.SLDPRT",
+            "--f3d",
+            "pin.f3d",
+        ],
+    );
+    assert_eq!(
+        report["export"]["fcstd_history"]["editability"],
+        "editable_history"
+    );
+    for entry in report["export"]["cad"].as_array().unwrap() {
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+    }
+    for file in ["pin.IPT", "pin.SLDPRT", "pin.f3d"] {
+        assert_eq!(
+            reopen(&folder, file).bounds().unwrap().size().z,
+            5.,
+            "{file}"
+        );
     }
 }
 
@@ -1059,6 +1068,11 @@ fn omitted_drivers_and_unknown_design_changes_block_strict_history() {
             "/// Tag text\ninput tag: Text = \"PIN\" in 1..=8",
             "let h = if tag == \"PIN\" { 4mm } else { 5mm }",
             "tag",
+        ),
+        (
+            "let _stock_height = 5mm",
+            "let h = _stock_height",
+            "line 2: 5mm",
         ),
         (
             "/// Select an alternate design\ninput alternate: Bool = false",

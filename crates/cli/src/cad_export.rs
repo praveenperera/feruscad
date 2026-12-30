@@ -122,7 +122,7 @@ impl<'a> CadRequest<'a> {
         match editable_freecad(self.source, design, self.part, &assembly) {
             Ok(file) => Ok(file),
             Err(losses) if self.mode == HistoryMode::Strict => {
-                let hint = if self.part.is_none() && design.parts().len() > 1 {
+                let hint = if self.part.is_none() {
                     "Pass --cad-history allow-fixed (the default) to fall back to numeric/fixed geometry, or select one part with --cad-part <name>."
                 } else {
                     "Pass --cad-history allow-fixed (the default) to fall back to numeric/fixed geometry."
@@ -467,7 +467,6 @@ fn capture(
     // the verified build has already resolved precedence and converted units
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
         if selected.is_some()
-            && design.parts().len() > 1
             && usable
             && input
                 .name()
