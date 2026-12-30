@@ -4,11 +4,12 @@
 use super::super::build::states;
 use super::super::formula::{Formula as Equation, Kind};
 use super::super::recipe::{Recipe, Stated, Step};
-use super::{Translated, translate};
+use super::{Translated, translate, with_through_drills};
 use feruscad_files::parametric::{
-    Boolean, Depth, FirstFeature, FirstWork, Formula, Key, ModelParts, Operand, Parameters,
-    ParametricModel, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPart,
-    PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch, StepOrigin, Support, Work,
+    Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, Key, ModelParts, Operand,
+    Parameters, ParametricModel, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedLoop,
+    PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch, PlannedTransform,
+    StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Solid, Tolerance, v2};
 
@@ -20,8 +21,24 @@ fn mm(value: f64) -> Formula {
     Formula::mm(value)
 }
 
+fn of(name: &str) -> Formula {
+    Formula::of(&key(name))
+}
+
+fn plain_drill() -> Depth {
+    Depth::Drill {
+        depth: None,
+        head: PlannedDrillHead::Plain,
+    }
+}
+
 /// A square around the origin
 fn square(side: f64) -> PlannedSketch {
+    strip(side, mm(side / 2.))
+}
+
+/// A rectangle around the origin with a driven half of its size along y, which is near that of a square
+fn strip(side: f64, deep: Formula) -> PlannedSketch {
     let half = side / 2.;
     let corners = [
         ("a", -half, -half),
@@ -29,6 +46,7 @@ fn square(side: f64) -> PlannedSketch {
         ("c", half, half),
         ("d", -half, half),
     ];
+    let along_y = |y: f64| if y < 0. { -deep.clone() } else { deep.clone() };
     PlannedSketch::new(
         corners
             .map(|(name, x, y)| PlannedPoint {
@@ -40,7 +58,7 @@ fn square(side: f64) -> PlannedSketch {
             .map(|(name, x, y)| PlannedRule::At {
                 point: key(name),
                 x: mm(x),
-                y: mm(y),
+                y: along_y(y),
             })
             .to_vec(),
         PlannedLoop::Polygon(corners.map(|own| key(own.0)).to_vec()),
@@ -104,13 +122,22 @@ fn pocket(on: PlannedPlane, sketch: PlannedSketch, depth: Depth) -> PlannedFeatu
 }
 
 fn plate(from: Formula, sizes: &[(&str, f64)], then: Vec<PlannedFeature>) -> ParametricModel {
+    grown(square(60.), from, sizes, then)
+}
+
+fn grown(
+    sketch: PlannedSketch,
+    from: Formula,
+    sizes: &[(&str, f64)],
+    then: Vec<PlannedFeature>,
+) -> ParametricModel {
     let sizes = sizes.iter().map(|&(name, value)| (key(name), mm(value)));
     let first = FirstFeature {
         name: key("stock"),
         work: FirstWork::Pad {
             on: PlannedPlane::xy_offset(from),
-            sketch: square(60.),
-            height: Formula::of(&key("thick")),
+            sketch,
+            height: of("thick"),
             origin: StepOrigin::Authored,
         },
     };
@@ -125,11 +152,12 @@ fn plate(from: Formula, sizes: &[(&str, f64)], then: Vec<PlannedFeature>) -> Par
     .unwrap()
 }
 
+/// The recipe that an export of the model writes
 fn written(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
-    let built = rebuilt.parts()[0].single_body().unwrap();
-    let plan = model.parts()[0].single_body().unwrap();
-    let Translated { recipe, .. } = translate(model, plan, built, 0).unwrap();
+    let (cuts, built) = rebuilt.extrusions(&key("part")).unwrap();
+    let plan = with_through_drills(&cuts, model.parts()[0].single_body().unwrap());
+    let Translated { recipe, .. } = translate(model, &plan, &built, 0).unwrap();
     recipe
 }
 
@@ -183,7 +211,8 @@ fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
                 diameter,
             } => now.hole(*body, *sketch, *center, *diameter).unwrap(),
             Step::Combine { body, tool, op } => now.combine(*body, *tool, *op).unwrap(),
-            Step::Fillet { .. } | Step::Chamfer { .. } | Step::Move { .. } => {
+            Step::Move { body, by } => now.motion(*body, *by).unwrap(),
+            Step::Fillet { .. } | Step::Chamfer { .. } => {
                 unreachable!("no test here has {step:?}")
             }
         }
@@ -236,19 +265,14 @@ fn through_pockets_keep_the_material_behind_their_plane() {
 #[test]
 fn through_cuts_pass_a_pad_that_outgrows_the_base() {
     let square_area = 400.;
-    let drill = Depth::Drill {
-        depth: None,
-        head: PlannedDrillHead::Plain,
-    };
     for (label, sketch, depth, open) in [
         ("round", circle(4.), Depth::Through, BORE),
         ("square", square(8.), Depth::Through, 64.),
-        ("drill", circle(4.), drill, BORE),
+        ("drill", circle(4.), plain_drill(), BORE),
     ] {
         // a pad that grows through the top of the base
         let on = PlannedPlane::xy_offset(mm(20.));
         let grown = pocket(on, sketch.clone(), depth.clone());
-        let of = |name| Formula::of(&key(name));
         let up = plate(
             mm(0.),
             &[("thick", 10.), ("tall", 6.)],
@@ -278,16 +302,89 @@ fn through_cuts_pass_a_pad_that_outgrows_the_base() {
 
 #[test]
 fn drills_pass_a_plate_that_sinks_below_the_ground() {
-    let depth = Depth::Drill {
-        depth: None,
-        head: PlannedDrillHead::Plain,
-    };
-    let of = |name| Formula::of(&key(name));
     let on = PlannedPlane::xy_offset(of("lift") + of("thick"));
     let model = plate(
         of("lift") - mm(5.),
         &[("lift", 9.), ("thick", 6.)],
-        vec![pocket(on, circle(4.), depth)],
+        vec![pocket(on, circle(4.), plain_drill())],
     );
     assert_follows("sunk", &model, "lift", 1., (AREA - BORE) * 6.);
+}
+
+#[test]
+fn drills_go_on_through_stock_that_grows_past_their_mouth() {
+    let on = || PlannedPlane::xy_offset(mm(8.));
+    let sizes = [("thick", 6.)];
+    let model = plate(
+        mm(0.),
+        &sizes,
+        vec![pocket(on(), circle(4.), plain_drill())],
+    );
+    assert_follows("grounded", &model, "thick", 12., (AREA - BORE) * 12.);
+    // the level of the stock follows a size, so the drill is no native hole
+    let model = plate(
+        of("lift") - mm(5.),
+        &[("thick", 6.), ("lift", 5.)],
+        vec![pocket(on(), circle(4.), plain_drill())],
+    );
+    assert_follows("raised", &model, "lift", 11., (AREA - BORE) * 6.);
+    assert_follows("sunk", &model, "lift", 1., (AREA - BORE) * 6.);
+}
+
+fn turned(degrees: f64, [y, z]: [f64; 2]) -> PlannedFeature {
+    let turn = PlannedTransform::RotateAxis {
+        axis: CardinalAxis::PosX,
+        angle: Formula::degrees(degrees),
+    };
+    let shift = PlannedTransform::Translate([0., y, z].map(mm));
+    step(
+        "turned",
+        Work::Move(PlannedTransform::Compose(vec![turn, shift])),
+    )
+}
+
+#[test]
+fn drills_pass_bodies_that_stand_on_a_side() {
+    let drill = || pocket(PlannedPlane::xy(), circle(4.), plain_drill());
+    let is_hole = |model: &ParametricModel| {
+        let recipe = written(model);
+        recipe.steps().any(|step| matches!(step, Step::Hole { .. }))
+    };
+    let fixed = plate(
+        mm(0.),
+        &[("thick", 30.)],
+        vec![turned(90., [10., 40.]), drill()],
+    );
+    assert!(is_hole(&fixed));
+    assert_follows("fixed", &fixed, "thick", 40., AREA * 40. - BORE * 60.);
+    // its lower side goes below the ground
+    let driven = grown(
+        strip(60., of("half")),
+        mm(0.),
+        &[("thick", 30.), ("half", 30.)],
+        vec![turned(90., [10., 40.]), drill()],
+    );
+    assert!(!is_hole(&driven));
+    let wanted = 60. * 100. * 30. - BORE * 100.;
+    assert_follows("driven", &driven, "half", 50., wanted);
+    let round = grown(
+        circle(30.),
+        mm(0.),
+        &[("thick", 30.)],
+        vec![turned(-90., [-10., 40.]), drill()],
+    );
+    assert!(is_hole(&round));
+}
+
+#[test]
+fn drills_pass_tilted_bodies() {
+    let drill = pocket(PlannedPlane::xy(), circle(4.), plain_drill());
+    let tilted = plate(
+        mm(0.),
+        &[("thick", 10.)],
+        vec![turned(30., [10., 40.]), drill],
+    );
+    let steep = 0.75_f64.sqrt();
+    let wanted = (AREA - BORE / steep) * 14.;
+    assert_follows("tilted", &tilted, "thick", 14., wanted);
 }

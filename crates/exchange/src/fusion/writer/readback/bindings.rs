@@ -120,8 +120,18 @@ impl<'a> Scope<'a> {
         depth: SizeId,
         lean: Option<&Stated>,
     ) -> Result<()> {
-        // the first reference after the extent flags and direction is the optional offset
-        let mut reader = Reader::at(&self.feature.body, 59);
+        let mut reader = Reader::at(&self.feature.body, 21);
+        // a distance on one side, not reversed
+        ensure!(
+            [reader.u32()?, reader.u32()?] == [1, 2] && reader.u8()? == 0,
+            "the extrusion is reversed or has another extent"
+        );
+        reader.take(5)?;
+        ensure!(
+            [reader.f64()?, reader.f64()?, reader.f64()?] == [0., 0., 1.],
+            "the extrusion does not follow the normal of its sketch"
+        );
+        // the first reference after them is the optional offset
         match (reader.reference()?, start) {
             (Some(owner), Some(start)) => {
                 self.stated(owner, "ProfileOffset", start, Kind::Length)?;

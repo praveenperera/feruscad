@@ -6,11 +6,11 @@ mod preflight;
 
 use crate::{Outcome, Transfer};
 use eyre::{OptionExt, Result, WrapErr, bail, eyre};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use feruscad_files::parametric::{
-    EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Origin, ParametricModel, PlannedBody,
-    PlannedFeature, PlannedLoop, PlannedRule, RebuiltBody,
+    Depth, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Origin, ParametricModel,
+    PlannedBody, PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedRule, RebuiltBody, Work,
 };
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
@@ -60,6 +60,33 @@ impl FailedStep {
 #[derive(Debug, thiserror::Error)]
 #[error("intermediate solid cannot be stored as a block")]
 pub(super) struct NonBlockBase;
+
+/// The plan with the plain drills of the source that go through everything
+///
+/// Such a drill cuts on both sides of its mouth. The plan that all writers share has a pocket from
+/// the mouth instead when the stock lies below it now, but an edit can raise the stock above it
+pub(super) fn with_through_drills<'a>(
+    plan: &'a PlannedBody,
+    source: &PlannedBody,
+) -> Cow<'a, PlannedBody> {
+    let mut plan = Cow::Borrowed(plan);
+    for (index, step) in source.then.iter().enumerate() {
+        if let Work::Pocket {
+            depth:
+                drill @ Depth::Drill {
+                    depth: None,
+                    head: PlannedDrillHead::Plain,
+                },
+            ..
+        } = &step.work
+            && matches!(&plan.then[index].work, Work::Pocket { depth, .. } if depth != drill)
+            && let Work::Pocket { depth, .. } = &mut plan.to_mut().then[index].work
+        {
+            *depth = drill.clone();
+        }
+    }
+    plan
+}
 
 /// A part as a recipe, with the solids that it has to give on the way
 pub(super) struct Translated {
@@ -189,6 +216,11 @@ impl<'a> Translation<'a> {
             return Ok(Shift::default());
         }
         Shift::of(self.expr(formula)?)
+    }
+
+    /// The place in the file of coordinates that a sketch states
+    fn in_file(&mut self, laid: &Laid, [x, y]: [&Formula; 2]) -> Result<[Shift; 2]> {
+        laid.placed([self.shift(x)?, self.shift(y)?])
     }
 
     /// How far a pad or pocket goes. The source checks its sign, which the file cannot
@@ -366,9 +398,7 @@ impl<'a> Translation<'a> {
         };
         let rules = match rule {
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
-                let own = [self.shift(x)?, self.shift(y)?];
-                let [x, y] = laid.axes.turned(own, |own: Shift| own.times(-1.0))?;
-                let [x, y] = [laid.at[0].plus(&x)?, laid.at[1].plus(&y)?];
+                let [x, y] = self.in_file(laid, [x, y])?;
                 let at = drawing.point(point)?;
                 self.pinned(at, &x, &y, &format!("{step}_{point}"))?
             }

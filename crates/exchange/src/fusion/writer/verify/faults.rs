@@ -10,6 +10,9 @@ use super::super::{
 };
 use cadmpeg_codec_f3d::F3dCodec;
 use cadmpeg_ir::Codec;
+use cadmpeg_ir::design::{
+    dimension::Dimension, feature::FeatureOperation, ops::swept::ExtrudeDirection,
+};
 use eyre::{OptionExt, Result};
 use feruscad_files::parametric::Boolean;
 use feruscad_kernel::Tolerance;
@@ -339,5 +342,55 @@ fn a_combination_cannot_name_its_groups_the_other_way() -> Result<()> {
         body.swap(a, b);
     }
     rejected(&recipe, &segment, "wrong target of a combination");
+    Ok(())
+}
+
+#[test]
+fn a_reversed_extrusion_is_refused() -> Result<()> {
+    // the extrusion of the body and the cut
+    for index in [0, 1] {
+        for (at, byte, expected) in [
+            (21, 2, "reversed or has another extent"),
+            (25, 1, "reversed or has another extent"),
+            (29, 1, "reversed or has another extent"),
+            (58, 0xBF, "does not follow the normal"),
+        ] {
+            let (recipe, mut segment) = plate()?;
+            let scope = segment.all_of(item::CUT.guid())[index].id;
+            segment.get_mut(scope)?.body[at] = byte;
+            rejected(&recipe, &segment, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_decoder_that_sees_a_reversed_extrusion_is_heard() -> Result<()> {
+    let recipe = recipe(Drawing::Original)?;
+    let written = encode(&recipe, &states(&recipe, Tolerance::STANDARD)?)?;
+    let options = super::fusion::archive::options();
+    let read = F3dCodec.decode(&mut Cursor::new(&written.bytes), &options)?;
+    let package = Package::read(&written.bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    let targets = super::timeline(&recipe, &segment)?;
+    readback::features(&recipe, read.ir(), targets.clone())?;
+    let mut count = 0;
+    for index in 0..read.ir().design.features.len() {
+        let mut ir = read.ir().clone();
+        let operation = &mut ir.design.features[index].definition.operation;
+        let FeatureOperation::Extrude(extrude) = operation else {
+            continue;
+        };
+        extrude.direction = Some(ExtrudeDirection::ProfileNormal {
+            reversed: Some(Dimension::Literal(true)),
+        });
+        let error = readback::features(&recipe, &ir, targets.clone()).unwrap_err();
+        assert!(
+            error.to_string().contains("decoded operation changed"),
+            "{error:#}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 2);
     Ok(())
 }

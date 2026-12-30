@@ -1021,3 +1021,50 @@ fn round_tools_join_a_round_body() {
         });
     }
 }
+
+#[test]
+fn drills_and_pockets_above_the_stock_stay_apart() {
+    let above = || Support::Plane(PlannedPlane::xy_offset(mm(12.)));
+    let bore = || circle(mm(20.), mm(20.), mm(3.));
+    let drilled = drill("bore", above(), bore(), None, PlannedDrillHead::Plain);
+    let depth = Depth::Through;
+    let sunk = later(
+        "bore",
+        Work::Pocket {
+            on: above(),
+            sketch: bore(),
+            depth,
+        },
+    );
+    for (label, step, kind) in [("drill", drilled, "Hole"), ("pocket", sunk, "Extrude")] {
+        let part = reopen(label, &model(&[("thick", mm(10.))], plate(), vec![step]));
+        assert_eq!(
+            part.timeline(),
+            ["Sketch", "Extrude", "Sketch", kind],
+            "{label}"
+        );
+        assert_eq!(part.bore([20., 20.], 3.), [0., 10.], "{label}");
+    }
+}
+
+#[test]
+fn a_block_on_its_side_takes_an_upright_drill() {
+    let on = Support::Plane(PlannedPlane::xy());
+    let bore = circle(mm(20.), mm(5.), mm(3.));
+    let steps = vec![
+        later(
+            "side",
+            Work::Move(PlannedTransform::Compose(vec![
+                turn(CardinalAxis::PosX, Formula::degrees(90.)),
+                translate(mm(0.), mm(10.), mm(5.)),
+            ])),
+        ),
+        drill("bore", on, bore, None, PlannedDrillHead::Plain),
+    ];
+    let part = reopen("side", &model(&[("thick", mm(12.))], plate(), steps));
+    assert_eq!(
+        part.timeline(),
+        ["Sketch", "Extrude", "Sketch", "Move", "Hole"]
+    );
+    assert_eq!(part.bore([20., 5.], 3.), [5., 45.]);
+}

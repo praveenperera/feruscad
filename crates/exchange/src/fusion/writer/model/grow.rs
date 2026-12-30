@@ -5,15 +5,16 @@ use std::sync::Arc;
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{
     Boolean, Depth, FirstWork, Key, Operand, Origin, PlannedBody, PlannedDirection,
-    PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedSketch, PlannedTransform,
-    RebuiltBody, SketchState, Support, Work,
+    PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedRule, PlannedSketch,
+    PlannedTransform, RebuiltBody, SketchState, Support, Work,
 };
 use feruscad_kernel::{Affine, Axis, FaceName, Placement, PlaneName, Solid, v3};
 
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{BodyId, PointId, Source};
 use super::place::{
-    Frame, Laid, Shift, Span, Stack, Way, is_same_turn, moved_level, plus, turn_of, turned,
+    Extent, Extents, Frame, Laid, Shift, Span, Stack, Way, is_same_turn, moved_level, plus,
+    turn_of, turned,
 };
 use super::{FailedStep, Outline, SPECK, Translation};
 use crate::Outcome;
@@ -22,10 +23,11 @@ use crate::Outcome;
 pub(super) struct Grown {
     body: BodyId,
     frame: Frame,
-    /// The level faces that later sketches can lie on, by their names in the source
-    levels: Vec<(FaceName, Shift)>,
-    /// The levels of its material, unless a motion tilted them
-    stack: Option<Stack>,
+    /// The level faces that later sketches can lie on, by their names in the source. Those of a stored
+    /// block have none
+    levels: Vec<(Option<FaceName>, Shift)>,
+    /// Where its material is
+    extents: Extents,
     /// The corners of its outline, whose upright edges can be finished until the body moves
     corners: Vec<PointId>,
 }
@@ -348,13 +350,73 @@ impl<'a> Translation<'a> {
         let body = self.recipe.extrude(base, level, height)?;
         let pad = FaceName::feature(name.as_str());
         let far = span.far_from(&laid.level).clone();
+        let [x, y] = self.outline_extent(drawn, laid)?;
         Ok(Grown {
             body,
             frame,
-            levels: vec![(pad.start(), laid.level.clone()), (pad.end(), far)],
-            stack: Some(Stack::of(span)),
+            levels: vec![
+                (Some(pad.start()), laid.level.clone()),
+                (Some(pad.end()), far),
+            ],
+            extents: Extents::of(Extent([x, y, Some(span)])),
             corners,
         })
+    }
+
+    /// How far a sketch goes along x and y of the file, where its rules state it
+    fn outline_extent(&mut self, drawn: Drawn<'_>, laid: &Laid) -> Result<[Option<Span>; 2]> {
+        match drawn.sketch.outline() {
+            PlannedLoop::Circle { center, radius } => {
+                let radius = Shift::of(self.expr(radius)?)?;
+                let Some([x, y]) = self.stated_place(drawn, laid, center)? else {
+                    return Ok([None, None]);
+                };
+                let [x, y] = [x, y].map(|own| Span::beside(&own, &radius));
+                Ok([Some(x?), Some(y?)])
+            }
+            PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => {
+                let mut places = [Vec::new(), Vec::new()];
+                for name in names {
+                    let Some([x, y]) = self.stated_place(drawn, laid, name)? else {
+                        return Ok([None, None]);
+                    };
+                    places[0].push(x);
+                    places[1].push(y);
+                }
+                let [x, y] = places.map(|own| Span::around(&own, &self.recipe));
+                Ok([x?, y?])
+            }
+            PlannedLoop::Profile2d(_) | PlannedLoop::RoundedRectangle { .. } => Ok([None, None]),
+        }
+    }
+
+    /// The place of a point along x and y of the file, or nothing for one that only follows from
+    /// others that sizes drive
+    fn stated_place(
+        &mut self,
+        drawn: Drawn<'_>,
+        laid: &Laid,
+        name: &Key,
+    ) -> Result<Option<[Shift; 2]>> {
+        let rules = drawn.sketch.rules();
+        let stated = rules.iter().find_map(|rule| match rule {
+            PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
+                (point == name).then_some([x, y])
+            }
+            _ => None,
+        });
+        if let Some([x, y]) = stated {
+            return self.in_file(laid, [x, y]).map(Some);
+        }
+        if !rules.iter().all(is_fixed_rule) {
+            return Ok(None);
+        }
+        let mut places = drawn.state.places.iter();
+        let Some((_, at)) = places.find(|(own, _)| own == name) else {
+            return Ok(None);
+        };
+        laid.placed([Shift::fixed(at.x)?, Shift::fixed(at.y)?])
+            .map(Some)
     }
 
     /// The levels that an extrusion reaches, and the size for how far it goes
@@ -385,14 +447,17 @@ impl<'a> Translation<'a> {
         let (body, height, corners) = self.block(base, &shift)?;
         let tall = Shift::of(Expr::Size(height))?;
         let span = Span::upward(shift[2].clone(), tall)?;
+        let size = base.bounds().size();
+        let [x, y] = [(&shift[0], size.x), (&shift[1], size.y)]
+            .map(|(low, size)| Span::upward(low.clone(), Shift::fixed(size)?));
         Ok(Grown {
             body,
             frame: Frame {
                 shift,
                 turn: Placement::STILL,
             },
-            levels: Vec::new(),
-            stack: Some(Stack::of(span)),
+            levels: vec![(None, span.low.clone()), (None, span.high.clone())],
+            extents: Extents::of(Extent([Some(x?), Some(y?), Some(span)])),
             corners,
         })
     }
@@ -509,10 +574,7 @@ impl<'a> Translation<'a> {
         }
         self.recipe.combine(grown.body, tool.body, op)?;
         if op == Boolean::Join {
-            grown.stack = grown.stack.take().zip(tool.stack).map(|(mut own, other)| {
-                own.join(other);
-                own
-            });
+            grown.extents.join(tool.extents);
         }
         grown.levels.extend(tool.levels);
         Ok(())
@@ -622,7 +684,7 @@ impl<'a> Translation<'a> {
         let end = span.far_from(&shaft.laid.level).clone();
         self.cut(grown, shaft, &Outline::AsPlanned, &span.low, depth, None)?;
         let floor = FaceName::feature(shaft.drawn.step.as_str()).end();
-        grown.levels.push((floor, end));
+        grown.levels.push((Some(floor), end));
         Ok(())
     }
 
@@ -794,9 +856,9 @@ impl Grown {
         &self.corners
     }
 
-    fn stack(&self) -> Result<&Stack> {
-        let own = self.stack.as_ref();
-        own.ok_or_eyre("the levels of a tilted body are not known")
+    fn stack(&self) -> Result<Stack> {
+        let own = self.extents.stack();
+        own.ok_or_eyre("the sketch of a turned body does not state how far it now goes up and down")
     }
 
     /// Follows a fixed motion of the file
@@ -808,10 +870,7 @@ impl Grown {
             }
         }
         self.levels = levels;
-        self.stack = match &self.stack {
-            Some(stack) => stack.moved(by)?,
-            None => None,
-        };
+        self.extents = self.extents.moved(by)?;
         self.corners.clear();
         Ok(())
     }
@@ -825,17 +884,19 @@ impl Grown {
         on: &Support,
         work: &mut Translation<'_>,
     ) -> Result<Option<Shift>> {
-        if let Some((_, level)) = self.levels.iter().find(|(name, _)| name == face) {
+        if let Some((_, level)) = self
+            .levels
+            .iter()
+            .find(|(name, _)| name.as_ref() == Some(face))
+        {
             return Ok(Some(level.clone()));
         }
         let mut now = frame.map(&work.recipe)?.point(state.plane.origin()).z;
         if let Support::FaceOffset { offset, .. } = on {
             now -= work.value(offset)? * frame.turn.map().vector(state.plane.normal().vector()).z;
         }
-        let spans = self.stack.iter().flat_map(Stack::spans);
-        let ends = spans.flat_map(|own| [&own.low, &own.high]);
         let mut found: Vec<Shift> = Vec::new();
-        for level in self.levels.iter().map(|(_, level)| level).chain(ends) {
+        for (_, level) in &self.levels {
             if (level.mm(&work.recipe)? - now).abs() < SPECK && !found.contains(level) {
                 found.push(level.clone());
             }
@@ -844,6 +905,21 @@ impl Grown {
             [one] => Some(one.clone()),
             _ => None,
         })
+    }
+}
+
+/// Whether no size drives a rule of a sketch
+fn is_fixed_rule(rule: &PlannedRule) -> bool {
+    match rule {
+        PlannedRule::At { x, y, .. } | PlannedRule::Coordinates { x, y, .. } => {
+            x.is_fixed() && y.is_fixed()
+        }
+        PlannedRule::Distance { length, .. } => length.is_fixed(),
+        PlannedRule::Angle { angle, .. } => angle.is_fixed(),
+        PlannedRule::Horizontal { .. }
+        | PlannedRule::Vertical { .. }
+        | PlannedRule::OnLine { .. }
+        | PlannedRule::EqualLength { .. } => true,
     }
 }
 

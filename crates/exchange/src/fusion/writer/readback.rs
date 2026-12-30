@@ -23,7 +23,7 @@ use cadmpeg_ir::design::ops::sketch::{
     AngleOperands, AngleSector, DefiningRole, DistanceAxis, EntityDefinition, EntityRole, Operand,
     Planar, PlanarCurve, RadialMeasure, SketchEntity, SketchRelation,
 };
-use cadmpeg_ir::design::ops::swept::ExtrudeOrigin;
+use cadmpeg_ir::design::ops::swept::{ExtrudeDirection, ExtrudeOrigin};
 use cadmpeg_ir::design::options::{Boolean, BooleanOp};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::selection::PrincipalEntity;
@@ -43,6 +43,8 @@ enum ReadStep {
         is_cut: bool,
         /// Whether it starts away from its sketch
         is_offset: bool,
+        /// Whether it goes up from there
+        is_upward: bool,
     },
     /// A hole
     Hole {
@@ -87,6 +89,15 @@ impl ReadStep {
                     })
                 ),
                 is_offset: matches!(extrude.origin, Some(ExtrudeOrigin::Offset(_))),
+                is_upward: match &extrude.direction {
+                    Some(ExtrudeDirection::ProfileNormal { reversed }) => {
+                        *reversed == Some(Dimension::Literal(false))
+                    }
+                    Some(ExtrudeDirection::Along { direction, .. }) => {
+                        direction.resolved == Some(UnitVector3::Z_AXIS)
+                    }
+                    None => false,
+                },
             },
             FeatureOperation::Hole(hole) => {
                 let way = hole.direction.as_ref().and_then(|d| d.resolved.as_ref());
@@ -684,11 +695,17 @@ pub(super) fn features(
 fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> {
     Ok(match (step, found) {
         (Step::Sketch(_), ReadStep::Sketch(_)) => true,
-        (Step::Extrude { start, .. }, ReadStep::Extrude { is_cut, is_offset }) => {
-            !is_cut && *is_offset == start.is_some()
-        }
-        (Step::Pocket { start, .. }, ReadStep::Extrude { is_cut, is_offset }) => {
-            *is_cut && *is_offset == start.is_some()
+        (
+            Step::Extrude { start, .. } | Step::Pocket { start, .. },
+            ReadStep::Extrude {
+                is_cut,
+                is_offset,
+                is_upward,
+            },
+        ) => {
+            *is_cut == matches!(step, Step::Pocket { .. })
+                && *is_offset == start.is_some()
+                && *is_upward
         }
         (Step::Move { by, .. }, ReadStep::Move(Some(rows))) => is_motion(*by, rows),
         (Step::Combine { op, .. }, ReadStep::Combine { op: found, .. }) => matches!(

@@ -859,8 +859,9 @@ rectangular first boss with one corner at the origin. This excludes centered box
 Fusion also keeps these steps editable:
 
 - counterbores and countersinks, as a second cut around the drill
-- drills and through pockets. They stay a native Hole when no size can bring the part below the ground and,
-  for a pocket, when it starts on the end of a single extrusion. All others are cuts that pass every joined pad
+- drills and through pockets. A drill stays a native Hole when no size can bring the part below the ground. A
+  through pocket becomes one only if it is also round and starts on the end of a single extrusion. All others,
+  such as square pockets, are extruded cuts that pass every joined pad
 - pads, pockets and prism tools on offset, upright and tilted planes
 - translations, and rotations by a fixed angle. A translation that follows a parameter moves the
   sketches before it. The `translation_in_sketch_positions` transfer reports this

@@ -39,6 +39,11 @@ impl Shift {
         self.0.as_ref()
     }
 
+    /// Whether no size changes it
+    fn is_fixed(&self) -> bool {
+        self.0.as_ref().is_none_or(Formula::is_fixed)
+    }
+
     /// Whether it is a fixed length that is not below 0
     fn is_never_negative(&self) -> bool {
         let own = self.0.as_ref();
@@ -246,6 +251,12 @@ pub struct Laid {
 }
 
 impl Laid {
+    /// The place in the file of coordinates of the sketch
+    pub fn placed(&self, at: [Shift; 2]) -> Result<[Shift; 2]> {
+        let [x, y] = self.axes.turned(at, |own: Shift| own.times(-1.0))?;
+        Ok([self.at[0].plus(&x)?, self.at[1].plus(&y)?])
+    }
+
     /// A plane with its origin in the file as formulas, which have to agree with the solved plane
     pub fn new(
         plane: Plane,
@@ -300,18 +311,128 @@ impl Span {
         }
     }
 
-    /// The levels after a fixed motion, or nothing when it does not keep level planes level
-    fn moved(&self, by: Placement) -> Result<Option<Self>> {
-        let ends = moved_level(&self.low, by)?.zip(moved_level(&self.high, by)?);
-        let is_kept = by.map().columns()[2].z > 0.0;
-        Ok(ends.map(|(low, high)| {
-            let (low, high) = if is_kept { (low, high) } else { (high, low) };
-            Self {
-                low,
-                high,
-                tall: self.tall.clone(),
-            }
+    /// The way between the outermost of some places, or nothing where sizes can bring another one out
+    pub fn around(places: &[Shift], recipe: &Recipe) -> Result<Option<Self>> {
+        let mut places = places
+            .iter()
+            .map(|own| Ok((own.mm(recipe)?, own)))
+            .collect::<Result<Vec<_>>>()?;
+        places.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (Some(&(_, low)), Some(&(_, high))) = (places.first(), places.last()) else {
+            return Ok(None);
+        };
+        let are_fixed = places.iter().all(|(_, own)| own.is_fixed());
+        if !are_fixed && places.iter().any(|&(_, own)| own != low && own != high) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            low: low.clone(),
+            high: high.clone(),
+            tall: high.minus(low)?,
         }))
+    }
+
+    /// The way to both sides of a place
+    pub fn beside(middle: &Shift, far: &Shift) -> Result<Self> {
+        Ok(Self {
+            low: middle.minus(far)?,
+            high: middle.plus(far)?,
+            tall: far.times(2.0)?,
+        })
+    }
+
+    fn times(&self, factor: f64) -> Result<Self> {
+        let (low, high) = (self.low.times(factor)?, self.high.times(factor)?);
+        let (low, high) = if factor < 0.0 {
+            (high, low)
+        } else {
+            (low, high)
+        };
+        let tall = self.tall.times(factor.abs())?;
+        Ok(Self { low, high, tall })
+    }
+
+    fn plus(&self, other: &Self) -> Result<Self> {
+        Ok(Self {
+            low: self.low.plus(&other.low)?,
+            high: self.high.plus(&other.high)?,
+            tall: self.tall.plus(&other.tall)?,
+        })
+    }
+}
+
+/// A box along the axes of the file that holds an extrusion with any sizes. It has nothing for an
+/// axis where the sketch does not state how far it goes
+#[derive(Clone, Debug)]
+pub struct Extent(pub [Option<Span>; 3]);
+
+impl Extent {
+    /// The box after a fixed motion. A part of a right angle gives one with room to spare
+    fn moved(&self, by: Placement) -> Result<Self> {
+        let [x, y, z, origin] = by.map().columns();
+        let along = |of: fn(V3) -> f64| -> Result<Option<Span>> {
+            let mut all: Option<Span> = None;
+            for (own, part) in self.0.iter().zip([x, y, z].map(of)) {
+                if part.abs() < LEANS {
+                    continue;
+                }
+                let Some(own) = own else {
+                    return Ok(None);
+                };
+                let own = own.times(part)?;
+                all = Some(match all {
+                    Some(all) => all.plus(&own)?,
+                    None => own,
+                });
+            }
+            let shift = Shift::fixed(of(origin))?;
+            let end = Span {
+                low: shift.clone(),
+                high: shift,
+                tall: Shift::default(),
+            };
+            all.map(|all| all.plus(&end)).transpose()
+        };
+        Ok(Self([along(|v| v.x)?, along(|v| v.y)?, along(|v| v.z)?]))
+    }
+}
+
+/// The boxes of the extrusions that a body grew out of
+#[derive(Clone, Debug)]
+pub struct Extents {
+    first: Extent,
+    joined: Vec<Extent>,
+}
+
+impl Extents {
+    pub fn of(first: Extent) -> Self {
+        Self {
+            first,
+            joined: Vec::new(),
+        }
+    }
+
+    pub fn join(&mut self, other: Self) {
+        self.joined.push(other.first);
+        self.joined.extend(other.joined);
+    }
+
+    pub fn moved(&self, by: Placement) -> Result<Self> {
+        let joined = self.joined.iter().map(|own| own.moved(by));
+        Ok(Self {
+            first: self.first.moved(by)?,
+            joined: joined.collect::<Result<_>>()?,
+        })
+    }
+
+    /// The levels of all extrusions, or nothing when those of one are not known
+    pub fn stack(&self) -> Option<Stack> {
+        let upright = |own: &Extent| own.0[2].clone();
+        let joined = self.joined.iter().map(upright);
+        Some(Stack {
+            first: upright(&self.first)?,
+            joined: joined.collect::<Option<_>>()?,
+        })
     }
 }
 
@@ -326,25 +447,6 @@ pub struct Stack {
 }
 
 impl Stack {
-    pub fn of(first: Span) -> Self {
-        Self {
-            first,
-            joined: Vec::new(),
-        }
-    }
-
-    pub fn join(&mut self, other: Self) {
-        self.joined.extend(other.into_spans());
-    }
-
-    fn into_spans(self) -> impl Iterator<Item = Span> {
-        std::iter::once(self.first).chain(self.joined)
-    }
-
-    pub fn spans(&self) -> impl Iterator<Item = &Span> {
-        std::iter::once(&self.first).chain(&self.joined)
-    }
-
     /// The only extrusion of the body, if nothing was joined with it
     pub fn only(&self) -> Option<&Span> {
         self.joined.is_empty().then_some(&self.first)
@@ -396,7 +498,7 @@ impl Stack {
     /// Whether no size can bring material below the ground. Each extrusion has to start at a fixed
     /// level, or where another one that stays above the ground ends
     pub fn stays_above_ground(&self) -> bool {
-        let mut left: Vec<&Span> = self.spans().collect();
+        let mut left: Vec<&Span> = std::iter::once(&self.first).chain(&self.joined).collect();
         let mut ends: Vec<&Shift> = Vec::new();
         while !left.is_empty() {
             let count = left.len();
@@ -412,16 +514,6 @@ impl Stack {
             }
         }
         true
-    }
-
-    /// The levels after a fixed motion, or nothing when it does not keep level planes level
-    pub fn moved(&self, by: Placement) -> Result<Option<Self>> {
-        let Some(first) = self.first.moved(by)? else {
-            return Ok(None);
-        };
-        let joined = self.joined.iter().map(|own| own.moved(by));
-        let joined: Option<Vec<_>> = joined.collect::<Result<_>>()?;
-        Ok(joined.map(|joined| Self { first, joined }))
     }
 }
 

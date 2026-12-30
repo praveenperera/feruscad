@@ -389,14 +389,16 @@ pub fn write_fusion(
         );
         return Ok(out);
     }
-    let (plan, built) = rebuilt.extrusions(key).ok_or_else(unknown)?;
+    let (cuts, built) = rebuilt.extrusions(key).ok_or_else(unknown)?;
+    let source = planned.single_body().ok_or_else(unknown)?;
+    let plan = model::with_through_drills(&cuts, source);
     let part = Part {
         model,
         key,
         plan: &plan,
         built: &built,
     };
-    let (first, attempt) = match model::preflight(model, part.plan, part.built) {
+    let (first, attempt) = match model::preflight(model, &cuts, part.built) {
         Ok(()) => (1, part.history(0, "")),
         Err((prefix, why)) => (prefix, Err(why)),
     };
