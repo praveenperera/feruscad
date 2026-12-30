@@ -1097,7 +1097,6 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
       await page.evaluate(() => scrollTo(0, 0));
       await shoot(page, `${viewport.name}-${colorScheme}-all-full`, { fullPage: true });
       await page.locator("#results").evaluate((own) => own.scrollIntoView());
-      if (viewport.isPhone) await page.waitForSelector("#dock[hidden]", { state: "attached" });
       await shoot(page, `${viewport.name}-${colorScheme}-all-diagram`);
       assert.deepEqual(errors, [], label);
       await close();

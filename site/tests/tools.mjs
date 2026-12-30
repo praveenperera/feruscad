@@ -385,7 +385,11 @@ async function openTool(viewport, path) {
   await opened.page.addStyleTag({ content: "html { scroll-behavior: auto !important; overflow-anchor: none; }" });
   await opened.page.evaluate(async () => {
     const SETTLED_FRAMES = 40;
+    const deadline = performance.now() + 15000;
     for (let same = 0, last = 0; same < SETTLED_FRAMES;) {
+      if (performance.now() > deadline) {
+        throw new Error(`tool did not settle: busy=${document.getElementById("results")?.dataset.busy} dock="${document.getElementById("dock-word")?.textContent}"`);
+      }
       await new Promise((done) => requestAnimationFrame(done));
       const { scrollHeight } = document.documentElement;
       const isBusy = document.getElementById("results").dataset.busy === "true" || document.getElementById("dock-word").textContent === "";
@@ -510,6 +514,29 @@ async function checkDockUse(viewport, { path }) {
   assert.match(await page.locator("#results").getAttribute("data-view"), /^(?:plan|diagram)$/, `${label}: shows the drawing`);
   await nextFrame(page);
   assert.equal(await page.evaluate(() => window.dockState().shown), 0, `${label}: gone over the results`);
+
+  await page.evaluate(() => scrollTo(0, 0));
+  await nextFrame(page);
+  await page.locator("#code-tab").evaluate((own) => own.click());
+  await page.locator("#dock").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => Math.abs(document.getElementById("results").getBoundingClientRect().top - 24) < 1);
+  await nextFrame(page);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "results", `${label}: keyboard activation moves focus to results`);
+  assert.equal(await page.evaluate(() => window.dockState().shown), 0, `${label}: keyboard activation does not leave dock over results`);
+  await close();
+}
+
+async function checkTabletShortMoreDock() {
+  const tablet = { name: "tablet-820", width: 820, height: 550, isPhone: true };
+  const { page, close } = await openTool(tablet, "/tools/hose-adapter/");
+  await page.locator('input[name="mode"][value="rings"]').evaluate((own) => own.click());
+  await page.locator("#more > summary").click();
+  await page.locator("#more input").first().evaluate((own) => own.scrollIntoView({ block: "start" }));
+  await nextFrame(page);
+  const editing = await page.evaluate(() => window.dockState());
+  assert.deepEqual([editing.shown, editing.arrow], [48, "↑"], "tablet 820 fit-test rings keeps return dock visible");
+  assert.ok(editing.dock.bottom < editing.benchEnd && editing.dock.bottom < editing.guideTop, "tablet 820 dock stays above guide");
   await close();
 }
 
@@ -518,6 +545,8 @@ try {
     for (const check of [checkDockScroll, checkDockUse]) await Promise.all(DESIGN_TOOLS.map((tool) => check(viewport, tool)));
     passed(`dock of ${DESIGN_TOOLS.length} design tools on ${viewport.name}`);
   }
+  await checkTabletShortMoreDock();
+  passed("dock on 820px tablet with short open drawer");
   for (const viewport of VIEWPORTS) {
     for (const colorScheme of ["light", "dark"]) {
       await checkMenu(viewport, colorScheme);

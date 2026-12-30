@@ -8,6 +8,8 @@ export function connectDock(showDrawing) {
     event.preventDefault();
     showDrawing();
     results.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    if (!results.hasAttribute("tabindex")) results.tabIndex = -1;
+    results.focus({ preventScroll: true });
   });
   // the arrow turns once the results reach the middle of the window, where they cover the dock
   new IntersectionObserver((entries) => {

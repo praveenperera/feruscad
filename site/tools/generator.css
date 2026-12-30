@@ -159,11 +159,15 @@
 @media (min-width: 78rem) and (max-height: 47rem) { .gen-results { position: static; } }
 @media (max-width: 77.99rem) {
   .gen-bench { --dock: 48px; --dock-gap: var(--space-12); --dock-end: 12rem; display: flex; flex-direction: column; align-items: stretch; gap: var(--dock-gap); }
+  .gen-bench:has(#more[open]) { --dock-end: 5rem; }
   .gen-controls { display: contents; }
   .gen-results {
-    position: relative; top: auto; z-index: 7; order: 1; margin-top: calc(-1 * (var(--dock) + var(--dock-end) + var(--dock-gap)));
-    background: var(--ground); box-shadow: 0 0 0 var(--dock-gap) var(--ground);
+    position: relative; top: auto; z-index: 7; order: 1;
+    padding-top: var(--dock-gap);
+    margin-top: calc(-1 * (var(--dock) + var(--dock-end) + 2 * var(--dock-gap)));
+    background: var(--ground);
   }
+  .gen-results:focus { outline: none; }
   .gen-results > :nth-child(n) { grid-column: 1 / -1; }
   .is-late { order: 2; }
   .gen-downloads { order: 1; }
