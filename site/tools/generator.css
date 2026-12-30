@@ -166,8 +166,10 @@
     padding-top: var(--dock-gap);
     margin-top: calc(-1 * (var(--dock) + var(--dock-end) + 2 * var(--dock-gap)));
     background: var(--ground);
+    box-shadow: 16px 0 0 var(--ground), -16px 0 0 var(--ground);
   }
   .gen-results:focus { outline: none; }
+  .gen-results:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; border-radius: var(--radius-l); }
   .gen-results > :nth-child(n) { grid-column: 1 / -1; }
   .is-late { order: 2; }
   .gen-downloads { order: 1; }
