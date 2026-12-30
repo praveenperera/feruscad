@@ -387,6 +387,9 @@ impl<'a> Translation<'a> {
         height: Shift,
         beside: Frame,
     ) -> Result<Grown> {
+        if let Some(rod) = self.swinging(drawn, on, &height, &beside)? {
+            return Ok(rod);
+        }
         let origin = self.origin(on, drawn.state.plane.normal())?;
         let plane = drawn.state.plane;
         for turn in [beside.turn, Placement::STILL, laying(plane)?] {
@@ -693,6 +696,11 @@ impl<'a> Translation<'a> {
         on: &Support,
         depth: &Depth,
     ) -> Result<()> {
+        if let Support::Plane(plane) = on
+            && self.is_swinging(plane)?
+        {
+            return self.slanted(grown, drawn, on, depth);
+        }
         let state = drawn.state;
         if self.laid(grown, on, state)?.is_none() && matches!(on, Support::Plane(_)) {
             self.put_up(grown)?;

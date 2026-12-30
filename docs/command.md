@@ -871,6 +871,8 @@ Fusion also keeps these steps editable:
 - rounded rectangles, paths of lines and arcs, slots and regular polygons, also as holes of a sketch
 - cones, spheres and `revolve`, as the first body or as a tool, also on a construction plane. A `revolve` by
   less than a full turn is cut out of the full one
+- cylinders between two places that parameters turn around each other, as long as both ends stay in one plane along
+  two of the axes, such as at the same height. A `revolve` by a full turn can also follow a direction with parameters
 - balls and upright cylinders that are cut or joined on a ring, with their count and angle
 - straight external, internal and planetary gears. Teeth, module, pressure angle, backlash, clearance and profile
   shift stay editable. The file is within 0.03 mm of the source. An edit cannot change whether the feet of the
@@ -886,8 +888,9 @@ Fusion has its own meaning for names such as `floor`, `sin` or `mm`. A parameter
 
 Fusion strict mode refuses:
 
-- other outlines that tilt with a parameter, and a plane or an axis whose direction follows a parameter. A
-  cylinder between two places is fine if parameters only move it or change its length
+- other outlines that tilt with a parameter, and a plane whose direction follows a parameter
+- a cylinder between two places that parameters move apart along all three axes, and a `revolve` by less than a
+  full turn around a direction that follows a parameter
 - a cone, sphere or `revolve` whose axis parameters tilt so that no plane through it keeps its direction
 - a `revolve` whose angle follows a parameter and is 180° or 360° now, or that a parameter also tilts
 - a drill or through pocket that enters the body at an angle, and a countersink that reaches the floor of its hole

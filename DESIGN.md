@@ -559,7 +559,12 @@ The same feature writes F3D parts.
   the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
-- The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
+- A cylinder whose direction turns with parameters needs no tilted plane if both ends stay in one plane along two of
+  the axes. The writer draws the axis between its ends there, with a rectangle as wide as the radius on one side, and
+  turns that all the way around the drawn line. The coordinates of all four corners have equations, so the axis can
+  point into every quadrant. Ends with the same formulas share their sizes. A full `revolve` around a direction that
+  follows parameters works the same way
+- The direction of any other plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
   the ends of `cylinder_along` when both move along one line, counts as fixed. The `direction_of_plane` transfer
   reports that its length has to stay on one side of 0
 - A `Recipe` holds what the file states. All sketches of the file lie on the ground, except for those of a Revolve or

@@ -41,26 +41,28 @@ pub(super) struct Taper {
 }
 
 /// A plane through the middle of a round body that is level in the file
-struct Bench {
-    laid: Laid,
+pub(super) struct Bench {
+    pub laid: Laid,
     /// The turn that lays it down
-    turn: Placement,
+    pub turn: Placement,
+    /// Whether the place on the axis goes to any side of the origin with the sizes
+    pub is_crossing: bool,
 }
 
 /// How far a body goes from a place on its axis
-struct Reach {
+pub(super) struct Reach {
     /// The way along the axis, where it is known
-    along: Option<Span>,
+    pub along: Option<Span>,
     /// The way away from the axis, where it is known
-    around: Option<Shift>,
+    pub around: Option<Shift>,
 }
 
 /// The line that a sketch turns around, in the axes of its plane
-struct Lathe<'a> {
-    from: &'a [Formula; 2],
-    along: &'a [Formula; 2],
+pub(super) struct Lathe<'a> {
+    pub from: &'a [Formula; 2],
+    pub along: &'a [Formula; 2],
     /// How far it turns, or nothing for a full turn
-    angle: Option<&'a Formula>,
+    pub angle: Option<&'a Formula>,
 }
 
 /// A sketch beside the axis that it turns around
@@ -187,10 +189,16 @@ impl Translation<'_> {
                     continue;
                 };
                 let turn = frame.turn;
-                if laid.level.is_fixed() {
-                    return Ok(Bench { laid, turn });
+                let is_fixed = laid.level.is_fixed();
+                let bench = Bench {
+                    laid,
+                    turn,
+                    is_crossing: false,
+                };
+                if is_fixed {
+                    return Ok(bench);
                 }
-                raised.get_or_insert(Bench { laid, turn });
+                raised.get_or_insert(bench);
             }
         }
         raised.ok_or_eyre(NO_BENCH)
@@ -200,7 +208,7 @@ impl Translation<'_> {
     ///
     /// A region on a driven level cannot make a body of its own. It cuts a round block down there,
     /// which holds all of it
-    fn spun(
+    pub(super) fn spun(
         &mut self,
         name: &Key,
         bench: &Bench,
@@ -213,7 +221,7 @@ impl Translation<'_> {
             let drawn = self.recipe.sketch(sketch)?;
             (self.recipe.revolve(drawn, axis)?, level.mm(&self.recipe)?)
         } else {
-            let body = self.holding(name, at, level, reach)?;
+            let body = self.holding(name, (at, bench.is_crossing), level, reach)?;
             let level = level.formula().cloned().ok_or_eyre("a level is driven")?;
             let level = self.stated(level, Kind::Length, "level")?;
             let drawn = self.recipe.sketch_at(sketch, Some(level))?;
@@ -232,7 +240,7 @@ impl Translation<'_> {
     fn holding(
         &mut self,
         name: &Key,
-        at: [Shift; 2],
+        (at, is_crossing): ([Shift; 2], bool),
         level: &Shift,
         reach: &Reach,
     ) -> Result<BodyId> {
@@ -253,7 +261,14 @@ impl Translation<'_> {
         let [x, y] = &at;
         let center = sketch.point(x.mm(&self.recipe)?, y.mm(&self.recipe)?);
         let label = format!("{name}_block_middle");
-        self.pinned(&mut sketch, Part::Origin, center, [x, y], &label)?;
+        self.pin(
+            &mut sketch,
+            Part::Origin,
+            center,
+            [x, y],
+            &label,
+            is_crossing,
+        )?;
         let circle = Curve::Circle {
             center,
             radius: self.recipe.length(radius)?,
@@ -296,7 +311,8 @@ impl Translation<'_> {
         self.place_beyond(sketch, laid, from, way, name, false)
     }
 
-    fn beyond_signed(
+    /// The same for a way whose driven parts can go to both sides
+    pub(super) fn beyond_signed(
         &mut self,
         sketch: &mut Sketch,
         laid: &Laid,
@@ -478,10 +494,9 @@ impl Translation<'_> {
             along: [along_x, along_y],
             angle,
         } = lathe;
-        ensure!(
-            along_x.is_fixed() && along_y.is_fixed(),
-            "an axis that turns with a parameter is unsupported"
-        );
+        if !(along_x.is_fixed() && along_y.is_fixed()) {
+            return self.lathed_around(drawn, on, lathe, beside);
+        }
         let name = drawn.step;
         let plane = drawn.state.plane;
         let [px, py] = [plane.x(), plane.y()].map(|own| own.vector());
@@ -578,11 +593,11 @@ impl Translation<'_> {
                 turn,
             };
             if let Some(laid) = Laid::beside(&spindle.at, frame.driven.spin(), &leaf, &frame)? {
-                bench = Some(Bench { laid, turn });
+                bench = Some((laid, turn));
                 break;
             }
         }
-        let Bench { laid, turn } = bench.ok_or_eyre(
+        let (laid, turn) = bench.ok_or_eyre(
             "a rotation that follows parameters tilts a sketch that makes less than a full turn",
         )?;
         // the straight sides on the axis are one line then

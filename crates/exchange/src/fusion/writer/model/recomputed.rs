@@ -1,6 +1,7 @@
 //! Changes a size of a written recipe, as an edit in Fusion does, and compares the result with a
 //! rebuild of the source that has the same change
 
+mod axial;
 mod gears;
 mod outlines;
 mod rings;

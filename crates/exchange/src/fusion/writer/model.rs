@@ -1,5 +1,6 @@
 //! Lower only the expressions reached from retained features
 
+mod axial;
 mod gear;
 mod grow;
 mod mechanical;
@@ -125,6 +126,7 @@ pub(super) fn translate(
         )?,
         milestones: Vec::new(),
         assumptions: Vec::new(),
+        places: Vec::new(),
     };
     let chain = Chain {
         plan: part,
@@ -155,6 +157,8 @@ struct Translation<'a> {
     recipe: Recipe,
     milestones: Vec<Milestone>,
     assumptions: Vec<Transfer>,
+    /// The driven coordinates that have a size of their own which later places share
+    places: Vec<(Expr, SizeId)>,
 }
 
 /// A drawn sketch with its points by their names
