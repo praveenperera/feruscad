@@ -9,9 +9,9 @@ function settings(form, plan) {
   };
   const pull = form.pull === "knob" ? "One knob hole" : `Two holes ${size("spacing")} apart`;
   const corner = form.corner === "none" ? "No corner stop" :
-    `Corner stop: ${form.corner} (wood side), ${size("sideOffset")} from side to nearest hole center`;
+    `Corner stop: ${form.corner} (drilling side, lip at top), ${size("sideOffset")} from side to nearest hole center`;
   const sleeve = form.mode === "plain" ? "Plain hole" :
-    `Metal sleeve, ${size("outer")} OD, ${size("press")} press-fit allowance, ${size("seatDepth")} seat depth`;
+    `Metal sleeve, ${size("outer")} OD, ${size("seatFit")} added to the diameter, ${size("seatDepth")} seat depth`;
   const label = plan?.label.kind === "engraved" ? `"${plan.label.text}" in mm` :
     plan?.label.kind === "skipped" ? "requested but too large to fit" : form.hasLabel ? "on" : "off";
   return `- ${pull}, ${size("offset")} from the edge. Drill bit: ${size("drill")}.
@@ -40,7 +40,7 @@ Steps:
 1. Read this skill and follow it: https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md
 If the feruscad command is missing, ask me before you install it.
 2. ${model}
-Keep the settings my request does not change.
+Keep the settings my request does not change.${plan?.label.kind === "engraved" ? " Update or remove the recessed label if the spacing, edge offset or drill size changes." : ""}
 3. Run "feruscad check ${name}", update the size tests and run "feruscad test ${name}". Fix every error and fix or explain every warning. Run "feruscad look ${name}" and check the picture against my request.
 4. Run "feruscad export ${name}". Give me the edited .fcad file and the printable .3mf file, with the final sizes and anything you assumed.`;
 }

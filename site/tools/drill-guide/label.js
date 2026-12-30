@@ -27,7 +27,7 @@ const outlines = {
   8: ["00 40 47 07", "11 31 33 13", "14 34 36 16"],
   9: ["00 40 47 07 06 36 34 04", "11 31 33 13"],
   ".": ["16 26 27 17"],
-  "×": ["02 12 23 32 42 24 46 36 25 16 06 14"],
+  "×": ["02 12 23 32 42 34 46 36 25 16 06 14"],
 };
 
 function glyphs(text) {
@@ -55,13 +55,18 @@ function drillSide(loops) {
   return inside.length ? `${outside}.with_holes([${inside.join(", ")}])?` : `${outside}.drawing()`;
 }
 
-export function engraving({ text }) {
+export function engraving({ label: { text }, pull, offset, drill }) {
   const letters = glyphs(text).map(drillSide);
+  const dimensions = { edge_offset: offset, drill };
+  if (pull.kind === "bar") dimensions.spacing = pull.spacing;
+  const guards = Object.entries(dimensions).map(([name, value]) =>
+    `    require ${name} == ${mm(value)}mm, "update or remove the recessed label when changing ${name}"`);
   return `
 /// ${text} in millimeters, read from the drill entry side
 fn engraved(body: Solid, width: Length, diameter: Length) -> Result<Solid> {
-    require width >= ${minWidth(text)}mm, "the label is too wide for the plate"
-    require edge_offset - diameter / 2 >= ${MIN_GAP}mm, "the label is too close to the holes"
+${guards.join("\n")}
+    require width + epsilon >= ${minWidth(text)}mm, "the label is too wide for the plate"
+    require edge_offset - diameter / 2 + epsilon >= ${MIN_GAP}mm, "the label is too close to the holes"
     let letters = [
         ${letters.join(",\n        ")},
     ]

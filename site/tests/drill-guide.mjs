@@ -31,6 +31,7 @@ const passed = (name) => console.log(`ok ${name}`);
 /* ---- sizes */
 
 const typed = (text) => typedEntry(text, "mm");
+const fit = (text) => typedEntry(text, "mm", FIELDS.seatFit);
 
 function planOf(changes = {}) {
   const parsed = parseConfig({ ...startForm(), ...changes });
@@ -47,14 +48,14 @@ for (const [text, unit, length] of [
 assert.equal(lengthText(units(38.1), "in"), "1-1/2 in");
 assert.equal(lengthText(units(96), "in"), "3.78 in");
 assert.equal(lengthText(units(4.7625), "in"), "3/16 in");
-for (let length = 0; length <= units(224); length++) {
+for (let length = units(-0.5); length <= units(224); length++) {
   const text = entryText({ kind: "size", length }, "in");
-  assert.equal(readLength(text, "in"), length, `${text} in round-trips to ${mm(length)} mm`);
+  assert.equal(readLength(text, "in", true), length, `${text} in round-trips to ${mm(length)} mm`);
 }
 for (const field of Object.values(FIELDS)) {
   for (const unit of ["mm", "in"]) {
-    for (const end of rangeText(field, unit).match(/[\d.]+/g)) {
-      const length = readLength(end, unit);
+    for (const end of rangeText(field, unit).match(/-?[\d.]+/g)) {
+      const { length } = typedEntry(end, unit, field);
       assert.ok(length >= units(field.min) && length <= units(field.max), `${field.label}: the message names ${end} ${unit}`);
     }
   }
@@ -91,7 +92,9 @@ passed("lengths in millimeters and inches");
   assert.deepEqual(planOf({ corner: "left" }).holes, [-3532.5, 6067.5]);
   assert.deepEqual(planOf({ corner: "right" }).holes, [-6067.5, 3532.5]);
   assert.equal(planOf({ corner: "both" }).width, units(168));
-  assert.equal(planOf({ mode: "sleeve" }).diameter, units(9.9));
+  assert.equal(planOf({ mode: "sleeve" }).diameter, units(10.2));
+  assert.equal(planOf({ mode: "sleeve", seatFit: fit("−0.1") }).diameter, units(9.9));
+  assert.equal(planOf({ mode: "sleeve", seatFit: fit("+0.3") }).diameter, units(10.3));
   assert.equal(planOf({ hasLabel: true }).label.text, "96×38  5");
   assert.equal(planOf({ pull: "custom", spacing: typed("24.35"), offset: typed("33.4"), hasLabel: true }).label.text, "24.35×33.4");
   assert.equal(planOf({ hasLabel: true, mode: "sleeve", offset: typed("15") }).label.kind, "skipped");
@@ -127,12 +130,12 @@ function modelOf(threemf) {
   }
 }
 
-/** Finds the holes in the mesh that a slicer gets, measured from the lip and the center line */
+/** Undo the bed rotation, then look from below with the lip at the top, as when drilling. */
 function assertHoles(model, plan, label) {
   const turn = plan.placement === "diagonal" ? -Math.PI / 4 : 0;
   const points = [...model.matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/g)].map(([, ...own]) => {
     const [x, y, z] = own.map(Number);
-    return [x * Math.cos(turn) - y * Math.sin(turn), x * Math.sin(turn) + y * Math.cos(turn), z];
+    return [y * Math.sin(turn) - x * Math.cos(turn), x * Math.sin(turn) + y * Math.cos(turn), z];
   });
   const ends = (axis) => {
     const own = points.map((point) => point[axis]);
@@ -154,6 +157,17 @@ function assertHoles(model, plan, label) {
   }
   const engraving = points.filter(([, y, z]) => Math.abs(z - bottom - 0.6) < 0.01 && y < edge - 1 && y > edge - plan.offset / 100 + plan.diameter / 200 + 1);
   assert.equal(engraving.length > 3, plan.label.kind === "engraved", `${label}: 0.6 mm recessed label`);
+  if (plan.label.text === "96×38  5") {
+    const centerX = (left + right) / 2;
+    const centerY = edge - (plan.offset - plan.diameter / 2) / 200;
+    const vertex = (x, y) => engraving.some(([a, b]) => Math.abs(a - centerX - x) < 0.01 && Math.abs(b - centerY - y) < 0.01);
+    assert.ok(vertex(-16.5, 2.5) && vertex(-18.5, 0.5), "9 has its enclosed loop at the upper left");
+    assert.ok(vertex(16.5, 2.5) && !vertex(18.5, 2.5), "5 reads upright at the right");
+    for (const dx of [-1, 1]) {
+      assert.ok(vertex(-7.5 + dx, -0.5), "both inner corners of × are 1 mm from its center");
+      assert.ok(vertex(-7.5 + 2 * dx, 1.5) && vertex(-7.5 + 2 * dx, -2.5), "× has symmetric arms");
+    }
+  }
   const radius = plan.hole / 200;
   const inHoles = plan.holes.map((hole) => {
     const [x, y] = [(left + right) / 2 + hole / 100, edge - plan.offset / 100];
@@ -206,7 +220,12 @@ for (const corner of ["left", "right", "both"]) {
 }
 CASES.push(
   ["diagonal stops", { pull: "128", bed: "180", corner: "both", hasLabel: true }],
-  ["custom sleeve", { corner: "right", mode: "sleeve", outer: typed("12"), press: typed("0.15"), seatDepth: typed("8") }],
+  ["custom sleeve", { corner: "right", mode: "sleeve", outer: typed("12"), seatFit: fit("-0.15"), seatDepth: typed("8") }],
+  ["exact sleeve floor", { mode: "sleeve", thickness: typed("8.2"), seatDepth: typed("6.2") }],
+  ["exact sleeve shoulder", { mode: "sleeve", drill: typed("8.3"), outer: typed("10.7"), seatFit: fit("-0.1") }],
+  ["exact bed width", { bed: "180", pull: "custom", spacing: typed("116.4"), corner: "both", sideOffset: typed("28.8"), lipThickness: typed("3") }],
+  ["exact engraving clearance", { drill: typed("10"), offset: typed("16.15"), hasLabel: true }],
+  ["exact stop wall", { corner: "left", sideOffset: typed("13.1"), mode: "sleeve", outer: typed("18") }],
   ["engraved sleeve", { mode: "sleeve", hasLabel: true }],
   ["engraved decimals", { pull: "custom", spacing: typed("123.45"), offset: typed("67.89"), drill: typed("10"), hasLabel: true }],
   ["small label", { pull: "custom", spacing: typed("24.35"), offset: typed("33.4"), hasLabel: true }],
@@ -265,6 +284,11 @@ if (engine) {
     const bad = engine.preview({ name: "guide", overrides: change }, sleeve);
     assert.equal(bad.ok, false);
     assert.match(JSON.stringify(bad.summary.errors), expected);
+  }
+  for (const [input, value] of [["spacing", "128mm"], ["edge_offset", "39mm"], ["drill", "6mm"]]) {
+    const changed = engine.preview({ name: "guide", overrides: { [input]: value } }, fcadSource(planOf({ hasLabel: true })));
+    assert.equal(changed.ok, false);
+    assert.match(JSON.stringify(changed.summary.errors), /update or remove the recessed label/);
   }
 }
 
@@ -498,7 +522,23 @@ for (const viewport of VIEWPORTS) {
       await assertFrame(page, viewport, `${label} with all fields`);
       await shot(page, "full", { fullPage: true });
       await choose(page, "mode", "sleeve");
+      const stopPosition = () => page.locator(".dg-stop").evaluate((stop) => {
+        const plate = document.querySelector(".dg-plate").getBoundingClientRect();
+        return stop.getBoundingClientRect().x < plate.x + plate.width / 2 ? "left" : "right";
+      });
+      await choose(page, "corner", "right");
+      assert.equal(await stopPosition(), "right");
+      assert.match(await page.textContent("#plan"), /Drilling side/);
+      assert.match(await page.textContent("#code"), /right stop.*drilling side/);
+      if (SCREENSHOT_DIR) {
+        if (engine) await settled(page);
+        await page.locator("#fit").evaluate((own) => own.scrollIntoView());
+        await page.waitForSelector("#dock[hidden]", { state: "attached" });
+        await shot(page, "right-stop");
+      }
       await choose(page, "corner", "left");
+      assert.equal(await stopPosition(), "left");
+      assert.match(await page.textContent("#code"), /left stop.*drilling side/);
       await page.check("#label");
       if (engine) await settled(page);
       await assertDiagram(page, `${label} with stop and sleeve`);
@@ -703,17 +743,23 @@ check("edits, units and problems", async () => {
 check("sleeve shoulder, stop clearance and label space", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[2]);
   await choose(page, "mode", "sleeve");
+  assert.match(await page.innerText("#seat-note"), /Seat Ø10.2 mm/);
+  await page.fill("#seat-fit", "+0.3");
+  assert.equal(await shownSize(page, "seat"), "Seat Ø10.3 mm");
   await page.fill("#outer", "7");
+  assert.equal(await shownSize(page, "seat"), "Seat Ø7.3 mm");
+  await page.fill("#seat-fit", "+0.29");
   await assertDownloads(page, false, "thin shoulder");
   assert.match(await page.innerText("#fit-problems"), /1 mm shoulder/);
   await page.fill("#outer", "18");
+  await page.fill("#seat-fit", "0.2");
   await choose(page, "corner", "right");
-  await page.fill("#side-offset", "10");
+  await page.fill("#side-offset", "13.09");
   assert.match(await page.innerText("#fit-problems"), /leave 4 mm/);
   await page.fill("#side-offset", "20");
   await page.fill("#seat-depth", "9");
   assert.match(await page.innerText("#fit-problems"), /2 mm under the sleeve/);
-  assert.match(await page.textContent("#prompt"), /18 mm OD, 0.1 mm press-fit allowance, 9 mm seat depth[\s\S]*starter\.fcad/);
+  assert.match(await page.textContent("#prompt"), /18 mm OD, 0.2 mm added to the diameter, 9 mm seat depth[\s\S]*starter\.fcad/);
   await page.fill("#seat-depth", "5");
   await page.fill("#offset", "15");
   await choose(page, "pull", "custom");
@@ -762,17 +808,20 @@ if (engine) check("corner stops, live prompt, sleeves and engraved downloads", a
   assert.equal(await page.innerText("#fit-word"), "Fits a 180 mm bed diagonally");
   assert.equal(await page.locator(".dg-stop").count(), 2);
   assert.equal(await shownSize(page, "side-offset"), "32 mm");
+  assert.equal(await page.innerText("#stop-note"), "192 mm between stops. No extra clearance is included.");
   await verify({ bed: "180", pull: "128", corner: "both" });
   await choose(page, "mode", "sleeve");
   assert.equal(await page.innerText("#fit-word"), "Too large for a 180 mm bed");
+  assert.match(await page.innerText("#fit-problems"), /Reduce the side offset or remove a corner stop/);
+  assert.doesNotMatch(await page.innerText("#fit-problems"), /longest spacing/);
   await assertDownloads(page, false, "too wide with sleeve");
   assert.match(await page.textContent("#prompt"), /Corner stop: both[\s\S]*starter\.fcad/);
   await page.fill("#side-offset", "25");
   await page.fill("#outer", "12");
-  await page.fill("#press", "0.15");
+  await page.fill("#seat-fit", "-0.15");
   await page.fill("#seat-depth", "7");
   const custom = { bed: "180", pull: "128", corner: "both", sideOffset: typed("25"), mode: "sleeve",
-    outer: typed("12"), press: typed("0.15"), seatDepth: typed("7") };
+    outer: typed("12"), seatFit: fit("-0.15"), seatDepth: typed("7") };
   await verify(custom);
   assert.equal(await shownSize(page, "seat"), "Seat Ø11.85 mm");
   assert.equal(await shownSize(page, "seat-depth"), "7 mm deep");
@@ -782,6 +831,7 @@ if (engine) check("corner stops, live prompt, sleeves and engraved downloads", a
   assert.equal(await page.getAttribute("#imprint", "aria-label"), "128×38  5 mm");
   assert.equal(await page.isVisible("#imprint"), true);
   assert.match(await page.textContent("#prompt"), /128×38  5/);
+  assert.match(await page.textContent("#prompt"), /Update or remove the recessed label/);
   const source = await page.textContent("#code");
   await choose(page, "unit", "in");
   assert.equal(await page.textContent("#code"), source);
@@ -877,6 +927,11 @@ check("dock and tabs", async () => {
   await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Fits a 256 mm bed/);
   assert.equal(await page.locator("#dock-arrow").textContent(), "↓", "the diagram is further down");
+  await page.focus("#offset");
+  assert.equal(await page.isVisible("#dock"), false);
+  assert.equal(await page.getAttribute("#dock", "hidden"), null);
+  await page.locator("#offset").blur();
+  assert.equal(await page.isVisible("#dock"), true);
   await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
   await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
   await page.evaluate(() => scrollTo(0, 0));

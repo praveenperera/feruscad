@@ -36,17 +36,20 @@ let least_width = 60mm
 /// Both sides of the printer bed
 let bed = 256mm
 
+/// Tolerance for rounding at dimensional limits
+let epsilon = 0.001mm
+
 fn build() -> Result<Design> {
     let hole = drill + clearance
     let diameter = hole
     let left = max((least_width - spacing) / 2, diameter / 2 + rim)
     let right = max((least_width - spacing) / 2, diameter / 2 + rim)
     let width = left + spacing + right
-    let middle = (left - right) / 2
+    let middle = (right - left) / 2
     let front = edge_offset + diameter / 2 + rim
-    require edge_offset - diameter / 2 >= 4mm, "the holes are too close to the lip"
-    require spacing - diameter >= 4mm, "the holes are too close together"
-    require max(width, front + lip_thickness) <= bed, "the guide does not fit on the printer bed"
+    require edge_offset - diameter / 2 + epsilon >= 4mm, "the holes are too close to the lip"
+    require spacing - diameter + epsilon >= 4mm, "the holes are too close together"
+    require max(width, front + lip_thickness) <= bed + epsilon, "the guide does not fit on the printer bed"
 
     // the edge of the drawer or door meets the lip at y = 0
     let upright = rectangle(width, height: lip_thickness, at: (0mm, lip_thickness / 2))?.extrude(thickness + lip_depth)?

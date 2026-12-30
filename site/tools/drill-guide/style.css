@@ -34,7 +34,7 @@
 @media (max-width: 77.99rem) {
   .gen-more.is-late { border-width: 1px 0 0; }
   #controls input { scroll-margin-bottom: 4rem; }
-  .gen-bench:has(input[type=text]:focus) .gen-dock { visibility: hidden; }
+  .gen-bench:has(input[type=text]:focus) ~ .gen-dock { visibility: hidden; }
 }
 @media (max-width: 49rem) {
   .dg-pattern { grid-template-columns: minmax(0, 1fr); }

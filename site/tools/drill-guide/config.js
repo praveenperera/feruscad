@@ -38,14 +38,17 @@ export const BEDS = [
 ];
 
 /** Reads `38`, `1.5`, `1-1/2`, `3/16 in` or `38 mm`. Gives null for anything else */
-export function readLength(text, unit) {
-  const found = /^(?:(\d+)(?:\s+|\s*-\s*))?(\d+)\s*\/\s*(\d+)\s*(mm|in|")?$|^(\d+(?:[.,]\d*)?|[.,]\d+)\s*(mm|in|")?$/i.exec(text.trim());
+export function readLength(text, unit, signed = false) {
+  const input = text.trim();
+  const sign = signed && /^[+−-]/.test(input) ? input[0] : "";
+  const found = /^(?:(\d+)(?:\s+|\s*-\s*))?(\d+)\s*\/\s*(\d+)\s*(mm|in|")?$|^(\d+(?:[.,]\d*)?|[.,]\d+)\s*(mm|in|")?$/i.exec(input.slice(sign.length));
   if (!found) return null;
   const [, whole, top, bottom, fractionUnit, plain, plainUnit] = found;
   const value = plain === undefined ? Number(whole ?? 0) + Number(top) / Number(bottom) : Number(plain.replace(",", "."));
   if (!Number.isFinite(value)) return null;
   const isMetric = (fractionUnit ?? plainUnit ?? unit).toLowerCase() === "mm";
-  return isMetric ? units(value) : fromInches(value);
+  const magnitude = isMetric ? units(value) : fromInches(value);
+  return sign === "-" || sign === "−" ? -magnitude : magnitude;
 }
 
 /** The same length for the other unit. Text that is no length stays as typed */
@@ -71,7 +74,7 @@ export const FIELDS = {
   lipThickness: { id: "lip-thickness", label: "Lip thickness", min: 3, max: 8, start: 4 },
   sideOffset: { id: "side-offset", label: "Side offset", min: 10, max: 120, start: 32 },
   outer: { id: "outer", label: "Sleeve outer diameter", min: 6, max: 18, start: 10 },
-  press: { id: "press", label: "Press-fit allowance", min: 0, max: 0.5, start: 0.1 },
+  seatFit: { id: "seat-fit", label: "Seat adjustment", min: -0.5, max: 0.5, start: 0.2 },
   seatDepth: { id: "seat-depth", label: "Sleeve length", min: 2, max: 18, start: 5 },
 };
 
@@ -83,12 +86,12 @@ export const PULLS = {
 const pitches = new Map(Object.entries(PULLS).flatMap(([unit, sizes]) => sizes.map((size) => [size, readLength(size, unit)])));
 export const spacingEntry = (form) => pitches.has(form.pull) ? { kind: "size", length: pitches.get(form.pull) } : form.spacing;
 
-export const typedEntry = (text, unit) => ({ kind: "typed", text, length: readLength(text, unit) });
+export const typedEntry = (text, unit, field) => ({ kind: "typed", text, length: readLength(text, unit, field?.min < 0) });
 
 export function entryText(entry, unit) {
   if (entry.kind === "typed") return entry.text;
   const text = sizeIn[unit](entry.length);
-  if (unit === "mm" || readLength(text, unit) === entry.length) return text;
+  if (unit === "mm" || readLength(text, unit, true) === entry.length) return text;
   return decimals(entry.length / UNITS_PER_MM / MM_PER_INCH, 4);
 }
 
@@ -136,13 +139,13 @@ export function parseConfig(form) {
     stop: form.corner === "none" ? null : {
       left: form.corner !== "right", right: form.corner !== "left", distance: read("sideOffset"),
     },
-    sleeve: form.mode === "plain" ? null : { outer: read("outer"), press: read("press"), depth: read("seatDepth") },
+    sleeve: form.mode === "plain" ? null : { outer: read("outer"), fit: read("seatFit"), depth: read("seatDepth") },
   };
   if (problems.length) return { ok: false, problems };
 
   const { drill, sleeve, stop, thickness } = config;
   const hole = drill + HOLE_CLEARANCE;
-  const diameter = sleeve ? sleeve.outer - sleeve.press : hole;
+  const diameter = sleeve ? sleeve.outer + sleeve.fit : hole;
   if (sleeve) {
     if (diameter < hole + units(2)) {
       problems.push({ field: "outer", message: `Use a larger sleeve. The seat needs a 1 mm shoulder around the ${lengthText(hole, unit)} hole.` });

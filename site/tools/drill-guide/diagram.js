@@ -34,7 +34,7 @@ const rule = (d, style = "plan-rule") => svg("path", { d, class: style });
 const across = (from, to, y) => `M${from} ${y}H${to}M${from} ${y - 4}v8M${to} ${y - 4}v8`;
 const down = (from, to, x) => `M${x} ${from}V${to}M${x - 4} ${from}h8M${x - 4} ${to}h8`;
 
-/** The side of the guide that lies against the wood, which is the top while it prints. `at` is the point where the center line meets the edge of the drawer or door */
+/** The drilling side, with the lip at the top and the stops behind the plate. */
 function topView(plan, at, scale, unit, gutter) {
   const { width, front, lipThickness, holes, hole, offset, drill, hasNotch, pull, stop, sleeve, diameter } = plan;
   const x = (own) => at.x + own * scale;
@@ -46,7 +46,7 @@ function topView(plan, at, scale, unit, gutter) {
   const vee = hasNotch ? `H${middle + notch.half}L${middle} ${bottom - notch.depth}L${middle - notch.half} ${bottom}` : "";
   const group = svg("g", { "data-view": "top" });
   group.append(
-    text(left, at.top, "Side facing the wood", "dg-title"),
+    text(left, at.top, stop ? "Drilling side · stops underneath" : "Drilling side", "dg-title"),
     rule(`M${left} ${top}H${right}V${bottom - cut}L${right - cut} ${bottom}${vee}H${left + cut}L${left} ${bottom - cut}Z`, "dg-plate"),
     svg("rect", { x: left, y: top, width: right - left, height: at.y - top, class: "dg-lip" }),
   );
@@ -189,7 +189,7 @@ export function drawDiagram(host, plan, unit, room) {
     viewBox: `0 0 ${room.width.toFixed(2)} ${height.toFixed(2)}`,
     height,
     role: "img",
-    "aria-label": `Drill guide with ${spaced}, ${lengthText(offset, unit)} from the edge, for a ${lengthText(drill, unit)} drill bit`,
+    "aria-label": `Drilling side with ${spaced}, ${lengthText(offset, unit)} from the edge, for a ${lengthText(drill, unit)} drill bit`,
   });
   const hatch = svg("pattern", { id: "dg-hatch", width: 7, height: 7, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, rule("M0 0V7", "dg-hatch-line"));
   root.append(svg("defs", {}, hatch), topView(plan, top, scale, unit, foot), sideView(plan, onSide, scale, unit));

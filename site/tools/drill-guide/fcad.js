@@ -19,17 +19,17 @@ input spacing: Length = ${len(pull.spacing)} in ${range(FIELDS.spacing)}
   const free = isKnob ? "least_width / 2" : "max((least_width - spacing) / 2, diameter / 2 + rim)";
   const margin = (stopped) => stopped ? "side_offset + lip_thickness" : free;
   const stops = [
-    stop?.left && "(lip_thickness - width) / 2",
-    stop?.right && "(width - lip_thickness) / 2",
+    stop?.left && "(width - lip_thickness) / 2",
+    stop?.right && "(lip_thickness - width) / 2",
   ].filter(Boolean);
   const seated = sleeve ? `
-    let diameter = sleeve_od - press_fit
-    require diameter - hole >= 2mm, "leave a 1 mm shoulder around the hole"
-    require thickness - sleeve_length >= 2mm, "leave 2 mm under the sleeve"` : `
+    let diameter = sleeve_od + seat_fit
+    require diameter - hole + epsilon >= 2mm, "leave a 1 mm shoulder around the hole"
+    require thickness - sleeve_length + epsilon >= 2mm, "leave 2 mm under the sleeve"` : `
     let diameter = hole`;
   const onBed = isTurned
-    ? "require (width + front + lip_thickness) * cos(45deg) <= bed"
-    : "require max(width, front + lip_thickness) <= bed";
+    ? "require (width + front + lip_thickness) * cos(45deg) <= bed + epsilon"
+    : "require max(width, front + lip_thickness) <= bed + epsilon";
   return `//! ${title}
 //!
 //! The plate prints flat with the lip up.
@@ -47,13 +47,13 @@ input clearance: Length = ${len(HOLE_CLEARANCE)} in 0mm..=0.6mm${sleeve ? `
 /// Outside diameter of the drill sleeve
 input sleeve_od: Length = ${len(sleeve.outer)} in ${range(FIELDS.outer)}
 
-/// Amount subtracted from the sleeve diameter
-input press_fit: Length = ${len(sleeve.press)} in ${range(FIELDS.press)}
+/// Added to the sleeve OD. Positive opens the seat, negative tightens it
+input seat_fit: Length = ${len(sleeve.fit)} in ${range(FIELDS.seatFit)}
 
 /// Depth of the seat on the wood side
 input sleeve_length: Length = ${len(sleeve.depth)} in ${range(FIELDS.seatDepth)}` : ""}${stop ? `
 
-/// From the inside of the stop to the nearest hole center
+/// From ${stops.length === 2 ? "each stop (no extra clearance)" : stop.left ? "the left stop" : "the right stop"} to the nearest hole center, viewed from the drilling side
 input side_offset: Length = ${len(stop.distance)} in ${range(FIELDS.sideOffset)}` : ""}
 
 /// Thickness of the plate, which is the length of hole that keeps the bit square
@@ -77,16 +77,20 @@ let least_width = ${len(LEAST_WIDTH)}`}
 /// Both sides of the printer bed
 let bed = ${len(bed)}
 
+/// Tolerance for rounding at dimensional limits
+let epsilon = 0.001mm
+
 fn build() -> Result<Design> {
     let hole = drill + clearance${seated}
     let left = ${margin(stop?.left)}
     let right = ${margin(stop?.right)}
-    let width = left + ${span} + right
-    let middle = (left - right) / 2
+    let width = left + ${span} + right${stop ? `
+    // The drill enters from below, so left when drilling is positive X in print orientation` : ""}
+    let middle = (right - left) / 2
     let front = edge_offset + diameter / 2 + rim
-    require edge_offset - diameter / 2 >= 4mm, "the holes are too close to the lip"${isKnob ? "" : `
-    require spacing - diameter >= 4mm, "the holes are too close together"`}${stop ? `
-    require side_offset - diameter / 2 >= 4mm, "the holes are too close to the stop"` : ""}
+    require edge_offset - diameter / 2 + epsilon >= 4mm, "the holes are too close to the lip"${isKnob ? "" : `
+    require spacing - diameter + epsilon >= 4mm, "the holes are too close together"`}${stop ? `
+    require side_offset - diameter / 2 + epsilon >= 4mm, "the holes are too close to the stop"` : ""}
     ${onBed}, "the guide does not fit on the printer bed"
 
     // the edge of the drawer or door meets the lip at y = 0
@@ -129,7 +133,7 @@ fn notched(body: Solid, front: Length, middle: Length) -> Result<Solid> {
     let in_lip = polygon(for (x, y) in v { (x + middle, top - y) })?.extrude(lip_thickness + 2mm, on: behind)?
     body.cut_all([in_plate, in_lip])
 }
-${label.kind === "engraved" ? engraving(label) : ""}
+${label.kind === "engraved" ? engraving(plan) : ""}
 test "fits the printer bed" {
     holds
     part count is 1

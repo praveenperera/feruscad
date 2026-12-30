@@ -76,7 +76,7 @@ function drawUnit() {
   const { unit } = form;
   for (const words of document.querySelectorAll(".gen-unit i")) words.textContent = unit;
   // a fraction needs the slash, which a phone leaves out of its number keys
-  for (const { id } of Object.values(FIELDS)) byId(id).inputMode = unit === "mm" ? "decimal" : "text";
+  for (const { id, min } of Object.values(FIELDS)) byId(id).inputMode = unit === "mm" && min >= 0 ? "decimal" : "text";
   byId("spacing-note").textContent = `${rangeText(FIELDS.spacing, unit)}. ${unit === "mm" ? "3 in is 76.2 mm." : "Fractions such as 3-1/2 work."}`;
   byId("drill-range").textContent = rangeText(FIELDS.drill, unit);
 }
@@ -298,7 +298,8 @@ function outcome() {
   const size = `${[width, depth, height].map((own) => sizeText(own, unit)).join(" × ")} ${unit}`;
   const bedName = `${mm(bed)} mm bed`;
   if (placement === "none") {
-    const shorter = pull.kind === "bar" && widestSpacing >= units(FIELDS.spacing.min)
+    const shorter = plan.stop ? " Reduce the side offset or remove a corner stop." :
+      pull.kind === "bar" && widestSpacing >= units(FIELDS.spacing.min)
       ? ` With this edge offset, the longest spacing that fits is ${lengthText(widestSpacing, unit)}.`
       : "";
     return {
@@ -423,11 +424,11 @@ function update() {
   byId("pulls-note").hidden = unit === "mm" || form.pull === "knob" || pitch === null;
   setText(byId("pulls-note"), pitch === units(128) ? "128 mm center to center. An exact 5 in pull measures 127 mm." : `${mm(pitch)} mm center to center`);
   setText(byId("stop-note"), plan?.stop?.left && plan.stop.right
-    ? `Fits a panel ${lengthText(plan.width - 2 * plan.lipThickness, unit)} wide between stops.`
-    : "Left and right as shown from the wood side.");
+    ? `${lengthText(plan.width - 2 * plan.lipThickness, unit)} between stops. No extra clearance is included.`
+    : "Left and right as you face the panel to drill, with the lip at the top.");
   setText(byId("seat-note"), plan?.sleeve
-    ? `Seat diameter ${lengthText(plan.diameter, unit)}. The allowance reduces the diameter for a tight fit.`
-    : "The allowance reduces the seat diameter for a tight fit.");
+    ? `Seat Ø${mm(plan.diameter)} mm. Add to allow for shrinkage, subtract for a tighter fit.`
+    : "Add to allow for shrinkage, subtract for a tighter fit.");
   const sizes = form.pull === "knob" ? "Edge offset" : "Spacing × offset";
   setText(byId("label-note"), plan?.label.note ?? `${sizes} and bit size in mm`);
   drawLabel(byId("imprint"), plan?.label);
@@ -488,7 +489,7 @@ byId("controls").addEventListener("click", ({ target, detail }) => {
 });
 for (const [key, { id }] of Object.entries(FIELDS)) {
   byId(id).addEventListener("input", () => {
-    form[key] = typedEntry(byId(id).value, form.unit);
+    form[key] = typedEntry(byId(id).value, form.unit, FIELDS[key]);
     if (key === "spacing") form.pull = "custom";
     if (key === "drill") form.isDrillCustom = true;
     update();
