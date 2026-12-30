@@ -189,7 +189,7 @@ impl SplitText {
                 PlannedSeams::Even { pieces, seam, span } => SeamsText::Even {
                     pieces: FormulaText::of(pieces)?,
                     seam: Box::new(SeamText::of(seam)?),
-                    span: match span {
+                    span: match span.as_ref() {
                         SeamSpan::Turned { axis, angles } => SpanText::Turned {
                             axis: (*axis).into(),
                             angles: pair(angles.each_ref(), FormulaText::of)?,
@@ -217,13 +217,13 @@ impl SplitText {
             SeamsText::Even { pieces, seam, span } => PlannedSeams::Even {
                 pieces: pieces.formula()?,
                 seam: Box::new(seam.seam()?),
-                span: match span {
+                span: Box::new(match span {
                     SpanText::Turned { axis, angles } => SeamSpan::Turned {
                         axis: axis.into(),
                         angles: pair(angles, |f| f.formula())?,
                     },
                     SpanText::Shifted(ends) => SeamSpan::Shifted(pair(ends, point)?),
-                },
+                }),
             },
         };
         let mut split = sound(PlannedSplit::new(seams))?;

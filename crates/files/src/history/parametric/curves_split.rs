@@ -3,7 +3,7 @@
 //! Every shape here is a [`SurfaceSolid`](super::SurfaceSolid) recipe. The types with private
 //! fields check their structure when they are made, so a rebuild only meets bad numbers.
 use super::*;
-pub use crate::parametric::formula::printer::{FitClass, PrinterDerived};
+pub use crate::parametric::formula::printer::{FitClass, PlannedPrinter, PrinterDerived};
 use crate::parametric::{
     Boolean, CardinalAxis, FormulaError, PlannedDirection, PlannedPart, Rebuilt,
 };
@@ -364,7 +364,7 @@ impl StationSweep {
             }
         }
         if let StationChange::Smooth(Some(bulge)) = &self.change {
-            all.push(Sized::positive("bulge", bulge));
+            all.push(Sized::length("bulge", bulge));
         }
         all.extend(self.up.iter().flat_map(PlannedDirection::sizes));
         if let StationWall::Inside(wall) | StationWall::Outside(wall) = &self.wall {
@@ -751,7 +751,7 @@ pub enum PlannedSeams {
         /// The seam before its motion.
         seam: Box<PlannedSeam>,
         /// From the start to the end of the part.
-        span: SeamSpan,
+        span: Box<SeamSpan>,
     },
 }
 

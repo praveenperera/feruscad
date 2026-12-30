@@ -164,12 +164,7 @@ impl Node {
         if x.is_some() {
             return None;
         }
-        let [i, j, k] = match normal {
-            PlannedDirection::Cardinal(CardinalAxis::PosZ) => [0, 1, 2],
-            PlannedDirection::Cardinal(CardinalAxis::NegY) => [0, 2, 1],
-            PlannedDirection::Cardinal(CardinalAxis::PosX) => [1, 2, 0],
-            _ => return None,
-        };
+        let [i, j, k] = sketch_axes(&normal)?;
         let axis = self.arg(1)?;
         let (point, dir) = if axis.call() == "axis" {
             (axis.arg(0)?.coords::<3>()?, axis.arg(1)?.direction()?)
@@ -287,6 +282,16 @@ impl Node {
             _ => return None,
         })
     }
+}
+
+/// The world axes of sketch x and y and of the normal
+pub(super) fn sketch_axes(normal: &PlannedDirection) -> Option<[usize; 3]> {
+    Some(match normal {
+        PlannedDirection::Cardinal(CardinalAxis::PosZ) => [0, 1, 2],
+        PlannedDirection::Cardinal(CardinalAxis::NegY) => [0, 2, 1],
+        PlannedDirection::Cardinal(CardinalAxis::PosX) => [1, 2, 0],
+        _ => return None,
+    })
 }
 
 impl super::Lower<'_> {

@@ -242,6 +242,7 @@ impl Node {
             _ if let Some(curved) = self.curved_solid(next, names) => {
                 SurfaceSolid::Curved(Box::new(curved))
             }
+            _ if let Some(prism) = self.turned_prism() => SurfaceSolid::Stock(Box::new(prism)),
             "split_front" | "split_back" => SurfaceSolid::Split {
                 base: sub(0, names)?,
                 plane: self.arg(1)?.plane()?,

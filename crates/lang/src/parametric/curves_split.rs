@@ -1,17 +1,17 @@
 //! Curved outlines, composite wires, tool lists, split seams and piece counts.
 use super::{
-    BTreeMap, Binary, Block, Expr, ExprKind, Formula, Key, Kind, Lower, Node, PlannedDirection,
-    Resolved, Span, Value, bare, key, printer::Rule, provenance::Switches,
-    solid::FeatureNames,
+    BTreeMap, Binary, Block, Expr, ExprKind, Formula, IntentKind, Key, Kind, Lower, Node,
+    PlannedDirection, Resolved, Span, Value, bare, choices::accepts, key, printer::Rule,
+    provenance::Switches, solid::FeatureNames,
 };
 use crate::syntax::{Arm, For, Name, PatternKind, Target};
 use feruscad::{Dovetails, Length, Pins};
 use feruscad_files::parametric::{
     CompositeWire, ControlRings, CurvedOutline, CurvedSolid, FitClass, FormulaExpr, FormulaOp,
-    ListBoolean, MAX_SURFACE_DEPTH, Parameters, PathStroke, Picked, PlannedJoint, PlannedPart,
-    PlannedPlane, PlannedSeam, PlannedSeams, PlannedSplit, SeamJoint, SeamSpan, StationChange,
-    StationSweep, StationWall, SurfaceFinish, SurfaceSolid, SweepOutline, SweepStation, ToolList,
-    Wave2EBody, WireLoft, WireSection, WireStroke,
+    ListBoolean, MAX_SURFACE_DEPTH, Operand, Parameters, PathStroke, Picked, PlannedJoint,
+    PlannedPart, PlannedPlane, PlannedSeam, PlannedSeams, PlannedSplit, SeamJoint, SeamSpan,
+    StationChange, StationSweep, StationWall, SurfaceFinish, SurfaceSolid, SweepOutline,
+    SweepStation, ToolList, Wave2EBody, WireLoft, WireSection, WireStroke,
 };
 
 /// Slots that a split part has before the ones it shares with other parts
@@ -66,18 +66,21 @@ fn success(arms: &[Arm]) -> Option<(&Name, &Expr)> {
 
 /// The arm for a case that the model names itself
 pub(super) fn known_arm<'a>(value: &Node, arms: &'a [Arm]) -> Option<&'a Expr> {
+    fn names_cases(pattern: &PatternKind) -> bool {
+        match pattern {
+            PatternKind::Case { .. } => true,
+            PatternKind::Either(all) => all.iter().any(|one| names_cases(&one.kind)),
+            _ => false,
+        }
+    }
     let Kind::Text(label) = &value.kind else {
         return None;
     };
-    // the cases of an enum, and not the letters of a text
-    if !matches!(arms.first()?.pattern.kind, PatternKind::Case { .. }) {
+    // the letters of a text have arms of their own
+    if !arms.iter().any(|arm| names_cases(&arm.pattern.kind)) {
         return None;
     }
-    let arm = arms.iter().find(|arm| match &arm.pattern.kind {
-        PatternKind::Any => true,
-        PatternKind::Case { parts, .. } => parts.is_empty() && is_named(&arm.pattern.kind, label),
-        _ => false,
-    })?;
+    let arm = arms.iter().find(|arm| accepts(&arm.pattern, label))?;
     Some(&arm.value)
 }
 
@@ -208,7 +211,7 @@ impl Node {
         if let Some(change) = self.arg(2) {
             sweep.change = match change.call() {
                 "Smooth" => StationChange::Smooth(match change.arg(0) {
-                    Some(bulge) => Some(bulge.scalar()?),
+                    Some(bulge) => Some(bulge.length()?),
                     None => None,
                 }),
                 "Straight" => StationChange::Straight,
@@ -370,6 +373,50 @@ impl Node {
         matches!(self.call(), "Pins" | "Dovetails") || self.call() == "Flat" && !self.extra(0)
     }
 
+    /// A prism whose drawing is turned in its plane, which is the same as a turned plane
+    pub(super) fn turned_prism(&self) -> Option<Operand> {
+        if self.call() != "extrude" || self.extra(3) {
+            return None;
+        }
+        let zero = || Formula::mm(0.);
+        let (mut angle, mut shift) = (Formula::degrees(0.), [zero(), zero()]);
+        let mut drawing = self.arg(0)?;
+        loop {
+            match drawing.call() {
+                "drawing" => {}
+                "turned" => angle = angle + drawing.arg(1)?.scalar()?,
+                "moved" => {
+                    let [x, y] = drawing.arg(1)?.coords::<2>()?;
+                    let (sin, cos) = (angle.clone().sin(), angle.clone().cos());
+                    let [dx, dy] = shift;
+                    shift = [
+                        dx + x.clone() * cos.clone() - y.clone() * sin.clone(),
+                        dy + x * sin + y * cos,
+                    ];
+                }
+                _ => break,
+            }
+            drawing = drawing.arg(0)?;
+        }
+        let on = match self.arg(2) {
+            Some(on) => on.plane()?,
+            None => PlannedPlane::xy(),
+        };
+        let (mut origin, normal, x) = super::sketch::plane_parts(on);
+        let [i, j, _] = super::shapes::sketch_axes(&normal).filter(|_| x.is_none())?;
+        let [dx, dy] = shift;
+        origin[i] = origin[i].clone() + dx;
+        origin[j] = origin[j].clone() + dy;
+        let mut along = [zero(), zero(), zero()];
+        along[i] = Formula::mm(1.) * angle.clone().cos();
+        along[j] = Formula::mm(1.) * angle.sin();
+        Some(Operand::Prism {
+            on: PlannedPlane::facing(origin, normal).with_x(PlannedDirection::Vector(along)),
+            sketch: drawing.profile_sketch()?,
+            height: self.arg(1)?.length()?,
+        })
+    }
+
     fn joint(&self) -> Option<PlannedJoint> {
         let gap = |i, usual| {
             let Some(gap) = self.arg(i) else {
@@ -442,7 +489,7 @@ impl Node {
                     plane: self.arg(1)?.plane()?,
                     joint: joint(self.arg(2)?)?,
                 }),
-                span,
+                span: Box::new(span),
             })
         };
         match self.call() {
@@ -640,6 +687,7 @@ impl Lower<'_> {
         let (name, then) = success(arms)?;
         let value = self.expr(value);
         if matches!(value.kind, Kind::Unknown) {
+            self.omitted(self.active.clone(), IntentKind::Features, value.span);
             return Some(value);
         }
         value.calls(&mut self.calls, &self.active);
@@ -829,15 +877,18 @@ impl Lower<'_> {
         let [at, all] = [(index.span, 0), (count, 1)]
             .map(|(span, i)| self.node(span, Kind::Scalar(Formula::of(&rounds.0[i]))));
         // the steps of the pattern round leave no trace in the model
+        let before = self.checkpoint();
         let calls = self.calls.clone();
         let seam = self.with_local(count, all, |s| {
             s.with_local(index.span, at, |s| s.scoped(&step.body))
         });
-        self.calls = calls;
-        let seam = seam?;
-        if seam.call() != "seam" {
+        let mut own = self.formulas[before.formulas()..].iter();
+        let is_left_over = own.any(|(_, _, f)| !rounds.is_free(f.view()));
+        let Some(seam) = seam.filter(|seam| seam.call() == "seam" && !is_left_over) else {
+            self.roll_back(before);
             return None;
-        }
+        };
+        self.calls = calls;
         let (plane, joint) = (seam.argument(0)?, seam.argument(1)?);
         let pieces = arg(pieces.clone());
         let by = plane.value.arg(1);
@@ -899,6 +950,41 @@ impl Lower<'_> {
         let width = across(bed.width, margin.left(), margin.right());
         let depth = across(bed.depth, margin.front(), margin.back());
         width.min(depth) - 2. * SPACING
+    }
+
+    /// Whether no edit can stop this solid, so that a model may leave it unused
+    pub(super) fn always_builds(&self, own: &Node) -> bool {
+        let sizes = match own.call() {
+            "box" => 3,
+            "cylinder" => 2,
+            _ => return false,
+        };
+        let fixed = self.constants();
+        let value = |f: &Formula| fixed.value_of(f).ok().map(|q| q.value);
+        let is_size = |i| {
+            let size = own.arg(i).and_then(Node::length);
+            size.and_then(|f| value(&f))
+                .is_some_and(|v| (1e-3..1e4).contains(&v))
+        };
+        let is_place = own.arg(sizes).is_none_or(|at| {
+            let at = at.coords::<3>();
+            at.is_some_and(|at| at.iter().all(|f| value(f).is_some()))
+        });
+        !own.extra(sizes + 1) && is_place && (0..sizes).all(is_size)
+    }
+
+    /// Whether no error on the way to this number can change what `floor`, `ceil` or `round` gives
+    pub(super) fn rounds_safely(&self, name: &str, own: &Formula) -> bool {
+        self.constant(own).is_some_and(|value| {
+            let step = if name == "round" { value + 0.5 } else { value };
+            (step - step.round()).abs() > 1e-6 * value.abs().max(1.)
+        })
+    }
+
+    /// Whether the parameters of a formula only cancel, which leaves a rounding error that changes
+    /// with them
+    pub(super) fn only_cancels(&self, own: &Formula) -> bool {
+        self.constants().value_of(own).is_err() && self.constant(own).is_some()
     }
 
     /// The value of a formula whose parameters are fixed or cancel, as in `(a + 1mm - a) / 2mm`

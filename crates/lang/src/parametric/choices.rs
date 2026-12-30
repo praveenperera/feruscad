@@ -25,7 +25,7 @@ impl Choice {
     }
 }
 
-struct Checkpoint {
+pub(super) struct Checkpoint {
     notes: usize,
     formulas: usize,
     rules: BTreeMap<Key, Rule>,
@@ -33,6 +33,12 @@ struct Checkpoint {
     calls: BTreeMap<Site, (&'static str, Owner)>,
     pinned: Vec<bool>,
     rounds: usize,
+}
+
+impl Checkpoint {
+    pub(super) fn formulas(&self) -> usize {
+        self.formulas
+    }
 }
 
 // Selection must keep inputs used only by inactive arms as well.
@@ -43,7 +49,7 @@ pub(super) fn dependencies(rules: &BTreeMap<Key, Rule>, name: &Key, f: &Formula)
     }
 }
 
-fn accepts(pattern: &Pattern, label: &str) -> bool {
+pub(super) fn accepts(pattern: &Pattern, label: &str) -> bool {
     match &pattern.kind {
         PatternKind::Any | PatternKind::Name(_) => true,
         PatternKind::Case { case, parts, .. } => parts.is_empty() && case.text.as_ref() == label,
@@ -289,7 +295,7 @@ impl Lower<'_> {
         }
     }
 
-    fn checkpoint(&self) -> Checkpoint {
+    pub(super) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             notes: self.notes.len(),
             formulas: self.formulas.len(),
@@ -301,7 +307,7 @@ impl Lower<'_> {
         }
     }
 
-    fn roll_back(&mut self, before: Checkpoint) {
+    pub(super) fn roll_back(&mut self, before: Checkpoint) {
         self.notes.truncate(before.notes);
         self.formulas.truncate(before.formulas);
         self.rules = before.rules;

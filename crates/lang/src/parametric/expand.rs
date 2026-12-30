@@ -486,7 +486,12 @@ impl Lower<'_> {
                     _ => unreachable!(),
                 });
             }
-            "floor" | "ceil" | "round" if measured => return None,
+            "floor" | "ceil" | "round"
+                if (measured || self.only_cancels(&a.scalar()?))
+                    && !self.rounds_safely(name, &a.scalar()?) =>
+            {
+                return None;
+            }
             "floor" | "ceil" if self.constant(&a.scalar()?).is_none() => {
                 let number = a.scalar()?;
                 self.whole(if name == "floor" {
@@ -499,7 +504,11 @@ impl Lower<'_> {
             | "round" => {
                 use feruscad_trig::{acos, asin, atan, atan2, exp, ln, pow};
                 let p = self.constants();
-                let x = self.constant(&a.scalar()?)?;
+                let own = a.scalar()?;
+                if self.only_cancels(&own) {
+                    self.expansion.measure();
+                }
+                let x = self.constant(&own)?;
                 let mut other = || Some(p.value_of(&self.expr(args.get(1)?).scalar()?).ok()?.value);
                 let value = match name {
                     "asin" => asin(x).to_degrees(),
@@ -601,7 +610,9 @@ impl Lower<'_> {
             if matches!(value.kind, Kind::Unknown) {
                 return None;
             }
-            value.calls(&mut self.calls, &self.active);
+            if !self.always_builds(&value) {
+                value.calls(&mut self.calls, &self.active);
+            }
             let value = self.spread(&binding.target, value)?;
             self.expansion.record_target(&binding.target, measured);
             bind(self.expansion.frames.last_mut()?, &binding.target, value)?;
