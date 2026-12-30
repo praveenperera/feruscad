@@ -22,6 +22,7 @@ import { boxPrompt, unfinishedPrompt } from "../tools/project-box/prompt.js";
 const SITE_DIR = resolve("site");
 const PAGE = "/tools/project-box/";
 const ENGINE = join(SITE_DIR, "demos", "feruscad_model.wasm.gz");
+const CLI = process.env.FERUSCAD_BIN ? (process.env.FERUSCAD_BIN.includes("/") ? resolve(process.env.FERUSCAD_BIN) : process.env.FERUSCAD_BIN) : "";
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : "";
 if (SCREENSHOT_DIR) mkdirSync(SCREENSHOT_DIR, { recursive: true });
 const hasEngine = existsSync(ENGINE);
@@ -349,13 +350,16 @@ if (engine && runs("model")) {
 const blockOf = (prompt, language) => new RegExp(`^\`\`\`${language}\\n([^]*?)\\n\`\`\`$`, "m").exec(prompt)?.[1] ?? null;
 const commandsOf = (prompt) => prompt.match(/feruscad (?:check|test|look|export) [^"]*/g);
 
-/** Boxes whose parts share a plate of the usual bed. The small one needs two plates */
-const promptSamples = ["256", "180"].map((bed) => {
-  const form = typed({ ...newForm(), bed }, { boardLength: 100, boardWidth: 100, holeX: 92, holeY: 92 });
+/** Boxes for both beds, including a 256 mm case that needs two plates and would fold to one under a stray 300 mm printer.json */
+const promptSamples = [
+  { bed: "256", board: 130, holes: 122, plates: 2 },
+  { bed: "180", board: 100, holes: 92, plates: 2 },
+].map(({ bed, board, holes, plates }) => {
+  const form = typed({ ...newForm(), bed }, { boardLength: board, boardWidth: board, holeX: holes, holeY: holes });
   const plan = planOf(form);
-  const refused = typed(form, { holeX: 99 });
+  const refused = typed(form, { holeX: board - 1 });
   return {
-    bed: Number(bed), plates: bed === "256" ? 1 : 2, plan,
+    bed: Number(bed), plates, plan,
     prompts: [
       { kind: "box", text: boxPrompt(plan, fcadSource(plan), "box"), source: fcadSource(plan) },
       { kind: "unfinished", text: unfinishedPrompt(refused, messagesOf(refused), "box"), source: readFileSync(join(SITE_DIR, "tools", "project-box", "starter.fcad"), "utf8") },
@@ -367,17 +371,13 @@ for (const { bed, prompts } of promptSamples) {
     const label = `${kind} prompt for ${bed} mm`;
     const commands = commandsOf(prompt);
     assert.deepEqual(commands.map((own) => own.split(" ")[1]), ["check", "test", "look", "export"], label);
-    if (bed === 256) {
-      assert.doesNotMatch(prompt, /--printer|kit-printer/, label);
-      continue;
-    }
     assert.ok(commands.every((own) => own.includes("box.fcad --printer box-printer.json")), `${label}: ${commands}`);
-    assert.deepEqual(JSON.parse(blockOf(prompt, "json")), { format: "kit-printer", version: 1, name: "180 mm printer", bed_mm: { width: 180, depth: 180, height: 180 } }, label);
+    assert.deepEqual(JSON.parse(blockOf(prompt, "json")), { format: "kit-printer", version: 1, name: `${bed} mm printer`, bed_mm: { width: bed, depth: bed, height: bed } }, label);
   }
 }
 passed("prompts for both printer beds");
 
-if (process.env.FERUSCAD_BIN && runs("model")) {
+if (CLI && runs("model")) {
   for (const { bed, plates, prompts } of promptSamples) {
     for (const { kind, text: prompt, source } of prompts) {
       const label = `${kind} prompt for ${bed} mm`;
@@ -386,10 +386,11 @@ if (process.env.FERUSCAD_BIN && runs("model")) {
         const [fcad, printer] = [blockOf(prompt, "fcad"), blockOf(prompt, "json")];
         assert.equal(fcad === null, kind === "unfinished", label);
         writeFileSync(join(folder, "box.fcad"), fcad === null ? source : `${fcad}\n`);
-        if (printer) writeFileSync(join(folder, "box-printer.json"), printer);
+        writeFileSync(join(folder, "printer.json"), JSON.stringify({ format: "kit-printer", version: 1, name: "300 mm printer", bed_mm: { width: 300, depth: 300, height: 300 } }));
+        writeFileSync(join(folder, "box-printer.json"), printer);
         for (const command of commandsOf(prompt)) {
-          const answer = execFileSync(process.env.FERUSCAD_BIN, command.split(" ").slice(1), { cwd: folder, encoding: "utf8", stdio: "pipe" });
-          if (printer) assert.match(answer, /^printer "180 mm printer" from box-printer\.json/, `${label}: ${command}`);
+          const answer = execFileSync(CLI, command.split(" ").slice(1), { cwd: folder, encoding: "utf8", stdio: "pipe" });
+          assert.match(answer, new RegExp(`^printer "${bed} mm printer" from box-printer\\.json`), `${label}: ${command}`);
         }
         assertStep(readFileSync(join(folder, "box.step")), label);
         assert.equal(platesOf(readFileSync(join(folder, "out", "box", "box.3mf"))), kind === "box" ? plates : 1, `${label}: plates`);
@@ -400,7 +401,7 @@ if (process.env.FERUSCAD_BIN && runs("model")) {
   }
   passed("command line: every command of the prompts");
 
-  const run = (...args) => execFileSync(process.env.FERUSCAD_BIN, args, { encoding: "utf8" });
+  const run = (...args) => execFileSync(CLI, args, { encoding: "utf8" });
   const folder = mkdtempSync(join(tmpdir(), "project-box-"));
   try {
     const options = { "supports-screws": { mount: "supports", lid: "screws", tabs: "two" }, "offset-inserts": { mount: "offset", lid: "screws", lidThread: "insert", tabs: "four" } };
@@ -888,12 +889,19 @@ check("side openings in the section", async () => {
   const heightOf = async () => Number(await cut.getAttribute("height"));
   await page.click("#add-opening");
   assert.equal(await cut.count(), 1, "a slot in the middle of the wall");
+  const fullSlot = await heightOf();
   for (const [at, count] of [[10, 0], [-10, 0], [6.5, 0], [6.4, 1], [-6.4, 1]]) {
     await fillOpening(page, "at", at);
     assert.deepEqual(await texts(page, "#fit-problems li"), [], `at ${at}`);
     assert.equal(await cut.count(), count, `a 13 mm slot at ${at} in the section`);
     assert.equal(await above.count(), 1, `a 13 mm slot at ${at} from above`);
   }
+  assert.ok(Math.abs(await heightOf() / fullSlot - (7 - 2 * (0.8 - Math.sqrt(0.8 ** 2 - 0.7 ** 2))) / 7) < 0.01, "an off-center slot narrows at its rounded corners");
+  await pickOpening(page, "shape", "notch");
+  await fillOpening(page, "at", 0);
+  const fullNotch = await heightOf();
+  await fillOpening(page, "at", 6);
+  assert.ok(Math.abs(await heightOf() / fullNotch - (8 - (2 - Math.sqrt(2 ** 2 - 1.5 ** 2))) / 8) < 0.01, "an off-center notch lifts at its rounded bottom corners");
   await pickOpening(page, "shape", "round");
   await fillOpening(page, "diameter", 10);
   await fillOpening(page, "at", 0);

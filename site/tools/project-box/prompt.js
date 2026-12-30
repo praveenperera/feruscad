@@ -75,12 +75,8 @@ function formLines(form) {
 
 const list = (lines) => lines.map((line) => `- ${line}`).join("\n");
 
-/** The bed that the command takes when it gets no printer profile */
-const USUAL_BED = 256;
-
-/** The profile of a printer with another bed, and the option that names it. Without them the checks and the plates are for the usual one */
+/** The profile of the selected printer bed, and the option that names it so an unrelated printer.json cannot override it */
 function printerFor(side, name) {
-  if (side === USUAL_BED) return { step: "", option: "" };
   const file = `${name}-printer.json`;
   const profile = JSON.stringify({ format: "kit-printer", version: 1, name: `${side} mm printer`, bed_mm: { width: side, depth: side, height: side } }, null, 2);
   return {

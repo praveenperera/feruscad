@@ -203,9 +203,17 @@ const levelWidth = ({ name, length }, text) => widthOf(name, NAME_FONT) + LEVEL_
 function cutThrough({ shape, at, width, low, high }) {
   const [beside, half] = [Math.abs(at), width / 2];
   if (beside >= half) return null;
-  if (shape !== "round") return { low, high };
-  const [middle, reach] = [(low + high) / 2, Math.sqrt(half ** 2 - beside ** 2)];
-  return { low: Math.max(low, middle - reach), high: Math.min(high, middle + reach) };
+  if (shape === "round") {
+    const [middle, reach] = [(low + high) / 2, Math.sqrt(half ** 2 - beside ** 2)];
+    return { low: Math.max(low, middle - reach), high: Math.min(high, middle + reach) };
+  }
+  const round = shape === "notch"
+    ? Math.min(NOTCH_ROUND, half, high - low)
+    : Math.min(SLOT_ROUND, half, (high - low) / 2);
+  const flat = half - round;
+  if (beside <= flat) return { low, high };
+  const inset = round - Math.sqrt(round ** 2 - (beside - flat) ** 2);
+  return { low: low + inset, high: shape === "notch" ? high : high - inset };
 }
 
 /** The openings of the front and the back wall as dashed outlines, the ones of the side walls where the cut meets them */
