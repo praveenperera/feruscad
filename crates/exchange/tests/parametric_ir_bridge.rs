@@ -4,6 +4,8 @@
 mod common;
 #[path = "shared/free_form.rs"]
 mod free_form;
+#[path = "shared/heads.rs"]
+mod heads;
 use common::*;
 use feruscad_exchange::{
     Outcome, ParametricEditability as Editability, ParametricExportError,
@@ -12,10 +14,12 @@ use feruscad_exchange::{
 use feruscad_files::parametric::*;
 use feruscad_kernel::FaceName;
 use free_form::export_fixed;
+use heads::keeps;
 
 fn check(built: &Rebuilt, reason: Option<&str>) {
     let expected = &built.parts()[0].single_body().unwrap().solid;
     for &(writer, format) in WRITERS {
+        let reason = reason.filter(|own| !keeps(writer, own));
         let strict = export_parametric(built, &key("part"), writer, HistoryMode::Strict);
         let file = if let Some(reason) =
             reason.or((writer == Writer::Step).then_some("step_fixed_brep"))

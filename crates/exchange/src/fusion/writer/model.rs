@@ -1,37 +1,42 @@
 //! Lower only the expressions reached from retained features
 
+mod grow;
+mod place;
+mod preflight;
+
 use crate::{Outcome, Transfer};
 use eyre::{OptionExt, Result, WrapErr, bail, eyre};
 use std::collections::BTreeMap;
 
 use feruscad_files::parametric::{
-    Depth, EdgeName, FirstWork, Formula, FormulaExpr, FormulaOp as Op, Key, Origin,
-    ParametricModel, PlannedBody, PlannedFeature, PlannedLoop, PlannedPlane, PlannedRule,
-    PlannedSketch, RebuiltBody, StepOrigin, Support, Work,
+    EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Origin, ParametricModel, PlannedBody,
+    PlannedFeature, PlannedLoop, PlannedRule, RebuiltBody,
 };
-use feruscad_kernel::{
-    Curve as Edge, Direction, FaceName, Loop, PlaneName, Profile, Solid, Surface, v2,
-};
+use feruscad_kernel::{Direction, Solid, Surface, v3};
 
-use super::formula::{Formula as Expr, Kind, Sign};
-use super::recipe::{
-    Along, BodyId, Curve, CurveId, From, Part, PointId, Recipe, Rule, SizeId, Sketch, SketchId,
-};
+use super::formula::{Formula as Expr, Function, Kind, Sign};
+use super::recipe::{Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch};
 use feruscad_units::Dimension;
+
+use grow::{Chain, Drawn, Grown};
+use place::{Frame, Laid, Shift, Way};
+
+pub(super) use grow::Milestone;
+pub(super) use preflight::preflight;
 
 /// What counts as nothing between two sizes, in mm or degrees
 const SPECK: f64 = 1e-6;
 
 const HALF: f64 = 180.0;
 
-#[derive(Clone, Copy)]
-enum Tool {
-    Profile(SketchId, From),
-    Drill {
-        sketch: SketchId,
-        center: PointId,
-        diameter: SizeId,
-    },
+/// What a step draws around the points of its sketch
+enum Outline {
+    /// The loops of the source
+    AsPlanned,
+    /// No curve, as the step only needs the center
+    Center,
+    /// A circle around the center with another radius
+    Round(Expr),
 }
 
 /// A failure that can only be skipped by storing this step too
@@ -42,188 +47,25 @@ pub(super) struct FailedStep {
     name: Key,
 }
 
+impl FailedStep {
+    fn at(index: usize, step: &PlannedFeature) -> Self {
+        Self {
+            prefix: index + 2,
+            name: step.name.clone(),
+        }
+    }
+}
+
 /// An intermediate solid that cannot be represented as a constant block at the origin
 #[derive(Debug, thiserror::Error)]
 #[error("intermediate solid cannot be stored as a block")]
 pub(super) struct NonBlockBase;
 
-struct Cut {
-    index: usize,
-    outline: Loop,
-    low: f64,
-    high: f64,
-}
-
-/// Find the last step that must be stored before building any history solids
-pub(super) fn preflight(
-    model: &ParametricModel,
-    part: &PlannedBody,
-    built: &RebuiltBody,
-) -> Result<(), (usize, eyre::Report)> {
-    let solved = |name: &Key| {
-        built
-            .sketches
-            .iter()
-            .find(|s| &s.feature == name)
-            .ok_or_eyre("missing solved sketch")
-    };
-    let outline = |name: &Key, path: &PlannedLoop| -> Result<Loop> {
-        let state = solved(name)?;
-        let point = |p: &Key| {
-            let (_, local) = state
-                .places
-                .iter()
-                .find(|(k, _)| k == p)
-                .ok_or_eyre("missing solved point")?;
-            let at = state.plane.to_world(*local);
-            Ok::<_, eyre::Report>(v2(at.x, at.y))
-        };
-        Ok(match path {
-            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
-            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
-            PlannedLoop::Circle { center, radius } => {
-                let r = model.parameters().value_of(radius)?.value;
-                Loop::from_curves(&[Edge::circle(point(center)?, r)?])?
-            }
-            PlannedLoop::Polygon(points) | PlannedLoop::UnorientedPolygon(points) => {
-                Loop::polygon(&points.iter().map(point).collect::<Result<Vec<_>>>()?)?
-            }
-        })
-    };
-    // after an import or another pad only a checked block can support replay
-    let last_pad = part
-        .then
-        .iter()
-        .rposition(|s| matches!(s.work, Work::Pad { .. }));
-    let base_outline = || -> Result<Loop> {
-        if let (
-            None,
-            FirstWork::Pad {
-                on:
-                    PlannedPlane::Canonical {
-                        plane: PlaneName::Xy,
-                        offset: None,
-                    },
-                sketch,
-                ..
-            },
-        ) = (last_pad, &part.first.work)
-        {
-            return outline(&part.first.name, sketch.outline());
-        }
-        let base = built
-            .stage_solid(last_pad.map_or(0, |index| index + 1))
-            .ok_or_eyre("missing intermediate body")?;
-        let bounds = base.bounds();
-        let (a, b) = (bounds.low, bounds.high);
-        Ok(Loop::polygon(&[
-            v2(a.x, a.y),
-            v2(b.x, a.y),
-            v2(b.x, b.y),
-            v2(a.x, b.y),
-        ])?)
-    };
-    let mut base = None;
-    let mut later: Vec<Cut> = Vec::new();
-    let check = |index, step: &PlannedFeature| -> Result<Option<Cut>> {
-        let (on, sketch, depth) = match &step.work {
-            Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => {
-                bail!("shape operations are unsupported")
-            }
-            Work::Move(_) => bail!("rigid motion is unsupported"),
-            Work::Pattern(_) => bail!("pattern history is unsupported"),
-            Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
-            Work::Pad { .. } => bail!("additional pad requires stored geometry"),
-            Work::Round { .. } | Work::Chamfer { .. } => return Ok(None),
-            Work::Pocket { on, sketch, depth } => (on, sketch, depth),
-        };
-        match (on, depth) {
-            (
-                Support::Plane(PlannedPlane::Canonical {
-                    plane: PlaneName::Xy,
-                    offset: None,
-                }),
-                Depth::AlongNormal(_),
-            )
-            | (Support::Face(_), Depth::Through | Depth::Blind(_)) => {}
-            _ => bail!("unsupported pocket support or direction"),
-        }
-        if !sketch.holes().is_empty() {
-            bail!("pocket with islands requires stored geometry");
-        }
-        let cut = outline(&step.name, sketch.outline())?;
-        let plane = solved(&step.name)?.plane;
-        let start = plane.origin().z;
-        let (low, high) = match depth {
-            Depth::Drill { .. } => bail!("drill requires a matching pocket"),
-            Depth::Through => (f64::NEG_INFINITY, f64::INFINITY),
-            Depth::Blind(size) | Depth::AlongNormal(size) => {
-                let distance = model.parameters().value_of(size)?.value * plane.normal().vector().z;
-                let end = if matches!(depth, Depth::Blind(_)) {
-                    start - distance
-                } else {
-                    start + distance
-                };
-                (start.min(end), start.max(end))
-            }
-        };
-        Ok(Some(Cut {
-            index,
-            outline: cut,
-            low,
-            high,
-        }))
-    };
-    for (i, step) in part.then.iter().enumerate().rev() {
-        let cut = match check(i, step) {
-            Ok(Some(cut)) => cut,
-            Ok(None) => continue,
-            Err(error) => return Err((i + 2, error.wrap_err(step.name.to_string()))),
-        };
-        let boundary = match &base {
-            Some(outline) => outline,
-            None => base.insert(base_outline().map_err(|e| (i + 2, e))?),
-        };
-        Profile::with_holes(boundary.clone(), vec![cut.outline.clone()])
-            .wrap_err_with(|| format!("{}: cut outside the base outline", step.name))
-            .map_err(|e| (i + 2, e))?;
-        // crossing or touching tools can change the faces named by the later cut,
-        // while strictly nested cuts (counterbores, stepped pockets, holes in pockets) work
-        let bounds = cut.outline.bounds();
-        for other in &later {
-            if cut.low <= other.high
-                && other.low <= cut.high
-                && bounds.meets(other.outline.bounds())
-            {
-                let apart = Profile::with_holes(
-                    boundary.clone(),
-                    vec![cut.outline.clone(), other.outline.clone()],
-                )
-                .is_ok();
-                let nested = !apart && {
-                    let (a, b) = (cut.outline.area().abs(), other.outline.area().abs());
-                    (a >= b
-                        && Profile::with_holes(cut.outline.clone(), vec![other.outline.clone()])
-                            .is_ok())
-                        || (b >= a
-                            && Profile::with_holes(
-                                other.outline.clone(),
-                                vec![cut.outline.clone()],
-                            )
-                            .is_ok())
-                };
-                if !apart && !nested {
-                    let name = &part.then[other.index].name;
-                    return Err((
-                        other.index + 2,
-                        eyre!("{name}: overlapping cuts with {}", step.name),
-                    ));
-                }
-            }
-        }
-        later.push(cut);
-    }
-    Ok(())
+/// A part as a recipe, with the solids that it has to give on the way
+pub(super) struct Translated {
+    pub recipe: Recipe,
+    pub milestones: Vec<Milestone>,
+    pub assumptions: Vec<Transfer>,
 }
 
 pub(super) fn translate(
@@ -231,10 +73,9 @@ pub(super) fn translate(
     part: &PlannedBody,
     built: &RebuiltBody,
     prefix: usize,
-) -> Result<(Recipe, Vec<Transfer>)> {
+) -> Result<Translated> {
     let mut work = Translation {
         model,
-        built,
         recipe: Recipe::with_names(
             model
                 .parameters()
@@ -242,25 +83,37 @@ pub(super) fn translate(
                 .iter()
                 .map(|(name, _)| name.as_str()),
         ),
+        milestones: Vec::new(),
         assumptions: Vec::new(),
     };
-    work.steps(part, prefix)?;
-    Ok((work.recipe, work.assumptions))
+    let chain = Chain {
+        plan: part,
+        built,
+        prefix,
+        stage: None,
+    };
+    let mut grown = work.grow(&chain, Frame::default())?;
+    if !grown.frame().is_upright() {
+        work.put_up(&mut grown)?;
+        work.milestones.push(Milestone {
+            after: work.recipe.item_count(),
+            body: grown.body(),
+            stage: part.then.len(),
+            solid: Solid::clone(&built.solid),
+        });
+    }
+    Ok(Translated {
+        recipe: work.recipe,
+        milestones: work.milestones,
+        assumptions: work.assumptions,
+    })
 }
 
 struct Translation<'a> {
     model: &'a ParametricModel,
-    built: &'a RebuiltBody,
     recipe: Recipe,
+    milestones: Vec<Milestone>,
     assumptions: Vec<Transfer>,
-}
-
-struct Block<'a> {
-    name: &'a Key,
-    body: BodyId,
-    height: SizeId,
-    /// The corners of its outline, with the wall `n` between the corners `n` and `n + 1`
-    corners: Vec<PointId>,
 }
 
 /// A drawn sketch with its points by their names
@@ -312,6 +165,13 @@ impl<'a> Translation<'a> {
         if let Expr::Size(id) = expr {
             return Ok(id);
         }
+        // two steps of one source step can need the same amount
+        if let Some(id) = self.recipe.find(name)
+            && *self.recipe.named(id).formula() == expr
+            && self.recipe.named(id).origin() == Origin::Generated
+        {
+            return Ok(id);
+        }
         let mut free = name.to_owned();
         let mut number = 2;
         while self.recipe.taken().contains(&free.to_ascii_lowercase()) {
@@ -323,61 +183,24 @@ impl<'a> Translation<'a> {
         Ok(made)
     }
 
-    fn steps(&mut self, part: &'a PlannedBody, prefix: usize) -> Result<()> {
-        let first = &part.first;
-        let block = if prefix > 0 {
-            let base = self
-                .built
-                .stage_solid(prefix - 1)
-                .ok_or_eyre("missing intermediate body")?;
-            self.stored(&first.name, base)?
-        } else {
-            let FirstWork::Pad {
-                on:
-                    PlannedPlane::Canonical {
-                        plane: PlaneName::Xy,
-                        offset,
-                    },
-                sketch,
-                height,
-                origin,
-            } = &first.work
-            else {
-                bail!("{} needs a pad on an XY datum plane", first.name);
-            };
-            if offset.is_some() {
-                bail!("offset base");
-            }
-            self.block(&first.name, sketch, height, *origin)
-                .wrap_err_with(|| first.name.to_string())?
-        };
-        // Fusion needs all sketches before the first operation on the base
-        let later = part.then.iter().enumerate().skip(prefix.saturating_sub(1));
-        let mut sketches = BTreeMap::new();
-        for (index, step) in later.clone() {
-            if let Work::Pocket { on, sketch, .. } = &step.work {
-                let tool = self
-                    .pocket_sketch(&block, step, on, sketch, index, prefix > 0)
-                    .wrap_err_with(|| FailedStep {
-                        prefix: index + 2,
-                        name: step.name.clone(),
-                    })?;
-                sketches.insert(&step.name, tool);
-            }
+    /// A length of the source that may be 0
+    fn shift(&mut self, formula: &Formula) -> Result<Shift> {
+        if self.model.parameters().is_zero(formula) {
+            return Ok(Shift::default());
         }
-        for (index, step) in later {
-            let sketch = sketches.get(&step.name).copied();
-            self.step(&block, step, sketch, index)
-                .wrap_err_with(|| FailedStep {
-                    prefix: index + 2,
-                    name: step.name.clone(),
-                })?;
+        Shift::of(self.expr(formula)?)
+    }
+
+    /// How far a pad goes. The source checks its sign, which the file cannot
+    fn travel(&mut self, height: &Formula) -> Result<Shift> {
+        match height.view() {
+            FormulaExpr::PositiveLength(own) => Shift::of(self.lower_expr(own)?),
+            _ => self.shift(height),
         }
-        Ok(())
     }
 
     // a constant extrusion represents the stored block. No source equation may drive it
-    fn stored(&mut self, name: &'a Key, base: &Solid) -> Result<Block<'a>> {
+    fn block(&mut self, base: &Solid, at: &Way) -> Result<(BodyId, SizeId, Vec<PointId>)> {
         let bounds = base.bounds();
         let size = bounds.size();
         let topology = base.topology()?;
@@ -409,15 +232,18 @@ impl<'a> Translation<'a> {
                 }
             }
         }
+        let level = at[2].formula().cloned();
+        let level = level.map(|level| self.recipe.stated(level, Kind::Length));
         let mut sketch = Sketch::default();
+        let [left, front] = [at[0].mm(&self.recipe)?, at[1].mm(&self.recipe)?];
         let [a, b, c, d] = [[0., 0.], [size.x, 0.], [size.x, size.y], [0., size.y]]
-            .map(|[x, y]| sketch.point(x, y));
+            .map(|[x, y]| sketch.point(left + x, front + y));
         let [ab, bc, cd, da] = sketch.polygon([a, b, c, d]);
         let width = self.size(&Formula::mm(size.x), "stored_width")?;
         let depth = self.size(&Formula::mm(size.y), "stored_depth")?;
         let height = self.size(&Formula::mm(size.z), "stored_height")?;
+        sketch.rules(self.pinned(a, &at[0], &at[1], "stored")?);
         sketch.rules([
-            Rule::Coincident(Part::Origin, Part::Point(a)),
             Rule::Horizontal(ab),
             Rule::Vertical(bc),
             Rule::Horizontal(cd),
@@ -426,264 +252,83 @@ impl<'a> Translation<'a> {
             Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, depth),
         ]);
         let drawn = self.recipe.sketch(sketch)?;
-        self.recipe.last_step_is(Origin::Generated)?;
-        let body = self.recipe.extrude(drawn, height)?;
-        self.recipe.last_step_is(Origin::Generated)?;
-        Ok(Block {
-            name,
-            body,
-            height,
-            corners: vec![a, b, c, d],
-        })
-    }
-
-    fn block(
-        &mut self,
-        name: &'a Key,
-        sketch: &PlannedSketch,
-        height: &Formula,
-        origin: StepOrigin,
-    ) -> Result<Block<'a>> {
-        if self.model.parameters().value_of(height)?.value < 0. {
-            bail!("negative pad height is unsupported");
-        }
-        let drawing = self.drawing(name, sketch, false)?;
-        let corners = match sketch.outline() {
-            PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => {
-                let corners = names.iter().map(|name| drawing.point(name));
-                corners.collect::<Result<_, _>>()?
-            }
-            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
-            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
-            PlannedLoop::Circle { .. } => Vec::new(),
-        };
-        let drawn = self.recipe.sketch(drawing.sketch)?;
-        self.recipe.last_step_is(origin.into())?;
-        let height = self.size(height, &format!("{name}_height"))?;
-        let body = self.recipe.extrude(drawn, height)?;
-        self.recipe.last_step_is(origin.into())?;
-        Ok(Block {
-            name,
-            body,
-            height,
-            corners,
-        })
-    }
-
-    fn pocket_sketch(
-        &mut self,
-        block: &Block<'_>,
-        step: &PlannedFeature,
-        on: &Support,
-        sketch: &PlannedSketch,
-        index: usize,
-        replay: bool,
-    ) -> Result<Tool> {
-        let from = match on {
-            Support::Face(face) => {
-                let pad = FaceName::feature(block.name.as_str());
-                if *face != pad.end() && *face != pad.start() && !replay {
-                    bail!("only base cap pockets are supported");
-                }
-                let before = self
-                    .built
-                    .stage_solid(index)
-                    .ok_or_eyre("missing support body")?;
-                let topology = before.topology()?;
-                let support = topology.named_face(face)?;
-                let Surface::Flat { through, outward } = support.surface() else {
-                    bail!("nonplanar support");
-                };
-                let top = outward.vector().z > 0.;
-                let level = if top {
-                    self.recipe.length(block.height)?.mm()
-                } else {
-                    0.
-                };
-                if outward.vector().z.abs() != 1.
-                    || (through.z - level).abs() > SPECK
-                    || !support.is_exact()
-                    || topology
-                        .faces()
-                        .iter()
-                        .filter(|f| f.surface().is_flush_with(support.surface()))
-                        .count()
-                        != 1
-                {
-                    bail!("support must be a unique horizontal cap");
-                }
-
-                if top { From::Top } else { From::Sketch }
-            }
-            Support::Plane(PlannedPlane::Canonical {
-                plane: PlaneName::Xy,
-                offset: None,
-            }) if matches!(
-                step.work,
-                Work::Pocket {
-                    depth: Depth::AlongNormal(_),
-                    ..
-                }
-            ) =>
-            {
-                From::Sketch
-            }
-            Support::Plane(PlannedPlane::Canonical {
-                plane: PlaneName::Xy,
-                offset: Some(_),
-            })
-            | Support::FaceOffset { .. } => bail!("offset pocket support"),
-            Support::Plane(_) => bail!("unsupported pocket plane or direction"),
-        };
-        if !sketch.holes().is_empty() {
-            bail!("a pocket with an island is not written");
-        }
-        let drill = match (sketch.outline(), &step.work) {
-            (
-                PlannedLoop::Circle { center, radius },
-                Work::Pocket {
-                    depth: Depth::Through,
-                    ..
-                },
-            ) => {
-                let diameter = self
-                    .expr(radius)?
-                    .both(Sign::Times, Expr::amount(2., Kind::Number)?);
-                Some((
-                    center,
-                    self.generated(diameter, &format!("{}_diameter", step.name))?,
-                ))
-            }
-            _ => None,
-        };
-        let drawing = self.drawing(&step.name, sketch, drill.is_some())?;
-        let point = drill
-            .map(|(center, diameter)| drawing.point(center).map(|p| (p, diameter)))
-            .transpose()?;
-        let made = self.recipe.sketch(drawing.sketch)?;
-        let origin = step.origin.into();
-        self.recipe.last_step_is(origin)?;
-        Ok(match point {
-            Some((center, diameter)) => Tool::Drill {
-                sketch: made,
-                center,
-                diameter,
-            },
-            None => Tool::Profile(made, from),
-        })
-    }
-
-    fn step(
-        &mut self,
-        block: &Block<'_>,
-        step: &PlannedFeature,
-        sketch: Option<Tool>,
-        index: usize,
-    ) -> Result<()> {
-        match &step.work {
-            Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => {
-                bail!("shape operations are unsupported")
-            }
-            Work::Move(_) => bail!("rigid motion is unsupported"),
-            Work::Pattern(_) => bail!("pattern history is unsupported"),
-            Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
-            Work::Pad { .. } => {
-                bail!("a later pad is not written, as no reference shows one");
-            }
-            Work::Pocket { on, depth, .. } => {
-                let (sketch, cap) = match sketch {
-                    Some(Tool::Profile(id, cap)) => (id, cap),
-                    Some(Tool::Drill {
-                        sketch,
-                        center,
-                        diameter,
-                    }) => {
-                        self.recipe.hole(block.body, sketch, center, diameter)?;
-                        return self.recipe.last_step_is(step.origin.into());
-                    }
-                    None => bail!("missing pocket sketch"),
-                };
-                let (from, depth) = match depth {
-                    Depth::Drill { .. } => bail!("drill requires a matching pocket"),
-                    Depth::Through => (From::Sketch, block.height),
-                    Depth::AlongNormal(_) if matches!(on, Support::Face(_)) => {
-                        bail!("outward cut on a cap");
-                    }
-                    Depth::Blind(depth) | Depth::AlongNormal(depth) => {
-                        let top = self.recipe.named(block.height).value();
-                        if self.value(depth)? >= top - SPECK {
-                            bail!("a blind pocket reaches or passes the opposite face");
-                        }
-                        let name = format!("{}_depth", step.name);
-                        (cap, self.size(depth, &name)?)
-                    }
-                };
-                self.recipe.pocket(block.body, sketch, from, depth)?;
-            }
-            Work::Round { edges, radius } => {
-                let corners = self.corners(block, edges, index)?;
-                let radius = self.size(radius, &format!("{}_radius", step.name))?;
-                self.recipe.fillet(block.body, corners, radius)?;
-            }
-            Work::Chamfer { edges, size } => {
-                let corners = self.corners(block, edges, index)?;
-                let size = self.size(size, &format!("{}_size", step.name))?;
-                self.recipe.chamfer(block.body, corners, size)?;
-            }
-        }
-        self.recipe.last_step_is(step.origin.into())
+        let body = self.recipe.extrude(drawn, level.transpose()?, height)?;
+        Ok((body, height, vec![a, b, c, d]))
     }
 
     /// A sketch with its points where the model has them now
-    fn drawing(
-        &mut self,
-        step: &Key,
-        planned: &PlannedSketch,
-        point_only: bool,
-    ) -> Result<Drawing> {
-        let mut sketches = self.built.sketches.iter();
-        let state = sketches.find(|own| own.feature == *step);
-        let state = state.ok_or_eyre("its sketch was not solved")?;
+    fn drawing(&mut self, drawn: Drawn<'_>, laid: &Laid, outline: &Outline) -> Result<Drawing> {
+        let Drawn {
+            step,
+            state,
+            sketch: planned,
+        } = drawn;
         if state.freedom > 0 {
             bail!(
                 "its points can still move in {} ways, so an edit has no single result",
                 state.freedom
             );
         }
+        let origin = [laid.at[0].mm(&self.recipe)?, laid.at[1].mm(&self.recipe)?];
         let mut sketch = Sketch::default();
-        let places = state.places.iter();
-        let points = places.map(|(name, at)| {
-            let world = state.plane.to_world(*at);
-            (name.clone(), sketch.point(world.x, world.y))
-        });
-        let points = points.collect();
+        let mut points = BTreeMap::new();
+        for (name, at) in &state.places {
+            let [x, y] = laid.axes.turned([at.x, at.y], |a: f64| Ok(-a))?;
+            points.insert(name.clone(), sketch.point(origin[0] + x, origin[1] + y));
+        }
         let mut drawing = Drawing {
             sketch,
             points,
             lines: Vec::new(),
         };
-        if !point_only {
-            for own in [planned.outline()].into_iter().chain(planned.holes()) {
-                self.draw(&mut drawing, step, own)?;
+        match (outline, planned.outline()) {
+            (Outline::AsPlanned, _) => {
+                for own in [planned.outline()].into_iter().chain(planned.holes()) {
+                    self.draw(&mut drawing, step, own)?;
+                }
             }
+            (Outline::Center, _) => {}
+            (Outline::Round(radius), PlannedLoop::Circle { center, .. }) => {
+                let size = self.generated(radius.clone(), &format!("{step}_head_radius"))?;
+                self.circle(&mut drawing, center, size)?;
+            }
+            (Outline::Round(_), _) => bail!("only a round hole has a head"),
         }
         for rule in planned.rules() {
-            // the bottom cap reverses the sketch Y axis and the sense of directed angles
-            if state.plane.normal().vector().z < 0. {
-                let mut reflected = rule.clone();
-                match &mut reflected {
-                    PlannedRule::At { y, .. } | PlannedRule::Coordinates { y, .. } => {
-                        *y = -y.clone()
-                    }
-                    PlannedRule::Angle { angle, .. } => *angle = -angle.clone(),
-                    _ => {}
-                }
-                self.rule(&mut drawing, step, &reflected)?;
-            } else {
-                self.rule(&mut drawing, step, rule)?;
-            }
+            self.rule(&mut drawing, step, rule, laid)?;
         }
         Ok(drawing)
+    }
+
+    fn circle(&self, drawing: &mut Drawing, center: &Key, size: SizeId) -> Result<()> {
+        let center = drawing.point(center)?;
+        let radius = self.recipe.length(size)?;
+        let circle = drawing.sketch.curve(Curve::Circle { center, radius });
+        drawing.sketch.rules([Rule::Radius(circle, size)]);
+        Ok(())
+    }
+
+    /// Holds a point at a place along x and y of the file
+    fn pinned(&mut self, point: PointId, x: &Shift, y: &Shift, name: &str) -> Result<Vec<Rule>> {
+        let at = Part::Point(point);
+        if x.formula().is_none() && y.formula().is_none() {
+            return Ok(vec![Rule::Coincident(Part::Origin, at)]);
+        }
+        let ways = [
+            (x, Along::X, "x", Rule::Plumb(Part::Origin, at)),
+            (y, Along::Y, "y", Rule::Level(Part::Origin, at)),
+        ];
+        let mut rules = Vec::new();
+        for (own, along, axis, aligned) in ways {
+            rules.push(match own.formula() {
+                None => aligned,
+                Some(own) => {
+                    let size = self.distance(own.clone(), &format!("{name}_{axis}"))?;
+                    Rule::Distance(Part::Origin, at, along, size)
+                }
+            });
+        }
+        Ok(rules)
     }
 
     fn draw(&mut self, drawing: &mut Drawing, step: &Key, own: &PlannedLoop) -> Result<()> {
@@ -700,17 +345,20 @@ impl<'a> Translation<'a> {
             PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
             PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { center, radius } => {
-                let center = drawing.point(center)?;
                 let size = self.size(radius, &format!("{step}_radius"))?;
-                let radius = self.recipe.length(size)?;
-                let circle = drawing.sketch.curve(Curve::Circle { center, radius });
-                drawing.sketch.rules([Rule::Radius(circle, size)]);
+                self.circle(drawing, center, size)?;
             }
         }
         Ok(())
     }
 
-    fn rule(&mut self, drawing: &mut Drawing, step: &Key, rule: &PlannedRule) -> Result<()> {
+    fn rule(
+        &mut self,
+        drawing: &mut Drawing,
+        step: &Key,
+        rule: &PlannedRule,
+        laid: &Laid,
+    ) -> Result<()> {
         let along = |drawing: &Drawing, a: &Key, b: &Key| {
             let ends = [drawing.point(a)?, drawing.point(b)?];
             let line = drawing.known_line(ends[0], ends[1]);
@@ -718,36 +366,22 @@ impl<'a> Translation<'a> {
         };
         let rules = match rule {
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
-                let at = Part::Point(drawing.point(point)?);
-                let on_axis = [x, y].map(|own| self.model.parameters().is_zero(own));
-                if on_axis == [true; 2] {
-                    vec![Rule::Coincident(Part::Origin, at)]
-                } else {
-                    let ways = [
-                        (x, Along::X, Rule::Plumb(Part::Origin, at)),
-                        (y, Along::Y, Rule::Level(Part::Origin, at)),
-                    ];
-                    let mut rules = Vec::new();
-                    for ((own, along, aligned), is_on) in ways.into_iter().zip(on_axis) {
-                        rules.push(if is_on {
-                            aligned
-                        } else {
-                            let axis = if along == Along::X { "x" } else { "y" };
-                            let size = self.distance(own, &format!("{step}_{point}_{axis}"))?;
-                            Rule::Distance(Part::Origin, at, along, size)
-                        });
-                    }
-                    rules
-                }
+                let own = [self.shift(x)?, self.shift(y)?];
+                let [x, y] = laid.axes.turned(own, |own: Shift| own.times(-1.0))?;
+                let [x, y] = [laid.at[0].plus(&x)?, laid.at[1].plus(&y)?];
+                let at = drawing.point(point)?;
+                self.pinned(at, &x, &y, &format!("{step}_{point}"))?
             }
-            PlannedRule::Horizontal { a, b } => vec![match along(drawing, a, b)? {
-                (Some(line), _) => Rule::Horizontal(line),
-                (None, [a, b]) => Rule::Level(a, b),
-            }],
-            PlannedRule::Vertical { a, b } => vec![match along(drawing, a, b)? {
-                (Some(line), _) => Rule::Vertical(line),
-                (None, [a, b]) => Rule::Plumb(a, b),
-            }],
+            PlannedRule::Horizontal { a, b } | PlannedRule::Vertical { a, b } => {
+                let is_along_x =
+                    matches!(rule, PlannedRule::Horizontal { .. }) != laid.axes.is_swapped;
+                vec![match (along(drawing, a, b)?, is_along_x) {
+                    ((Some(line), _), true) => Rule::Horizontal(line),
+                    ((Some(line), _), false) => Rule::Vertical(line),
+                    ((None, [a, b]), true) => Rule::Level(a, b),
+                    ((None, [a, b]), false) => Rule::Plumb(a, b),
+                }]
+            }
             PlannedRule::Distance { a, b, length } => {
                 let (_, ends) = along(drawing, a, b)?;
                 let size = self.size(length, &format!("{step}_{a}_{b}"))?;
@@ -766,7 +400,12 @@ impl<'a> Translation<'a> {
             }
             PlannedRule::Angle { a, b, c, d, angle } => {
                 let sides = [drawing.line(a, b)?, drawing.line(c, d)?];
-                vec![self.angle(sides, angle, &format!("{step}_{a}{b}_{c}{d}"))?]
+                let name = format!("{step}_{a}{b}_{c}{d}");
+                if laid.axes.is_mirrored() {
+                    vec![self.angle(sides, &-angle.clone(), &name)?]
+                } else {
+                    vec![self.angle(sides, angle, &name)?]
+                }
             }
         };
         drawing.sketch.rules(rules);
@@ -774,12 +413,13 @@ impl<'a> Translation<'a> {
     }
 
     /// The size for a length that may count the other way. A sketch keeps the side by itself
-    fn distance(&mut self, formula: &Formula, name: &str) -> Result<SizeId> {
-        let value = self.value(formula)?;
+    fn distance(&mut self, expr: Expr, name: &str) -> Result<SizeId> {
+        let value = self.recipe.stated(expr.clone(), Kind::Length)?.value();
+        let words = self.recipe.words(&expr);
         if value.abs() < SPECK {
-            bail!("{formula} is 0 now, so its side is not known");
+            bail!("{words} is 0 now, so its side is not known");
         }
-        if !formula.is_fixed() {
+        if !expr.is_fixed() {
             let side = if value > 0. { "positive" } else { "negative" };
             self.assumptions.push(
                 super::evidence(
@@ -790,16 +430,11 @@ impl<'a> Translation<'a> {
                     "signed_distance_side",
                 )
                 .detail(format!(
-                    "The unsigned distance assumes {formula} stays on the {side} side of zero"
+                    "The unsigned distance assumes {words} stays on the {side} side of zero"
                 )),
             );
         }
-        if value > 0.0 {
-            self.size(formula, name)
-        } else {
-            let expr = self.expr(formula)?;
-            self.generated(Expr::Negative(Box::new(expr)), name)
-        }
+        self.generated(if value > 0.0 { expr } else { expr.negated() }, name)
     }
 
     /// The rule for the angle from one line to another, each with whether it runs the other way
@@ -866,14 +501,21 @@ impl<'a> Translation<'a> {
 impl Translation<'_> {
     // resolve each named edge on the stage that owns it. A stored base can have
     // different wall numbers and a different first corner from the source
-    fn corners(&self, block: &Block<'_>, edges: &[EdgeName], index: usize) -> Result<Vec<PointId>> {
-        let before = self
+    fn corners(
+        &self,
+        chain: &Chain<'_>,
+        grown: &Grown,
+        edges: &[EdgeName],
+        index: usize,
+    ) -> Result<Vec<PointId>> {
+        let before = chain
             .built
             .stage_solid(index)
             .ok_or_eyre("missing edge support")?;
         let topology = before.topology()?;
-        let (sketch, height) = self.recipe.body(block.body);
-        let height = self.recipe.length(height)?.mm();
+        let (sketch, _) = self.recipe.body(grown.body());
+        let levels = self.recipe.levels(grown.body())?;
+        let map = grown.frame().map(&self.recipe)?;
         edges
             .iter()
             .map(|EdgeName([a, b])| {
@@ -886,14 +528,14 @@ impl Translation<'_> {
                 let (Some(edge), None) = (found.next(), found.next()) else {
                     bail!("ambiguous edge");
                 };
-                let mut ends = [edge.start(), edge.end()];
+                let mut ends = [edge.start(), edge.end()].map(|end| map.point(end));
                 ends.sort_by(|a, b| a.z.total_cmp(&b.z));
-                let mut found = block.corners.iter().filter(|&&corner| {
+                let mut found = grown.corners().iter().filter(|&&corner| {
                     let [x, y] = sketch.place(corner);
-                    [0., height]
+                    levels
                         .into_iter()
                         .zip(ends)
-                        .all(|(z, p)| p.distance_to(feruscad_kernel::v3(x, y, z)) < SPECK)
+                        .all(|(z, p)| p.distance_to(v3(x, y, z)) < SPECK)
                 });
                 match (found.next(), found.next()) {
                     (Some(&id), None) => Ok(id),
@@ -942,10 +584,10 @@ impl Translation<'_> {
             }
             FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),
             FormulaExpr::PositiveLength(_) => bail!("unsupported positive length constraint"),
-            FormulaExpr::Sin(_)
-            | FormulaExpr::Cos(_)
-            | FormulaExpr::Tan(_)
-            | FormulaExpr::Sqrt(_) => bail!("trigonometry and square roots are unsupported"),
+            FormulaExpr::Sin(of) => self.lower_expr(of)?.through(Function::Sin),
+            FormulaExpr::Cos(of) => self.lower_expr(of)?.through(Function::Cos),
+            FormulaExpr::Tan(of) => self.lower_expr(of)?.through(Function::Tan),
+            FormulaExpr::Sqrt(_) => bail!("square roots are unsupported"),
             FormulaExpr::Absolute(_) | FormulaExpr::Squared(_) => {
                 bail!("unsupported absolute value or square");
             }

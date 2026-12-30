@@ -1,55 +1,118 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
-use feruscad_kernel::trig::hypot;
+use feruscad_files::parametric::Boolean;
+use feruscad_kernel::trig::{self, hypot};
 use feruscad_kernel::{
-    Affine, ChamferSize, Curve as Edge, Loop, Profile, Solid, Tolerance, V3, extrude, v2, v3,
+    Affine, ChamferSize, Curve as Edge, FaceName, FacePart, FaceSpot, Loop, Profile, RoundOptions,
+    Solid, Surface, Tolerance, V3, cone, extrude, v2, v3,
 };
 
-use super::recipe::{BodyId, Curve, CurveId, From, PointId, Recipe, Sketch, Step};
+use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, Stated, Step};
 
 /// What counts as nothing between two sizes, in mm
 const SPECK: f64 = 1e-6;
 
+/// How far a corner may be off a face, in mm. A round face is drawn with facets, which its true
+/// places can lie beside
+const MEET: f64 = 0.02;
+
 /// How far a tool goes out of the body that it cuts through, in mm, so that no skin stays
 const BEYOND: f64 = 1.0;
 
-/// Index of a failed solid in the retained history, including its base
+/// The stage of the source whose solid could not be stored, counted from 0 for its first step
 #[derive(Debug, thiserror::Error)]
 #[error("solid stage {0}")]
 pub(super) struct Stage(pub usize);
 
-/// The bodies after each step that makes or changes one, each at the place of its [`BodyId`]. The
-/// faces are exact, and `facets` only says how the engine draws and measures the round ones
-pub fn states(recipe: &Recipe, facets: Tolerance) -> Result<Vec<Vec<Solid>>> {
-    let mut states: Vec<Vec<Solid>> = Vec::new();
-    for step in recipe.steps().filter(|s| s.body().is_some()) {
-        let mut now = states.last().cloned().unwrap_or_default();
-        apply(recipe, step, &mut now, facets).wrap_err(Stage(states.len()))?;
-        states.push(now);
-    }
-    ensure!(!states.is_empty(), "no step makes a body");
-    Ok(states)
+/// The number that a step gives each of its parts: the two ends, then the walls
+const START: usize = 1;
+const END: usize = 2;
+pub const FIRST_WALL: usize = 3;
+
+/// A face by the part of a step that made it, in the words of the engine and of the file
+#[derive(Clone, Debug)]
+struct Numbered {
+    name: FaceName,
+    number: usize,
 }
 
-fn apply(recipe: &Recipe, step: &Step, now: &mut Vec<Solid>, facets: Tolerance) -> Result<()> {
+/// The bodies of a recipe through all of its steps. The engine keeps a name on each face that says
+/// which part of which step made it, and passes it on through cuts, motions and combinations
+#[derive(Clone, Debug)]
+pub struct Built {
+    states: Vec<Vec<Solid>>,
+    /// The parts that each step made, in the order of the steps that change a body
+    parts: Vec<Vec<Numbered>>,
+}
+
+impl Built {
+    /// All bodies after the extrusions that make them, and then after each step that changes one,
+    /// each at the place of its [`BodyId`]. A body that a step used up stays as it was
+    pub fn states(&self) -> &[Vec<Solid>] {
+        &self.states
+    }
+
+    /// The parts that a step made, each with its number in the step
+    pub fn parts(&self, item: usize) -> impl Iterator<Item = (&FaceName, usize)> {
+        let parts = self.parts.get(item).into_iter().flatten();
+        parts.map(|part| (&part.name, part.number))
+    }
+}
+
+/// Builds all steps of a recipe. The faces are exact, and `facets` only says how the engine draws
+/// and measures the round ones
+pub fn states(recipe: &Recipe, facets: Tolerance) -> Result<Built> {
+    let mut first = Vec::new();
+    for (step, source) in recipe.base().zip(recipe.sources()) {
+        if let Step::Extrude { body, sketch, .. } = step {
+            let made = block(recipe, *body, recipe.sketch_of(*sketch), facets);
+            first.push(made.wrap_err(Stage(source.stage))?);
+        }
+    }
+    ensure!(!first.is_empty(), "no step makes a body");
+    let mut built = Built {
+        states: vec![first],
+        parts: Vec::new(),
+    };
+    for (item, (step, source)) in recipe.items().enumerate() {
+        let mut now = built.states[item].clone();
+        let made = apply(recipe, item, step, &mut now, facets).wrap_err(Stage(source.stage))?;
+        built.states.push(now);
+        built.parts.push(made);
+    }
+    Ok(built)
+}
+
+fn block(recipe: &Recipe, body: BodyId, sketch: &Sketch, facets: Tolerance) -> Result<Solid> {
+    let [low, high] = recipe.levels(body)?;
+    let upright = extrude(&profile(sketch)?, high - low, facets)?;
+    let named = upright.named(&format!("body {}", body.index()))?;
+    Ok(named.moved(Affine::shift(v3(0.0, 0.0, low)))?)
+}
+
+/// Changes the body of a step, and says which parts the step made
+fn apply(
+    recipe: &Recipe,
+    item: usize,
+    step: &Step,
+    now: &mut [Solid],
+    facets: Tolerance,
+) -> Result<Vec<Numbered>> {
     let before = |body: BodyId| {
         let found = now.get(body.index());
         found.ok_or_eyre("a step changes a body that is not there yet")
     };
-    match step {
-        Step::Sketch(_) => unreachable!("a sketch has no body"),
-        Step::Extrude { sketch, height, .. } => {
-            let region = profile(recipe.sketch_of(*sketch))?;
-            let height = recipe.length(*height)?.mm();
-            now.push(extrude(&region, height, facets)?);
-        }
+    let feature = format!("step {item}");
+    let (body, after, parts) = match step {
+        Step::Sketch(_) | Step::Extrude { .. } => bail!("{step:?} changes no body"),
         Step::Pocket { body, sketch, .. } => {
-            let sketch = recipe.sketch_of(*sketch);
-            let outline = drawn(sketch, &pocket_loop(sketch)?)?;
-            let reach = Reach::of(recipe, step)?;
-            let after = without(before(*body)?, outline, reach.tool(), facets)?;
-            now[body.index()] = after;
+            let solid = before(*body)?;
+            let cut = Cut::of(recipe, step)?;
+            let tool = cut.tool(solid, recipe.sketch_of(*sketch), facets)?;
+            let tool = tool.named(&feature)?;
+            let parts = numbered(&tool, recipe.sketch_of(*sketch))?;
+            (*body, solid.cut(&tool)?, parts)
         }
         Step::Hole {
             body,
@@ -57,12 +120,22 @@ fn apply(recipe: &Recipe, step: &Step, now: &mut Vec<Solid>, facets: Tolerance) 
             center,
             diameter,
         } => {
-            let center = recipe.sketch_of(*sketch).place(*center);
+            let solid = before(*body)?;
+            let bounds = solid.bounds();
+            ensure!(
+                bounds.low.z >= -SPECK,
+                "a hole goes up from the ground and misses the material below it"
+            );
+            let [x, y] = recipe.sketch_of(*sketch).place(*center);
             let radius = recipe.length(*diameter)?.mm() / 2.0;
-            let reach = Reach::of(recipe, step)?;
-            let outline = circle(center, radius)?;
-            let after = without(before(*body)?, outline, reach.tool(), facets)?;
-            now[body.index()] = after;
+            let outline = Loop::from_curves(&[Edge::circle(v2(x, y), radius)?])?;
+            let tool = [-BEYOND, bounds.high.z + BEYOND];
+            let tool = prism(outline, tool, facets)?.named(&feature)?;
+            let wall = Numbered {
+                name: FaceName::feature(&feature).side(0, 1),
+                number: FIRST_WALL,
+            };
+            (*body, solid.cut(&tool)?, vec![wall])
         }
         Step::Fillet {
             body,
@@ -74,7 +147,9 @@ fn apply(recipe: &Recipe, step: &Step, now: &mut Vec<Solid>, facets: Tolerance) 
             let edges = edges.map_err(|e| eyre!("the edges to round: {e}"))?;
             let radius = recipe.length(*radius)?.mm();
             let after = solid.fillet(&edges, radius, facets)?;
-            now[body.index()] = after;
+            let ends = |corner: &Corner| Ok(corner.round(radius)?.0);
+            let (after, parts) = finished(recipe, *body, corners, &after, &feature, ends)?;
+            (*body, after, parts)
         }
         Step::Chamfer {
             body,
@@ -84,80 +159,243 @@ fn apply(recipe: &Recipe, step: &Step, now: &mut Vec<Solid>, facets: Tolerance) 
             let solid = before(*body)?;
             let edges = solid.edges_at(&middles(recipe, *body, corners)?);
             let edges = edges.map_err(|e| eyre!("the edges to cut off: {e}"))?;
-            let size = ChamferSize::Even(recipe.length(*size)?.mm());
-            let after = solid.chamfer(&edges, size, None)?;
-            now[body.index()] = after;
+            let size = recipe.length(*size)?.mm();
+            let after = solid.chamfer(&edges, ChamferSize::Even(size), None)?;
+            let ends = |corner: &Corner| corner.beside(size);
+            let (after, parts) = finished(recipe, *body, corners, &after, &feature, ends)?;
+            (*body, after, parts)
+        }
+        Step::Move { body, by } => (*body, before(*body)?.moved(by.map())?, Vec::new()),
+        Step::Combine { body, tool, op } => {
+            let (solid, tool) = (before(*body)?, before(*tool)?);
+            let after = match op {
+                Boolean::Join => solid.union(tool)?,
+                Boolean::Cut => solid.cut(tool)?,
+                Boolean::Common => solid.intersect(tool)?,
+            };
+            (*body, after, Vec::new())
+        }
+    };
+    let count = after.bodies()?.len();
+    ensure!(
+        count == 1,
+        "a body falls into {count} pieces, and one is needed"
+    );
+    now[body.index()] = after;
+    Ok(parts)
+}
+
+/// The parts of a tool that stands on a loop of a sketch, with the numbers of the curves
+fn numbered(tool: &Solid, sketch: &Sketch) -> Result<Vec<Numbered>> {
+    let topology = tool.topology()?;
+    let bounds = tool.bounds();
+    let middle = (bounds.low.z + bounds.high.z) / 2.0;
+    let mut parts = Vec::new();
+    let mut walls = Vec::new();
+    for face in topology.faces() {
+        for name in topology.names_of(face)? {
+            match name.selection() {
+                FacePart::Start => parts.push(Numbered {
+                    name,
+                    number: START,
+                }),
+                FacePart::End => parts.push(Numbered { name, number: END }),
+                FacePart::Side { .. } => walls.push((face, name)),
+                FacePart::All => bail!("a tool has a face of no part"),
+            }
         }
     }
-    Ok(())
+    for (place, curve) in pocket_loop(sketch)?.into_iter().enumerate() {
+        let mut found = Vec::new();
+        for (face, name) in &walls {
+            let is_on = match sketch.curve_of(curve) {
+                // a circle is a loop of its own
+                Curve::Circle { .. } => true,
+                Curve::Line { start, end } => {
+                    let [a, b] = [start, end].map(|point| sketch.place(point));
+                    let at = v3((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, middle);
+                    topology.spot_on(face, at, SPECK)? != FaceSpot::Off
+                }
+            };
+            if is_on {
+                found.push(name);
+            }
+        }
+        let [name] = found[..] else {
+            bail!("a curve of a pocket makes {} walls", found.len());
+        };
+        parts.push(Numbered {
+            name: name.clone(),
+            number: FIRST_WALL + place,
+        });
+    }
+    Ok(parts)
 }
 
-/// Where a cut starts and ends above the plane of the sketches, in mm
+/// Names the faces that took the place of upright edges, each by where it starts and ends beside
+/// its corner
+fn finished(
+    recipe: &Recipe,
+    body: BodyId,
+    corners: &[PointId],
+    after: &Solid,
+    feature: &str,
+    ends: impl Fn(&Corner) -> Result<[[f64; 2]; 2]>,
+) -> Result<(Solid, Vec<Numbered>)> {
+    let topology = after.topology()?;
+    let mut fresh = Vec::new();
+    for face in topology.faces() {
+        if topology.names_of(face)?.is_empty() {
+            fresh.push(face);
+        }
+    }
+    ensure!(
+        fresh.len() == corners.len(),
+        "{} edges made {} faces",
+        corners.len(),
+        fresh.len()
+    );
+    let mut found = Vec::new();
+    for (place, &corner) in corners.iter().enumerate() {
+        let corner = Corner::of(recipe, body, corner)?;
+        let middle = (corner.ends[0] + corner.ends[1]) / 2.0;
+        let ends = ends(&corner)?.map(|[x, y]| v3(x, y, middle));
+        let mut own = Vec::new();
+        for &face in &fresh {
+            let mut spots = ends.iter().map(|&at| topology.spot_on(face, at, MEET));
+            let is_own = spots.try_fold(true, |all, spot| {
+                Ok::<_, eyre::Report>(all && spot? != FaceSpot::Off)
+            });
+            if is_own? {
+                own.push(face);
+            }
+        }
+        let [face] = own[..] else {
+            bail!("{} new faces are at one edge", own.len());
+        };
+        let name = FaceName::feature(feature).side(place, corners.len());
+        found.push((name, face.triangles()));
+    }
+    let entries: Vec<_> = found.iter().map(|(name, own)| (name, *own)).collect();
+    let named = after.with_named_parts(&entries)?;
+    let parts = found.iter().enumerate().map(|(place, (name, _))| Numbered {
+        name: name.clone(),
+        number: 1 + place,
+    });
+    Ok((named, parts.collect()))
+}
+
+/// The levels between which a pocket takes material away, in mm above the ground
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Reach {
-    /// From the plane to a floor inside the body
-    Up(f64),
-    /// From a floor inside the body to its top
-    Down {
-        /// The floor
-        floor: f64,
-        /// The top
-        top: f64,
-    },
-    /// Through a body of this height
-    Through(f64),
+pub struct Cut {
+    /// Where it starts
+    pub low: f64,
+    /// Where it ends
+    pub high: f64,
+    /// How far the walls lean outward for each mm that they go up
+    pub lean: f64,
 }
 
-impl Reach {
-    /// How far a pocket or hole goes with the sizes of now
+impl Cut {
+    /// The levels of a pocket with the sizes of now
     pub fn of(recipe: &Recipe, step: &Step) -> Result<Self> {
-        let top_of = |body| Ok::<_, eyre::Report>(recipe.length(recipe.body(body).1)?.mm());
-        match *step {
-            Step::Hole { body, .. } => Ok(Self::Through(top_of(body)?)),
-            Step::Pocket {
-                body, from, depth, ..
-            } => {
-                let (top, deep) = (top_of(body)?, recipe.length(depth)?.mm());
-                let is_through = deep >= top - SPECK;
-                match from {
-                    From::Sketch if is_through => Ok(Self::Through(top)),
-                    From::Sketch => Ok(Self::Up(deep)),
-                    From::Top => {
-                        ensure!(
-                            !is_through,
-                            "a pocket of {deep} mm from the top leaves no floor in a body of {top} mm"
-                        );
-                        Ok(Self::Down {
-                            floor: top - deep,
-                            top,
-                        })
-                    }
+        let Step::Pocket {
+            start, depth, lean, ..
+        } = step
+        else {
+            bail!("{step:?} is no pocket");
+        };
+        let low = start.as_ref().map_or(0.0, Stated::value);
+        Ok(Self {
+            low,
+            high: low + recipe.length(*depth)?.mm(),
+            lean: lean
+                .as_ref()
+                .map_or(0.0, |lean| trig::tan(lean.value().to_radians())),
+        })
+    }
+
+    /// The material that goes away. It sticks out of the solid where nothing covers its end
+    fn tool(self, solid: &Solid, sketch: &Sketch, facets: Tolerance) -> Result<Solid> {
+        let around = pocket_loop(sketch)?;
+        if self.lean == 0.0 {
+            let mut ends = [self.low, self.high];
+            let rim = rim(sketch, &around);
+            for (end, is_up) in ends.iter_mut().zip([false, true]) {
+                if is_open(solid, *end, is_up, &rim)? {
+                    *end += if is_up { BEYOND } else { -BEYOND };
                 }
             }
-            _ => bail!("{step:?} takes no region away"),
+            return prism(drawn(sketch, &around)?, ends, facets);
         }
-    }
-
-    /// The low and high end of the tool, which goes out of the body where the cut is open
-    fn tool(self) -> [f64; 2] {
-        match self {
-            Self::Up(floor) => [-BEYOND, floor],
-            Self::Down { floor, top } => [floor, top + BEYOND],
-            Self::Through(top) => [-BEYOND, top + BEYOND],
-        }
+        let [Curve::Circle { center, radius }] = around
+            .iter()
+            .map(|&id| sketch.curve_of(id))
+            .collect::<Vec<_>>()[..]
+        else {
+            bail!("only a round pocket can have walls that lean");
+        };
+        let [x, y] = sketch.place(center);
+        let wide = |level: f64| self.lean.mul_add(level - self.low, radius.mm());
+        // the wide end is the mouth, and the narrow one lies in the hole that was drilled before
+        let ends = if self.lean > 0.0 {
+            [self.low, self.high + BEYOND]
+        } else {
+            [self.low - BEYOND, self.high]
+        };
+        let options = RoundOptions {
+            at: v3(x, y, ends[0]),
+            tolerance: facets,
+            ..RoundOptions::default()
+        };
+        Ok(cone(
+            wide(ends[0]),
+            wide(ends[1]),
+            ends[1] - ends[0],
+            options,
+        )?)
     }
 }
 
-/// A solid without a prism over a region
-fn without(
-    solid: &Solid,
-    outline: Loop,
-    [low, high]: [f64; 2],
-    facets: Tolerance,
-) -> Result<Solid> {
+/// Some places on the curves around a pocket
+fn rim(sketch: &Sketch, around: &[CurveId]) -> Vec<[f64; 2]> {
+    let places = around.iter().flat_map(|&id| match sketch.curve_of(id) {
+        Curve::Line { start, end } => {
+            let [a, b] = [start, end].map(|point| sketch.place(point));
+            vec![a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]]
+        }
+        Curve::Circle { center, radius } => {
+            let ([x, y], r) = (sketch.place(center), radius.mm());
+            vec![[x + r, y], [x, y + r], [x - r, y], [x, y - r]]
+        }
+    });
+    places.collect()
+}
+
+/// Whether the end of a cut lies on the skin of a solid, so that nothing covers it
+fn is_open(solid: &Solid, level: f64, is_up: bool, rim: &[[f64; 2]]) -> Result<bool> {
+    let topology = solid.topology()?;
+    for face in topology.faces() {
+        let Surface::Flat { through, outward } = face.surface() else {
+            continue;
+        };
+        let way = if is_up { 1.0 } else { -1.0 };
+        if outward.vector().z * way < 1.0 - SPECK || (through.z - level).abs() > SPECK {
+            continue;
+        }
+        for &[x, y] in rim {
+            if topology.spot_on(face, v3(x, y, level), SPECK)? != FaceSpot::Off {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// A prism over a region between two levels
+fn prism(outline: Loop, [low, high]: [f64; 2], facets: Tolerance) -> Result<Solid> {
     let tool = extrude(&Profile::new(outline)?, high - low, facets)?;
-    let tool = tool.moved(Affine::shift(v3(0.0, 0.0, low)))?;
-    Ok(solid.cut(&tool)?)
+    Ok(tool.moved(Affine::shift(v3(0.0, 0.0, low)))?)
 }
 
 /// A corner between two lines around a body, whose upright edge can be rounded or cut off
@@ -168,14 +406,14 @@ pub struct Corner {
     away: [[f64; 2]; 2],
     /// How long the shorter line is
     room: f64,
-    /// The height of the body
-    top: f64,
+    /// The levels of the start and end of the body
+    ends: [f64; 2],
 }
 
 impl Corner {
     /// A corner of the outer outline, including a reentrant bend
     pub fn of(recipe: &Recipe, body: BodyId, corner: PointId) -> Result<Self> {
-        let (sketch, height) = recipe.body(body);
+        let (sketch, _) = recipe.body(body);
         let [before, at, after] = sketch.corner(corner)?;
         let mut away = [[0.0; 2]; 2];
         let mut room = f64::INFINITY;
@@ -204,14 +442,14 @@ impl Corner {
             at,
             away,
             room,
-            top: recipe.length(height)?.mm(),
+            ends: recipe.levels(body)?,
         })
     }
 
     /// The edge over the corner, from its start to its end
     pub fn edge(&self) -> [V3; 2] {
         let [x, y] = self.at;
-        [v3(x, y, 0.0), v3(x, y, self.top)]
+        self.ends.map(|level| v3(x, y, level))
     }
 
     /// The places on both lines that are this far from the corner
@@ -250,10 +488,6 @@ fn middles(recipe: &Recipe, body: BodyId, corners: &[PointId]) -> Result<Vec<V3>
         Ok((from + to) * 0.5)
     });
     edges.collect()
-}
-
-fn circle([x, y]: [f64; 2], radius: f64) -> Result<Loop> {
-    Ok(Loop::from_curves(&[Edge::circle(v2(x, y), radius)?])?)
 }
 
 /// The closed loops of a sketch, by what they are for an extrusion

@@ -4,6 +4,8 @@
 mod common;
 #[path = "shared/free_form.rs"]
 mod free_form;
+#[path = "shared/heads.rs"]
+mod heads;
 use common::*;
 use feruscad_exchange::{
     ParametricEditability as Editability, ParametricExportError, ParametricTarget as Writer,
@@ -12,6 +14,7 @@ use feruscad_exchange::{
 use feruscad_files::parametric::*;
 use feruscad_kernel::FaceName;
 use free_form::export_fixed;
+use heads::keeps;
 
 fn height() -> Formula {
     Formula::of(&key("thickness"))
@@ -30,6 +33,8 @@ fn exercise(first: FirstWork, later: Option<Work>, losses: &[&str]) {
         }
         previous = Some((solid.volume(), solid.bounds()));
         for &(writer, format) in WRITERS {
+            let own = losses.iter().filter(|own| !keeps(writer, own));
+            let losses: Vec<_> = own.copied().collect();
             let strict = export_parametric(&built, &key("part"), writer, HistoryMode::Strict);
             let fixed = writer == Writer::Step || !losses.is_empty();
             if fixed {
@@ -43,7 +48,7 @@ fn exercise(first: FirstWork, later: Option<Work>, losses: &[&str]) {
                 };
                 assert_eq!(target, writer);
                 assert_eq!(part, key("part"));
-                for reason in losses {
+                for reason in &losses {
                     loss(&reasons, reason);
                 }
                 if writer == Writer::Step {
@@ -59,7 +64,7 @@ fn exercise(first: FirstWork, later: Option<Work>, losses: &[&str]) {
             };
             if fixed {
                 assert_ne!(file.editability, Editability::EditableHistory);
-                for reason in losses {
+                for reason in &losses {
                     loss(&file.transfers, reason);
                 }
                 if writer == Writer::Step {

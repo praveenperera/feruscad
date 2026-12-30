@@ -2,8 +2,8 @@
 
 use super::super::{
     build::states,
-    formula::{Formula, Kind},
-    recipe::{Along, Curve, From, Part, Recipe, Rule, Sketch},
+    formula::{Formula, Kind, Sign},
+    recipe::{Along, Curve, Part, Recipe, Rule, Sketch},
     structure::{bytes::Reader, item, package::Package, segment::Segment},
     write::encode,
 };
@@ -50,7 +50,7 @@ fn recipe(drawing: Drawing) -> Result<Recipe> {
         Rule::Distance(Part::Point(a), Part::Point(high), Along::Shortest, tall),
     ]);
     let base = recipe.sketch(base)?;
-    let body = recipe.extrude(base, height)?;
+    let body = recipe.extrude(base, None, height)?;
     let positioned = |x, y, dx, dy| {
         let (horizontal, vertical) = if dx == bore_x && drawing == Drawing::SwappedAxes {
             (Along::Y, Along::X)
@@ -76,7 +76,9 @@ fn recipe(drawing: Drawing) -> Result<Recipe> {
     let cut = recipe.sketch(cut)?;
     recipe.fillet(body, vec![c], radius)?;
     recipe.hole(body, bore, center, diameter)?;
-    recipe.pocket(body, cut, From::Top, deep)?;
+    let floor = Formula::Size(height).both(Sign::Minus, Formula::Size(deep));
+    let floor = recipe.stated(floor, Kind::Length)?;
+    recipe.pocket(body, cut, Some(floor), deep, None)?;
     Ok(recipe)
 }
 
@@ -159,7 +161,11 @@ fn reject_wrong_measurement(fault: Drawing, name: &str) -> Result<()> {
     let shapes = states(&expected, Tolerance::STANDARD)?;
     let saved = |drawing| {
         let written = encode(&recipe(drawing)?, &shapes)?;
-        super::archive(&written.bytes, shapes.last().unwrap(), Some(&expected))
+        super::archive(
+            &written.bytes,
+            shapes.states().last().unwrap(),
+            Some(&expected),
+        )
     };
     saved(Drawing::Original)?;
     let error = saved(fault).unwrap_err();
@@ -205,7 +211,7 @@ fn levelled(wrong: bool) -> Result<Recipe> {
         Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, tall),
     ]);
     let base = recipe.sketch(base)?;
-    let body = recipe.extrude(base, height)?;
+    let body = recipe.extrude(base, None, height)?;
     let mut s = Sketch::default();
     let (l, r, p) = (s.point(15., 20.), s.point(45., 20.), s.point(30., 20.));
     s.rules([
@@ -226,9 +232,14 @@ fn equal_height_points_cannot_swap_level_constraint() -> Result<()> {
     let expected = levelled(false)?;
     let shapes = states(&expected, Tolerance::STANDARD)?;
     let good = encode(&expected, &shapes)?;
-    super::archive(&good.bytes, shapes.last().unwrap(), Some(&expected))?;
+    super::archive(
+        &good.bytes,
+        shapes.states().last().unwrap(),
+        Some(&expected),
+    )?;
     let bad = encode(&levelled(true)?, &shapes)?;
-    let error = super::archive(&bad.bytes, shapes.last().unwrap(), Some(&expected)).unwrap_err();
+    let error =
+        super::archive(&bad.bytes, shapes.states().last().unwrap(), Some(&expected)).unwrap_err();
     assert!(
         format!("{error:#}").contains("wrong geometric sketch constraints"),
         "{error:#}"

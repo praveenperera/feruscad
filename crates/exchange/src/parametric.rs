@@ -24,6 +24,21 @@ pub enum ParametricTarget {
     Solidworks,
 }
 
+impl ParametricTarget {
+    /// Whether the history has the widened mouth of a drilled hole as a step of its own
+    fn keeps_drill_heads(self) -> bool {
+        match self {
+            #[cfg(feature = "fusion")]
+            Self::Fusion => true,
+            #[cfg(feature = "inventor")]
+            Self::Inventor => false,
+            #[cfg(feature = "solidworks")]
+            Self::Solidworks => false,
+            Self::Step => false,
+        }
+    }
+}
+
 /// How much construction survives offline readback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParametricEditability {
@@ -402,7 +417,7 @@ pub(super) fn step(
     let model = rebuilt.model();
     let missing = || ParametricExportError::UnknownPart(key.clone());
     let part = model.part(key).ok_or_else(missing)?;
-    let mut transfers = history_losses(part);
+    let mut transfers = history_losses(part, ParametricTarget::Step);
     for body in part.bodies() {
         for member in body.members() {
             for property in std::iter::once("feature").chain(member.sketch.map(|_| "sketch")) {

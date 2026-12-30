@@ -1,9 +1,10 @@
 //! Follow the links in the saved Design segment. A decoder may reconstruct a
 //! feature from parameter roles even when the feature names the wrong owner
 
+use super::super::write::joining;
 use super::super::{
     formula::Kind,
-    recipe::{From, Recipe, Rule, SizeId, SketchId, Step},
+    recipe::{Recipe, Rule, SizeId, SketchId, Stated, Step},
     structure::{
         bytes::Reader,
         design::CONTAINER,
@@ -12,7 +13,9 @@ use super::super::{
         segment::{Record, Segment},
     },
 };
-use eyre::{OptionExt, Result, WrapErr, ensure};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure};
+use feruscad_files::parametric::Boolean;
+use feruscad_kernel::{Placement, V3};
 use std::collections::BTreeMap;
 
 /// Each local parameter belongs to one dimension, even for a shared driving size
@@ -89,27 +92,88 @@ impl<'a> Scope<'a> {
         Ok(found.name)
     }
 
-    fn extrusion(&self, offset: Option<SizeId>, depth: SizeId) -> Result<()> {
+    /// Checks an amount that the step computes from sizes without a name of its own
+    fn stated(&self, owner: u64, role: &str, wanted: &Stated, kind: Kind) -> Result<()> {
+        let found = self.parameter(owner, role)?;
+        let (unit, value) = match kind {
+            Kind::Length => ("mm", found.value * 10.),
+            Kind::Angle => ("deg", found.value.to_degrees()),
+            Kind::Number => ("", found.value),
+        };
+        ensure!(
+            found.equation == self.recipe.words(wanted.formula())
+                && found.unit == unit
+                && (value - wanted.value()).abs() < super::SPECK,
+            "incorrect equation or value of {role}: {}",
+            found.equation
+        );
+        Ok(())
+    }
+
+    fn extrusion(
+        &self,
+        start: Option<&Stated>,
+        depth: SizeId,
+        lean: Option<&Stated>,
+    ) -> Result<()> {
         // the first reference after the extent flags and direction is the optional offset
         let mut reader = Reader::at(&self.feature.body, 59);
-        let stored = reader.reference()?;
-        ensure!(
-            stored.is_some() == offset.is_some(),
-            "wrong extrusion start"
-        );
-        if let (Some(owner), Some(height)) = (stored, offset) {
-            let start = self.parameter(owner, "ProfileOffset")?;
-            let (top, deep) = (self.recipe.named(height), self.recipe.named(depth));
-            ensure!(
-                start.equation == format!("{} - {}", top.name(), deep.name())
-                    && start.unit == "mm"
-                    && (start.value * 10. - (top.value() - deep.value())).abs() < super::SPECK,
-                "incorrect cut start equation or value"
-            );
+        match (reader.reference()?, start) {
+            (Some(owner), Some(start)) => {
+                self.stated(owner, "ProfileOffset", start, Kind::Length)?;
+            }
+            (None, None) => {}
+            _ => bail!("wrong extrusion start"),
         }
         ensure!(reader.reference()?.is_none(), "unexpected second offset");
-        self.driver(link(&mut reader)?, "AlongDistance", depth)
-            .map(drop)
+        self.driver(link(&mut reader)?, "AlongDistance", depth)?;
+        let settings = self.record(link(&mut reader)?, item::START.guid())?;
+        ensure!(
+            at(settings, 10)? == self.feature.id,
+            "the start belongs to another feature"
+        );
+        ensure!(reader.reference()?.is_none(), "unexpected second side");
+        let taper = link(&mut reader)?;
+        match lean {
+            Some(lean) => self.stated(taper, "TaperAngle", lean, Kind::Angle),
+            None => {
+                let found = self.parameter(taper, "TaperAngle")?;
+                ensure!(found.value == 0., "unexpected taper {}", found.equation);
+                Ok(())
+            }
+        }
+    }
+
+    fn motion(&self, by: Placement) -> Result<()> {
+        let record = self.record(at(self.feature, 14)?, item::TRANSFORM.guid())?;
+        let mut values = Reader::at(&record.body, 37);
+        let [x, y, z, origin] = by.map().columns();
+        let along = |v: V3| [v.x, v.y, v.z];
+        let [x, y, z, origin] = [x, y, z, origin * 0.1].map(along);
+        for row in 0..3 {
+            for column in [x, y, z, origin] {
+                ensure!(
+                    (values.f64()? - column[row]).abs() < super::SPECK,
+                    "wrong motion"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn combination(&self, op: Boolean) -> Result<()> {
+        let mut reader = Reader::at(&self.feature.body, 10);
+        ensure!(
+            reader.u32()? == joining(op).word(),
+            "wrong kind of combination"
+        );
+        reader.take(4 + 2 + 4)?;
+        let operation = self.record(link(&mut reader)?, item::OPERATION.guid())?;
+        ensure!(
+            at(operation, 28 + 4 + 14 + 2)? == self.feature.id,
+            "the operation belongs to another feature"
+        );
+        Ok(())
     }
 
     fn sketch(&self, id: SketchId, targets: &mut Dimensions) -> Result<()> {
@@ -187,13 +251,17 @@ impl<'a> Scope<'a> {
     fn check(&self, step: &Step, targets: &mut Dimensions) -> Result<()> {
         match *step {
             Step::Sketch(id) => self.sketch(id, targets),
-            Step::Extrude { height, .. } => self.extrusion(None, height),
+            Step::Extrude {
+                ref start, height, ..
+            } => self.extrusion(start.as_ref(), height, None),
             Step::Pocket {
-                body, from, depth, ..
-            } => {
-                let offset = (from == From::Top).then(|| self.recipe.body(body).1);
-                self.extrusion(offset, depth)
-            }
+                ref start,
+                depth,
+                ref lean,
+                ..
+            } => self.extrusion(start.as_ref(), depth, lean.as_ref()),
+            Step::Move { by, .. } => self.motion(by),
+            Step::Combine { op, .. } => self.combination(op),
             Step::Hole { diameter, .. } => {
                 // the writer emits a simple through drill with no thread or counterbore
                 self.driver(at(self.feature, 182)?, "HoleDiameter", diameter)

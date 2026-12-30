@@ -9,7 +9,8 @@
 use std::collections::BTreeSet;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
-use feruscad_files::parametric::Origin;
+use feruscad_files::parametric::{Boolean, Origin};
+use feruscad_kernel::Placement;
 
 use super::formula::{Formula, Kind, NameError, ParameterName};
 use super::solve::solved;
@@ -67,6 +68,25 @@ impl NamedSize {
     /// Where the knowledge about it comes from
     pub fn origin(&self) -> Origin {
         self.origin
+    }
+}
+
+/// A signed amount that follows from sizes and has no name of its own
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stated {
+    formula: Formula,
+    value: f64,
+}
+
+impl Stated {
+    /// Where its value comes from
+    pub fn formula(&self) -> &Formula {
+        &self.formula
+    }
+
+    /// The value now, in mm or degrees
+    pub fn value(&self) -> f64 {
+        self.value
     }
 }
 
@@ -308,17 +328,8 @@ impl Sketch {
     }
 }
 
-/// Where a pocket starts
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum From {
-    /// At the sketch, upward
-    Sketch,
-    /// At the top of the body, downward
-    Top,
-}
-
 /// One entry of the timeline
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     /// Draws a sketch
     Sketch(SketchId),
@@ -328,19 +339,23 @@ pub enum Step {
         body: BodyId,
         /// What is extruded
         sketch: SketchId,
+        /// How far above the sketch it starts, or nothing for one that starts on the sketch
+        start: Option<Stated>,
         /// How far
         height: SizeId,
     },
-    /// Takes the region of a sketch away from a body
+    /// Takes the region of a sketch away from a body, upward from a level
     Pocket {
         /// The body
         body: BodyId,
         /// The region
         sketch: SketchId,
-        /// Where it starts
-        from: From,
-        /// How deep it is
+        /// How far above the sketch it starts, or nothing for one that starts on the sketch
+        start: Option<Stated>,
+        /// How far it goes up from there
         depth: SizeId,
+        /// The angle by which its walls lean outward on the way up
+        lean: Option<Stated>,
     },
     /// Drills upward through everything
     Hole {
@@ -371,19 +386,52 @@ pub enum Step {
         /// How far the flat goes on both faces
         size: SizeId,
     },
+    /// Turns and shifts a body as a whole by fixed amounts
+    Move {
+        /// The body
+        body: BodyId,
+        /// Where it goes from its place before, in mm
+        by: Placement,
+    },
+    /// Uses a second body up on another one
+    Combine {
+        /// The body that stays
+        body: BodyId,
+        /// The body that is used up
+        tool: BodyId,
+        /// What happens to the material of both
+        op: Boolean,
+    },
 }
 
 impl Step {
     /// The size that sets how far or how wide the step goes
     pub fn size(&self) -> Option<SizeId> {
         match *self {
-            Self::Sketch(_) => None,
+            Self::Sketch(_) | Self::Move { .. } | Self::Combine { .. } => None,
             Self::Extrude { height: size, .. }
             | Self::Pocket { depth: size, .. }
             | Self::Hole { diameter: size, .. }
             | Self::Fillet { radius: size, .. }
             | Self::Chamfer { size, .. } => Some(size),
         }
+    }
+
+    /// How far above its sketch the step starts, or nothing for one that starts on the sketch
+    pub fn start(&self) -> Option<&Stated> {
+        match self {
+            Self::Extrude { start, .. } | Self::Pocket { start, .. } => start.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The amounts of the step that have no name of their own
+    pub fn stated(&self) -> impl Iterator<Item = &Stated> {
+        let lean = match self {
+            Self::Pocket { lean, .. } => lean.as_ref(),
+            _ => None,
+        };
+        self.start().into_iter().chain(lean)
     }
 
     /// The body that the step makes or changes
@@ -394,7 +442,9 @@ impl Step {
             | Self::Pocket { body, .. }
             | Self::Hole { body, .. }
             | Self::Fillet { body, .. }
-            | Self::Chamfer { body, .. } => Some(body),
+            | Self::Chamfer { body, .. }
+            | Self::Move { body, .. }
+            | Self::Combine { body, .. } => Some(body),
         }
     }
 
@@ -404,7 +454,29 @@ impl Step {
             Self::Extrude { sketch, .. }
             | Self::Pocket { sketch, .. }
             | Self::Hole { sketch, .. } => Some(sketch),
-            Self::Sketch(_) | Self::Fillet { .. } | Self::Chamfer { .. } => None,
+            Self::Sketch(_)
+            | Self::Fillet { .. }
+            | Self::Chamfer { .. }
+            | Self::Move { .. }
+            | Self::Combine { .. } => None,
+        }
+    }
+}
+
+/// The step of the source that a step comes from
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// Who came up with it
+    pub origin: Origin,
+    /// Its place in the chain of the source, counted from 0 for the first one
+    pub stage: usize,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            origin: Origin::Authored,
+            stage: 0,
         }
     }
 }
@@ -412,7 +484,7 @@ impl Step {
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
     step: Step,
-    origin: Origin,
+    source: Source,
 }
 
 /// Named sizes, sketches and the steps that use them
@@ -422,9 +494,14 @@ pub struct Recipe {
     taken: BTreeSet<String>,
     sizes: Vec<NamedSize>,
     sketches: Vec<Sketch>,
-    /// The sketch and height of each body
-    bodies: Vec<(SketchId, SizeId)>,
-    entries: Vec<Entry>,
+    /// The sketch, start and height of each body
+    bodies: Vec<(SketchId, Option<Stated>, SizeId)>,
+    /// The sketches and extrusions, which make the bodies
+    base: Vec<Entry>,
+    /// The steps that change a body. They come after all others, as only so the file can hold them
+    items: Vec<Entry>,
+    /// What the next steps come from
+    source: Source,
 }
 
 impl Recipe {
@@ -484,18 +561,24 @@ impl Recipe {
         let sketch = solved(&sketch, self)?;
         let id = SketchId(self.sketches.len());
         self.sketches.push(sketch);
-        self.add(Step::Sketch(id));
+        self.add_base(Step::Sketch(id));
         Ok(id)
     }
 
     /// Adds an extrusion to a new body as the next step
-    pub fn extrude(&mut self, sketch: SketchId, height: SizeId) -> Result<BodyId> {
+    pub fn extrude(
+        &mut self,
+        sketch: SketchId,
+        start: Option<Stated>,
+        height: SizeId,
+    ) -> Result<BodyId> {
         self.length(height)?;
         let body = BodyId(self.bodies.len());
-        self.bodies.push((sketch, height));
-        self.add(Step::Extrude {
+        self.bodies.push((sketch, start.clone(), height));
+        self.add_base(Step::Extrude {
             body,
             sketch,
+            start,
             height,
         });
         Ok(body)
@@ -506,16 +589,44 @@ impl Recipe {
         &mut self,
         body: BodyId,
         sketch: SketchId,
-        from: From,
+        start: Option<Stated>,
         depth: SizeId,
+        lean: Option<Stated>,
     ) -> Result<()> {
         self.length(depth)?;
+        self.present(body)?;
         self.add(Step::Pocket {
             body,
             sketch,
-            from,
+            start,
             depth,
+            lean,
         });
+        Ok(())
+    }
+
+    /// Adds a fixed motion as the next step
+    pub fn motion(&mut self, body: BodyId, by: Placement) -> Result<()> {
+        self.present(body)?;
+        self.add(Step::Move { body, by });
+        Ok(())
+    }
+
+    /// Fails for a body that a step has used up
+    fn present(&self, body: BodyId) -> Result<()> {
+        ensure!(
+            !self.is_used_up(body),
+            "a step changes a body that is used up"
+        );
+        Ok(())
+    }
+
+    /// Adds a step that uses a body up on another one
+    pub fn combine(&mut self, body: BodyId, tool: BodyId, op: Boolean) -> Result<()> {
+        ensure!(body != tool, "a body cannot be its own tool");
+        self.present(body)?;
+        self.present(tool)?;
+        self.add(Step::Combine { body, tool, op });
         Ok(())
     }
 
@@ -528,6 +639,7 @@ impl Recipe {
         diameter: SizeId,
     ) -> Result<()> {
         self.length(diameter)?;
+        self.present(body)?;
         self.add(Step::Hole {
             body,
             sketch,
@@ -540,6 +652,7 @@ impl Recipe {
     /// Adds a fillet as the next step
     pub fn fillet(&mut self, body: BodyId, corners: Vec<PointId>, radius: SizeId) -> Result<()> {
         self.length(radius)?;
+        self.present(body)?;
         self.add(Step::Fillet {
             body,
             corners,
@@ -551,6 +664,7 @@ impl Recipe {
     /// Adds a chamfer as the next step
     pub fn chamfer(&mut self, body: BodyId, corners: Vec<PointId>, size: SizeId) -> Result<()> {
         self.length(size)?;
+        self.present(body)?;
         self.add(Step::Chamfer {
             body,
             corners,
@@ -560,17 +674,30 @@ impl Recipe {
     }
 
     fn add(&mut self, step: Step) {
-        self.entries.push(Entry {
-            step,
-            origin: Origin::Authored,
-        });
+        let source = self.source;
+        self.items.push(Entry { step, source });
     }
 
-    /// States that the last step was not written by a person but comes from somewhere else
-    pub fn last_step_is(&mut self, origin: Origin) -> Result<()> {
-        let last = self.entries.last_mut();
-        last.ok_or_eyre("the recipe has no step")?.origin = origin;
-        Ok(())
+    fn add_base(&mut self, step: Step) {
+        let source = self.source;
+        self.base.push(Entry { step, source });
+    }
+
+    /// States where the steps that are added from now on come from
+    pub fn next_steps_are(&mut self, source: Source) {
+        self.source = source;
+    }
+
+    /// How many steps change a body so far
+    pub fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// A signed amount with a formula of sizes that this recipe has
+    pub fn stated(&self, formula: Formula, kind: Kind) -> Result<Stated> {
+        let (value, found) = self.value("of a step", &formula)?;
+        ensure!(found == kind, "{} is no {kind:?}", self.words(&formula));
+        Ok(Stated { formula, value })
     }
 
     /// All sizes
@@ -630,8 +757,15 @@ impl Recipe {
 
     /// The sketch and height of a body
     pub fn body(&self, id: BodyId) -> (&Sketch, SizeId) {
-        let (sketch, height) = self.bodies[id.0];
-        (self.sketch_of(sketch), height)
+        let (sketch, _, height) = &self.bodies[id.0];
+        (self.sketch_of(*sketch), *height)
+    }
+
+    /// The levels in mm between which the extrusion of a body goes now
+    pub fn levels(&self, id: BodyId) -> Result<[f64; 2]> {
+        let (_, start, height) = &self.bodies[id.0];
+        let low = start.as_ref().map_or(0.0, Stated::value);
+        Ok([low, low + self.length(*height)?.mm()])
     }
 
     /// All bodies
@@ -639,14 +773,34 @@ impl Recipe {
         (0..self.bodies.len()).map(BodyId)
     }
 
-    /// The timeline
-    pub fn steps(&self) -> impl ExactSizeIterator<Item = &Step> + Clone {
-        self.entries.iter().map(|entry| &entry.step)
+    /// Whether a step uses a body up
+    pub fn is_used_up(&self, id: BodyId) -> bool {
+        let mut steps = self.items.iter().map(|entry| &entry.step);
+        steps.any(|step| matches!(step, Step::Combine { tool, .. } if *tool == id))
     }
 
-    /// Where the knowledge about each step comes from
-    pub fn origins(&self) -> impl Iterator<Item = Origin> {
-        self.entries.iter().map(|entry| entry.origin)
+    /// The sketches and extrusions, which come first
+    pub fn base(&self) -> impl Iterator<Item = &Step> + Clone {
+        self.base.iter().map(|entry| &entry.step)
+    }
+
+    /// The steps that change a body, each with where it comes from
+    pub fn items(&self) -> impl Iterator<Item = (&Step, Source)> + Clone {
+        self.items.iter().map(|entry| (&entry.step, entry.source))
+    }
+
+    /// The timeline
+    pub fn steps(&self) -> impl Iterator<Item = &Step> + Clone {
+        self.entries().map(|entry| &entry.step)
+    }
+
+    /// Where each step comes from
+    pub fn sources(&self) -> impl Iterator<Item = Source> {
+        self.entries().map(|entry| entry.source)
+    }
+
+    fn entries(&self) -> impl Iterator<Item = &Entry> + Clone {
+        self.base.iter().chain(&self.items)
     }
 
     fn check_rules(&self, sketch: &Sketch) -> Result<()> {

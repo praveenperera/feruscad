@@ -853,8 +853,20 @@ formats. For a blind cut on the top of bounded stock, Inventor can start at the 
 and calculate the travel from the stock height and cut depth. Check the `bounded_top_cut`
 transfer and keep edits within the stated bound. A box cavity can use a pocket from the top in
 Inventor and Fusion when the tool is as tall as the stock and its base stays strictly inside it.
-Neither writer keeps a raised lid and a separate offset tongue editable. SOLIDWORKS requires a
+Inventor does not keep a raised lid and a separate offset tongue editable. SOLIDWORKS requires a
 rectangular first boss with one corner at the origin. This excludes centered boxes and circular stock.
+
+Fusion also keeps these steps editable:
+
+- counterbores and countersinks, as a second cut around the drill
+- pads, pockets and prism tools on offset, upright and tilted planes
+- translations, and rotations by a fixed angle. A translation that follows a parameter moves the
+  sketches before it. The `translation_in_sketch_positions` transfer reports this
+- `join`, `cut` and `common` with a prism or a construction chain as the tool
+
+Fusion strict mode refuses a rotation or a tilted plane whose angle follows a parameter, a drill or
+through pocket that enters the body at an angle, a countersink that reaches the floor of its hole, rounded
+rectangles, patterns, and tools such as cones, spheres and threads.
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.

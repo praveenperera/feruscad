@@ -23,9 +23,11 @@ const SKETCH_LINK: &str = "sketch_attrib_def";
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FaceName {
     /// The part within the step: `1` and `2` for the ends of an extrusion, then its sides
-    pub token: String,
+    token: String,
     /// The lasting number of the step
-    pub step: i64,
+    maker: i64,
+    /// The lasting numbers of the combinations that took the face over from another body
+    through: Vec<i64>,
 }
 
 impl FaceName {
@@ -33,10 +35,75 @@ impl FaceName {
     pub fn new(token: impl ToString, step: u64) -> Result<Self> {
         Ok(Self {
             token: token.to_string(),
-            step: step.try_into()?,
+            maker: step.try_into()?,
+            through: Vec::new(),
         })
     }
+
+    /// The same part after a combination used its body up
+    pub fn taken_over(&self, combination: u64) -> Result<Self> {
+        let mut name = self.clone();
+        name.through.push(combination.try_into()?);
+        Ok(name)
+    }
+
+    /// The part, if a step made it on the body that still has it
+    pub fn part_of(&self, step: u64) -> Option<&str> {
+        let is_own = u64::try_from(self.maker) == Ok(step) && self.through.is_empty();
+        is_own.then_some(&self.token)
+    }
+
+    /// How long the body that has it now has had it: first by how many bodies it was taken over from
+    /// others, then by the step that made it
+    pub fn age(&self) -> (usize, i64) {
+        (self.through.len(), self.maker)
+    }
+
+    /// The values that state it in an attribute
+    fn tokens(&self) -> Result<Vec<Token>> {
+        let mut out = vec![
+            Token::Int(self.token.len().try_into()?),
+            text(&self.token),
+            Token::Int(0),
+            Token::Int((1 + self.through.len()).try_into()?),
+            Token::Int(self.maker),
+        ];
+        out.extend(self.through.iter().map(|&step| Token::Int(step)));
+        out.push(Token::Int(0));
+        Ok(out)
+    }
+
+    /// Reads the first name of an attribute, and gives the values behind it
+    fn read(values: &[Token]) -> Result<(Self, &[Token])> {
+        let [
+            Token::Int(_),
+            Token::Text(_, token),
+            _,
+            Token::Int(count),
+            rest @ ..,
+        ] = values
+        else {
+            bail!("{values:?} is no name of a face");
+        };
+        let count = usize::try_from(*count)?;
+        ensure!(rest.len() > count, "the name of a face ends too early");
+        let steps = rest[..count].iter().map(|step| match step {
+            Token::Int(step) => Ok(*step),
+            other => bail!("{other:?} is no step"),
+        });
+        let mut steps = steps.collect::<Result<Vec<_>>>()?.into_iter();
+        let name = Self {
+            token: String::from_utf8(token.clone())?,
+            maker: steps.next().ok_or_eyre("a face was made by no step")?,
+            through: steps.collect(),
+        };
+        Ok((name, &rest[count + 1..]))
+    }
 }
+
+/// All names of a face. One that lies flush with others that it grew together with has theirs too,
+/// after its own
+pub type FaceNames = Vec<FaceName>;
 
 /// The shape of a face, in cm
 #[derive(Clone, Debug, PartialEq)]
@@ -59,42 +126,10 @@ pub enum Surface {
         /// Whether the material is around it
         is_hollow: bool,
     },
+    /// Round with a radius that grows along the axis
+    Cone,
     /// Anything else, by the name of its kind
     Other(String),
-}
-
-impl Surface {
-    /// Whether two faces lie on one surface with their material on the same side
-    fn is_same(&self, other: &Self) -> bool {
-        let less = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        match (self, other) {
-            (Self::Plane { at, normal }, Self::Plane { at: b, normal: m }) => {
-                is_near(*normal, *m) && dot(less(*b, *at), *normal).abs() < SPECK
-            }
-            (
-                Self::Cylinder {
-                    at,
-                    axis,
-                    radius,
-                    is_hollow,
-                },
-                Self::Cylinder {
-                    at: b,
-                    axis: other,
-                    radius: r,
-                    is_hollow: h,
-                },
-            ) => {
-                let turned = cross(*axis, *other);
-                let off = cross(less(*b, *at), *axis);
-                is_near(turned, [0.0; 3])
-                    && is_near(off, [0.0; 3])
-                    && (radius - r).abs() < SPECK
-                    && is_hollow == h
-            }
-            _ => false,
-        }
-    }
 }
 
 /// What counts as nothing, in cm
@@ -163,6 +198,8 @@ fn reference(id: Option<usize>) -> Result<Token> {
 // where the values of topology stand
 const ATTRIBUTE: usize = 0;
 const NEXT: usize = 3;
+/// By this number the tables of the design tell the bodies of a stream apart
+const BODY_NUMBER: usize = 1;
 const BODY_LUMP: usize = 3;
 const LUMP_SHELL: usize = 4;
 const SHELL_FACE: usize = 5;
@@ -174,8 +211,16 @@ const EDGE_VERTICES: [usize; 2] = [3, 5];
 const EDGE_CURVE: usize = 8;
 const VERTEX_POINT: usize = 5;
 
-/// A face beside an edge with its name
-type Side = (usize, Option<FaceName>);
+/// A face beside an edge with its names
+type Side = (usize, FaceNames);
+
+/// A use of an edge by the names of its own face and of the one behind the edge
+type NamedUse = ([FaceNames; 2], usize);
+
+/// Whether a face still has all of its earlier names
+fn is_kept(now: &FaceNames, before: &FaceNames) -> bool {
+    before.iter().all(|name| now.contains(name))
+}
 
 impl Solid {
     /// The bodies that are there after the last step of a stream, with the names that they have
@@ -350,6 +395,7 @@ impl Solid {
                 radius: radius.abs(),
                 is_hollow: is_turned != (*radius < 0.0),
             },
+            ("cone-surface", _) => Surface::Cone,
             _ => Surface::Other(kind),
         })
     }
@@ -364,23 +410,6 @@ impl Solid {
             }
         }
         vertices.into_iter().map(|at| self.place(at)).collect()
-    }
-
-    /// The corners of each loop around a face, as numbers that are the same for the same places
-    fn outline(&self, face: usize) -> Result<BTreeSet<BTreeSet<[i64; 3]>>> {
-        let mut rings = BTreeSet::new();
-        for (_, coedges) in self.coedges(face)? {
-            let mut ring = BTreeSet::new();
-            for coedge in coedges {
-                let edge = self.follow(coedge, COEDGE_EDGE)?;
-                for at in EDGE_VERTICES {
-                    let place = self.place(self.follow(edge, at)?)?;
-                    ring.insert(place.map(|x| (x / SPECK / 10.0).round() as i64));
-                }
-            }
-            rings.insert(ring);
-        }
-        Ok(rings)
     }
 
     /// Where a vertex is
@@ -445,25 +474,23 @@ impl Solid {
     }
 
     /// Names a face
-    pub fn name_face(&mut self, face: usize, of: &FaceName) -> Result<()> {
+    pub fn name_face(&mut self, face: usize, names: &[FaceName]) -> Result<()> {
+        ensure!(!names.is_empty(), "a face needs a name");
         ensure!(
-            self.face_name(face)?.is_none(),
+            self.face_names(face)?.is_empty(),
             "face {face} has a name already"
         );
-        let family = [
+        let mut family = vec![
             text(TAG),
             Token::Int(3),
             Token::Int(3),
             Token::Int(-1),
             text(&format!("{TAG} ")),
-            Token::Int(1),
-            Token::Int(of.token.len().try_into()?),
-            text(&of.token),
-            Token::Int(0),
-            Token::Int(1),
-            Token::Int(of.step),
-            Token::Int(0),
+            Token::Int(names.len().try_into()?),
         ];
+        for name in names {
+            family.extend(name.tokens()?);
+        }
         self.attach(face, &family)
     }
 
@@ -488,8 +515,8 @@ impl Solid {
     }
 
     /// A stream with some bodies alone, without steps, names and links
-    pub fn plain(bodies: &[Self], head: &Head) -> Result<Stream> {
-        let bare = bodies.iter().map(Self::without_names);
+    pub fn plain<'a>(bodies: impl IntoIterator<Item = &'a Self>, head: &Head) -> Result<Stream> {
+        let bare = bodies.into_iter().map(Self::without_names);
         let mut entities = Joined::of(&bare.collect::<Result<Vec<_>>>()?)?.entities;
         entities.push(ending(["End", "of", "ASM"], "data"));
         let head = Head {
@@ -499,12 +526,10 @@ impl Solid {
         Ok(Stream { head, entities })
     }
 
-    /// Links the edges between two faces to the curve of a sketch that both came from. The first face
-    /// is the wall, and the other one only gets a link when the same step made it, as the references
-    /// have it
-    pub fn link_edges(&mut self, between: [&FaceName; 2], curve: u64, is_hole: bool) -> Result<()> {
-        let sense = if is_hole { u32::MAX } else { 0 };
-        let link = format!("{curve} 0 {sense} 0 1 1");
+    /// Links the edges that a wall has at a height, in cm, to the curve of a sketch there. The face
+    /// behind such an edge only gets a link when the same step made it, as the references have it
+    pub fn link_edges(&mut self, wall: &FaceName, height: f64, curve: u64) -> Result<()> {
+        let link = format!("{curve} 0 0 0 1 1");
         let family = [
             text(SKETCH_LINK),
             Token::Int(1),
@@ -512,32 +537,36 @@ impl Solid {
             Token::Int(3),
             text(&link),
         ];
-        let sides = self.sides()?;
-        let mut is_linked = false;
-        for (edge, faces) in sides {
-            let names = [faces[0].1.as_ref(), faces[1].1.as_ref()];
-            let wanted = between.map(Some);
-            if names != wanted && names != [wanted[1], wanted[0]] {
+        for (edge, faces) in self.sides()? {
+            let is_beside = |side: &Side| side.1.contains(wall);
+            if faces.iter().filter(|side| is_beside(side)).count() != 1 {
                 continue;
             }
-            for (face, name) in faces {
-                if name.as_ref() != wanted[0] && between[0].step != between[1].step {
+            let mut is_level = true;
+            for at in EDGE_VERTICES {
+                let place = self.place(self.follow(edge, at)?)?;
+                is_level &= (place[2] - height).abs() < SPECK;
+            }
+            if !is_level {
+                continue;
+            }
+            for side in &faces {
+                let is_same_step = side.1.iter().any(|name| name.maker == wall.maker);
+                if !is_beside(side) && !is_same_step {
                     continue;
                 }
-                for coedge in self.coedges(face)?.into_iter().flat_map(|(_, all)| all) {
+                for coedge in self.coedges(side.0)?.into_iter().flat_map(|(_, all)| all) {
                     if self.follow(coedge, COEDGE_EDGE)? == edge {
                         self.attach(coedge, &family)?;
-                        is_linked = true;
                     }
                 }
             }
         }
-        ensure!(is_linked, "no edge lies between {between:?}");
         Ok(())
     }
 
-    /// The name of a face
-    pub fn face_name(&self, face: usize) -> Result<Option<FaceName>> {
+    /// The names of a face, or none
+    pub fn face_names(&self, face: usize) -> Result<FaceNames> {
         for attribute in self.attributes(face)? {
             // the head of an attribute has five values, then comes its family
             if let [
@@ -546,121 +575,131 @@ impl Solid {
                 _,
                 _,
                 _,
-                Token::Int(_),
-                Token::Int(_),
+                Token::Int(count),
                 rest @ ..,
             ] = &values(&self.entities[attribute])[5..]
                 && family == TAG.as_bytes()
-                && let [
-                    Token::Text(_, token),
-                    _,
-                    Token::Int(1),
-                    Token::Int(step),
-                    ..,
-                ] = rest
             {
-                let token = String::from_utf8(token.clone())?;
-                return Ok(Some(FaceName { token, step: *step }));
+                let mut left = rest;
+                let mut names = Vec::new();
+                for _ in 0..*count {
+                    let (name, rest) = FaceName::read(left)?;
+                    names.push(name);
+                    left = rest;
+                }
+                return Ok(names);
             }
         }
-        Ok(None)
+        Ok(Vec::new())
     }
 
-    /// Takes over the names of the body, of the faces that lie on the same surfaces, and the links
-    /// of the edges between them. Gives the faces that are left
-    pub fn inherit(&mut self, earlier: &Self) -> Result<Vec<usize>> {
-        let family = |s: &Self, a: usize| values(&s.entities[a])[5..].to_vec();
-        let mut known = Vec::new();
-        for (face, surface) in earlier.faces()? {
-            let name = earlier.face_name(face)?.ok_or_eyre("a face has no name")?;
-            known.push((surface, earlier.outline(face)?, name));
-        }
-        let mut left = Vec::new();
-        let mut taken = BTreeSet::new();
-        let current = self.faces()?;
-        for (face, surface) in &current {
-            let face = *face;
-            let mut same = known.iter().filter(|(old, ..)| old.is_same(surface));
-            let name = match (same.next(), same.next()) {
-                (None, _) => None,
-                (Some((.., name)), None)
-                    if !current
-                        .iter()
-                        .any(|(id, other)| *id != face && other.is_same(surface)) =>
-                {
-                    Some(name)
-                }
-                // several faces lie on one surface, and the right one has the same loop of corners
-                _ => {
-                    let own = self.outline(face)?;
-                    let mut same = known.iter().filter(|(old, outline, _)| {
-                        old.is_same(surface) && outline.iter().any(|ring| own.contains(ring))
-                    });
-                    let name = same.next().map(|(.., name)| name);
-                    ensure!(same.next().is_none(), "two faces share a loop");
-                    name
-                }
-            };
-            match name {
-                Some(name) => {
-                    ensure!(taken.insert(name), "two faces are {name:?} now");
-                    self.name_face(face, name)?;
-                }
-                None => left.push(face),
-            }
-        }
+    fn family(&self, attribute: usize) -> &[Token] {
+        &values(&self.entities[attribute])[5..]
+    }
 
+    /// Takes over the number and the attributes of the body before a step, and the links of the edges
+    /// between faces that the step left. The faces have their names already
+    pub fn inherit(&mut self, earlier: &Self) -> Result<()> {
         let bodies = [earlier, self].map(|s| s.all("body").next().ok_or_eyre("no body"));
         let [old, new] = bodies;
         let (old, new) = (old?, new?);
+        let number = values(&earlier.entities[old]).get(BODY_NUMBER);
+        *value_mut(&mut self.entities[new], BODY_NUMBER)? =
+            number.ok_or_eyre("a body has no number")?.clone();
         for attribute in earlier.attributes(old)? {
             // an attribute of another kind keeps its own head
             let copy = &earlier.entities[attribute];
             let head = copy.len() - values(copy).len();
-            self.attach_as(new, &copy[..head], &family(earlier, attribute))?;
+            self.attach_as(new, &copy[..head], earlier.family(attribute))?;
         }
+        self.link_like(earlier, |names| Ok(names.clone()))
+    }
 
-        let mut links = Vec::new();
-        for (key, coedge) in earlier.named_coedges()? {
-            for attribute in earlier.attributes(coedge)? {
-                let family = family(earlier, attribute);
+    /// Takes over the names and links of a body that a combination uses up
+    pub fn absorb(&mut self, tool: &Self, combination: u64) -> Result<()> {
+        let [own, other] = [&*self, tool].map(Self::body_names);
+        let (own, other) = (own?, other?);
+        let added = tool.family(other)[5..].to_vec();
+        let [Token::Int(more), added @ ..] = added.as_slice() else {
+            bail!("a body has no list of names");
+        };
+        let entity = &mut self.entities[own];
+        match value_mut(entity, 5 + 5)? {
+            Token::Int(count) => *count += more,
+            other => bail!("a body has {other:?} instead of the number of its names"),
+        }
+        entity.extend_from_slice(added);
+        self.link_like(tool, |names| {
+            let names = names.iter().map(|name| name.taken_over(combination));
+            names.collect()
+        })
+    }
+
+    /// The attribute with the names of the body
+    fn body_names(&self) -> Result<usize> {
+        let body = self.all("body").next().ok_or_eyre("no body")?;
+        let mut attributes = self.attributes(body)?.into_iter();
+        attributes
+            .find(|&attribute| self.family(attribute).first() == Some(&text(TAG)))
+            .ok_or_eyre("the body has no name")
+    }
+
+    /// Links the edges like those between the same faces of another solid
+    fn link_like(
+        &mut self,
+        other: &Self,
+        now: impl Fn(&FaceNames) -> Result<FaceNames>,
+    ) -> Result<()> {
+        let (coedges, others) = (self.named_coedges()?, other.named_coedges()?);
+        for (between, coedge) in &others {
+            let is_only = |all: &[NamedUse], key: &[FaceNames; 2]| {
+                let same = all
+                    .iter()
+                    .filter(|(own, _)| own.iter().zip(key).all(|(own, key)| is_kept(own, key)));
+                same.count() == 1
+            };
+            if !is_only(&others, between) {
+                continue;
+            }
+            let [own, behind] = between;
+            let key = [now(own)?, now(behind)?];
+            if !is_only(&coedges, &key) {
+                continue;
+            }
+            let found = coedges
+                .iter()
+                .find(|(own, _)| own.iter().zip(&key).all(|(own, key)| is_kept(own, key)));
+            let Some(&(_, found)) = found else { continue };
+            for attribute in other.attributes(*coedge)? {
+                let family = other.family(attribute).to_vec();
                 if family.first() == Some(&text(SKETCH_LINK)) {
-                    links.push((key.clone(), family));
+                    self.attach(found, &family)?;
                 }
             }
         }
-        let coedges = self.named_coedges()?;
-        for (key, family) in links {
-            if let Some((_, coedge)) = coedges.iter().find(|(other, _)| *other == key) {
-                self.attach(*coedge, &family)?;
-            }
-        }
-        Ok(left)
+        Ok(())
     }
 
-    /// Each use of an edge by a face, with the names of that face and the one behind the edge. Uses
-    /// that share both names are left out, and so are those by a face without a name
-    fn named_coedges(&self) -> Result<Vec<([FaceName; 2], usize)>> {
+    /// Each use of an edge between two faces that have names
+    fn named_coedges(&self) -> Result<Vec<NamedUse>> {
         let sides = self.sides()?;
-        let mut all: Vec<([FaceName; 2], usize)> = Vec::new();
+        let mut all = Vec::new();
         for face in self.all("face") {
-            let Some(own) = self.face_name(face)? else {
+            let own = self.face_names(face)?;
+            if own.is_empty() {
                 continue;
-            };
+            }
             for coedge in self.coedges(face)?.into_iter().flat_map(|(_, all)| all) {
                 let pair = &sides[&self.follow(coedge, COEDGE_EDGE)?];
                 let other = pair.iter().find(|(id, _)| *id != face);
-                if let Some((_, Some(other))) = other {
+                if let Some((_, other)) = other
+                    && !other.is_empty()
+                {
                     all.push(([own.clone(), other.clone()], coedge));
                 }
             }
         }
-        let count = |key: &[FaceName; 2]| all.iter().filter(|(k, _)| k == key).count();
-        Ok(all
-            .iter()
-            .filter(|(key, _)| count(key) == 1)
-            .cloned()
-            .collect())
+        Ok(all)
     }
 
     /// The edge between two places, in cm, from the first to the second
@@ -677,8 +716,10 @@ impl Solid {
             } else {
                 continue;
             };
-            let name =
-                |of: &(usize, Option<FaceName>)| of.1.clone().ok_or_eyre("a face has no name");
+            let name = |of: &Side| match of.1.as_slice() {
+                [one] => Ok(one.clone()),
+                names => bail!("a face beside the edge has {} names", names.len()),
+            };
             let mut sides_named = [name(&beside[0])?, name(&beside[1])?];
             let normals = [beside[0].0, beside[1].0].map(|face| match self.surface(face) {
                 Ok(Surface::Plane { normal, .. }) => Ok(normal),
@@ -724,7 +765,7 @@ impl Solid {
         for face in self.all("face") {
             for (_, coedges) in self.coedges(face)? {
                 for coedge in coedges {
-                    let side = (face, self.face_name(face)?);
+                    let side = (face, self.face_names(face)?);
                     sides
                         .entry(self.follow(coedge, COEDGE_EDGE)?)
                         .or_default()
@@ -824,9 +865,10 @@ impl Solid {
     fn keys(&self) -> Result<Vec<Keys>> {
         let [mut faces, mut surfaces, mut edges, mut curves] = [(); 4].map(|()| Keys::default());
         let [mut coedges, mut vertices, mut points] = [(); 3].map(|()| Keys::default());
+        // a face stays the same when it grows together with others, which adds names behind its own
         let named = |face: usize| {
-            self.face_name(face)?
-                .ok_or_eyre(format!("face {face} has no name"))
+            let mut names = self.face_names(face)?.into_iter();
+            names.next().ok_or_eyre(format!("face {face} has no name"))
         };
         for face in self.all("face") {
             let key = vec![format!("{:?}", named(face)?)];
@@ -896,13 +938,11 @@ impl Joined {
             places.push(place.collect::<Vec<_>>());
         }
         entities.resize(next, Vec::new());
-        for (number, (body, places)) in bodies.iter().zip(&places).enumerate() {
+        for (body, places) in bodies.iter().zip(&places) {
             for (entity, &place) in body.entities.iter().zip(places).skip(1) {
                 let to = |old: usize| places.get(old).copied().ok_or_eyre("a loose reference");
                 entities[place] = moved(entity, to)?;
             }
-            // each body states its place in the list
-            *value_mut(&mut entities[1 + number], 1)? = Token::Int(number.try_into()?);
         }
         Ok(Self { entities, places })
     }

@@ -380,10 +380,12 @@ Inputs (declared sizes with ranges) + Printer
 - An extrusion writer can use a pad or finite pocket for a single prism. A tool that reaches the cap
   at one size could stop inside the stock after an edit. Conversion to a pocket from the cap requires
   bounds that prove the same cut over the declared range and a matching replay. Only an explicit
-  through cut follows the material through any thickness. Strict export refuses separate operands
+  through cut follows the material through any thickness. The Fusion writer keeps a separate
+  operand as a body that a Combine uses up. Strict export to Inventor and SOLIDWORKS refuses it
 - A drill keeps its counterbore or countersink in `PlannedDrillHead`. A rebuild cuts the whole tool with the drill of the kernel, and
-  `History` has the shaft and the head as cuts of their own. Only a plain drill turns into a pocket for a writer. Strict export refuses
-  a drill with a head, as a plain pocket would lose it without a word
+  `History` has the shaft and the head as cuts of their own. Only a plain drill turns into a pocket for a writer. The Fusion writer
+  keeps a head as a concentric cut. Strict export to Inventor and SOLIDWORKS refuses a drill with a head, as a plain pocket would lose
+  it without a word
 - The drill of the kernel lets a mouth lie in the open when any of the tool meets the solid further down. A rebuild is stricter with a
   head: the cut itself has to begin at the mouth outside the shaft, or `LostHead` refuses it. Only the facets of a round face may lie
   0.01 mm below the mouth
@@ -534,7 +536,18 @@ The same feature writes F3D parts.
   driving equations, constrained XY polygons and circles, a pad, through and
   blind cuts from either cap, blind cuts along the XY plane normal, and
   vertical corner fillets and even chamfers.
-  Rows keep separate features and their position formulas, including negative spacing.
+- A `Recipe` holds what the file states. All sketches of the file lie on the ground, and an extrusion starts at a
+  stated distance from it (`ProfileOffset`), so later pads, pockets and prisms can start on any level plane.
+  A body on a tilted or upright plane is drawn lying down, and a fixed Move puts it up. A fixed motion of the
+  source is a Move too. A translation that follows parameters goes into the positions of the sketches before it,
+  as no reference shows a Move with a formula. For the same reason the writer refuses a rotation or a tilt that
+  follows a parameter
+- A later pad, a datum prism, a pocket that enters at an angle or a construction chain becomes a body of its
+  own, which a Combine then joins, cuts or intersects. A drill or a through cut that enters at an angle is
+  refused. A counterbore is a second cut around the center of the drill, and a countersink is one with a taper.
+  The writer builds the kernel solid after each step, checks it against the source, and stores each state in the
+  history of the body
+- Rows keep separate features and their position formulas, including negative spacing.
   The writer checks cut outlines and crossing overlaps before writing the step
   records, while allowing strictly nested cuts such as counterbores and stepped
   pockets. It supports a drill at the sketch origin and angles between lines up
@@ -550,7 +563,8 @@ The same feature writes F3D parts.
 - `write_fusion_fixed` stores the exact bodies at the requested placement.
   Both writers check the saved geometry. History readback checks the timeline,
   equations, selected edges, driving dimensions (measured entities, direction
-  and parameter) and geometric sketch constraints (type and members).
+  and parameter), motions, combinations and geometric sketch constraints (type and members).
+  Each edge of the solid and of its earlier states has to name a use of itself
   If a mesh corner differs from an analytic intersection, the writer checks
   the saved edges against the exact STEP trims
 - The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
@@ -560,7 +574,8 @@ The same feature writes F3D parts.
   archive with neutral asset references and FerusCAD producer names
 
 **0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion
-remain unverified.
+remain unverified. No reference shows trigonometric functions in an equation, a finish or a cut
+after a Combine, or a body that several Combines changed, so check these first.
 
 ## SOLIDWORKS parts and assemblies
 

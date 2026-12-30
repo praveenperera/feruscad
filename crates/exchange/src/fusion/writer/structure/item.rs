@@ -1,5 +1,5 @@
-//! The items that this crate adds to a timeline: a cut, a hole through everything, a fillet and a
-//! chamfer
+//! The items that this crate adds to a timeline: a cut, a hole through everything, a fillet, a
+//! chamfer, a motion of a body and a combination of two
 //!
 //! An item is a scope with about thirty records around it. Each function here writes one kind of
 //! record, field by field, in the form that cleared reference files have
@@ -81,6 +81,14 @@ kinds! {
     CHAMFER = "F757D611-217B-4B72-9C41-B617BDCE43DA", "666BFBBC-2150-4C5F-AAF7-09AB3C3D9E47", 3, "Fusion", Some(&ITEM);
     /// Edges with one size of chamfer
     CHAMFER_SET = "0D383DB2-A6E5-48C7-82D5-ED3DD0C275C5", "D0D7E795-ECF7-48A8-A7A3-F983C5A29F8B", 2, "Fusion", Some(&ITEM);
+    /// A motion of a body
+    MOVE = "64E40C8E-E564-469C-8690-5C4E77C1B02C", "666BFBBC-2150-4C5F-AAF7-09AB3C3D9E47", 0, "Fusion", Some(&ITEM);
+    /// Where a motion puts a body
+    TRANSFORM = "84E6245F-1CDC-4FB8-8048-163A85FAD3F0", "E8BDB9D4-2E39-405C-B05E-E2206AD3F125", 3, "Fusion", Some(&ITEM);
+    /// A body that uses others up
+    COMBINE = "2A94257F-2020-4B19-9A68-103A2672F1B7", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 1, "Fusion", Some(&ITEM);
+    /// The part of a combination that its lasting number names
+    OPERATION = "2E3AC990-483D-4A55-8662-C064B976A957", "98542EB9-A4F2-4137-A808-DBB5B3CD6159", 5, "Fusion", None;
     /// A group of inputs
     GROUP = "2CA5A1CD-C99B-4C9B-91AF-57989148E841", "F8CD0BB3-2CE6-4236-8C1B-6D0638BF215F", 1, "Fusion", Some(&ITEM);
     /// A body as an input
@@ -418,6 +426,109 @@ pub fn chamfer(
     Ok(draft)
 }
 
+/// The scope of a motion of one body
+pub fn motion(
+    shared: &Shared,
+    transform: u64,
+    body: u64,
+    refs: &[u64],
+    tail: &Tail,
+    beside: Beside,
+) -> Result<Draft> {
+    let mut draft = Draft::default();
+    let out = &mut draft.values;
+    out.zeros(9).u8(1).u32(0).reference(transform);
+    out.u32(1).reference(body);
+    scope_end(&mut draft, shared, refs, tail, beside)?;
+    Ok(draft)
+}
+
+/// How a motion states where a body goes: as the rows of one matrix
+const FREE_MOTION: u32 = 5;
+
+/// Where a motion puts a body, by the rows of a matrix with lengths in cm
+pub fn transform(shared: &Shared, rows: [[f64; 4]; 3], beside: Beside) -> Draft {
+    let mut draft = Draft::default();
+    let out = &mut draft.values;
+    out.zeros(32).u32(FREE_MOTION).u8(0);
+    for value in rows.into_iter().flatten().chain([0.0, 0.0, 0.0, 1.0]) {
+        out.f64(value);
+    }
+    out.raw(&[0, 0, 1, 0, 0, 0, 0])
+        .reference(shared.scope)
+        .zeros(9);
+    shared.end(&mut draft, beside);
+    draft
+}
+
+/// What a combination does with the material of its bodies
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joining {
+    /// Keeps that of both
+    Join,
+    /// Takes that of the tool away
+    Cut,
+    /// Keeps what both share
+    Intersect,
+}
+
+impl Joining {
+    /// The word that states it
+    pub fn word(self) -> u32 {
+        match self {
+            Self::Join => 0,
+            Self::Cut => 1,
+            Self::Intersect => 2,
+        }
+    }
+}
+
+/// The records that a combination names
+#[derive(Clone, Copy, Debug)]
+pub struct CombineParts {
+    /// What it does
+    pub joining: Joining,
+    /// The record of its operation
+    pub operation: u64,
+    /// The lasting number of the operation
+    pub identity: u64,
+    /// The group with the tool
+    pub tool: u64,
+    /// The entry of the tool in the browser, which it takes away
+    pub used: u64,
+    /// The group with the body that stays
+    pub body: u64,
+}
+
+/// The scope of a combination that uses one tool up
+pub fn combine(
+    shared: &Shared,
+    of: CombineParts,
+    refs: &[u64],
+    tail: &Tail,
+    beside: Beside,
+) -> Result<Draft> {
+    let mut draft = Draft::start();
+    let out = &mut draft.values;
+    // it keeps no tool and makes no new component
+    out.u32(of.joining.word()).u32(0).u8(0).u8(0);
+    out.u32(1).reference(of.operation).u64(of.identity);
+    out.u32(1).reference(of.tool).u32(0).u32(0);
+    out.u32(1).reference(of.used);
+    out.u32(1).reference(of.body);
+    scope_end(&mut draft, shared, refs, tail, beside)?;
+    Ok(draft)
+}
+
+/// The record of the operation of a combination
+pub fn operation(scope: u64) -> Draft {
+    let mut draft = Draft::default();
+    let out = &mut draft.values;
+    out.zeros(28).u32(3).zeros(14).raw(&[1, 0]);
+    out.reference(scope).zeros(7);
+    draft
+}
+
 /// The set of a chamfer that goes on along smooth edges
 pub fn chamfer_set(shared: &Shared, edges: u64, size: u64, times: u64) -> Draft {
     let mut draft = Draft::start();
@@ -451,9 +562,9 @@ pub fn fillet_set(edges: u64, radius: u64, weight: u64) -> Draft {
 /// What a group of inputs is for
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// The bodies that a hole changes
+    /// The bodies that a hole, a motion or a combination changes
     Drilled,
-    /// The bodies that a hole goes through
+    /// The bodies that a hole goes through, or the tools of a combination
     Through,
     /// The bodies that a cut changes, or the edges that a fillet or chamfer changes
     Treated,
@@ -472,16 +583,30 @@ impl Role {
     }
 }
 
-/// A group of inputs
+/// The name of the lasting number that the tools of a combination state
+const OPERATION_NUMBER: &str = "DcFeatureOperationIdFlag";
+
+/// A group of inputs. The tools of a combination also state the lasting number of its operation
 pub fn group(
     shared: &Shared,
     members: &[u64],
     role: Role,
+    operation: Option<u64>,
     wrapper: u64,
     beside: Beside,
 ) -> Result<Draft> {
-    let mut draft = Draft::start();
+    let mut draft = Draft::default();
     let out = &mut draft.values;
+    out.zeros(9);
+    match operation {
+        Some(number) => out
+            .u8(1)
+            .u32(1)
+            .ascii(OPERATION_NUMBER)?
+            .ascii("IntrinsicMetaTypeuint64")?
+            .u64(number),
+        None => out.u8(0),
+    };
     out.count(members.len())?;
     for &id in members {
         out.reference(id);
@@ -496,13 +621,18 @@ pub fn group(
     Ok(draft)
 }
 
-/// How a hole or cut names a body
+/// How an item names a body
 #[derive(Clone, Copy, Debug)]
 pub enum BodyUse {
     /// As something that it changes
     Changed,
     /// As something that it goes through, with the record that names the body itself
     Through {
+        /// That record
+        itself: u64,
+    },
+    /// As something that it uses up, with the record that names the body itself
+    Tool {
         /// That record
         itself: u64,
     },
@@ -525,17 +655,21 @@ pub fn body(
         .utf16(&shared.context)?
         .u32(2)
         .u32(0);
-    let word = match used {
+    let (word, kind) = match used {
         BodyUse::Changed => {
             out.u32(0);
-            8
+            (8, 0)
         }
         BodyUse::Through { itself } => {
             out.u32(1).reference(itself);
-            9
+            (9, 0)
+        }
+        BodyUse::Tool { itself } => {
+            out.u32(1).reference(itself);
+            (9, 2)
         }
     };
-    out.u32(1).reference(node).u32(word).zeros(10);
+    out.u32(1).reference(node).u32(word).u8(kind).zeros(9);
     shared.end(&mut draft, beside);
     Ok(draft)
 }

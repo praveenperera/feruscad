@@ -1,4 +1,5 @@
-//! How a named size is computed: numbers with units, other sizes, and the four operations
+//! How a named size is computed: numbers with units, other sizes, and the four operations and the
+//! functions of an angle
 //!
 //! A formula reads and prints the words that a person types in a parameter list, such as
 //! `(Width - 2 * Edge) / 3`
@@ -6,6 +7,7 @@
 use std::fmt;
 
 use eyre::{Result, bail, ensure};
+use feruscad_kernel::trig;
 
 use super::recipe::SizeId;
 
@@ -134,6 +136,35 @@ impl Sign {
     }
 }
 
+/// A function of an angle
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Function {
+    /// `sin`
+    Sin,
+    /// `cos`
+    Cos,
+    /// `tan`
+    Tan,
+}
+
+impl Function {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Sin => "sin",
+            Self::Cos => "cos",
+            Self::Tan => "tan",
+        }
+    }
+
+    fn of_degrees(self, angle: f64) -> f64 {
+        match self {
+            Self::Sin => trig::sin(angle.to_radians()),
+            Self::Cos => trig::cos(angle.to_radians()),
+            Self::Tan => trig::tan(angle.to_radians()),
+        }
+    }
+}
+
 /// How a size is computed
 #[derive(Clone, Debug, PartialEq)]
 pub enum Formula {
@@ -145,6 +176,8 @@ pub enum Formula {
     Negative(Box<Self>),
     /// Two parts with an operation between them
     Both(Box<Self>, Sign, Box<Self>),
+    /// A function of an angle
+    Of(Function, Box<Self>),
 }
 
 /// A value while a formula is computed. Lengths multiply to areas, which no size can have
@@ -165,6 +198,19 @@ impl Formula {
     /// Two parts with an operation between them
     pub fn both(self, sign: Sign, other: Self) -> Self {
         Self::Both(Box::new(self), sign, Box::new(other))
+    }
+
+    /// A function of this angle
+    pub fn through(self, function: Function) -> Self {
+        Self::Of(function, Box::new(self))
+    }
+
+    /// The opposite, without a double sign
+    pub fn negated(self) -> Self {
+        match self {
+            Self::Negative(own) => *own,
+            other => Self::Negative(Box::new(other)),
+        }
     }
 
     /// The value now and what it counts, with the values of other sizes
@@ -202,6 +248,11 @@ impl Formula {
                     ..part
                 }
             }
+            Self::Of(function, part) => {
+                let angle = part.quantity(of)?;
+                ensure!(angle.powers == [0, 1], "{} takes no angle", function.text());
+                of_kind(function.of_degrees(angle.value), Kind::Number)
+            }
             Self::Both(a, sign, b) => {
                 let (a, b) = (a.quantity(of)?, b.quantity(of)?);
                 let together = |sign: i32| [0, 1].map(|i| a.powers[i] + sign * b.powers[i]);
@@ -236,7 +287,7 @@ impl Formula {
         let mut all = match self {
             Self::Amount(_) => Vec::new(),
             Self::Size(id) => vec![*id],
-            Self::Negative(part) => part.sizes(),
+            Self::Negative(part) | Self::Of(_, part) => part.sizes(),
             Self::Both(a, _, b) => [a.sizes(), b.sizes()].concat(),
         };
         all.sort_unstable();
@@ -258,6 +309,7 @@ impl Formula {
             Self::Amount(own) => own.to_string(),
             Self::Size(id) => name(*id),
             Self::Negative(part) => format!("-{}", within(part, 3)),
+            Self::Of(function, part) => format!("{}({})", function.text(), part.text(name)),
             Self::Both(a, sign, b) => {
                 let rank = sign.rank();
                 format!(
@@ -274,7 +326,7 @@ impl Formula {
         match self {
             Self::Both(_, sign, _) => sign.rank(),
             Self::Negative(_) => 2,
-            Self::Amount(_) | Self::Size(_) => 3,
+            Self::Amount(_) | Self::Size(_) | Self::Of(..) => 3,
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Adds finished items to the timeline of a design
 //!
 //! The design has to start with extrusions that each made a body. Each item then changes one of
-//! those bodies, and stands with its sizes, inputs and needs in every list of the file
+//! those bodies, and may use another one up. It stands with its sizes, inputs and needs in every list of the file
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +9,7 @@ use eyre::{OptionExt, Result, bail, ensure};
 
 use super::bytes::{Reader, Writer};
 use super::item::{
-    self, Beside, BodyUse, Clock, Draft, EdgeRecipe, Kind, Neighbors, Role, Shared, Tail,
+    self, Beside, BodyUse, Clock, Draft, EdgeRecipe, Joining, Kind, Neighbors, Role, Shared, Tail,
 };
 use super::names::{self, Collection};
 use super::parameter::{Formula, Parameter, Unit};
@@ -26,6 +26,18 @@ const NODE: &str = "D26351F0-5940-4D23-AA20-2C35475A6D9E";
 const MADE_BODY: &str = "ABA79BE7-D8D2-4C17-B59B-C2035E111F77";
 const ORIGIN: &str = "5D15E992-1E93-4D79-A553-10D2624148AE";
 const SNAPSHOT: &str = "E55D0457-898F-4A8E-B1A5-C85BDBA8794F";
+const SHOWN: &str = "CD57BC48-50EC-47DC-975A-FB6DEA72F4DA";
+const SCENE: &str = "702b9cd2-537c-429e-8cc4-22beeeb98c37";
+
+/// Where an extrusion says whether it starts away from its sketch, and the owner of how far
+const IS_OFFSET: usize = 31;
+const OFFSET: usize = 59;
+
+/// Where the start of an extrusion names its times
+const START_TIMES: usize = 66;
+
+/// Where the owner of a size has its place among those of the item
+const LOCAL: usize = 24;
 
 /// A sketch of the timeline
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +96,8 @@ pub struct Depth {
     pub from: Option<Formula>,
     /// How far it goes from there along the normal, or against it for a number below 0
     pub along: Formula,
+    /// The angle by which its walls lean outward on the way, or nothing for straight ones
+    pub lean: Option<Formula>,
 }
 
 /// An edge of an extrusion that a fillet or chamfer changes
@@ -130,9 +144,32 @@ struct Body {
     made_by: u64,
     identity: u64,
     key: u32,
-    /// The items that changed it later, in their order
+    /// The items that it depends on beside the one that made it, in their order
     changed_by: Vec<u64>,
+    /// The item that used it up
+    used_by: Option<u64>,
 }
+
+/// What an item does with a body that it names
+#[derive(Clone, Copy, Debug)]
+enum Use {
+    /// It cuts it
+    Cut,
+    /// It drills or moves it
+    Changed,
+    /// It drills through it
+    Through,
+    /// It joins the material of a tool with it in some way
+    Combined {
+        /// The tool
+        with: BodyIndex,
+    },
+    /// It uses it up
+    Tool,
+}
+
+/// How a combination names the item that made one of its bodies
+const MADE_BODY_OF: Need = Need::Other(0x10);
 
 /// The lists that name every item
 #[derive(Clone, Debug)]
@@ -167,6 +204,8 @@ struct Work {
     /// The body that the item changes
     target: BodyIndex,
     shared: Shared,
+    /// The first lasting number of the item
+    identity: u64,
     refs: Vec<u64>,
     /// A record that the scope names behind all others, whatever its number is
     set: Option<u64>,
@@ -219,37 +258,38 @@ fn of_scope<'a>(segment: &'a Segment, scope: &Record, guid: &str) -> Result<&'a 
     }
 }
 
-/// The extrusion that made the body which an item names as its input, or nothing for an item that
-/// names no whole body. A body stands there twice, and a hole names it for two reasons, and all of
-/// them have to agree
-pub fn changed_body(segment: &Segment, item: u64) -> Result<Option<u64>> {
+/// The extrusions that made the bodies which an item names as its inputs. Each body stands there
+/// twice, which has to agree
+pub fn named_bodies(segment: &Segment, item: u64) -> Result<BTreeSet<u64>> {
     let scope = segment.get(item)?;
+    let identities: Identities = Table::of(segment)?.1;
     let bodies = segment.all_of(item::BODY.guid()).into_iter();
-    let mut named = BTreeSet::new();
-    for body in bodies.filter(|record| scope.names(record.id)) {
+    let bodies = bodies.filter(|record| scope.names(record.id));
+    let makers = bodies.map(|body| {
         let mut r = Reader::new(&body.body);
         r.take(10 + 4)?;
-        named.insert(r.u64()?.to_string());
+        let identity = r.u64()?;
         r.take(4)?;
         let recipe = r.reference()?.ok_or_eyre("the body has no recipe")?;
         let mut r = Reader::new(&segment.get(recipe)?.body);
         r.take(10 + 4 * 4)?;
-        named.insert(r.ascii()?);
-    }
-    let Some(identity) = named.pop_first() else {
-        return Ok(None);
-    };
-    ensure!(
-        named.is_empty(),
-        "item {item} names the bodies of {identity} and {named:?}"
-    );
-    let identities: Identities = Table::of(segment)?.1;
-    let made_by = identities.scope(identity.parse()?);
-    let made_by = made_by.ok_or_eyre(format!("no item has the number {identity}"))?;
-    Ok(Some(made_by))
+        let again = r.ascii()?;
+        ensure!(
+            again == identity.to_string(),
+            "item {item} names the bodies of {identity} and {again}"
+        );
+        let made_by = identities.scope(identity);
+        made_by.ok_or_eyre(format!("no item has the number {identity}"))
+    });
+    makers.collect()
 }
 
 impl Body {
+    /// All items that it depends on
+    fn lineage(&self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.made_by).chain(self.changed_by.iter().copied())
+    }
+
     /// The body that an extrusion made
     fn made_by(segment: &Segment, lists: &Lists, extrusion: u64) -> Result<Self> {
         let scope = segment.get(extrusion)?;
@@ -290,6 +330,7 @@ impl Body {
             identity,
             key,
             changed_by: Vec::new(),
+            used_by: None,
         })
     }
 }
@@ -499,21 +540,25 @@ impl Design {
         self.next_identity - 1
     }
 
-    fn work(&self, scope: u64, target: BodyIndex) -> Work {
-        let shared = Shared {
+    fn shared(&self, scope: u64) -> Shared {
+        Shared {
             scope,
             owned: self.lists.owned.0,
             clock: self.clock,
             asset: self.asset.clone(),
             context: self.context.clone(),
-        };
-        Work {
+        }
+    }
+
+    fn work(&mut self, scope: u64, target: BodyIndex, kind: ItemKind) -> Result<Work> {
+        Ok(Work {
             target,
-            shared,
+            shared: self.shared(scope),
+            identity: self.lists.identities.1.add(scope, kind.identities)?[0],
             refs: Vec::new(),
             set: None,
             needs: BTreeMap::new(),
-        }
+        })
     }
 
     /// The records beside another: its times, which start with those of its inputs, and an empty one
@@ -541,13 +586,7 @@ impl Design {
     }
 
     /// A size with its owner, as the next of the item
-    fn size(
-        &mut self,
-        work: &mut Work,
-        [parameter, owner, time]: [u64; 3],
-        role: &str,
-        size: &Formula,
-    ) -> Result<()> {
+    fn size(&mut self, work: &mut Work, ids: [u64; 3], role: &str, size: &Formula) -> Result<()> {
         let is_owner = |id| {
             let record = self.segment.get(id);
             record.is_ok_and(|record| self.segment.type_of(record).guid == item::OWNER.guid())
@@ -558,6 +597,19 @@ impl Design {
             .filter(|&&id| is_owner(id))
             .count()
             .try_into()?;
+        self.owned_size(&work.shared, local, ids, role, size)?;
+        work.input(ids[1], &[]);
+        Ok(())
+    }
+
+    fn owned_size(
+        &mut self,
+        shared: &Shared,
+        local: u32,
+        [parameter, owner, time]: [u64; 3],
+        role: &str,
+        size: &Formula,
+    ) -> Result<()> {
         let ordinal = names::last_place(&self.segment, &self.parameters)? + 1;
         let first = *self
             .parameters
@@ -573,19 +625,111 @@ impl Design {
         self.segment.add(parameter, &kind, made.encode()?, None)?;
         names::append(&mut self.segment, &self.parameters, &[parameter], ordinal)?;
         self.parameters.members.push(parameter);
-        let record = item::owner(&work.shared, local, ordinal, size.value, parameter, time);
+        let record = item::owner(shared, local, ordinal, size.value, parameter, time);
         self.put(owner, &item::OWNER, record)?;
-        self.put(time, &item::TIMES, item::owner_time(owner, self.clock))?;
-        work.input(owner, &[]);
+        self.put(time, &item::TIMES, item::owner_time(owner, self.clock))
+    }
+
+    /// Starts the extrusion that made a body away from its sketch. This has to come before all items
+    pub fn raise(&mut self, index: BodyIndex, from: &Formula) -> Result<()> {
+        let scope = self.body(index)?.made_by;
+        let ids = self.reserve();
+        let [_, offset, _] = ids;
+        self.owned_size(&self.shared(scope), 0, ids, "ProfileOffset", from)?;
+
+        let record = self.segment.get(scope)?;
+        ensure!(
+            record.body.get(IS_OFFSET) == Some(&0),
+            "extrusion {scope} starts away from its sketch already"
+        );
+        let mut r = Reader::at(&record.body, OFFSET);
+        ensure!(
+            r.reference()?.is_none() && r.reference()?.is_none(),
+            "extrusion {scope} has an offset already"
+        );
+        let mut next = || r.reference()?.ok_or_eyre("an extrusion lacks a size");
+        let (along, start) = (next()?, next()?);
+        r.take(1)?;
+        let taper = r.reference()?.ok_or_eyre("an extrusion lacks a size")?;
+
+        let mut body = record.body.clone();
+        let mut wanted = Writer::default();
+        wanted.utf16("00000000-0000-0000-0000-000000000000")?;
+        let mut places = body.windows(wanted.0.len());
+        let list = places.position(|w| w == wanted.0);
+        let list = list.ok_or_eyre("the scope has no list")? + wanted.0.len() + 3;
+        let mut r = Reader::at(&body, list);
+        let refs = (0..r.count(11)?).map(|_| r.reference()?.ok_or_eyre("a list has a gap"));
+        let mut refs = refs.collect::<Result<Vec<_>>>()?;
+        let end = r.position();
+        refs.push(offset);
+        refs.sort_unstable();
+        let mut listed = Writer::default();
+        listed.count(refs.len())?;
+        for id in refs {
+            listed.reference(id);
+        }
+        body.splice(list..end, listed.0);
+        let mut owner = Writer::default();
+        owner.reference(offset);
+        body.splice(OFFSET..=OFFSET, owner.0);
+        body[IS_OFFSET] = 1;
+        self.segment.get_mut(scope)?.replace(body)?;
+
+        for (id, local) in [(along, 0_u32), (taper, 1)] {
+            let body = &mut self.segment.get_mut(id)?.body;
+            let place = body.get_mut(LOCAL..LOCAL + 4);
+            let place = place.ok_or_eyre("the owner of a size is too short")?;
+            ensure!(
+                *place == local.to_le_bytes(),
+                "the sizes of an extrusion have another order"
+            );
+            place.copy_from_slice(&(local + 1).to_le_bytes());
+        }
+
+        self.also_from(start, offset)?;
+        self.lists.needs.1.extend(start, (offset, Need::Input))?;
+        for (records, before) in [
+            (self.lists.owned.1.records(), scope),
+            (self.lists.ordered.1.records(), start),
+        ] {
+            let place = records.iter().position(|&id| id == before);
+            let place = place.ok_or_eyre("a list lacks a record of an extrusion")?;
+            records.insert(place, offset);
+        }
         Ok(())
     }
 
-    /// The body as the input of an item, in a group of its own
+    /// Lists one more input in the times of the start of an extrusion
+    fn also_from(&mut self, start: u64, input: u64) -> Result<()> {
+        let times = Reader::at(&self.segment.get(start)?.body, START_TIMES).reference()?;
+        let times = times.ok_or_eyre("the start of an extrusion has no times")?;
+        let record = self.segment.get(times)?;
+        let mut r = Reader::at(&record.body, 10 + 4 + 2);
+        let count = r.count(19)?;
+        let of = (0..=count).map(|_| {
+            let id = r.reference()?.ok_or_eyre("a time is of nothing")?;
+            Ok((id, r.u64()?))
+        });
+        let mut of = of.collect::<Result<Vec<_>>>()?;
+        let own = of.pop().ok_or_eyre("the times are empty")?;
+        ensure!(
+            item::times(&of, own)?.values.0 == record.body,
+            "the times of the start of an extrusion have another form"
+        );
+        of.push((input, self.clock.item));
+        of.sort_unstable();
+        let body = item::times(&of, own)?.values.0;
+        self.segment.get_mut(times)?.replace(body)
+    }
+
+    /// A body as the input of an item, in a group of its own
     fn body_group(
         &mut self,
         work: &mut Work,
+        index: BodyIndex,
         ids: [u64; 7],
-        role: Role,
+        as_what: Use,
         wrapper: u64,
     ) -> Result<()> {
         let [
@@ -604,26 +748,42 @@ impl Design {
             made_by,
             identity,
             key,
-            changed_by,
-        } = self.body(work.target)?.clone();
-        let (used, why) = if role == Role::Through {
-            let [itself, pointer, whole] = self.reserve();
-            let number = self.number();
-            let draft = item::identity(&work.shared, number, Some(pointer))?;
-            self.put(itself, &item::IDENTITY, draft)?;
-            self.put(pointer, &item::POINTER, item::pointer(whole))?;
-            self.put(whole, &item::WHOLE, item::whole(record))?;
-            (BodyUse::Through { itself }, Need::Geometry)
-        } else {
-            (BodyUse::Changed, Need::Input)
+            mut changed_by,
+            ..
+        } = self.body(index)?.clone();
+        let itself = match as_what {
+            Use::Cut | Use::Changed | Use::Combined { .. } => None,
+            Use::Through | Use::Tool => {
+                let [itself, pointer, whole] = self.reserve();
+                let number = self.number();
+                let draft = item::identity(&work.shared, number, Some(pointer))?;
+                self.put(itself, &item::IDENTITY, draft)?;
+                self.put(pointer, &item::POINTER, item::pointer(whole))?;
+                self.put(whole, &item::WHOLE, item::whole(record))?;
+                Some(itself)
+            }
         };
+        let (role, why) = match as_what {
+            Use::Cut => (Role::Treated, Need::Input),
+            Use::Changed => (Role::Drilled, Need::Input),
+            Use::Through => (Role::Through, Need::Geometry),
+            Use::Combined { .. } => (Role::Drilled, MADE_BODY_OF),
+            Use::Tool => (Role::Through, MADE_BODY_OF),
+        };
+        if let Use::Combined { with } = as_what {
+            changed_by.extend(self.body(with)?.lineage());
+        }
+        let used = match (as_what, itself) {
+            (Use::Through, Some(itself)) => BodyUse::Through { itself },
+            (Use::Tool, Some(itself)) => BodyUse::Tool { itself },
+            _ => BodyUse::Changed,
+        };
+        let operation = matches!(as_what, Use::Tool).then_some(work.identity);
         let beside = Beside { times, companion };
-        self.put(
-            group,
-            &item::GROUP,
-            item::group(&work.shared, &[member], role, wrapper, beside)?,
-        )?;
+        let draft = item::group(&work.shared, &[member], role, operation, wrapper, beside)?;
+        self.put(group, &item::GROUP, draft)?;
         self.beside(group, &[member], beside)?;
+        self.put(wrapper, &item::WRAPPER, item::wrapper())?;
         let beside = Beside {
             times: own_times,
             companion: own_companion,
@@ -647,6 +807,154 @@ impl Design {
         self.bodies.get(index.0).ok_or_eyre("no such body")
     }
 
+    /// Moves a body by a matrix of rows with lengths in cm
+    pub fn motion(&mut self, target: BodyIndex, rows: [[f64; 4]; 3]) -> Result<Made> {
+        let kind = ItemKind {
+            row: &item::MOVE,
+            family: "Move",
+            counter: "DcMoveFeatureMetaType",
+            identities: 1,
+        };
+        let [scope] = self.reserve();
+        let mut work = self.work(scope, target, kind)?;
+        let body: [u64; 7] = self.reserve();
+        let [transform, transform_times, transform_companion] = self.reserve();
+        let [times, companion, made, body_wrapper] = self.reserve();
+        self.body_group(&mut work, target, body, Use::Changed, body_wrapper)?;
+        let beside = Beside {
+            times: transform_times,
+            companion: transform_companion,
+        };
+        let draft = item::transform(&work.shared, rows, beside);
+        self.put(transform, &item::TRANSFORM, draft)?;
+        let draft = item::owner_time(transform, self.clock);
+        self.put(transform_times, &item::TIMES, draft)?;
+        self.put(transform_companion, &item::COMPANION, item::companion())?;
+        work.input(transform, &[]);
+        self.put(made, &item::MADE, item::made(&[], 1)?)?;
+        let beside = Beside { times, companion };
+        self.finish_item(
+            work,
+            kind,
+            &[body[0], transform],
+            made,
+            beside,
+            |shared, _, refs, tail| item::motion(shared, transform, body[0], refs, tail, beside),
+        )
+    }
+
+    /// Uses a body up on another one
+    pub fn combine(
+        &mut self,
+        target: BodyIndex,
+        tool: BodyIndex,
+        joining: Joining,
+    ) -> Result<Made> {
+        ensure!(target != tool, "a body cannot be its own tool");
+        let kind = ItemKind {
+            row: &item::COMBINE,
+            family: "Combine",
+            counter: "DcCombineFeatureMetaType",
+            identities: 1,
+        };
+        let [scope] = self.reserve();
+        let mut work = self.work(scope, target, kind)?;
+        let (used, kept): ([u64; 7], [u64; 7]) = (self.reserve(), self.reserve());
+        let [times, companion, made, operation] = self.reserve();
+        let [used_wrapper, kept_wrapper] = self.reserve();
+        self.body_group(&mut work, tool, used, Use::Tool, used_wrapper)?;
+        let combined = Use::Combined { with: tool };
+        self.body_group(&mut work, target, kept, combined, kept_wrapper)?;
+        self.put(operation, &item::OPERATION, item::operation(scope))?;
+        self.put(made, &item::MADE, item::made(&[], 1)?)?;
+        let beside = Beside { times, companion };
+        let node = self.body(tool)?.node;
+        let done = self.finish_item(
+            work,
+            kind,
+            &[used[0], kept[0]],
+            made,
+            beside,
+            |shared, identity, refs, tail| {
+                let parts = item::CombineParts {
+                    joining,
+                    operation,
+                    identity,
+                    tool: used[0],
+                    used: node,
+                    body: kept[0],
+                };
+                item::combine(shared, parts, refs, tail, beside)
+            },
+        )?;
+        let lineage: Vec<u64> = self.body(tool)?.lineage().collect();
+        self.bodies[target.0].changed_by.extend(lineage);
+        self.bodies[tool.0].used_by = Some(scope);
+        self.hide(tool)?;
+        Ok(done)
+    }
+
+    /// Takes a body that was used up out of everything that is drawn. The tables of the design keep
+    /// it
+    fn hide(&mut self, index: BodyIndex) -> Result<()> {
+        let Body { node, record, .. } = *self.body(index)?;
+        let entry = &mut self.segment.get_mut(node)?.body;
+        let mut r = Reader::at(entry, 10);
+        r.utf16()?;
+        let place = r.position();
+        ensure!(entry.get(place) == Some(&0), "the body is hidden already");
+        entry[place] = 1;
+
+        // whether the body is a part of the design stands before the numbers of its middle, which
+        // are not known
+        let mut unknown = Writer::default();
+        for _ in 0..4 {
+            unknown.f64(-1.0);
+        }
+        let shown = &mut self.segment.get_mut(record)?.body;
+        let mut places = shown.windows(unknown.0.len()).enumerate();
+        let mut found = places.by_ref().filter(|(_, w)| *w == unknown.0);
+        let (Some((place @ 1.., _)), None) = (found.next(), found.next()) else {
+            bail!("record {record} of a body has another form");
+        };
+        ensure!(shown[place - 1] == 1, "the body is no part of the design");
+        shown[place - 1] = 0;
+
+        let lists = self.segment.all_of(SHOWN).into_iter();
+        let lists: Vec<u64> = lists.filter(|l| l.names(record)).map(|l| l.id).collect();
+        ensure!(!lists.is_empty(), "no list shows the body");
+        for id in lists {
+            let list = without(&self.segment.get(id)?.body, record)?;
+            self.segment.get_mut(id)?.replace(list)?;
+        }
+        Ok(())
+    }
+
+    /// Notes the box around a body that is drawn, from its lowest to its highest corner in cm
+    pub fn fit(&mut self, index: BodyIndex, [low, high]: [[f64; 3]; 2]) -> Result<()> {
+        let shown = self.segment.get(self.body(index)?.record)?;
+        let scenes = self.segment.all_of(SCENE).into_iter();
+        let scenes: Vec<_> = scenes.filter(|scene| shown.names(scene.id)).collect();
+        let [scene] = scenes[..] else {
+            bail!("a body has {} scenes", scenes.len());
+        };
+        let named = |at| {
+            let id = Reader::at(&scene.body, at).reference()?;
+            id.ok_or_eyre("a scene lacks a part")
+        };
+        let places = [(scene.id, 73), (named(22)?, 35), (named(37)?, 84)];
+        let mut room = Writer::default();
+        for value in high.into_iter().chain(low) {
+            room.f64(value);
+        }
+        for (id, at) in places {
+            let place = self.segment.get_mut(id)?.body.get_mut(at..at + 48);
+            let place = place.ok_or_eyre("the box of a body is missing")?;
+            place.copy_from_slice(&room.0);
+        }
+        Ok(())
+    }
+
     /// Takes the region inside a loop of curves of a sketch away from a body. Each wall is named
     /// after its curve, so that the first curve makes the wall `3`
     pub fn cut(
@@ -657,8 +965,14 @@ impl Design {
         depth: &Depth,
     ) -> Result<Made> {
         let walls = neighbors(sketch, around)?;
+        let kind = ItemKind {
+            row: &item::CUT,
+            family: "Extrude",
+            counter: "DcExtrudeFeatureMetaType",
+            identities: 2,
+        };
         let [scope] = self.reserve();
-        let mut work = self.work(scope, target);
+        let mut work = self.work(scope, target, kind)?;
         let body: [u64; 7] = self.reserve();
         let [profile, profile_times, profile_companion] = self.reserve();
         let [region, region_times, region_companion, curves] = self.reserve();
@@ -670,14 +984,13 @@ impl Design {
         let wall_ids: Vec<[u64; 2]> = walls.iter().map(|_| self.reserve()).collect();
         let [start_identity] = self.reserve();
 
-        self.body_group(&mut work, body, Role::Treated, body_wrapper)?;
-        self.put(body_wrapper, &item::WRAPPER, item::wrapper())?;
+        self.body_group(&mut work, target, body, Use::Cut, body_wrapper)?;
 
         let beside = Beside {
             times: profile_times,
             companion: profile_companion,
         };
-        let draft = item::group(&work.shared, &[region], Role::Drawn, wrapper, beside)?;
+        let draft = item::group(&work.shared, &[region], Role::Drawn, None, wrapper, beside)?;
         self.put(profile, &item::GROUP, draft)?;
         self.beside(profile, &[region], beside)?;
         self.put(wrapper, &item::WRAPPER, item::wrapper())?;
@@ -710,7 +1023,8 @@ impl Design {
             value: 0.0,
             unit: Unit::Angle,
         };
-        self.size(&mut work, taper, "TaperAngle", &straight)?;
+        let lean = depth.lean.as_ref().unwrap_or(&straight);
+        self.size(&mut work, taper, "TaperAngle", lean)?;
 
         let beside = Beside {
             times: start_times,
@@ -753,12 +1067,6 @@ impl Design {
             body: body[0],
         };
         let beside = Beside { times, companion };
-        let kind = ItemKind {
-            row: &item::CUT,
-            family: "Extrude",
-            counter: "DcExtrudeFeatureMetaType",
-            identities: 2,
-        };
         self.finish_item(
             work,
             kind,
@@ -782,8 +1090,14 @@ impl Design {
             .ok_or_eyre(format!("point {point} is not in the sketch"))?
             .at;
         let at = [x, y, 0.0];
+        let kind = ItemKind {
+            row: &item::HOLE,
+            family: "Hole",
+            counter: "DcHoleFeatureMetaType",
+            identities: 1,
+        };
         let [scope] = self.reserve();
-        let mut work = self.work(scope, target);
+        let mut work = self.work(scope, target, kind)?;
         let body: [u64; 7] = self.reserve();
         let picked: [u64; 4] = self.reserve();
         let [place, place_times, place_companion] = self.reserve();
@@ -798,8 +1112,7 @@ impl Design {
         let [place_wrapper, carrier_wrapper, plane_track] = self.reserve();
         let [through_wrapper] = self.reserve();
 
-        self.body_group(&mut work, body, Role::Drilled, body_wrapper)?;
-        self.put(body_wrapper, &item::WRAPPER, item::wrapper())?;
+        self.body_group(&mut work, target, body, Use::Changed, body_wrapper)?;
 
         let name = item::sketch_point(sketch.container, point);
         self.picked(
@@ -846,8 +1159,7 @@ impl Design {
 
         self.size(&mut work, wide, "HoleDiameter", &drill.diameter)?;
         self.size(&mut work, tip, "TipAngle", &drill.tip)?;
-        self.body_group(&mut work, through, Role::Through, through_wrapper)?;
-        self.put(through_wrapper, &item::WRAPPER, item::wrapper())?;
+        self.body_group(&mut work, target, through, Use::Through, through_wrapper)?;
 
         let [identity] = self.reserve();
         let beside = Beside {
@@ -871,12 +1183,6 @@ impl Design {
 
         self.put(made, &item::MADE, item::made(&[], 1)?)?;
         let beside = Beside { times, companion };
-        let kind = ItemKind {
-            row: &item::HOLE,
-            family: "Hole",
-            counter: "DcHoleFeatureMetaType",
-            identities: 1,
-        };
         self.finish_item(
             work,
             kind,
@@ -930,8 +1236,14 @@ impl Design {
         edges: &[Picked],
         radius: &Formula,
     ) -> Result<Made> {
+        let kind = ItemKind {
+            row: &item::FILLET,
+            family: "Fillet",
+            counter: "DcFilletEdgeFeatureMetaType",
+            identities: 1,
+        };
         let [scope, set] = self.reserve();
-        let mut work = self.work(scope, target);
+        let mut work = self.work(scope, target, kind)?;
         let ids = self.edge_ids(edges);
         let (weight, round) = (self.reserve(), self.reserve());
         let [times, companion, made] = self.reserve();
@@ -955,12 +1267,6 @@ impl Design {
 
         self.put(made, &item::MADE, item::made(&faces, 1)?)?;
         let beside = Beside { times, companion };
-        let kind = ItemKind {
-            row: &item::FILLET,
-            family: "Fillet",
-            counter: "DcFilletEdgeFeatureMetaType",
-            identities: 1,
-        };
         let inputs = [group, weight[1], round[1]];
         self.finish_item(
             work,
@@ -974,8 +1280,14 @@ impl Design {
 
     /// Takes the corner along edges of a body away
     pub fn chamfer(&mut self, target: BodyIndex, edges: &[Picked], size: &Formula) -> Result<Made> {
+        let kind = ItemKind {
+            row: &item::CHAMFER,
+            family: "Chamfer",
+            counter: "DcChamferFeatureMetaType",
+            identities: 1,
+        };
         let [scope] = self.reserve();
-        let mut work = self.work(scope, target);
+        let mut work = self.work(scope, target, kind)?;
         let ids = self.edge_ids(edges);
         let [set] = self.reserve();
         let owner = self.reserve();
@@ -992,12 +1304,6 @@ impl Design {
 
         self.put(made, &item::MADE, item::made(&faces, 1)?)?;
         let beside = Beside { times, companion };
-        let kind = ItemKind {
-            row: &item::CHAMFER,
-            family: "Chamfer",
-            counter: "DcChamferFeatureMetaType",
-            identities: 1,
-        };
         let inputs = [group, owner[1]];
         self.finish_item(
             work,
@@ -1057,7 +1363,7 @@ impl Design {
         self.put(
             group,
             &item::GROUP,
-            item::group(&work.shared, &ids, Role::Treated, *wrapper, beside)?,
+            item::group(&work.shared, &ids, Role::Treated, None, *wrapper, beside)?,
         )?;
         self.beside(group, &ids, beside)?;
         self.put(*wrapper, &item::WRAPPER, item::wrapper())?;
@@ -1098,7 +1404,12 @@ impl Design {
         beside: Beside,
         scope: impl FnOnce(&Shared, u64, &[u64], &Tail) -> Result<Draft>,
     ) -> Result<Made> {
+        ensure!(
+            self.body(work.target)?.used_by.is_none(),
+            "an item changes a body that is used up"
+        );
         let id = work.shared.scope;
+        let identity = work.identity;
         let state = self.last.1 + 1;
         let ordinal = self.lists.context.1.count(kind.counter).try_into()?;
         let tail = Tail {
@@ -1110,7 +1421,6 @@ impl Design {
         };
         work.refs.sort_unstable();
         work.refs.extend(work.set);
-        let identity = self.lists.identities.1.add(id, kind.identities)?[0];
         let draft = scope(&work.shared, identity, &work.refs, &tail)?;
         self.put(id, kind.row, draft)?;
         let mut stamped = vec![self.origin, id];
@@ -1144,7 +1454,8 @@ impl Design {
         })
     }
 
-    /// Writes the lists back. All bodies have as many faces and edges together as `parts` says
+    /// Writes the lists back. The bodies that are left have as many faces and edges together as
+    /// `parts` says
     pub fn close(mut self, parts: usize) -> Result<Segment> {
         let Lists {
             timeline,
@@ -1171,6 +1482,39 @@ impl Design {
         names::fill(&mut self.segment)?;
         Ok(self.segment)
     }
+}
+
+/// A list of what is drawn without one body, whose place in the count stays
+fn without(list: &[u8], body: u64) -> Result<Vec<u8>> {
+    let mut r = Reader::new(list);
+    let mut out = Writer::default();
+    out.raw(r.take(11 + 4)?);
+    let mut taken = 0;
+    let mut shorten = |r: &mut Reader, out: &mut Writer| -> Result<()> {
+        let all = (0..r.count(11)?).map(|_| r.reference()?.ok_or_eyre("a list has a gap"));
+        let mut all = all.collect::<Result<Vec<_>>>()?;
+        let count = all.len();
+        all.retain(|&id| id != body);
+        taken += count - all.len();
+        out.count(all.len())?;
+        for id in all {
+            out.reference(id);
+        }
+        Ok(())
+    };
+    shorten(&mut r, &mut out)?;
+    let from = r.position();
+    ensure!(r.u8()? == 1, "the list has another form");
+    r.reference()?;
+    r.reference()?;
+    ensure!(r.u8()? == 1, "the list has another form");
+    r.reference()?;
+    ensure!(r.u8()? == 0, "the list has another form");
+    out.raw(&list[from..r.position()]);
+    shorten(&mut r, &mut out)?;
+    out.raw(r.rest());
+    ensure!(taken == 2, "a list names the body {taken} times");
+    Ok(out.0)
 }
 
 /// Which curves each curve of a loop meets at its start and end

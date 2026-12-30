@@ -5,8 +5,10 @@ use super::{
     readback::bindings::Dimensions,
     recipe::{BodyId, Recipe, Step},
     structure::{
-        design::{SKETCH, changed_body},
-        item, names,
+        design::{SKETCH, named_bodies},
+        item,
+        kernel::Stream,
+        names,
         package::Package,
         parameter,
         segment::Segment,
@@ -133,8 +135,13 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
         };
         same(left.swap_remove(i), &saved)?;
     }
+    let package = Package::read(bytes)?;
+    for ending in [".smb", ".smbh"] {
+        for path in package.find("Breps.BlobParts", ending) {
+            Stream::read(package.get(path)?)?.check_edges_name_uses()?;
+        }
+    }
     if let Some(recipe) = recipe {
-        let package = Package::read(bytes)?;
         let segment = Segment::of(&package, "Design")?.1;
         names::check(&segment)?;
         sizes(recipe, &segment)?;
@@ -180,6 +187,8 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
         (item::HOLE.guid(), "Hole"),
         (item::FILLET.guid(), "Fillet"),
         (item::CHAMFER.guid(), "Chamfer"),
+        (item::MOVE.guid(), "Move"),
+        (item::COMBINE.guid(), "Combine"),
     ];
     let named = items.items().iter().map(|&id| {
         let guid = &segment.type_of(segment.get(id)?).guid;
@@ -216,6 +225,8 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
     // the first and last item of each body so far, and the last one of any body
     let mut bodies: BTreeMap<BodyId, [u64; 2]> = BTreeMap::new();
     let mut before = None;
+    // the bodies whose steps a body depends on, which are itself and those that it used up
+    let mut parts: BTreeMap<BodyId, BTreeSet<BodyId>> = BTreeMap::new();
     for (step, &(item, _)) in recipe.steps().zip(&items) {
         // everything that the item uses itself. The order of the timeline is no use, and what an
         // item before it uses says nothing about this one
@@ -238,6 +249,15 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
             let is_of_edges = matches!(step, Step::Fillet { .. } | Step::Chamfer { .. });
             let count = if is_of_edges { 1 } else { 2 };
             wanted.extend(own.into_iter().flatten().take(count));
+            let mut made_by: BTreeSet<u64> = own.into_iter().map(|ends| ends[0]).collect();
+            parts.entry(body).or_default().insert(body);
+            if let Step::Combine { tool, .. } = step {
+                let tools = parts.get(tool).cloned().unwrap_or_default();
+                parts.entry(body).or_default().extend(tools);
+                let ends = bodies.get(tool).ok_or_eyre("a tool is not there")?;
+                wanted.extend(ends);
+                made_by.insert(ends[0]);
+            }
             if let (Some(_), Some(before)) = (own, before) {
                 ensure!(
                     needs.of_record(item).contains(&(before, Need::Later)),
@@ -245,16 +265,19 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
                 );
             }
             before = Some(item);
-            let mut others = bodies.iter().filter(|other| *other.0 != body);
+            let mut others = bodies
+                .iter()
+                .filter(|other| !parts[&body].contains(other.0));
             let other = others.find(|(_, ends)| ends.iter().any(|id| reached.contains(id)));
             ensure!(
                 other.is_none(),
                 "item {item} changes {body:?} and uses {other:?}"
             );
-            if let (Some([first, _]), Some(changed)) = (own, changed_body(segment, item)?) {
+            if own.is_some() && !is_of_edges {
+                let named = named_bodies(segment, item)?;
                 ensure!(
-                    changed == *first,
-                    "item {item} changes the body of {changed} and not that of {first}"
+                    named == made_by,
+                    "item {item} names the bodies of {named:?} and not those of {made_by:?}"
                 );
             }
             bodies.entry(body).or_insert([item; 2])[1] = item;

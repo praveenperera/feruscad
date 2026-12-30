@@ -8,23 +8,25 @@ use std::collections::BTreeSet;
 use super::structure::design::{
     BodyIndex, Depth, Design, Drill, Form, Made, Picked, Sketch as Drawn,
 };
-use super::structure::item::{self, EdgeRecipe};
+use super::structure::item::{self, EdgeRecipe, Joining};
 use super::structure::kernel::{Head, Stream};
 use super::structure::names;
 use super::structure::package::Package;
 use super::structure::parameter::{self, Unit, set_equations};
 use super::structure::plain;
 use super::structure::segment::Segment;
-use super::structure::solid::{FaceName, Solid, Surface, history};
+use super::structure::solid::{FaceName, Solid, history};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
-use feruscad_kernel::{Bounds, Solid as Shape, Tolerance, V3};
+use feruscad_files::parametric::Boolean;
+use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
 
 use super::archive;
-use super::build::{Corner, Reach, Stage, pocket_loop, states};
-use super::formula::{Formula, Sign};
-
-use super::lower::{body_of, lower};
-use super::recipe::{BodyId, Curve, CurveId, From, PointId, Recipe, SizeId, SketchId, Step};
+use super::build::{Built, Corner, Cut, FIRST_WALL, Stage, pocket_loop, states};
+use super::formula::Kind;
+use super::lower::{bodies_of, lower};
+use super::model::Milestone;
+use super::named::Names;
+use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, SizeId, SketchId, Stated, Step};
 
 /// How many mm a cm has
 const CM: f64 = 10.0;
@@ -35,11 +37,6 @@ const SPECK: f64 = 1e-7;
 /// How far a corner of a face may be off, in cm. The engine places corners between faces, so they
 /// are less exact than the faces
 const MEET: f64 = 1e-6;
-
-/// The names of the two ends of an extrusion. Its walls follow from `3` on
-const START: &str = "1";
-const END: &str = "2";
-const FIRST_WALL: usize = 3;
 
 /// The angle at the tip of a drill, in degrees. A hole through everything shows no tip, but its
 /// step has to state one
@@ -65,15 +62,9 @@ struct Split<'a> {
 }
 
 impl<'a> Split<'a> {
-    fn of(recipe: &'a Recipe) -> Result<Self> {
-        let is_base = |step: &&Step| matches!(step, Step::Sketch(_) | Step::Extrude { .. });
-        let mut base: Vec<_> = recipe.steps().collect();
-        let first = base.iter().position(|step| !is_base(step));
-        let items = base.split_off(first.unwrap_or(base.len()));
-        ensure!(
-            !items.iter().any(is_base),
-            "a sketch or body after a step that changes a body cannot be stored in its place"
-        );
+    fn of(recipe: &'a Recipe) -> Self {
+        let base: Vec<_> = recipe.base().collect();
+        let items: Vec<_> = recipe.items().map(|(step, _)| step).collect();
         let sketches = base.iter().filter_map(|step| match step {
             Step::Sketch(id) => Some(recipe.sketch_of(*id)),
             _ => None,
@@ -85,46 +76,29 @@ impl<'a> Split<'a> {
             .collect();
         shared.extend(base.iter().filter_map(|step| step.size()));
         shared.extend(recipe.sizes().flat_map(|(_, size)| size.formula().sizes()));
-        // the start of a pocket from the top is computed from its depth
-        shared.extend(items.iter().filter_map(|step| match step {
-            Step::Pocket {
-                from: From::Top,
-                depth,
-                ..
-            } => Some(*depth),
-            _ => None,
-        }));
+        let stated = base.iter().chain(&items).flat_map(|step| step.stated());
+        shared.extend(stated.flat_map(|amount| amount.formula().sizes()));
         let own = items.iter().filter_map(|step| step.size());
         let own = own.filter(|id| !shared.contains(id)).collect();
-        Ok(Self { base, items, own })
+        Self { base, items, own }
     }
 }
 
-/// Writes a recipe as a file
-pub fn write(
-    recipe: &Recipe,
-    built: &feruscad_files::parametric::RebuiltBody,
-    start: usize,
-) -> Result<Written> {
-    let shapes = states(recipe, Tolerance::STANDARD)?;
-    ensure!(
-        shapes.len() + start == built.stage_count(),
-        "wrong number of steps"
-    );
-    for (index, state) in shapes.iter().enumerate() {
-        let stage = built
-            .stage_solid(index + start)
-            .ok_or_eyre("missing stage")?;
-        super::verify::same(stage, &state[0]).wrap_err(Stage(index))?;
+/// Writes a recipe as a file, after a look at the solids that it has to give on the way
+pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<Written> {
+    let built = states(recipe, Tolerance::STANDARD)?;
+    for milestone in milestones {
+        let state = built.states().get(milestone.after);
+        let solid = state.and_then(|bodies| bodies.get(milestone.body.index()));
+        let solid = solid.ok_or_eyre("missing stage")?;
+        super::verify::same(&milestone.solid, solid).wrap_err(Stage(milestone.stage))?;
     }
-    encode(recipe, &shapes)
+    encode(recipe, &built)
 }
 
-pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> {
-    let split = Split::of(recipe)?;
-    let bodies = recipe.bodies().len();
-    let (base, later) = shapes.split_at(bodies);
-    let first = base.last().ok_or_eyre("no step makes a body")?;
+pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
+    let split = Split::of(recipe);
+    let ground = on_ground(recipe, built)?;
     let sizes: BTreeSet<SizeId> = recipe
         .sizes()
         .map(|(id, _)| id)
@@ -134,10 +108,7 @@ pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> 
         .iter()
         .map(|&id| recipe.named(id).name().to_ascii_lowercase())
         .collect();
-    for (now, start) in later.iter().flat_map(|state| state.iter().zip(first)) {
-        check_room(start.bounds(), now.bounds())?;
-    }
-    let ir = lower(recipe, &split.base, &sizes, first)?;
+    let ir = lower(recipe, &split.base, &sizes, &ground)?;
     let (bytes, losses) = archive::library_file(&ir)?;
 
     let mut package = Package::read(&bytes)?;
@@ -152,10 +123,11 @@ pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> 
     };
     set_equations(&mut segment, equation)?;
 
-    if !split.items.is_empty() {
-        let mut work = Work::open(recipe, &split, segment, &package)?;
-        for (index, (step, state)) in split.items.iter().zip(later).enumerate() {
-            work.add(step, state).wrap_err(Stage(bodies + index))?;
+    let is_raised = split.base.iter().any(|step| step.start().is_some());
+    if is_raised || !split.items.is_empty() {
+        let mut work = Work::open(recipe, &split, segment, &package, built, &ground)?;
+        for (item, (step, source)) in recipe.items().enumerate() {
+            work.add(item, step).wrap_err(Stage(source.stage))?;
         }
         segment = work.finish(&mut package)?;
     }
@@ -177,6 +149,21 @@ pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> 
         bytes: package.write()?,
         losses,
     })
+}
+
+/// The new bodies as if each extrusion started on its sketch, the way that the format library
+/// writes them
+fn on_ground(recipe: &Recipe, built: &Built) -> Result<Vec<Shape>> {
+    let new = built.states().first().ok_or_eyre("no step makes a body")?;
+    let bodies = recipe.bodies().zip(new).map(|(body, solid)| {
+        let [low, _] = recipe.levels(body)?;
+        Ok(if low == 0.0 {
+            solid.clone()
+        } else {
+            solid.moved(Affine::shift(v3(0.0, 0.0, -low)))?
+        })
+    });
+    bodies.collect()
 }
 
 pub(super) const DESIGN_MIGRATORS: &[(&str, u32)] =
@@ -208,16 +195,6 @@ fn repair(segment: &mut Segment) -> Result<()> {
     Ok(())
 }
 
-/// The file keeps a box around each body in many places, which were filled in for the first one
-fn check_room(first: Bounds, now: Bounds) -> Result<()> {
-    let is_same = |a: V3, b: V3| (a - b).len() < SPECK * CM;
-    ensure!(
-        is_same(first.low, now.low) && is_same(first.high, now.high),
-        "a step that changes the room of a body cannot be stored"
-    );
-    Ok(())
-}
-
 /// A body of the recipe in the records of the file
 struct Held {
     index: BodyIndex,
@@ -228,12 +205,16 @@ struct Held {
 /// The steps of a file while they are added
 struct Work<'a> {
     recipe: &'a Recipe,
+    built: &'a Built,
+    /// The new bodies before those above the ground went up
+    ground: &'a [Shape],
     own: &'a BTreeSet<SizeId>,
     stored: BTreeSet<SizeId>,
     design: Design,
     sketches: Vec<Drawn>,
     head: Head,
     bodies: Vec<Held>,
+    names: Names,
     states: Vec<Vec<Solid>>,
 }
 
@@ -243,33 +224,50 @@ impl<'a> Work<'a> {
         split: &'a Split,
         segment: Segment,
         package: &Package,
+        built: &'a Built,
+        ground: &'a [Shape],
     ) -> Result<Self> {
         let mut design = Design::open(segment, recipe.taken().clone())?;
         let sketches = design.sketches()?;
         let stream = Stream::read(package.get(one(package, ".smbh")?)?)?;
         let mut left = Solid::named(&stream)?;
-        let mut bodies = Vec::new();
-        let mut solids = Vec::new();
-        for (index, identity, key) in design.bodies() {
+        let (mut bodies, mut solids, mut names) = (Vec::new(), Vec::new(), Names::default());
+        let made: Vec<_> = design.bodies().collect();
+        ensure!(
+            made.len() == recipe.bodies().len() && left.len() == made.len(),
+            "the file has {} bodies for {} extrusions",
+            left.len(),
+            recipe.bodies().len()
+        );
+        let new = built.states().first().ok_or_eyre("no step makes a body")?;
+        let extrusions = split.base.iter().filter(|step| step.body().is_some());
+        for ((((index, identity, key), step), low), high) in
+            made.into_iter().zip(extrusions).zip(ground).zip(new)
+        {
             let mut solid = Solid::take(&mut left, identity)?;
             solid.key_body(identity, key)?;
+            names.learn_all(&solid, low)?;
+            if let Some(start) = step.start() {
+                design.raise(index, &stated(recipe, start, Kind::Length))?;
+                let mut raised = Solid::bare(&stream_of(high)?)?;
+                names.give(&mut raised, high)?;
+                raised.inherit(&solid)?;
+                solid = raised;
+            }
             solids.push(solid);
             bodies.push(Held { index, identity });
         }
-        ensure!(
-            left.is_empty() && bodies.len() == recipe.bodies().len(),
-            "the file has {} bodies for {} extrusions",
-            left.len() + solids.len(),
-            recipe.bodies().len()
-        );
         Ok(Self {
             recipe,
+            built,
+            ground,
             own: &split.own,
             stored: BTreeSet::new(),
             design,
             sketches,
             head: stream.head,
             bodies,
+            names,
             // each extrusion adds one body to those before it
             states: (1..=solids.len()).map(|n| solids[..n].to_vec()).collect(),
         })
@@ -298,53 +296,34 @@ impl<'a> Work<'a> {
         })
     }
 
-    /// Where a pocket starts and how far it goes
-    fn depth(&mut self, step: &Step) -> Result<Depth> {
-        let Step::Pocket {
-            body, from, depth, ..
-        } = *step
-        else {
-            bail!("{step:?} is no pocket");
-        };
-        let from = match from {
-            From::Sketch => None,
-            From::Top => {
-                let height = self.recipe.body(body).1;
-                let start = Formula::Size(height).both(Sign::Minus, Formula::Size(depth));
-                let value = self.recipe.length(height)?.mm() - self.recipe.length(depth)?.mm();
-                Some(parameter::Formula {
-                    name: None,
-                    equation: self.recipe.words(&start),
-                    value: value / CM,
-                    unit: Unit::Length,
-                })
-            }
-        };
-        Ok(Depth {
-            from,
-            along: self.size(depth)?,
-        })
+    fn held(&self, body: BodyId) -> Result<&Held> {
+        let held = self.bodies.get(body.index());
+        held.ok_or_eyre("a step changes a body that is not there")
     }
 
-    fn add(&mut self, step: &Step, state: &[Shape]) -> Result<()> {
+    fn add(&mut self, item: usize, step: &Step) -> Result<()> {
         let mut now = self.states.last().ok_or_eyre("no body is there")?.clone();
         let body = step.body().ok_or_eyre("a sketch changes no body")?;
-        let place = body.index();
-        let (Some(before), Some(shape), Some(held)) =
-            (now.get(place), state.get(place), self.bodies.get(place))
-        else {
-            bail!("a step changes a body that is not there");
-        };
-        let target = held.index;
-        let mut next = Solid::bare(&stream_of(shape)?)?;
-        let mut left = next.inherit(before)?;
-        match step {
-            Step::Pocket { sketch, .. } => {
-                let (drawn, depth) = (self.drawn(*sketch)?, self.depth(step)?);
+        let target = self.held(body)?.index;
+        let made = match step {
+            Step::Pocket {
+                sketch,
+                start,
+                depth,
+                lean,
+                ..
+            } => {
+                let drawn = self.drawn(*sketch)?;
                 let around = pocket_loop(self.recipe.sketch_of(*sketch))?;
                 let ids = self.curves(*sketch, &drawn, &around)?;
-                let made = self.design.cut(target, &drawn, &ids, &depth)?;
-                self.pocket(&mut next, &mut left, step, &ids, made)?;
+                let start = start.as_ref();
+                let lean = lean.as_ref();
+                let depth = Depth {
+                    from: start.map(|start| stated(self.recipe, start, Kind::Length)),
+                    along: self.size(*depth)?,
+                    lean: lean.map(|lean| stated(self.recipe, lean, Kind::Angle)),
+                };
+                self.design.cut(target, &drawn, &ids, &depth)?
             }
             Step::Hole {
                 sketch,
@@ -364,86 +343,70 @@ impl<'a> Work<'a> {
                     diameter: self.size(*diameter)?,
                     tip,
                 };
-                let made = self.design.hole(target, &drawn, point, &drill)?;
-                let place = self.recipe.sketch_of(*sketch).place(*center);
-                let wall = Wall::Round {
-                    at: place.map(|mm| mm / CM),
-                    radius: drill.diameter.value / 2.0,
-                };
-                name_wall(&mut next, &mut left, &wall, FIRST_WALL, made)?;
+                self.design.hole(target, &drawn, point, &drill)?
             }
             Step::Fillet {
                 corners, radius, ..
             } => {
                 let size = self.size(*radius)?;
-                let (picked, corners) = self.edges(body, corners)?;
-                let made = self.design.fillet(target, &picked, &size)?;
-                for (number, corner) in corners.iter().enumerate() {
-                    let (ends, _) = corner.round(size.value * CM)?;
-                    let wall = Wall::Between(ends.map(|end| end.map(|mm| mm / CM)));
-                    name_wall(&mut next, &mut left, &wall, number + 1, made)?;
-                }
+                let picked = self.edges(body, corners)?;
+                self.design.fillet(target, &picked, &size)?
             }
             Step::Chamfer { corners, size, .. } => {
                 let size = self.size(*size)?;
-                let far = size.value * CM;
-                let (picked, corners) = self.edges(body, corners)?;
-
-                let made = self.design.chamfer(target, &picked, &size)?;
-                for (number, corner) in corners.iter().enumerate() {
-                    let wall = Wall::Between(corner.beside(far)?.map(|end| end.map(|mm| mm / CM)));
-                    name_wall(&mut next, &mut left, &wall, number + 1, made)?;
-                }
+                let picked = self.edges(body, corners)?;
+                self.design.chamfer(target, &picked, &size)?
+            }
+            Step::Move { by, .. } => self.design.motion(target, rows(*by))?,
+            Step::Combine { tool, op, .. } => {
+                let used = self.held(*tool)?.index;
+                let made = self.design.combine(target, used, joining(*op))?;
+                self.names
+                    .take_over(self.shape(item, *tool)?, made.identity)?;
+                made
             }
             Step::Sketch(_) | Step::Extrude { .. } => bail!("{step:?} changes no body"),
+        };
+        for (part, number) in self.built.parts(item) {
+            let name = FaceName::new(number, made.identity)?;
+            self.names.learn(part.clone(), name)?;
         }
-        ensure!(
-            left.is_empty(),
-            "a step made {} faces that nothing explains",
-            left.len()
-        );
-        now[place] = next;
+
+        let shape = self.shape(item + 1, body)?;
+        let mut next = Solid::bare(&stream_of(shape)?)?;
+        self.names.give(&mut next, shape)?;
+        next.inherit(&now[body.index()])?;
+        match step {
+            Step::Combine { tool, .. } => next.absorb(&now[tool.index()], made.identity)?,
+            Step::Pocket { sketch, .. } => self.link_walls(&mut next, step, *sketch, made)?,
+            _ => {}
+        }
+        now[body.index()] = next;
         self.states.push(now);
         Ok(())
     }
 
-    /// Names the faces of a pocket, and links the edges on the plane that it starts from to their
-    /// curves
-    fn pocket(
+    /// A body before the step with a number that changes one
+    fn shape(&self, item: usize, body: BodyId) -> Result<&'a Shape> {
+        let state = self.built.states().get(item);
+        let shape = state.and_then(|bodies| bodies.get(body.index()));
+        shape.ok_or_eyre("a body was not built")
+    }
+
+    /// Links the edges on the level where a pocket starts to their curves
+    fn link_walls(
         &self,
         next: &mut Solid,
-        left: &mut Vec<usize>,
         step: &Step,
-        ids: &[u64],
+        sketch: SketchId,
         made: Made,
     ) -> Result<()> {
-        let sketch = step.sketch().ok_or_eyre("a pocket has no sketch")?;
-        let sketch = self.recipe.sketch_of(sketch);
-        let around = pocket_loop(sketch)?;
-        let mut walls = Vec::new();
-        for (number, &curve) in around.iter().enumerate() {
-            let wall = Wall::of(sketch, curve);
-            let name = name_wall(next, left, &wall, FIRST_WALL + number, made)?;
-            walls.push(name);
-        }
-        let name_level = |next: &mut Solid, left: &mut Vec<usize>, token, high: f64, up| {
-            let face = level(next, left, high / CM, up)?;
-            let name = FaceName::new(token, made.identity)?;
-            next.name_face(face, &name)?;
-            left.retain(|&other| other != face);
-            Ok::<_, eyre::Report>(name)
-        };
-        // the start of a pocket lies on the plane of its sketch, or on its own floor
-        let start = match Reach::of(self.recipe, step)? {
-            Reach::Down { floor, .. } => name_level(next, left, START, floor, true)?,
-            Reach::Up(floor) => {
-                name_level(next, left, END, floor, false)?;
-                bottom(next)?
-            }
-            Reach::Through(_) => bottom(next)?,
-        };
-        for (wall, &id) in walls.iter().zip(ids) {
-            next.link_edges([wall, &start], id, false)?;
+        let around = pocket_loop(self.recipe.sketch_of(sketch))?;
+        let ids = self.curves(sketch, &self.drawn(sketch)?, &around)?;
+        let low = Cut::of(self.recipe, step)?.low;
+        for (place, id) in ids.into_iter().enumerate() {
+            let wall = FaceName::new(FIRST_WALL + place, made.identity)?;
+            next.link_edges(&wall, low / CM, id)?;
         }
         Ok(())
     }
@@ -487,47 +450,98 @@ impl<'a> Work<'a> {
     }
 
     /// Edges by the names of the faces around them, which stay the same when a size changes
-    fn edges(&self, body: BodyId, corners: &[PointId]) -> Result<(Vec<Picked>, Vec<Corner>)> {
-        let mut picked = Vec::new();
-        let mut found = Vec::new();
+    fn edges(&self, body: BodyId, corners: &[PointId]) -> Result<Vec<Picked>> {
         // the state after the extrusion that made the body
         let block = self.states.get(body.index()).and_then(|all| all.last());
         let block = block.ok_or_eyre("the body is not there")?;
-        let identity = self.bodies[body.index()].identity;
-        for &corner in corners {
+        let identity = self.held(body)?.identity;
+        let token = |name: FaceName| {
+            let token = name.part_of(identity).map(str::to_owned);
+            token.ok_or_eyre("an edge lies between two steps")
+        };
+        let picked = corners.iter().map(|&corner| {
             let corner = Corner::of(self.recipe, body, corner)?;
-            let [from, to] = corner.edge().map(|p| [p.x / CM, p.y / CM, p.z / CM]);
+            let [from, to] = corner.edge().map(cm);
             let edge = block.edge_between(from, to)?;
-            let step = i64::try_from(identity)?;
-            ensure!(
-                edge.sides.iter().chain(&edge.ends).all(|f| f.step == step),
-                "an edge lies between two steps"
-            );
-            picked.push(Picked {
+            let ([a, b], [start, end]) = (edge.sides, edge.ends);
+            Ok(Picked {
                 recipe: EdgeRecipe {
                     made_by: identity,
-                    sides: edge.sides.map(|f| f.token),
-                    ends: edge.ends.map(|f| f.token),
+                    sides: [token(a)?, token(b)?],
+                    ends: [token(start)?, token(end)?],
                 },
                 from,
                 along: [to[0] - from[0], to[1] - from[1], to[2] - from[2]],
-            });
-            found.push(corner);
-        }
-        Ok((picked, found))
+            })
+        });
+        picked.collect()
     }
 
-    fn finish(self, package: &mut Package) -> Result<Segment> {
+    fn finish(mut self, package: &mut Package) -> Result<Segment> {
         let last = self.states.last().ok_or_eyre("no body is left")?;
-        let sizes = last.iter().map(Solid::size);
+        let left = self.recipe.bodies().zip(last);
+        let left = left.filter(|(body, _)| !self.recipe.is_used_up(*body));
+        let left: Vec<_> = left.map(|(body, solid)| (body.index(), solid)).collect();
+        let sizes = left.iter().map(|(_, solid)| solid.size());
         let parts = sizes.map(|(faces, edges)| faces + edges).sum();
         let stream = history(&self.head, &self.states)?;
         let plain = one(package, ".smb")?.to_owned();
         let head = Stream::read(package.get(&plain)?)?.head;
-        package.set(&plain, Solid::plain(last, &head)?.write()?)?;
+        package.set(
+            &plain,
+            Solid::plain(left.iter().map(|(_, solid)| *solid), &head)?.write()?,
+        )?;
         let steps = one(package, ".smbh")?.to_owned();
         package.set(&steps, stream.write()?)?;
+
+        // the format library boxed the bodies as they were on the ground
+        let shapes = self.built.states().last().ok_or_eyre("no body is left")?;
+        for (body, _) in left {
+            let (before, now) = (self.ground[body].bounds(), shapes[body].bounds());
+            let is_same = |a: V3, b: V3| (a - b).len() < SPECK * CM;
+            if !is_same(before.low, now.low) || !is_same(before.high, now.high) {
+                let room = [now.low, now.high].map(cm);
+                self.design.fit(self.bodies[body].index, room)?;
+            }
+        }
         self.design.close(parts)
+    }
+}
+
+fn cm(at: V3) -> [f64; 3] {
+    [at.x / CM, at.y / CM, at.z / CM]
+}
+
+/// A motion as the rows of a matrix with lengths in cm
+fn rows(by: Placement) -> [[f64; 4]; 3] {
+    let [x, y, z, at] = by.map().columns();
+    [
+        [x.x, y.x, z.x, at.x / CM],
+        [x.y, y.y, z.y, at.y / CM],
+        [x.z, y.z, z.z, at.z / CM],
+    ]
+}
+
+pub(super) fn joining(op: Boolean) -> Joining {
+    match op {
+        Boolean::Join => Joining::Join,
+        Boolean::Cut => Joining::Cut,
+        Boolean::Common => Joining::Intersect,
+    }
+}
+
+/// An amount of a step without a name of its own
+fn stated(recipe: &Recipe, amount: &Stated, kind: Kind) -> parameter::Formula {
+    let (value, unit) = match kind {
+        Kind::Length => (amount.value() / CM, Unit::Length),
+        Kind::Angle => (amount.value().to_radians(), Unit::Angle),
+        Kind::Number => (amount.value(), Unit::Number),
+    };
+    parameter::Formula {
+        name: None,
+        equation: recipe.words(amount.formula()),
+        value,
+        unit,
     }
 }
 
@@ -540,109 +554,13 @@ fn one<'a>(package: &'a Package, ending: &str) -> Result<&'a str> {
 
 /// The stream of a finished solid, from the format library
 fn stream_of(shape: &Shape) -> Result<Stream> {
-    let package = Package::read(&archive::library_file(&body_of(shape)?)?.0)?;
+    let package =
+        Package::read(&archive::library_file(&bodies_of(std::slice::from_ref(shape))?)?.0)?;
     Stream::read(package.get(one(&package, ".smbh")?)?)
 }
 
 fn is_near(a: [f64; 2], b: [f64; 2], speck: f64) -> bool {
     (0..2).all(|i| (a[i] - b[i]).abs() < speck)
-}
-
-/// An upright face by where it has to be, in cm
-enum Wall {
-    /// All around an axis
-    Round { at: [f64; 2], radius: f64 },
-    /// From one upright edge to another
-    Between([[f64; 2]; 2]),
-}
-
-impl Wall {
-    /// The wall that a curve of a sketch makes
-    fn of(sketch: &super::recipe::Sketch, curve: CurveId) -> Self {
-        let place = |point| sketch.place(point).map(|mm| mm / CM);
-        match sketch.curve_of(curve) {
-            Curve::Circle { center, radius } => Self::Round {
-                at: place(center),
-                radius: radius.mm() / CM,
-            },
-            Curve::Line { start, end } => Self::Between([start, end].map(place)),
-        }
-    }
-
-    fn is_at(&self, solid: &Solid, face: usize, surface: &Surface) -> Result<bool> {
-        Ok(match (self, surface) {
-            (
-                Self::Round { at, radius },
-                Surface::Cylinder {
-                    at: b, radius: r, ..
-                },
-            ) => is_near(*at, [b[0], b[1]], SPECK) && (radius - r).abs() < SPECK,
-            (Self::Between(ends), Surface::Plane { .. } | Surface::Cylinder { .. }) => {
-                let corners = solid.corners(face)?;
-                let is_at =
-                    |corner: &[f64; 3], end: &[f64; 2]| is_near([corner[0], corner[1]], *end, MEET);
-                // both ends have a corner, and no corner is anywhere else
-                ends.iter()
-                    .all(|end| corners.iter().any(|corner| is_at(corner, end)))
-                    && corners
-                        .iter()
-                        .all(|corner| ends.iter().any(|end| is_at(corner, end)))
-            }
-            _ => false,
-        })
-    }
-}
-
-/// Names the only new face at a place after its number in the step
-fn name_wall(
-    solid: &mut Solid,
-    left: &mut Vec<usize>,
-    wall: &Wall,
-    number: usize,
-    made: Made,
-) -> Result<FaceName> {
-    let mut found = Vec::new();
-    for (face, surface) in solid.faces()? {
-        if left.contains(&face) && wall.is_at(solid, face, &surface)? {
-            found.push(face);
-        }
-    }
-    let &[face] = found.as_slice() else {
-        bail!("{} new faces are at one place of a step", found.len());
-    };
-    left.retain(|&other| other != face);
-    let name = FaceName::new(number, made.identity)?;
-    solid.name_face(face, &name)?;
-    Ok(name)
-}
-
-/// The only new flat face at a height in cm that looks up or down
-fn level(solid: &Solid, left: &[usize], high: f64, is_up: bool) -> Result<usize> {
-    let mut found = Vec::new();
-    for (face, surface) in solid.faces()? {
-        if left.contains(&face) && is_level(&surface, high, is_up) {
-            found.push(face);
-        }
-    }
-    match found[..] {
-        [one] => Ok(one),
-        _ => bail!("a pocket has {} floors", found.len()),
-    }
-}
-
-fn is_level(surface: &Surface, high: f64, is_up: bool) -> bool {
-    matches!(surface, Surface::Plane { at, normal }
-        if (at[2] - high).abs() < SPECK && if is_up { normal[2] > 0.5 } else { normal[2] < -0.5 })
-}
-
-/// The face on the plane of the sketches that looks down
-fn bottom(solid: &Solid) -> Result<FaceName> {
-    for (face, surface) in solid.faces()? {
-        if is_level(&surface, 0.0, false) {
-            return solid.face_name(face)?.ok_or_eyre("the bottom has no name");
-        }
-    }
-    bail!("the solid has no bottom")
 }
 
 /// The kind of a step in the words of the timeline
@@ -653,13 +571,15 @@ pub fn kind(step: &Step) -> &'static str {
         Step::Hole { .. } => "Hole",
         Step::Fillet { .. } => "Fillet",
         Step::Chamfer { .. } => "Chamfer",
+        Step::Move { .. } => "Move",
+        Step::Combine { .. } => "Combine",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{
-        formula::Kind,
+        formula::Formula,
         recipe::{Along, Part, Rule, Sketch},
         structure::kernel::{Entity, Token, name, values},
     };
@@ -683,7 +603,7 @@ mod tests {
             Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, tall),
         ]);
         let base = recipe.sketch(base)?;
-        recipe.extrude(base, height)?;
+        recipe.extrude(base, None, height)?;
         Ok(recipe)
     }
 
@@ -736,15 +656,16 @@ mod tests {
     #[test]
     fn editable_history_wraps_the_bare_splines_of_all_states() -> Result<()> {
         let recipe = slab()?;
-        let shapes = states(&recipe, Tolerance::STANDARD)?;
-        let split = Split::of(&recipe)?;
+        let built = states(&recipe, Tolerance::STANDARD)?;
+        let split = Split::of(&recipe);
         let sizes = recipe.sizes().map(|(id, _)| id).collect();
-        let ir = lower(&recipe, &split.base, &sizes, &shapes[0])?;
+        let ground = on_ground(&recipe, &built)?;
+        let ir = lower(&recipe, &split.base, &sizes, &ground)?;
         let (bytes, _) = archive::library_file(&ir)?;
         for is_bent_first in [true, false] {
             let mut package = Package::read(&bytes)?;
             let (_, segment) = Segment::of(&package, "Design")?;
-            let mut work = Work::open(&recipe, &split, segment, &package)?;
+            let mut work = Work::open(&recipe, &split, segment, &package, &built, &ground)?;
             let straight = Stream::read(package.get(one(&package, ".smbh")?)?)?;
             let mut bent = straight.clone();
             bend_first_edge(&mut bent)?;

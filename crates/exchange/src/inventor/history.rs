@@ -714,7 +714,7 @@ pub fn export_inventor(
         .model()
         .part(key)
         .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
-    let mut losses = crate::parametric::history_losses(planned);
+    let mut losses = crate::parametric::history_losses(planned, crate::ParametricTarget::Inventor);
     // A stored prefix cannot give a cap edge an upright extrusion
     // selector. Find the last such finish before solving earlier sketches.
     let mut fixed = 0;

@@ -246,7 +246,7 @@ fn choice_override_drives_cad_and_missing_switch_reports_override() {
 }
 
 #[test]
-fn counterbore_refusals_and_fixed_files_identify_the_lost_feature() {
+fn counterbore_stays_editable_in_fusion_and_is_a_named_loss_elsewhere() {
     let model = MODEL.replace(
         "radius: 2mm",
         "radius: 2mm, head: .Counterbore(radius: 4mm, depth: 2mm)",
@@ -260,8 +260,14 @@ fn counterbore_refusals_and_fixed_files_identify_the_lost_feature() {
             ]
             .concat(),
         );
-        assert_eq!(code, 1, "{text}");
         let report: Value = serde_json::from_str(&text).unwrap();
+        if pair[0] == "--f3d" {
+            assert_eq!(code, 0, "{text}");
+            let file = &report["export"]["cad"][0];
+            assert_eq!(file["editability"], "editable_history", "{file}");
+            continue;
+        }
+        assert_eq!(code, 1, "{text}");
         let problem = &report["export"]["problem"];
         assert_eq!(problem["code"], "cad_history_refused");
         let why = if pair[0] == "--fcstd" {
@@ -292,18 +298,21 @@ fn counterbore_refusals_and_fixed_files_identify_the_lost_feature() {
     let files = out["cad"].as_array().unwrap();
     assert_eq!(files.len(), 3);
     for file in files {
-        assert_eq!(file["editability"], "checked_fixed_solid", "{file}");
-        assert!(
-            file["transfers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["reason"] == "counterbore"
-                    && t["outcome"] == "unsupported"
-                    && t["property"] == "history"
-                    && t["item"] == "step_1"),
-            "{file}"
-        );
+        let is_lost = file["format"] != "f3d";
+        let editability = if is_lost {
+            "checked_fixed_solid"
+        } else {
+            "editable_history"
+        };
+        assert_eq!(file["editability"], editability, "{file}");
+        let transfers = file["transfers"].as_array().unwrap();
+        let loss = transfers.iter().any(|t| {
+            t["reason"] == "counterbore"
+                && t["outcome"] == "unsupported"
+                && t["property"] == "history"
+                && t["item"] == "step_1"
+        });
+        assert_eq!(loss, is_lost, "{file}");
         let body = solid(&folder, file["path"].as_str().unwrap());
         assert!(body.contains(feruscad_kernel::v3(33., 15., 5.)));
         assert!(!body.contains(feruscad_kernel::v3(33., 15., 7.)));

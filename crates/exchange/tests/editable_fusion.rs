@@ -392,7 +392,7 @@ fn no_editable_suffix_keeps_the_final_exact_body() {
         Work::Pad {
             on: Support::Face(face("stock").end()),
             sketch: rectangle(Formula::mm(10.), Formula::mm(8.), 10., 10.),
-            height: Formula::mm(5.),
+            height: of("thick").abs() / 2.,
         },
     );
     let built = model(stock(), vec![raised]).rebuild().unwrap();
@@ -430,14 +430,14 @@ fn separate_holes(count: i32) -> Vec<PlannedFeature> {
 }
 
 #[test]
-fn raised_pad_after_eighty_holes_skips_replay() {
+fn unsupported_pad_after_eighty_holes_skips_replay() {
     let mut steps = separate_holes(80);
     steps.push(later(
         "raised",
         Work::Pad {
             on: Support::Face(face("stock").end()),
             sketch: rectangle(Formula::mm(6.), Formula::mm(8.), 52., 10.),
-            height: Formula::mm(5.),
+            height: of("thick").abs() / 2.,
         },
     ));
     let built = model(stock(), steps).rebuild().unwrap();
@@ -1448,7 +1448,7 @@ fn zero_offset_face_pocket_keeps_editable_history() {
         assert_eq!(out.editability, EditableHistory);
     }
 
-    let nonzero = later(
+    let raised = later(
         "bore",
         Work::Pocket {
             on: Support::face_with_offset(face("stock").end(), Formula::mm(2.0)),
@@ -1456,15 +1456,15 @@ fn zero_offset_face_pocket_keeps_editable_history() {
             depth: Depth::Through,
         },
     );
-    let built = model(stock(), vec![nonzero]).rebuild().unwrap();
-    assert!(matches!(
-        write_fusion(&built, &key("plate"), HistoryMode::Strict),
-        Err(FusionExportError::StrictHistoryRefused { .. })
-    ));
+    let built = model(stock(), vec![raised]).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let left = (2400. - PI * 9.) * 10.;
+    assert!((body(&out).volume() - left).abs() < 1.);
 }
 
 #[test]
-fn downward_pads_refuse_unsigned_native_history() {
+fn downward_pads_start_below_the_ground() {
     let first = pad(
         "stock",
         rectangle(of("width"), of("depth"), 0., 0.),
@@ -1476,8 +1476,11 @@ fn downward_pads_refuse_unsigned_native_history() {
         built.parts()[0].single_body().unwrap().solid.bounds().low.z,
         -10.
     );
-    assert!(matches!(write_fusion(&built,&plate,HistoryMode::Strict),
-        Err(FusionExportError::StrictHistoryRefused { reasons,.. }) if reasons.iter().any(|r| r.outcome==Outcome::Unsupported)));
+    let out = write_fusion(&built, &plate, HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let bounds = body(&out).bounds();
+    assert!((bounds.low - v3(0., 0., -10.)).len() < 1e-6);
+    assert!((bounds.high - v3(60., 40., 0.)).len() < 1e-6);
     #[cfg(feature = "inventor")]
     assert!(
         matches!(feruscad_exchange::export_inventor(&built,&plate,HistoryMode::Strict),

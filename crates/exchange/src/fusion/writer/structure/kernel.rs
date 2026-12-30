@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use eyre::{OptionExt, Result, bail, ensure};
+use eyre::{OptionExt, Result, bail, ensure, eyre};
 
 use super::bytes::{Reader, Writer};
 
@@ -266,6 +266,75 @@ impl Stream {
         Ok(())
     }
 
+    /// The entities of each state by their numbers, from the last state to the first
+    ///
+    /// The entities of the last state have their places as numbers. The ones that only earlier states
+    /// have are numbered after them, in the order in which they follow the states
+    pub fn states(&self) -> Result<Vec<BTreeMap<usize, &[Token]>>> {
+        let active = self.active();
+        let is_state = |entity: &&Entity| name(entity) == "delta_state";
+        let mut steps: Vec<_> = self.entities.iter().filter(is_state).collect();
+        steps.sort_by_key(|step| std::cmp::Reverse(state_number(step)));
+        let first_old = self.entities.iter().rposition(|entity| is_state(&entity));
+        let old = first_old.map_or(&[][..], |last| &self.entities[last + 1..]);
+        let old = |number: usize| {
+            let entity = number.checked_sub(active).and_then(|place| old.get(place));
+            let entity = entity.ok_or_eyre("a state names no earlier entity")?;
+            Ok::<_, eyre::Report>(&entity[history_section_prefix_len(entity)..])
+        };
+        let mut now: BTreeMap<usize, &[Token]> = self.entities[..active]
+            .iter()
+            .map(Vec::as_slice)
+            .enumerate()
+            .collect();
+        let mut states = vec![now.clone()];
+        for step in steps {
+            let changes = changes(step)?;
+            if changes.is_empty() {
+                continue;
+            }
+            for change in changes {
+                match change {
+                    [None, None] => bail!("an empty change"),
+                    [None, Some(made)] => {
+                        now.remove(&made);
+                    }
+                    [Some(before), Some(changed)] => {
+                        now.insert(changed, old(before)?);
+                    }
+                    [Some(before), None] => {
+                        now.insert(before, old(before)?);
+                    }
+                }
+            }
+            states.push(now.clone());
+        }
+        Ok(states)
+    }
+
+    /// Fails unless each edge of the solid and of its earlier states names a use of itself
+    pub fn check_edges_name_uses(&self) -> Result<()> {
+        for (back, state) in self.states()?.into_iter().enumerate() {
+            for (number, edge) in state.iter().filter(|(_, own)| name(own) == "edge") {
+                let place = || format!("edge {number} of the state {back} before the last");
+                let Some(Token::Ref(first)) = values(edge).get(EDGE_USE) else {
+                    bail!("{} has no place for its use", place());
+                };
+                let first = usize::try_from(*first)
+                    .ok()
+                    .and_then(|first| state.get(&first))
+                    .filter(|entity| name(entity) == "coedge")
+                    .ok_or_else(|| eyre!("{} names no use", place()))?;
+                ensure!(
+                    values(first).get(COEDGE_EDGE) == Some(&Token::Ref((*number).try_into()?)),
+                    "{} names a use of another edge",
+                    place()
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Normalizes ASM 231+ records emitted by `cadmpeg-codec-f3d` to match native Autodesk Fusion
     /// `.smb`/`.smbh` streams so `SMIRestore::execute_restore` loads them without corruption errors
     fn normalize_for_fusion(&mut self) {
@@ -421,6 +490,29 @@ fn history_section_prefix_len(entity: &[Token]) -> usize {
         ] if a == "End" && b == "of" && c == "ASM" && d == "History" && e == "Section" => 5,
         _ => 0,
     }
+}
+
+fn state_number(step: &[Token]) -> Option<i64> {
+    match values(step).first() {
+        Some(Token::Int(number)) => Some(*number),
+        _ => None,
+    }
+}
+
+/// What a step did: the number of what it changed or took away, and of what it changed or made
+fn changes(step: &[Token]) -> Result<Vec<[Option<usize>; 2]>> {
+    let number = |token: &Token| match token {
+        Token::Ref(number) => Ok(usize::try_from(*number).ok()),
+        other => bail!("a state has {other:?} instead of an entity"),
+    };
+    let rows = values(step).get(12..).unwrap_or_default();
+    let rows = rows.chunks(3);
+    rows.take_while(|row| row.first() == Some(&Token::Int(1)))
+        .map(|row| match row {
+            [_, before, after] => Ok([number(before)?, number(after)?]),
+            _ => bail!("a state ends within a change"),
+        })
+        .collect()
 }
 
 /// The values of an entity after its name

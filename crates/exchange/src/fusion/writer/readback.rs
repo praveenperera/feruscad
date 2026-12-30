@@ -3,12 +3,13 @@
 pub(super) mod bindings;
 
 use super::{
-    build::{Corner, Reach},
+    build::Corner,
     recipe::{Along, BodyId, Curve, Part, PointId, Recipe, Rule, Sketch, SketchId, Step},
 };
 use cadmpeg_ir::CadIr;
 use eyre::{OptionExt, Result, ensure};
-use feruscad_kernel::{V3, v3};
+use feruscad_files::parametric::Boolean as Operation;
+use feruscad_kernel::{Placement, V3, v3};
 
 use cadmpeg_ir::design::container::{Container, OrderedKind};
 use cadmpeg_ir::design::dimension::Dimension;
@@ -52,6 +53,10 @@ enum ReadStep {
     Fillet(Vec<Option<[[f64; 3]; 2]>>),
     /// A chamfer with its edges like those of a fillet
     Chamfer(Vec<Option<[[f64; 3]; 2]>>),
+    /// A motion of bodies with the rows of its matrix in mm, if the library could compose one
+    Move(Option<[[f64; 4]; 3]>),
+    /// A combination of bodies
+    Combine(Option<BooleanOp>),
     /// Any other step, by its kind
     Other,
 }
@@ -88,6 +93,11 @@ impl ReadStep {
                 let edges = chamfer.sets.iter().flat_map(|set| picks(&set.edges.picks));
                 Self::Chamfer(edges.map(traced).collect())
             }
+            FeatureOperation::TransformBodies(motion) => {
+                let resolved = motion.transformation.resolved;
+                Self::Move(resolved.map(|matrix| matrix.affine_rows()))
+            }
+            FeatureOperation::Combine(combine) => Self::Combine(combine.op.clone()),
             _ => Self::Other,
         }
     }
@@ -505,7 +515,7 @@ pub(super) fn features(
 ) -> Result<()> {
     let steps = decoded_steps(ir);
     ensure!(
-        steps.len() == recipe.steps().len(),
+        steps.len() == recipe.steps().count(),
         "incomplete decoded timeline"
     );
     let mut sketches = std::collections::BTreeMap::new();
@@ -590,11 +600,19 @@ pub(super) fn features(
 fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> {
     Ok(match (step, found) {
         (Step::Sketch(_), ReadStep::Sketch(_)) => true,
-        (Step::Extrude { .. }, ReadStep::Extrude { is_cut, is_offset }) => !is_cut && !is_offset,
-        (Step::Pocket { .. }, ReadStep::Extrude { is_cut, is_offset }) => {
-            let is_down = matches!(Reach::of(recipe, step)?, Reach::Down { .. });
-            *is_cut && *is_offset == is_down
+        (Step::Extrude { start, .. }, ReadStep::Extrude { is_cut, is_offset }) => {
+            !is_cut && *is_offset == start.is_some()
         }
+        (Step::Pocket { start, .. }, ReadStep::Extrude { is_cut, is_offset }) => {
+            *is_cut && *is_offset == start.is_some()
+        }
+        (Step::Move { by, .. }, ReadStep::Move(Some(rows))) => is_motion(*by, rows),
+        (Step::Combine { op, .. }, ReadStep::Combine(Some(found))) => matches!(
+            (op, found),
+            (Operation::Join, BooleanOp::Join)
+                | (Operation::Cut, BooleanOp::Cut)
+                | (Operation::Common, BooleanOp::Intersect)
+        ),
         (
             Step::Hole { .. },
             ReadStep::Hole {
@@ -607,6 +625,16 @@ fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> 
             are_edges(recipe, *body, corners, edges)?
         }
         _ => false,
+    })
+}
+
+/// Whether a matrix of rows puts every place where a motion puts it
+fn is_motion(by: Placement, rows: &[[f64; 4]; 3]) -> bool {
+    let [x, y, z, origin] = by.map().columns();
+    let columns = [x, y, z, origin].map(|v| [v.x, v.y, v.z]);
+    rows.iter().enumerate().all(|(row, own)| {
+        let wanted = columns.iter().map(|column| column[row]);
+        own.iter().zip(wanted).all(|(a, b)| (a - b).abs() < SPECK)
     })
 }
 

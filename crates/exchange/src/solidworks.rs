@@ -284,7 +284,8 @@ pub fn write_solidworks(
     let planned = model
         .part(key)
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
-    let mut losses = crate::parametric::history_losses(planned);
+    let mut losses =
+        crate::parametric::history_losses(planned, crate::ParametricTarget::Solidworks);
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(

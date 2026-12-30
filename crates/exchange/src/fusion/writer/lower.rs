@@ -51,19 +51,16 @@ use super::recipe::{
     Step,
 };
 
-/// The records of a design whose timeline has `steps` alone, with `bodies` as their result. The
-/// records hold the given sizes and no others
+/// The records of a design whose timeline has `steps` alone, with one of the `bodies` from each
+/// extrusion, which all start on the ground. The records hold the given sizes and no others
 pub fn lower(
     recipe: &Recipe,
     steps: &[&Step],
     sizes: &BTreeSet<SizeId>,
     bodies: &[Solid],
 ) -> Result<CadIr> {
-    let [first] = bodies else {
-        bail!("one body per editable part required")
-    };
-    let mut ir = body_of(first)?;
-    // the bodies in the order of the steps that made them, which sorting by name keeps
+    let mut ir = bodies_of(bodies)?;
+    // the library finds the extrusion of each body by its faces
     let made = ir.geometry.bodies.iter().map(|b| b.id.clone()).collect();
     let root = ir
         .model
@@ -92,7 +89,9 @@ pub fn lower(
             Step::Pocket { .. }
             | Step::Hole { .. }
             | Step::Fillet { .. }
-            | Step::Chamfer { .. } => {
+            | Step::Chamfer { .. }
+            | Step::Move { .. }
+            | Step::Combine { .. } => {
                 bail!("the format library cannot write {step:?}")
             }
         };
@@ -132,11 +131,11 @@ pub fn lower(
     Ok(ir)
 }
 
-/// The exact surfaces and edges of a solid. STEP is the only form that both sides share
-pub fn body_of(solid: &Solid) -> Result<CadIr> {
-    let step = exchange(std::slice::from_ref(solid), RoundFaces::Exact)?;
+/// The exact surfaces and edges of some solids. STEP is the only form that both sides share
+pub fn bodies_of(solids: &[Solid]) -> Result<CadIr> {
+    let step = exchange(solids, RoundFaces::Exact)?;
     eyre::ensure!(step.curved.facets == 0, "exact curved surface required");
-    decode(step, 1)
+    decode(step, solids.len())
 }
 
 pub(super) fn exchange(solids: &[Solid], round: RoundFaces) -> Result<feruscad_files::StepFile> {

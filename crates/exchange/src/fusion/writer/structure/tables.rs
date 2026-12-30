@@ -256,18 +256,37 @@ impl Needs {
         );
         needs.sort_unstable_by_key(|need| need.0);
         for &(used, need) in &needs {
-            let place = self.turned.partition_point(|row| row.0 < used);
-            if self.turned.get(place).is_none_or(|row| row.0 != used) {
-                self.turned.insert(place, (used, Vec::new()));
-            }
-            let users = &mut self.turned[place].1;
-            let place = users.partition_point(|user| user.0 < id);
-            users.insert(place, (id, need));
+            insert(&mut self.turned, used, (id, need));
         }
         let place = self.rows.partition_point(|row| row.0 < id);
         self.rows.insert(place, (id, needs));
         Ok(())
     }
+
+    /// Adds one more thing that a record needs
+    pub fn extend(&mut self, id: u64, needs: (u64, Need)) -> Result<()> {
+        ensure!(
+            self.of_record(id).iter().all(|need| need.0 != needs.0),
+            "record {id} needs {} already",
+            needs.0
+        );
+        insert(&mut self.rows, id, needs);
+        insert(&mut self.turned, needs.0, (id, needs.1));
+        Ok(())
+    }
+}
+
+/// Adds a pair to the row of its first record, which is made when it is missing
+fn insert(rows: &mut Rows, id: u64, pair: (u64, Need)) {
+    let known = rows.iter().position(|row| row.0 == id);
+    let place = known.unwrap_or_else(|| {
+        let place = rows.partition_point(|row| row.0 < id);
+        rows.insert(place, (id, Vec::new()));
+        place
+    });
+    let row = &mut rows[place].1;
+    let place = row.partition_point(|other| other.0 < pair.0);
+    row.insert(place, pair);
 }
 
 fn rows(r: &mut Reader) -> Result<Rows> {

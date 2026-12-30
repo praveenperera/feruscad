@@ -10,7 +10,7 @@ use std::io::{Cursor, Read as _};
 use cfb::CompoundFile;
 use feruscad_exchange::{Exchange, Inputs, Limits, Policy, Selection, Target};
 use feruscad_files::{FileUnit, parasolid::read_parasolid, read_fcstd, read_stl};
-use feruscad_kernel::{Mesh, Surface, Tolerance, v2};
+use feruscad_kernel::{Mesh, Surface, Tolerance, V3, v2, v3};
 use flate2::read::ZlibDecoder;
 use folder::{Folder, assert_has};
 use serde_json::Value;
@@ -822,6 +822,18 @@ fn refuse_part(folder: &Folder, part: &str, flag: &str, file: &str, why: &str) -
     text
 }
 
+/// The volume and the lowest place of a part that Fusion can edit
+fn editable_in_fusion(folder: &Folder, part: &str, sizes: &[&str]) -> (f64, V3) {
+    let own = ["--cad-part", part, "--cad-history", "strict"];
+    let report = export(folder, &[&own[..], &["--f3d", "own.F3D"], sizes].concat());
+    let [entry] = report["export"]["cad"].as_array().unwrap().as_slice() else {
+        panic!("{report}");
+    };
+    assert_eq!(entry["editability"], "editable_history", "{entry}");
+    let mesh = reopen(folder, "own.F3D");
+    (mesh.volume(), mesh.bounds().unwrap().low)
+}
+
 fn check_pin(folder: &Folder, sizes: &[&str]) {
     let report = export(
         folder,
@@ -953,11 +965,16 @@ fn build() -> Result<Design> {
             .find(|o| o.kind == "Sketcher::SketchObject")
             .unwrap();
         assert_eq!(sketch.place.map().origin.z, height);
+        let (volume, low) = editable_in_fusion(&folder, "pin", &[size]);
+        assert!((volume - 3600.).abs() < 1e-4, "{size}: {volume}");
+        assert!(
+            low.distance_to(v3(0., 0., height)) < 1e-5,
+            "{size}: {low:?}"
+        );
     }
     for (flag, file, why) in [
         ("--ipt", "pin.IPT", "offset sketch plane"),
         ("--sldprt", "pin.SLDPRT", "offset pad"),
-        ("--f3d", "pin.F3D", "offset base"),
     ] {
         strict_refusal(&folder, flag, file, why);
     }
@@ -1907,23 +1924,32 @@ fn build() -> Result<Design> {
 #[test]
 fn compound_and_common_need_independent_operands() {
     let source = include_str!("../../lang/tests/parametric/compound.fcad");
-    for (shape, reason) in [
+    let (stock, tool, shared) = (2880., 912., 608.);
+    for (shape, reason, wanted) in [
         (
             "stock.common(tool)?",
             "intersection requires a separate Boolean operand",
+            shared,
         ),
         (
             "stock.cut(tool)?",
             "compound cut requires a separate Boolean operand",
+            stock - shared,
         ),
         (
             "stock.join(tool)?",
             "compound join requires a separate Boolean operand",
+            stock + tool - shared,
         ),
     ] {
         let model = source.replace("stock.common(tool)?", shape);
         let folder = Folder::new("cad-operand", &[("model.fcad", &model)]);
         for [flag, path] in ALL.as_chunks::<2>().0 {
+            if *flag == "--f3d" {
+                let (volume, _) = editable_in_fusion(&folder, "pin", &[]);
+                assert!((volume - wanted).abs() < 1e-4, "{shape}: {volume}");
+                continue;
+            }
             let text = strict_refusal(&folder, flag, path, reason);
             assert_has(&text, &["pin", "step_1"]);
         }
@@ -2017,21 +2043,17 @@ fn starter_box_and_lid_reopen_after_width_changes() {
                     && (p.y.abs() - 18.).abs() < 1e-5));
             }
         }
+        let lid_volume = w * 80. + (w - 4.5) * 35.5 * 4.;
+        let (saved, low) = editable_in_fusion(&folder, "lid", &[&width]);
+        assert!((saved - lid_volume).abs() < 1e-4, "{width}: {saved}");
+        assert!(low.distance_to(v3(-w / 2., -20., 21.)) < 1e-5, "{low:?}");
         let (lid_report, lid) = editable_document(
             &folder,
             &["--cad-part", "lid", "--cad-history", "strict", &width],
         );
         for (part, report, bytes, span, z, feature, expected) in [
             ("base", report, base, w - 4., 2., "Pocket", volume),
-            (
-                "lid",
-                lid_report,
-                lid,
-                w - 4.5,
-                21.,
-                "Pad001",
-                w * 80. + (w - 4.5) * 35.5 * 4.,
-            ),
+            ("lid", lid_report, lid, w - 4.5, 21., "Pad001", lid_volume),
         ] {
             let saved = read_fcstd(&bytes).unwrap();
             assert_eq!(
@@ -2078,12 +2100,6 @@ fn starter_box_and_lid_reopen_after_width_changes() {
         ("base", "--sldprt", "base.SLDPRT", "offset boss"),
         ("lid", "--sldprt", "lid.SLDPRT", "offset pad"),
         ("lid", "--ipt", "lid.IPT", "offset sketch plane"),
-        (
-            "lid",
-            "--f3d",
-            "lid.F3D",
-            "additional pad requires stored geometry",
-        ),
     ] {
         refuse_part(&folder, part, flag, path, why);
     }
@@ -2097,7 +2113,7 @@ fn a_late_history_refusal_preserves_every_destination() {
         &[
             ("model.fcad", model),
             ("lid.FCStd", "prior"),
-            ("lid.F3D", "saved"),
+            ("lid.IPT", "saved"),
         ],
     );
     let (exit, text) = folder.told(&[
@@ -2109,21 +2125,21 @@ fn a_late_history_refusal_preserves_every_destination() {
         "lid",
         "--fcstd",
         "lid.FCStd",
-        "--f3d",
-        "lid.F3D",
+        "--ipt",
+        "lid.IPT",
     ]);
     assert_eq!(exit, 1, "{text}");
     assert_has(
         &text,
         &[
             "error[cad_history_refused]",
-            "Fusion",
-            "additional pad requires stored geometry",
+            "Inventor",
+            "offset sketch plane",
             "--cad-history allow-fixed",
         ],
     );
     assert_eq!(fs::read(folder.0.join("lid.FCStd")).unwrap(), b"prior");
-    assert_eq!(fs::read(folder.0.join("lid.F3D")).unwrap(), b"saved");
+    assert_eq!(fs::read(folder.0.join("lid.IPT")).unwrap(), b"saved");
 }
 
 #[test]

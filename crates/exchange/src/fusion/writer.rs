@@ -9,6 +9,7 @@ mod build;
 mod formula;
 mod lower;
 mod model;
+mod named;
 mod readback;
 mod recipe;
 mod solve;
@@ -25,7 +26,8 @@ use feruscad_files::{
     },
 };
 use feruscad_kernel::{Placement, Solid};
-use recipe::{From, Recipe, Step};
+use formula::{Formula as Equation, Sign};
+use recipe::{Recipe, Step};
 use std::collections::BTreeSet;
 use structure::{package::Package, plain, segment::Segment};
 use thiserror::Error;
@@ -302,7 +304,7 @@ fn next_prefix(error: &eyre::Report, prefix: usize) -> usize {
         return step.prefix;
     }
     if let Some(stage) = error.downcast_ref::<build::Stage>() {
-        return (prefix.saturating_sub(1) + stage.0 + 1).max(prefix + 1);
+        return (stage.0 + 1).max(prefix + 1);
     }
     prefix + 1
 }
@@ -339,7 +341,7 @@ pub fn write_fusion(
     let model = rebuilt.model();
     let unknown = || Error::UnknownPart(key.clone());
     let planned = model.part(key).ok_or_else(unknown)?;
-    let mut losses = crate::parametric::history_losses(planned);
+    let mut losses = crate::parametric::history_losses(planned, crate::ParametricTarget::Fusion);
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(
@@ -491,8 +493,12 @@ pub fn write_fusion(
 
 impl Part<'_> {
     fn history(&self, prefix: usize, why: &str) -> Result<FusionExport> {
-        let (recipe, assumptions) = model::translate(self.model, self.plan, self.built, prefix)?;
-        let written = write::write(&recipe, self.built, prefix.saturating_sub(1))?;
+        let model::Translated {
+            recipe,
+            milestones,
+            assumptions,
+        } = model::translate(self.model, self.plan, self.built, prefix)?;
+        let written = write::write(&recipe, &milestones)?;
         let mut items = self.items(Some((&recipe, prefix)), why)?;
         items.extend(assumptions);
         for (id, size) in recipe.sizes() {
@@ -509,13 +515,13 @@ impl Part<'_> {
                 );
             }
         }
-        for (i, (step, origin)) in recipe.steps().zip(recipe.origins()).enumerate() {
+        for (i, (step, source)) in recipe.steps().zip(recipe.sources()).enumerate() {
             let item = format!("step-{}", i + 1);
             items.push(
                 evidence(
                     &item,
                     "timeline",
-                    origin.into(),
+                    source.origin.into(),
                     Outcome::Translated,
                     "resolved_step",
                 )
@@ -538,14 +544,46 @@ impl Part<'_> {
                         "through_tip_118_degrees",
                     ));
                 }
-                Step::Pocket {
-                    from: From::Top, ..
-                } => items.push(evidence(
+                Step::Extrude {
+                    start: Some(start), ..
+                }
+                | Step::Pocket {
+                    start: Some(start), ..
+                } => {
+                    let is_from_floor = matches!(
+                        start.formula(),
+                        Equation::Both(_, Sign::Minus, depth)
+                            if step.size().is_some_and(|size| **depth == Equation::Size(size))
+                    );
+                    let reason = if is_from_floor {
+                        "height_minus_blind_depth"
+                    } else {
+                        "offset_from_ground_sketch"
+                    };
+                    items.push(
+                        evidence(
+                            &item,
+                            "start",
+                            Origin::Inferred,
+                            Outcome::Translated,
+                            reason,
+                        )
+                        .detail(recipe.words(start.formula())),
+                    );
+                }
+                Step::Move { .. } => items.push(evidence(
                     &item,
-                    "start",
-                    Origin::Inferred,
+                    "motion",
+                    Origin::Generated,
                     Outcome::Translated,
-                    "height_minus_blind_depth",
+                    "fixed_body_motion",
+                )),
+                Step::Combine { .. } => items.push(evidence(
+                    &item,
+                    "tool",
+                    Origin::Generated,
+                    Outcome::Translated,
+                    "combined_with_new_body",
                 )),
                 _ => {}
             }
@@ -696,11 +734,12 @@ impl Part<'_> {
 mod tests {
     use super::*;
     use feruscad_files::parametric::{
-        CardinalAxis, FirstFeature, FirstWork, Formula, ModelParts, Parameters, ParametricModel,
-        PlannedBody, PlannedDirection, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
-        PlannedRule, PlannedSketch, StepOrigin,
+        Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, ModelParts, Operand,
+        Parameters, ParametricModel, PlannedBody, PlannedDirection, PlannedDrillHead,
+        PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule,
+        PlannedSketch, PlannedTransform, StepOrigin, Support, Work,
     };
-    use feruscad_kernel::{Direction, PlaneName, RoundOptions, cylinder, v2, v3};
+    use feruscad_kernel::{Direction, FaceName, PlaneName, RoundOptions, cylinder, v2, v3};
     use structure::kernel::{Entity, Stream, Token, name, values};
 
     fn key(name: &str) -> Key {
@@ -769,10 +808,12 @@ mod tests {
 
     fn assert_history_end_is_joined(out: &FusionExport) {
         let records = body_records(out, ".smbh");
-        assert_eq!(
-            name(records.last().unwrap()),
-            "End-of-ASM-History-Section-End-of-ASM-data"
-        );
+        let mark = "End-of-ASM-History-Section";
+        let marked = records.iter().map(|record| name(record));
+        let marked: Vec<_> = marked.filter(|own| own.starts_with(mark)).collect();
+        assert_eq!(marked.len(), 1, "{marked:?}");
+        assert_ne!(marked[0], mark);
+        assert!(name(records.last().unwrap()).ends_with("End-of-ASM-data"));
     }
 
     // the mesher of Fusion 2707.1.38 failed on curved parts whose edges named no use
@@ -886,6 +927,126 @@ mod tests {
     }
 
     #[test]
+    fn combined_and_moved_states_keep_their_record_forms() {
+        let pad = |on, height| FirstWork::Pad {
+            on,
+            sketch: rect_sketch(),
+            height: Formula::mm(height),
+            origin: StepOrigin::Authored,
+        };
+        let step = |name, work| PlannedFeature {
+            name: key(name),
+            work,
+            origin: StepOrigin::Authored,
+        };
+        let center = PlannedSketch::new(
+            vec![PlannedPoint {
+                name: key("m"),
+                near: v2(4., 3.),
+            }],
+            vec![PlannedRule::At {
+                point: key("m"),
+                x: Formula::mm(4.),
+                y: Formula::mm(3.),
+            }],
+            PlannedLoop::Circle {
+                center: key("m"),
+                radius: Formula::mm(1.),
+            },
+            vec![],
+        )
+        .unwrap();
+        let drill = Work::Pocket {
+            on: Support::Face(FaceName::feature("pad").end()),
+            sketch: center,
+            depth: Depth::Drill {
+                depth: None,
+                head: PlannedDrillHead::Countersink {
+                    radius: Formula::mm(2.),
+                    angle: Formula::degrees(90.),
+                },
+            },
+        };
+        let tool = PlannedBody {
+            name: key("tool"),
+            first: FirstFeature {
+                name: key("bar"),
+                work: pad(PlannedPlane::xy_offset(Formula::mm(4.)), 5.),
+            },
+            then: vec![step(
+                "aside",
+                Work::Move(PlannedTransform::Translate([12., 5., 0.].map(Formula::mm))),
+            )],
+        };
+        let turn = PlannedTransform::RotateAxis {
+            axis: CardinalAxis::PosX,
+            angle: Formula::degrees(35.),
+        };
+        let part = PlannedPart::single(
+            key("slab"),
+            FirstFeature {
+                name: key("pad"),
+                work: pad(PlannedPlane::xy(), 6.),
+            },
+            vec![
+                step("screw", drill),
+                step(
+                    "corner",
+                    Work::Boolean {
+                        op: Boolean::Cut,
+                        tool: Operand::Construction(Box::new(tool)),
+                    },
+                ),
+                step("placed", Work::Move(turn)),
+            ],
+        );
+        let rebuilt = ParametricModel::new(
+            key("slab_model"),
+            ModelParts {
+                parameters: Parameters::default(),
+                parts: vec![part],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .rebuild()
+        .unwrap();
+        let out = write_fusion(&rebuilt, &key("slab"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        assert_history_end_is_joined(&out);
+        let package = Package::read(&out.bytes).unwrap();
+        let [path] = package.find("Breps.BlobParts", ".smbh")[..] else {
+            panic!("expected one history");
+        };
+        let kept = body_records(&out, ".smb");
+        assert_eq!(kept.iter().filter(|own| name(own) == "body").count(), 1);
+        let stream = Stream::read(package.get(path).unwrap()).unwrap();
+        stream.check_edges_name_uses().unwrap();
+        let states = stream.states().unwrap();
+        let edges = states.iter().map(|state| {
+            let edges = state.values().filter(|entity| name(entity) == "edge");
+            edges.count()
+        });
+        // a block, its corner after the cut, the tool, a hole and a cone, from the last state back.
+        // Fusion keeps a tool that was used up in the history, and only leaves it out of the solid
+        let [slab, tool] = [12, 12];
+        let bored = slab + 2;
+        assert_eq!(
+            edges.collect::<Vec<_>>(),
+            [
+                bored + 1 + 9 + tool,
+                bored + 1 + 9 + tool,
+                bored + 1 + tool,
+                bored + 1 + tool,
+                bored + tool,
+                slab + tool,
+                slab,
+                0
+            ]
+        );
+    }
+
+    #[test]
     fn refuses_multi_body_part_without_merging() {
         let pair = PlannedPart::of_bodies(
             key("pair"),
@@ -940,7 +1101,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_mode_refuses_non_xy_datum_planes() {
+    fn strict_mode_puts_up_pads_on_other_datum_planes() {
         for plane in [
             PlannedPlane::canonical(PlaneName::Xz),
             PlannedPlane::canonical(PlaneName::Yz),
@@ -974,10 +1135,11 @@ mod tests {
             .rebuild()
             .unwrap();
             let strict = write_fusion(&rebuilt, &key("wall"), HistoryMode::Strict);
-            assert!(
-                matches!(strict, Err(Error::StrictHistoryRefused { .. })),
-                "expected strict refusal for {plane:?}, got {strict:?}"
-            );
+            let strict = strict.unwrap_or_else(|error| panic!("{plane:?}: {error}"));
+            assert_eq!(strict.editability, FusionEditability::EditableHistory);
+            let steps = strict.transfers.iter().filter(|t| t.property == "timeline");
+            let steps: Vec<_> = steps.filter_map(|t| t.consequence.as_deref()).collect();
+            assert_eq!(steps, ["Sketch", "Extrude", "Move"]);
         }
     }
 }

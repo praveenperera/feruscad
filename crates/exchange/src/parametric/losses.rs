@@ -1,6 +1,6 @@
 //! Inspect the authored plan before extrusion lowering. A failed stage must
 //! not hide later operations, secondary sections or nested tool histories.
-use super::{Origin, Transfer, omitted};
+use super::{Origin, ParametricTarget, Transfer, omitted};
 use feruscad_files::parametric::{
     Depth, FirstWork, Key, Operand, Origin as Source, PatternLayout, PatternOp,
     PlannedAdvancedOp as AdvancedOp, PlannedAdvancedShape as AdvancedShape, PlannedBody,
@@ -9,23 +9,24 @@ use feruscad_files::parametric::{
     PlannedTransform, Work,
 };
 
-pub(crate) fn history_losses(part: &PlannedPart) -> Vec<Transfer> {
+pub(crate) fn history_losses(part: &PlannedPart, target: ParametricTarget) -> Vec<Transfer> {
     let mut losses = Vec::new();
     for body in part.bodies() {
-        construction(body, &mut losses);
+        construction(body, target, &mut losses);
     }
-    wave_construction(part, &mut losses);
+    wave_construction(part, target, &mut losses);
     losses
 }
 
 // The kernel recipe types expose public views through PlannedPart.
-fn wave_construction(part: &PlannedPart, losses: &mut Vec<Transfer>) {
+fn wave_construction(part: &PlannedPart, target: ParametricTarget, losses: &mut Vec<Transfer>) {
     let Some(body) = part.wave2e_body() else {
         return;
     };
     let mut first = Feature {
         key: &body.name,
         origin: Origin::Authored,
+        target,
         losses,
     };
     let shape = &body.first;
@@ -88,6 +89,7 @@ fn wave_construction(part: &PlannedPart, losses: &mut Vec<Transfer>) {
         let mut feature = Feature {
             key,
             origin: Origin::Authored,
+            target,
             losses,
         };
         let kind = if op.as_split().is_some() {
@@ -136,11 +138,12 @@ fn wave_construction(part: &PlannedPart, losses: &mut Vec<Transfer>) {
     }
 }
 
-fn construction(body: &PlannedBody, losses: &mut Vec<Transfer>) {
+fn construction(body: &PlannedBody, target: ParametricTarget, losses: &mut Vec<Transfer>) {
     let first = &body.first;
     let mut feature = Feature {
         key: &first.name,
         origin: first.origin().into(),
+        target,
         losses,
     };
     match &first.work {
@@ -153,6 +156,7 @@ fn construction(body: &PlannedBody, losses: &mut Vec<Transfer>) {
         let mut feature = Feature {
             key: &step.name,
             origin: Source::from(step.origin).into(),
+            target,
             losses,
         };
         match &step.work {
@@ -172,7 +176,9 @@ fn construction(body: &PlannedBody, losses: &mut Vec<Transfer>) {
             Work::Move(PlannedTransform::ShapeOp(op)) => feature.operation(op),
             Work::Pocket { sketch, depth, .. } => {
                 feature.sketch(sketch);
-                if let Depth::Drill { head, .. } = depth {
+                if let Depth::Drill { head, .. } = depth
+                    && !target.keeps_drill_heads()
+                {
                     match head {
                         PlannedDrillHead::Counterbore { .. } => feature.loss("history", "counterbore", "A plain pocket cannot retain the counterbore radius and shoulder depth"),
                         PlannedDrillHead::Countersink { .. } => feature.loss("history", "countersink", "A plain pocket cannot retain the countersink radius and cone angle"),
@@ -189,6 +195,7 @@ fn construction(body: &PlannedBody, losses: &mut Vec<Transfer>) {
 struct Feature<'a> {
     key: &'a Key,
     origin: Origin,
+    target: ParametricTarget,
     losses: &'a mut Vec<Transfer>,
 }
 
@@ -215,7 +222,7 @@ impl Feature<'_> {
         match tool {
             Operand::Shape(shape) => self.shape(shape, "shape_operand"),
             Operand::Mechanical(tool) => self.mechanical(tool, "mechanical_operand"),
-            Operand::Construction(body) => construction(body, self.losses),
+            Operand::Construction(body) => construction(body, self.target, self.losses),
             Operand::Prism { sketch, .. } => self.sketch(sketch),
         }
     }
