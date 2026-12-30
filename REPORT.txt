@@ -1,0 +1,84 @@
+Fusion editable export for driven coplanar axial extrusions (gap O1)
+Branch: cloud/fusion-o1-driven-axial, on top of origin/feat/editable-fusion-shades-s6 (9b9d598)
+
+RESULT
+
+A round rod between two places that parameters turn around each other now exports in strict mode, as
+long as both ends stay in one XY, XZ or YZ plane at a constant or driven offset. All checks below are
+offline. No native Fusion has opened these files.
+
+WHAT CHANGED (crates/exchange/src/fusion/writer)
+
+- model/axial.rs (new): finds the level plane, draws the axis between its ends and a rectangle as wide
+  as the radius on its left side, and turns it by 360 degrees around the drawn line. The rectangle is
+  offset by (-dv, du) * radius / length. Every corner is placed by coordinates, so no quadrant is
+  assumed. Ends with the same formula share one size, and long equations are split as before
+- model/grow.rs: standing() tries this first. pocket() does so too, as a cut with a rod reaches the
+  writer as a pocket
+- model/turned.rs: a full `revolve` whose axis direction follows parameters turns around a drawn line.
+  Less than a full turn around such an axis stays refused
+- model.rs: the module and the list of shared places
+- structure/design.rs, build.rs and readback.rs needed no change. They already handle a Revolve
+  around any line of its sketch
+- DESIGN.md and docs/command.md: the lists of what is supported and refused. These two files were not
+  on the lane's list, so watch for merge conflicts with the sibling lanes
+
+On a driven offset the rod is a Revolve that is intersected with a larger upright cylinder, as the writer
+already does for balls and cones. The library cannot make a new body on an offset plane.
+
+STAYS REFUSED
+
+- Ends that parameters move apart along all three axes: "a plane that tilts with a parameter is
+  unsupported. The ends of the cylinder follow parameters along all three axes, so no plane that keeps
+  its direction holds both"
+- A level plane that is not one of the three principal ones, such as an upright plane at 45 degrees
+- A rod without a length. The rebuild of the model already fails there, before the writer runs. When an
+  edit in the file makes the length 0, the equations of the corners divide by 0 and have no value
+
+TESTS
+
+- tests/fusion_editable_axial.rs (6 tests) with tests/fusion_editable_axial/replay.rs. The replay decodes
+  the .f3d with F3dCodec, evaluates its equations with one other value, solves its sketches again and
+  rebuilds the part from its timeline. It does not use the writer's own recipe
+  - 8 balls and 8 links, exported once with radius 30, phase 10 and count 8. Edits: radius 24.5 and 41,
+    count 7 and 5, phase 0, 22.5, 67.5, 100, 157.5, 190, 247.5, 300 and -35 degrees
+  - a rod with both ends at z = lift: lift 0, 19 and -8, four phases, another radius and thickness
+  - refusal of two different driven heights, and of a rod without a length
+  Compared with with_parameter(...).rebuild(): volume within 0.05 %, shared volume within 0.25 %, center
+  within 0.005 mm, bounds within 0.03 mm. The rest comes from facets that start at another angle
+- model/recomputed/axial.rs (10 tests): rods in all three planes, on fixed and driven levels, joined and
+  cut, before later moves, turns and drills, with a height that is not the distance, and as first body
+
+VERIFICATION (rustc 1.100.1, clippy 0.1.100)
+
+- cargo fmt --all -- --check: passes
+- cargo test -p feruscad-exchange --all-features: 460 passed, 0 failed, 3 ignored. The ignored ones are
+  a timing test and two that need corpora which are not in the repository
+- cargo clippy ... --all-features -- -D warnings and
+  cargo clippy ... --no-default-features -- -D warnings: BOTH FAIL, only at the known
+  collapsible_match in crates/files/src/fcstd/read.rs:471 of the base branch, which this lane leaves
+  alone. The same two commands without -D warnings check everything: that is the only warning, and
+  crates/exchange has 0
+- git diff --check origin/feat/editable-fusion-shades-s6..HEAD: passes
+- To save memory, the builds ran without debug info (CARGO_PROFILE_DEV_DEBUG=0) and with 3 jobs. Debug
+  assertions and overflow checks were on
+- The tests of crates/cli, which read docs/command.md, were not run
+
+TO CHECK IN NATIVE FUSION
+
+Write the files with
+  FUSION_SAMPLES=<existing folder> cargo test -p feruscad-exchange --all-features --test fusion_editable_axial
+which gives ring.f3d (the same as turned_ring.f3d) and lifted.f3d (the same as shrunk.f3d).
+
+1. Revolve around a driven sketch line through quadrant crossings. Open ring.f3d and set `phase` to 0,
+   22.5, 67.5, 100, 157.5, 190, 247.5, 300 and -35 deg, one after the other and also straight from 10 to
+   190. At 22.5 deg and every 45 deg after it, rods are parallel to X or Y. Each time, every Revolve has
+   to compute without a warning, keep its axis and join its balls. No sketch may flip to the other side
+   of its helping point. Repeat with `radius` 24.5 and 41 mm
+2. Joining a repeated rod inside the target body. In ring.f3d, set `count` to 7, then 5, then back to 8.
+   The last links and balls then lie exactly on earlier ones. The Combine (Join) must succeed although
+   the tool adds no material, and the part must stay one body
+3. The same on an offset plane. In lifted.f3d, set `lift` to 0, 19 and -8 mm and `phase` to 110, 200 and
+   290 deg. The plane, the holding cylinder and the intersecting Revolve have to move together
+4. No length. In lifted.f3d, set `radius` to 0 mm. Fusion should reject the value or report the division
+   by zero, and must recover when the radius is 20 mm again
