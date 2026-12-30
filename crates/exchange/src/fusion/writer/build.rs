@@ -12,9 +12,7 @@ use feruscad_kernel::{
 };
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
-
-/// What counts as nothing between two sizes, in mm
-const SPECK: f64 = 1e-6;
+use super::structure::measure::SPECK;
 
 /// How far a corner may be off a face, in mm. A round face is drawn with facets, which its true
 /// places can lie beside

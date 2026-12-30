@@ -191,26 +191,6 @@ impl Parameter {
     }
 }
 
-/// Sets how named sizes are computed
-pub fn set_equations(
-    segment: &mut Segment,
-    equation: impl Fn(&str) -> Option<String>,
-) -> Result<()> {
-    let ids: Vec<u64> = segment
-        .all_of(PARAMETER)
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    for id in ids {
-        let mut parameter = Parameter::read(segment, id)?;
-        if let Some(equation) = equation(&parameter.name) {
-            parameter.equation = equation;
-            segment.get_mut(id)?.body = parameter.encode()?;
-        }
-    }
-    Ok(())
-}
-
 /// All sizes of a segment by their records
 pub fn all(segment: &Segment) -> Result<Vec<(u64, Parameter)>> {
     let ids = segment.all_of(PARAMETER).into_iter().map(|r| r.id);

@@ -33,11 +33,9 @@ use grow::{Chain, Drawn, Grown};
 use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
 
+use super::structure::measure::SPECK;
 pub(super) use grow::{Fit, Milestone};
 pub(super) use preflight::preflight;
-
-/// What counts as nothing between two sizes, in mm or degrees
-const SPECK: f64 = 1e-6;
 
 const HALF: f64 = 180.0;
 

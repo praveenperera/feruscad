@@ -1,13 +1,13 @@
 //! Compare the archive with the source stages and the lowered construction
 
 use super::{
-    formula::Kind,
     readback::bindings::{Dimensions, Makers},
     recipe::{BodyId, Recipe, Step},
     structure::{
         design::{SKETCH, named_bodies},
         item,
         kernel::Stream,
+        measure::SPECK,
         names,
         package::Package,
         parameter, plane,
@@ -29,9 +29,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
 };
-
-const CM: f64 = 10.;
-const SPECK: f64 = 1e-6;
 
 // a Boolean can leave a mesh vertex on a chord where a plane cuts a cylinder.
 // STEP restores the analytic intersection. Use the exact trims as the reference
@@ -275,15 +272,11 @@ fn sizes(recipe: &Recipe, segment: &Segment) -> Result<()> {
         let (Some((_, stored)), None) = (found.next(), found.next()) else {
             bail!("size {name} is not there exactly once");
         };
-        let (value, unit) = match size.kind() {
-            Kind::Length => (stored.value * CM, " mm"),
-            Kind::Angle => (stored.value.to_degrees(), " deg"),
-            Kind::Number => (stored.value, ""),
-        };
+        let (value, unit) = (size.kind().of_file(stored.value), size.kind().unit());
         let wanted = size.value();
         ensure!(
             (value - wanted).abs() < SPECK,
-            "{name} is {value}{unit} and not {wanted}"
+            "{name} is {value} {unit} and not {wanted}"
         );
         ensure!(
             stored.equation == recipe.equation(id),

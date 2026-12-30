@@ -13,6 +13,7 @@ pub mod forms;
 pub mod held;
 pub mod item;
 pub mod kernel;
+pub mod measure;
 pub mod names;
 pub mod package;
 pub mod parameter;

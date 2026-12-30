@@ -12,6 +12,7 @@ use feruscad_kernel::trig;
 
 use super::range::Range;
 use super::recipe::SizeId;
+use super::structure::measure::{Angle, Length};
 
 /// The least size of a divisor, in mm, degrees or ones. Fusion stops without a word at a division by
 /// what rounding leaves of 0, and every size after it keeps its old value
@@ -29,6 +30,35 @@ pub enum Kind {
     Angle,
     /// A plain number
     Number,
+}
+
+impl Kind {
+    /// The unit of the design as Fusion writes it
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Length => "mm",
+            Self::Angle => "deg",
+            Self::Number => "",
+        }
+    }
+
+    /// A value of the design in the unit that a file has for it
+    pub fn in_file(self, value: f64) -> f64 {
+        match self {
+            Self::Length => Length::mm(value).in_cm(),
+            Self::Angle => Angle::degrees(value).in_radians(),
+            Self::Number => value,
+        }
+    }
+
+    /// A value of a file in the unit of the design
+    pub fn of_file(self, value: f64) -> f64 {
+        match self {
+            Self::Length => Length::cm(value).in_mm(),
+            Self::Angle => Angle::radians(value).in_degrees(),
+            Self::Number => value,
+        }
+    }
 }
 
 /// A name that cannot be confused with a constant, operator or unit in Fusion

@@ -5,39 +5,120 @@
 
 use std::collections::BTreeSet;
 
+use feruscad_files::parametric::Key;
+
 use crate::Transfer;
 
-/// The forms that sketches keep, alone, turned around an axis, repeated on a circle or swept
-const KEPT: [&str; 28] = [
-    "computed_profile_2d",
-    "profile_loop",
-    "path",
-    "slot",
-    "regular_polygon",
-    "shape",
-    "shape_operand",
-    "cone",
-    "sphere",
-    "revolve",
-    "pattern",
-    "ring_pattern",
-    "mechanical",
-    "mechanical_operand",
-    "external_gear",
-    "internal_gear",
-    "planetary_sun",
-    "planetary_planet",
-    "planetary_ring",
-    "pressure_angle",
-    "backlash",
-    "root_clearance",
-    "tip_cut",
-    "undercut",
-    "profile_shift",
-    "gives_way",
-    "threaded_rod",
-    "thread_cutter",
-];
+/// Whether a complete history here keeps a form
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// A sketch or a step holds it, alone, turned around an axis, repeated on a circle or swept
+    Kept,
+    /// No history here has a form for it
+    Lost,
+}
+
+/// The forms by the code that the shared list of losses has for them. This is the only place that
+/// reads such a code
+macro_rules! forms {
+    ($($fate:ident { $($form:ident = $code:literal,)* })*) => {
+        /// A form that a fixed boundary does not follow
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Form { $($($form,)*)* }
+
+        impl Form {
+            #[cfg(test)]
+            const ALL: &[(Self, &str)] = &[$($((Self::$form, $code),)*)*];
+
+            fn read(code: &str) -> Option<Self> {
+                match code {
+                    $($($code => Some(Self::$form),)*)*
+                    _ => None,
+                }
+            }
+
+            fn fate(self) -> Fate {
+                match self {
+                    $($(Self::$form => Fate::$fate,)*)*
+                }
+            }
+        }
+    };
+}
+
+forms! {
+    Kept {
+        ComputedProfile2d = "computed_profile_2d",
+        ProfileLoop = "profile_loop",
+        Path = "path",
+        Slot = "slot",
+        RegularPolygon = "regular_polygon",
+        Shape = "shape",
+        ShapeOperand = "shape_operand",
+        Cone = "cone",
+        Sphere = "sphere",
+        Revolve = "revolve",
+        Pattern = "pattern",
+        RingPattern = "ring_pattern",
+        Mechanical = "mechanical",
+        MechanicalOperand = "mechanical_operand",
+        ExternalGear = "external_gear",
+        InternalGear = "internal_gear",
+        PlanetarySun = "planetary_sun",
+        PlanetaryPlanet = "planetary_planet",
+        PlanetaryRing = "planetary_ring",
+        PressureAngle = "pressure_angle",
+        Backlash = "backlash",
+        RootClearance = "root_clearance",
+        TipCut = "tip_cut",
+        Undercut = "undercut",
+        ProfileShift = "profile_shift",
+        GivesWay = "gives_way",
+        ThreadedRod = "threaded_rod",
+        ThreadCutter = "thread_cutter",
+    }
+    Lost {
+        Ellipse = "ellipse",
+        ProfileBoolean = "profile_boolean",
+        ProfileOffset = "profile_offset",
+        Spring = "spring",
+        ToothLean = "tooth_lean",
+        LinearPattern = "linear_pattern",
+        GridPattern = "grid_pattern",
+        CircularPattern = "circular_pattern",
+        Counterbore = "counterbore",
+        Countersink = "countersink",
+        Torus = "torus",
+        Pipe = "pipe",
+        Loft = "loft",
+        Hull = "hull",
+        Sweep = "sweep",
+        SweepBetween = "sweep_between",
+        BeveledExtrude = "beveled_extrude",
+        ThreadRidge = "thread_ridge",
+        ShapeOperation = "shape_operation",
+        Mirror = "mirror",
+        Resize = "resize",
+        Shell = "shell",
+        Hollow = "hollow",
+        Offset = "offset",
+        Blend = "blend",
+        ShellAround = "shell_around",
+        Thicken = "thicken",
+        Draft = "draft",
+        Stretch = "stretch",
+        MoveFaces = "move_faces",
+        PushFaces = "push_faces",
+        RoundFiltered = "round_filtered",
+        ChamferFiltered = "chamfer_filtered",
+        Concave = "concave",
+        Convex = "convex",
+        Straight = "straight",
+        Curved = "curved",
+        Along = "along",
+        At = "at",
+    }
+}
 
 /// Losses by whether a complete history avoids them
 #[derive(Clone, Debug, Default)]
@@ -49,8 +130,9 @@ pub struct Losses {
 }
 
 impl Losses {
+    /// Sorts the shared list of losses. A code that nobody listed here is a certain loss
     pub fn of(all: Vec<Transfer>) -> Self {
-        let is_kept = |loss: &Transfer| KEPT.contains(&loss.reason);
+        let is_kept = |loss: &Transfer| Form::read(loss.reason).map(Form::fate) == Some(Fate::Kept);
         // a form that is built from others is only as good as all of them
         let refused: BTreeSet<String> = all
             .iter()
@@ -63,17 +145,55 @@ impl Losses {
         Self { certain, avoided }
     }
 
-    /// The losses of an export with these transfers, which name every stored feature
-    pub fn after(self, transfers: &[Transfer]) -> Vec<Transfer> {
-        let stored: BTreeSet<&str> = transfers
-            .iter()
-            .filter(|own| own.reason == "stored_body")
-            .map(|own| own.item.as_str())
-            .collect();
+    /// The losses of an export that stores these features without their history
+    pub fn after(self, stored: &BTreeSet<&Key>) -> Vec<Transfer> {
         let Self { certain, avoided } = self;
         let happened = avoided
             .into_iter()
-            .filter(|loss| stored.contains(loss.item.as_str()));
+            .filter(|loss| stored.iter().any(|key| key.as_str() == loss.item));
         certain.into_iter().chain(happened).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fate, Form, Losses};
+    use crate::{Origin, Outcome, Transfer};
+
+    fn loss(item: &str, reason: &'static str) -> Transfer {
+        super::super::evidence(
+            item,
+            "history",
+            Origin::Authored,
+            Outcome::Unsupported,
+            reason,
+        )
+    }
+
+    #[test]
+    fn each_code_names_one_form() {
+        for &(form, code) in Form::ALL {
+            assert_eq!(Form::read(code), Some(form), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_form_that_nobody_listed_is_lost() {
+        let codes = ["revolve", "torus", "a_later_form"];
+        let all = codes.map(|code| loss(code, code)).to_vec();
+        let sorted = Losses::of(all);
+        let items = |of: &[Transfer]| of.iter().map(|own| own.item.clone()).collect::<Vec<_>>();
+        assert_eq!(items(&sorted.avoided), ["revolve"]);
+        assert_eq!(items(&sorted.certain), ["torus", "a_later_form"]);
+        assert_eq!(Form::Torus.fate(), Fate::Lost);
+    }
+
+    #[test]
+    fn a_kept_form_is_lost_with_the_feature_that_is_stored() {
+        let all = vec![loss("ring", "revolve"), loss("post", "cone")];
+        let ring = "ring".parse().unwrap();
+        let after = Losses::of(all).after(&[&ring].into_iter().collect());
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].item, "ring");
     }
 }

@@ -1498,3 +1498,95 @@ fn downward_pads_start_below_the_ground() {
         Err(feruscad_exchange::SolidworksExportError::StrictHistoryRefused { reasons,.. }) if reasons.iter().any(|r| r.outcome==Outcome::Unsupported))
     );
 }
+
+#[test]
+fn corners_of_every_angle_are_rounded_and_cut_off() {
+    let outlines = [
+        // corners of 29, 53 and 98 degrees
+        ("triangle", vec![[0., 0.], [60., 0.], [15., 20.]]),
+        ("slanted", vec![[0., 0.], [40., 0.], [60., 30.], [20., 30.]]),
+        (
+            "hexagon",
+            vec![
+                [15., 0.],
+                [45., 0.],
+                [60., 26.],
+                [45., 52.],
+                [15., 52.],
+                [0., 26.],
+            ],
+        ),
+        // the bend of an L goes in
+        (
+            "bracket",
+            vec![
+                [0., 0.],
+                [40., 0.],
+                [40., 15.],
+                [15., 15.],
+                [15., 40.],
+                [0., 40.],
+            ],
+        ),
+    ];
+    for (name, corners) in outlines {
+        let names: Vec<_> = (0..corners.len())
+            .map(|at| key(&format!("p{at}")))
+            .collect();
+        let points = names.iter().zip(&corners);
+        let sketch = PlannedSketch::new(
+            points
+                .clone()
+                .map(|(name, &[x, y])| point(name.as_str(), x, y))
+                .collect(),
+            points
+                .map(|(name, &[x, y])| PlannedRule::At {
+                    point: name.clone(),
+                    x: Formula::mm(x),
+                    y: Formula::mm(y),
+                })
+                .collect(),
+            PlannedLoop::Polygon(names),
+            Vec::new(),
+        )
+        .unwrap();
+        let count = corners.len();
+        let edges: Vec<_> = (0..count)
+            .map(|at| {
+                let walls = [at, (at + 1) % count].map(|at| face("stock").side(at, count));
+                EdgeName(walls)
+            })
+            .collect();
+        for is_round in [true, false] {
+            let model = model(
+                pad("stock", sketch.clone(), of("thick")),
+                vec![later(
+                    "finish",
+                    if is_round {
+                        Work::Round {
+                            edges: edges.clone(),
+                            radius: of("fillet"),
+                        }
+                    } else {
+                        Work::Chamfer {
+                            edges: edges.clone(),
+                            size: of("fillet"),
+                        }
+                    },
+                )],
+            );
+            for edited in [3., 1.5] {
+                let model = model
+                    .with_parameter(&key("fillet"), Formula::mm(edited))
+                    .unwrap();
+                let built = model.rebuild().unwrap();
+                let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+                save(&format!("{name}-{is_round}-{edited}"), &out);
+                assert_eq!(out.editability, EditableHistory, "{name}");
+                let topology = body(&out);
+                let faces = topology.topology().unwrap().faces().len();
+                assert_eq!(faces, 2 + 2 * count, "{name}");
+            }
+        }
+    }
+}

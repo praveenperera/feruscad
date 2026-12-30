@@ -9,6 +9,7 @@ use super::super::{
         bytes::Reader,
         design::{CONTAINER, entry_body, grouped_body},
         item,
+        measure::SPECK,
         parameter::Parameter,
         plane,
         segment::{Record, Segment},
@@ -85,13 +86,9 @@ impl<'a> Scope<'a> {
             found.name,
             found.equation
         );
-        let (unit, value) = match size.kind() {
-            Kind::Length => ("mm", found.value * 10.),
-            Kind::Angle => ("deg", found.value.to_degrees()),
-            Kind::Number => ("", found.value),
-        };
+        let (unit, value) = (size.kind().unit(), size.kind().of_file(found.value));
         ensure!(
-            found.unit == unit && (value - size.value()).abs() < super::SPECK,
+            found.unit == unit && (value - size.value()).abs() < SPECK,
             "wrong unit or value for {role} driven by {name}"
         );
         Ok(found.name)
@@ -100,15 +97,11 @@ impl<'a> Scope<'a> {
     /// Checks an amount that the step computes from sizes without a name of its own
     fn stated(&self, owner: u64, role: &str, wanted: &Stated, kind: Kind) -> Result<()> {
         let found = self.parameter(owner, role)?;
-        let (unit, value) = match kind {
-            Kind::Length => ("mm", found.value * 10.),
-            Kind::Angle => ("deg", found.value.to_degrees()),
-            Kind::Number => ("", found.value),
-        };
+        let (unit, value) = (kind.unit(), kind.of_file(found.value));
         ensure!(
             found.equation == self.recipe.words(wanted.formula())
                 && found.unit == unit
-                && (value - wanted.value()).abs() < super::SPECK,
+                && (value - wanted.value()).abs() < SPECK,
             "incorrect equation or value of {role}: {}",
             found.equation
         );
@@ -166,7 +159,7 @@ impl<'a> Scope<'a> {
         const FULL_TURN: &str = "360.0 deg";
         let turn = self.parameter(owner, role)?;
         ensure!(
-            turn.equation == FULL_TURN && (turn.value - std::f64::consts::TAU).abs() < super::SPECK,
+            turn.equation == FULL_TURN && (turn.value - std::f64::consts::TAU).abs() < SPECK,
             "the item turns by {}",
             turn.equation
         );
@@ -191,7 +184,7 @@ impl<'a> Scope<'a> {
             found.role.split('-').next() == Some("countU")
                 && found.unit.is_empty()
                 && found.equation == self.recipe.words(count.formula())
-                && (found.value - count.value()).abs() < super::SPECK,
+                && (found.value - count.value()).abs() < SPECK,
             "incorrect equation or value of the count: {}",
             found.equation
         );
@@ -264,10 +257,7 @@ impl<'a> Scope<'a> {
         let [x, y, z, origin] = [x, y, z, origin * 0.1].map(along);
         for row in 0..3 {
             for column in [x, y, z, origin] {
-                ensure!(
-                    (values.f64()? - column[row]).abs() < super::SPECK,
-                    "wrong motion"
-                );
+                ensure!((values.f64()? - column[row]).abs() < SPECK, "wrong motion");
             }
         }
         Ok(())

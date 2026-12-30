@@ -17,9 +17,7 @@ use feruscad_kernel::{Placement, trig};
 use super::formula::{Formula, Kind, NameError, ParameterName};
 use super::range::Range;
 use super::solve::solved;
-
-/// What counts as nothing, in mm or degrees
-const SPECK: f64 = 1e-6;
+use super::structure::measure::SPECK;
 
 /// The part of a size that an edit is likely to change it by
 const USUAL_EDIT: f64 = 0.25;

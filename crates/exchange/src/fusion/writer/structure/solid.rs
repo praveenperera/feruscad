@@ -9,10 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 
+use super::super::unsupported;
 use super::kernel::{
     BODY_TAG, COEDGE_EDGE, Entity, Head, NextFreeTag, Revision, Stream, TextWidth, Token, body_tag,
     name, values,
 };
+use super::measure::is_same_place;
 use super::spline::Smooth;
 
 /// The state of a file before its first step
@@ -132,7 +134,16 @@ pub enum Surface {
         is_hollow: bool,
     },
     /// Round with a radius that grows along the axis
-    Cone,
+    Cone {
+        /// Where its sides meet
+        tip: [f64; 3],
+        /// The direction of the axis from the tip into the cone
+        axis: [f64; 3],
+        /// The angle between its axis and its side, in degrees
+        degrees: f64,
+        /// Whether the material is around it
+        is_hollow: bool,
+    },
     /// A part of a ball
     Sphere {
         /// Its middle
@@ -142,40 +153,37 @@ pub enum Surface {
         /// Whether the material is around it
         is_hollow: bool,
     },
-    /// A part of a ring. Its rims and corners tell it apart
-    Torus,
+    /// A part of a ring
+    Torus {
+        /// Its middle
+        at: [f64; 3],
+        /// The direction of the axis
+        axis: [f64; 3],
+        /// How far the middle of the tube is from the axis
+        ring_radius: f64,
+        /// How thick the tube is around its middle
+        tube_radius: f64,
+        /// Whether the material is around it
+        is_hollow: bool,
+    },
     /// A smooth patch between its corners
     Spline,
     /// Anything else, by the name of its kind
     Other(String),
 }
 
-/// What counts as nothing, in cm
-const SPECK: f64 = 1e-7;
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn is_near(a: [f64; 3], b: [f64; 3]) -> bool {
-    a.iter().zip(b).all(|(a, b)| (a - b).abs() < SPECK)
-}
-
 /// An edge by the faces around it
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedEdge {
-    /// The faces beside it, counterclockwise as seen from its end
+    /// The faces beside it: the one whose border runs along the edge, then the one whose border runs
+    /// against it. Around a body these are the one before the corner and the one after it, whether
+    /// the corner sticks out or goes in
     pub sides: [FaceName; 2],
     /// The faces where it starts and ends
     pub ends: [FaceName; 2],
+    /// The three faces at its start and at its end, counterclockwise as seen from outside. Each is a
+    /// place in the list of both sides and both ends
+    pub around: [[usize; 3]; 2],
 }
 
 /// One body with its names
@@ -183,6 +191,37 @@ pub struct NamedEdge {
 pub struct Solid {
     /// The first is the head of the kernel, and references are places in this list
     entities: Vec<Entity>,
+}
+
+/// A use of an edge in the direction in which it goes around its face, with the vertices where it
+/// starts and ends. The material of the face is to its left as seen from outside
+struct Border {
+    face: usize,
+    edge: usize,
+    ends: [usize; 2],
+}
+
+/// The faces around a vertex from one of them on, counterclockwise as seen from outside
+fn ring(borders: &[Border], vertex: usize, first: usize) -> Result<Vec<usize>> {
+    let mut faces = vec![first];
+    loop {
+        let last = faces[faces.len() - 1];
+        // the border that comes to the vertex has the next face on its other side
+        let mut coming = borders.iter();
+        let coming = coming.find(|own| own.face == last && own.ends[1] == vertex);
+        let coming = coming.ok_or_eyre("a face does not reach the end of its edge")?;
+        let mut others = borders.iter();
+        let next = others.find(|own| own.edge == coming.edge && own.ends[0] == vertex);
+        let next = next.ok_or_eyre("an edge has one face")?.face;
+        if next == first {
+            return Ok(faces);
+        }
+        ensure!(
+            !faces.contains(&next),
+            "the faces around a corner do not close"
+        );
+        faces.push(next);
+    }
 }
 
 fn is_named(entity: &[Token], wanted: &str) -> bool {
@@ -456,13 +495,53 @@ impl Solid {
                 radius: radius.abs(),
                 is_hollow: is_turned != (*radius < 0.0),
             },
-            ("cone-surface", _) => Surface::Cone,
+            (
+                "cone-surface",
+                [
+                    Token::Place(at),
+                    Token::Way(axis),
+                    Token::Way(_),
+                    Token::Real(ratio),
+                    _,
+                    _,
+                    Token::Real(sine),
+                    Token::Real(cosine),
+                    Token::Real(radius),
+                    ..,
+                ],
+            ) if *ratio == 1.0 && *cosine != 0.0 => {
+                // the radius changes by this for each cm along the axis
+                let slope = sine / cosine;
+                let to_tip = -radius / slope;
+                let grows = (slope * if *radius < 0.0 { -1.0 } else { 1.0 }).signum();
+                Surface::Cone {
+                    tip: std::array::from_fn(|i| at[i] + to_tip * axis[i]),
+                    axis: axis.map(|x| grows * x),
+                    degrees: slope.abs().atan().to_degrees(),
+                    is_hollow: is_turned ^ (*radius < 0.0) ^ (*cosine < 0.0),
+                }
+            }
             ("sphere-surface", [Token::Place(at), Token::Real(radius), ..]) => Surface::Sphere {
                 at: *at,
                 radius: radius.abs(),
                 is_hollow: is_turned != (*radius < 0.0),
             },
-            ("torus-surface", _) => Surface::Torus,
+            (
+                "torus-surface",
+                [
+                    Token::Place(at),
+                    Token::Way(axis),
+                    Token::Real(ring),
+                    Token::Real(tube),
+                    ..,
+                ],
+            ) => Surface::Torus {
+                at: *at,
+                axis: *axis,
+                ring_radius: ring.abs(),
+                tube_radius: tube.abs(),
+                is_hollow: is_turned != (*tube < 0.0),
+            },
             ("spline-surface", _) => Surface::Spline,
             _ => Surface::Other(kind),
         })
@@ -613,7 +692,7 @@ impl Solid {
             let mut is_level = true;
             for at in EDGE_VERTICES {
                 let place = self.place(self.follow(edge, at)?)?;
-                is_level &= (place[2] - height).abs() < SPECK;
+                is_level &= is_same_place(&place[2..], &[height]);
             }
             if !is_level {
                 continue;
@@ -771,60 +850,95 @@ impl Solid {
     }
 
     /// The edge between two places, in cm, from the first to the second
+    ///
+    /// It has to lie between two flat faces, with one more face at each of its ends. Only the form of
+    /// such an edge is known from a reference file
     pub fn edge_between(&self, from: [f64; 3], to: [f64; 3]) -> Result<NamedEdge> {
-        let sides = self.sides()?;
-        for (&edge, beside) in &sides {
+        for edge in self.all("edge") {
             let [a, b] = EDGE_VERTICES.map(|at| self.follow(edge, at));
             let (a, b) = (a?, b?);
             let (at_a, at_b) = (self.place(a)?, self.place(b)?);
-            let ends = if is_near(at_a, from) && is_near(at_b, to) {
-                [a, b]
-            } else if is_near(at_a, to) && is_near(at_b, from) {
-                [b, a]
-            } else {
-                continue;
-            };
-            let name = |of: &Side| match of.1.as_slice() {
-                [one] => Ok(one.clone()),
-                names => bail!("a face beside the edge has {} names", names.len()),
-            };
-            let mut sides_named = [name(&beside[0])?, name(&beside[1])?];
-            let normals = [beside[0].0, beside[1].0].map(|face| match self.surface(face) {
-                Ok(Surface::Plane { normal, .. }) => Ok(normal),
-                other => bail!("the edge lies beside {other:?}"),
-            });
-            let [n, m] = normals;
-            let along = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-            // the first side is the one before the corner, counterclockwise as seen from the end
-            if dot(cross(n?, m?), along) < 0.0 {
-                sides_named.swap(0, 1);
+            if is_same_place(&at_a, &from) && is_same_place(&at_b, &to) {
+                return self.named_edge(edge, [a, b]);
             }
-            let mut end_names = Vec::new();
-            for end in ends {
-                // the face that meets the edge only in this end
-                let mut found = BTreeSet::new();
-                for (&other, pair) in &sides {
-                    let [c, d] = EDGE_VERTICES.map(|at| self.follow(other, at));
-                    if other != edge && (c? == end || d? == end) {
-                        for of in pair {
-                            found.insert(name(of)?);
-                        }
-                    }
-                }
-                found.retain(|name| !sides_named.contains(name));
-                let mut found = found.into_iter();
-                match (found.next(), found.next()) {
-                    (Some(one), None) => end_names.push(one),
-                    _ => bail!("more than three faces meet at an end of the edge"),
-                }
+            if is_same_place(&at_a, &to) && is_same_place(&at_b, &from) {
+                return self.named_edge(edge, [b, a]);
             }
-            let ends = end_names.try_into().map_err(|_| eyre::eyre!("no ends"))?;
-            return Ok(NamedEdge {
-                sides: sides_named,
-                ends,
-            });
         }
         bail!("no edge runs from {from:?} to {to:?}")
+    }
+
+    fn named_edge(&self, edge: usize, ends: [usize; 2]) -> Result<NamedEdge> {
+        let borders = self.borders()?;
+        let beside = |own: &&Border| own.edge == edge;
+        let along = |own: &Border| own.ends == ends;
+        let (up, down): (Vec<_>, Vec<_>) =
+            borders.iter().filter(beside).partition(|own| along(own));
+        let ([up], [down]) = (up.as_slice(), down.as_slice()) else {
+            bail!("an edge has {} faces", up.len() + down.len());
+        };
+        for face in [up.face, down.face] {
+            let surface = self.surface(face)?;
+            if !matches!(surface, Surface::Plane { .. }) {
+                return Err(unsupported(format!("the edge lies beside {surface:?}")));
+            }
+        }
+        let mut faces = vec![up.face, down.face];
+        let mut around = Vec::new();
+        for vertex in ends {
+            let ring = ring(&borders, vertex, down.face)?;
+            let [_, a, b] = ring[..] else {
+                return Err(unsupported(format!(
+                    "{} faces meet at an end of the edge, and only three can",
+                    ring.len()
+                )));
+            };
+            let others = [a, b].into_iter().filter(|own| *own != up.face);
+            let [end] = others.collect::<Vec<_>>()[..] else {
+                bail!("the faces beside an edge do not meet at its end");
+            };
+            faces.push(end);
+            around.push([down.face, a, b]);
+        }
+        let place = |face: usize, end: usize| {
+            // the same face can lie at both ends
+            if face == faces[2 + end] {
+                2 + end
+            } else {
+                usize::from(face != up.face)
+            }
+        };
+        let around = [0, 1].map(|end| around[end].map(|face| place(face, end)));
+        let name = |face: usize| match self.face_names(face)?.as_slice() {
+            [one] => Ok(one.clone()),
+            names => Err(unsupported(format!(
+                "a face beside the edge has {} names",
+                names.len()
+            ))),
+        };
+        Ok(NamedEdge {
+            sides: [name(faces[0])?, name(faces[1])?],
+            ends: [name(faces[2])?, name(faces[3])?],
+            around,
+        })
+    }
+
+    /// Every use of an edge in the direction in which it goes around its face
+    fn borders(&self) -> Result<Vec<Border>> {
+        let mut borders = Vec::new();
+        for face in self.all("face") {
+            for coedge in self.coedges(face)?.into_iter().flat_map(|(_, all)| all) {
+                let edge = self.follow(coedge, COEDGE_EDGE)?;
+                let [a, b] = EDGE_VERTICES.map(|at| self.follow(edge, at));
+                let ends = match values(&self.entities[coedge]).get(COEDGE_SENSE) {
+                    Some(Token::Is(false)) => [a?, b?],
+                    Some(Token::Is(true)) => [b?, a?],
+                    other => bail!("coedge {coedge} has the sense {other:?}"),
+                };
+                borders.push(Border { face, edge, ends });
+            }
+        }
+        Ok(borders)
     }
 
     /// The two faces of each edge
@@ -1260,4 +1374,36 @@ fn moved(entity: &[Token], place: impl Fn(usize) -> Result<usize>) -> Result<Ent
         other => Ok(other.clone()),
     });
     values.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Border, ring};
+
+    #[test]
+    fn the_faces_around_a_corner_come_in_their_order() {
+        // the sides of a pyramid around its tip, counterclockwise from above, with their edges to it
+        let sides = |count: usize| {
+            (0..count).flat_map(move |face| {
+                let up = Border {
+                    face,
+                    edge: (face + 1) % count,
+                    ends: [(face + 1) % count + 1, 0],
+                };
+                let down = Border {
+                    face,
+                    edge: face,
+                    ends: [0, face + 1],
+                };
+                [up, down]
+            })
+        };
+        for count in 3..6 {
+            let borders: Vec<_> = sides(count).collect();
+            let wanted: Vec<_> = (0..count).map(|own| (own + 1) % count).collect();
+            assert_eq!(ring(&borders, 0, 1).unwrap(), wanted);
+            // a side is missing
+            assert!(ring(&borders[2..], 0, 1).is_err());
+        }
+    }
 }

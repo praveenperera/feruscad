@@ -5,12 +5,10 @@ use feruscad_kernel::{Affine, Axis, Direction, Placement, Plane, V2, V3, trig, v
 
 use super::super::formula::{Extreme, Formula, Function, Kind, Sign};
 use super::super::recipe::Recipe;
+use super::super::structure::measure::SPECK;
 
 /// What counts as nothing between two directions
 pub const LEANS: f64 = 1e-9;
-
-/// What counts as nothing between two places, in mm
-const SPECK: f64 = 1e-6;
 
 /// A signed length that follows from sizes, or one that is 0 whatever they are
 #[derive(Clone, Debug, Default, PartialEq)]

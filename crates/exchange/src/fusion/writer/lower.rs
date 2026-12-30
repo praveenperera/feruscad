@@ -1,8 +1,8 @@
 //! Turns a recipe and its solid into the neutral records that the file format library writes
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
-use std::num::NonZeroI8;
 
 use cadmpeg_codec_step::StepCodec;
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodeDepth, DecodePolicy};
@@ -12,9 +12,9 @@ use cadmpeg_ir::design::construction::{
     Construction, ConstructionInput, FrameValue, InputReference, InputRole, Relation, Subject,
 };
 use cadmpeg_ir::design::container::{Container, OrderedKind, Rollback};
-use cadmpeg_ir::design::dimension::Dimension;
+use cadmpeg_ir::design::dimension::{Dimension, ParameterRef, RefTarget};
 use cadmpeg_ir::design::evaluation::{CurrentState, EvaluationStatus};
-use cadmpeg_ir::design::expr::{Expression, Neutral, Node, UnaryOp};
+use cadmpeg_ir::design::expr::{Expression, ExpressionDialect, ExpressionToken};
 use cadmpeg_ir::design::feature::{Feature, FeatureDefinition, FeatureOperation};
 use cadmpeg_ir::design::ids::{
     ContainerId, FeatureId, ParameterId, SketchConstraintId, SketchEntityId, SketchId as IrSketchId,
@@ -31,14 +31,14 @@ use cadmpeg_ir::design::parameter::{DesignParameter, ParameterDefinition, Parame
 use cadmpeg_ir::design::refs::{Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::design::selection::{Anchor, PickTarget, Picked, PrincipalEntity, Selection};
-use cadmpeg_ir::design::units::{Quantity, Unit, UnitFactor, UnitSymbol, ValueKind};
+use cadmpeg_ir::design::units::{Quantity, ValueKind};
 use cadmpeg_ir::document::CadIr;
 use cadmpeg_ir::ids::ProductDefinitionId;
 use cadmpeg_ir::math::{Point2, Point3};
 use cadmpeg_ir::report::strictness::Strictness;
-use cadmpeg_ir::scalar::{Angle, FiniteReal, NonNegativeReal, PositiveLength};
+use cadmpeg_ir::scalar::{Angle, FiniteReal, PositiveLength};
 use cadmpeg_ir::units::{FinitePoint2, FinitePoint3, UnitVector3};
-use eyre::{OptionExt, Result, bail, eyre};
+use eyre::{OptionExt, Result, bail, ensure, eyre};
 use feruscad_files::{
     PartName, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
 };
@@ -72,7 +72,7 @@ pub fn lower(
 
     let stored = recipe.sizes().filter(|(id, _)| sizes.contains(id));
     ir.design.parameters = stored
-        .map(|(id, size)| parameter(id, size, &root))
+        .map(|(id, size)| parameter(recipe, id, size, &root))
         .collect::<Result<_>>()?;
 
     let mut members = Vec::new();
@@ -439,30 +439,62 @@ fn positive(size: Size) -> Result<PositiveLength> {
     PositiveLength::new(size.mm()).ok_or_eyre("a size is not above 0")
 }
 
-fn parameter(id: SizeId, size: &NamedSize, root: &ProductDefinitionId) -> Result<DesignParameter> {
-    let (kind, symbol, value) = match size.kind() {
-        Kind::Length => (Quantity::LENGTH, Some(UnitSymbol::Mm), size.value()),
-        // an angle is written in degrees and counted in radians
-        Kind::Angle => (
-            Quantity::ANGLE,
-            Some(UnitSymbol::Deg),
-            size.value().to_radians(),
-        ),
-        Kind::Number => (Quantity::REAL, None, size.value()),
+/// Stands for the size with the next number in a text, which no name contains
+const MARK: char = '\u{E000}';
+
+/// The equation of a size with a reference for each name, in Fusion's own words
+///
+/// The library cannot say it from a neutral tree: it separates the values of `min` and `max` with a
+/// comma, which Fusion reads as a decimal sign, where Fusion has a semicolon. It keeps the words of
+/// an expression that already is one of Fusion, and only fills in the names
+fn equation(recipe: &Recipe, size: &NamedSize) -> Result<Expression> {
+    let named = RefCell::new(Vec::new());
+    let text = size.formula().text(&|id| {
+        named.borrow_mut().push(id);
+        MARK.to_string()
+    });
+    let mut parts = text.split(MARK);
+    let mut tokens: Vec<_> = parts.by_ref().take(1).map(text_token).collect();
+    let named = named.into_inner();
+    ensure!(
+        text.matches(MARK).count() == named.len(),
+        "an equation has a name that no size has"
+    );
+    for (id, after) in named.into_iter().zip(parts) {
+        ensure!(recipe.sizes().any(|(own, _)| own == id), "no such size");
+        tokens.push(ExpressionToken::Reference(ParameterRef {
+            target: RefTarget::Parameter(parameter_id(id)?),
+            through: None,
+        }));
+        tokens.push(text_token(after));
+    }
+    tokens.retain(|own| !matches!(own, ExpressionToken::Text(text) if text.is_empty()));
+    Ok(Expression::Source {
+        dialect: ExpressionDialect::Fusion,
+        tokens,
+        unplaced: Vec::new(),
+    })
+}
+
+fn text_token(text: &str) -> ExpressionToken<ParameterRef> {
+    ExpressionToken::Text(text.to_owned())
+}
+
+fn parameter(
+    recipe: &Recipe,
+    id: SizeId,
+    size: &NamedSize,
+    root: &ProductDefinitionId,
+) -> Result<DesignParameter> {
+    let kind = match size.kind() {
+        Kind::Length => Quantity::LENGTH,
+        Kind::Angle => Quantity::ANGLE,
+        Kind::Number => Quantity::REAL,
     };
-    let power = NonZeroI8::new(1).ok_or_eyre("a power of 0")?;
-    let units = symbol.map(|symbol| UnitFactor { symbol, power });
-    let number = Node::Number {
-        value: NonNegativeReal::new(size.value().abs()).ok_or_eyre("a size is negative")?,
-        unit: Unit(units.into_iter().collect()),
-    };
-    let number = if size.value() < 0. {
-        Node::Unary {
-            op: UnaryOp::Negate,
-            operand: Box::new(number),
-        }
-    } else {
-        number
+    // the library counts a length in mm and an angle in radians
+    let value = match size.kind() {
+        Kind::Angle => Kind::Angle.in_file(size.value()),
+        Kind::Length | Kind::Number => size.value(),
     };
     Ok(DesignParameter {
         id: parameter_id(id)?,
@@ -472,7 +504,7 @@ fn parameter(id: SizeId, size: &NamedSize, root: &ProductDefinitionId) -> Result
         name: NonBlankString::new(size.name().to_owned()),
         kind: Some(ValueKind::Quantity(kind)),
         unit: None,
-        definition: ParameterDefinition::Expression(Expression::Neutral(Neutral(number))),
+        definition: ParameterDefinition::Expression(equation(recipe, size)?),
         value: Some(ParameterValue::Number(finite(value)?)),
         display: None,
         tolerance: None,

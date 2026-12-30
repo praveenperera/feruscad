@@ -1504,19 +1504,39 @@ pub fn wall_curve(curve: u64, beside: &Neighbors) -> Result<Draft> {
 pub struct EdgeRecipe {
     /// The lasting number of the extrusion
     pub made_by: u64,
-    /// The sides beside the edge, counterclockwise from outside and seen against its direction
+    /// The sides beside the edge: the one before the corner, then the one after it
     pub sides: [String; 2],
     /// The ends of the extrusion where it starts and ends
     pub ends: [String; 2],
+    /// The three parts at its start and at its end, counterclockwise from outside. Each is a place in
+    /// the list of both sides and both ends
+    pub around: [[usize; 3]; 2],
 }
 
-/// How the parts of an edge between two sides lie around it. The numbers are places in the list of
-/// parts, and what the others stand for is not known. The reference file has the same row for its
-/// edge between two sides
-const EDGE_ORDER: [i32; 29] = [
-    -1, -1, 2, 0, -1, 1, -1, 2, -1, 3, 1, -1, 0, -1, 2, -1, 0, 0, -1, 3, 1, -1, 3, -1, 0, -1, 0, 0,
-    -1,
-];
+/// How the parts of an edge lie around its ends, in the form of the reference file
+///
+/// First come the two sides, each with its place and -1. Then the number of ends, and for each end how
+/// many parts meet there, their places with -1 behind each, and two zeros that count what an end of
+/// three parts does not have. No reference shows an end with more parts
+fn edge_order(around: &[[usize; 3]; 2]) -> Result<Vec<i32>> {
+    let count = |of: usize| i32::try_from(of);
+    let mut out = vec![-1, -1, 2, 0, -1, 1, -1, count(around.len())?, -1];
+    for parts in around {
+        ensure!(
+            parts.iter().all(|&own| own < 4)
+                && parts[0] != parts[1]
+                && parts[1] != parts[2]
+                && parts[2] != parts[0],
+            "the parts {parts:?} do not meet at the end of an edge"
+        );
+        out.push(count(parts.len())?);
+        for &part in parts {
+            out.extend([count(part)?, -1]);
+        }
+        out.extend([0, 0, -1]);
+    }
+    Ok(out)
+}
 
 /// The record of an [`EdgeRecipe`]
 pub fn edge_recipe(edge: &EdgeRecipe) -> Result<Draft> {
@@ -1527,7 +1547,7 @@ pub fn edge_recipe(edge: &EdgeRecipe) -> Result<Draft> {
         out.u32(1).ascii(token)?.u32(0).u32(1).u64(edge.made_by);
     }
     out.u32(0).ascii("edge_recipe_data")?;
-    for value in EDGE_ORDER {
+    for value in edge_order(&edge.around)? {
         out.u32(value.cast_unsigned());
     }
     Ok(draft)
@@ -1577,4 +1597,21 @@ pub fn edge_track(from: [f64; 3], along: [f64; 3]) -> Draft {
     }
     out.zeros(3).raw(&[1, 0]);
     draft
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edge_order;
+
+    #[test]
+    fn the_order_of_an_edge_between_two_sides_is_that_of_the_reference_file() {
+        let reference = [
+            -1, -1, 2, 0, -1, 1, -1, 2, -1, 3, 1, -1, 0, -1, 2, -1, 0, 0, -1, 3, 1, -1, 3, -1, 0,
+            -1, 0, 0, -1,
+        ];
+        assert_eq!(edge_order(&[[1, 0, 2], [1, 3, 0]]).unwrap(), reference);
+        for wrong in [[1, 0, 1], [1, 0, 4]] {
+            assert!(edge_order(&[wrong, [1, 3, 0]]).is_err());
+        }
+    }
 }

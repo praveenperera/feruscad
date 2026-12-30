@@ -7,16 +7,11 @@ use std::collections::HashMap;
 
 use eyre::{Result, bail, ensure, eyre};
 use feruscad_kernel::{
-    Face, FaceName as Part, FaceSpot, Solid as Shape, Surface as Skin, Topology, v3,
+    Face, FaceName as Part, FaceSpot, Solid as Shape, Surface as Skin, Topology, trig, v3,
 };
 
+use super::structure::measure::{Angle, CM, FLUSH};
 use super::structure::solid::{FaceName, FaceNames, Solid, Surface};
-
-/// How many mm a cm has
-const CM: f64 = 10.0;
-
-/// What counts as nothing between two surfaces, in mm or as a sine
-const SPECK: f64 = 1e-5;
 
 /// How far a corner may be off a round face, in mm. The engine draws such a face with facets
 const MEET: f64 = 0.03;
@@ -259,8 +254,8 @@ fn is_on(surface: &Surface, skin: Skin) -> bool {
     match (surface, skin) {
         (Surface::Plane { at, normal }, Skin::Flat { through, outward }) => {
             let outward = outward.vector();
-            (vector(*normal) - outward).len() < SPECK
-                && (vector(*at) * CM - through).dot(outward).abs() < SPECK
+            (vector(*normal) - outward).len() < FLUSH
+                && (vector(*at) * CM - through).dot(outward).abs() < FLUSH
         }
         (
             Surface::Cylinder {
@@ -276,15 +271,54 @@ fn is_on(surface: &Surface, skin: Skin) -> bool {
             },
         ) => {
             let way = own.direction.vector();
-            vector(*axis).cross(way).len() < SPECK
-                && (vector(*at) * CM - own.through).cross(way).len() < SPECK
-                && (radius * CM - wide).abs() < SPECK
+            vector(*axis).cross(way).len() < FLUSH
+                && (vector(*at) * CM - own.through).cross(way).len() < FLUSH
+                && (radius * CM - wide).abs() < FLUSH
                 && *is_hollow == hollow
         }
-        // the corners tell these apart, as they lie on the rims
-        (Surface::Cone, Skin::Cone { .. })
-        | (Surface::Torus, Skin::Torus { .. })
-        | (Surface::Spline, Skin::Free) => true,
+        (
+            Surface::Cone {
+                tip,
+                axis,
+                degrees,
+                is_hollow,
+            },
+            Skin::Cone {
+                axis: own,
+                degrees: lean,
+                hollow,
+            },
+        ) => {
+            // a tip lies far away from a cone that hardly leans, and moves as much farther
+            let (sine, _) = trig::sin_cos(lean.to_radians());
+            (vector(*axis) - own.direction.vector()).len() < FLUSH
+                && (vector(*tip) * CM - own.through).len() * sine < FLUSH
+                && (Angle::degrees(*degrees).in_radians() - lean.to_radians()).abs() < FLUSH
+                && *is_hollow == hollow
+        }
+        (
+            Surface::Torus {
+                at,
+                axis,
+                ring_radius,
+                tube_radius,
+                is_hollow,
+            },
+            Skin::Torus {
+                axis: own,
+                ring_radius: ring,
+                tube_radius: tube,
+                hollow,
+            },
+        ) => {
+            vector(*axis).cross(own.direction.vector()).len() < FLUSH
+                && (vector(*at) * CM - own.through).len() < FLUSH
+                && (ring_radius * CM - ring).abs() < FLUSH
+                && (tube_radius * CM - tube).abs() < FLUSH
+                && *is_hollow == hollow
+        }
+        // neither side has a formula. The corners tell these apart
+        (Surface::Spline, Skin::Free) => true,
         (
             Surface::Sphere {
                 at,
@@ -297,10 +331,88 @@ fn is_on(surface: &Surface, skin: Skin) -> bool {
                 hollow,
             },
         ) => {
-            (vector(*at) * CM - center).len() < SPECK
-                && (radius * CM - wide).abs() < SPECK
+            (vector(*at) * CM - center).len() < FLUSH
+                && (radius * CM - wide).abs() < FLUSH
                 && *is_hollow == hollow
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        archive, lower,
+        structure::{kernel::Stream, package::Package},
+    };
+    use super::*;
+    use feruscad_kernel::{
+        Affine, Axis, Direction, RingOptions, RoundOptions, Solid as Shape, cone, cylinder, torus,
+    };
+
+    /// The surfaces of a body in a file
+    fn stored(shape: &Shape) -> Result<Vec<Surface>> {
+        let ir = lower::bodies_of(std::slice::from_ref(shape))?;
+        let package = Package::read(&archive::library_file(&ir)?.0)?;
+        let [path] = package.find("Breps.BlobParts", ".smbh")[..] else {
+            bail!("one solid has one stream");
+        };
+        let solid = Solid::named(&Stream::read(package.get(path)?)?)?.remove(0);
+        Ok(solid.faces()?.into_iter().map(|(_, own)| own).collect())
+    }
+
+    /// Whether all round faces of one body are on those of the other
+    fn is_like(shape: &Shape, other: &Shape) -> Result<bool> {
+        let topology = other.topology()?;
+        let skins: Vec<_> = topology.faces().iter().map(Face::surface).collect();
+        let surfaces = stored(shape)?;
+        let mut round = surfaces
+            .iter()
+            .filter(|own| matches!(own, Surface::Cone { .. } | Surface::Torus { .. }))
+            .peekable();
+        ensure!(round.peek().is_some(), "no round face in {surfaces:?}");
+        Ok(round.all(|own| skins.iter().any(|skin| is_on(own, skin.clone()))))
+    }
+
+    #[test]
+    fn a_cone_or_ring_is_told_from_another_one() -> Result<()> {
+        let options = RoundOptions::default;
+        let cone = |low, high| cone(low, high, 10.0, options()).unwrap();
+        let ring = |far, wide| torus(far, wide, RingOptions::default()).unwrap();
+        let moved = |own: &Shape, x, z| own.moved(Affine::shift(v3(x, 0.0, z))).unwrap();
+        let block = cylinder(30.0, 5.0, options()).unwrap();
+        let (narrow, tube) = (cone(8.0, 4.0), ring(12.0, 3.0));
+        let across = Axis {
+            through: v3(0.0, 0.0, 0.0),
+            direction: Direction::X,
+        };
+        let over = Affine::turn(180.0, across);
+        for own in [
+            narrow.clone(),
+            cone(4.0, 8.0),
+            cone(8.0, 0.0),
+            narrow.moved(over)?,
+            tube.clone(),
+            // the material lies around these
+            block.cut(&narrow)?,
+            block.cut(&tube)?,
+        ] {
+            assert!(is_like(&own, &own)?);
+        }
+        for (own, other) in [
+            (&narrow, cone(8.0, 4.01)),
+            (&narrow, cone(4.0, 8.0)),
+            (&narrow, moved(&narrow, 0.01, 0.0)),
+            (&narrow, moved(&narrow, 0.0, 0.01)),
+            (&narrow, block.cut(&narrow)?),
+            (&tube, ring(12.01, 3.0)),
+            (&tube, ring(12.0, 3.01)),
+            (&tube, moved(&tube, 0.01, 0.0)),
+            (&tube, moved(&tube, 0.0, 0.01)),
+            (&tube, block.cut(&tube)?),
+        ] {
+            assert!(!is_like(own, &other)?);
+        }
+        Ok(())
     }
 }

@@ -413,6 +413,8 @@ fn write_part(
         Ok(()) => (1, part.history(0, "")),
         Err((prefix, why)) => (prefix, Err(why)),
     };
+    // everything before this stage is a stored body
+    let mut stored = 0;
     let (mut out, recipe) = match attempt {
         Ok((out, recipe)) => (out, Some(recipe)),
         Err(error) => {
@@ -479,6 +481,7 @@ fn write_part(
                     }
                 }
             }
+            stored = prefix.min(part.built.stage_count());
             let (mut out, recipe) = if let Some((out, recipe)) = replay {
                 (out, Some(recipe))
             } else {
@@ -494,7 +497,7 @@ fn write_part(
             (out, recipe)
         }
     };
-    let losses = losses.after(&out.transfers);
+    let losses = losses.after(&part.stored(stored));
     out.transfers.extend(losses);
     Ok((out, recipe))
 }
@@ -624,6 +627,13 @@ impl Part<'_> {
         let bodies = std::slice::from_ref(&body);
         let out = finish(written, bodies, Some(&recipe), level, items)?;
         Ok((out, recipe))
+    }
+
+    /// The features that come before a stage
+    fn stored(&self, stage: usize) -> BTreeSet<&Key> {
+        let members = self.plan.members().into_iter();
+        let before = members.filter(|member| member.stage < stage);
+        before.map(|member| member.name).collect()
     }
 
     fn items(&self, history: Option<(&Recipe, usize)>, why: &str) -> Result<Vec<Transfer>, Error> {

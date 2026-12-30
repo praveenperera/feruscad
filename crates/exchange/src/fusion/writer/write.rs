@@ -11,9 +11,10 @@ use super::structure::design::{
 };
 use super::structure::item::{self, EdgeRecipe, Joining};
 use super::structure::kernel::{Head, Stream};
+use super::structure::measure::{CM, SPECK, is_same_place};
 use super::structure::names;
 use super::structure::package::Package;
-use super::structure::parameter::{self, Unit, set_equations};
+use super::structure::parameter::{self, Unit};
 use super::structure::segment::Segment;
 use super::structure::solid::{FaceName, Solid, history};
 use super::structure::{assets, plain, plane};
@@ -31,12 +32,6 @@ use super::recipe::{
     BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch, SketchId, Stated, Step,
 };
 use super::verify::Likeness;
-
-/// How many mm a cm has
-const CM: f64 = 10.0;
-
-/// What counts as nothing, in cm
-const SPECK: f64 = 1e-7;
 
 /// How far a corner of a face may be off, in cm. The engine places corners between faces, so they
 /// are less exact than the faces
@@ -154,13 +149,6 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
     let (path, mut segment) = Segment::of(&package, "Design")?;
     repair(&mut segment)?;
     names::free_reserved(&mut segment, &passed_names, recipe.taken())?;
-    let equation = |name: &str| {
-        recipe
-            .find(name)
-            .filter(|id| sizes.contains(id))
-            .map(|id| recipe.equation(id))
-    };
-    set_equations(&mut segment, equation)?;
     let levels = split.base.iter().filter_map(|step| match step {
         Step::Plane { level, .. } => Some(recipe.words(level.formula())),
         _ => None,
@@ -180,13 +168,15 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
     finished(package, losses)
 }
 
-/// Writes a design that has sizes and no step
+/// Writes the host of an assembly: a design that has all sizes and nothing of its own to show
+///
+/// The library writes a design in this form only when it has a body. So there is a disk, and one more
+/// size `disk_…` for its radius, which the assembly leaves out together with its steps
 pub(super) fn sizes_alone(recipe: &Recipe) -> Result<Written> {
-    // the library writes a design in this form only when it has a body
     let mut disk = recipe.clone();
     let names = (0..).map(|number| format!("disk_{number}"));
     let mut names = names.filter(|name| !disk.taken().contains(name));
-    let name = names.next().unwrap_or_default();
+    let name = names.next().ok_or_eyre("every name is taken")?;
     drop(names);
     let radius = disk.add_size(&name, Formula::amount(CM, Kind::Length)?)?;
     let mut sketch = Sketch::default();
@@ -362,7 +352,7 @@ impl<'a> Work<'a> {
 
     /// A length with its name for the first step that uses it, and as a formula for the others
     fn size(&mut self, id: SizeId) -> Result<parameter::Formula> {
-        let value = self.recipe.length(id)?.mm() / CM;
+        let value = Kind::Length.in_file(self.recipe.length(id)?.mm());
         let name = self.recipe.named(id).name().to_owned();
         let is_owner = self.own.contains(&id) && self.stored.insert(id);
         let (name, equation) = if is_owner {
@@ -479,7 +469,7 @@ impl<'a> Work<'a> {
                 let tip = parameter::Formula {
                     name: None,
                     equation: format!("{TIP} deg"),
-                    value: TIP.to_radians(),
+                    value: Kind::Angle.in_file(TIP),
                     unit: Unit::Angle,
                 };
                 let drill = Drill {
@@ -603,8 +593,7 @@ impl<'a> Work<'a> {
 
     fn point(&self, sketch: SketchId, drawn: &Drawn, point: PointId) -> Result<u64> {
         let place = self.recipe.sketch_of(sketch).place(point).map(|mm| mm / CM);
-        let is_there =
-            |p: &&super::structure::design::Point| is_near([p.at[0], p.at[1]], place, SPECK);
+        let is_there = |p: &&super::structure::design::Point| is_same_place(&p.at[..2], &place);
         let found: Vec<_> = drawn.points.iter().filter(is_there).collect();
         match found.as_slice() {
             [one] => Ok(one.tag),
@@ -626,12 +615,14 @@ impl<'a> Work<'a> {
             let corner = Corner::of(self.recipe, body, corner)?;
             let [from, to] = corner.edge().map(cm);
             let edge = block.edge_between(from, to)?;
+            let around = edge.around;
             let ([a, b], [start, end]) = (edge.sides, edge.ends);
             Ok(Picked {
                 recipe: EdgeRecipe {
                     made_by: identity,
                     sides: [token(a)?, token(b)?],
                     ends: [token(start)?, token(end)?],
+                    around,
                 },
                 from,
                 along: [to[0] - from[0], to[1] - from[1], to[2] - from[2]],
@@ -661,7 +652,7 @@ impl<'a> Work<'a> {
         let shapes = self.built.states().last().ok_or_eyre("no body is left")?;
         for (body, _) in left {
             let (before, now) = (self.ground[body].bounds(), shapes[body].bounds());
-            let is_same = |a: V3, b: V3| (a - b).len() < SPECK * CM;
+            let is_same = |a: V3, b: V3| (a - b).len() < SPECK;
             if !is_same(before.low, now.low) || !is_same(before.high, now.high) {
                 let room = [now.low, now.high].map(cm);
                 self.design.fit(self.bodies[body].index, room)?;
@@ -695,15 +686,15 @@ pub(super) fn joining(op: Boolean) -> Joining {
 
 /// An amount of a step without a name of its own
 pub(super) fn stated(recipe: &Recipe, amount: &Stated, kind: Kind) -> parameter::Formula {
-    let (value, unit) = match kind {
-        Kind::Length => (amount.value() / CM, Unit::Length),
-        Kind::Angle => (amount.value().to_radians(), Unit::Angle),
-        Kind::Number => (amount.value(), Unit::Number),
+    let unit = match kind {
+        Kind::Length => Unit::Length,
+        Kind::Angle => Unit::Angle,
+        Kind::Number => Unit::Number,
     };
     parameter::Formula {
         name: None,
         equation: recipe.words(amount.formula()),
-        value,
+        value: kind.in_file(amount.value()),
         unit,
     }
 }
@@ -732,10 +723,6 @@ fn stream_of(shape: &Shape) -> Result<Stream> {
     Stream::read(package.get(one(&package, ".smbh")?)?)
 }
 
-fn is_near(a: [f64; 2], b: [f64; 2], speck: f64) -> bool {
-    (0..2).all(|i| (a[i] - b[i]).abs() < speck)
-}
-
 /// The kind of a step in the words of the timeline
 pub fn kind(step: &Step) -> &'static str {
     match step {
@@ -757,7 +744,7 @@ pub fn kind(step: &Step) -> &'static str {
 mod tests {
     use super::super::{
         formula::Formula,
-        recipe::{Along, Part, Rule, Sketch},
+        recipe::{Along, Curve, Part, Rule, Sketch},
         structure::kernel::{Entity, Token, name, values},
     };
     use super::*;
@@ -782,6 +769,88 @@ mod tests {
         let base = recipe.sketch(base)?;
         recipe.extrude(base, None, height)?;
         Ok(recipe)
+    }
+
+    fn pad(corners: &[[f64; 2]]) -> Result<Recipe> {
+        let mut recipe = Recipe::default();
+        let height = recipe.add_size("high", Formula::amount(6., Kind::Length)?)?;
+        let mut base = Sketch::default();
+        let points: Vec<_> = corners.iter().map(|&[x, y]| base.point(x, y)).collect();
+        for (place, &start) in points.iter().enumerate() {
+            let end = points[(place + 1) % points.len()];
+            base.curve(Curve::Line { start, end });
+            let at = Part::Point(start);
+            for (mm, along, level) in [
+                (corners[place][0], Along::X, Rule::Plumb(Part::Origin, at)),
+                (corners[place][1], Along::Y, Rule::Level(Part::Origin, at)),
+            ] {
+                let away = Formula::amount(mm, Kind::Length)?;
+                base.rules([if mm == 0. {
+                    level
+                } else {
+                    let away = recipe.add_size(&format!("at{place}{along:?}"), away)?;
+                    Rule::Distance(Part::Origin, at, along, away)
+                }]);
+            }
+        }
+        let base = recipe.sketch(base)?;
+        recipe.extrude(base, None, height)?;
+        Ok(recipe)
+    }
+
+    #[test]
+    fn upright_edges_have_the_order_of_the_reference_at_every_angle() -> Result<()> {
+        for corners in [
+            vec![[0., 0.], [30., 0.], [4., 20.]],
+            vec![[0., 0.], [30., 0.], [44., 20.], [14., 20.]],
+            vec![
+                [10., 0.],
+                [30., 0.],
+                [40., 17.],
+                [30., 34.],
+                [10., 34.],
+                [0., 17.],
+            ],
+            // the bend of an L goes in
+            vec![
+                [0., 0.],
+                [40., 0.],
+                [40., 15.],
+                [15., 15.],
+                [15., 40.],
+                [0., 40.],
+            ],
+        ] {
+            let recipe = pad(&corners)?;
+            let built = states(&recipe, Tolerance::STANDARD)?;
+            let ground = on_ground(&recipe, &built)?;
+            let split = Split::of(&recipe);
+            let sizes = recipe.sizes().map(|(id, _)| id).collect();
+            let ir = lower(&recipe, &split.base, &sizes, &ground)?;
+            let package = Package::read(&archive::library_file(&ir)?.0)?;
+            let stream = Stream::read(package.get(one(&package, ".smbh")?)?)?;
+            let solid = Solid::named(&stream)?.remove(0);
+            let count = corners.len();
+            for (place, [x, y]) in corners.iter().map(|at| at.map(|mm| mm / CM)).enumerate() {
+                let edge = solid.edge_between([x, y, 0.], [x, y, 0.6])?;
+                assert_eq!(edge.around, [[1, 0, 2], [1, 3, 0]], "corner {place}");
+                // the walls follow each other in the order of the lines that they stand on
+                let wall = |own: &FaceName| -> usize {
+                    format!("{own:?}")
+                        .split('"')
+                        .nth(1)
+                        .and_then(|own| own.parse().ok())
+                        .unwrap()
+                };
+                let [before, after] = edge.sides.each_ref().map(wall);
+                assert_eq!((before + 1 - after) % count, 0, "corner {place}");
+                // the same edge the other way round
+                let back = solid.edge_between([x, y, 0.6], [x, y, 0.])?;
+                assert_eq!(back.sides, [edge.sides[1].clone(), edge.sides[0].clone()]);
+                assert_eq!(back.around, [[1, 0, 2], [1, 3, 0]]);
+            }
+        }
+        Ok(())
     }
 
     /// Stores the first straight edge as a spline between the same ends that runs from 0 to 1, the
