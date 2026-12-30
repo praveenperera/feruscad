@@ -172,6 +172,13 @@ impl DrawingRecipe {
         std::iter::once(&self.outer).chain(&self.holes)
     }
 
+    /// Letters where the font put them
+    pub fn is_plain_text(&self) -> bool {
+        self.holes.is_empty()
+            && matches!(*self.outer.outline, Outline::Text(..))
+            && self.outer.shift == Point2::ORIGIN.into()
+    }
+
     pub fn tag(&self) -> ScopeTag {
         ScopeTag::all(self.loops().map(LoopRecipe::tag))
     }
@@ -272,8 +279,11 @@ impl Drop for RecipeNode {
                     }
                     Some(base)
                 }
-                SolidRecipe::Edit { base, .. }
-                | SolidRecipe::Pattern { base, .. }
+                SolidRecipe::Edit { base, edit } => {
+                    pending.extend(edit.into_source());
+                    Some(base)
+                }
+                SolidRecipe::Pattern { base, .. }
                 | SolidRecipe::ShapeOp { base, .. }
                 | SolidRecipe::Shift { base, .. }
                 | SolidRecipe::Turn { base, .. }

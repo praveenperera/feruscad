@@ -194,6 +194,9 @@ impl Plan<'_> {
                     }
                     pending.extend(tools.iter().map(|t| (&**t, depth + 1)));
                 }
+                Recipe::Edit { base, edit } => {
+                    pending.extend(edit.other_solid(base).map(|own| (&**own, depth + 1)));
+                }
                 Recipe::Unsupported {
                     kind: OperationKind::Move,
                     triangles,
@@ -928,5 +931,7 @@ fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
 
 #[path = "joinery.rs"]
 pub(crate) mod joinery;
+#[path = "surface_detail.rs"]
+pub(crate) mod surface_detail;
 #[path = "wave.rs"]
 pub(crate) mod wave;

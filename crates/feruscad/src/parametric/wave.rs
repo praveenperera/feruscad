@@ -60,6 +60,7 @@ pub(crate) enum Edit {
         OperationKind,
         Option<Length>,
     ),
+    Detail(Box<surface_detail::DetailRecipe>),
 }
 
 impl Solid {
@@ -121,6 +122,7 @@ impl Edit {
             Self::FilletEach(rounds) => ScopeTag::all(rounds.iter().map(|(e, _)| tag(e))),
             Self::Varying(e, _) | Self::Uneven(e, ..) => tag(e),
             Self::Letters(d, ..) => d.tag(),
+            Self::Detail(detail) => detail.tag(),
             Self::Split(p, _) | Self::ReliefCut(p, _) => {
                 p.height.as_ref().map_or(ScopeTag::Literal, Dim::tag)
             }
@@ -196,7 +198,7 @@ impl Plan<'_> {
                     root = base;
                 }
                 Recipe::Edit { base, edit } => {
-                    edits.push((label.take(), edit.as_ref()));
+                    edits.push((label.take(), base, edit.as_ref()));
                     root = base;
                 }
                 _ => break,
@@ -327,8 +329,16 @@ impl Plan<'_> {
             P::stock(self.operand(root, &name)?)
         };
         let mut then = Vec::new();
-        for (label, edit) in edits.into_iter().rev() {
+        let mut earlier = vec![first_name.clone()];
+        for (label, base, edit) in edits.into_iter().rev() {
             let key = self.step(label, names)?;
+            if let Edit::Detail(detail) = edit {
+                let detail = self.surface_detail(detail, base, &earlier, &name)?;
+                then.push((key.clone(), P::detail(Box::new(detail))));
+                earlier.push(key);
+                continue;
+            }
+            earlier.push(key.clone());
             let sizes = &mut *self.sizes;
             let face = |origin: &FaceOrigin| match origin {
                 FaceOrigin::Named(f) => names.face(f),
@@ -337,6 +347,7 @@ impl Plan<'_> {
                 )),
             };
             let op = match edit {
+                Edit::Detail(_) => unreachable!("lowered above"),
                 Edit::AnyShell(f, t, c) => P::any_shell(vec![face(f)?], mm(*t), c.map(mm)),
                 Edit::AnyShellAround(f, t, c) => {
                     P::any_shell_around(vec![face(f)?], mm(*t), c.map(mm))

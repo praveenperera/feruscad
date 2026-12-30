@@ -319,18 +319,6 @@ impl Draft {
         for body in &bodies {
             let recipe = body.solid().recipe();
             match lower::body(recipe, key_of(body.name())?, &mut self.sizes) {
-                Ok(own) if !is_only && own.part.wave2e_body().is_some() => {
-                    self.sizes = before;
-                    self.lose(
-                        About::Model,
-                        IntentKind::Features,
-                        format!(
-                            "{}: this construction requires a single-body part",
-                            told(body)
-                        ),
-                    );
-                    return Ok(());
-                }
                 Ok(own) => lowered.push(own),
                 Err(Error::Unrepresentable { reason, .. }) => {
                     // without one of its bodies it would be another part
@@ -341,6 +329,19 @@ impl Draft {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        // classic features and kernel recipes do not mix in one part
+        let is_recipe = |own: &Lowered| own.part.wave2e_body().is_some();
+        let recipes = lowered.iter().filter(|own| is_recipe(own)).count();
+        if recipes != 0 && recipes != lowered.len() {
+            let mixed = lowered.iter().position(is_recipe).map(|n| told(&bodies[n]));
+            let why = format!(
+                "{}: this construction requires a single-body part, or others of its kind beside it",
+                mixed.unwrap_or_default()
+            );
+            self.sizes = before;
+            self.lose(About::Model, IntentKind::Features, why);
+            return Ok(());
         }
         let about = |own: &Lowered| About::Body {
             part: name.clone(),
@@ -369,6 +370,15 @@ impl Draft {
         let (mut planned, faces) = if is_only {
             let own = lowered.pop().unwrap();
             (own.part, vec![own.faces])
+        } else if recipes != 0 {
+            let (planned, faces) = lowered
+                .into_iter()
+                .filter_map(|own| {
+                    let body = own.part.wave2e_body()?.clone();
+                    Some(((own.name, body), own.faces))
+                })
+                .unzip();
+            (PlannedPart::from_recipes(name.clone(), planned)?, faces)
         } else {
             let (planned, faces) = lowered
                 .into_iter()

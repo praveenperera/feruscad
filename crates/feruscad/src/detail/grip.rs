@@ -8,6 +8,7 @@ use super::fault::Step;
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::operation::Transform;
+use crate::parametric::{DetailPlace, DetailWork};
 use crate::solid::Solid;
 
 /// How the grooves of a grip run, as seen from outside with the skin upright
@@ -183,7 +184,8 @@ impl Solid {
                 .on(self, [])
                 .with(on)
                 .with(&grip)
-                .finish(made.solid),
+                .finish(made.solid)
+                .detailed(self, DetailPlace::on(on, self), DetailWork::Grip(grip)),
             grooves: made.grooves,
             pitch: Length::mm(made.pitch),
             narrowest_pitch: Length::mm(made.narrowest_pitch),
