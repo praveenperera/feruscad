@@ -1566,7 +1566,7 @@ fn slack_of(own: Worked, most: Worked) -> f64 {
     measured.max(ROUNDED * own.largest.max(most.largest))
 }
 
-fn is_allowed(own: f64, limit: Limit, most: f64, slack: f64) -> bool {
+pub(super) fn is_allowed(own: f64, limit: Limit, most: f64, slack: f64) -> bool {
     match limit {
         Limit::AtLeast => own >= most - slack,
         Limit::AtMost => own <= most + slack,

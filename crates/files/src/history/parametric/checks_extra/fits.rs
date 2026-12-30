@@ -1,0 +1,275 @@
+//! Parts that hold each other, how far one goes, and what it weighs
+
+use feruscad_kernel::{
+    self as k, Affine, BallOver, PressedCorners, REACH, ShapeErrorKind, Solid, v3,
+};
+use feruscad_units::Dimension;
+
+use super::super::fits::{GAP_WITHIN, TOUCH, tidy};
+use super::super::{Formula, Key, Rebuilt, Travel};
+use super::{HeldFit, PlayLimit, text};
+
+/// The densest known material has about 22.6 g/cm³, and the SDK refuses more than 100 g/cm³
+const MOST_DENSITY: f64 = 1e-7;
+
+/// How two parts sit in relation to each other
+enum Relation {
+    /// This far apart, or 0 if they only touch
+    Apart(f64),
+    Share(Box<Solid>),
+}
+
+/// A shape that holds more than this frees no part after a move of [`TOUCH`]
+fn is_deep(shared: &Solid) -> bool {
+    shared.volume() > TOUCH * shared.area() / 2.
+}
+
+impl Relation {
+    fn of(a: &Solid, b: &Solid) -> Result<Self, String> {
+        if let Some(gap) = a.gap_to(b).map_err(text)? {
+            return Ok(Self::Apart(tidy(gap)));
+        }
+        let shared = a.intersect(b);
+        if let Ok(own) = &shared
+            && is_deep(own)
+        {
+            return Ok(Self::Share(Box::new(own.clone())));
+        }
+        if let Err(e) = &shared
+            && e.is_over_budget()
+        {
+            return Err(e.to_string());
+        }
+        for z in [1., -1., 0.] {
+            for x in [0., 1., -1.] {
+                for y in [0., 1., -1.] {
+                    let way = v3(x, y, z);
+                    if way.len() == 0. {
+                        continue;
+                    }
+                    k::check_budget().map_err(text)?;
+                    let aside = b.moved(Affine::shift(way.unit() * TOUCH)).map_err(text)?;
+                    if a.gap_to(&aside).map_err(text)?.is_some() {
+                        return Ok(Self::Apart(0.));
+                    }
+                }
+            }
+        }
+        match shared {
+            Ok(own) => Ok(Self::Share(Box::new(own))),
+            Err(e) if e.kind == ShapeErrorKind::Nothing => Ok(Self::Apart(0.)),
+            Err(e) => Err(format!(
+                "what the two share cannot be computed, so they may overlap by any depth: {e}"
+            )),
+        }
+    }
+}
+
+/// How deep parts are in each other that share this, in mm. The corners where pressed walls meet do not
+/// count, and more than `most` is a mistake
+fn depth(shared: &Solid, least: f64, most: f64) -> Result<f64, String> {
+    let wide = |ball: Option<k::InnerBall>| ball.map_or(0., |own| 2. * own.radius);
+    let over = |deep: f64| {
+        shared
+            .ball_over(deep / 2., PressedCorners::LeaveOut)
+            .map_err(text)
+    };
+    let unclear = |at: k::V3| {
+        format!(
+            "nobody can tell how deep the two are in each other near ({}, {}, {}) mm",
+            tidy(at.x),
+            tidy(at.y),
+            tidy(at.z)
+        )
+    };
+    let most = most.max(0.);
+    let elsewhere = match over(most)? {
+        BallOver::Nowhere { most } => most,
+        BallOver::OnlyInCorners { elsewhere, .. } => elsewhere,
+        BallOver::Found(ball) => {
+            let widest = wide(shared.widest_ball(ball.radius, f64::INFINITY));
+            return Ok(widest.max(2. * ball.radius));
+        }
+        BallOver::Unclear(at) => return Err(unclear(at)),
+    };
+    let found = wide(shared.widest_ball_within(elsewhere)).min(most);
+    if tidy(found) >= least {
+        return Ok(found);
+    }
+    match over(least)? {
+        BallOver::Nowhere { .. } | BallOver::OnlyInCorners { .. } => Ok(found),
+        BallOver::Found(ball) => Ok((2. * ball.radius).min(most)),
+        BallOver::Unclear(at) => Err(unclear(at)),
+    }
+}
+
+impl Rebuilt {
+    pub(super) fn held(&self, between: &[Key; 2], fit: &HeldFit) -> Result<(), String> {
+        let [first, second] = between;
+        let (gap, within) = match fit {
+            HeldFit::Press { overlap, within } => {
+                let (overlap, within) = (self.length(overlap)?, self.length(within)?);
+                if overlap > REACH {
+                    return Err(format!("an overlap of {overlap} mm is out of reach"));
+                }
+                if tidy(overlap) <= tidy(within) {
+                    return Err(format!(
+                        "the overlap of {overlap} mm may be off by {within} mm, so parts that only touch would pass"
+                    ));
+                }
+                (-overlap, within)
+            }
+            HeldFit::Seat => (0., GAP_WITHIN),
+        };
+        let (least, most) = (tidy(gap - within), tidy(gap + within));
+        let (a, b) = (self.whole(first)?.solid, self.whole(second)?.solid);
+        let found = match Relation::of(&a, &b)? {
+            Relation::Apart(gap) => gap,
+            Relation::Share(shared) => tidy(-depth(&shared, tidy(-most), tidy(-least))?),
+        };
+        if (least..=most).contains(&found) {
+            return Ok(());
+        }
+        let is = if found < 0. {
+            format!("{} mm deep in each other", -found)
+        } else {
+            format!("{found} mm apart")
+        };
+        Err(match fit {
+            HeldFit::Press { .. } => format!(
+                "{first} and {second} are {is}, expected an overlap of {} to {} mm",
+                tidy(-most),
+                tidy(-least)
+            ),
+            HeldFit::Seat => {
+                format!("{first} and {second} are {is}, expected a part in a seat of its size")
+            }
+        })
+    }
+
+    pub(super) fn play(
+        &self,
+        moving: &[Key],
+        obstacles: &[Key],
+        pressed: &[[Key; 2]],
+        way: &Travel,
+        limit: &PlayLimit,
+    ) -> Result<(), String> {
+        let count = |formula: &Formula| -> Result<f64, String> {
+            let wanted = way.drive().size(formula);
+            let value = self.model().parameters();
+            let value = value.as_kind(formula, wanted.dimension).map_err(text)?;
+            let is_there = match way {
+                Travel::Along(_) => (0. ..=REACH).contains(&value),
+                Travel::Around(..) => (0. ..360.).contains(&value),
+            };
+            is_there.then_some(value).ok_or_else(|| {
+                format!(
+                    "a part goes from 0 mm to 1 km or turns by 0 to 360 degrees, not by {value}"
+                )
+            })
+        };
+        let stop = |ratio| self.stop(moving, obstacles, pressed, way, ratio);
+        let no_farther = |stop: Option<(f64, &Key)>, most: f64| match stop {
+            Some((far, _)) if far <= most => Ok(()),
+            Some((far, by)) => Err(format!(
+                "{} goes {far} until it meets {by}, and {most} is allowed",
+                moving[0]
+            )),
+            None => Err(format!("nothing stops {}", moving[0])),
+        };
+        match limit {
+            PlayLimit::AtMost(most) => no_farther(stop(1.)?, count(most)?),
+            PlayLimit::Locked(most) => {
+                let most = count(most)?;
+                no_farther(stop(1.)?, most)?;
+                no_farther(stop(-1.)?, most)
+            }
+            PlayLimit::AtLeast(least) => {
+                let least = count(least)?;
+                match stop(1.)? {
+                    Some((far, by)) if far < least => Err(format!(
+                        "{} goes {far} until it meets {by}, and it should go {least}",
+                        moving[0]
+                    )),
+                    _ => Ok(()),
+                }
+            }
+            PlayLimit::Free => match stop(1.)? {
+                Some((far, by)) => Err(format!(
+                    "{} goes {far} until it meets {by}, and it should come free",
+                    moving[0]
+                )),
+                None => Ok(()),
+            },
+        }
+    }
+
+    /// How far the parts go until one of them meets another part, in mm or degrees. None if they come free
+    fn stop<'a>(
+        &self,
+        moving: &[Key],
+        obstacles: &'a [Key],
+        pressed: &[[Key; 2]],
+        way: &Travel,
+        ratio: f64,
+    ) -> Result<Option<(f64, &'a Key)>, String> {
+        // a press fit holds however little the two overlap
+        let held = |by: &&Key| pressed.iter().any(|[_, own]| own == *by);
+        if let Some(by) = obstacles.iter().find(held) {
+            return Ok(Some((0., by)));
+        }
+        let others = obstacles
+            .iter()
+            .map(|name| self.whole(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        if others.is_empty() {
+            return Ok(None);
+        }
+        let in_the_way: Vec<(&str, &Solid)> = others
+            .iter()
+            .map(|own| (own.name.as_str(), own.solid.as_ref()))
+            .collect();
+        let step = way.movement(self, ratio)?;
+        let mut first: Option<(f64, &'a Key)> = None;
+        for name in moving {
+            let found = k::play_of(&self.whole(name)?.solid, &in_the_way, step).map_err(text)?;
+            if let Some(stop) = found.stop
+                && first.is_none_or(|(far, _)| found.travel < far)
+            {
+                let by = obstacles.iter().find(|own| own.as_str() == stop.part);
+                first = Some((found.travel, by.ok_or("an unknown part is in the way")?));
+            }
+        }
+        // a contact is found just before it happens, and nothing should fail over that
+        Ok(first.map(|(far, by)| (tidy((far * 1000.).round() / 1000.), by)))
+    }
+
+    pub(super) fn mass_at_most(
+        &self,
+        name: &Key,
+        limit: &Formula,
+        density: &Formula,
+    ) -> Result<(), String> {
+        let parameters = self.model().parameters();
+        let limit = parameters.as_kind(limit, Dimension::MASS).map_err(text)?;
+        let density = parameters
+            .as_kind(density, Dimension::DENSITY)
+            .map_err(text)?;
+        if density > MOST_DENSITY {
+            return Err("no material has more than 100 g/cm3".into());
+        }
+        let placed = self.placed().iter().find(|own| own.name == *name);
+        let placed = placed.ok_or_else(|| format!("no placed part {name}"))?;
+        let mass = self.parts()[placed.part].volume() * density;
+        if mass <= limit {
+            Ok(())
+        } else {
+            Err(format!(
+                "{name} weighs {} g, and {} g are allowed",
+                tidy(mass * 1e6),
+                tidy(limit * 1e6)
+            ))
+        }
+    }
+}

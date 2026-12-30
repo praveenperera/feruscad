@@ -1,5 +1,7 @@
 //! Continuous motion and play evaluated on the final assembly.
-use super::{Formula, Key, Limit, ModelError, Parameters, PlannedDirection, Rebuilt, Sized};
+use super::{
+    AssemblyCheck, Formula, Key, Limit, ModelError, Parameters, PlannedDirection, Rebuilt, Sized,
+};
 use feruscad_kernel::{self as k, Axis, Motion, PartMove, v3};
 use feruscad_units::Dimension;
 use serde::{Deserialize, Serialize};
@@ -149,15 +151,16 @@ pub enum MotionCheck {
         limit: Limit,
         size: Formula,
     },
+    Assembly(Box<AssemblyCheck>),
 }
 impl Travel {
-    fn drive(&self) -> Drive {
+    pub(super) fn drive(&self) -> Drive {
         match self {
             Self::Along(_) => Drive::Slide,
             Self::Around(..) => Drive::Turn,
         }
     }
-    fn sizes(&self) -> Vec<Sized<'_>> {
+    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
             Self::Along(d) => d.sizes(),
             Self::Around(p, d) => p
@@ -167,13 +170,13 @@ impl Travel {
                 .collect(),
         }
     }
-    fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match self {
             Self::Along(d) => d.formulas_mut(),
             Self::Around(p, d) => p.iter_mut().chain(d.formulas_mut()).collect(),
         }
     }
-    fn movement(&self, b: &Rebuilt, ratio: f64) -> Result<PartMove, String> {
+    pub(super) fn movement(&self, b: &Rebuilt, ratio: f64) -> Result<PartMove, String> {
         Ok(match self {
             Self::Along(d) => PartMove::Slide {
                 along: b.direction(d)?,
@@ -190,7 +193,7 @@ impl Travel {
     }
 }
 impl Drive {
-    fn size(self, f: &Formula) -> Sized<'_> {
+    pub(super) fn size(self, f: &Formula) -> Sized<'_> {
         match self {
             Self::Turn => Sized::angle("travel", f),
             Self::Slide => Sized::length("travel", f),
@@ -212,6 +215,7 @@ impl MotionCheck {
             } => "support throughout motion",
             Self::StopsAt { .. } => "maximum play",
             Self::GearGap { .. } => "planetary mesh gap",
+            Self::Assembly(own) => own.label(),
         }
     }
     pub(super) fn placed(&self) -> Vec<&Key> {
@@ -230,6 +234,7 @@ impl MotionCheck {
                 moving, obstacles, ..
             } => moving.iter().chain(obstacles).collect(),
             Self::GearGap { .. } => vec![],
+            Self::Assembly(own) => own.placed(),
         }
     }
     pub(super) fn check(&self, by: &Key) -> Result<(), ModelError> {
@@ -275,6 +280,7 @@ impl MotionCheck {
             {
                 return Err(bad("invalid train counts"));
             }
+            Self::Assembly(own) => own.check(by)?,
             _ => (),
         }
         Ok(())
@@ -326,6 +332,7 @@ impl MotionCheck {
                 all.extend(train.sizes());
                 all.push(Sized::length("limit", size));
             }
+            Self::Assembly(own) => all.extend(own.sizes()),
         }
         all
     }
@@ -367,6 +374,7 @@ impl MotionCheck {
                 all.extend(train.formulas_mut());
                 all.push(size);
             }
+            Self::Assembly(own) => all.extend(own.formulas_mut()),
         }
         all
     }
@@ -380,6 +388,15 @@ impl Rebuilt {
         Ok(v3(self.length(x)?, self.length(y)?, self.length(z)?))
     }
     pub(super) fn motion_check(&self, check: &MotionCheck) -> Result<(), String> {
+        self.motion_with_joined(check, &[])
+    }
+
+    /// The same where each of these pairs goes as one, and is not compared
+    pub(super) fn motion_with_joined(
+        &self,
+        check: &MotionCheck,
+        joined: &[[Key; 2]],
+    ) -> Result<(), String> {
         let p = self.model().parameters();
         let value = |f| p.value_of(f).map(|q| q.value).map_err(text);
         match check {
@@ -435,6 +452,9 @@ impl Rebuilt {
                         .with_touching(a.as_str(), b.as_str(), value(deep)?)
                         .map_err(text)?;
                 }
+                for [a, b] in joined {
+                    motion = motion.with_joined(a.as_str(), b.as_str()).map_err(text)?;
+                }
                 match test {
                     MotionTest::KeepsClear(gap) => {
                         let gap = value(gap)?;
@@ -489,6 +509,7 @@ impl Rebuilt {
             MotionCheck::GearGap { train, limit, size } => {
                 self.within(train.make(p)?.gap.max(0.), *limit, size)
             }
+            MotionCheck::Assembly(own) => self.assembly_check(own),
         }
     }
 }
