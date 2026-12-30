@@ -617,10 +617,11 @@ pub struct CadArgs {
     /// Write a SOLIDWORKS part (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::Sldprt.output(s))]
     pub sldprt: Option<CadOutput>,
-    /// Write an Autodesk Fusion archive (editable where possible)
+    /// Write an Autodesk Fusion archive (editable where possible).
+    /// Includes the whole design, with joints for its mates, unless you select one part with --cad-part
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::F3d.output(s))]
     pub f3d: Option<CadOutput>,
-    /// Select one part for all CAD files. Required for --ipt, --sldprt and --f3d with several parts
+    /// Select one part for all CAD files. Required for --ipt and --sldprt with several parts
     #[arg(long, value_name = "PART", requires = "cad_files")]
     pub cad_part: Option<String>,
     /// Allow numeric features and fixed solids or require editable construction in all CAD files

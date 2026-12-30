@@ -1,16 +1,20 @@
 //! Verified parts, with as much of their construction as each CAD writer can retain
 
+mod assembly;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use feruscad::{Body, Design, Fault, FaultCode, InputValue, Part, Verified, WrittenFcstd};
 use feruscad_exchange::{
-    Exchange, Inputs, Limits, Origin, Outcome, ParametricEditability, ParametricExportError,
-    ParametricTarget, Policy, Selection, Target, Transfer, export_parametric, write_fusion_fixed,
-    write_solidworks_fixed,
+    Exchange, ExportScope, Inputs, InventorExportError, Limits, Origin, Outcome,
+    ParametricEditability, ParametricExportError, ParametricTarget, Policy, Refusal,
+    RelationshipCounts, Selection, Target, Transfer, export_parametric, export_parametric_scope,
+    write_fusion_fixed, write_solidworks_fixed,
 };
 use feruscad_files::parametric::{
-    self, Edit, Formula, HistoryMode, IntentKind, Key, ModelError, Parameters, Rebuilt,
+    self, Edit, Formula, HistoryMode, IntentKind, Key, ModelError, Parameters, ParametricModel,
+    Rebuilt,
 };
 use feruscad_files::{
     FcstdModel, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
@@ -21,6 +25,7 @@ use feruscad_lang::source::Source;
 
 use crate::args::{CadArgs, CadHistoryMode};
 use crate::model::ExportFailure;
+use assembly::Assembled;
 
 #[derive(Clone, Copy)]
 pub enum CadFormat {
@@ -140,7 +145,45 @@ impl<'a> CadRequest<'a> {
         }
     }
 
+    /// Fusion files hold the whole design unless somebody selects a part. The others hold one part
     fn prepare(
+        &self,
+        verified: &Verified,
+        formats: &[CadFormat],
+    ) -> Result<CadSubject, ExportFailure> {
+        let is_whole = self.part.is_none()
+            && verified.design().parts().len() > 1
+            && formats.iter().all(|own| matches!(own, CadFormat::F3d));
+        if is_whole {
+            let assembly = self.prepare_assembly(verified)?;
+            return Ok(CadSubject::Assembly(assembly));
+        }
+        self.prepare_part(verified, formats).map(CadSubject::Part)
+    }
+
+    fn prepare_assembly(&self, verified: &Verified) -> Result<CadAssembly, ExportFailure> {
+        let design = verified.design();
+        let name = design.name().as_str();
+        let assembly = verified.fcstd_model(None)?;
+        let found = assembly::assemble(self.source, design, &assembly)
+            .map_err(|why| fault(format!("design {name}: {why}")))?;
+        if self.mode == HistoryMode::Strict && !found.losses.is_empty() {
+            return Err(ExportFailure::cad_history_refused(
+                refusal(
+                    &format!("strict CAD history refused for {name}"),
+                    &found.losses,
+                ),
+                ALLOW_FIXED_ASSEMBLY,
+            ));
+        }
+        Ok(CadAssembly {
+            name: name.into(),
+            found: Box::new(found),
+            mode: self.mode,
+        })
+    }
+
+    fn prepare_part(
         &self,
         verified: &Verified,
         formats: &[CadFormat],
@@ -198,6 +241,8 @@ impl<'a> CadRequest<'a> {
     }
 }
 
+const ALLOW_FIXED_ASSEMBLY: &str = "Pass --cad-history allow-fixed (the default) to fix only what this format cannot keep, or select one part with --cad-part <name>.";
+
 pub struct CadExportWanted<'a> {
     request: CadRequest<'a>,
     pub first: &'a CadOutput,
@@ -218,7 +263,7 @@ impl<'a> CadExportWanted<'a> {
         std::iter::once(self.first).chain(self.rest.iter().copied())
     }
 
-    pub fn prepare(&self, verified: &Verified) -> Result<CadPart, ExportFailure> {
+    pub fn prepare(&self, verified: &Verified) -> Result<CadSubject, ExportFailure> {
         let formats: Vec<_> = self.outputs().map(|output| output.format).collect();
         self.request.prepare(verified, &formats)
     }
@@ -403,11 +448,35 @@ fn edit_of(parameters: &Parameters, name: &str, value: &InputValue) -> Result<Ed
     }
 }
 
+/// A design or a part of it as the source describes it, with the sizes of the verified one
+struct Captured {
+    model: ParametricModel,
+    /// What the model leaves out
+    notes: Vec<Transfer>,
+    /// Whether that changes no shape, and no place unless only a part is wanted
+    is_usable: bool,
+}
+
 fn capture(
     source: &Source,
     design: &Design,
     selected: Option<&str>,
 ) -> Result<(Rebuilt, Vec<Transfer>), Vec<Transfer>> {
+    let own = capture_model(source, design, selected)?;
+    if !own.is_usable {
+        return Err(own.notes);
+    }
+    let name = selected.unwrap_or(design.name().as_str());
+    let rebuilt = own.model.rebuild();
+    let rebuilt = rebuilt.map_err(|e| history_loss(name, "rebuild_failed", e.to_string()))?;
+    Ok((rebuilt, own.notes))
+}
+
+fn capture_model(
+    source: &Source,
+    design: &Design,
+    selected: Option<&str>,
+) -> Result<Captured, Vec<Transfer>> {
     let name = selected.unwrap_or(design.name().as_str());
     let loss = |reason, detail| history_loss(name, reason, detail);
     let failed = |detail| loss("rebuild_failed", detail);
@@ -451,7 +520,7 @@ fn capture(
         ),
         None => lower_at(source, model_key, &sizes, design.printer(), no_assets),
     };
-    let (mut model, mut notes, usable) = match captured {
+    let (mut model, mut notes, is_usable) = match captured {
         Ok(Capture::Complete(model)) => (model, Vec::new(), true),
         Ok(Capture::Partial(partial)) => {
             // only a selected definition is independent of its assembly relationships
@@ -488,7 +557,7 @@ fn capture(
     let mut edits = Vec::new();
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
         if selected.is_some()
-            && usable
+            && is_usable
             && input
                 .name()
                 .parse::<Key>()
@@ -513,11 +582,11 @@ fn capture(
             return Err(notes);
         }
     }
-    if !usable {
-        return Err(notes);
-    }
-    let rebuilt = model.rebuild().map_err(|e| failed(e.to_string()))?;
-    Ok((rebuilt, notes))
+    Ok(Captured {
+        model,
+        notes,
+        is_usable,
+    })
 }
 
 fn rebuild(
@@ -613,6 +682,75 @@ fn editable_freecad(
     })
 }
 
+/// What the CAD files of one export hold
+pub enum CadSubject {
+    Part(CadPart),
+    Assembly(CadAssembly),
+}
+
+impl CadSubject {
+    pub fn write(&self, format: CadFormat) -> Result<CadFile, ExportFailure> {
+        match self {
+            Self::Part(part) => part.write(format),
+            Self::Assembly(assembly) => assembly.write(format),
+        }
+    }
+}
+
+/// All parts of a design at their places
+pub struct CadAssembly {
+    name: String,
+    found: Box<Assembled>,
+    mode: HistoryMode,
+}
+
+impl CadAssembly {
+    fn write(&self, format: CadFormat) -> Result<CadFile, ExportFailure> {
+        let whole = ExportScope::WholeModel;
+        let file = export_parametric_scope(&self.found.model, &whole, format.target(), self.mode);
+        let file = file.map_err(|error| {
+            let subject = format!("{} design {}", format.application(), self.name);
+            match &error {
+                ParametricExportError::StrictHistoryRefused { reasons, .. } => {
+                    ExportFailure::cad_history_refused(
+                        refusal(&format!("{subject}: cannot keep everything"), reasons),
+                        ALLOW_FIXED_ASSEMBLY,
+                    )
+                }
+                _ => fault(format!("{subject}: {error}")).into(),
+            }
+        })?;
+        let Some(mut relationships) = file.relationships else {
+            let why = format!(
+                "{} design {}: no relationships",
+                format.application(),
+                self.name
+            );
+            return Err(fault(why).into());
+        };
+        for own in &self.found.dropped {
+            relationships.lose(own.clone());
+        }
+        for own in &self.found.unknown {
+            relationships.not_captured(own);
+        }
+        let mut transfers = relationships.transfers();
+        transfers.extend(file.transfers);
+        transfers.extend_from_slice(&self.found.losses);
+        transfers.extend_from_slice(&self.found.notes);
+        Ok(CadFile {
+            format,
+            holds: CadHolds::Design {
+                name: self.name.clone(),
+                counts: relationships.counts(),
+            },
+            bytes: file.bytes,
+            editability: Editability::Parametric(file.editability),
+            transfers,
+        })
+    }
+}
+
 pub struct CadPart {
     name: String,
     solid: Box<Solid>,
@@ -633,9 +771,18 @@ enum Construction {
     },
 }
 
+/// What a CAD file holds
+pub enum CadHolds {
+    Part(String),
+    Design {
+        name: String,
+        counts: RelationshipCounts,
+    },
+}
+
 pub struct CadFile {
     pub format: CadFormat,
-    pub part: String,
+    pub holds: CadHolds,
     pub bytes: Vec<u8>,
     pub editability: Editability,
     pub transfers: Vec<Transfer>,
@@ -682,20 +829,13 @@ impl CadPart {
 
     fn write_fixed(&self, format: CadFormat, losses: &[Transfer]) -> Result<CadFile, Fault> {
         let part = &self.name;
-        let error = |why: String| fault(format!("{} part {part}: {why}", format.application()));
-        let (bytes, mut transfers) = match format {
-            CadFormat::Ipt => fixed_inventor(self).map_err(|e| error(e.to_string()))?,
-            CadFormat::Sldprt => {
-                let out = write_solidworks_fixed(part, &self.solid, Placement::STILL)
-                    .map_err(|e| error(e.to_string()))?;
-                (out.bytes, out.transfers)
-            }
-            CadFormat::F3d => {
-                let out = write_fusion_fixed(part, &self.solid, Placement::STILL)
-                    .map_err(|e| error(e.to_string()))?;
-                (out.bytes, out.transfers)
-            }
+        let made = match format {
+            CadFormat::Ipt => fixed_inventor(self),
+            CadFormat::Sldprt => fixed_solidworks(self),
+            CadFormat::F3d => fixed_fusion(self),
         };
+        let (bytes, mut transfers) =
+            made.map_err(|why| fault(format!("{} part {part}: {why}", format.application())))?;
         if self.bodies_merged {
             for transfer in &mut transfers {
                 if transfer.property == "solid"
@@ -711,7 +851,7 @@ impl CadPart {
         transfers.extend_from_slice(losses);
         Ok(CadFile {
             format,
-            part: part.clone(),
+            holds: CadHolds::Part(part.clone()),
             bytes,
             editability: Editability::FixedSolid,
             transfers,
@@ -732,30 +872,26 @@ impl CadPart {
         };
         let mut file = match export_parametric(model, key, format.target(), mode) {
             Ok(file) => file,
-            Err(error) if mode == HistoryMode::AllowFixed => {
-                let mut losses = notes.clone();
-                losses.extend(history_loss(
-                    part,
-                    "history_writer_failed",
-                    error.to_string(),
-                ));
-                return Ok(self.write_fixed(format, &losses)?);
-            }
             Err(error) => {
-                let why = match &error {
-                    ParametricExportError::StrictHistoryRefused { reasons, .. } => {
-                        // Keep the CLI's original application names and refusal wording.
-                        let message = match format {
-                            CadFormat::Ipt => format!("strict Inventor history refused for {key}"),
-                            _ => format!(
-                                "{} cannot retain the complete history of {key}",
-                                format.application()
-                            ),
-                        };
-                        refusal(&message, reasons)
-                    }
-                    _ => error.to_string(),
+                let Some(reasons) = unsupported(&error, model, key, format.target()) else {
+                    let why = format!("{} part {part}: {error}", format.application());
+                    return Err(fault(why).into());
                 };
+                if mode == HistoryMode::AllowFixed {
+                    let mut losses = notes.clone();
+                    let why = error.to_string();
+                    losses.extend(history_loss(part, "history_writer_failed", why));
+                    losses.extend(reasons);
+                    return Ok(self.write_fixed(format, &losses)?);
+                }
+                let message = match format {
+                    CadFormat::Ipt => format!("strict Inventor history refused for {key}"),
+                    CadFormat::Sldprt | CadFormat::F3d => format!(
+                        "{} cannot retain the complete history of {key}",
+                        format.application()
+                    ),
+                };
+                let why = refusal(&message, &reasons);
                 return Err(ExportFailure::cad_history_refused(
                     format!("{} part {part}: {why}", format.application()),
                     "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids.",
@@ -776,7 +912,7 @@ impl CadPart {
         }
         Ok(CadFile {
             format,
-            part: part.clone(),
+            holds: CadHolds::Part(part.clone()),
             bytes: file.bytes,
             editability: match file.editability {
                 ParametricEditability::CheckedFixedSolid if self.pieces.is_some_and(|n| n > 1) => {
@@ -789,23 +925,70 @@ impl CadPart {
     }
 }
 
-// The IPT fallback needs a local AP242 definition. The public --step sidecar
-// instead preserves the verified assembly, its colors, placements and schema.
-fn inventor_step(part: &CadPart) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let name = part.name.as_str();
-    if let Construction::History { model, key, .. } = &part.construction
-        && key.as_str() == name
-        && let Ok(file) =
-            export_parametric(model, key, ParametricTarget::Step, HistoryMode::AllowFixed)
-    {
-        return Ok(file.bytes);
+/// What a writer refuses to keep, or nothing for an error of the writer itself, which no fixed solid
+/// may hide
+fn unsupported(
+    error: &ParametricExportError,
+    model: &Rebuilt,
+    key: &Key,
+    target: ParametricTarget,
+) -> Option<Vec<Transfer>> {
+    match error {
+        ParametricExportError::StrictHistoryRefused { reasons, .. } => Some(reasons.clone()),
+        // this writer has one error for a solid that it cannot hold and for its own faults. Only
+        // strict mode names what it refuses
+        ParametricExportError::Inventor(InventorExportError::Solid(_)) => {
+            match export_parametric(model, key, target, HistoryMode::Strict) {
+                Err(ParametricExportError::StrictHistoryRefused { reasons, .. }) => Some(reasons),
+                _ => None,
+            }
+        }
+        _ => None,
     }
-    // Keep the original label and facet diagnostics for direct solid exports.
+}
+
+/// The bytes of a file and what became of the solid in it
+type Fixed = Result<(Vec<u8>, Vec<Transfer>), Box<dyn std::error::Error>>;
+
+fn fixed_solidworks(part: &CadPart) -> Fixed {
+    let out = write_solidworks_fixed(&part.name, &part.solid, Placement::STILL)?;
+    Ok((out.bytes, out.transfers))
+}
+
+fn fixed_fusion(part: &CadPart) -> Fixed {
+    let out = write_fusion_fixed(&part.name, &part.solid, Placement::STILL)?;
+    Ok((out.bytes, out.transfers))
+}
+
+/// Inventor reads its solid from a local AP242 definition
+fn fixed_inventor(part: &CadPart) -> Fixed {
+    let step = match &part.construction {
+        Construction::History { model, key, .. } => {
+            let step = ParametricTarget::Step;
+            match export_parametric(model, key, step, HistoryMode::AllowFixed) {
+                Ok(file) => file.bytes,
+                Err(ParametricExportError::Step(Refusal::EncodingFailed { .. })) => {
+                    plain_step(part)?
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Construction::Fixed { .. } => plain_step(part)?,
+    };
+    let session = Exchange::open(Inputs::new("part.step", &step), Limits::default())?;
+    let selected = session.select(Selection::Whole)?;
+    let plan = session.plan(selected, Target::Ipt, Policy::Standard)?;
+    let mut bytes = Vec::new();
+    let artifact = plan.execute(&mut bytes, |_| {})?;
+    Ok((bytes, artifact.report().transfers().to_vec()))
+}
+
+fn plain_step(part: &CadPart) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let shape = part.solid.painted();
     let group = StepGroup {
         name: "assembly".parse()?,
         children: vec![StepChild::Part(StepPart {
-            name: name.parse()?,
+            name: part.name.parse()?,
             shape: &shape,
             places: vec![Placement::STILL],
         })],
@@ -826,16 +1009,6 @@ fn inventor_step(part: &CadPart) -> Result<Vec<u8>, Box<dyn std::error::Error>> 
     Ok(step.into_text().into_bytes())
 }
 
-fn fixed_inventor(part: &CadPart) -> Result<(Vec<u8>, Vec<Transfer>), Box<dyn std::error::Error>> {
-    let step = inventor_step(part)?;
-    let session = Exchange::open(Inputs::new("part.step", &step), Limits::default())?;
-    let selected = session.select(Selection::Whole)?;
-    let plan = session.plan(selected, Target::Ipt, Policy::Standard)?;
-    let mut bytes = Vec::new();
-    let artifact = plan.execute(&mut bytes, |_| {})?;
-    Ok((bytes, artifact.report().transfers().to_vec()))
-}
-
 #[cfg(test)]
 mod tests {
     use feruscad::{Design, Exceptions, Part, Printer, Solid, mm};
@@ -843,6 +1016,41 @@ mod tests {
     use feruscad_lang::source::Source;
 
     use super::{CadRequest, FreeCadFile, rebuild};
+
+    #[test]
+    fn faults_of_a_writer_are_not_taken_for_refusals() {
+        use feruscad_exchange::{FusionExportError, ParametricExportError, ParametricTarget};
+
+        let source = Source::new(
+            "block.fcad",
+            r#"//! Block
+fn build() -> Result<Design> {
+    design(parts: [part("piece", rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?)?])
+}"#,
+        );
+        let block = Solid::block(mm(20.), mm(10.), mm(5.), (mm(0.), mm(0.), mm(2.5))).unwrap();
+        let part = Part::new("piece", &block).unwrap();
+        let design = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![]).unwrap();
+        let (model, _) = super::capture(&source, &design, None).unwrap();
+        let key = super::part_key("piece").unwrap();
+        let target = ParametricTarget::Fusion;
+        let refused = |error| {
+            let reasons = super::unsupported(&error, &model, &key, target)?;
+            Some(reasons.iter().map(|own| own.reason).collect::<Vec<_>>())
+        };
+        for fault in [
+            FusionExportError::Encoding("a record".into()),
+            FusionExportError::Readback("a face".into()),
+        ] {
+            assert_eq!(refused(ParametricExportError::Fusion(fault)), None);
+        }
+        let refusal = ParametricExportError::StrictHistoryRefused {
+            target,
+            part: key.clone(),
+            reasons: super::history_loss("piece", "no_feature", "why".into()),
+        };
+        assert_eq!(refused(refusal), Some(vec!["no_feature"]));
+    }
 
     #[test]
     fn represented_choices_and_switches_use_their_parameter_types() {

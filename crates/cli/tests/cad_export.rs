@@ -228,7 +228,11 @@ fn build() -> Result<Design> {
 #[test]
 fn multiple_parts_need_one_explicit_selection() {
     let folder = Folder::new("cad-pair", &[("model.fcad", PAIR), ("old.F3D", "mine")]);
-    for extra in [&[][..], &["--cad-part", "absent"][..]] {
+    for extra in [
+        &["--ipt", "pair.ipt"][..],
+        &["--sldprt", "pair.sldprt"],
+        &["--cad-part", "absent"],
+    ] {
         let (exit, text) =
             folder.told(&[&["export", "model.fcad", "--f3d", "old.F3D"][..], extra].concat());
         assert_eq!(exit, 2, "{text}");
@@ -238,6 +242,221 @@ fn multiple_parts_need_one_explicit_selection() {
     let report = export(&folder, &["--f3d", "old.F3D", "--cad-part", "top"]);
     assert_eq!(report["export"]["cad"][0]["part"], "top");
     assert!((reopen(&folder, "old.F3D").volume() - 160.).abs() < 0.01);
+}
+
+/// A block with a gap over a plate and a lever that a pin of the plate turns, between a held plate
+/// and a lid that stands on its own
+const MATED: &str = r#"//! Block and lever on a plate
+/// Plate thickness
+input thick: Length = 6mm in 4mm..=10mm
+/// Free space under the block
+input gap: Length = 3mm in 1mm..=8mm
+/// How far the lever is open
+input swing: Angle = 30deg in 5deg..=80deg
+fn build() -> Result<Design> {
+    let floor = rectangle(width: 90mm, height: 30mm)?.extrude(thick)?.named("floor")?
+        .cut(cylinder(radius: 4mm, height: thick + 2mm, at: (-30mm, 0mm, -1mm))?.named("well")?)?
+        .cut(cylinder(radius: 3mm, height: thick + 2mm, at: (30mm, 0mm, -1mm))?.named("pivot")?)?
+    let cube = rectangle(width: 24mm, height: 20mm)?.extrude(8mm)?.named("cube")?
+        .cut(cylinder(radius: 4mm, height: 10mm, at: (0mm, 0mm, -1mm))?.named("bore")?)?
+    let arm = rectangle(width: 40mm, height: 10mm)?.extrude(5mm)?.named("arm")?
+        .cut(cylinder(radius: 3mm, height: 7mm, at: (-14mm, 0mm, -1mm))?.named("eye")?)?
+    let cover = rectangle(width: 16mm, height: 14mm, at: (60mm, 0mm))?.extrude(2mm)?.named("cover")?
+    let plate = part("plate", floor)?
+    let block = part("block", cube)?
+    let lever = part("lever", arm)?
+    let lid = part("lid", cover)?
+    let top = floor.named_face("floor".end())?.seat(of: plate)?
+    let front = floor.named_face("floor".side(0, of: 4))?.seat(of: plate)?
+    let over = floor.named_face("well".side(0, of: 1))?.seat(of: plate)?
+        .concentric(cube.named_face("bore".side(0, of: 1))?.seat(of: block)?)?
+    let floats = top.distance(cube.named_face("cube".start())?.seat(of: block)?, gap: gap * 2)?
+    let square = front.angle(cube.named_face("cube".side(0, of: 4))?.seat(of: block)?, angle: 0deg)?
+    let hinge = floor.named_face("pivot".side(0, of: 1))?.seat(of: plate)?
+        .concentric(arm.named_face("eye".side(0, of: 1))?.seat(of: lever)?)?
+    let rests = top.coincident(arm.named_face("arm".start())?.seat(of: lever)?)?
+    let open = front.angle(arm.named_face("arm".side(0, of: 4))?.seat(of: lever)?, angle: swing)?
+    let all = assembly("bench", parts: [plate, block, lever, lid])?
+        .mated([over, floats, square, hinge, rests, open], held: [plate, lid])?
+    design(parts: all.parts()?)
+}
+"#;
+
+/// What the report of a Fusion file says of an occurrence: the reason and the detail
+fn relationship<'a>(report: &'a Value, item: &str) -> (&'a str, &'a str) {
+    let all = report["export"]["cad"][0]["transfers"].as_array().unwrap();
+    let mut own = all
+        .iter()
+        .filter(|own| own["item"] == item && own["property"] == "relationship");
+    let entry = own
+        .next()
+        .unwrap_or_else(|| panic!("no {item} in {report}"));
+    assert!(own.next().is_none(), "{report}");
+    let word = |name: &str| entry[name].as_str().unwrap();
+    (word("reason"), word("consequence"))
+}
+
+#[test]
+fn a_mated_design_becomes_one_fusion_assembly_without_a_selection() {
+    let folder = Folder::new("cad-mated", &[("model.fcad", MATED)]);
+    let mut angles = Vec::new();
+    for (sets, thick, gap) in [
+        (&[][..], 6., 3.),
+        (&["--set", "gap=5mm", "--set", "swing=50deg"], 6., 5.),
+    ] {
+        let args = [&["--f3d", "bench.f3d", "--cad-history", "strict"][..], sets].concat();
+        let report = export(&folder, &args);
+        let cad = &report["export"]["cad"][0];
+        assert_eq!(cad["editability"], "editable_history", "{cad}");
+        let wanted = serde_json::json!({
+            "functioning_joints": 2,
+            "driven_placements": 0,
+            "fixed_placements": 1,
+            "grounded_bases": 1,
+            "dropped_mates": 0,
+        });
+        assert_eq!(cad["relationships"], wanted, "{cad}");
+        assert!(cad["part"].is_null(), "{cad}");
+        assert_eq!(relationship(&report, "plate").0, "grounded_base");
+        assert_eq!(relationship(&report, "lid").0, "fixed_placement");
+        for (name, words) in [
+            ("block", ["over, floats, square", "gap"]),
+            ("lever", ["hinge, rests, open", "swing"]),
+        ] {
+            let (reason, detail) = relationship(&report, name);
+            assert_eq!(reason, "functioning_native_joint");
+            assert_has(detail, &["joint to plate"]);
+            assert_has(detail, &words[1..]);
+        }
+
+        let bytes = fs::read(folder.0.join("bench.f3d")).unwrap();
+        let session = Exchange::open(Inputs::new("bench.f3d", &bytes), Limits::default()).unwrap();
+        let inspection = session.inspect();
+        assert_eq!(inspection.definitions.known, 4);
+        assert_eq!(inspection.fusion_history.as_ref().unwrap().joints.len(), 2);
+        let mesh = reopen_bodies(&folder, "bench.f3d", 4);
+        let high = mesh.bounds().unwrap().high.z;
+        assert!((high - (thick + gap * 2. + 8.)).abs() < 1e-3, "{high}");
+        angles.push(mesh.bounds().unwrap().size().y);
+    }
+    assert!(angles[1] > angles[0] + 1., "{angles:?}");
+    let (exit, text) = folder.told(&["export", "model.fcad", "--f3d", "bench.f3d"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "held by 2 functioning joints, 0 driven placements, 1 fixed placements, 1 grounded bases, 0 dropped mates",
+        ],
+    );
+}
+
+#[test]
+fn a_part_without_history_leaves_the_rest_of_a_fusion_assembly_editable() {
+    let cover = "rectangle(width: 16mm, height: 14mm, at: (60mm, 0mm))?.extrude(2mm)?";
+    assert!(MATED.contains(cover));
+    let model = MATED
+        .replace(
+            cover,
+            "rectangle(width: side, height: 14mm, at: (60mm, 0mm))?.extrude(2mm)?",
+        )
+        .replace(
+            "    let cover =",
+            "    let side = rectangle(width: 16mm, height: 4mm)?.bounds().width\n    let cover =",
+        );
+    let folder = Folder::new(
+        "cad-lost-part",
+        &[("model.fcad", &model), ("old.f3d", "mine")],
+    );
+    let args = ["export", "model.fcad", "--f3d", "old.f3d"];
+    let (exit, text) = folder.told(&[&args[..], &["--cad-history", "strict"]].concat());
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["error[cad_history_refused]", "cover", ".bounds()"]);
+    assert_eq!(fs::read(folder.0.join("old.f3d")).unwrap(), b"mine");
+
+    let report = export(&folder, &["--f3d", "old.f3d"]);
+    let cad = &report["export"]["cad"][0];
+    let wanted = serde_json::json!({
+        "functioning_joints": 2,
+        "driven_placements": 0,
+        "fixed_placements": 1,
+        "grounded_bases": 1,
+        "dropped_mates": 0,
+    });
+    assert_eq!(cad["relationships"], wanted, "{cad}");
+    let (reason, detail) = relationship(&report, "lid");
+    assert_eq!(reason, "fixed_placement");
+    assert_has(detail, &["no captured steps"]);
+    for (name, size) in [("block", "gap"), ("lever", "swing")] {
+        let (reason, detail) = relationship(&report, name);
+        assert_eq!(reason, "functioning_native_joint");
+        assert_has(detail, &["joint to plate", size]);
+    }
+    let bytes = fs::read(folder.0.join("old.f3d")).unwrap();
+    let session = Exchange::open(Inputs::new("old.f3d", &bytes), Limits::default()).unwrap();
+    let history = session.inspect().fusion_history.as_ref().unwrap();
+    assert_eq!(history.joints.len(), 2);
+    for name in ["thick", "gap", "swing"] {
+        let mut sizes = history.parameters.iter();
+        assert!(sizes.any(|own| own.name.as_deref() == Some(name)), "{name}");
+    }
+    reopen_bodies(&folder, "old.f3d", 4);
+}
+
+#[test]
+fn a_mated_part_in_two_pieces_loses_only_its_own_mates() {
+    let mut model = MATED.to_owned();
+    for (old, new) in [
+        (
+            r#".named("bore")?)?"#,
+            r#".named("bore")?)?
+        .join(box(width: 4mm, depth: 4mm, height: 8mm, center: (-20mm, 0mm, 4mm))?.named("chip")?)?"#,
+        ),
+        (
+            r#"part("block", cube)"#,
+            r#"part("block", cube, pieces: 2)"#,
+        ),
+    ] {
+        assert!(model.contains(old), "{old}");
+        model = model.replace(old, new);
+    }
+    let folder = Folder::new("cad-mated-pieces", &[("model.fcad", &model)]);
+    let args = ["export", "model.fcad", "--f3d", "bench.f3d"];
+    let (exit, text) = folder.told(&[&args[..], &["--cad-history", "strict"]].concat());
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &["disconnected_pieces", "mate_not_written", "mate_1"],
+    );
+
+    let report = export(&folder, &["--f3d", "bench.f3d"]);
+    let cad = &report["export"]["cad"][0];
+    let wanted = serde_json::json!({
+        "functioning_joints": 1,
+        "driven_placements": 0,
+        "fixed_placements": 3,
+        "grounded_bases": 1,
+        "dropped_mates": 3,
+    });
+    assert_eq!(cad["relationships"], wanted, "{cad}");
+    assert_eq!(relationship(&report, "plate").0, "grounded_base");
+    for name in ["block_1", "block_2", "lid"] {
+        assert_eq!(relationship(&report, name).0, "fixed_placement");
+    }
+    let (reason, detail) = relationship(&report, "lever");
+    assert_eq!(reason, "functioning_native_joint");
+    assert_has(detail, &["joint to plate", "swing"]);
+    let mut lost: Vec<_> = cad["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|own| own["reason"] == "mate_not_written")
+        .map(|own| own["item"].as_str().unwrap())
+        .collect();
+    lost.sort_unstable();
+    assert_eq!(lost, ["mate_1", "mate_2", "mate_3"]);
+    let mesh = reopen_bodies(&folder, "bench.f3d", 5);
+    let high = mesh.bounds().unwrap().high.z;
+    assert!((high - 20.).abs() < 1e-3, "{high}");
 }
 
 #[test]

@@ -19,7 +19,7 @@ use feruscad_lang::{
 
 use crate::blame::Blame;
 use crate::bought::Bought;
-use crate::cad_export::{CadFile, FreeCadFile};
+use crate::cad_export::{CadFile, CadHolds, FreeCadFile};
 use crate::certificate::Certified;
 use crate::features;
 use crate::fit::note::note;
@@ -571,15 +571,21 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     for file in &files.cad {
         let cad = &file.contents;
+        let (word, name) = match &cad.holds {
+            CadHolds::Part(name) => ("part", name),
+            CadHolds::Design { name, .. } => ("design", name),
+        };
         let _ = writeln!(
             out,
-            "wrote {} ({}, part {}): {}, 0 native {} runs",
+            "wrote {} ({}, {word} {name}): {}, 0 native {} runs",
             file.path.display(),
             cad.format.extension(),
-            cad.part,
             cad.editability.as_str(),
             cad.format.application()
         );
+        if let CadHolds::Design { counts, .. } = &cad.holds {
+            let _ = writeln!(out, "  held by {counts}");
+        }
         let mut encoder_notices = 0usize;
         for t in &cad.transfers {
             if t.reason == "fusion_encoder_notice" {
@@ -923,12 +929,29 @@ fn transfers_json(entries: &[feruscad_exchange::Transfer]) -> Json {
     Json::List(transfers.collect())
 }
 
+/// How many occurrences of a CAD assembly are held in each way
+fn relationships_json(counts: feruscad_exchange::RelationshipCounts) -> Json {
+    let count = |own: usize| own.into();
+    Json::Object(vec![
+        ("functioning_joints", count(counts.functioning_joints)),
+        ("driven_placements", count(counts.driven_placements)),
+        ("fixed_placements", count(counts.fixed_placements)),
+        ("grounded_bases", count(counts.grounded_bases)),
+        ("dropped_mates", count(counts.dropped_mates)),
+    ])
+}
+
 fn cad_json(file: &Sidecar<CadFile>) -> Json {
     let cad = &file.contents;
+    let (part, relationships) = match &cad.holds {
+        CadHolds::Part(name) => (name.clone().into(), Json::Null),
+        CadHolds::Design { counts, .. } => (Json::Null, relationships_json(*counts)),
+    };
     Json::Object(vec![
         ("path", file.path.display().to_string().into()),
         ("format", cad.format.extension().into()),
-        ("part", cad.part.clone().into()),
+        ("part", part),
+        ("relationships", relationships),
         ("editability", cad.editability.as_str().into()),
         ("transfers", transfers_json(&cad.transfers)),
         ("native_verified", Json::Bool(false)),
