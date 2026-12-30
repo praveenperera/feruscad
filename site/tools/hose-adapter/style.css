@@ -1,7 +1,7 @@
 .gen { --controls: 35rem; }
-.hose-card { display: grid; gap: var(--space-24); }
+.hose-card { display: grid; gap: var(--space-16); }
 .hose-ends { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-24); }
-.hose-end { gap: var(--space-12); }
+.hose-end { gap: var(--space-8); }
 .hose-sizes { display: grid; gap: var(--space-4); margin: 0; padding-top: var(--space-12); border-top: 1px solid var(--line); }
 .hose-sizes > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-8); min-width: 0; font-size: var(--text-s); }
 .hose-sizes dt { color: var(--soft); }
@@ -60,4 +60,19 @@
   .gen-downloads .button.primary { grid-column: 1 / -1; }
   .diagram text { font-size: 11.5px; }
   .diagram .size { font-size: 11px; }
+}
+
+.hose-taper { grid-column: 1 / -1; }
+.hose-build .gen-segments { width: min(100%, 16rem); }
+.hose-build .gen-note { margin: 0 0 var(--space-12); }
+.hose-more #dimensions.rings { grid-template-columns: 1fr; }
+#results[data-mode=adapter] .ring-caption, #results[data-mode=rings] .hose-key span { display: none; }
+.hose-diagram .ring-caption { margin: 0; font-size: var(--text-s); text-align: center; color: var(--soft); }
+.hose-build .gen-choice { padding-top: 0; }
+.diagram .band { font-weight: 650; }
+#results[data-mode=rings] .check-parts li { row-gap: var(--space-4); }
+#results[data-mode=rings] .check-parts li + li { padding-top: var(--space-4); border-top: 1px solid var(--line); }
+@media (max-width: 49rem) {
+  .hose-end [id$="-custom-clearance"]:not([hidden]) { grid-column: 2; grid-row: 4; }
+  .hose-end [id$="-custom-clearance"]:not([hidden]) + .hose-taper { grid-column: 1; grid-row: 4; }
 }

@@ -1,12 +1,12 @@
 import { lengthText, units } from "./config.js";
-import { STEEPEST } from "./shape.js";
+import { contactText, STEEPEST } from "./shape.js";
 
 const EVIDENCE = /\s*\[evidence:[^\]]*\]/g;
 
 function readLines(text) {
   return text.split("\n").flatMap((line) => {
-    const found = /^(holds|warns|fails|not_clear)\s+([a-z-]+)(?::([^:]+))?:\s*(.*)$/.exec(line.trim());
-    return found ? [{ verdict: found[1], kind: found[2], detail: found[4].replace(EVIDENCE, "") }] : [];
+    const found = /^(holds|warns|fails|not_clear)\s+([a-z-]+)(?::([^:]+))?:\s*(.*)$/.exec(line.trim().replace(EVIDENCE, ""));
+    return found ? [{ verdict: found[1], kind: found[2], detail: found[4] }] : [];
   });
 }
 
@@ -40,12 +40,28 @@ export function readChecks(summary, shape, unit) {
   const failed = lines.filter((line) => line.verdict === "fails" || line.verdict === "not_clear").map(inWords);
   const problems = failed.length > 0 ? failed : (summary.errors ?? []).filter(Boolean).map((error) => error.split("\n")[0].replace(/^error(?:\[\w+\])?:\s*/, ""));
   const warnings = lines.filter((line) => line.verdict === "warns").map(inWords);
+  if (shape.kind === "rings") {
+    const plates = lines.find((line) => line.kind === "plates" && line.verdict === "holds")?.detail.match(/(\d+ plates?)/)?.[1];
+    const facts = [
+      plates && `${plates} on a ${lengthText(shape.bed, "mm")} bed`,
+      `Each ring is ${lengthText(shape.height, unit)} tall`,
+      holds("closed") && holds("bodies") && "Each ring is a single closed solid",
+      holds("body-width") && "No wall thinner than 0.5 mm",
+    ].filter(Boolean);
+    const parts = shape.rings.map(({ key, bands, variant, diameter, clearance }) => ({
+      title: `End ${key.toUpperCase()} · ${bands} ${bands === 1 ? "band" : "bands"} · ${variant}`,
+      size: `${shape[key].fit === "over" ? "ID" : "OD"} ${lengthText(diameter, unit)} · ${lengthText(clearance, unit)} clearance`,
+    }));
+    return { problems, warnings, facts, parts };
+  }
   const { slope, isSteep, bore, bed, isTurned } = shape;
   if (isSteep) warnings.unshift(`The transition slopes ${rounded(slope)}° from vertical and prints with supports. The limit without supports is ${STEEPEST}°.`);
 
   const size = summary.parts?.[0]?.bounds_mm.map((side) => units(side));
   const bedSide = lengthText(bed, "mm");
   const facts = [
+    ...["a", "b"].filter((key) => shape[key].taper).map((key) =>
+      `End ${key.toUpperCase()} · ${shape[key].taper}° taper · ${contactText(shape[key], unit)}`),
     `Minimum bore: ${lengthText(bore, unit)}`,
     !isSteep && `Transition slope: ${rounded(slope)}° from vertical, no supports needed (limit ${STEEPEST}°)`,
     size && holds("size") && holds("bed") && `Size: Ø${lengthText(Math.max(size[0], size[1]), unit)} × ${lengthText(size[2], unit)} tall, fits a ${bedSide} bed`,

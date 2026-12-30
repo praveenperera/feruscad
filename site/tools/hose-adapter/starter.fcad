@@ -6,6 +6,9 @@ input a_measured: Length = 63.5mm in 15mm..=150mm
 /// End A: clearance in diameter
 input a_clearance: Length = 0.25mm in 0mm..=1.5mm
 
+/// End A: friction taper per side
+input a_taper: Angle = 0deg in 0deg..=5deg
+
 /// End A: length of the collar
 input a_collar: Length = 25mm in 12mm..=60mm
 
@@ -15,6 +18,9 @@ input b_measured: Length = 31.8mm in 15mm..=150mm
 /// End B: clearance in diameter
 input b_clearance: Length = 0.25mm in 0mm..=1.5mm
 
+/// End B: friction taper per side
+input b_taper: Angle = 0deg in 0deg..=5deg
+
 /// End B: length of the collar
 input b_collar: Length = 25mm in 12mm..=60mm
 
@@ -23,9 +29,6 @@ input wall: Length = 2.4mm in 1.2mm..=5mm
 
 /// Height of the slope between the ends
 input transition: Length = 28mm in 10mm..=120mm
-
-/// Friction taper on each side: a collar gets tighter from its mouth to the slope
-input taper: Angle = 0deg in 0deg..=1.5deg
 
 /// The print area
 let bed = (256mm, 256mm, 256mm)
@@ -38,10 +41,10 @@ fn build() -> Result<Design> {
     // these are outside radii. The bore is smaller by the wall
     // end A slides over a port
     let a_mouth = (a_measured + a_clearance) / 2 + wall
-    let a_root = a_mouth - (a_collar - 2 * lead_in) * tan(taper)
+    let a_root = a_mouth - (a_collar - 2 * lead_in) * tan(a_taper)
     // end B slides inside a hose
     let b_mouth = (b_measured - b_clearance) / 2
-    let b_root = b_mouth + (b_collar - 2 * lead_in) * tan(taper)
+    let b_root = b_mouth + (b_collar - 2 * lead_in) * tan(b_taper)
     let bore = 2 * (min(min(a_mouth, a_root), min(b_mouth, b_root)) - wall)
     require bore >= 5mm, "the bore is under 5 mm wide"
 

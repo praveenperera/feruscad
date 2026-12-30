@@ -1,6 +1,7 @@
-import { LEAST_BORE, LIMITS, units } from "./config.js";
+import { LEAST_BORE, LIMITS, RING_HEIGHT, UNITS_PER_MM, lengthText, units } from "./config.js";
 
 export const STEEPEST = 45;
+export const MIN_SHOULDER_MM = 0.0001;
 const AUTO_SLOPE = 35;
 const SHORTEST_AUTO = units(15);
 
@@ -14,14 +15,18 @@ export const RIDGE_TOP = units(1.5);
 
 const radians = (degrees) => (degrees * Math.PI) / 180;
 
-function radiiOf({ fit, measured, clearance, collar }, wall, taper) {
-  const tightens = (collar - 2 * LEAD_IN * wall) * Math.tan(radians(taper));
-  if (fit === "over") {
-    const mouth = (measured + clearance) / 2 + wall;
-    return { mouth, root: mouth - tightens };
-  }
-  const mouth = (measured - clearance) / 2;
-  return { mouth, root: mouth + tightens };
+function collarOf(end, wall) {
+  const { fit, measured, clearance, collar, taper } = end;
+  const lead = 2 * LEAD_IN * wall;
+  const tangent = Math.tan(radians(taper));
+  const tightens = (collar - lead) * tangent;
+  const over = fit === "over";
+  const mouth = over ? (measured + clearance) / 2 + wall : (measured - clearance) / 2;
+  const root = over ? mouth - tightens : mouth + tightens;
+  const seat = taper === 0 || clearance > 2 * tightens
+    ? { kind: "full", depth: collar }
+    : { kind: "contact", depth: lead + clearance / (2 * tangent), pastBevel: clearance / (2 * tangent) };
+  return { ...end, mouth, root, seat, outerDiameter: 2 * mouth, innerDiameter: 2 * (mouth - wall) };
 }
 
 /** Whether the slope next to a collar leaves the hose or port room to slide on */
@@ -49,31 +54,33 @@ function outline(a, b, { aCollar, bCollar, low, high, top }) {
     [a.mouth + a.bevel, 0],
     [a.mouth, 2 * Math.abs(a.bevel)],
     ...aRidge,
+    ...(a.tapered && !a.ridge && low - aCollar > MIN_SHOULDER_MM * UNITS_PER_MM ? [[a.root, aCollar]] : []),
     [a.root, low],
     [b.root, high],
+    ...(b.tapered && !b.ridge && top - bCollar - high > MIN_SHOULDER_MM * UNITS_PER_MM ? [[b.root, top - bCollar]] : []),
     ...bRidge,
     [b.mouth, top - 2 * Math.abs(b.bevel)],
     [b.mouth + b.bevel, top],
   ];
 }
 
-function edgesOf({ fit, mouth, root, hasRidge }, wall) {
+function edgesOf({ fit, mouth, root, hasRidge, taper }, wall) {
   const [lead, small] = [LEAD_IN * wall, EDGE_BREAK * wall];
   const ridge = hasRidge ? RIDGE : 0;
   return fit === "over"
-    ? { outer: { mouth, root, bevel: -small, ridge: 0 }, inner: { mouth: mouth - wall, root: root - wall, bevel: lead, ridge: -ridge } }
-    : { outer: { mouth, root, bevel: -lead, ridge }, inner: { mouth: mouth - wall, root: root - wall, bevel: small, ridge: 0 } };
+    ? { outer: { mouth, root, bevel: -small, ridge: 0 }, inner: { mouth: mouth - wall, root: root - wall, tapered: taper > 0, bevel: lead, ridge: -ridge } }
+    : { outer: { mouth, root, tapered: taper > 0, bevel: -lead, ridge }, inner: { mouth: mouth - wall, root: root - wall, bevel: small, ridge: 0 } };
 }
 
 /** The adapter with end A at the bottom. The .fcad file works out the same sizes from its inputs */
 export function shapeOf(config) {
-  const { wall, taper, hasStops, bed } = config;
-  const radii = { a: radiiOf(config.a, wall, taper), b: radiiOf(config.b, wall, taper) };
+  if (config.kind === "rings") return ringSet(config);
+  const { wall, hasStops, bed } = config;
+  const collars = { a: collarOf(config.a, wall), b: collarOf(config.b, wall) };
   const endOf = (key, other) => {
-    const { mouth, root } = radii[key];
-    const canPass = slidesOn(config[key].fit, radii[key], radii[other]);
-    const own = { ...config[key], mouth, root, canPass, hasRidge: hasStops && canPass };
-    return { ...own, ...edgesOf(own, wall), outerDiameter: 2 * mouth, innerDiameter: 2 * (mouth - wall) };
+    const canPass = slidesOn(collars[key].fit, collars[key], collars[other]);
+    const own = { ...collars[key], canPass, hasRidge: hasStops && canPass };
+    return { ...own, ...edgesOf(own, wall) };
   };
   const [a, b] = [endOf("a", "b"), endOf("b", "a")];
 
@@ -102,11 +109,57 @@ export function shapeOf(config) {
   if (height > bed) problems.push({ kind: "tall", height, bed, fields: ["a-collar", "b-collar", "transition"] });
   if (width > bed) problems.push({ kind: "wide", width, bed, fields: ["a-measured", "b-measured"] });
   return {
-    config, a, b, wall, taper, transition, slope, isSteep, foot, head, height, width, bore, bed, outside, inside, problems,
+    kind: "adapter", config, a, b, wall, transition, slope, isSteep, foot, head, height, width, bore, bed, outside, inside, problems,
     isTurned: b.mouth > a.mouth,
     gentlest: wholeMm(transitionFor(STEEPEST, drop, wall)),
     volume: volumeOf(outside, inside),
   };
+}
+
+export function contactText({ seat }, unit) {
+  if (seat.kind === "full") return "No contact within the collar";
+  if (seat.pastBevel === 0) return "Contact at the end of the bevel";
+  return `Contact about ${lengthText(seat.pastBevel, unit)} past the bevel`;
+}
+
+export const BAND = { start: units(1.75), pitch: units(1.7), rise: units(0.5), flat: units(0.4) };
+const VARIANTS = ["tighter", "nominal", "looser"];
+
+function ringSet(config) {
+  const { wall, bed } = config;
+  const a = collarOf(config.a, wall);
+  const b = collarOf(config.b, wall);
+  const isTurned = b.mouth > a.mouth;
+  const rings = [a, b].flatMap((end, row) => VARIANTS.flatMap((variant, column) => {
+    const offset = (column - 1) * units(0.1);
+    const clearance = end.clearance + offset;
+    if (clearance < 0 || clearance > units(LIMITS.clearance.max)) return [];
+    const key = row ? "b" : "a";
+    const bands = row * VARIANTS.length + column + 1;
+    const name = `${key}-${bands}-${variant}`;
+    const { mouth, root } = collarOf({ ...end, clearance }, wall);
+    const over = end.fit === "over";
+    const mating = over ? mouth - wall : mouth;
+    const sign = over ? 1 : -1;
+    const back = mating + sign * wall;
+    const lead = LEAD_IN * wall;
+    const edge = EDGE_BREAK * wall;
+    const fitLine = [[mating + sign * lead, 0], [mating, 2 * lead], [over ? root - wall : root, RING_HEIGHT]];
+    const backLine = [[back - sign * edge, 0], [back, 2 * edge]];
+    for (let i = 0; i < bands; i++) {
+      const z = BAND.start + i * BAND.pitch;
+      const crest = back + sign * BAND.rise;
+      backLine.push([back, z], [crest, z + BAND.rise], [crest, z + BAND.rise + BAND.flat], [back, z + 2 * BAND.rise + BAND.flat]);
+    }
+    backLine.push([back, RING_HEIGHT]);
+    const [outside, inside] = over ? [backLine, fitLine] : [fitLine, backLine];
+    return [{
+      name, key, bands, variant, offset, clearance, diameter: 2 * mating, outside, inside,
+      width: 2 * Math.max(...outside.map(([radius]) => radius)), volume: volumeOf(outside, inside),
+      mouthDown: Boolean(row) === isTurned,
+    }];
+  }));
+  return { kind: "rings", a, b, wall, bed, height: RING_HEIGHT, rings, problems: [] };
 }
 
 function volumeOf(outside, inside) {

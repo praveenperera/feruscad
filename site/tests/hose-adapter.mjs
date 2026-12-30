@@ -33,8 +33,8 @@ async function runAll(jobs, atOnce, run) {
 
 /* ---- sizes */
 
-const end = (fit, measured, own = {}) => ({ fit, measured: String(measured), clearanceId: "sliding", clearance: "0.25", collar: "25", ...own });
-const rawOf = ({ a, b, ...own }) => ({ unit: "mm", wall: "2.4", transitionMode: "auto", transition: "", taper: 0, hasStops: false, bed: "256", ...own, a, b });
+const end = (fit, measured, own = {}) => ({ fit, taper: 0, measured: String(measured), clearanceId: "sliding", clearance: "0.25", collar: "25", ...own });
+const rawOf = ({ a, b, ...own }) => ({ unit: "mm", wall: "2.4", transitionMode: "auto", transition: "", mode: "adapter", hasStops: false, bed: "256", ...own, a, b });
 const transition = (length) => ({ transitionMode: "custom", transition: String(length) });
 const presetRaw = ({ a, b }) => rawOf({ a: end(a.fit, a.measured), b: end(b.fit, b.measured) });
 
@@ -77,7 +77,7 @@ function slopeWall({ outside, inside, a, b, wall }) {
     const shape = shapeFrom(rawOf({ a: end("over", 63.5), b: end("inside", 31.8), ...transition(length) }));
     assert.ok(Math.abs(slopeWall(shape) - 240) < 1e-6, `the wall on a slope of ${length} mm is ${slopeWall(shape)}`);
   }
-  const taper = shapeFrom(rawOf({ a: end("over", 63.5), b: end("inside", 31.8), taper: 1 }));
+  const taper = shapeFrom(rawOf({ a: end("over", 63.5, { taper: 1 }), b: end("inside", 31.8, { taper: 2 }) }));
   assert.ok(taper.a.root < taper.a.mouth && taper.b.root > taper.b.mouth, "both collars get tighter toward the slope");
   const ridge = (a, b) => {
     const shape = shapeFrom(rawOf({ a, b, hasStops: true }));
@@ -117,12 +117,16 @@ for (const a of ["over", "inside"]) {
   for (const b of ["over", "inside"]) {
     for (const [from, to] of [[63.5, 31.8], [31.8, 63.5], [40, 40]]) {
       for (const [taper, hasStops] of [[0, false], [1.5, true]]) {
-        programs.push([`${a}-${from}-${b}-${to}-${taper}${hasStops ? "-stops" : ""}`, rawOf({ a: end(a, from), b: end(b, to), taper, hasStops })]);
+        programs.push([`${a}-${from}-${b}-${to}-${taper}${hasStops ? "-stops" : ""}`, rawOf({ a: end(a, from, { taper }), b: end(b, to, { taper }), hasStops })]);
       }
     }
   }
 }
 programs.push(
+  ["taper-a", rawOf({ a: end("over", 57, { taper: 1 }), b: end("inside", 38) })],
+  ["taper-shift", rawOf({ a: end("inside", 63, { taper: 2 }), b: end("over", 38, { taper: 1 }) })],
+  ["taper-b", rawOf({ a: end("over", 57), b: end("inside", 38, { taper: 5 }) })],
+  ["both-tapered", rawOf({ a: end("over", 57, { taper: 1 }), b: end("inside", 38, { taper: 2.5 }) })],
   ["steep", rawOf({ a: end("over", 63.5), b: end("inside", 31.8), ...transition(12) })],
   ["steep-turned", rawOf({ a: end("over", 15), b: end("inside", 150), ...transition(10) })],
   ["tall", rawOf({ a: end("over", 15, { collar: "60" }), b: end("inside", 15, { collar: "60" }), wall: "1.2", ...transition(120) })],
@@ -145,6 +149,16 @@ function modelOf(threemf) {
   }
 }
 
+function assertTapers(step, ends) {
+  const angles = Array.from(step.matchAll(/CONICAL_SURFACE\([^)]*,([\d.]+)\)/g), (match) => Number(match[1]) * 180 / Math.PI);
+  for (const { taper } of ends) {
+    if (!taper) continue;
+    const at = angles.findIndex((angle) => Math.abs(angle - taper) < 1e-7);
+    assert.ok(at >= 0, `Missing ${taper}° cone in STEP. Found ${angles.join(", ")}`);
+    angles.splice(at, 1);
+  }
+}
+
 function assertCleanBuild(raw, label) {
   const shape = shapeFrom(raw);
   assert.deepEqual(shape.problems, [], label);
@@ -164,13 +178,76 @@ function assertCleanBuild(raw, label) {
   const stepText = new TextDecoder().decode(stepBytes);
   assert.match(stepText, /^ISO-10303-21;/, `${label}: STEP header`);
   assert.match(stepText, /MANIFOLD_SOLID_BREP\(/, `${label}: solid BREP in STEP`);
-  assert.match(stepText, shape.taper === 0 ? /CYLINDRICAL_SURFACE\(/ : /CONICAL_SURFACE\(/, `${label}: exact STEP surfaces`);
+  assert.match(stepText, !shape.a.taper && !shape.b.taper ? /CYLINDRICAL_SURFACE\(/ : /CONICAL_SURFACE\(/, `${label}: exact STEP surfaces`);
   assert.doesNotMatch(stepText, /B_SPLINE|TRIANGULATED|FACETED/, `${label}: exact analytical STEP surfaces only`);
+  assertTapers(stepText, [shape.a, shape.b]);
   const checks = readChecks(summary, shape, "mm");
   assert.deepEqual([checks.problems.length, checks.warnings.length], [0, shape.isSteep ? 1 : 0], label);
   assert.equal(checks.parts[0].size.includes(`ID ${mm(shape.a.innerDiameter)} mm`), true, label);
 }
+const ringPrograms = [
+  ["fit-rings", { ...presetRaw(PRESETS[0]), mode: "rings" }],
+  ["mixed-rings", rawOf({ mode: "rings", a: end("over", 57, { taper: 1 }), b: end("inside", 38, { taper: 2.5 }), bed: "180" })],
+  ["large-rings", rawOf({ mode: "rings", a: end("inside", 150, { taper: 5 }), b: end("over", 150), bed: "180" })],
+  ["thin-rings", rawOf({ mode: "rings", a: end("inside", 15), b: end("over", 15), wall: "1.2" })],
+  ["limit-rings", rawOf({ mode: "rings", a: end("inside", 40, { clearanceId: "custom", clearance: "0" }), b: end("over", 45, { clearanceId: "custom", clearance: "1.5" }) })],
+];
+
+function assertRingBuild(raw, label) {
+  const shape = shapeFrom(raw);
+  const source = fcadSource(shape);
+  const side = Number(raw.bed);
+  const start = performance.now();
+  const preview = engine.preview({ name: "hose-adapter", include_step: true, bed_mm: [side, side, side] }, source);
+  assert.ok(preview.ok, `${label}: ${preview.summary.errors}`);
+  const result = engine.finish(preview.build);
+  const elapsed = Math.round(performance.now() - start);
+  const { summary, stepBytes, threemfBytes } = result;
+  assert.ok(result.ok, `${label}: ${summary.errors}`);
+  assert.deepEqual(summary.warnings, []);
+  assert.deepEqual(shape.rings.map((ring) => ring.bands), label === "limit-rings" ? [2, 3, 4, 5] : [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(summary.parts.map((part) => part.name), shape.rings.map((ring) => ring.name));
+  summary.parts.forEach((part, i) => {
+    const ring = shape.rings[i];
+    assert.equal(part.bounds_mm[2], 12);
+    assert.ok(Math.abs(part.bounds_mm[0] * 100 - ring.width) < 3, part.name);
+    assert.ok(Math.abs(part.volume_mm3 / (ring.volume / 1e6) - 1) < 0.003, part.name);
+  });
+  const step = new TextDecoder().decode(stepBytes);
+  assert.match(step, /^ISO-10303-21;/);
+  assert.equal(step.match(/MANIFOLD_SOLID_BREP\(/g)?.length, shape.rings.length);
+  assert.match(step, /CONICAL_SURFACE\(/);
+  assert.doesNotMatch(step, /B_SPLINE|TRIANGULATED|FACETED/);
+  assertTapers(step, shape.rings.map(({ key }) => shape[key]));
+  const view = JSON.parse(preview.viewerHtml.match(/var DATA = (.*);/)[1]);
+  assert.deepEqual(view.bed, [side, side]);
+  assert.deepEqual(view.parts.map(({ name }) => name), summary.parts.map(({ name }) => name));
+  assert.deepEqual(view.parts.map(({ assembledMat }) => assembledMat[10]), shape.rings.map(({ mouthDown }) => mouthDown ? 1 : -1));
+  const xml = modelOf(threemfBytes);
+  assert.equal(xml.match(/<item /g)?.length, shape.rings.length);
+  const objects = [...xml.matchAll(/<object [^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/object>/g)];
+  assert.deepEqual(objects.map((match) => match[1]), shape.rings.map((ring) => ring.name));
+  objects.forEach(([, name, mesh], at) => {
+    const ring = shape.rings[at];
+    const vertices = [...mesh.matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/g)];
+    const fitLine = shape[ring.key].fit === "over" ? ring.inside : ring.outside;
+    for (const [radius, z] of fitLine) {
+      const height = (ring.mouthDown ? z : shape.height - z) / 100;
+      assert.ok(vertices.some(([, x, y, level]) => Math.abs(level - height) < 1e-4 && Math.abs(Math.hypot(x, y) - radius / 100) < 1e-4),
+        `${name}: missing fit surface at ${height} mm in 3MF`);
+    }
+  });
+  const checks = readChecks(summary, shape, "mm");
+  assert.deepEqual([checks.problems, checks.warnings], [[], []]);
+  assert.match(checks.facts[0], new RegExp(`plate.*${side} mm bed`));
+  if (label === "mixed-rings") {
+    assert.deepEqual(shape.rings.map((ring) => mm(ring.diameter)), ["57.15", "57.25", "57.35", "37.85", "37.75", "37.65"]);
+    assert.deepEqual(shape.rings.map((ring) => mm(ring.clearance)), ["0.15", "0.25", "0.35", "0.15", "0.25", "0.35"]);
+  }
+  passed(`${label} · ${elapsed} ms`);
+}
 if (engine) {
+  for (const [label, raw] of ringPrograms) assertRingBuild(raw, label);
   for (const [label, raw] of programs) assertCleanBuild(raw, label);
   passed(`${programs.length} adapters built as drawn, without warnings`);
 }
@@ -179,11 +256,11 @@ if (engine) {
 const slowChecks = [];
 const check = (name, run) => slowChecks.push({ name, run });
 
-if (process.env.FERUSCAD_BIN) check(`command line: format, tests and range ends of ${programs.length} programs, and STEP files`, async () => {
+if (process.env.FERUSCAD_BIN) check(`command line: format, tests and range ends of ${programs.length + ringPrograms.length} programs, and STEP files`, async () => {
   const folder = mkdtempSync(join(tmpdir(), "hose-adapter-"));
   const feruscad = async (...args) => (await promisify(execFile)(process.env.FERUSCAD_BIN, args, { cwd: folder, maxBuffer: 1 << 26 })).stdout;
   try {
-    await runAll(programs, 4, async ([label, raw]) => {
+    await runAll([...programs, ...ringPrograms], CHECKS_AT_ONCE, async ([label, raw]) => {
       const file = join(folder, `${label}.fcad`);
       writeFileSync(file, fcadSource(shapeFrom(raw)));
       await Promise.all([
@@ -248,7 +325,7 @@ const browser = await chromium.launch({
 });
 
 const WAIT_MS = 20_000;
-const CHECKS_AT_ONCE = 6;
+const CHECKS_AT_ONCE = Number(process.env.LANES ?? 6);
 
 const VIEWPORTS = [
   { name: "desktop", width: 1440, height: 900 },
@@ -422,13 +499,19 @@ for (const viewport of VIEWPORTS) {
       await assertFrame(page, viewport, `${label} with all fields`);
       const shoot = async (view) => {
         if (!SCREENSHOT_DIR) return;
-        await page.evaluate((isPhone) => (isPhone ? document.getElementById("results").scrollIntoView() : scrollTo(0, 0)), Boolean(viewport.isPhone));
+        await page.evaluate((isPhone) => (isPhone ? document.getElementById("results").scrollIntoView({ behavior: "instant" }) : scrollTo({ top: 0, behavior: "instant" })), Boolean(viewport.isPhone));
+        if (viewport.isPhone) await page.waitForSelector("#dock[hidden]", { state: "attached" });
         await page.waitForTimeout(400);
         await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-${view}.png`) });
       };
       if (engine) {
         await settled(page);
         await shoot("diagram");
+        if (SCREENSHOT_DIR && [PHONE, DESKTOP].includes(viewport)) {
+          await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+          if (viewport.isPhone) await page.waitForSelector("#dock:not([hidden])");
+          await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-controls.png`) });
+        }
         await page.click("#model-tab");
         await modelShown(page);
         await page.locator("#model-view").scrollIntoViewIfNeeded();
@@ -446,7 +529,30 @@ for (const viewport of VIEWPORTS) {
         await page.click("#code-tab");
         assert.match(await page.locator("#code").innerText(), /fn build\(\) -> Result<Design>/);
         await assertFrame(page, viewport, `${label} with the code`);
-        if (SCREENSHOT_DIR) await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-full.png`), fullPage: true });
+        await page.click("#diagram-tab");
+      }
+      if (engine && [PHONE, DESKTOP].includes(viewport)) {
+        await page.selectOption("#a-taper", "1");
+        await page.selectOption("#b-taper", "2.5");
+        await settled(page);
+        await assertDiagram(page, label);
+        await shoot("tapers");
+        await choose(page, "mode", "rings");
+        await settled(page);
+        await assertDiagram(page, label);
+        await assertFrame(page, viewport, label);
+        await shoot("rings");
+        await page.click("#model-tab");
+        await modelShown(page);
+        assert.ok(await colorsInModel(page) > 12, label);
+        await shoot("rings-3d");
+        await page.click("#checks-tab");
+        assert.match(await textOf(page, "checks"), /All checks passed/);
+        await shoot("rings-checks");
+      }
+      if (engine && SCREENSHOT_DIR) {
+        await page.click("#code-tab");
+        await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-full.png`), fullPage: true });
       }
       assert.deepEqual(errors, [], label);
       await close();
@@ -531,16 +637,26 @@ check("transition, taper, ridges and bed", async () => {
   const wall = () => page.locator("#diagram .wall").first().getAttribute("points");
   const straight = await wall();
   for (const taper of TAPERS.slice(1)) {
-    await choose(page, "taper", String(taper));
+    await page.selectOption("#a-taper", String(taper));
     assert.notEqual(await wall(), straight, `a taper of ${taper} shows in the diagram`);
   }
-  assert.equal(await textOf(page, "a-taper-note"), "ID narrows to 62.53 mm");
-  assert.equal(await textOf(page, "stops-note"), "Not needed. The transition already stops both ends.");
-  assert.equal(await page.locator("#stops").isDisabled(), true);
+  assert.equal(await textOf(page, "a-taper-note"), "ID narrows to 59.67 mm. Contact about 1.43 mm past the bevel.");
+  assert.equal(await page.locator("#b-taper-note").isVisible(), false);
+  assert.equal(await page.locator("#stops-row").isHidden(), true);
   await page.fill("#b-measured", "90");
   await choose(page, "b-fit", "over");
   assert.equal(await textOf(page, "stops-note"), "At End A, nothing stops the port from sliding past the collar.");
+  assert.equal(await page.locator("#stops-row").isVisible(), true);
   await page.check("#stops");
+  await page.fill("#b-measured", "31.8");
+  await choose(page, "b-fit", "inside");
+  assert.equal(await page.locator("#stops-row").isHidden(), true);
+  assert.doesNotMatch(await textOf(page, "code"), /let ridge =/);
+  await page.fill("#b-measured", "90");
+  await choose(page, "b-fit", "over");
+  assert.equal(await page.locator("#stops-row").isVisible(), true);
+  assert.equal(await page.isChecked("#stops"), true);
+  assert.match(await textOf(page, "prompt"), /Stop ridges on where needed/);
   assert.match(await textOf(page, "stops-note"), /^End A has a ridge 2 mm high/);
   assert.match(await textOf(page, "code"), /let ridge = 2mm/);
 
@@ -565,6 +681,8 @@ for (const viewport of [DESKTOP, PHONE, SMALL_PHONE]) {
   check(`diagram labels on ${viewport.name}`, async () => {
     const { page, errors, close } = await openPage(viewport);
     await openMore(page);
+    await page.selectOption("#a-taper", "0.5");
+    await page.selectOption("#b-taper", "2.5");
     const extremes = [
       { a: "15", b: "15", collar: "60", transition: "120", wall: "2.4" },
       { a: "150", b: "148", collar: "12", transition: "10", wall: "5" },
@@ -587,10 +705,94 @@ for (const viewport of [DESKTOP, PHONE, SMALL_PHONE]) {
         await assertFrame(page, viewport, `${viewport.name} ${unit} ${JSON.stringify(own)}`);
       }
     }
+    await choose(page, "mode", "rings");
+    await page.selectOption("#a-clearance-id", "custom");
+    await page.fill("#a-clearance", "0.014");
+    await assertDiagram(page, `${viewport.name} inch rings`);
+    await assertFrame(page, viewport, `${viewport.name} custom inch rings`);
+    await choose(page, "unit", "mm");
+    await assertDiagram(page, `${viewport.name} metric rings`);
+    await page.click("#agent summary");
+    await assertFrame(page, viewport, `${viewport.name} ring prompt`);
+    assert.ok(await page.locator("#prompt").evaluate((prompt) => prompt.scrollWidth <= prompt.clientWidth));
     assert.deepEqual(errors, []);
     await close();
   });
 }
+
+async function assertLivePrompt(page, expected) {
+  const prompt = await textOf(page, "prompt");
+  const code = await textOf(page, "code");
+  assert.match(code, /fn build/);
+  assert.ok(prompt.includes(`2. Save the current model below as ${await page.getAttribute("#get-fcad", "download")} and edit it:\n\n\`\`\`fcad\n${code}\`\`\``));
+  assert.doesNotMatch(prompt, /starter\.fcad/);
+  for (const words of expected) assert.ok(prompt.includes(words), words);
+}
+
+if (engine) check("independent tapers, live prompt and ring downloads", async () => {
+  const { page, errors, close } = await openPage(DESKTOP);
+  await settled(page);
+  await choose(page, "unit", "in");
+  await assertLivePrompt(page, ["OD 2.5 in", "0.0098 in diametral clearance"]);
+  await choose(page, "unit", "mm");
+  assert.match(await textOf(page, "prompt"), /starter\.fcad/);
+  await choose(page, "bed", "180");
+  await settled(page);
+  await assertLivePrompt(page, ["180 × 180 mm", "let bed = (180mm"]);
+  await page.fill("#a-measured", "57");
+  await page.fill("#b-measured", "38");
+  await page.selectOption("#a-taper", "1");
+  const one = await assertFilesMatch(page, "hose-adapter-57mm-to-38mm");
+  assert.match(one, /input a_taper: Angle = 1deg/);
+  assert.match(one, /input b_taper: Angle = 0deg/);
+  assert.match(await textOf(page, "a-taper-note"), /Contact about 7\.16 mm past the bevel/);
+  assert.equal(await page.isVisible("#b-taper-note"), false);
+  assert.deepEqual((await diagramTexts(page)).filter((text) => text.startsWith("Seats")), ["Seats 8.84 mm"]);
+  assert.match(await textOf(page, "checks"), /End A · 1° taper · Contact about 7\.16 mm/);
+  await assertLivePrompt(page, ["OD 57 mm", "ID 38 mm", "1° taper per side", "0° taper per side"]);
+  await page.selectOption("#b-taper", "2.5");
+  const both = await assertFilesMatch(page, "hose-adapter-57mm-to-38mm");
+  assert.match(both, /input b_taper: Angle = 2\.5deg/);
+  assert.match(await textOf(page, "checks"), /End B · 2\.5° taper · Contact about 2\.86 mm/);
+  assert.ok((await diagramTexts(page)).includes("Seats 4.54 mm"));
+  await choose(page, "mode", "rings");
+  const rings = await assertFilesMatch(page, "fit-rings-57mm-to-38mm");
+  await assertLivePrompt(page, ["fit-test rings", "2.5° taper per side", "180 × 180 mm"]);
+  assert.match(rings, /clearance: a_clearance - 0\.1mm/);
+  assert.match(rings, /clearance: b_clearance \+ 0\.1mm/);
+  assert.equal(await page.locator("#diagram [data-ring]").count(), 6);
+  for (const words of ["1 band · tighter", "2 bands · nominal", "6 bands · looser", "ID 57.15 mm", "OD 37.65 mm"]) {
+    assert.ok((await diagramTexts(page)).includes(words), words);
+    assert.ok((await textOf(page, "checks")).includes(words), words);
+  }
+  assert.doesNotMatch(await textOf(page, "checks"), /Transition slope|Minimum bore/);
+  await page.click("#model-tab");
+  await modelShown(page);
+  await page.waitForFunction(() => document.querySelector("#model-view").contentDocument.body.textContent.includes("b-6-looser"));
+  await choose(page, "a-fit", "inside");
+  await page.selectOption("#b-clearance-id", "custom");
+  await page.fill("#b-clearance", "1.5");
+  await settled(page);
+  await assertLivePrompt(page, ["inside a hose of ID 57 mm", "1.5 mm diametral clearance (custom)"]);
+  assert.equal(await page.locator("#diagram [data-ring]").count(), 5);
+  assert.match(await textOf(page, "b-taper-note"), /No contact within the collar/);
+  await choose(page, "mode", "adapter");
+  await openMore(page);
+  await page.fill("#a-collar", "29");
+  await page.fill("#transition", "51");
+  await page.fill("#wall", "2");
+  await settled(page);
+  await assertLivePrompt(page, ["29 mm collar", "2 mm wall", "Transition 51 mm", "Stop ridges off"]);
+  await page.fill("#b-measured", "");
+  await settled(page, "blocked");
+  const blocked = await textOf(page, "prompt");
+  assert.match(blocked, /End B diameter needs a number/);
+  assert.match(blocked, /End A fits inside a hose of ID 57 mm/);
+  assert.match(blocked, /https:\/\/feruscad\.com\/tools\/hose-adapter\/starter\.fcad/);
+  assert.doesNotMatch(blocked, /fn build/);
+  assert.deepEqual(errors, []);
+  await close();
+});
 
 if (engine) check("files of every preset", async () => {
   const { page, errors, close } = await openPage(DESKTOP);
@@ -602,9 +804,9 @@ if (engine) check("files of every preset", async () => {
     assert.equal(await textOf(page, "build-status"), "");
   }
   await openMore(page);
-  await choose(page, "taper", "0.5");
+  await page.selectOption("#b-taper", "0.5");
   await choose(page, "unit", "in");
-  assert.match(await assertFilesMatch(page, "hose-adapter-100mm-to-63.5mm"), /input taper: Angle = 0\.5deg/);
+  assert.match(await assertFilesMatch(page, "hose-adapter-100mm-to-63.5mm"), /input b_taper: Angle = 0\.5deg/);
   // many edits in a row end with the files of the last one
   await choose(page, "unit", "mm");
   for (const size of ["60", "61", "62", "62.5"]) {

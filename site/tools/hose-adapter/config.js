@@ -27,7 +27,8 @@ export const LIMITS = {
   transition: { min: 10, max: 120 },
 };
 export const LEAST_BORE = 5;
-export const TAPERS = [0, 0.5, 1, 1.5];
+export const TAPERS = Array.from({ length: 11 }, (_, i) => i / 2);
+export const RING_HEIGHT = units(12);
 
 export const CLEARANCES = [
   { id: "snug", label: "Snug", value: 0.15 },
@@ -73,16 +74,19 @@ function readLength(raw, limit, field, label, unit, problems) {
   return length;
 }
 
-function readEnd(raw, key, unit, problems) {
+function readEnd(raw, key, unit, problems, rings) {
   const name = `End ${key.toUpperCase()}`;
   const preset = CLEARANCES.find((own) => own.id === raw.clearanceId);
+  const taper = TAPERS.find((value) => String(value) === String(raw.taper));
+  if (taper === undefined) problems.push(problem(`${key}-taper`, `${name} needs a taper from 0° to 5°.`));
   return {
+    taper,
     fit: raw.fit === "inside" ? "inside" : "over",
     measured: readLength(raw.measured, LIMITS.measured, `${key}-measured`, `${name} diameter`, unit, problems),
     clearance: preset
       ? units(preset.value)
       : readLength(raw.clearance, LIMITS.clearance, `${key}-clearance`, `${name} clearance`, unit, problems),
-    collar: readLength(raw.collar, LIMITS.collar, `${key}-collar`, `${name} collar length`, unit, problems),
+    collar: rings ? RING_HEIGHT : readLength(raw.collar, LIMITS.collar, `${key}-collar`, `${name} collar length`, unit, problems),
   };
 }
 
@@ -93,20 +97,17 @@ function readEnd(raw, key, unit, problems) {
 export function parseConfig(raw) {
   const problems = [];
   const unit = raw.unit === "in" ? "in" : "mm";
-  const a = readEnd(raw.a, "a", unit, problems);
-  const b = readEnd(raw.b, "b", unit, problems);
+  const rings = raw.mode === "rings";
+  const a = readEnd(raw.a, "a", unit, problems, rings);
+  const b = readEnd(raw.b, "b", unit, problems, rings);
   const wall = readLength(raw.wall, LIMITS.wall, "wall", "Wall thickness", unit, problems);
-  const transition = raw.transitionMode === "custom"
+  const transition = !rings && raw.transitionMode === "custom"
     ? { kind: "custom", length: readLength(raw.transition, LIMITS.transition, "transition", "Transition length", unit, problems) }
     : { kind: "auto" };
   if (problems.length > 0) return { ok: false, problems };
-  return {
-    ok: true,
-    config: {
-      a, b, wall, transition,
-      taper: TAPERS.find((own) => own === Number(raw.taper)) ?? 0,
-      hasStops: Boolean(raw.hasStops),
-      bed: units((BEDS.find((own) => own.id === raw.bed) ?? BEDS[0]).side),
-    },
-  };
+  const common = { a, b, wall, bed: units((BEDS.find((own) => own.id === raw.bed) ?? BEDS[0]).side) };
+  const config = rings
+    ? { kind: "rings", ...common }
+    : { kind: "adapter", ...common, transition, hasStops: Boolean(raw.hasStops) };
+  return { ok: true, config };
 }

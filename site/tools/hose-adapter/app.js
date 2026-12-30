@@ -4,7 +4,8 @@ import { readChecks } from "./checks.js";
 import { BEDS, CLEARANCES, CUSTOM_CLEARANCE, LEAST_BORE, PRESETS, TAPERS, fieldText, lengthText, mm, numberText, parseConfig, presetSizes, units } from "./config.js";
 import { drawDiagram } from "./diagram.js";
 import { fcadSource } from "./fcad.js";
-import { STEEPEST, shapeOf } from "./shape.js";
+import { agentPrompt, modelName } from "./prompt.js";
+import { STEEPEST, contactText, shapeOf } from "./shape.js";
 import { createViewer } from "./viewer.js";
 
 const BUILD_DELAY_MS = 120;
@@ -26,6 +27,7 @@ const client = createModelClient({
 
 const endForm = ({ fit, measured }, unit) => ({
   fit,
+  taper: 0,
   measured: fieldText(units(measured), unit),
   clearanceId: "sliding",
   clearance: fieldText(units(0.25), unit),
@@ -34,15 +36,17 @@ const endForm = ({ fit, measured }, unit) => ({
 
 const endsOf = (preset, unit) => ({ a: endForm(preset.a, unit), b: endForm(preset.b, unit), transitionMode: "auto" });
 
-let form = {
+const defaults = {
   unit: "mm",
   ...endsOf(PRESETS[0], "mm"),
   transition: "30",
   wall: "2.4",
-  taper: 0,
+  mode: "adapter",
   hasStops: false,
   bed: BEDS[0].id,
 };
+const starterSource = fcadSource(shapeOf(parseConfig(defaults).config));
+let form = { ...defaults };
 
 /** The text of every length in the form, for a change of units */
 function mapLengths(own, change) {
@@ -76,15 +80,27 @@ function check(name, value) {
 function drawChoices() {
   check("unit", form.unit);
   check("transitionMode", form.transitionMode);
-  check("taper", form.taper);
+  check("mode", form.mode);
+  const rings = form.mode === "rings";
+  byId("dimensions-label").textContent = rings ? "Ring dimensions" : "Adapter dimensions";
+  byId("dimensions").classList.toggle("rings", rings);
+  byId("transition-group").hidden = rings;
+  byId("ring-note").hidden = !rings;
+  byId("results").dataset.mode = form.mode;
+  byId("get-3mf").querySelector("small").textContent = rings ? "fit-test rings" : "for your slicer";
+  byId("results").ariaLabel = rings ? "Your fit-test rings" : "Your adapter";
+  byId("model-view").title = rings ? "Interactive 3D view of your fit-test rings" : "Interactive 3D view of your adapter";
   check("bed", form.bed);
   byId("stops").checked = form.hasStops;
   byId("transition").dataset.auto = String(form.transitionMode === "auto");
   for (const unit of document.querySelectorAll("#controls .gen-unit i")) unit.textContent = form.unit;
-  byId("taper-note").hidden = form.taper === 0;
   for (const key of ENDS) {
     const { fit, clearanceId } = form[key];
     check(`${key}-fit`, fit);
+    byId(`${key}-taper`).value = form[key].taper;
+    byId(`${key}-collar`).closest("label").hidden = rings;
+    byId(`${key}-cue`).textContent = rings ? (key === "a" ? "1–3 bands" : "4–6 bands") : (key === "a" ? "bottom of drawing" : "top of drawing");
+    byId(`${key}-sizes`).hidden = rings;
     byId(`${key}-measured-label`).textContent = fit === "over" ? "Outside diameter" : "Inside diameter";
     byId(`${key}-custom-clearance`).hidden = clearanceId !== CUSTOM_CLEARANCE;
     byId(`${key}-clearance-id`).replaceChildren(
@@ -184,7 +200,7 @@ function drawBuild() {
 
   const isStale = (build.kind === "blocked" || build.kind === "failed") && checked !== null;
   byId("model-stale").hidden = !isStale;
-  byId("model-stale").textContent = "Last valid adapter";
+  byId("model-stale").textContent = checked?.shape.kind === "rings" ? "Last valid rings" : "Last valid adapter";
   const empty = byId("model-empty");
   empty.hidden = checked !== null || build.kind === "ready" || build.hasPreview === true;
   empty.textContent = {
@@ -209,8 +225,9 @@ function stopBuild() {
 /** An error here is one of the page or the network. A refused model comes back as a result */
 function publicError(error) {
   const text = error instanceof Error ? error.message : "";
-  if (/too long/.test(text)) return "The adapter took too long to build. Try again.";
-  return "The adapter could not be built. Check your connection, then try again or reload the page.";
+  const part = form.mode === "rings" ? "The fit-test rings" : "The adapter";
+  if (/too long/.test(text)) return `${part} took too long to build. Try again.`;
+  return `${part} could not be built. Check your connection, then try again or reload the page.`;
 }
 
 function bedMmOf(own) {
@@ -219,7 +236,7 @@ function bedMmOf(own) {
 }
 
 function filesOf(result, source, own) {
-  const name = `hose-adapter-${mm(own.a.measured)}mm-to-${mm(own.b.measured)}mm`;
+  const name = modelName(own);
   return {
     threemf: { name: `${name}.3mf`, url: URL.createObjectURL(new Blob([result.threemfBytes], { type: "model/3mf" })) },
     step: result.stepBytes?.length
@@ -241,6 +258,7 @@ function accept(result, source, viewerHtml, own, bedKey) {
 function fail(messages, log) {
   restoreChecked();
   build = { kind: "failed", messages, log };
+  byId("prompt").textContent = agentPrompt(form, null, messages);
   drawBuild();
   drawChecks();
 }
@@ -276,6 +294,7 @@ function startBuild() {
   stopBuild();
   if (!canBuild()) {
     build = { kind: "blocked" };
+    byId("prompt").textContent = agentPrompt(form, null, outcome().problems);
     drawBuild();
     drawChecks();
     return;
@@ -284,6 +303,9 @@ function startBuild() {
   const bedMm = bedMmOf(shape);
   const bedKey = bedMm.join(",");
   drawCode(source);
+  const isDefault = source === starterSource && form.unit === defaults.unit && !form.hasStops
+    && form.transitionMode === "auto" && ENDS.every((key) => form[key].clearanceId === defaults[key].clearanceId);
+  byId("prompt").textContent = agentPrompt(form, { shape, source }, [], isDefault);
   if (checked?.source === source && checked?.bedKey === bedKey) {
     build = { kind: "ready" };
     drawBuild();
@@ -310,6 +332,13 @@ const PROBLEMS = {
 /** The headline, from the input, then the shape, then the build */
 function outcome() {
   if (!shape) return { state: "blocked", word: "Check the sizes", size: "", bore: "", problems: inputProblems };
+  if (shape.kind === "rings") {
+    const problems = build.kind === "failed" ? build.messages : [];
+    const size = `${shape.rings.length} fit-test rings · ${shown(shape.height)} tall`;
+    return problems.length
+      ? { state: "blocked", word: "Not ready to print", size, bore: "", problems }
+      : { state: "fits", word: "Prints without supports", size, bore: "", problems };
+  }
   const sizes = { size: `Ø${shown(shape.width)} × ${shown(shape.height)} tall`, bore: `Minimum bore ${shown(Math.max(0, shape.bore))}` };
   const [first] = shape.problems;
   if (first) return { state: "blocked", word: PROBLEMS[first.kind].word, ...sizes, problems: shape.problems.map((own) => PROBLEMS[own.kind].message(own)) };
@@ -345,15 +374,24 @@ function drawEnds() {
     byId(`${key}-inner`).textContent = end ? shown(end.innerDiameter) : "–";
     byId(`${key}-outer`).textContent = end ? shown(end.outerDiameter) : "–";
     const note = byId(`${key}-taper-note`);
-    note.hidden = !end || shape.taper === 0;
-    note.textContent = note.hidden ? "" : `${isOver ? "ID narrows" : "OD widens"} to ${shown(2 * end.root - (isOver ? 2 * shape.wall : 0))}`;
+    note.hidden = !end?.taper;
+    for (const label of byId(`${key}-sizes`).querySelectorAll("dt")) {
+      const dimension = label.parentElement.dataset.size === "inner" ? "ID" : "OD";
+      label.textContent = `${note.hidden ? "Adapter" : "Opening"} ${dimension}`;
+    }
+    if (note.hidden) note.textContent = "";
+    else {
+      const size = shown(2 * end.root - (isOver ? 2 * shape.wall : 0));
+      const change = shape.kind === "rings" ? "Nominal fit" : `${isOver ? "ID narrows" : "OD widens"} to ${size}`;
+      note.textContent = `${change}. ${contactText(end, form.unit)}.`;
+    }
   }
 }
 
 function drawTransition() {
   const note = byId("slope-note");
   note.hidden = !shape;
-  if (!shape) return;
+  if (shape?.kind !== "adapter") return;
   note.dataset.state = shape.isSteep ? "warn" : "ok";
   note.textContent = shape.isSteep
     ? `${rounded(shape.slope)}° slope needs supports. Use ${shown(shape.gentlest)} or longer to print without them. The .3mf turns supports on.`
@@ -362,18 +400,15 @@ function drawTransition() {
 
 function drawStops() {
   const note = byId("stops-note");
-  note.hidden = !shape;
-  if (!shape) return;
-  const ends = ENDS.map((key) => ({ name: `End ${key.toUpperCase()}`, ...shape[key] }));
-  const names = (own) => own.map(({ name }) => name).join(" and ");
-  const ridged = ends.filter((end) => end.hasRidge);
-  const open = ends.filter((end) => end.canPass && !end.hasRidge);
-  byId("stops").disabled = ends.every((end) => !end.canPass);
-  note.textContent = ridged.length > 0
-    ? `${names(ridged)} ${ridged.length === 1 ? "has a ridge" : "have ridges"} ${lengthText(units(2), form.unit)} high where the collar stops.`
-    : open.length > 0
-      ? `At ${names(open)}, nothing stops the ${open.length === 1 ? (open[0].fit === "over" ? "port" : "hose") : "hoses"} from sliding past the collar.`
-      : "Not needed. The transition already stops both ends.";
+  const applicable = shape?.kind === "adapter" ? ENDS.filter((key) => shape[key].canPass) : [];
+  byId("stops-row").hidden = !applicable.length;
+  if (!applicable.length) return;
+  const names = applicable.map((key) => `End ${key.toUpperCase()}`).join(" and ");
+  const plural = applicable.length > 1;
+  const subject = plural ? "hoses" : shape[applicable[0]].fit === "over" ? "port" : "hose";
+  note.textContent = form.hasStops
+    ? `${names} ${plural ? "have ridges" : "has a ridge"} ${lengthText(units(2), form.unit)} high where the collar stops.`
+    : `At ${names}, nothing stops the ${subject} from sliding past the collar.`;
 }
 
 function diagramRoom() {
@@ -387,6 +422,10 @@ function drawMore() {
   if (shape?.isSteep || more.querySelector("[aria-invalid=true]")) more.open = true;
   if (!shape) {
     byId("more-note").textContent = "";
+    return;
+  }
+  if (shape.kind === "rings") {
+    byId("more-note").textContent = `${shown(shape.wall)} wall`;
     return;
   }
   const collars = [...new Set(ENDS.map((key) => shape[key].collar))];
@@ -484,7 +523,11 @@ function update() {
   const parsed = parseConfig(form);
   shape = parsed.ok ? shapeOf(parsed.config) : null;
   inputProblems = parsed.ok ? [] : parsed.problems.map((own) => own.message);
-  if (shape && form.transitionMode === "auto") {
+  if (form.mode === "rings") {
+    byId("ring-note").textContent = "Test the first 12 mm of each collar at your clearance and 0.1 mm tighter and looser."
+      + (shape && shape.rings.length < 6 ? " Sizes outside 0–1.5 mm clearance are omitted." : "");
+  }
+  if (shape?.kind === "adapter" && form.transitionMode === "auto") {
     form.transition = fieldText(shape.transition, form.unit);
     byId("transition").value = form.transition;
   }
@@ -542,7 +585,6 @@ for (const { id, name, note } of [...PRESETS, { id: CUSTOM_PRESET, name: "Custom
   button.addEventListener("click", () => selectPreset(id));
   byId("presets").append(button);
 }
-radios(byId("tapers"), "taper", TAPERS.map((value) => ({ value, label: value === 0 ? "None" : `${value}°` })));
 radios(byId("beds"), "bed", BEDS.map(({ id, side }) => ({ value: id, label: `${side} mm` })));
 
 function onRadio(name, change) {
@@ -553,6 +595,12 @@ for (const key of ENDS) {
   const setEnd = (change) => {
     form = { ...form, [key]: { ...form[key], ...change } };
   };
+  const taper = byId(`${key}-taper`);
+  taper.replaceChildren(...TAPERS.map((value) => new Option(value ? `${value}°` : "0°", value)));
+  taper.addEventListener("change", () => {
+    setEnd({ taper: Number(taper.value) });
+    edited();
+  });
   onRadio(`${key}-fit`, (fit) => {
     setEnd({ fit });
     drawChoices();
@@ -589,8 +637,8 @@ byId("transition").addEventListener("input", (event) => {
   drawChoices();
   edited();
 });
-onRadio("taper", (taper) => {
-  form = { ...form, taper: Number(taper) };
+onRadio("mode", (mode) => {
+  form = { ...form, mode };
   drawChoices();
   update();
 });
@@ -607,7 +655,6 @@ byId("wall").addEventListener("input", (event) => {
   form = { ...form, wall: event.target.value };
   update();
 });
-byId("controls").addEventListener("submit", (event) => event.preventDefault());
 
 const tabs = [...document.querySelectorAll(".gen-tabs-row [role=tab]")];
 for (const tab of tabs) {
@@ -637,10 +684,10 @@ byId("dock").addEventListener("click", (event) => {
   selectView("diagram");
   byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 });
-new IntersectionObserver(([seen]) => { byId("dock").hidden = seen.isIntersecting; }).observe(byId("results"));
+new IntersectionObserver((entries) => { byId("dock").hidden = entries.at(-1).isIntersecting; }).observe(byId("results"));
 // with everything above the window counted as seen, only results further down are not
-new IntersectionObserver(([seen]) => {
-  byId("dock-arrow").textContent = seen.isIntersecting ? "↑" : "↓";
+new IntersectionObserver((entries) => {
+  byId("dock-arrow").textContent = entries.at(-1).isIntersecting ? "↑" : "↓";
 }, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
 
 wide.addEventListener("change", drawDiagramView);

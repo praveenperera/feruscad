@@ -2,6 +2,7 @@ import { lengthText, units } from "./config.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const ROW = 16;
+const HATCH = '<defs><pattern id="cut" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="cut-fill" width="6" height="6"/><path class="cut-line" d="M0 0V6"/></pattern></defs>';
 /** Room between a mouth and its dimension lines, in pixels */
 const ROWS = { fit: 3, inner: 21, outer: 37, pad: 11 };
 const LEAST_MIDDLE = 74;
@@ -28,6 +29,7 @@ function hoseRadii(end) {
 
 /** A cutaway through the axis with end A at the bottom, in the units of the form */
 export function drawDiagram(host, shape, unit, room) {
+  if (shape.kind === "rings") return drawRings(host, shape, unit, room);
   const { a, b, height, outside, inside, slope, isSteep, isTurned, transition } = shape;
   const isNarrow = room.width < 460;
   const left = isNarrow ? 86 : 92;
@@ -50,7 +52,7 @@ export function drawDiagram(host, shape, unit, room) {
     "aria-label": `Cutaway of the adapter. End A: ${fitText(a, unit)}, ID ${lengthText(a.innerDiameter, unit)}, OD ${lengthText(a.outerDiameter, unit)}. `
       + `End B: ${fitText(b, unit)}, ID ${lengthText(b.innerDiameter, unit)}, OD ${lengthText(b.outerDiameter, unit)}. Height ${lengthText(height, unit)}.`,
   });
-  svg.innerHTML = '<defs><pattern id="cut" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="cut-fill" width="6" height="6"/><path class="cut-line" d="M0 0V6"/></pattern></defs>';
+  svg.innerHTML = HATCH;
   const add = (name, attributes, text) => svg.append(element(name, attributes, text));
   const line = (name, from, to) => add("line", { class: name, x1: from[0], y1: from[1], x2: to[0], y2: to[1] });
 
@@ -60,7 +62,7 @@ export function drawDiagram(host, shape, unit, room) {
   for (const [end, mouth, way] of [[a, 0, 1], [b, height, -1]]) {
     const [inner, outer] = hoseRadii(end).map((radius) => radius * scale);
     const from = y(mouth) + way * HOSE_PAST_MOUTH;
-    const to = y(mouth + way * end.collar);
+    const to = y(mouth + way * end.seat.depth);
     for (const side of [-1, 1]) {
       const [near, far] = [axis + side * inner, axis + side * outer];
       add("polygon", { class: "hose-fill", points: points([[near, from], [near, to], [far, to], [far, from]]) });
@@ -92,9 +94,15 @@ export function drawDiagram(host, shape, unit, room) {
     }
     put("text", { class: "fit", x: column, y: mouth + way * (ROWS.fit + spread) }, (isNarrow ? shortFitText : fitText)(end, unit));
     const isDown = (key === "b") === isTurned;
-    const nameAt = mouth + way * (ROWS.inner + spread + (isDown ? 0 : 8));
-    put("text", { class: "end", x: 0, y: isDown ? nameAt - 7 : nameAt }, `End ${key.toUpperCase()}`);
-    if (isDown) put("text", { class: "note", x: 0, y: nameAt + 8 }, "faces the bed");
+    const labels = [["end", `End ${key.toUpperCase()}${end.taper ? ` · ${end.taper}°` : ""}`]];
+    if (end.taper) {
+      labels.push(["fit", end.seat.kind === "full" ? "Full depth" : `Seats ${lengthText(end.seat.depth, unit)}`]);
+    }
+    if (isDown) labels.push(["note", "faces the bed"]);
+    const nameAt = mouth + way * (ROWS.inner + spread);
+    labels.forEach(([style, label], index) => {
+      put("text", { class: style, x: 0, y: nameAt + (index - (labels.length - 1) / 2) * ROW }, label);
+    });
     svg.append(own);
   }
 
@@ -129,4 +137,38 @@ function drawSlope({ add, line, x, y, shape }) {
     class: `arc${isSteep ? " is-steep" : ""}`,
     d: `M${from[0]} ${from[1] + way * radius}A${radius} ${radius} 0 0 ${isUp ? 0 : 1} ${from[0] - radius * Math.sin(turn)} ${from[1] + way * radius * Math.cos(turn)}`,
   });
+}
+
+function drawRings(host, shape, unit, room) {
+  const height = Math.max(296, room.height);
+  const svg = element("svg", {
+    width: room.width, height, viewBox: `0 0 ${room.width} ${height}`, role: "img",
+    "aria-label": `Fit-test ring wall sections, ${lengthText(shape.height, unit)} tall. Count the bands to match the clearances.`,
+  });
+  svg.innerHTML = HATCH;
+  const row = height / 2;
+  const scale = (row - 96) / shape.height;
+  const add = (name, attributes, words) => svg.append(element(name, attributes, words));
+  add("line", { class: "rule soft", x1: 0, x2: room.width, y1: row, y2: row });
+  for (const [index, key] of ["a", "b"].entries()) {
+    const end = shape[key];
+    const rings = shape.rings.filter((ring) => ring.key === key);
+    const top = row * index;
+    const taper = end.taper ? ` · ${end.taper}°` : "";
+    add("text", { class: "end", x: 0, y: top + 14 }, `End ${key.toUpperCase()} · ${shortFitText(end, unit)}${taper}`);
+    add("text", { class: "note", x: room.width, y: top + 14, "text-anchor": "end" }, end.fit === "over" ? "Bands outside" : "Bands inside");
+    rings.forEach((ring, at) => {
+      const x = room.width * (at + 0.5) / rings.length;
+      const wall = [...ring.outside, ...ring.inside.toReversed()];
+      const radii = wall.map(([radius]) => radius);
+      const center = (Math.max(...radii) + Math.min(...radii)) / 2;
+      const outline = wall.map(([r, z]) => [x + (r - center) * scale, top + 32 + z * scale]);
+      add("polygon", { class: "wall", "data-ring": ring.name, points: points(outline) });
+      const label = (offset, style, words) => add("text", { class: style, x, y: top + row - offset, "text-anchor": "middle" }, words);
+      label(48, "band", `${ring.bands} ${ring.bands === 1 ? "band" : "bands"} · ${ring.variant}`);
+      label(30, "size is-fit", `${end.fit === "over" ? "ID" : "OD"} ${lengthText(ring.diameter, unit)}`);
+      label(13, "note", `${lengthText(ring.clearance, unit)} clearance`);
+    });
+  }
+  host.replaceChildren(svg);
 }
