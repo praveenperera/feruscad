@@ -3,9 +3,11 @@
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read, Write};
 
-use eyre::{OptionExt, Result, bail};
+use eyre::{OptionExt, Result, bail, ensure};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
+
+use crate::fusion::archive::{ExpansionLimit, Limits};
 
 /// External ZIP attributes used by Autodesk Fusion for directory entries (`drwxrwxr-x` + DOS dir)
 const FUSION_DIR_ATTRIBUTES: u32 = 0x41fd_0010;
@@ -15,9 +17,6 @@ const FUSION_FILE_ATTRIBUTES: u32 = 0x81b4_0000;
 
 /// The compression method of newer files, which the archive library does not know
 const ZSTANDARD: u16 = 93;
-
-/// Most bytes that one member may unpack to
-const MOST_BYTES: u64 = 1 << 30;
 
 /// One file of the archive
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,16 +35,21 @@ pub struct Package {
 }
 
 impl Package {
-    /// Unpacks an archive
+    /// Unpacks an archive that this program made
     pub fn read(bytes: &[u8]) -> Result<Self> {
+        Self::read_within(bytes, &Limits::OWN)
+    }
+
+    /// Unpacks an archive if it fits into some limits
+    pub fn read_within(bytes: &[u8], limits: &Limits) -> Result<Self> {
+        ensure!(bytes.len() as u64 <= limits.input, ExpansionLimit);
         let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+        let sizes = (0..archive.len()).map(|index| Ok(archive.by_index_raw(index)?.size()));
+        limits.admit(sizes.collect::<Result<Vec<_>>>()?)?;
         let mut members = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
             let mut file = archive.by_index_raw(index)?;
             let (name, size) = (file.name()?.into_owned(), file.size());
-            if size > MOST_BYTES {
-                bail!("{name} is too large");
-            }
             // the raw reader checks no sum, so other methods go through the ordinary one
             #[expect(
                 deprecated,
@@ -58,12 +62,12 @@ impl Package {
                 file.read_to_end(&mut packed)?;
                 let decoder = ruzstd::decoding::StreamingDecoder::new(packed.as_slice())
                     .map_err(|e| eyre::eyre!("{name}: {e}"))?;
-                decoder.take(MOST_BYTES).read_to_end(&mut out)?;
+                decoder.take(size.saturating_add(1)).read_to_end(&mut out)?;
             } else {
                 drop(file);
                 archive
                     .by_index(index)?
-                    .take(MOST_BYTES)
+                    .take(size.saturating_add(1))
                     .read_to_end(&mut out)?;
             }
             if out.len() as u64 != size {
@@ -74,8 +78,10 @@ impl Package {
         Ok(Self { members })
     }
 
-    /// Packs the archive again, without compression and with one fixed date
+    /// Packs the archive again, without compression and with one fixed date. An archive that
+    /// [`Self::read`] would not take is an error
     pub fn write(&self) -> Result<Vec<u8>> {
+        Limits::OWN.admit(self.members.iter().map(|own| own.bytes.len() as u64))?;
         let mut out = ZipWriter::new(Cursor::new(Vec::new()));
         let base = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Stored)
@@ -160,6 +166,11 @@ mod tests {
         };
 
         let bytes = package.write()?;
+        let least = Limits {
+            entries: 5,
+            ..Limits::OWN
+        };
+        assert!(Package::read_within(&bytes, &least).is_err());
         let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))?;
         let mut entries = Vec::new();
         for index in 0..archive.len() {

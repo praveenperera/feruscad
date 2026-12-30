@@ -172,7 +172,7 @@ pub(super) fn open(
         )
         .detail("Fusion stores lengths in cm. The decoded geometry uses mm."),
     );
-    match inspect(bytes, expanded_bytes, &mut inv) {
+    match inspect(bytes, archive::Limits::unpacked(expanded_bytes), &mut inv) {
         Ok(model) => Ok((inv, Model::Fusion(Box::new(model)))),
         Err(error) => Err(ExchangeError::InvalidSource {
             reason: if error.is::<archive::ExpansionLimit>()
@@ -196,15 +196,15 @@ pub(super) fn open(
     }
 }
 
-fn inspect(bytes: &[u8], expanded_bytes: usize, inv: &mut Inventory) -> Result<ExactAssembly> {
-    let archive::Structural { data, meshes } = archive::structural(bytes, expanded_bytes)?;
+fn inspect(bytes: &[u8], limits: archive::Limits, inv: &mut Inventory) -> Result<ExactAssembly> {
+    let archive::Structural { data, meshes } = archive::structural(bytes, limits)?;
     for mesh in &meshes {
         omit_mesh(inv, mesh, "Fusion .paramesh container omitted");
     }
     let decoded = F3dCodec
         .decode(
             &mut Cursor::new(data),
-            &archive::options_within(expanded_bytes),
+            &limits.options(),
         )
         .map_err(|error| {
             if meshes.is_empty() {

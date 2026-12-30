@@ -8,14 +8,116 @@ use eyre::{Result, ensure};
 use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter};
 
-const INPUT: u64 = 128 << 20;
-const MEMBER: u64 = 8 << 20;
-const TOTAL: u64 = 32 << 20;
-// real Fusion .f3d archives include explicit folder entries alongside files (~19+ entries per part)
-const MAX_ENTRIES: usize = 4096;
+/// How much of an archive may be read, for the reader of this crate and for its writer
+///
+/// Both take the same type, so a file that the writer makes under some limits can be read back under
+/// them
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Most bytes of the archive as it is stored
+    pub input: u64,
+    /// Most bytes that one member unpacks to
+    pub member: u64,
+    /// Most bytes that all members unpack to
+    pub total: u64,
+    /// Most members, folders included. A part from Fusion has about 19 of them
+    pub entries: usize,
+    /// Most bytes that the decoder keeps
+    pub retained: u64,
+    /// Most entities that the decoder makes
+    pub entities: u64,
+}
 
-fn total_limit(expanded_bytes: usize) -> u64 {
-    u64::try_from(expanded_bytes).unwrap_or(u64::MAX).min(TOTAL)
+impl Limits {
+    /// For a file from somewhere else, when the caller asks for nothing more
+    pub const UNTRUSTED: Self = Self {
+        input: 128 << 20,
+        member: 8 << 20,
+        total: 32 << 20,
+        entries: 4096,
+        retained: 64 << 20,
+        entities: 200_000,
+    };
+
+    /// For a file that this program writes, whose whole history is read back
+    pub const OWN: Self = Self {
+        input: 1 << 30,
+        member: 1 << 30,
+        total: 1 << 30,
+        entries: 4096,
+        retained: 1 << 30,
+        entities: 8_000_000,
+    };
+
+    /// For a file from somewhere else, of which the caller allows to unpack some bytes. Only a number
+    /// above the default of the crate raises the caps of [`Self::UNTRUSTED`], and a lower one tightens
+    /// them
+    pub fn unpacked(bytes: usize) -> Self {
+        let wanted = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let base = Self::UNTRUSTED;
+        if bytes <= crate::Limits::default().expanded_bytes {
+            let total = wanted.min(base.total);
+            return Self {
+                member: base.member.min(total),
+                total,
+                ..base
+            };
+        }
+        Self {
+            input: base.input.max(wanted),
+            member: wanted,
+            total: wanted,
+            entries: base.entries,
+            retained: base.retained.max(wanted.min(Self::OWN.retained)),
+            entities: Self::OWN.entities,
+        }
+    }
+
+    /// Fails unless members of some sizes fit
+    pub fn admit(&self, sizes: impl IntoIterator<Item = u64>) -> Result<(), ExpansionLimit> {
+        let (mut entries, mut total) = (0_usize, 0_u64);
+        for size in sizes {
+            entries += 1;
+            total = total.saturating_add(size);
+            if entries > self.entries || size > self.member || total > self.total {
+                return Err(ExpansionLimit);
+            }
+        }
+        Ok(())
+    }
+
+    /// The same limits for the decoder
+    pub(super) fn options(&self) -> DecodeOptions {
+        let mut options = crate::geometry::decode_options();
+        let limits = &mut options.policy.limits;
+        limits.max_input_bytes = self.input;
+        limits.max_decompressed_bytes_per_expand = self.member;
+        limits.max_decompressed_bytes_total = self.total;
+        limits.max_retained_bytes = self.retained;
+        limits.max_entities = self.entities;
+        options
+    }
+
+    /// For a look at the members of an archive and of the documents in it
+    fn structural(&self) -> DecodeOptions {
+        let mut options = self.options();
+        let limits = &mut options.policy.limits;
+        // nested .f3d containers may exceed a member while leaf streams stay capped
+        limits.max_decompressed_bytes_per_expand = self.total;
+        // containers and leaf streams each have an independent budget
+        limits.max_decompressed_bytes_total = self.total.saturating_mul(2);
+        options
+    }
+}
+
+/// For a file from somewhere else
+pub(super) fn options() -> DecodeOptions {
+    Limits::UNTRUSTED.options()
+}
+
+/// For a file that this program just wrote itself
+pub(super) fn own_options() -> DecodeOptions {
+    Limits::OWN.options()
 }
 
 fn has_suffix(name: &str, suffix: &str) -> bool {
@@ -23,41 +125,6 @@ fn has_suffix(name: &str, suffix: &str) -> bool {
         .checked_sub(suffix.len())
         .and_then(|start| name.get(start..))
         .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
-}
-
-pub(super) fn options() -> DecodeOptions {
-    options_within(TOTAL as usize)
-}
-
-pub(super) fn options_within(expanded_bytes: usize) -> DecodeOptions {
-    let total = total_limit(expanded_bytes);
-    let mut options = crate::geometry::decode_options();
-    let limits = &mut options.policy.limits;
-    limits.max_input_bytes = INPUT;
-    limits.max_decompressed_bytes_per_expand = MEMBER.min(total);
-    limits.max_decompressed_bytes_total = total;
-    options
-}
-
-/// For a file that this program just wrote itself, whose whole history is read back
-pub(super) fn own_options() -> DecodeOptions {
-    let mut options = options();
-    let limits = &mut options.policy.limits;
-    limits.max_retained_bytes = 1 << 30;
-    limits.max_entities = 8_000_000;
-    options
-}
-
-fn structural_options(expanded_bytes: usize) -> DecodeOptions {
-    let total = total_limit(expanded_bytes);
-    let mut options = crate::geometry::decode_options();
-    let limits = &mut options.policy.limits;
-    limits.max_input_bytes = INPUT;
-    // nested .f3d containers may exceed MEMBER while leaf streams stay capped at MEMBER
-    limits.max_decompressed_bytes_per_expand = total;
-    // container extraction and leaf stream extraction each have an independent `total` budget
-    limits.max_decompressed_bytes_total = total.saturating_mul(2);
-    options
 }
 
 pub(crate) fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
@@ -78,7 +145,7 @@ pub(crate) fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
 fn identify(bytes: &[u8]) -> Option<Format> {
     let arena = DecodeArena::new();
     let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &options().policy).ok()?;
-    ArchiveSnapshot::admit_directory(root, MAX_ENTRIES as u64, 1 << 20)?;
+    ArchiveSnapshot::admit_directory(root, Limits::UNTRUSTED.entries as u64, 1 << 20)?;
     let archive = ArchiveSnapshot::new(&ctx, root).ok()?;
     let mut format = None;
     for entry in archive.entries() {
@@ -99,25 +166,24 @@ fn identify(bytes: &[u8]) -> Option<Format> {
     format
 }
 
+/// An archive has more members or bytes than its [`Limits`] admit
 #[derive(Debug, thiserror::Error)]
 #[error("Fusion archive expansion limit exceeded")]
-pub(super) struct ExpansionLimit;
+pub struct ExpansionLimit;
 
 pub(super) struct Structural {
     pub data: Vec<u8>,
     pub meshes: Vec<String>,
 }
 
-pub(super) fn structural(bytes: &[u8], expanded_bytes: usize) -> Result<Structural> {
-    let total = total_limit(expanded_bytes);
+pub(super) fn structural(bytes: &[u8], limits: Limits) -> Result<Structural> {
     let arena = DecodeArena::new();
-    let (ctx, root) =
-        DecodeContext::from_root_bytes(bytes, &arena, &structural_options(expanded_bytes).policy)?;
+    let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &limits.structural().policy)?;
     let mut budget = Budget {
-        limit: total,
-        bytes: total,
-        containers: total,
-        entries: MAX_ENTRIES,
+        member: limits.member,
+        bytes: limits.total,
+        containers: limits.total,
+        entries: limits.entries,
         meshes: Vec::new(),
     };
     let result = budget.filter(&ctx, root, true)?;
@@ -129,7 +195,7 @@ pub(super) fn structural(bytes: &[u8], expanded_bytes: usize) -> Result<Structur
 }
 
 struct Budget {
-    limit: u64,
+    member: u64,
     bytes: u64,
     containers: u64,
     entries: usize,
@@ -201,8 +267,7 @@ impl Budget {
                 }
                 self.containers -= entry.uncompressed_size;
             } else {
-                let member = MEMBER.min(self.limit);
-                if entry.uncompressed_size > member || entry.uncompressed_size > self.bytes {
+                if entry.uncompressed_size > self.member || entry.uncompressed_size > self.bytes {
                     return Err(ExpansionLimit.into());
                 }
                 self.bytes -= entry.uncompressed_size;
@@ -218,5 +283,26 @@ impl Budget {
         }
         ensure!(!package || documents > 0, "No embedded Fusion documents");
         Ok(zip.finish()?.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caller_can_lower_and_raise_what_a_file_unpacks_to() {
+        let standard = crate::Limits::default().expanded_bytes;
+        assert_eq!(Limits::unpacked(standard), Limits::UNTRUSTED);
+        let tight = Limits::unpacked(1024);
+        assert_eq!((tight.member, tight.total), (1024, 1024));
+        let wide = Limits::unpacked(256 << 20);
+        assert_eq!((wide.member, wide.total), (256 << 20, 256 << 20));
+        assert!(wide.input >= wide.total && wide.retained >= Limits::UNTRUSTED.retained);
+        let size = Limits::UNTRUSTED.member + 1;
+        assert!(Limits::UNTRUSTED.admit([size]).is_err());
+        assert!(wide.admit([size]).is_ok());
+        assert!(Limits::OWN.admit([size]).is_ok());
+        assert!(Limits::OWN.admit(vec![0; 4097]).is_err());
     }
 }
