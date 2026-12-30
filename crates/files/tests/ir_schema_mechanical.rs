@@ -221,29 +221,34 @@ fn floor_gives_whole_numbers_of_plain_numbers_only() {
     ));
 }
 
+fn gear_model(tooth: PlannedTooth, kind: PlannedGearKind) -> ParametricModel {
+    model(PlannedMechanical::Gear(Box::new(PlannedGear {
+        on: PlannedPlane::xy(),
+        thickness: mm(3.),
+        tooth,
+        kind,
+    })))
+}
 fn gear(internal: bool) -> ParametricModel {
-    let on = PlannedPlane::xy();
-    let pressure_angle = Formula::degrees(22.);
-    model(if internal {
-        PlannedMechanical::InternalGear {
-            on,
-            module: var("module"),
-            teeth: var("teeth"),
-            thickness: mm(3.),
-            rim: mm(4.),
-            pressure_angle,
-            clearance: num(0.3),
-        }
-    } else {
-        PlannedMechanical::ExternalGear {
-            on,
-            module: var("module"),
-            teeth: var("teeth"),
-            thickness: mm(3.),
-            pressure_angle,
-            clearance: num(0.3),
-        }
-    })
+    let tooth = PlannedTooth {
+        pressure_angle: Formula::degrees(22.),
+        clearance: num(0.3),
+        undercut: PlannedUndercut::Allowed,
+        ..PlannedTooth::new(var("module"))
+    };
+    let (teeth, shift) = (var("teeth"), num(0.));
+    gear_model(
+        tooth,
+        if internal {
+            PlannedGearKind::Internal {
+                teeth,
+                shift,
+                rim: mm(4.),
+            }
+        } else {
+            PlannedGearKind::External { teeth, shift }
+        },
+    )
 }
 
 #[test]
@@ -284,6 +289,173 @@ fn spur_and_ring_gears() {
         assert!(matches!(
             plan.with_parameter(&key("teeth"), mm(12.)),
             Err(ModelError::Formula { .. })
+        ));
+    }
+}
+
+#[test]
+fn every_option_of_a_gear_reaches_the_kernel() {
+    let tooth = PlannedTooth {
+        module: mm(2.),
+        pressure_angle: Formula::degrees(25.),
+        backlash: var("pitch") / 10.,
+        clearance: num(0.2),
+        tip_cut: num(0.05),
+        lean: PlannedLean::Herringbone {
+            by: var("turns") * Formula::degrees(5.),
+            hand: k::GearHand::Left,
+        },
+        measured: k::ToothPlane::Transverse,
+        undercut: PlannedUndercut::Refused,
+    };
+    let kind = |internal| {
+        let (teeth, shift) = (var("teeth") * 2., num(0.1));
+        if internal {
+            PlannedGearKind::Internal {
+                teeth,
+                shift,
+                rim: mm(5.),
+            }
+        } else {
+            PlannedGearKind::External { teeth, shift }
+        }
+    };
+    for internal in [false, true] {
+        let plan = gear_model(tooth.clone(), kind(internal));
+        for (teeth, backlash, lean) in [(12, 1.5, 2.), (14, 3., 4.)] {
+            let edited = plan
+                .with_parameter(&key("teeth"), num(teeth as f64))
+                .unwrap()
+                .with_parameter(&key("pitch"), mm(backlash))
+                .unwrap()
+                .with_parameter(&key("turns"), num(lean))
+                .unwrap();
+            let spec = k::GearSpec {
+                pressure_angle: 25.,
+                clearance: 0.2,
+                tip_cut: 0.05,
+                shift: 0.1,
+                flank_thinning: backlash / 20.,
+                plane: k::ToothPlane::Transverse,
+                lean: k::Teeth::Herringbone {
+                    degrees: lean * 5.,
+                    hand: k::GearHand::Left,
+                },
+                ..k::GearSpec::new(teeth * 2, 2.)
+            };
+            let direct = if internal {
+                k::internal_gear(
+                    spec,
+                    3.,
+                    k::InternalGearOptions {
+                        wall: Some(5.),
+                        ..Default::default()
+                    },
+                )
+            } else {
+                k::external_gear(spec, 3., Default::default())
+            }
+            .unwrap();
+            compare(&edited, direct.solid);
+        }
+        invalid(&plan, "turns", num(0.));
+        invalid(&plan, "turns", num(13.));
+        invalid(&plan, "pitch", mm(-1.));
+    }
+}
+
+#[test]
+fn undercut_feet_need_leave() {
+    let kind = PlannedGearKind::External {
+        teeth: var("teeth"),
+        shift: num(0.),
+    };
+    let tooth = PlannedTooth::new(var("module"));
+    let refused = gear_model(tooth.clone(), kind.clone());
+    assert!(matches!(
+        refused.rebuild(),
+        Err(RebuildError::Mechanical { .. })
+    ));
+    refused
+        .with_parameter(&key("teeth"), num(18.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let allowed = gear_model(
+        PlannedTooth {
+            undercut: PlannedUndercut::Allowed,
+            ..tooth
+        },
+        kind,
+    );
+    compare(
+        &allowed,
+        k::external_gear(k::GearSpec::new(12, 1.), 3., Default::default())
+            .unwrap()
+            .solid,
+    );
+}
+
+#[test]
+fn members_of_a_train_mesh_after_an_edit() {
+    let train = PlannedTrain {
+        sun_teeth: var("teeth") * 2.,
+        planet_teeth: num(18.),
+        planets: num(3.),
+        sun_shift: num(0.),
+        planet_shift: num(0.),
+        gives_way: k::GivesWay::RingTips,
+    };
+    let tooth = PlannedTooth {
+        pressure_angle: Formula::degrees(25.),
+        backlash: var("pitch") / 10.,
+        ..PlannedTooth::new(var("module"))
+    };
+    let member = |member| {
+        gear_model(
+            tooth.clone(),
+            PlannedGearKind::Planetary {
+                train: train.clone(),
+                member,
+            },
+        )
+    };
+    let members = [
+        member(PlannedTrainMember::Sun),
+        member(PlannedTrainMember::Planet),
+        member(PlannedTrainMember::Ring { rim: mm(4.) }),
+    ];
+    for (sun, module, backlash) in [(24, 1., 1.5), (30, 1.5, 3.)] {
+        let edited = members.each_ref().map(|plan| {
+            plan.with_parameter(&key("teeth"), num(sun as f64 / 2.))
+                .unwrap()
+                .with_parameter(&key("module"), mm(module))
+                .unwrap()
+                .with_parameter(&key("pitch"), mm(backlash))
+                .unwrap()
+        });
+        let train = k::PlanetarySpec {
+            pressure_angle: 25.,
+            ..k::PlanetarySpec::new(module, sun, 18, 3)
+        };
+        let direct = k::planetary_gear(k::PlanetaryGearOptions {
+            backlash: backlash / 10.,
+            ring_wall: Some(k::RingWall::Rim(4.)),
+            ..k::PlanetaryGearOptions::new(train, 3.)
+        })
+        .unwrap();
+        for (plan, gear) in edited.iter().zip([direct.sun, direct.planet, direct.ring]) {
+            compare(plan, gear.solid);
+        }
+    }
+    for plan in &members {
+        assert_eq!(plan.affected_by(&key("pitch")).unwrap().features.len(), 1);
+        // 25 + 2 * 9 teeth cannot carry three planets at even angles
+        assert!(matches!(
+            plan.with_parameter(&key("teeth"), num(12.5))
+                .unwrap()
+                .rebuild(),
+            Err(RebuildError::Mechanical { .. })
         ));
     }
 }

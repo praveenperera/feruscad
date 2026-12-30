@@ -53,7 +53,9 @@ pub use intent::{
 };
 pub use key::{Key, KeyError};
 pub use mechanical::{
-    PlannedFilament, PlannedMechanical, PlannedPrintSettings, PlannedSupports, PlannedThreadProfile,
+    PlannedFilament, PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical,
+    PlannedPrintSettings, PlannedSupports, PlannedThreadProfile, PlannedTooth, PlannedTrain,
+    PlannedTrainMember, PlannedUndercut,
 };
 pub(crate) use output::ConstructionScope;
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};

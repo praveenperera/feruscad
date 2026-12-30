@@ -1214,19 +1214,8 @@ impl Lower<'_> {
             {
                 Resolved::unknown(e.span).value
             }
-            "Herringbone"
-                if let Some(angle) = node.arg(0).and_then(Node::scalar)
-                    && let Ok(angle) = self.constants().value_of(&angle)
-                    && let Some(hand) = node.argument(1) =>
-            {
-                let by = self.node(node.span, Kind::Scalar(Formula::fixed(angle)));
-                self.node(
-                    node.span,
-                    pattern::call("Herringbone", [by, hand.value.clone()]),
-                )
-            }
-            "sun" | "planet" | "ring" => self.train_member(&node).unwrap_or(node),
             "screw_places" => self.motor_seats(&node).unwrap_or(node),
+            "solid" => self.whole_train(&node).unwrap_or(node),
             "planet_places" => self.planet_places(&node).unwrap_or(node),
             "rounded" => self.rounded_cross(&node).unwrap_or(node),
             "frame" => self.lattice(&node).unwrap_or(node),

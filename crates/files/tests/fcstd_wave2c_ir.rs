@@ -275,14 +275,15 @@ fn mechanical_and_print_settings() {
     let on = PlannedPlane::xy;
     for (feature, reason) in [
         (
-            ExternalGear {
+            Gear(Box::new(PlannedGear {
                 on: on(),
-                module: mm(1.),
-                teeth: Formula::number(12.),
                 thickness: driver(),
-                pressure_angle: Formula::degrees(20.),
-                clearance: Formula::number(0.3),
-            },
+                tooth: PlannedTooth::new(mm(1.)),
+                kind: PlannedGearKind::External {
+                    teeth: Formula::number(24.),
+                    shift: Formula::number(0.),
+                },
+            })),
             "gear",
         ),
         (

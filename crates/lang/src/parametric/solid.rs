@@ -329,8 +329,6 @@ impl Node {
             work
         } else if let Some(m) = base.mechanical() {
             FirstWork::Mechanical(m)
-        } else if base.call() == "solid" && matches!(base.arg(0)?.call(), "gear" | "mate") {
-            base.arg(0)?.spur(names, &mut then)?
         } else if let Some(shape) = base.advanced_shape() {
             FirstWork::Advanced(shape)
         } else {

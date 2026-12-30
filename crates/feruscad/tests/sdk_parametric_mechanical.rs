@@ -1,8 +1,9 @@
 //! Compare mechanical and print-setting edits in the shared IR with fresh SDK builds.
 
 use feruscad::{
-    Brim, CompressionSpring, Design, Gear, GearOptions, Hand, Part, Point3, Printer, Relief, Solid,
-    SpringRise, SpringWire, Supports, ThreadOptions, ThreadSize, degrees, mm,
+    Brim, CompressionSpring, Design, Gear, GearHand, GearOptions, Hand, Part, Point3, Printer,
+    Relief, Solid, SpringRise, SpringWire, Supports, ThreadOptions, ThreadSize, ToothLean,
+    ToothPlane, Undercut, degrees, mm,
 };
 use feruscad_files::parametric::{
     FirstWork, Formula, Key, Operand, ParametricModel, PlannedMechanical, PlannedSupports, Work,
@@ -177,6 +178,38 @@ fn spur_and_ring_gear() {
             model
                 .with_parameter(parameter(&model, "teeth"), Formula::number(24.5))
                 .is_err()
+        );
+    }
+}
+
+#[test]
+fn a_gear_keeps_every_option() {
+    for internal in [false, true] {
+        exercise(
+            ["module", "teeth", "thickness"],
+            [1., 14., 6.],
+            [1.5, 16., 8.],
+            |[module, teeth, width]| {
+                let options = GearOptions {
+                    pressure_angle: degrees(22.),
+                    root_clearance: 0.3,
+                    shift: 0.05,
+                    tip_cut: 0.1,
+                    lean: ToothLean::Helical {
+                        by: degrees(10.),
+                        hand: GearHand::Left,
+                    },
+                    measured: ToothPlane::Transverse,
+                    undercut: Undercut::Allowed,
+                    ..GearOptions::new(teeth as usize, mm(module), mm(0.12))
+                };
+                let gear = if internal {
+                    Gear::ring(&options, mm(width), mm(3.))
+                } else {
+                    Gear::external(&options, mm(width), None)
+                }?;
+                Ok(gear.solid().clone())
+            },
         );
     }
 }

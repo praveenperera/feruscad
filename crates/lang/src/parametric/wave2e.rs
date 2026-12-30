@@ -208,18 +208,15 @@ impl Node {
                     "step_drive" if !d.extra(4) && is_zero(&(length(3)? - Formula::mm(0.2))) => {
                         Part::step_drive(count(0)?, length(1)?, length(2)?)
                     }
-                    // Ring wall is measured from pitch in the kernel (2 modules),
-                    // from root in the SDK (1.25 modules farther out).
-                    "planetary_gears"
-                        if !d.extra(7) && is_zero(&(length(6)? - length(3)? * 0.75)) =>
-                    {
+                    "planetary_gears" => {
+                        let group = d.grouped_train()?;
                         Part::planetary_gears(
-                            count(0)?,
-                            count(1)?,
-                            count(2)?,
-                            length(3)?,
-                            length(5)?,
-                            length(4)?,
+                            group.train.sun_teeth,
+                            group.train.planet_teeth,
+                            group.train.planets,
+                            group.tooth.module,
+                            group.thickness,
+                            group.tooth.backlash,
                         )
                     }
                     "rack" | "gear_drive" => {

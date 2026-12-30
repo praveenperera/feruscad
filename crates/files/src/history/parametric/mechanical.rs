@@ -1,9 +1,10 @@
 //! Authored mechanical primitives and part printing instructions.
 
+mod gears;
+
 use feruscad_kernel::{
-    Affine, CompressionSpec, GearSpec, Hand, InternalGearOptions, Solid, SpringEnds, SpringRise,
-    SpringShape, SpringWire, ThreadOptions, ThreadSize, compression_spring, external_gear,
-    internal_gear, thread_cutter, threaded_rod,
+    Affine, CompressionSpec, Hand, Solid, SpringEnds, SpringRise, SpringShape, SpringWire,
+    ThreadOptions, ThreadSize, compression_spring, thread_cutter, threaded_rod,
 };
 use feruscad_units::Dimension;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,10 @@ use super::rebuild::Step;
 use super::{
     FirstWork, Formula, ModelError, Operand, Parameters, PlannedBody, PlannedPlane, RebuildError,
     Sized, Work, formula_error,
+};
+pub use gears::{
+    PlannedGear, PlannedGearKind, PlannedLean, PlannedTooth, PlannedTrain, PlannedTrainMember,
+    PlannedUndercut,
 };
 
 /// Where the slicer may put supports.
@@ -185,6 +190,8 @@ enum Rule {
     Turns,
     Pressure,
     Share,
+    Lean,
+    Signed,
     Count(u8),
 }
 
@@ -192,7 +199,7 @@ impl Rule {
     fn size<'a>(self, label: &'static str, formula: &'a Formula) -> Sized<'a> {
         match self {
             Self::Length | Self::NonnegativeLength => Sized::length(label, formula),
-            Self::Pressure => Sized::angle(label, formula),
+            Self::Pressure | Self::Lean => Sized::angle(label, formula),
             _ => Sized {
                 positive: false,
                 label,
@@ -217,6 +224,8 @@ impl Rule {
             Self::NonnegativeLength | Self::Ratio => value >= 0.,
             Self::Pressure => value > 0. && value < 90.,
             Self::Share => value > 0. && value < 1.,
+            Self::Lean => value > 0. && value <= 60.,
+            Self::Signed => true,
             Self::Count(min) => {
                 value >= f64::from(min) && value.fract() == 0. && value < usize::MAX as f64
             }
@@ -336,6 +345,8 @@ macro_rules! primitives {
         pub enum PlannedMechanical {
             $(#[doc = $doc]
             $kind { on: PlannedPlane, $($field: Formula,)+ $($flag: bool, $profile: PlannedThreadProfile,)? },)+
+            /// A single gear or a member of a planetary train.
+            Gear(Box<PlannedGear>),
         }
 
         impl PlannedMechanical {
@@ -347,6 +358,7 @@ macro_rules! primitives {
                         $(sizes.extend($profile.sizes());)?
                         sizes
                     })+
+                    Self::Gear(gear) => gear.sizes(),
                 }
             }
 
@@ -358,6 +370,7 @@ macro_rules! primitives {
                         $(all.extend($profile.formulas_mut());)?
                         all
                     })+
+                    Self::Gear(gear) => gear.formulas_mut(),
                 }
             }
 
@@ -367,12 +380,16 @@ macro_rules! primitives {
                         $($rule.check(of, stringify!($field), $field, p)?;)+
                         $($profile.check(of, p)?;)?
                     })+
+                    Self::Gear(gear) => gear.check(of, p)?,
                 }
                 Ok(())
             }
 
             fn plane(&self) -> &PlannedPlane {
-                match self { $(Self::$kind { on, .. } => on,)+ }
+                match self {
+                    $(Self::$kind { on, .. } => on,)+
+                    Self::Gear(gear) => &gear.on,
+                }
             }
         }
     };
@@ -384,10 +401,6 @@ primitives! {
     ThreadedRod { diameter: Length, pitch: Length, length: Length, clearance: NonnegativeLength; left_hand, profile }
     /// Matching hole cutter with the same dimensions as the rod.
     ThreadCutter { diameter: Length, pitch: Length, length: Length, clearance: NonnegativeLength; left_hand, profile }
-    /// Spur gear. Module and thickness in mm, angle in degrees, clearance in modules.
-    ExternalGear { module: Length, teeth: Count(4), thickness: Length, pressure_angle: Pressure, clearance: Ratio }
-    /// Ring gear with rim measured in mm outwards from the pitch circle.
-    InternalGear { module: Length, teeth: Count(4), thickness: Length, rim: Length, pressure_angle: Pressure, clearance: Ratio }
     /// Right-handed compression spring with closed ground ends. Mean coil diameter, wire and pitch in mm.
     Spring { wire_diameter: Length, coil_diameter: Length, turns: Turns, pitch: Length }
 }
@@ -495,38 +508,7 @@ impl PlannedMechanical {
                 };
                 build(size, &options).map_err(|e| failed(&e))?
             }
-            Self::ExternalGear {
-                module,
-                teeth,
-                thickness,
-                pressure_angle,
-                clearance,
-                ..
-            }
-            | Self::InternalGear {
-                module,
-                teeth,
-                thickness,
-                pressure_angle,
-                clearance,
-                ..
-            } => {
-                // Model validation checks the integer range before any cast.
-                let mut spec = GearSpec::new(number(teeth)? as usize, mm(module)?);
-                spec.pressure_angle = value(pressure_angle, Dimension::ANGLE)?;
-                spec.clearance = number(clearance)?;
-                if let Self::InternalGear { rim, .. } = self {
-                    let options = InternalGearOptions {
-                        wall: Some(mm(rim)?),
-                        ..Default::default()
-                    };
-                    internal_gear(spec, mm(thickness)?, options)
-                } else {
-                    external_gear(spec, mm(thickness)?, Default::default())
-                }
-                .map_err(|e| failed(&e))?
-                .solid
-            }
+            Self::Gear(gear) => gear.solid(step, p)?,
             Self::Spring {
                 wire_diameter,
                 coil_diameter,

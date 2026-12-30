@@ -27,6 +27,7 @@ pub const FILES: &[&str] = &[
     "history/parametric/intent.rs",
     "history/parametric/key.rs",
     "history/parametric/mechanical.rs",
+    "history/parametric/mechanical/gears.rs",
     "history/parametric/motion.rs",
     "history/parametric/output.rs",
     "history/parametric/pattern.rs",

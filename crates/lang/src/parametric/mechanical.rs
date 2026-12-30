@@ -1,5 +1,5 @@
 //! Mechanical solids and the printing instructions shared by part constructors.
-use super::{Kind, Lower, Node, sketch::is_zero};
+use super::{Kind, Lower, Node};
 use feruscad_files::parametric::{
     Formula, PlannedMechanical, PlannedPart, PlannedPlane, PlannedPrintSettings, PlannedSupports,
     PlannedThreadProfile,
@@ -46,10 +46,10 @@ impl Node {
                     }
                 })
             }
-            "solid" => match self.arg(0)?.call() {
-                "gear" | "ring_gear" => self.arg(0)?.gear(),
-                "compression_spring" => self.arg(0)?.spring(),
-                _ => None,
+            "solid" if self.arg(0)?.call() == "compression_spring" => self.arg(0)?.spring(),
+            "solid" | "first" => match self.gear()? {
+                (gear, None) => Some(PlannedMechanical::Gear(Box::new(gear))),
+                (_, Some(_)) => None,
             },
             _ => None,
         }
@@ -71,57 +71,6 @@ impl Node {
         }
         Some(profile)
     }
-
-    fn gear(&self) -> Option<PlannedMechanical> {
-        // No flank thinning, helix, shift, tooth trimming or undercut policy in the IR.
-        if !is_zero(&self.arg(2)?.length()?)
-            || self.arg(5).is_some()
-            || self.arg(6).is_some()
-            || self.arg(8).is_some()
-            || self.extra(10)
-        {
-            return None;
-        }
-        let on = PlannedPlane::xy();
-        let teeth = self.arg(0)?.count_formula()?;
-        let module = self.arg(1)?.length()?;
-        let thickness = self.arg(3)?.length()?;
-        let pressure_angle = match self.arg(7) {
-            Some(angle) => angle.scalar()?,
-            None => Formula::degrees(20.),
-        };
-        let clearance = match self.arg(9) {
-            Some(c) => c.scalar()?,
-            None => Formula::number(0.25),
-        };
-        Some(if self.call() == "ring_gear" {
-            // SDK rim starts at the root circle, kernel wall at the pitch circle.
-            let rim = self.arg(4)?.length()?.positive_length()
-                + module.clone() * (Formula::number(1.) + clearance.clone());
-            PlannedMechanical::InternalGear {
-                on,
-                module,
-                teeth,
-                thickness,
-                rim,
-                pressure_angle,
-                clearance,
-            }
-        } else {
-            if self.arg(4).is_some() {
-                return None;
-            }
-            PlannedMechanical::ExternalGear {
-                on,
-                module,
-                teeth,
-                thickness,
-                pressure_angle,
-                clearance,
-            }
-        })
-    }
-
     fn spring(&self) -> Option<PlannedMechanical> {
         let wire = self.arg(0)?;
         let rise = self.arg(3)?;

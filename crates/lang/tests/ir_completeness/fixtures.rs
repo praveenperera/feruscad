@@ -1038,7 +1038,7 @@ fn gears_threads_and_hardware_need_mechanical_parameters() {
     shape_gap(
         9,
         "gear(",
-        "gear(teeth: 18, module: 2mm, backlash: 0.15mm, thickness: 10mm, bore: 6mm, shift: 0.2)?.solid()",
+        "gear(teeth: 18, module: 2mm, backlash: 0.15mm, thickness: 10mm, bore: 6mm)?.ring_around(teeth: 54, rim: 4mm)?.solid()",
     );
     features(
         r#"//! Threads with their own profile

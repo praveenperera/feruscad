@@ -248,7 +248,7 @@ fn unsupported_real_constructions_are_disclosed() {
 #[test]
 fn unsupported_options_do_not_silently_use_defaults() {
     for expression in [
-        "gear(teeth: 24, module: 1mm, backlash: 0.1mm, thickness: 5mm, shift: 0.1)?.solid()",
+        "gear(teeth: 24, module: 1mm, backlash: 0.1mm, thickness: 5mm)?.ring_around(teeth: 54, rim: 4mm)?.solid()",
         "compression_spring(wire: 1mm, coil: 10mm, turns: 4, rise: .Pitch(4mm), hand: .Left)?.solid()?",
         "circle(radius: 2mm, at: (1mm, 0mm))?.sweep(path, wall: .Inside(0.5mm))?",
         "pipe([pipe_arm(path, bore: 4mm),pipe_arm(path, bore: 3mm)], wall: 1mm)?",

@@ -241,17 +241,79 @@ fn shell_retains_the_open_face() {
 #[test]
 fn gear() {
     fixed(
-        FirstWork::Mechanical(PlannedMechanical::ExternalGear {
+        FirstWork::Mechanical(PlannedMechanical::Gear(Box::new(PlannedGear {
             on: PlannedPlane::xy(),
-            module: mm(1.),
-            teeth: Formula::number(12.),
             thickness: mm(3.),
-            pressure_angle: Formula::degrees(20.),
-            clearance: Formula::number(0.3),
-        }),
+            tooth: PlannedTooth::new(mm(1.)),
+            kind: PlannedGearKind::External {
+                teeth: Formula::number(24.),
+                shift: Formula::number(0.),
+            },
+        }))),
         None,
         "mechanical",
     );
+}
+
+#[test]
+fn a_gear_reports_every_option_it_fixes() {
+    let on = PlannedPlane::xy;
+    let tooth = PlannedTooth {
+        pressure_angle: Formula::degrees(25.),
+        backlash: mm(0.15),
+        clearance: Formula::number(0.3),
+        tip_cut: Formula::number(0.05),
+        lean: PlannedLean::Helical {
+            by: Formula::degrees(10.),
+            hand: feruscad_kernel::GearHand::Right,
+        },
+        undercut: PlannedUndercut::Allowed,
+        ..PlannedTooth::new(mm(1.))
+    };
+    let kinds = [
+        PlannedGearKind::External {
+            teeth: Formula::number(14.),
+            shift: Formula::number(0.1),
+        },
+        PlannedGearKind::Planetary {
+            train: PlannedTrain {
+                sun_teeth: Formula::number(24.),
+                planet_teeth: Formula::number(18.),
+                planets: Formula::number(3.),
+                sun_shift: Formula::number(0.),
+                planet_shift: Formula::number(0.1),
+                gives_way: feruscad_kernel::GivesWay::RingTips,
+            },
+            member: PlannedTrainMember::Planet,
+        },
+    ];
+    for kind in kinds {
+        let gear = FirstWork::Mechanical(PlannedMechanical::Gear(Box::new(PlannedGear {
+            on: on(),
+            thickness: mm(3.),
+            tooth: tooth.clone(),
+            kind,
+        })));
+        let built = model(parts(gear, None)).rebuild().unwrap();
+        for &(writer, _) in WRITERS {
+            let Err(ParametricExportError::StrictHistoryRefused { reasons, .. }) =
+                export_parametric(&built, &key("part"), writer, HistoryMode::Strict)
+            else {
+                panic!("{writer:?} did not refuse a gear")
+            };
+            for option in [
+                "pressure_angle",
+                "backlash",
+                "root_clearance",
+                "tip_cut",
+                "tooth_lean",
+                "undercut",
+                "profile_shift",
+            ] {
+                loss(&reasons, option);
+            }
+        }
+    }
 }
 
 #[test]

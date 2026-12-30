@@ -1,6 +1,7 @@
 use feruscad_files::parametric::{
-    Formula, PlannedMechanical, PlannedPart, PlannedPlane, PlannedPrintSettings, PlannedSupports,
-    PlannedThreadProfile,
+    Formula, PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical, PlannedPart,
+    PlannedPlane, PlannedPrintSettings, PlannedSupports, PlannedThreadProfile, PlannedTooth,
+    PlannedUndercut,
 };
 use feruscad_units::Length;
 
@@ -9,7 +10,7 @@ use crate::fault::InStep;
 use crate::part::{Berth, Stock};
 use crate::{
     Brim, CompressionSpring, GearOptions, Hand, Part, Relief, Solid, SpringEnds, SpringRise,
-    SpringShape, SpringWire, Supports, ThreadOptions, ThreadSize,
+    SpringShape, SpringWire, Supports, ThreadOptions, ThreadSize, ToothLean, Undercut,
 };
 
 #[derive(Debug)]
@@ -21,11 +22,11 @@ pub(crate) enum Mechanical {
     },
     Gear {
         teeth: Dim<f64>,
-        pressure_angle: feruscad_units::Angle,
-        root_clearance: f64,
         module: Dim<Length>,
         thickness: Dim<Length>,
         rim: Option<Dim<Length>>,
+        /// Everything about the teeth but their number and module
+        options: Box<GearOptions>,
     },
     Spring {
         wire: Dim<Length>,
@@ -132,11 +133,10 @@ impl Solid {
         let wall = rim.as_ref().map(Dim::value);
         let recipe = Mechanical::Gear {
             teeth,
-            pressure_angle: options.pressure_angle,
-            root_clearance: options.root_clearance,
             module,
             thickness,
             rim,
+            options: Box::new(options),
         };
         recipe.tag().unmixed().step("gear")?;
         let gear = match wall {
@@ -196,22 +196,15 @@ impl Solid {
         rim: Option<Length>,
         bore: Option<Length>,
     ) -> Self {
-        let supported = GearOptions {
-            pressure_angle: options.pressure_angle,
-            root_clearance: options.root_clearance,
-            undercut: options.undercut,
-            ..GearOptions::new(options.teeth, options.module, Length::ZERO)
-        };
-        if bore.is_some() || *options != supported {
+        if bore.is_some() {
             return self;
         }
         self.with_recipe(SolidRecipe::Mechanical(Mechanical::Gear {
             teeth: (options.teeth as f64).into(),
-            pressure_angle: options.pressure_angle,
-            root_clearance: options.root_clearance,
             module: options.module.into(),
             thickness: thickness.into(),
             rim: rim.map(Dim::fixed),
+            options: Box::new(*options),
         }))
     }
 
@@ -323,43 +316,58 @@ impl Mechanical {
             }
             Self::Gear {
                 teeth,
-                pressure_angle,
-                root_clearance,
                 module,
                 thickness,
                 rim,
+                options,
             } => {
                 let module = sizes.size(self, "module", module);
                 let teeth = sizes.size(self, "teeth", teeth);
                 let thickness = sizes.size(self, "thickness", thickness);
                 let pressure_angle =
-                    sizes.size(self, "pressure_angle", &Dim::fixed(*pressure_angle));
-                let clearance = sizes.size(self, "clearance", &Dim::fixed(*root_clearance));
-                if let Some(rim) = rim {
-                    // SDK rim starts at the root. The IR wall starts at the pitch circle.
-                    let pitch = teeth.clone() * module.clone() / 2.;
-                    let root =
-                        pitch.clone() + module.clone() * (Formula::number(1.) + clearance.clone());
-                    let rim = root - pitch + sizes.size(self, "rim", rim).positive_length();
-                    PlannedMechanical::InternalGear {
-                        on,
-                        module,
-                        teeth,
-                        thickness,
-                        pressure_angle,
-                        clearance,
-                        rim,
+                    sizes.size(self, "pressure_angle", &Dim::fixed(options.pressure_angle));
+                let clearance = sizes.size(self, "clearance", &Dim::fixed(options.root_clearance));
+                let rim = rim
+                    .as_ref()
+                    .map(|rim| sizes.size(self, "rim", rim).positive_length());
+                let shift = sizes.size(self, "shift", &Dim::fixed(options.shift));
+                let mut lean = |by| sizes.size(self, "lean", &Dim::fixed(by));
+                let lean = match options.lean {
+                    ToothLean::Straight => PlannedLean::Straight,
+                    ToothLean::Helical { by, hand } => PlannedLean::Helical { by: lean(by), hand },
+                    ToothLean::Herringbone { by, hand } => {
+                        PlannedLean::Herringbone { by: lean(by), hand }
                     }
-                } else {
-                    PlannedMechanical::ExternalGear {
-                        on,
-                        module,
+                };
+                let tooth = PlannedTooth {
+                    pressure_angle,
+                    backlash: sizes.size(self, "backlash", &Dim::fixed(options.backlash)),
+                    clearance,
+                    tip_cut: sizes.size(self, "tip_cut", &Dim::fixed(options.tip_cut)),
+                    lean,
+                    measured: options.measured,
+                    undercut: match options.undercut {
+                        Undercut::Refused => PlannedUndercut::Refused,
+                        Undercut::Allowed => PlannedUndercut::Allowed,
+                    },
+                    module,
+                };
+                let kind = match rim {
+                    None => PlannedGearKind::External { teeth, shift },
+                    Some(rim) => PlannedGearKind::Internal {
+                        // the SDK measures the rim from the root, the shared model from the
+                        // pitch circle
+                        rim: rim + tooth.root_depth(&shift),
                         teeth,
-                        thickness,
-                        pressure_angle,
-                        clearance,
-                    }
-                }
+                        shift,
+                    },
+                };
+                PlannedMechanical::Gear(Box::new(PlannedGear {
+                    on,
+                    thickness,
+                    tooth,
+                    kind,
+                }))
             }
             Self::Spring {
                 wire,

@@ -5,6 +5,7 @@ use feruscad_files::parametric::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::gears::GearText;
 use super::{FormulaText, PlaneText, Read, Written};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,6 +59,7 @@ macro_rules! mechanical_text {
                     $profile: Option<ThreadProfileText>,
                 )?
             },)+
+            Gear(Box<GearText>),
         }
 
         impl MechanicalText {
@@ -68,6 +70,7 @@ macro_rules! mechanical_text {
                         $($field: FormulaText::of($field)?,)+
                         $($flag: *$flag, $profile: ThreadProfileText::of($profile)?,)?
                     },)+
+                    PlannedMechanical::Gear(gear) => Self::Gear(Box::new(GearText::of(gear)?)),
                 })
             }
 
@@ -78,6 +81,7 @@ macro_rules! mechanical_text {
                         $($field: $field.formula()?,)+
                         $($flag, $profile: ThreadProfileText::profile($profile)?,)?
                     },)+
+                    Self::Gear(gear) => PlannedMechanical::Gear(Box::new(gear.gear()?)),
                 })
             }
         }
@@ -87,8 +91,6 @@ macro_rules! mechanical_text {
 mechanical_text! {
     ThreadedRod { diameter, pitch, length, clearance; left_hand, profile }
     ThreadCutter { diameter, pitch, length, clearance; left_hand, profile }
-    ExternalGear { module, teeth, thickness, pressure_angle, clearance }
-    InternalGear { module, teeth, thickness, rim, pressure_angle, clearance }
     Spring { wire_diameter, coil_diameter, turns, pitch }
 }
 

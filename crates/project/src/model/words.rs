@@ -6,9 +6,9 @@
 use feruscad_files::StepSchema;
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, IntentKind, Limit, Measurement, Origin, Outcome, PlannedCornerJoin,
-    ProfileBoolOp, Purpose, StepOrigin,
+    PlannedUndercut, ProfileBoolOp, Purpose, StepOrigin,
 };
-use feruscad_kernel::PlaneName;
+use feruscad_kernel::{GearHand, GivesWay, PlaneName, ToothPlane};
 use serde::{Deserialize, Serialize};
 
 macro_rules! words {
@@ -60,6 +60,14 @@ words! {
     PlaneWord for PlaneName { Xy, Yz, Zx, Xz, Yx, Zy }
     /// A signed world axis
     AxisWord for CardinalAxis { PosX, NegX, PosY, NegY, PosZ, NegZ }
+    /// The way in which leaning teeth wind
+    HandWord for GearHand { Right, Left }
+    /// Where the module of leaning teeth is measured
+    ToothPlaneWord for ToothPlane { Normal, Transverse }
+    /// What changes where the ring of a train would touch the feet of the planets
+    GivesWayWord for GivesWay { RingTips, InnerFeet }
+    /// Whether the feet of teeth may lose a part of their flanks
+    UndercutWord for PlannedUndercut { Refused, Allowed }
     /// The words of a STEP file
     SchemaWord for StepSchema { Ap214, Ap242 }
 }

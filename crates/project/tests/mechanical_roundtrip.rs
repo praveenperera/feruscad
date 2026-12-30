@@ -21,7 +21,47 @@ fn project() -> Project {
     let num = Formula::number;
     let length = || Formula::parameter(key("length"));
     let teeth = || Formula::parameter(key("teeth"));
-    let angle = || Formula::degrees(20.);
+    let spur = |kind| {
+        Gear(Box::new(PlannedGear {
+            on: on(),
+            thickness: mm(4.),
+            tooth: PlannedTooth {
+                undercut: PlannedUndercut::Allowed,
+                ..PlannedTooth::new(mm(2.))
+            },
+            kind,
+        }))
+    };
+    let member = |member| {
+        Gear(Box::new(PlannedGear {
+            on: on(),
+            thickness: length(),
+            tooth: PlannedTooth {
+                module: mm(1.5),
+                pressure_angle: Formula::degrees(25.),
+                backlash: length() / num(40.),
+                clearance: num(0.25),
+                tip_cut: num(0.05),
+                lean: PlannedLean::Herringbone {
+                    by: Formula::degrees(10.),
+                    hand: k::GearHand::Left,
+                },
+                measured: k::ToothPlane::Transverse,
+                undercut: PlannedUndercut::Refused,
+            },
+            kind: PlannedGearKind::Planetary {
+                train: PlannedTrain {
+                    sun_teeth: teeth() * num(2.),
+                    planet_teeth: num(18.),
+                    planets: num(3.),
+                    sun_shift: num(0.1),
+                    planet_shift: num(-0.05),
+                    gives_way: k::GivesWay::InnerFeet,
+                },
+                member,
+            },
+        }))
+    };
     let cutter = ThreadCutter {
         on: on(),
         diameter: mm(8.),
@@ -64,27 +104,22 @@ fn project() -> Project {
         ),
         (
             "pinion",
-            ExternalGear {
-                on: on(),
-                module: mm(2.),
+            spur(PlannedGearKind::External {
                 teeth: teeth(),
-                thickness: mm(4.),
-                pressure_angle: angle(),
-                clearance: num(0.25),
-            },
+                shift: num(0.),
+            }),
         ),
         (
             "ring",
-            InternalGear {
-                on: on(),
-                module: mm(2.),
+            spur(PlannedGearKind::Internal {
                 teeth: teeth(),
-                thickness: mm(4.),
+                shift: num(0.),
                 rim: mm(5.),
-                pressure_angle: angle(),
-                clearance: num(0.25),
-            },
+            }),
         ),
+        ("sun", member(PlannedTrainMember::Sun)),
+        ("planet", member(PlannedTrainMember::Planet)),
+        ("annulus", member(PlannedTrainMember::Ring { rim: mm(3.) })),
         (
             "coil",
             Spring {
@@ -210,6 +245,46 @@ fn reopen_edit_and_rebuild_every_body() {
             .value,
         4.
     );
+    for (built, sun_teeth, thickness) in [(&nominal, 24, 6.), (&rebuilt, 36, 8.)] {
+        let train = k::planetary_gear(k::PlanetaryGearOptions {
+            train: k::PlanetarySpec {
+                pressure_angle: 25.,
+                plane: k::ToothPlane::Transverse,
+                sun_shift: 0.1,
+                planet_shift: -0.05,
+                tip_cut: 0.05,
+                lean: k::Teeth::Herringbone {
+                    degrees: 10.,
+                    hand: k::GearHand::Left,
+                },
+                ..k::PlanetarySpec::new(1.5, sun_teeth, 18, 3)
+            },
+            backlash: thickness / 40.,
+            ring_shift: 0.,
+            ring_wall: Some(k::RingWall::Rim(3.)),
+            gives_way: k::GivesWay::InnerFeet,
+            ..k::PlanetaryGearOptions::new(k::PlanetarySpec::new(1.5, sun_teeth, 18, 3), thickness)
+        })
+        .unwrap();
+        for (name, gear) in [
+            ("sun", train.sun),
+            ("planet", train.planet),
+            ("annulus", train.ring),
+        ] {
+            let body = built.parts()[0].body(&key(name)).unwrap();
+            assert!(
+                (body.solid.volume() - gear.solid.volume()).abs() < 1e-6,
+                "{name}"
+            );
+            assert!(
+                body.solid
+                    .bounds()
+                    .high
+                    .distance_to(gear.solid.bounds().high)
+                    < 1e-7
+            );
+        }
+    }
     for body in rebuilt.parts()[0].bodies() {
         let old = nominal.parts()[0].body(&body.name).unwrap();
         assert!(

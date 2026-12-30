@@ -2,12 +2,13 @@
 //! not hide later operations, secondary sections or nested tool histories.
 use super::{Origin, ParametricTarget, Transfer, omitted};
 use feruscad_files::parametric::{
-    Depth, FirstWork, Key, Operand, Origin as Source, PatternLayout, PatternOp,
+    Depth, FirstWork, Formula, Key, Operand, Origin as Source, PatternLayout, PatternOp,
     PlannedAdvancedOp as AdvancedOp, PlannedAdvancedShape as AdvancedShape, PlannedBody,
-    PlannedDrillHead, PlannedEdgeFilter, PlannedLoop, PlannedMechanical, PlannedPart,
-    PlannedProfile2d as Profile, PlannedShape as Shape, PlannedShapeOp as Op, PlannedSketch,
-    PlannedTransform, Work,
+    PlannedDrillHead, PlannedEdgeFilter, PlannedGear, PlannedGearKind, PlannedLoop,
+    PlannedMechanical, PlannedPart, PlannedProfile2d as Profile, PlannedShape as Shape,
+    PlannedShapeOp as Op, PlannedSketch, PlannedTooth, PlannedTrainMember, PlannedTransform, Work,
 };
+use feruscad_kernel::GivesWay;
 
 pub(crate) fn history_losses(part: &PlannedPart, target: ParametricTarget) -> Vec<Transfer> {
     let mut losses = Vec::new();
@@ -280,11 +281,83 @@ impl Feature<'_> {
             match tool {
                 ThreadedRod { .. } => "threaded_rod",
                 ThreadCutter { .. } => "thread_cutter",
-                ExternalGear { .. } => "external_gear",
-                InternalGear { .. } => "internal_gear",
+                Gear(gear) => match &gear.kind {
+                    PlannedGearKind::External { .. } => "external_gear",
+                    PlannedGearKind::Internal { .. } => "internal_gear",
+                    PlannedGearKind::Planetary { member, .. } => match member {
+                        PlannedTrainMember::Sun => "planetary_sun",
+                        PlannedTrainMember::Planet => "planetary_planet",
+                        PlannedTrainMember::Ring { .. } => "planetary_ring",
+                    },
+                },
                 Spring { .. } => "spring",
             },
         );
+        if let Gear(gear) = tool {
+            self.gear(gear);
+        }
+    }
+
+    fn gear(&mut self, gear: &PlannedGear) {
+        let zero = Formula::number(0.);
+        let (shifted, inner_feet) = match &gear.kind {
+            PlannedGearKind::External { shift, .. } | PlannedGearKind::Internal { shift, .. } => {
+                (*shift != zero, false)
+            }
+            PlannedGearKind::Planetary { train, .. } => (
+                train.sun_shift != zero || train.planet_shift != zero,
+                train.gives_way == GivesWay::InnerFeet,
+            ),
+        };
+        let PlannedTooth {
+            module: _,
+            pressure_angle,
+            backlash,
+            clearance,
+            tip_cut,
+            lean,
+            measured,
+            undercut,
+        } = &gear.tooth;
+        let usual = PlannedTooth::new(gear.tooth.module.clone());
+        for (option, detail, changed) in [
+            (
+                "pressure_angle",
+                "The pressure angle",
+                *pressure_angle != usual.pressure_angle,
+            ),
+            ("backlash", "The backlash", *backlash != usual.backlash),
+            (
+                "root_clearance",
+                "The root clearance",
+                *clearance != usual.clearance,
+            ),
+            ("tip_cut", "The tip cut", *tip_cut != usual.tip_cut),
+            (
+                "tooth_lean",
+                "The lean of the teeth",
+                *lean != usual.lean || *measured != usual.measured,
+            ),
+            (
+                "undercut",
+                "The allowance for undercut feet",
+                *undercut != usual.undercut,
+            ),
+            ("profile_shift", "The profile shift", shifted),
+            (
+                "gives_way",
+                "The room for the ring in the feet of the planets",
+                inner_feet,
+            ),
+        ] {
+            if changed {
+                self.loss(
+                    "gear",
+                    option,
+                    &format!("{detail} is fixed in the boundary"),
+                );
+            }
+        }
     }
 
     fn shape(&mut self, shape: &Shape, category: &'static str) {

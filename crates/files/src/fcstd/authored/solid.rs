@@ -13,7 +13,7 @@ pub(super) fn mechanical(m: &PlannedMechanical) -> Reason {
         PlannedMechanical::ThreadedRod { .. } | PlannedMechanical::ThreadCutter { .. } => {
             "mechanical thread fixed because thread form and pitch cannot be bound"
         }
-        PlannedMechanical::ExternalGear { .. } | PlannedMechanical::InternalGear { .. } => {
+        PlannedMechanical::Gear(_) => {
             "mechanical gear fixed because tooth generation cannot be bound"
         }
         PlannedMechanical::Spring { .. } => {

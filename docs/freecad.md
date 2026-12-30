@@ -33,7 +33,11 @@ lid and its overlapping tongue stay in one body. Strict export refuses `common` 
 that need their own sequence of features.
 
 Most models in `models/` still use steps outside shared history capture (such as helpers, loops,
-transforms, sweeps, or gears) and export via the numeric-feature or fixed-surface fallback below.
+transforms, or sweeps) and export via the numeric-feature or fixed-surface fallback below.
+
+Gears and the members of planetary trains keep their sizes in the shared history, with the backlash,
+pressure angle, shift, lean, and undercut choice. No CAD file here can rebuild teeth from them, so
+strict export refuses a gear, and the fallback writes a fixed solid and lists what became fixed.
 
 Use `--cad-history strict` to stop if any part would lose editable construction.
 Use `--cad-part NAME` to export one part in its own coordinates. Without this option
