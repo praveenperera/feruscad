@@ -468,7 +468,8 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
                 }
             }
             (Some("Constraints"), "ConstraintList") => {
-                if constraints.next() != Some((row, element.index("count")?)) {
+                let next = constraints.next();
+                if next != Some((row, element.index("count")?)) {
                     return Err(Document);
                 }
             }
