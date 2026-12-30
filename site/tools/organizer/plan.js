@@ -167,7 +167,14 @@ function nameIn(own, object, aside = 6) {
 function spotNode(spot, at, own, { isSelected, title, name }) {
   const node = svg("g", {
     class: `plan-spot${isLocked(spot) ? " is-locked" : ""}${spot.hasRoom ? "" : " is-stuck"}`,
-    "data-spot": String(at), "data-of": String(spot.object.id), role: "button", tabindex: "0", "aria-label": name, "aria-pressed": String(isSelected),
+    "data-spot": String(at),
+    "data-of": String(spot.object.id),
+    "data-place": `${spot.x},${spot.y}`,
+    "data-shape": `${spot.w},${spot.d},${Number(spot.isTurned)},${spot.count}`,
+    role: "button",
+    tabindex: "0",
+    "aria-label": name,
+    "aria-pressed": String(isSelected),
   }, svg("title", {}, title), svg("rect", { x: own.x, y: own.y, width: own.w, height: own.h, rx: 3 }));
   if (!spot.hasRoom) node.append(nameIn(own, spot.object, 28));
   if (isLocked(spot) && Math.min(own.w, own.h) >= 18) {
@@ -229,15 +236,44 @@ export function drawDrag({ live, box }, { held = null, goal = null, others = [],
 function focusIn(host) {
   const own = document.activeElement?.closest("[data-spot], [data-cut]");
   if (!own || !host.contains(own)) return () => {};
-  const { cut, spot, of } = own.dataset;
+  const { cut, spot, of, place, shape } = own.dataset;
   const isSelected = own.getAttribute("aria-pressed") === "true";
-  const choices = [
-    ...(cut ? [`[data-cut="${cut}"]`] : []),
-    ...(isSelected ? [".plan-spot[aria-pressed=true]"] : []),
-    ...(spot ? [`[data-spot="${spot}"][data-of="${of}"]`, `[data-of="${of}"]`] : []),
-    ".plan-spot",
-  ];
-  return () => choices.map((choice) => host.querySelector(choice)).find(Boolean)?.focus({ preventScroll: true });
+  if (cut) return () => (host.querySelector(`[data-cut="${cut}"]`) ?? host.querySelector(".plan-spot"))?.focus({ preventScroll: true });
+  const others = new Set([...host.querySelectorAll(`.plan-spot[data-of="${of}"]`)]
+    .filter((node) => node !== own)
+    .map((node) => `${node.dataset.place}|${node.dataset.shape}`));
+  const [ox, oy] = (place ?? "0,0").split(",").map(Number);
+  return () => {
+    if (isSelected) {
+      const picked = host.querySelector(".plan-spot[aria-pressed=true]");
+      if (picked) {
+        picked.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const same = [...host.querySelectorAll(`.plan-spot[data-of="${of}"]`)];
+    const score = (node) => {
+      const isExact = node.dataset.place === place && node.dataset.shape === shape;
+      const isOther = others.has(`${node.dataset.place}|${node.dataset.shape}`);
+      const isSameShape = node.dataset.shape === shape;
+      const isSamePlace = node.dataset.place === place;
+      const [nx, ny] = (node.dataset.place ?? "0,0").split(",").map(Number);
+      return [
+        Number(!isExact),
+        Number(isOther),
+        Number(!isSameShape),
+        Number(!isSamePlace),
+        Math.hypot(nx - ox, ny - oy),
+        Number(node.dataset.spot !== spot),
+      ];
+    };
+    const byScore = (a, b) => {
+      const [sa, sb] = [score(a), score(b)];
+      for (let i = 0; i < sa.length; i += 1) if (sa[i] !== sb[i]) return sa[i] - sb[i];
+      return 0;
+    };
+    (same.sort(byScore)[0] ?? host.querySelector(".plan-spot"))?.focus({ preventScroll: true });
+  };
 }
 
 /**

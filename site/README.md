@@ -148,15 +148,17 @@ the downloads do not.
 | File in `tools/organizer/` | What it does |
 | --- | --- |
 | `config.js` | Presets, printers, `mm`/`in` + fraction parsing, and limits. `parseConfig` reads the form once and gives lengths in hundredths of a millimeter |
-| `layout.js` | `planLayout` places compartments (with optional per-object pocket depth and finger scoops) and splits trays, skipping empty spare-only trays by default. The same input gives the same plan |
+| `arrangement.js`, `edits.js`, `editor.js` | Manual layout state, lock/drag/swap/resize/split moves, undo/redo history and plan interaction |
+| `layout.js` | `planLayout` places compartments (around locked manual edits, with optional per-object pocket depth and finger scoops) and splits trays, skipping empty spare-only trays by default. The same input gives the same plan |
 | `fcad.js` | Writes the `.fcad` for a plan |
-| `state.js` | Encodes/decodes shareable `#` URL state and `localStorage` persistence |
+| `state.js` | Encodes/decodes shareable `#` URL state (`v=1` automatic, `v=2` manual edits) and `localStorage` persistence |
 | `prompt.js` | Builds the live AI-agent prompt with printer profile JSON and embedded `.fcad` source |
 | `plan.js`, `viewer.js`, `checks.js` | The drawn plan, the 3D view and the check summary |
 | `app.js` | The form, and the state of the build |
 
 - **Exact fit** fills the drawer less 0.5 mm on each side. The organizer splits into trays where it is larger than the
-  printer, with 0.5 mm between two trays.
+  printer, with 0.5 mm between two trays. Compartments can be dragged, swapped, resized, rotated, moved between trays,
+  locked and undone/redone by mouse, touch or keyboard, and tray splits can be dragged within bed limits.
 - **42 mm grid** makes one flat-bottomed bin for each group of equal objects. A bin is 42 mm per unit less 0.5 mm, in 7 mm height
   steps. It has no Gridfinity base profile, magnet holes or stacking lip, and the page has to say so.
 - Each generator passes the chosen printer bed (`bed_mm`) directly to `feruscad_model.wasm.gz`, so `.3mf` plate layout and bed checks match the selected printer without needing a slicer Arrange pass.

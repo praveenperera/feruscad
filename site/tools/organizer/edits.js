@@ -86,11 +86,21 @@ const isClear = (board, box, ignored) => board.space.inRoom(box) !== null
   && board.spots.every((other) => ignored.includes(other) || !meets(board, box, other));
 const locked = (spot) => ({ ...spot, keeps: spot.keeps === "size" ? "size" : "spot" });
 
+/** The saved size in the orientation of `spot`, or null if it follows its object */
+function savedSizeOf(spot) {
+  if (spot.keeps !== "size" || !spot.asked.size) return null;
+  return spot.asked.isTurned === spot.isTurned ? spot.asked.size : { w: spot.asked.size.d, d: spot.asked.size.w };
+}
+
 /** A spot in another box. Only a new size or a turn replaces what somebody asked for before */
 function inBox(spot, box) {
   const next = { ...spot, ...box };
   const isSameShape = next.w === spot.w && next.d === spot.d && next.isTurned === spot.isTurned;
-  return isSameShape ? next : { ...next, asked: { isTurned: next.isTurned, size: { w: next.w, d: next.d } } };
+  if (isSameShape) return next;
+  const isTurn = next.w === spot.d && next.d === spot.w && next.isTurned !== spot.isTurned;
+  const saved = isTurn ? savedSizeOf(spot) : null;
+  const size = saved ? { w: saved.d, d: saved.w } : { w: next.w, d: next.d };
+  return { ...next, asked: { isTurned: next.isTurned, size } };
 }
 
 const hasPoint = (box, { x, y }) => x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.d;
@@ -314,11 +324,13 @@ export function sizeRange(board, spot, length) {
 
 function resized(board, spot, box, length) {
   if (box[length] === spot[length]) return NO_CHANGE;
-  const { box: fitted } = board.space.boxAt(spot.object, { ...spot, keeps: "spot", size: sizeOf(box) });
-  const keeps = fitted.w === box.w && fitted.d === box.d ? "spot" : "size";
-  const { size, number } = measure(board.config.unit);
-  const text = board.isGrid ? `${box.w} × ${box.d} units.` : `${size(box.w, box.d)}.`;
-  const made = attempt(board, new Map([[spot, { ...inBox(spot, box), keeps }]]), text);
+  const size = { ...((!board.isGrid && savedSizeOf(spot)) || sizeOf(spot)), [length]: box[length] };
+  const { box: fitted } = board.space.boxAt(spot.object, { ...spot, keeps: "spot", size });
+  const keeps = fitted.w === size.w && fitted.d === size.d ? "spot" : "size";
+  const { size: textOf, number } = measure(board.config.unit);
+  const text = board.isGrid ? `${box.w} × ${box.d} units.` : `${textOf(box.w, box.d)}.`;
+  const next = { ...spot, ...box, keeps, asked: { isTurned: spot.isTurned, size } };
+  const made = attempt(board, new Map([[spot, next]]), text);
   return made.ok || board.isGrid ? made : refused(`No room for ${number(box[length])}.`);
 }
 

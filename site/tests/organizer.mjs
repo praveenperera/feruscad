@@ -708,6 +708,7 @@ const arrangedBy = (mode, spots, cuts = mode === "grid" ? null : { x: [], y: [] 
   assert.deepEqual(inPlace(one.spot("Tin")), [units(90), units(20), units(50), units(50), "spot"]);
   const again = benchFor({ ...decodeForm(encodeForm(one.form)), objects: one.form.objects });
   assert.deepEqual(again.layout.plan.cuts, one.layout.plan.cuts);
+  assert.match(promptFor(one.form, { kind: "fits", plan: one.layout.plan, source: fcadSource(one.layout.plan) }), /- Keep these compartments where they are: 1 × Tin$/m);
 }
 {
   // a size by hand that does not work for now comes back, whatever else somebody changes meanwhile
@@ -728,6 +729,8 @@ const arrangedBy = (mode, spots, cuts = mode === "grid" ? null : { x: [], y: [] 
   assert.deepEqual(inPlace(grown.spot("Pin")).slice(2), [units(100), units(40), "size"]);
   const other = after(grown, setLock(grown.board, grown.spot("Cube"), true));
   assert.deepEqual(inPlace(withRow(other, 0, { length: 30 }).spot("Pin")).slice(2), [units(80), units(40), "size"]);
+  const deeper = after(grown, setSize(grown.board, grown.spot("Pin"), "d", units(50)));
+  assert.deepEqual(inPlace(withRow(deeper, 0, { length: 30 }).spot("Pin")).slice(2), [units(80), units(50), "size"]);
 }
 passed("layouts by hand through other printers, drawers and quantities");
 {
@@ -2059,6 +2062,41 @@ check("drag, swap, resize, lock and undo with a mouse", async () => {
   assert.match(await page.locator("#plan .is-locked").evaluateAll((all) => all.map((own) => own.getAttribute("aria-label")).join()), /Spoons.*Teaspoons/);
   await select(page, "desk");
   assert.equal(await page.locator("#layout-steps").isVisible(), false, "another design starts without steps");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("undo keeps focus on the same copy of an object", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  await select(page, "desk");
+  await page.fill("#drawer-width", "250");
+  await page.fill("#drawer-depth", "50");
+  while (await page.locator("#objects > li").count() > 1) await page.locator("#objects > li").last().locator(".obj-remove").click();
+  const id = await objectId(page, 0);
+  await page.locator("#objects .obj-name").first().fill("Case");
+  await page.locator("#objects > li").first().getByLabel(/^Allow 90° rotation/).uncheck();
+  await page.fill(`#object-${id}-length`, "58");
+  await page.fill(`#object-${id}-width`, "38");
+  await page.fill(`#object-${id}-height`, "20");
+  await page.fill(`#object-${id}-quantity`, "2");
+  const cases = () => page.locator('#plan [data-spot][aria-label^="Case,"]');
+  assert.equal(await cases().count(), 2);
+  await cases().nth(1).click();
+  await page.fill("#spot-width", "80");
+  await page.press("#spot-width", "Enter");
+  const wideCopy = () => page.locator('#plan [data-spot][aria-label^="Case, 80 ×"]');
+  const narrowCopy = () => page.locator('#plan [data-spot][aria-label^="Case, 60 ×"]');
+  assert.deepEqual([await wideCopy().count(), await narrowCopy().count()], [1, 1]);
+  assert.ok((await centerOf(wideCopy())).x > (await centerOf(narrowCopy())).x, "the wider copy starts to the right");
+  await pull(page, await centerOf(wideCopy()), await centerOf(narrowCopy()));
+  await page.mouse.up();
+  assert.ok((await centerOf(wideCopy())).x < (await centerOf(narrowCopy())).x, "the wider copy moved past the narrower one");
+  await wideCopy().focus();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  assert.match(await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? ""), /^Case, 80 ×/, "focus stays on the wider copy after undo");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.inputValue("#spot-width"), "80", "Enter selects the wider copy");
   assert.deepEqual(errors, []);
   await close();
 });

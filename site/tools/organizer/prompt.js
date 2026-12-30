@@ -66,11 +66,13 @@ function fenced(source, language) {
 }
 
 /** What somebody locked on the page, for an agent that changes the rest */
-function lockLines({ arranged, mode, objects }) {
+function lockLines({ parts }) {
   const counts = new Map();
-  for (const { object, count } of arranged[mode]?.spots.filter(isLocked) ?? []) counts.set(object, (counts.get(object) ?? 0) + count);
+  for (const pocket of parts.flatMap((part) => part.pockets)) {
+    if (pocket.object && isLocked(pocket)) counts.set(pocket.object, (counts.get(pocket.object) ?? 0) + 1);
+  }
   if (counts.size === 0) return [];
-  const names = [...counts].sort(([a], [b]) => a - b).map(([at, count]) => `${count} × ${cleanName(objects[at].name, `Object ${at + 1}`)}`);
+  const names = [...counts].sort(([a], [b]) => a.index - b.index).map(([object, count]) => `${count} × ${object.name}`);
   return [`- Keep these compartments where they are: ${names.join(", ")}`];
 }
 
@@ -108,7 +110,7 @@ export function promptFor(form, design) {
     "",
     "My current design:",
     ...designLines(form, design.kind === "fits" ? design.plan : null),
-    ...(design.kind === "fits" ? lockLines(form) : []),
+    ...(design.kind === "fits" ? lockLines(design.plan) : []),
     ...problems,
     "",
     "My request (replace this with your own):",
