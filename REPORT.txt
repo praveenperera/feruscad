@@ -1,0 +1,206 @@
+Fusion editable export for lofts between parallel sections (Gap O3)
+===================================================================
+
+Branch  cloud/fusion-o3-parallel-loft, also pushed as
+        cloud/fusion-o3-parallel-loft-ready
+Base    9b9d598 "Write threads, gears and rings to Fusion"
+Native Fusion runs: 0. Everything below was checked offline.
+
+
+1. What works now
+-----------------
+A PlannedShape::Loft with straight walls between parallel planes keeps
+strict editable history, as a first body or as the tool of a join, cut
+or intersection. Levels, corners, radii and angles can follow parameters.
+
+For N sections the timeline has N section sketches, a plane with an
+equation for each one that is not on the ground, a rectangle, one
+Extrude and N - 1 Lofts.
+
+- One Loft for each two neighbors. No CC0 reference and no field that
+  cadmpeg knows shows a "ruled" flag (its decoder gives ruled: None), so
+  no flag is assumed.
+- A new body can only come from an Extrude or a Revolve in this writer.
+  So an Extrude makes a block that holds the first span at every size
+  (1 mm of room), and the first Loft intersects it. The others join.
+- Each driven corner has two dimensions per axis, from a helping point
+  on the negative side, so an edit can take it across the axes.
+
+Sections: one loop of straight sides (polygon, path of lines, regular
+polygon, rectangle without radius), each with as many sides as the first
+one, or exactly two circles on one axis.
+
+
+2. Limits, with a refusal that names the section and the number
+---------------------------------------------------------------
+  32    sections
+  512   edges in one section
+  128   edges in one section whose corners follow parameters
+  1024  edges of all sections together
+
+Measured on 4 cores with the dev profile (opt-level 1). A release build
+was not measured. "Driven" has a parameter for all corners and levels.
+
+  edges x sections   corners   time     file      peak memory
+  512 x 2            fixed       7 s     7.9 MB    0.24 GB
+  128 x 4            driven     12 s     7.7 MB    0.26 GB
+  128 x 8            driven     47 s    16.4 MB    0.55 GB
+  32 x 32            fixed     125 s    14.3 MB    1.33 GB
+  32 x 32            driven    135 s    18.0 MB    1.35 GB
+
+"Up to 32 sections x 512 points" from the task is NOT reached. Each step
+stores a state of the whole body, so time and size grow with the square
+of the number of sections. 2048 edges in all (512 x 4) took 56 s and
+21 MB before the limit was set. Larger ones were not tried to the end.
+
+Also refused, each with its reason: planes that are not parallel, other
+numbers of edges, holes, arcs and rounded corners in a section, more
+than two circles (the engine divides the rim between two cones
+differently for each), circles beside each other, sections that do not
+lie one behind the other, and parameters on the first two sections whose
+rules do not state how far they go along x and y.
+
+
+3. References
+-------------
+cadmpeg 7a9dddefa99de97dedc258d80f3c0fdfb4e839e0, corpus/f3d, CC0-1.0.
+Nothing of them is in this repository.
+
+  reverse_normal_loft_control.f3d
+    ec59c2b5edac4a5628a3b2e9ed316cff3a3bf3c06b573f1c903eb1d8fb8a195e
+  loft_body_edge.f3d
+    ba268e2b8bff6c422ce570b655e88078edbaffe956e664a0a57c64227014d725
+  docs/formats/f3d/08-sweep-surface-and-recipes.md (CC BY 4.0, credited
+  in DESIGN.md)
+
+Records: loft B6678572 v9, section 2F3200BA v1, start B0387387 v0, wall
+C6ACC94D v0. Ours have the lengths and layout of the reference and
+differ only in ids and times, with one exception: the last number of a
+section is 2 here, as in the reference for a region of a sketch. The
+first section of loft_body_edge is a face of a body and has 7 there.
+
+
+4. Twisted walls
+----------------
+The walls between turned sections are exact degree 1 x 1 splines without
+weights. The exact B-Rep export accepts them, and the check for bare
+splines (check_entity) did not refuse any. A fixed-solid fallback
+(allow-fixed) of a loft that is refused still fails for twisted walls
+with "Fusion cannot open the stored form of a free-form surface", as
+before. With flat walls the fallback works. Both are existing behavior.
+
+The source has one wall over all spans and the file one for each span.
+The writer therefore compares twisted lofts of three or more sections by
+facets. The unit tests compare every bilinear piece within 1e-6 mm.
+
+
+5. How edits were checked
+-------------------------
+- tests/fusion_editable_loft.rs, 16 public tests. The acceptance test
+  one_export_of_a_tower_follows_each_size exports ONCE, reads the saved
+  formulas, dimensions and plane sizes through the public FusionHistory,
+  rebuilds each Loft between its two sketches for 7 single edits, and
+  compares volume, bounds, face and edge counts and surface distance
+  (below 0.02 mm, both ways) with a fresh rebuild.
+- model/recomputed/lofts.rs, 6 unit tests. They replay one recipe for
+  each edit through the build steps of the writer and compare exactly.
+These replays use the kernel of FerusCAD, not the solver or the loft of
+Fusion.
+
+The readback checks the operation, that each region belongs to the right
+sketch, and that each wall joins the same two curves as in the engine.
+The decoder of cadmpeg sorts the curves of a region by id as text, so
+its order says nothing. The raw records are checked for that.
+
+
+6. Files that sibling lanes own
+-------------------------------
+  recipe.rs        Step::Loft { body, sections, op }, its match arms and
+                   "mod loft" (the helper is in writer/loft.rs)
+  model/turned.rs  two dispatch lines
+  verify.rs        one row in the table of item names. likeness() and
+                   archive() are unchanged
+Not touched: build/thread.rs, gear.rs, tooth.rs, pattern.rs, grow.rs,
+spline.rs, solid.rs, kernel.rs, Cargo.toml and Cargo.lock.
+
+Changes outside the loft files that other steps also use:
+  solve.rs, solve/groups.rs  points that no rule links are solved apart.
+                   512 x 2 went from 39 s to 7 s
+  formula.rs, model.rs  a long formula is split without writing out each
+                   part again
+  model/outline.rs, model.rs  Outline::AcrossAxes, only used by lofts
+
+
+7. The base branch has moved
+----------------------------
+While this lane ran, origin/feat/editable-fusion-shades-s6 went from
+9b9d598 to 34816e4 (2415717 and 34816e4). This branch is NOT rebased. A
+trial merge had two small conflicts and was thrown away afterwards:
+  DESIGN.md        keep both list items
+  model.rs         Translation::new(model) is new. Keep it, add a field
+                   source: Option<(&PlannedBody, &RebuiltBody)> that is
+                   None there, set it in translate(), and read plan and
+                   built from it in model/loft.rs
+recipe.rs, verify.rs and formula.rs merged by themselves. The merged tree
+passed --lib (138), fusion_editable_loft (16), editable_fusion (35) and
+editable_fusion_solids (26). Its other tests were not run.
+
+
+8. Checks
+---------
+  cargo fmt --all -- --check                              pass
+  cargo test -p feruscad-exchange --all-features          467 passed,
+      0 failed, 3 ignored (import tests that were ignored before). Run
+      as one cargo call for each test binary, plus --doc
+  cargo test -p feruscad-cli (cad_export, cad_parametric_cli)  NOT RUN.
+      The build ran out of memory with three jobs, and was stopped after
+      15 minutes in cadmpeg-codec-f3d with one. Not on the list of the
+      task, but it exports Fusion files too, so CI should run it
+  git diff --check 9b9d598..HEAD                          pass
+  cargo clippy -p feruscad-exchange --all-targets --all-features
+      -- -D warnings                                      FAILS in base
+  cargo clippy -p feruscad-exchange --all-targets
+      --no-default-features -- -D warnings                FAILS in base
+Both stop at crates/files/src/fcstd/read.rs:471 (collapsible_match of
+Clippy 1.100), which this branch does not touch. With --no-deps, which
+checks only crates/exchange, both pass without a warning.
+
+
+9. Gate A: open in Autodesk Fusion
+----------------------------------
+Make the samples with
+  FUSION_SAMPLES=DIR cargo test -p feruscad-exchange --all-features \
+      --test fusion_editable_loft
+ A1  tower.f3d, five.f3d, flat.f3d, hexagons.f3d, cone.f3d, joined.f3d,
+     cut.f3d and many.f3d (4 x 128 edges) open without a message.
+ A2  tower.f3d shows Sketch, Plane, Sketch, Plane, Sketch, Sketch,
+     Extrude, Loft, Loft, all without a warning or error mark.
+ A3  Loft1 opens in its dialog with two profiles, free ends, no rails,
+     not closed, operation Intersect. Loft2 has the operation Join.
+ A4  Volume of tower.f3d: compare with a STEP export of the same part.
+ A5  Save, close and open again. The timeline is still without marks.
+
+10. Gate B: edit in Autodesk Fusion
+-----------------------------------
+ B1  Compute All on tower.f3d. No failure, same volume.
+ B2  Change one parameter at a time: lift 22, rise 12 and 41, top 14 and
+     33, middle 24, base 55. Compare the volume with a new export for
+     the same value. This is the list of the acceptance test.
+ B3  MOST IMPORTANT: after B1 and B2 each wall joins the same corners as
+     before. No field for that is known in the file, so Fusion chooses.
+     A wrong choice shows as a turned tower or another volume.
+ B4  The walls between turned squares stay straight between neighbors
+     (compare sections at half height with the STEP file).
+ B5  hexagons.f3d: set wide to 32. cone.f3d: Compute All.
+ B6  joined.f3d and cut.f3d: Compute All, same volume.
+ B7  Fusion accepts the table of made faces, which names no corners,
+     edges or bodies for a Loft.
+
+11. Known limits of an edit
+---------------------------
+- Each section has to stay on the same side of the one before (transfer
+  loft_section_order).
+- The engine turns each section to where it fits best to the one before.
+  An edit of an angle by a large part of a side can change its choice,
+  and Fusion may choose otherwise (transfer loft_edge_order).
+- The number of sides and of sections is fixed in the file.
