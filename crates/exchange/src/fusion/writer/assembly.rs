@@ -8,28 +8,32 @@ mod equation;
 #[cfg(test)]
 mod faults;
 mod lift;
+mod mates;
 mod replay;
+mod stand;
 
 use std::collections::BTreeMap;
 
-use eyre::{OptionExt, Result, WrapErr, ensure};
+use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::{HistoryMode, Key, ParametricModel, PlannedPart, Rebuilt};
 use feruscad_kernel::{Affine, Placement, Solid, v3};
 
 use super::formula::Kind;
-use super::model::assembly::{Joint, Place, Shared, joined, parameters, place};
+use super::model::assembly::{Shared, joined, parameters, place};
 use super::recipe::Recipe;
 use super::structure::assembly::stored::Stored;
-use super::structure::assembly::{Held, Made, Pose, Stand, assemble};
+use super::structure::assembly::{self as structure, Held, Made, Pose, Stand, With, assemble};
 use super::structure::package::Package;
 use super::structure::segment::Segment;
-use super::verify::likeness;
 use super::{
     Error, FusionEditability, FusionExport, RefusedPart, encoding, evidence, renamed_parameter,
     write, write_part,
 };
+use crate::parametric::AssemblyRelationships;
 use crate::{Origin, Outcome, Transfer};
 use equation::{Sizes, is_near};
+use mates::Follows;
+use stand::{Hold, Occurrence, standing};
 
 /// How many mm the unit of a file has
 const CM: f64 = 10.0;
@@ -42,6 +46,8 @@ const SPECK: f64 = 1e-6;
 pub struct FusionAssembly {
     /// The archive with its evidence
     pub export: FusionExport,
+    /// What holds each occurrence, and the mates that no joint keeps
+    pub relationships: AssemblyRelationships,
     /// The sizes that all components share
     shared: Recipe,
     components: Vec<Component>,
@@ -74,19 +80,6 @@ struct Component {
     steps: Vec<String>,
     /// The names in the file of sizes that have another one in the recipe
     renamed: BTreeMap<String, String>,
-}
-
-/// One occurrence of a component
-#[derive(Debug)]
-struct Occurrence {
-    name: Key,
-    component: usize,
-    /// Its record in the design
-    record: u64,
-    /// How the sizes place it
-    place: Place,
-    /// Where the model has it
-    world: Placement,
 }
 
 /// What a file cannot keep, which strict mode refuses
@@ -135,33 +128,12 @@ impl Refusals {
     }
 }
 
-/// Why a part has no file of its own
-fn reasons(of: &Key, error: Error) -> Vec<Transfer> {
-    let words = error.to_string();
-    let reason = match error {
-        Error::StrictHistoryRefused { reasons, .. } => return reasons,
-        Error::AssemblyRefused(parts) => {
-            return parts.into_iter().flat_map(|own| own.reasons).collect();
-        }
-        Error::UnknownPart(_) => "unknown_part",
-        Error::Encoding(_) => "encoding_failed",
-        Error::Readback(_) => "readback_failed",
-    };
-    let why = evidence(
-        of.as_str(),
-        "part",
-        Origin::Authored,
-        Outcome::Unsupported,
-        reason,
-    );
-    vec![why.detail(words)]
-}
-
 /// Write all parts of a rebuilt model at their places as one F3D with offline verification
 ///
 /// Each part becomes a component and equal parts share one. The parameters of the model are shared by
 /// all components and by the joints that hold a part whose place has formulas, so that an edit of
-/// one parameter changes everything that follows it. The motions at the end of a part stay in its
+/// one parameter changes everything that follows it. The mates that hold an occurrence become one
+/// joint, which leaves the same freedom. The motions at the end of a part stay in its
 /// sketches, or become its place if no sketch can follow them. Strict mode refuses parts and places
 /// that would lose this, and names all of them. `AllowFixed` can store the body of a part or its
 /// place as it is now
@@ -234,10 +206,19 @@ pub fn write_fusion_assembly(
                 crate::parametric::part_intent(part, &mut refusals.transfers);
                 uses.insert(index, own);
             }
-            Err(why) => refusals.refuse(&part.name, reasons(&part.name, why)),
+            Err(Error::StrictHistoryRefused { reasons, .. }) => {
+                refusals.refuse(&part.name, reasons);
+            }
+            Err(why) => return Err(why),
         }
     }
-    let mut occurrences = placed(rebuilt, &uses, &mut shared, &mut refusals)?;
+    let follows: Vec<Option<Follows>> = (0..model.parts().len())
+        .map(|index| {
+            let written = &parts.written[uses.get(&index)?.component];
+            Some(written.follows(model))
+        })
+        .collect();
+    let mut standing = standing(rebuilt, &uses, &follows, &mut shared, &mut refusals)?;
     refusals.check()?;
     if parts.written.is_empty() {
         return Err(Error::Encoding("the model has no part".into()));
@@ -270,7 +251,7 @@ pub fn write_fusion_assembly(
     }
     model_losses(model, &mut refusals.transfers);
 
-    let is_kept = occurrences.iter().all(|own| own.is_kept);
+    let is_kept = standing.is_kept();
     let editability = if is_kept
         && levels
             .iter()
@@ -285,8 +266,8 @@ pub fn write_fusion_assembly(
     } else {
         FusionEditability::CheckedIntermediateSolid
     };
-    let bytes =
-        joined_file(model, &shared, (&mut own, &made), &mut occurrences).map_err(encoding)?;
+    let occurrences = &mut standing.occurrences;
+    let bytes = joined_file(model, &shared, (&mut own, &made), occurrences).map_err(encoding)?;
     refusals.transfers.push(evidence(
         "document",
         "assembly",
@@ -301,9 +282,10 @@ pub fn write_fusion_assembly(
             transfers: refusals.transfers,
             native_validation: "0 native Fusion runs — unverified in Autodesk Fusion",
         },
+        relationships: standing.relationships,
         shared,
         components: own,
-        occurrences: occurrences.into_iter().map(|own| own.occurrence).collect(),
+        occurrences: standing.occurrences,
     };
     assembly.check(&assembly.export.bytes)?;
     Ok(assembly)
@@ -343,10 +325,6 @@ fn model_losses(model: &ParametricModel, transfers: &mut Vec<Transfer>) {
         );
         transfers.push(lost.detail(why));
     };
-    for own in model.mates() {
-        let why = "The file has the places that it gives now";
-        lose(&own.name, "mate", "mate_not_written", why);
-    }
     for own in model.outputs() {
         let why = "The files that a model gives stay a matter of FerusCAD";
         lose(&own.name, "output", "output_not_written", why);
@@ -362,6 +340,23 @@ struct Written {
     recipe: Option<Recipe>,
     /// The body that the steps in the file make
     solid: Solid,
+}
+
+impl Written {
+    /// What the faces of the part follow
+    fn follows(&self, model: &ParametricModel) -> Follows {
+        let mut names = model.parameters().formulas().iter();
+        match &self.recipe {
+            Some(recipe) if names.any(|own| recipe.parameter(own.0.as_str()).is_some()) => {
+                if self.export.editability == FusionEditability::EditableHistory {
+                    Follows::Steps
+                } else {
+                    Follows::SomeSteps
+                }
+            }
+            Some(_) | None => Follows::Nothing,
+        }
+    }
 }
 
 /// How a part of the model is in the file
@@ -395,7 +390,8 @@ impl Parts<'_> {
                     core: None,
                 });
             }
-            Err(why) => why,
+            Err(why @ Error::StrictHistoryRefused { .. }) => why,
+            Err(why) => return Err(why),
         };
         let refused = match self.lifted(part).map_err(encoding)? {
             None => refused,
@@ -412,7 +408,8 @@ impl Parts<'_> {
                             core: Some(core),
                         });
                     }
-                    Err(why) => why,
+                    Err(why @ Error::StrictHistoryRefused { .. }) => why,
+                    Err(why) => return Err(why),
                 }
             }
         };
@@ -459,8 +456,14 @@ impl Parts<'_> {
     /// The part without the motions at its end, if they can be its place
     fn lifted(&self, part: &PlannedPart) -> Result<Option<Rebuilt>> {
         let model = self.rebuilt.model();
+        let mut placed = self.rebuilt.placed().iter();
+        let is_mated = placed.any(|own| {
+            let mut mates = model.mates().iter();
+            model.parts()[own.part].name == part.name
+                && mates.any(|mate| mate.stays.of == own.name || mate.moves.of == own.name)
+        });
         // mates name faces where the part has them, and they compute its place
-        if !model.mates().is_empty() {
+        if is_mated {
             return Ok(None);
         }
         lift::lifted(model, part, |core| {
@@ -497,109 +500,12 @@ fn steps(package: &Package) -> Result<Vec<String>> {
     super::structure::assembly::stored::steps(&Segment::of(package, "Design")?.1)
 }
 
-/// An occurrence, and whether its place follows the sizes as it does in the model
-struct Standing {
-    occurrence: Occurrence,
-    is_kept: bool,
-}
-
-/// Where all occurrences go. Those of refused parts only say what is wrong with their places
-fn placed(
-    rebuilt: &Rebuilt,
-    uses: &BTreeMap<usize, Use>,
-    shared: &mut Recipe,
-    refusals: &mut Refusals,
-) -> Result<Vec<Standing>, Error> {
-    let model = rebuilt.model();
-    let mut all = Vec::with_capacity(rebuilt.placed().len());
-    for own in rebuilt.placed() {
-        let part = &model.parts()[own.part];
-        let of = |property, reason| {
-            evidence(
-                own.name.as_str(),
-                property,
-                Origin::Authored,
-                Outcome::Unsupported,
-                reason,
-            )
-        };
-        if own.name != part.name {
-            let lost = of("name", "occurrence_name");
-            refusals
-                .transfers
-                .push(lost.detail("the file names an occurrence like its component"));
-        }
-        let beyond = model
-            .occurrences()
-            .iter()
-            .find(|other| other.name == own.name);
-        let beyond = beyond.map_or(Placement::STILL, |other| other.place);
-        let used = uses.get(&own.part);
-        let core = used.and_then(|own| own.core.as_ref());
-        let world = match core {
-            None => own.place,
-            Some(core) => {
-                let world = core.placed()[0].place.then(beyond);
-                is_same_there(rebuilt, core, (&own.name, world)).map_err(encoding)?;
-                world
-            }
-        };
-        let part = core.map_or(part, |core| &core.model().parts()[0]);
-        let found = if model.mates().is_empty() {
-            let mut sizes = shared.clone();
-            let found = place(model, &mut sizes, part, (&own.name, beyond));
-            found.and_then(|found| {
-                let off = distance(found.now()?, world);
-                ensure!(off <= SPECK, "{} would be {off} mm away", own.name);
-                *shared = sizes;
-                Ok(found)
-            })
-        } else {
-            Err(eyre::eyre!("mates place it"))
-        };
-        let (place, is_kept) = match found {
-            Ok(place) => (place, true),
-            Err(error) => {
-                refusals.add(
-                    &part.name,
-                    of("placement", "fixed_placement").detail(format!("{error:#}")),
-                );
-                (Place::Fixed(world), false)
-            }
-        };
-        let Some(used) = used else {
-            continue;
-        };
-        all.push(Standing {
-            occurrence: Occurrence {
-                name: own.name.clone(),
-                component: used.component,
-                record: 0,
-                place,
-                world,
-            },
-            is_kept,
-        });
-    }
-    Ok(all)
-}
-
-/// Checks that a part without the motions at its end is at a place what the model has there
-fn is_same_there(rebuilt: &Rebuilt, core: &Rebuilt, (name, at): (&Key, Placement)) -> Result<()> {
-    let source = rebuilt.solid(name).ok_or_eyre("a part has no body")??;
-    let core = core.parts()[0].single_body();
-    let core = core.ok_or_eyre("a part has no body")?;
-    likeness(&source, &core.solid.moved(at.map())?)
-        .map(|_| ())
-        .wrap_err_with(|| format!("{name} without its last motions"))
-}
-
 /// Puts all parts into one file
 fn joined_file(
     model: &ParametricModel,
     shared: &Recipe,
     (components, made): (&mut [Component], &[Package]),
-    occurrences: &mut [Standing],
+    occurrences: &mut [Occurrence],
 ) -> Result<Vec<u8>> {
     let host = Package::read(&write::sizes_alone(shared)?.bytes)?;
     let parts: Vec<Made> = components
@@ -611,13 +517,15 @@ fn joined_file(
         })
         .collect();
     let stands = occurrences.iter().map(|own| {
-        let own = &own.occurrence;
         Ok(Stand {
             part: own.component,
             at: pose_of(own.world),
-            held: match &own.place {
-                Place::Fixed(_) => None,
-                Place::Driven(joint) => Some(held(shared, joint)),
+            hold: match &own.hold {
+                Hold::Grounded => structure::Hold::Grounded,
+                Hold::Put => structure::Hold::Put,
+                Hold::Driven(_) | Hold::Mated(_) => {
+                    structure::Hold::Joint(Box::new(held(shared, &own.hold)?))
+                }
             },
         })
     });
@@ -633,21 +541,37 @@ fn joined_file(
         own.renamed = renamed;
     }
     for (own, record) in occurrences.iter_mut().zip(assembled.occurrences) {
-        own.occurrence.record = record;
+        own.record = record;
     }
     assembled.package.write()
 }
 
 /// The joint in the units of the file
-fn held(shared: &Recipe, joint: &Joint) -> Held {
+fn held(shared: &Recipe, hold: &Hold) -> Result<Held> {
+    let (joint, kind) = hold.joint().ok_or_eyre("nothing holds an occurrence")?;
     let [x, y, z] = joint
         .shift
         .each_ref()
         .map(|own| write::stated(shared, own, Kind::Length));
-    Held {
+    Ok(Held {
+        with: match hold {
+            Hold::Mated(mated) => With::Occurrence {
+                place: mated.parent,
+                is_first: mated.is_parent_first,
+            },
+            Hold::Grounded | Hold::Put | Hold::Driven(_) => With::Design,
+        },
+        kind,
         frames: [joint.seat, joint.base].map(pose_of),
+        rest: pose_of(rest([joint.seat, joint.base], joint.now()?)),
         sizes: [write::stated(shared, &joint.angle, Kind::Angle), x, y, z],
-    }
+    })
+}
+
+/// Where the first side of a joint meets the second frame, in its own space, when it stands at a
+/// place in the space of the second side
+fn rest([_, base]: [Placement; 2], first: Placement) -> Placement {
+    base.then(first.inverse())
 }
 
 /// A place in the form of the file, which counts in cm
@@ -741,9 +665,10 @@ impl FusionAssembly {
             replay::solid(&now)
         });
         let solids = solids.collect::<Result<Vec<_>>>()?;
+        let places = check::places(&stored, &sizes)?;
         let all = self.occurrences.iter().map(|own| {
-            let found = stored.occurrences.get(&own.record);
-            let place = check::place(found.ok_or_eyre("an occurrence is missing")?, &sizes)?;
+            let place = places.get(&own.record);
+            let place = *place.ok_or_eyre("an occurrence is missing")?;
             Ok(FusionOccurrence {
                 name: own.name.clone(),
                 component: self.components[own.component].name.clone(),

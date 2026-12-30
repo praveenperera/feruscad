@@ -50,7 +50,7 @@ pub enum ParametricEditability {
     CheckedFixedSolid,
 }
 
-/// Checked bytes and evidence for a single part definition.
+/// Checked bytes and evidence for a single part definition or a whole model.
 #[derive(Debug)]
 pub struct ParametricExport {
     /// Complete document.
@@ -59,6 +59,8 @@ pub struct ParametricExport {
     pub editability: ParametricEditability,
     /// Per-item translations and losses.
     pub transfers: Vec<Transfer>,
+    /// What holds the parts of a whole model together.
+    pub relationships: Option<AssemblyRelationships>,
     /// Application validation status, where applicable.
     pub native_validation: Option<&'static str>,
 }
@@ -79,6 +81,9 @@ pub enum ParametricExportError {
         /// Affected features and reasons.
         reasons: Vec<Transfer>,
     },
+    /// The format has files for one part.
+    #[error("a {0:?} export holds one part. Select it by its name")]
+    OnePartOnly(ParametricTarget),
     /// STEP encoding or readback failure.
     #[error(transparent)]
     Step(#[from] Refusal),
@@ -111,6 +116,7 @@ macro_rules! native {
                         CheckedFixedSolid => ParametricEditability::CheckedFixedSolid,
                     },
                     transfers: file.transfers,
+                    relationships: None,
                     native_validation: Some(file.native_validation),
                 }
             }
@@ -169,6 +175,12 @@ fn omitted(key: &Key, property: &'static str, reason: &'static str) -> Transfer 
     }
 }
 
+mod assembly;
+pub use assembly::{
+    AssemblyRelationships, DrivenFormula, DroppedMate, ExportScope, FixedReason, JointKind,
+    JointSize, OccurrenceRelationship, OccurrenceStatus, RelationshipCounts,
+    export_parametric_scope,
+};
 mod ellipse;
 pub(crate) use ellipse::boundary;
 mod losses;
@@ -490,6 +502,7 @@ pub(super) fn step(
         bytes,
         editability: ParametricEditability::CheckedFixedSolid,
         transfers,
+        relationships: None,
         native_validation: None,
     })
 }

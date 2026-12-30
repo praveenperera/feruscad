@@ -59,7 +59,9 @@ pub use inventor::read::{InventorHistory, InventorParameter, inventor_format, in
 #[cfg(feature = "inventor")]
 pub use inventor::{InventorEditability, InventorExport, InventorExportError, export_inventor};
 pub use parametric::{
-    ParametricEditability, ParametricExport, ParametricExportError, ParametricTarget,
+    AssemblyRelationships, DrivenFormula, DroppedMate, ExportScope, FixedReason, JointKind,
+    JointSize, OccurrenceRelationship, OccurrenceStatus, ParametricEditability, ParametricExport,
+    ParametricExportError, ParametricTarget, RelationshipCounts, export_parametric_scope,
 };
 pub use plan::{Artifact, Plan, Progress, export_parametric};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};

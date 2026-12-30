@@ -1,4 +1,4 @@
-//! The joint that holds an occurrence at a place that sizes compute
+//! The joint that holds an occurrence to another one, or to the design
 
 use eyre::{OptionExt, Result};
 
@@ -6,13 +6,18 @@ use super::super::item::{self, Beside, Shared};
 use super::super::names;
 use super::super::parameter::{Formula, Parameter};
 use super::super::tables::{Need, Owned};
+use super::records::motion::{self, Connector, Kept, Motion, Partner};
 use super::records::{self, Around, Joint, Side, Use};
-use super::{Added, Held, Pose, Root, Standing, base, catalog, change};
+use super::{Added, Held, Pose, Root, Standing, With, base, catalog, change};
 
 /// What each size of a joint is for
 const ROLES: [&str; 4] = ["alignAngle", "alignOffsetX", "alignOffsetY", "alignOffsetZ"];
 
+/// The number of the first value that a design shows
+const FIRST_VALUE: u32 = 4;
+
 /// The component that one side of a joint is in
+#[derive(Clone)]
 struct Within {
     /// What its records and those of its steps share
     around: Around,
@@ -25,54 +30,83 @@ struct Within {
 
 /// What a side says about its joint
 enum Of<'a> {
-    /// The side of the occurrence has the identity of the joint
-    Moved(&'a str),
+    /// A side in an occurrence has the identity of the joint
+    Occurrence(&'a str),
     /// The side of the design names the joint
-    Fixed(u64),
+    Design(u64),
 }
 
 impl Root {
-    /// Lets sizes compute the place of an occurrence. Returns what ties the joint to the places of
-    /// the design
+    /// The component of an occurrence, or the design
+    fn within(&self, added: Option<&Added>) -> Within {
+        let around = self.around();
+        let Some(added) = added else {
+            return Within {
+                around,
+                counters: self.host.tables.context,
+                origin: self.host.origin,
+                point: self.host.point,
+            };
+        };
+        Within {
+            around: Around {
+                owned: added.by.record(added.part.host.tables.owned),
+                context: added.context.clone(),
+                ..around
+            },
+            counters: added.by.record(added.part.host.tables.context),
+            origin: added.by.record(added.part.host.origin),
+            point: added.by.record(added.part.host.point),
+        }
+    }
+
+    /// Holds an occurrence to another one or to the design. Returns what ties the joint to the places
+    /// of the design
     pub(super) fn join(
         &mut self,
-        added: &Added,
-        standing: &[Standing],
+        added: &[Added],
+        standing: &mut [Standing],
         place: usize,
         held: &Held,
     ) -> Result<u64> {
-        let own = standing.get(place).ok_or_eyre("no such occurrence")?;
-        let around = self.around();
+        let sides = match held.with {
+            With::Design => [Some(place), None],
+            With::Occurrence {
+                place: other,
+                is_first: false,
+            } => [Some(place), Some(other)],
+            With::Occurrence {
+                place: other,
+                is_first: true,
+            } => [Some(other), Some(place)],
+        };
+        // the first number of an occurrence is left for the relations with the design
+        let least = if held.with == With::Design { 1 } else { 2 };
+        for side in sides.into_iter().flatten() {
+            let own = standing.get_mut(side).ok_or_eyre("no such occurrence")?;
+            own.run = least.max(own.run + 1);
+        }
+        let standing = &*standing;
+        let own_component = |side: &Standing| &added[side.component];
+        let sides = sides.map(|side| side.map(|side| &standing[side]));
+
         let [relation, joint] = self.reserve();
         let operands = [self.reserve(), self.reserve()];
-        let by_joint = (joint, Use::Join);
-        let (_, at) = *own
-            .after
-            .last()
-            .ok_or_eyre("the occurrence stands nowhere")?;
-        self.operand(operands[0], by_joint, Some((own, &added.context)), &at)?;
-        self.operand(operands[1], by_joint, None, &super::STILL)?;
-        let identity = self.varied(&own.identity)?;
-
-        let host = &added.part.host;
-        let component = Within {
-            around: Around {
-                owned: added.by.record(host.tables.owned),
-                context: added.context.clone(),
-                ..around.clone()
-            },
-            counters: added.by.record(host.tables.context),
-            origin: added.by.record(host.origin),
-            point: added.by.record(host.point),
-        };
-        let moved = self.side(&component, &held.frames[0], Of::Moved(&identity))?;
-        let design = Within {
-            around: around.clone(),
-            counters: self.host.tables.context,
-            origin: self.host.origin,
-            point: self.host.point,
-        };
-        let fixed = self.side(&design, &held.frames[1], Of::Fixed(joint))?;
+        let rests = [held.rest, held.frames[1]];
+        for ((ids, side), rest) in operands.iter().zip(sides).zip(&rests) {
+            let of = side.map(|side| (side, own_component(side).context.as_str()));
+            self.operand(*ids, (joint, Use::Join), of, rest)?;
+        }
+        let identity = self.varied(&standing[place].identity)?;
+        let mut scopes = [0; 2];
+        for ((scope, side), frame) in scopes.iter_mut().zip(sides).zip(&held.frames) {
+            let within = self.within(side.map(own_component));
+            let of = match side {
+                Some(_) => Of::Occurrence(&identity),
+                None => Of::Design(joint),
+            };
+            *scope = self.side(&within, frame, of)?;
+        }
 
         let mut sizes = [0; 4];
         for (((id, role), size), local) in sizes.iter_mut().zip(ROLES).zip(&held.sizes).zip(0..) {
@@ -80,12 +114,15 @@ impl Root {
         }
         let ends = self.reserve_ends();
         let [tie, group] = self.reserve();
-        let sides = [moved, fixed];
+        let motions = Motion::of(held.kind);
+        let values: Vec<u64> = motions.iter().map(|_| self.segment.reserve()).collect();
         let identities = [self.varied(&identity)?, self.varied(&identity)?];
+        let ordinal = self.count(self.host.tables.context, "DcJointAssembleFeatureMetaType")?;
+        let around = self.around();
         let draft = records::joint(
             &around,
             &Joint {
-                sides,
+                sides: scopes,
                 frames: held.frames,
                 identities: [&identities[0], &identities[1], &identity],
                 sizes,
@@ -93,29 +130,65 @@ impl Root {
                 relation,
                 made: ends.made,
                 scene: self.host.scene,
-                number: self.count(self.host.tables.context, "DcJointAssembleFeatureMetaType")?,
+                number: ordinal,
             },
             ends.beside,
         )?;
         self.put(joint, records::JOINT, draft)?;
-        let places: Vec<u64> = standing.iter().map(|other| other.placed).collect();
-        let mut of = vec![self.host.origin, joint];
-        of.extend(places.iter().chain(&sides).chain(&sizes));
+
+        // a joint comes after the one before, and the first one after all places
+        let is_own = |other: &Standing| {
+            let mut sides = sides.iter().flatten();
+            sides.any(|side| side.placed == other.placed)
+        };
+        let (own, others): (Vec<&Standing>, Vec<&Standing>) =
+            standing.iter().partition(|other| is_own(other));
+        let mut needs = vec![(self.host.origin, Need::Origin)];
+        needs.extend(own.iter().map(|own| (own.placed, Need::Input)));
+        match self.joints.last() {
+            Some(last) => needs.push((*last, Need::Changed)),
+            None => needs.extend(others.iter().map(|own| (own.placed, Need::Changed))),
+        }
+        needs.extend(scopes.map(|side| (side, Need::Geometry)));
+        needs.extend(sizes.map(|size| (size, Need::Input)));
+        let mut of: Vec<u64> = needs.iter().map(|need| need.0).collect();
+        of.push(joint);
         self.beside(joint, &of, ends.beside)?;
         self.made_nothing(ends.made)?;
 
-        let links = [catalog::ROOT, self.host.component];
-        let draft = records::relation(
-            own.occurrence,
-            own.number,
-            &held.frames,
-            links,
-            self.host.relations,
-        )?;
+        let kept = Kept {
+            kind: held.kind,
+            ordinal,
+            links: [catalog::ROOT, self.host.component],
+        };
+        let [first, second] = sides.map(|side| {
+            side.map(|side| Partner {
+                occurrence: side.occurrence,
+                number: side.number,
+                run: side.run,
+            })
+        });
+        let [first_rest, second_rest] = rests;
+        let connectors = [
+            Connector {
+                partner: first,
+                rest: first_rest,
+            },
+            Connector {
+                partner: second,
+                rest: second_rest,
+            },
+        ];
+        let draft = motion::relation(relation, kept, &connectors, self.host.relations)?;
         self.put(relation, records::RELATION, draft)?;
-        let draft = records::relation_group(relation, links, self.host.relation_groups)?;
+        let draft = motion::relation_group(relation, kept, &values, self.host.relation_groups)?;
         self.put(group, records::RELATION_GROUP, draft)?;
-        let draft = records::relation_use(joint, group, self.host.places);
+        for (own, motion) in values.iter().zip(motions) {
+            let draft = motion::value(*motion, group, FIRST_VALUE + self.values)?;
+            self.put(*own, motion.value_kind(), draft)?;
+            self.values += 1;
+        }
+        let draft = motion::relation_use(held.kind, joint, group, self.host.places);
         self.put(tie, records::RELATION_USE, draft)?;
         base::lengthen(&mut self.segment, self.host.relations, &[relation])?;
         base::lengthen(&mut self.segment, self.host.relation_groups, &[group])?;
@@ -123,15 +196,9 @@ impl Root {
         self.number(joint);
         self.owned.extend(sizes.into_iter().chain([joint]));
         self.ordered.extend(sizes.into_iter().chain([joint]));
-        let mut needs = vec![(self.host.origin, Need::Origin)];
-        needs.extend(places.iter().map(|&other| {
-            let is_own = other == own.placed;
-            (other, if is_own { Need::Input } else { Need::Changed })
-        }));
-        needs.extend(sides.map(|side| (side, Need::Geometry)));
-        needs.extend(sizes.map(|size| (size, Need::Input)));
         self.needs.push((joint, needs));
         self.timeline.push(joint);
+        self.joints.push(joint);
         Ok(tie)
     }
 
@@ -162,8 +229,8 @@ impl Root {
         };
         let number = self.count(within.counters, "DcJointOriginFeatureMetaType")?;
         let (identity, joint) = match of {
-            Of::Moved(identity) => (identity, None),
-            Of::Fixed(joint) => (records::NOBODY, Some(joint)),
+            Of::Occurrence(identity) => (identity, None),
+            Of::Design(joint) => (records::NOBODY, Some(joint)),
         };
         let draft = records::side(
             around,

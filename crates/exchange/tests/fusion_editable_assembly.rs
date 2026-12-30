@@ -1,6 +1,8 @@
 //! Writes assemblies as one archive, edits a size in it and compares every part with a fresh rebuild
 #![cfg(feature = "fusion")]
 
+#[path = "fusion_editable_assembly/mates.rs"]
+mod mates;
 #[path = "fusion_editable_assembly/motions.rs"]
 mod motions;
 
@@ -213,6 +215,7 @@ fn expect(
         "file": format!("{label}.f3d"),
         "edit": edit,
         "components": file.components().collect::<Vec<_>>(),
+        "relationships": file.relationships,
         "surfaces_within_mm": within,
         "bodies": bodies,
     });
@@ -770,7 +773,7 @@ fn a_part_without_steps_is_refused_or_kept_as_it_is() {
 }
 
 #[test]
-fn a_place_that_mates_compute_is_refused_or_kept_as_it_is() {
+fn equal_parts_that_a_mate_stacks_share_a_component() {
     let [low, high] = ["low", "high"].map(|name| {
         let sketch = rectangle(of("side"), of("side"), [20., 20.]);
         part(name, pad("slab", sketch, of("thickness")), vec![], None)
@@ -797,25 +800,13 @@ fn a_place_that_mates_compute_is_refused_or_kept_as_it_is() {
     };
     let model = ParametricModel::new(key("stack"), own).unwrap();
     let now = model.rebuild().unwrap();
-    match write_fusion_assembly(&now, HistoryMode::Strict) {
-        Err(FusionExportError::AssemblyRefused(parts)) => {
-            let names: Vec<_> = parts.iter().map(|own| own.part.as_str()).collect();
-            assert_eq!(names, ["low", "high"]);
-            assert!(
-                parts
-                    .iter()
-                    .flat_map(|own| &own.reasons)
-                    .any(|own| own.property == "placement" && own.reason == "fixed_placement"),
-                "{parts:?}"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
-    let file = write_fusion_assembly(&now, HistoryMode::AllowFixed).unwrap();
-    assert_eq!(file.export.editability, CheckedIntermediateSolid);
+    let file = written("stack", &now, 1, 1);
     assert_eq!(file.components().collect::<Vec<_>>(), ["low"]);
-    let found = file.edited("thickness", 5.).unwrap();
-    assert_same("stack", &found, &now, FACETS);
+    assert_eq!(
+        file.relationships.counts().to_string(),
+        "1 functioning joints, 0 driven placements, 0 fixed placements, 1 grounded bases, 0 dropped mates"
+    );
+    assert_follows("stack", &model, &file, ("thickness", 7., mm), FACETS);
 }
 
 /// The archive with other bytes in the records of its design
