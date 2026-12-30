@@ -118,10 +118,40 @@ fn undercut_gears_follow_their_sizes() {
     );
     let edits: &[(&str, &[f64])] = &[
         ("size", &[2., 0.7]),
-        ("steep", &[17., 22.]),
+        // the undercut ends between 24 and 26 degrees
+        ("steep", &[17., 22., 24., 25., 26.]),
         ("play", &[0.2, 0.]),
     ];
     assert_gear("undercut", &model, edits);
+}
+
+#[test]
+fn feet_that_end_on_the_base_circle_follow_their_sizes() {
+    // the gap at the flanks lets the rack reach just to the end of the involute, so rounding decides
+    // if the feet are undercut
+    let kind = PlannedGearKind::External {
+        teeth: number(12.),
+        shift: number(0.),
+    };
+    let tooth = PlannedTooth {
+        undercut: PlannedUndercut::Allowed,
+        ..tooth()
+    };
+    let model = part(
+        geared(PlannedPlane::xy(), tooth, kind),
+        vec![],
+        sizes(&[
+            ("size", mm(0.8)),
+            ("steep", Formula::degrees(25.)),
+            ("play", mm(0.24)),
+        ]),
+    );
+    let edits: &[(&str, &[f64])] = &[
+        ("size", &[0.8, 0.801, 0.81, 0.79, 1.2]),
+        ("play", &[0.28, 0.2, 0.05]),
+        ("thick", &[5.]),
+    ];
+    assert_gear("just undercut", &model, edits);
 }
 
 #[test]

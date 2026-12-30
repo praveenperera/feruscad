@@ -13,6 +13,10 @@ use feruscad_kernel::trig;
 use super::range::Range;
 use super::recipe::SizeId;
 
+/// The least size of a divisor, in mm, degrees or ones. Fusion stops without a word at a division by
+/// what rounding leaves of 0, and every size after it keeps its old value
+const LEAST_DIVISOR: f64 = 1e-9;
+
 /// What counts as nothing left of parts that cancel out
 const CANCELS: f64 = 1e-9;
 
@@ -407,7 +411,14 @@ impl Formula {
                         (a.value + b, a.powers)
                     }
                     Sign::Times => (a.value * b.value, together(1)),
-                    Sign::Over => (a.value / b.value, together(-1)),
+                    Sign::Over => {
+                        ensure!(
+                            b.value.abs() > LEAST_DIVISOR,
+                            "a formula divides by {:e}, and Fusion does not follow such a division",
+                            b.value
+                        );
+                        (a.value / b.value, together(-1))
+                    }
                 };
                 Quantity { value, powers }
             }
