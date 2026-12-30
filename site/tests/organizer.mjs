@@ -9,6 +9,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { loadModelWasm } from "../demos/model-worker.js";
+import { assertAgentPrompt, assertStarter } from "./agent-prompt.mjs";
 import { readChecks } from "../tools/organizer/checks.js";
 import { BEDS, LIMITS, MAX_OBJECTS, PRESETS, cleanName, parseConfig, units } from "../tools/organizer/config.js";
 import { fcadSource } from "../tools/organizer/fcad.js";
@@ -542,6 +543,14 @@ function assertPublicCopy(text, label) {
   assert.equal(found, null, `${label}: "${found?.[0]}" is no public copy`);
 }
 
+/** The views share one place, so only the one of the selected tab shows */
+async function assertOneView(page, view, label) {
+  const shown = await page.locator(".gen-panel").evaluateAll((all) =>
+    all.filter((own) => getComputedStyle(own).visibility === "visible").map((own) => own.id));
+  assert.deepEqual(shown, [`${view}-panel`], `${label}: views on screen`);
+  assert.equal(await page.locator(".gen-tabs-row [aria-selected=true]").getAttribute("id"), `${view}-tab`, `${label}: selected tab`);
+}
+
 async function assertFrame(page, viewport, label) {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(wide, 0, `${label}: the page scrolls sideways`);
@@ -549,7 +558,7 @@ async function assertFrame(page, viewport, label) {
   assert.equal(await page.locator("header nav [aria-current=page]").getAttribute("href"), "/tools/organizer/");
   assertPublicCopy(await page.evaluate(() => document.body.textContent), label);
   if (viewport.isPhone) {
-    const small = await page.locator("#controls button:visible, #controls select:visible, #controls input:visible, .gen-preset-list button, .gen-downloads a").evaluateAll((all) =>
+    const small = await page.locator("#controls button:visible, #controls select:visible, #controls input:visible, #controls summary, #presets button, .gen-downloads a").evaluateAll((all) =>
       all.map((own) => (own.closest(".obj-turn, .gen-segments label") ?? own).getBoundingClientRect())
         .filter((box) => box.width > 0 && (box.height < 36 || box.width < 32)).length);
     assert.equal(small, 0, `${label}: small touch targets`);
@@ -572,12 +581,17 @@ for (const viewport of VIEWPORTS) {
       assert.equal(await page.locator("#fit-word").textContent(), "Everything fits");
       assert.match(await page.locator("#fit-size").textContent(), /^1 tray, 249 × 229 × 26\.6 mm$/);
       assert.equal(await page.locator("#fit-count").textContent(), "9 compartments + 2 spare");
+      assert.deepEqual(await page.locator("#presets button").evaluateAll((all) => all.map((own) => [own.textContent, own.ariaLabel])),
+        PRESETS.map((own) => [own.label, own.name]));
+      assert.equal(await page.locator("#more-note").textContent(), "26.6 mm high, 1.6 mm walls");
+      await assertOneView(page, "plan", label);
       await assertFrame(page, viewport, label);
       if (SCREENSHOT_DIR) await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-plan.png`) });
       if (engine) {
         await settled(page);
         await page.click("#model-tab");
         await modelShown(page);
+        await assertOneView(page, "model", label);
         await page.locator("#model-view").scrollIntoViewIfNeeded();
         assert.ok(await colorsInModel(page) > 12, `${label}: the 3D view shows a model`);
         await page.click("#checks-tab");
@@ -668,6 +682,14 @@ check("edits, fit problems and printer choice", async () => {
   await added.locator(".obj-remove").click();
   assert.equal(await page.locator("#objects > li").count(), rows);
 
+  assert.equal(await page.locator("#tray-wall").isVisible(), false);
+  await page.click("#more summary");
+  await page.fill("#tray-wall", "0.1");
+  await page.click("#more summary");
+  assert.equal(await page.locator("#tray-wall").isVisible(), false);
+  await page.fill("#drawer-width", "248");
+  assert.equal(await page.locator("#tray-wall").isVisible(), true, "a problem opens the drawer that holds it");
+  await page.fill("#tray-wall", "1.6");
   await page.fill("#drawer-width", "247");
   await select(page, "kitchen");
   await select(page, "batteries");
@@ -685,6 +707,7 @@ if (engine) check("files, camera and rebuilds", async () => {
   const desk = await assertFilesMatch(page, "desk drawer");
   assert.match(desk, /Pens and pencils/);
 
+  await page.click("#model-tab");
   const start = await cameraOf(page);
   const box = await page.locator("#model-view").boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -806,16 +829,35 @@ check("failed load and retry", async () => {
   await close();
 });
 
+for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
+  check(`starter and agent prompt on ${viewport.name}`, async () => {
+    const { page, errors, close } = await openPage(viewport);
+    await page.waitForFunction(() => document.getElementById("code").textContent.includes("fn build"));
+    await assertStarter(page, "organizer");
+    await assertAgentPrompt(page, "organizer", viewport.name);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+    assert.deepEqual(errors, []);
+    await close();
+  });
+}
+
 check("dock and tabs", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[2]);
   await page.locator("#bed-id").scrollIntoViewIfNeeded();
   await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Everything fits/);
+  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
+  await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
   await page.click("#dock");
   await page.waitForSelector("#dock[hidden]", { state: "attached" });
   await page.locator("#plan-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
+  await page.click("#code-tab");
+  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
+  await page.waitForSelector("#dock:not([hidden])");
+  await page.click("#dock");
+  await assertOneView(page, "plan", "the dock link shows what it names");
   assert.deepEqual(errors, []);
   await close();
 });

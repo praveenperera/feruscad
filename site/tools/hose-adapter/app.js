@@ -1,6 +1,7 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
+import { copyOnPress } from "../copy.js";
 import { readChecks } from "./checks.js";
-import { BEDS, CLEARANCES, CUSTOM_CLEARANCE, LEAST_BORE, PRESETS, TAPERS, fieldText, lengthText, mm, parseConfig, units } from "./config.js";
+import { BEDS, CLEARANCES, CUSTOM_CLEARANCE, LEAST_BORE, PRESETS, TAPERS, fieldText, lengthText, mm, numberText, parseConfig, presetSizes, units } from "./config.js";
 import { drawDiagram } from "./diagram.js";
 import { fcadSource } from "./fcad.js";
 import { STEEPEST, shapeOf } from "./shape.js";
@@ -79,14 +80,12 @@ function drawChoices() {
   check("bed", form.bed);
   byId("stops").checked = form.hasStops;
   byId("transition").dataset.auto = String(form.transitionMode === "auto");
-  for (const word of document.querySelectorAll(".unit-word")) word.textContent = form.unit === "in" ? "inches" : "mm";
-  byId("taper-note").textContent = form.taper === 0
-    ? "Collars are straight."
-    : "Each collar gets tighter toward the transition, for a push fit.";
+  for (const unit of document.querySelectorAll("#controls .gen-unit i")) unit.textContent = form.unit;
+  byId("taper-note").hidden = form.taper === 0;
   for (const key of ENDS) {
     const { fit, clearanceId } = form[key];
     check(`${key}-fit`, fit);
-    byId(`${key}-measured-label`).textContent = fit === "over" ? "Measured outside diameter" : "Measured inside diameter";
+    byId(`${key}-measured-label`).textContent = fit === "over" ? "Outside diameter" : "Inside diameter";
     byId(`${key}-custom-clearance`).hidden = clearanceId !== CUSTOM_CLEARANCE;
     byId(`${key}-clearance-id`).replaceChildren(
       ...CLEARANCES.map((own) => new Option(`${own.label}, ${lengthText(units(own.value), form.unit)}`, own.id)),
@@ -109,6 +108,15 @@ function drawForm() {
 
 function markPreset(id) {
   for (const button of byId("presets").children) button.setAttribute("aria-pressed", String(button.value === id));
+}
+
+function drawPresetSizes() {
+  for (const preset of PRESETS) {
+    const button = byId("presets").querySelector(`[value="${preset.id}"]`);
+    const [from, to] = presetSizes(preset, form.unit);
+    button.querySelector("small").textContent = `${from} → ${to}`;
+    button.ariaLabel = `${preset.name}, ${from} ${form.unit} to ${to} ${form.unit}`;
+  }
 }
 
 /** The form as it was last edited, which the custom preset brings back */
@@ -334,13 +342,11 @@ function drawEnds() {
   for (const key of ENDS) {
     const end = shape?.[key];
     const isOver = form[key].fit === "over";
-    const tapered = end && shape.taper > 0 ? 2 * end.root - (isOver ? 2 * shape.wall : 0) : null;
-    const grip = tapered === null ? "" : `, ${isOver ? "narrows" : "widens"} to ${shown(tapered)}`;
-    const note = end ? `slides ${isOver ? "over" : "inside"} Ø${shown(end.measured)}${grip}` : "";
     byId(`${key}-inner`).textContent = end ? shown(end.innerDiameter) : "–";
     byId(`${key}-outer`).textContent = end ? shown(end.outerDiameter) : "–";
-    byId(`${key}-inner-note`).textContent = isOver ? note : "";
-    byId(`${key}-outer-note`).textContent = isOver ? "" : note;
+    const note = byId(`${key}-taper-note`);
+    note.hidden = !end || shape.taper === 0;
+    note.textContent = note.hidden ? "" : `${isOver ? "ID narrows" : "OD widens"} to ${shown(2 * end.root - (isOver ? 2 * shape.wall : 0))}`;
   }
 }
 
@@ -350,8 +356,8 @@ function drawTransition() {
   if (!shape) return;
   note.dataset.state = shape.isSteep ? "warn" : "ok";
   note.textContent = shape.isSteep
-    ? `The slope is ${rounded(shape.slope)}° from vertical. Use ${shown(shape.gentlest)} or longer to print without supports. The .3mf turns supports on.`
-    : `The slope is ${rounded(shape.slope)}° from vertical. Up to ${STEEPEST}° prints without supports.`;
+    ? `${rounded(shape.slope)}° slope needs supports. Use ${shown(shape.gentlest)} or longer to print without them. The .3mf turns supports on.`
+    : `${rounded(shape.slope)}° slope prints without supports. The limit is ${STEEPEST}°.`;
 }
 
 function drawStops() {
@@ -367,13 +373,22 @@ function drawStops() {
     ? `${names(ridged)} ${ridged.length === 1 ? "has a ridge" : "have ridges"} ${lengthText(units(2), form.unit)} high where the collar stops.`
     : open.length > 0
       ? `At ${names(open)}, nothing stops the ${open.length === 1 ? (open[0].fit === "over" ? "port" : "hose") : "hoses"} from sliding past the collar.`
-      : "The transition already stops both ends, so no ridge is needed.";
+      : "Not needed. The transition already stops both ends.";
 }
 
 function diagramRoom() {
-  const width = byId("diagram").clientWidth;
-  const height = wide.matches ? Math.min(400, Math.max(270, innerHeight * 0.33)) : Math.min(400, Math.max(320, innerHeight * 0.5));
-  return { width, height };
+  const { clientWidth: width, clientHeight } = byId("diagram");
+  return { width, height: wide.matches ? clientHeight : Math.min(400, Math.max(320, innerHeight * 0.5)) };
+}
+
+/** What the closed drawer holds, and open whenever something in it needs a change */
+function drawMore() {
+  const more = byId("more");
+  if (shape?.isSteep || more.querySelector("[aria-invalid=true]")) more.open = true;
+  if (!shape) return;
+  const collars = [...new Set(ENDS.map((key) => shape[key].collar))];
+  const [first, last] = collars.map((collar) => numberText(collar, form.unit));
+  byId("more-note").textContent = `${last ? `${first} and ${last}` : first} ${form.unit} collars, ${shown(shape.wall)} wall`;
 }
 
 function drawDiagramView() {
@@ -478,6 +493,7 @@ function update() {
   drawEnds();
   drawTransition();
   drawStops();
+  drawMore();
   drawDiagramView();
   byId("diagram-panel").dataset.stale = String(!shape);
   if (!canBuild()) drawNoCode();
@@ -491,16 +507,12 @@ function edited() {
   update();
 }
 
-/* ---- tabs. A narrow window has a tab for the diagram, which a wide one shows all the time */
-
-let view = "diagram";
+/* ---- tabs */
 
 function selectView(next) {
-  view = next;
-  const visible = wide.matches && next === "diagram" ? "model" : next;
-  byId("results").dataset.view = visible;
+  byId("results").dataset.view = next;
   for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
-    const isShown = tab.dataset.view === visible;
+    const isShown = tab.dataset.view === next;
     tab.setAttribute("aria-selected", String(isShown));
     tab.tabIndex = isShown ? 0 : -1;
   }
@@ -521,8 +533,9 @@ function selectPreset(id) {
   if (!preset) byId("a-measured").select();
 }
 
-for (const { id, label } of [...PRESETS, { id: CUSTOM_PRESET, label: "Custom" }]) {
-  const button = Object.assign(document.createElement("button"), { type: "button", value: id, textContent: label });
+for (const { id, name, note } of [...PRESETS, { id: CUSTOM_PRESET, name: "Custom", note: "your sizes" }]) {
+  const button = Object.assign(document.createElement("button"), { type: "button", value: id });
+  button.append(Object.assign(document.createElement("b"), { textContent: name }), Object.assign(document.createElement("small"), { textContent: note ?? "" }));
   button.addEventListener("click", () => selectPreset(id));
   byId("presets").append(button);
 }
@@ -559,6 +572,7 @@ for (const key of ENDS) {
 }
 onRadio("unit", (unit) => {
   form = inUnit(form, unit);
+  drawPresetSizes();
   drawForm();
   update();
 });
@@ -599,34 +613,25 @@ for (const tab of tabs) {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (!step) return;
     event.preventDefault();
-    const usable = tabs.filter((own) => own.offsetParent !== null);
-    const next = usable[(usable.indexOf(tab) + step + usable.length) % usable.length];
+    const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
     selectView(next.dataset.view);
     next.focus();
   });
 }
 
-for (const id of ["get-3mf", "get-fcad"]) {
+for (const id of ["get-3mf", "get-step", "get-fcad"]) {
   byId(id).addEventListener("click", (event) => {
     if (byId(id).getAttribute("aria-disabled") === "true") event.preventDefault();
   });
 }
 byId("retry").addEventListener("click", startBuild);
 
-byId("copy-code").addEventListener("click", async () => {
-  const button = byId("copy-code");
-  try {
-    await navigator.clipboard.writeText(byId("code").textContent);
-    button.textContent = "Copied";
-  } catch {
-    getSelection().selectAllChildren(byId("code"));
-    button.textContent = "Selected";
-  }
-  setTimeout(() => { button.textContent = "Copy"; }, 1600);
-});
+copyOnPress(byId("copy-code"), byId("code"));
+copyOnPress(byId("copy-prompt"), byId("prompt"));
 
 byId("dock").addEventListener("click", (event) => {
   event.preventDefault();
+  selectView("diagram");
   byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 });
 new IntersectionObserver(([seen]) => { byId("dock").hidden = seen.isIntersecting; }).observe(byId("results"));
@@ -635,17 +640,17 @@ new IntersectionObserver(([seen]) => {
   byId("dock-arrow").textContent = seen.isIntersecting ? "↑" : "↓";
 }, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
 
-wide.addEventListener("change", () => {
-  selectView(view);
-  drawDiagramView();
-});
-let diagramWidth = 0;
-new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width === diagramWidth) return;
-  diagramWidth = entry.contentRect.width;
+wide.addEventListener("change", drawDiagramView);
+let drawnRoom = "";
+new ResizeObserver(([{ contentRect: { width, height } }]) => {
+  // on a narrow window the drawing sets its own height
+  const room = wide.matches ? `${width} ${height}` : String(width);
+  if (room === drawnRoom) return;
+  drawnRoom = room;
   drawDiagramView();
 }).observe(byId("diagram"));
 
+drawPresetSizes();
 drawForm();
 markPreset(PRESETS[0].id);
 selectView("diagram");

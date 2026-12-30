@@ -1,0 +1,60 @@
+//! Drawer organizer with compartments sized to its objects
+
+/// Overall height
+input height: Length = 26.6mm in 5mm..=50mm
+
+/// Floor under every compartment
+input floor: Length = 1.6mm in 0.6mm..=4mm
+
+/// Inside corners. A larger radius leaves less room for square objects
+input corner: Length = 3mm in 0.2mm..=6mm
+
+/// The inside of a compartment, from the front left corner of its tray
+struct Pocket { left: Length, front: Length, width: Length, depth: Length }
+
+fn build() -> Result<Design> {
+    // for a drawer with 250 x 230 x 50 mm of room inside
+    let tray_1 = tray("tray-1", left: 0.5mm, front: 0.5mm, width: 249mm, depth: 229mm, pockets: [
+        // Sticky notes, 76 x 76 x 25 mm
+        Pocket(left: 1.6mm, front: 1.6mm, width: 78mm, depth: 78mm),
+        Pocket(left: 1.6mm, front: 81.2mm, width: 78mm, depth: 78mm),
+        // Scissors, 170 x 65 x 15 mm
+        Pocket(left: 81.2mm, front: 1.6mm, width: 67mm, depth: 172mm),
+        // Pens and pencils, 180 x 60 x 20 mm
+        Pocket(left: 149.8mm, front: 1.6mm, width: 62mm, depth: 182mm),
+        // USB drives, 60 x 20 x 10 mm
+        Pocket(left: 1.6mm, front: 160.8mm, width: 22mm, depth: 62mm),
+        Pocket(left: 25.2mm, front: 160.8mm, width: 22mm, depth: 62mm),
+        Pocket(left: 48.8mm, front: 160.8mm, width: 22mm, depth: 62mm),
+        // Paper clips, 45 x 35 x 25 mm
+        Pocket(left: 72.4mm, front: 175.2mm, width: 37mm, depth: 47mm),
+        Pocket(left: 111mm, front: 175.2mm, width: 37mm, depth: 47mm),
+        // Spare
+        Pocket(left: 213.4mm, front: 1.6mm, width: 34mm, depth: 225.8mm),
+        Pocket(left: 149.6mm, front: 185.2mm, width: 62.2mm, depth: 42.2mm),
+    ])?
+
+    // the print area of the Bambu Lab X1C, P1S or A1
+    let on_the_bed = [
+        fits_in(tray_1, (256mm, 256mm, 256mm))?,
+    ]
+    design(parts: [tray_1], requirements: on_the_bed)
+}
+
+fn tray(name: Text, left: Length, front: Length, width: Length, depth: Length, pockets: List<Pocket>) -> Result<Part> {
+    // the outer corners leave a wall of 1.6 mm around the inner ones
+    let blank = rounded_rectangle(width, height: depth, radius: corner + 1.6mm, at: (left + width / 2, front + depth / 2))?.extrude(height)?
+    let base = plane(at: (0mm, 0mm, floor), facing: Z)?
+    let rooms = for pocket in pockets {
+        let middle = (left + pocket.left + pocket.width / 2, front + pocket.front + pocket.depth / 2)
+        rounded_rectangle(width: pocket.width, height: pocket.depth, radius: corner, at: middle)?.extrude(height, on: base)?
+    }
+    part(name, blank.cut_all(rooms)?)
+}
+
+test "fits the drawer" {
+    holds
+    size x of design at most 250mm
+    size y of design at most 230mm
+    size z of design at most 50mm
+}

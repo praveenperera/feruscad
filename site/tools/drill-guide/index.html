@@ -59,30 +59,30 @@
     <form id="controls" class="gen-controls" novalidate autocomplete="off">
       <fieldset class="gen-card dg-pattern">
         <legend class="is-spoken">Hole pattern</legend>
-        <div class="dg-group">
-          <div class="dg-label">
-            <span id="pulls-label" class="dg-name">Hole spacing</span>
-            <span id="pulls-cue" class="dg-cue">center to center</span>
-            <div class="gen-segments is-units dg-quiet" role="radiogroup" aria-label="Units">
+        <div class="gen-group">
+          <div class="gen-label">
+            <span id="pulls-label" class="gen-name">Hole spacing</span>
+            <span id="pulls-cue" class="gen-cue">center to center</span>
+            <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
               <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
               <label><input type="radio" name="unit" value="in"><span>in</span></label>
             </div>
           </div>
-          <div id="pulls" class="dg-strip" role="radiogroup" aria-labelledby="pulls-label pulls-cue"></div>
+          <div id="pulls" class="gen-strip" role="radiogroup" aria-labelledby="pulls-label pulls-cue"></div>
           <p id="pulls-note" class="gen-note" hidden>For 64, 96, 128, 160 and 192 mm pulls. Use Custom for exact inches.</p>
           <div id="custom-spacing" class="dg-size" hidden>
             <span class="gen-unit"><input id="spacing" type="text" autocomplete="off" spellcheck="false" aria-label="Custom hole spacing" aria-describedby="spacing-note"><i></i></span>
             <p id="spacing-note" class="gen-note"></p>
           </div>
         </div>
-        <div class="dg-group">
-          <label class="dg-name" for="offset">Edge offset</label>
+        <div class="gen-group">
+          <label class="gen-name" for="offset">Edge offset</label>
           <span class="gen-unit"><input id="offset" type="text" autocomplete="off" spellcheck="false" aria-describedby="offset-note"><i></i></span>
           <p id="offset-note" class="gen-note">Edge to hole center</p>
         </div>
-        <div class="dg-group">
-          <span id="drills-label" class="dg-name">Drill bit</span>
-          <div id="drills" class="dg-strip" role="radiogroup" aria-labelledby="drills-label" aria-describedby="drill-note"></div>
+        <div class="gen-group">
+          <span id="drills-label" class="gen-name">Drill bit</span>
+          <div id="drills" class="gen-strip" role="radiogroup" aria-labelledby="drills-label" aria-describedby="drill-note"></div>
           <div id="custom-drill" class="dg-size" hidden>
             <span class="gen-unit"><input id="drill" type="text" autocomplete="off" spellcheck="false" aria-label="Custom drill bit" aria-describedby="drill-range"><i></i></span>
             <p id="drill-range" class="gen-note"></p>
@@ -91,15 +91,15 @@
         </div>
       </fieldset>
 
-      <div class="dg-row dg-bed">
-        <span id="bed-label" class="dg-name">Printer bed</span>
-        <div class="gen-segments dg-quiet" role="radiogroup" aria-labelledby="bed-label">
+      <div class="gen-row gen-choice">
+        <span id="bed-label" class="gen-name">Printer bed</span>
+        <div class="gen-segments" role="radiogroup" aria-labelledby="bed-label">
           <label><input type="radio" name="bed" value="256"><span>256 mm</span></label>
           <label><input type="radio" name="bed" value="180"><span>180 mm</span></label>
         </div>
       </div>
 
-      <details id="more" class="gen-more dg-row is-late">
+      <details id="more" class="gen-more gen-row is-late">
         <summary>Guide dimensions <small id="more-note"></small></summary>
         <div class="gen-more-body">
           <div class="gen-fields three">
@@ -109,6 +109,29 @@
           </div>
           <p class="gen-note">A thicker guide keeps the bit straighter. Lip depth is how far the lip reaches over the edge.</p>
           <label class="gen-check"><input id="notch" type="checkbox"><span>Center notch<small>V-notches in the plate and the lip, to line up with a pencil line</small></span></label>
+        </div>
+      </details>
+
+      <details id="agent" class="gen-more gen-row is-late">
+        <summary>Use with an AI agent <small>copy a prompt</small></summary>
+        <div class="gen-more-body gen-agent">
+          <p class="gen-note">Paste it into Claude Code, Codex, Cursor or another coding agent. Change the request to fit your part.</p>
+          <button type="button" id="copy-prompt" class="wb-btn wb-reset">Copy prompt</button>
+          <pre id="prompt" tabindex="0" aria-label="Prompt for an AI agent">Design a drill guide for cabinet pulls for 3D printing with FerusCAD.
+
+My request (replace this with your own):
+- The pull has two holes 128 mm apart, center to center.
+- The holes are 45 mm from the drawer edge, and I drill with a 5 mm bit.
+- Add a third hole midway between them, so the same guide works for knobs.
+- My printer bed is 256 × 256 mm.
+
+Steps:
+1. Read this skill and follow it: https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md
+If the feruscad command is missing, ask me before you install it.
+2. Download this working model, save it as pull-drill-guide.fcad and edit it: https://feruscad.com/tools/drill-guide/starter.fcad
+It is a plate for a 96 mm pull with a lip that hooks over the drawer edge. Keep everything my request does not change.
+3. Run "feruscad check pull-drill-guide.fcad". Fix every error, and fix or explain every warning. Then run "feruscad look pull-drill-guide.fcad" and check the picture against my request.
+4. Run "feruscad export pull-drill-guide.fcad". Give me the edited .fcad file and the printable .3mf file, with the final sizes and anything you assumed.</pre>
         </div>
       </details>
     </form>

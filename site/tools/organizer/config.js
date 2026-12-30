@@ -37,10 +37,12 @@ const object = (name, length, width, height, quantity, canTurn = true) =>
 
 const TRAY = { wall: 1.6, floor: 1.6, clearance: 2, heightMode: "auto", height: 40 };
 
+/** `label` is what the button shows, and `name` is what a screen reader says */
 export const PRESETS = [
   {
     id: "desk",
-    label: "Desk drawer",
+    label: "Desk",
+    name: "Desk drawer",
     drawer: { width: 250, depth: 230, height: 50 },
     tray: TRAY,
     mode: "exact",
@@ -54,7 +56,8 @@ export const PRESETS = [
   },
   {
     id: "hardware",
-    label: "Hardware & tools",
+    label: "Hardware",
+    name: "Hardware & tools",
     drawer: { width: 340, depth: 260, height: 60 },
     tray: TRAY,
     mode: "grid",
@@ -69,7 +72,8 @@ export const PRESETS = [
   },
   {
     id: "batteries",
-    label: "Batteries & cables",
+    label: "Batteries",
+    name: "Batteries & cables",
     drawer: { width: 250, depth: 240, height: 45 },
     tray: { ...TRAY, clearance: 1 },
     mode: "exact",
@@ -83,7 +87,8 @@ export const PRESETS = [
   },
   {
     id: "kitchen",
-    label: "Kitchen utensils",
+    label: "Kitchen",
+    name: "Kitchen utensils",
     drawer: { width: 460, depth: 330, height: 65 },
     tray: { ...TRAY, wall: 2, clearance: 4 },
     mode: "exact",

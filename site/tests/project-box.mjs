@@ -9,6 +9,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { loadModelWasm } from "../demos/model-worker.js";
+import { assertAgentPrompt, assertStarter } from "./agent-prompt.mjs";
 import { planBox } from "../tools/project-box/box.js";
 import { readChecks } from "../tools/project-box/checks.js";
 import { FITS, LENGTHS, PRESETS, SCREWS, UNITS, mm, newForm, parseConfig, units, withPreset, withText, withUnit } from "../tools/project-box/config.js";
@@ -346,6 +347,14 @@ async function assertFilesMatch(page, name, label) {
 
 const FORBIDDEN_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|codegen|cadmpeg|readback|blob:|srcdoc|IR|MVP|milestone|pull request|engine|protocol|certified|physical testing|guaranteed|says what|gives a new one|a size that stays|seamless(?:ly)?|effortless(?:ly)?|checked in [\d.]+ ?ms)\b|\(\d+ ms\)/i;
 
+/** The views share one place, so only the one of the selected tab shows */
+async function assertOneView(page, view, label) {
+  const shown = await page.locator(".gen-panel").evaluateAll((all) =>
+    all.filter((own) => getComputedStyle(own).visibility === "visible").map((own) => own.id));
+  assert.deepEqual(shown, [`${view}-panel`], `${label}: views on screen`);
+  assert.equal(await page.locator(".gen-tabs-row [aria-selected=true]").getAttribute("id"), `${view}-tab`, `${label}: selected tab`);
+}
+
 async function assertFrame(page, viewport, label) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, `${label}: the page scrolls sideways`);
   const found = FORBIDDEN_COPY.exec(await page.evaluate(() => document.body.innerText));
@@ -398,6 +407,7 @@ for (const viewport of VIEWPORTS) {
       assert.equal(await page.locator("#fit-size").textContent(), "78.8 × 58.8 × 30.3 mm with lid");
       assert.equal(await page.locator("header nav [aria-current=page] strong").textContent(), "Electronics project box");
       await assertCleanDiagram(page, label);
+      await assertOneView(page, "diagram", label);
       await assertFrame(page, viewport, label);
       const toResults = async () => {
         if (!viewport.isPhone) return;
@@ -486,7 +496,7 @@ check("edits, options and problems", async () => {
   await page.fill("#headroom", "18");
   await page.fill("#boardLength", "90");
   assert.ok((await diagram(page)).includes("98.8 mm"), "the diagram follows at once");
-  assert.equal(await page.locator("#presets [aria-pressed=true]").textContent(), "Custom");
+  assert.equal(await page.locator("#presets [aria-pressed=true]").getAttribute("value"), "custom");
   await page.fill("#holeX", "80");
   assert.ok((await diagram(page)).includes("80 mm"));
   await page.fill("#holeX", "89");
@@ -523,11 +533,13 @@ check("edits, options and problems", async () => {
   await page.fill("#screw", "5");
   assert.deepEqual(await problems(), ["Screw diameter is 5 mm. Enter 1.6 to 4 mm."]);
   await page.fill("#screw", "1.8");
-  assert.equal(await page.locator("#screw-note").textContent(), "The pilot hole is 1.51 mm wide, so the screw cuts its own thread. Use screws up to 5.6 mm long with a 1.6 mm board.");
+  assert.equal(await page.locator("#screw-note").textContent(), "1.51 mm pilot hole, so the screw cuts its own thread. Use screws up to 5.6 mm long with a 1.6 mm board.");
 
   await page.click('#presets button[value="proto-70"]');
   await pick(page, "unit", "in");
   assert.equal(await page.inputValue("#boardLength"), "2.756");
+  assert.deepEqual(await page.locator("#presets [aria-pressed=true]").evaluate((own) => [own.innerText.split("\n"), own.ariaLabel]),
+    [["Protoboard", "2.76 × 1.97"], "Protoboard, 2.76 by 1.97 in"]);
   assert.ok((await diagram(page)).includes("2.756 × 1.969 in"));
   assert.equal(await page.locator(".gen-unit i").first().textContent(), "in");
   await page.fill("#boardLength", "3");
@@ -620,25 +632,43 @@ if (engine) check("failed load and retry", async () => {
   await close();
 });
 
+for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
+  check(`starter and agent prompt on ${viewport.name}`, async () => {
+    const { page, errors, close } = await openPage(viewport);
+    await page.waitForFunction(() => document.getElementById("code").textContent.includes("fn build"));
+    await assertStarter(page, "project-box");
+    await assertAgentPrompt(page, "project-box", viewport.name);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+    assert.deepEqual(errors, []);
+    await close();
+  });
+}
+
 check("dock and tabs", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[2]);
-  await page.waitForFunction(() => document.getElementById("dock-go").textContent === "View box ↓");
-  await page.locator("#beds").scrollIntoViewIfNeeded();
+  assert.match(await page.locator("#dock").innerText(), /View diagram/);
+  assert.equal(await page.locator("#dock-arrow").textContent(), "↓");
+  await page.locator(".gen-guide").scrollIntoViewIfNeeded();
   await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Board fits/);
-  await page.waitForFunction(() => document.getElementById("dock-go").textContent === "View box ↑");
+  await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
   await page.fill("#holeY", "49");
   assert.match(await page.locator("#problem-holeY").innerText(), /^Hole spacing Y is 49 mm\./, "a phone shows the problem at its field");
   await page.locator("#holeY").scrollIntoViewIfNeeded();
   await shoot(page, "phone-light-problem");
   await page.fill("#holeY", "42");
-  await page.locator("#beds").scrollIntoViewIfNeeded();
+  await page.locator(".gen-guide").scrollIntoViewIfNeeded();
   await page.waitForSelector("#dock:not([hidden])");
   await page.click("#dock");
   await page.waitForSelector("#dock[hidden]", { state: "attached" });
   await page.locator("#diagram-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
+  await page.click("#code-tab");
+  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
+  await page.waitForSelector("#dock:not([hidden])");
+  await page.click("#dock");
+  await assertOneView(page, "diagram", "the dock link shows what it names");
   assert.deepEqual(errors, []);
   await close();
 });

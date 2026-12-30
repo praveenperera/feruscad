@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 
 import { loadModelWasm } from "../demos/model-worker.js";
+import { assertAgentPrompt, assertStarter } from "./agent-prompt.mjs";
 import { readChecks } from "../tools/drill-guide/checks.js";
 import {
   FIELDS, PULLS, entryLength, entryText, keepLength, lengthText, mm, parseConfig, rangeText, readLength, startForm, units,
@@ -636,6 +637,18 @@ check("failed load and retry", async () => {
   await close();
 });
 
+for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
+  check(`starter and agent prompt on ${viewport.name}`, async () => {
+    const { page, errors, close } = await openPage(viewport);
+    await page.waitForFunction(() => document.getElementById("code").textContent.includes("fn build"));
+    await assertStarter(page, "drill-guide");
+    await assertAgentPrompt(page, "drill-guide", viewport.name);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+    assert.deepEqual(errors, []);
+    await close();
+  });
+}
+
 check("dock and tabs", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[2]);
   await page.waitForSelector("#dock:not([hidden])");
@@ -650,6 +663,11 @@ check("dock and tabs", async () => {
   await page.locator("#plan-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
+  await page.click("#code-tab");
+  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
+  await page.waitForSelector("#dock:not([hidden])");
+  await page.click("#dock");
+  await assertOneView(page, "plan", "the dock link shows what it names");
   assert.deepEqual(errors, []);
   await close();
 });

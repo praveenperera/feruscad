@@ -54,85 +54,112 @@
         <h1>Vacuum hose adapter<span>.</span></h1>
         <p>Measure the two diameters you want to connect, then choose whether each end goes over a port or inside a hose.</p>
       </div>
-      <div class="gen-presets" role="group" aria-labelledby="presets-label">
-        <div class="gen-presets-head">
-          <span id="presets-label" class="gen-label">Start from</span>
-          <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
-            <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
-            <label><input type="radio" name="unit" value="in"><span>in</span></label>
-          </div>
-        </div>
-        <div id="presets" class="gen-preset-list"></div>
-        <p class="gen-note">Presets use nominal sizes. Hoses vary by brand, so measure yours before printing.</p>
-      </div>
     </div>
 
     <form id="controls" class="gen-controls" novalidate autocomplete="off">
-      <fieldset class="gen-card hose-end" data-end="a">
-        <legend>End A <small>bottom of the drawing, in <span class="unit-word">mm</span></small></legend>
-        <div class="gen-segments" role="radiogroup" aria-label="Fit of end A">
-          <label><input type="radio" name="a-fit" value="over"><span>Over port</span></label>
-          <label><input type="radio" name="a-fit" value="inside"><span>Inside hose</span></label>
-        </div>
-        <div class="gen-fields">
-          <label class="gen-field hose-measured" for="a-measured"><span id="a-measured-label">Measured outside diameter</span><input id="a-measured" type="number" inputmode="decimal" step="any" min="0"></label>
-          <label class="gen-field" for="a-clearance-id"><span>Clearance on diameter</span><select id="a-clearance-id"></select></label>
-          <label class="gen-field" for="a-collar"><span>Collar length</span><input id="a-collar" type="number" inputmode="decimal" step="any" min="0"></label>
-        </div>
-        <label class="gen-field hose-custom-clearance" id="a-custom-clearance" for="a-clearance" hidden><span>Custom clearance</span><input id="a-clearance" type="number" inputmode="decimal" step="any" min="0"></label>
-        <dl class="hose-sizes" id="a-sizes">
-          <div data-size="inner"><dt>Adapter ID</dt><dd id="a-inner"></dd><dd class="hose-size-note" id="a-inner-note"></dd></div>
-          <div data-size="outer"><dt>Adapter OD</dt><dd id="a-outer"></dd><dd class="hose-size-note" id="a-outer-note"></dd></div>
-        </dl>
-      </fieldset>
-
-      <fieldset class="gen-card hose-end" data-end="b">
-        <legend>End B <small>top of the drawing, in <span class="unit-word">mm</span></small></legend>
-        <div class="gen-segments" role="radiogroup" aria-label="Fit of end B">
-          <label><input type="radio" name="b-fit" value="over"><span>Over port</span></label>
-          <label><input type="radio" name="b-fit" value="inside"><span>Inside hose</span></label>
-        </div>
-        <div class="gen-fields">
-          <label class="gen-field hose-measured" for="b-measured"><span id="b-measured-label">Measured outside diameter</span><input id="b-measured" type="number" inputmode="decimal" step="any" min="0"></label>
-          <label class="gen-field" for="b-clearance-id"><span>Clearance on diameter</span><select id="b-clearance-id"></select></label>
-          <label class="gen-field" for="b-collar"><span>Collar length</span><input id="b-collar" type="number" inputmode="decimal" step="any" min="0"></label>
-        </div>
-        <label class="gen-field hose-custom-clearance" id="b-custom-clearance" for="b-clearance" hidden><span>Custom clearance</span><input id="b-clearance" type="number" inputmode="decimal" step="any" min="0"></label>
-        <dl class="hose-sizes" id="b-sizes">
-          <div data-size="inner"><dt>Adapter ID</dt><dd id="b-inner"></dd><dd class="hose-size-note" id="b-inner-note"></dd></div>
-          <div data-size="outer"><dt>Adapter OD</dt><dd id="b-outer"></dd><dd class="hose-size-note" id="b-outer-note"></dd></div>
-        </dl>
-      </fieldset>
-
-      <fieldset class="gen-card hose-shape is-late">
-        <legend>Transition and wall <small>in <span class="unit-word">mm</span></small></legend>
-        <div class="hose-row">
-          <span class="gen-field-name" id="transition-label">Transition length</span>
-          <div class="gen-fields two">
-            <div class="gen-segments" role="radiogroup" aria-labelledby="transition-label">
-              <label><input type="radio" name="transitionMode" value="auto"><span>Auto</span></label>
-              <label><input type="radio" name="transitionMode" value="custom"><span>Custom</span></label>
+      <div class="gen-card hose-card">
+        <div class="gen-group">
+          <div class="gen-label">
+            <span id="presets-label" class="gen-name">Start from</span>
+            <span id="presets-cue" class="gen-cue">nominal sizes</span>
+            <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
+              <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
+              <label><input type="radio" name="unit" value="in"><span>in</span></label>
             </div>
-            <input id="transition" type="number" inputmode="decimal" step="any" min="0" aria-labelledby="transition-label" aria-describedby="slope-note">
           </div>
-          <p id="slope-note" class="gen-note"></p>
+          <div id="presets" class="gen-strip" role="group" aria-labelledby="presets-label presets-cue"></div>
+          <p class="gen-note">Hoses vary by brand. Measure yours before printing.</p>
         </div>
-        <div class="hose-row">
-          <span class="gen-field-name" id="taper-label">Friction taper, per side</span>
-          <div class="gen-segments" id="tapers" role="radiogroup" aria-labelledby="taper-label"></div>
-          <p id="taper-note" class="gen-note"></p>
+        <div class="hose-ends">
+          <fieldset class="gen-group hose-end" data-end="a" aria-labelledby="a-label a-cue">
+            <div class="gen-label"><span id="a-label" class="gen-name">End A</span><span id="a-cue" class="gen-cue">bottom of drawing</span></div>
+            <div class="gen-segments" role="radiogroup" aria-label="Fit of end A">
+              <label><input type="radio" name="a-fit" value="over"><span>Over port</span></label>
+              <label><input type="radio" name="a-fit" value="inside"><span>Inside hose</span></label>
+            </div>
+            <label class="gen-field" for="a-measured"><span id="a-measured-label">Outside diameter</span><span class="gen-unit"><input id="a-measured" type="number" inputmode="decimal" step="any" min="0"><i></i></span></label>
+            <label class="gen-field" for="a-clearance-id"><span>Clearance on diameter</span><select id="a-clearance-id"></select></label>
+            <label class="gen-field" id="a-custom-clearance" for="a-clearance" hidden><span>Custom clearance</span><span class="gen-unit"><input id="a-clearance" type="number" inputmode="decimal" step="any" min="0"><i></i></span></label>
+            <dl class="hose-sizes" id="a-sizes">
+              <div data-size="inner"><dt>Adapter ID</dt><dd id="a-inner"></dd></div>
+              <div data-size="outer"><dt>Adapter OD</dt><dd id="a-outer"></dd></div>
+            </dl>
+            <p id="a-taper-note" class="gen-note" hidden></p>
+          </fieldset>
+          <fieldset class="gen-group hose-end" data-end="b" aria-labelledby="b-label b-cue">
+            <div class="gen-label"><span id="b-label" class="gen-name">End B</span><span id="b-cue" class="gen-cue">top of drawing</span></div>
+            <div class="gen-segments" role="radiogroup" aria-label="Fit of end B">
+              <label><input type="radio" name="b-fit" value="over"><span>Over port</span></label>
+              <label><input type="radio" name="b-fit" value="inside"><span>Inside hose</span></label>
+            </div>
+            <label class="gen-field" for="b-measured"><span id="b-measured-label">Outside diameter</span><span class="gen-unit"><input id="b-measured" type="number" inputmode="decimal" step="any" min="0"><i></i></span></label>
+            <label class="gen-field" for="b-clearance-id"><span>Clearance on diameter</span><select id="b-clearance-id"></select></label>
+            <label class="gen-field" id="b-custom-clearance" for="b-clearance" hidden><span>Custom clearance</span><span class="gen-unit"><input id="b-clearance" type="number" inputmode="decimal" step="any" min="0"><i></i></span></label>
+            <dl class="hose-sizes" id="b-sizes">
+              <div data-size="inner"><dt>Adapter ID</dt><dd id="b-inner"></dd></div>
+              <div data-size="outer"><dt>Adapter OD</dt><dd id="b-outer"></dd></div>
+            </dl>
+            <p id="b-taper-note" class="gen-note" hidden></p>
+          </fieldset>
         </div>
-        <div class="hose-row">
-          <label class="gen-check"><input id="stops" type="checkbox" aria-describedby="stops-note">Add stop ridges</label>
-          <p id="stops-note" class="gen-note"></p>
-        </div>
-        <div class="gen-fields two">
-          <label class="gen-field" for="wall"><span>Wall thickness</span><input id="wall" type="number" inputmode="decimal" step="any" min="0"></label>
-          <div class="gen-field"><span id="bed-label">Printer bed</span>
-            <div class="gen-segments" id="beds" role="radiogroup" aria-labelledby="bed-label"></div>
+      </div>
+
+      <div class="gen-row gen-choice">
+        <span id="bed-label" class="gen-name">Printer bed</span>
+        <div id="beds" class="gen-segments" role="radiogroup" aria-labelledby="bed-label"></div>
+      </div>
+
+      <details id="more" class="gen-more gen-row is-late">
+        <summary>Adapter dimensions <small id="more-note"></small></summary>
+        <div class="gen-more-body hose-more">
+          <div class="gen-fields three">
+            <label class="gen-field" for="a-collar"><span>End A collar</span><span class="gen-unit"><input id="a-collar" type="number" inputmode="decimal" step="any" min="0"><i></i></span></label>
+            <label class="gen-field" for="b-collar"><span>End B collar</span><span class="gen-unit"><input id="b-collar" type="number" inputmode="decimal" step="any" min="0"><i></i></span></label>
+            <label class="gen-field" for="wall"><span>Wall thickness</span><span class="gen-unit"><input id="wall" type="number" inputmode="decimal" step="any" min="0"><i></i></span></label>
           </div>
+          <div class="gen-group">
+            <span class="gen-field-name" id="transition-label">Transition length</span>
+            <div class="gen-fields two">
+              <div class="gen-segments" role="radiogroup" aria-labelledby="transition-label">
+                <label><input type="radio" name="transitionMode" value="auto"><span>Auto</span></label>
+                <label><input type="radio" name="transitionMode" value="custom"><span>Custom</span></label>
+              </div>
+              <span class="gen-unit"><input id="transition" type="number" inputmode="decimal" step="any" min="0" aria-labelledby="transition-label" aria-describedby="slope-note"><i></i></span>
+            </div>
+            <p id="slope-note" class="gen-note"></p>
+          </div>
+          <div class="gen-group">
+            <span class="gen-field-name" id="taper-label">Friction taper, per side</span>
+            <div class="gen-segments" id="tapers" role="radiogroup" aria-labelledby="taper-label" aria-describedby="taper-note"></div>
+            <p id="taper-note" class="gen-note">Each collar gets tighter toward the transition, for a push fit.</p>
+          </div>
+          <label class="gen-check"><input id="stops" type="checkbox"><span>Stop ridges<small id="stops-note"></small></span></label>
         </div>
-      </fieldset>
+      </details>
+
+      <details id="agent" class="gen-more gen-row is-late">
+        <summary>Use with an AI agent <small>copy a prompt</small></summary>
+        <div class="gen-more-body gen-agent">
+          <p class="gen-note">Paste it into Claude Code, Codex, Cursor or another coding agent. Change the request to fit your part.</p>
+          <button type="button" id="copy-prompt" class="wb-btn wb-reset">Copy prompt</button>
+          <pre id="prompt" tabindex="0" aria-label="Prompt for an AI agent">Design a vacuum hose adapter for 3D printing with FerusCAD.
+
+My request (replace this with your own):
+- End A slides over a port that is 57 mm across on the outside.
+- End B slides into a hose that is 38 mm across on the inside.
+- Bend the adapter 45° between the two ends, and keep the airway open all the way through.
+- Add a flange on End B where the hose stops.
+- My printer bed is 256 × 256 mm.
+
+Steps:
+1. Read this skill and follow it: https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md
+If the feruscad command is missing, ask me before you install it.
+2. Download this working model, save it as hose-adapter.fcad and edit it: https://feruscad.com/tools/hose-adapter/starter.fcad
+It is a straight adapter from a 63.5 mm port to a 31.8 mm hose, with a tapered middle. Keep everything my request does not change.
+3. Run "feruscad check hose-adapter.fcad". Fix every error, and fix or explain every warning. Then run "feruscad look hose-adapter.fcad" and check the picture against my request.
+4. Run "feruscad export hose-adapter.fcad". Give me the edited .fcad file and the printable .3mf file, with the final sizes and anything you assumed.</pre>
+        </div>
+      </details>
     </form>
 
     <section id="results" class="gen-results" aria-label="Your adapter" data-view="diagram">
@@ -141,15 +168,15 @@
       </div>
       <div class="actions gen-downloads">
         <a id="get-3mf" class="button primary" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
-        <a id="get-step" class="button" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .step<small>for CAD</small></span></a>
-        <a id="get-fcad" class="button" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .fcad<small>editable source</small></span></a>
+        <a id="get-step" class="button" role="link" aria-label="Download .step for CAD" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>.step<small>for CAD</small></span></a>
+        <a id="get-fcad" class="button" role="link" aria-label="Download .fcad editable source" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>.fcad<small>editable source</small></span></a>
       </div>
       <div class="gen-issues"><ul id="fit-problems" class="check-issues" hidden></ul></div>
 
       <div class="gen-views">
         <div class="gen-tabs-row">
           <div class="tabs" role="tablist" aria-label="Views">
-            <button type="button" role="tab" id="diagram-tab" class="only-narrow" aria-controls="diagram-panel" data-view="diagram">Diagram</button>
+            <button type="button" role="tab" id="diagram-tab" aria-controls="diagram-panel" data-view="diagram">Diagram</button>
             <button type="button" role="tab" id="model-tab" aria-controls="model-panel" data-view="model">3D</button>
             <button type="button" role="tab" id="checks-tab" aria-controls="checks-panel" data-view="checks">Checks</button>
             <button type="button" role="tab" id="code-tab" aria-controls="code-panel" data-view="code">Code</button>
@@ -182,8 +209,9 @@
         </div>
       </div>
     </section>
-    <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="gen-dock-go">View diagram <span id="dock-arrow" aria-hidden="true">↑</span></span></a>
   </div>
+
+  <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="gen-dock-go">View diagram <span id="dock-arrow" aria-hidden="true">↓</span></span></a>
 
   <section class="gen-guide" aria-labelledby="guide-heading">
     <h2 id="guide-heading">Before you print</h2>

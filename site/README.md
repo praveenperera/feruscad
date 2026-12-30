@@ -4,7 +4,8 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `tools/generator.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `tools/hose-adapter/`, `tools/project-box/`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `tools/generator.css`, `tools/copy.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `tools/hose-adapter/`, `tools/project-box/`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `tools/*/starter.fcad` | `UPDATE_STARTERS=1 node site/tests/<tool>.mjs`, from the defaults of the page |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
@@ -120,8 +121,21 @@ The test compares the menu of all pages, then checks the menu and the gallery in
 `CHROMIUM` and `SCREENSHOT_DIR` work as for the homepage test below.
 
 The four design tools share `tools/generator.css`, whose classes start with `gen-`. The `style.css` of a tool holds only what
-that tool alone needs. A card with `is-late` follows the results on a narrow screen. Spacing, text sizes, radii and
-state colors are tokens in `:root` of the main `style.css`, for every page.
+that tool alone needs. One card holds the settings most people change. The rest are plain rows (`gen-row`), and rarely used
+sizes stay in a closed drawer (`gen-more`). A card or row with `is-late` follows the results on a narrow screen. Only the main
+download is orange. Spacing, text sizes, radii and state colors are tokens in `:root` of the main `style.css`, for every page.
+
+### Prompts for coding agents
+
+Each design tool ends its form with **Use with an AI agent**, a prompt to copy. The prompt links the FerusCAD skill and the
+`starter.fcad` of the tool, which is the default model of the page. After a change to the defaults or to `fcad.js`, write the starter again:
+
+```sh
+UPDATE_STARTERS=1 node site/tests/hose-adapter.mjs
+feruscad check site/tools/hose-adapter/starter.fcad
+```
+
+The test of each tool fails when its starter differs from the default model. `tests/agent-prompt.mjs` holds the shared checks.
 
 ## Drawer organizer
 

@@ -1,0 +1,83 @@
+//! Drill guide for a cabinet pull with two holes
+//!
+//! The plate prints flat with the lip up.
+//! To drill, turn it over and hook the lip over the edge
+
+/// Between the centers of the two holes
+input spacing: Length = 96mm in 24mm..=224mm
+
+/// From the edge of the drawer or door to the hole centers
+input edge_offset: Length = 38mm in 15mm..=120mm
+
+/// Drill bit diameter
+input drill: Length = 5mm in 3mm..=10mm
+
+/// Added to the drill bit diameter, since printed holes come out a little small
+input clearance: Length = 0.3mm in 0mm..=0.6mm
+
+/// Thickness of the plate, which is the length of hole that keeps the bit square
+input thickness: Length = 10mm in 6mm..=20mm
+
+/// How far the lip reaches over the edge
+input lip_depth: Length = 14mm in 6mm..=30mm
+
+/// Thickness of the lip
+input lip_thickness: Length = 4mm in 3mm..=8mm
+
+/// V-notches on the center line, to line up with a pencil mark
+input center_notch: Bool = true
+
+/// Plastic around each hole
+let rim = 8mm
+
+/// A shorter guide rocks on the edge
+let least_width = 60mm
+
+/// Both sides of the printer bed
+let bed = 256mm
+
+fn build() -> Result<Design> {
+    let hole = drill + clearance
+    let width = max(least_width, spacing + hole + 2 * rim)
+    let front = edge_offset + hole / 2 + rim
+    require edge_offset - hole / 2 >= 4mm, "the holes are too close to the lip"
+    require spacing - hole >= rim, "the holes are too close together"
+    require max(width, front + lip_thickness) <= bed, "the guide does not fit on the printer bed"
+
+    // the edge of the drawer or door meets the lip at y = 0
+    let upright = rectangle(width, height: lip_thickness, at: (0mm, lip_thickness / 2))?.extrude(thickness + lip_depth)?
+    let body = plate(width, front)?.extrude(thickness)?.join(upright)?
+    let body = body.chamfer(edges().beside(faces().facing(-Z)), size: 0.6mm)?
+    let end = faces().facing(Z).at((0mm, lip_thickness / 2, thickness + lip_depth))
+    let body = body.chamfer(edges().beside(end), size: 0.6mm)?
+
+    let body = for x in [-spacing / 2, spacing / 2] with body = body {
+        // the bit enters through the face on the bed, where a small cone leads it in
+        let head = DrillHead.Countersink(radius: hole / 2 + 0.5mm, angle: 60deg)
+        body.drill(at: (x, -edge_offset, 0mm), way: Z, radius: hole / 2, head)?
+    }
+    let body = if center_notch { notched(body, front)? } else { body }
+    design(parts: [part("drill-guide", body)?])
+}
+
+/// The plate from its free edge to the back of the lip
+fn plate(width: Length, front: Length) -> Result<Loop> {
+    let (x, back, corner) = (width / 2, lip_thickness, 3mm)
+    polygon([(corner - x, -front), (x - corner, -front), (x, corner - front), (x, back), (-x, back), (-x, corner - front)])
+}
+
+/// Cuts a V into the free edge of the plate and another into the end of the lip
+fn notched(body: Solid, front: Length) -> Result<Solid> {
+    let v = [(-5.33mm, -1mm), (5.33mm, -1mm), (0mm, 3mm)]
+    let top = thickness + lip_depth
+    let below = plane(at: (0mm, 0mm, -1mm), facing: Z)?
+    let behind = FRONT.moved((0mm, lip_thickness + 1mm, 0mm))?
+    let in_plate = polygon(for (x, y) in v { (x, y - front) })?.extrude(thickness + 2mm, on: below)?
+    let in_lip = polygon(for (x, y) in v { (x, top - y) })?.extrude(lip_thickness + 2mm, on: behind)?
+    body.cut_all([in_plate, in_lip])
+}
+
+test "fits the printer bed" {
+    holds
+    part count is 1
+}

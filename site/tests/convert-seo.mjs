@@ -459,14 +459,21 @@ async function checkTargets({ page, goto, upload, planned, status, assertPublicC
   await page.selectOption("#unit", "in");
   await status("Plan ready");
   assert.equal(await page.innerText("#command"), "feruscad convert flange.dxf --to svg -o flange.svg --unit in --svg-look cut");
+  assert.ok(await page.isHidden("#whole"));
   await page.locator("#items input").first().uncheck();
   await status("Plan ready");
+  assert.ok(await page.isVisible("#whole"));
   assert.match(await page.innerText("#command"), / --select layer-\d/);
 
   await goto("/convert/");
   await upload("motor.step", motor);
   await planned("motor.step");
   assert.equal(await page.inputValue("#target"), "glb");
+  assert.equal(await page.innerText("#summary"), "Whole file · 2 parts · 1 change to review");
+  assert.equal(await page.innerText("#transfers article:visible"), "motor, plug · surface geometry\napproximated · curved faces become small flat triangles");
+  assert.ok(await page.isHidden("#counts"), "a complete file needs no table of missing items");
+  await page.click("#transfers summary");
+  assert.match(await page.innerText("#transfers details"), /^6 kept or translated\n[^]*document · units\ntranslated · mm to m/);
 
   const assemblies = assemblyFiles();
   for (const [slug, name, bytes, member] of [
@@ -510,6 +517,7 @@ async function checkRefusals({ page, goto, upload, planned, status, command, sho
   await upload("partial.igs", inputs["partial.igs"]);
   await status("Some parts are missing");
   assert.ok(await page.isDisabled("#convert"));
+  assert.ok(await page.isVisible("#counts"));
   assert.match(await page.innerText("#items"), /type 140/);
   assert.match(await page.innerText("#items"), /open, invalid or non-manifold shell/);
   await assertPublicCopy("open IGES surfaces");
@@ -541,6 +549,8 @@ async function checkRefusals({ page, goto, upload, planned, status, command, sho
   await goto("/convert/stl-to-3mf/");
   await upload("open.stl", sample("proofs/language/semantics/cases/open.stl"));
   await status("Choose the source unit for this mesh.");
+  assert.equal(await page.getAttribute("#unit", "aria-invalid"), "true");
+  assert.ok(await page.isHidden("#plan"), "nothing is refused before the unit is known");
   await page.selectOption("#unit", "mm");
   await status("None of the items in this file can be converted.");
   assert.match(await page.innerText("#transfers"), /3 open/);

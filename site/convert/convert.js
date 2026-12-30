@@ -24,6 +24,10 @@ let formats;
 let current;
 let phase;
 
+function element(name, content) {
+  return Object.assign(document.createElement(name), { textContent: content });
+}
+
 function busy() {
   return ["opening", "planning", "converting"].includes(phase);
 }
@@ -180,6 +184,7 @@ function opened(data) {
   byId("target").replaceChildren(...(pair?.targets ?? []).map(t =>
     new Option(labels[t] ?? t.toUpperCase(), t)));
   if (pair) byId("target").value = pair.targets.includes(current.previous) ? current.previous : initialTarget(pair);
+  byId("unit").setAttribute("aria-invalid", String(needsUnit));
   byId("units").hidden = !needsUnit && !unitless && !["dxf", "svg"].includes(format);
   byId("unit").options[0].textContent = unitless || needsUnit ? "Choose unit" : "From file";
   byId("looks").hidden = byId("target").value !== "svg";
@@ -204,6 +209,7 @@ function opened(data) {
       current.refusal = needsUnit ? "Choose the source unit for this mesh." : data.message;
     }
     if (data.report) showReport(data);
+    byId("plan").hidden ||= needsUnit;
     update();
     return;
   }
@@ -216,9 +222,11 @@ function opened(data) {
   byId("inventory").hidden = false;
   const repairableFormats = new Set(["step", "xt", "xb", "sldprt", "sldasm"]);
   byId("repairs").hidden = !repairableFormats.has(format) || !transfers.some(t => t.outcome === "fixed");
-  text("items-heading", solid ? "Parts" : "Layers");
+  const placed = occurrences.known === definitions.known ? "" : `, ${occurrences.known} placements`;
+  byId("items-heading").replaceChildren(solid ? "Parts " : "Layers ", element("small", `${definitions.known}${solid ? placed : ""}`));
   const counts = byId("counts");
   counts.replaceChildren();
+  counts.closest("table").hidden = ![definitions, occurrences].some(({ incomplete, unknown }) => incomplete || unknown);
   function row(name, { known, incomplete, unknown }) {
     const tr = counts.insertRow();
     for (const value of [name, known, incomplete, unknown]) tr.insertCell().textContent = value;
@@ -226,11 +234,18 @@ function opened(data) {
   row(solid ? "Parts" : "Layers", definitions);
   if (solid) row("Placements", occurrences);
   byId("items").replaceChildren();
+  current.names = namesOf(items);
   current.groups = items.map(checklist);
   byId("whole").disabled = !definitions.known;
   byId("available").hidden = !definitions.known ||
     !(definitions.incomplete || definitions.unknown || occurrences.incomplete || occurrences.unknown);
   whole();
+}
+
+/** The name of each item, with its ID when another one has the same name */
+function namesOf(items) {
+  const uses = Map.groupBy(items, ({ name }) => name);
+  return new Map(items.map(({ id, name }) => [id, !name ? id : uses.get(name).length > 1 ? `${name} (${id})` : name]));
 }
 
 function checklist({ id, name, missing, occurrences }) {
@@ -242,13 +257,13 @@ function checklist({ id, name, missing, occurrences }) {
     input.value = value;
     input.disabled = !!missing;
     input.checked = !missing;
-    label.append(input, title);
+    label.append(input, ...title);
     byId("items").append(label);
     return input;
   }
-  const item = checkbox(id, [name, id, missing].filter(Boolean).join(" · "), missing ? "missing" : "");
+  const item = checkbox(id, [name || id, name && element("small", id), missing && element("span", missing)].filter(Boolean), missing ? "missing" : "");
   const places = occurrences.length > 1 && !missing
-    ? occurrences.map(o => checkbox(o, o, "place")) : [];
+    ? occurrences.map(o => checkbox(o, [o], "place")) : [];
   item.onchange = () => {
     for (const place of places) place.checked = item.checked;
     subset();
@@ -272,6 +287,7 @@ function checkAvailable() {
 function whole() {
   checkAvailable();
   current.selection = { kind: "whole" };
+  byId("whole").hidden = true;
   update();
 }
 
@@ -279,6 +295,7 @@ function subset() {
   const ids = current.groups.flatMap(({ item, places }) =>
     item.checked ? [item.value] : places.filter(p => p.checked).map(p => p.value));
   current.selection = { kind: "subset", ids };
+  byId("whole").hidden = false;
   update();
 }
 
@@ -298,6 +315,39 @@ function update() {
   send("plan", current.job);
 }
 
+const kept = new Set(["preserved", "translated"]);
+const plainReasons = { target_requires_triangles: "curved faces become small flat triangles" };
+const losses = new Set(["unsupported", "missing", "fixed", "invalidated"]);
+
+/** One entry for all items with the same change */
+function changesOf(transfers) {
+  const same = Map.groupBy(transfers, ({ item, ...change }) => JSON.stringify(change));
+  return [...same.values()].map(group => ({ ...group[0], items: group.map(({ item }) => current?.names?.get(item) ?? item) }));
+}
+
+function changeEntry({ items, property, origin, outcome, reason, consequence, remedy }) {
+  const entry = document.createElement("article");
+  const title = element("strong", `${items.join(", ")} · ${property.replaceAll("_", " ")}`);
+  title.classList.toggle("loss", losses.has(outcome));
+  const how = [outcome, plainReasons[reason] ?? reason.replaceAll("_", " "), origin === "imported" ? null : origin];
+  entry.append(title, element("small", how.filter(Boolean).join(" · ")), [consequence, remedy].filter(Boolean).join(" "));
+  return entry;
+}
+
+function showChanges(transfers) {
+  const changes = changesOf(transfers);
+  const review = changes.filter(({ outcome }) => !kept.has(outcome));
+  const rest = changes.filter(({ outcome }) => kept.has(outcome));
+  const list = byId("transfers");
+  list.replaceChildren(...review.map(changeEntry));
+  if (rest.length > 0) {
+    const more = document.createElement("details");
+    more.append(element("summary", `${rest.length} kept or translated`), ...rest.map(changeEntry));
+    list.append(more);
+  }
+  return review.length;
+}
+
 function showReport({ report, message, artifact, preview: buffer, preview_format, preview_error }) {
   clearResults();
   byId("plan").hidden = false;
@@ -307,20 +357,9 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
   const refused = status === "refused";
   const written = status === "written";
   text("title", written ? "Conversion report" : "Conversion plan");
+  const count = showChanges(transfers);
   if (!refused) text("summary",
-    `${selection.kind === "whole" ? "Whole file" : "Selection"} · ${selection.definitions} selected · ${transfers.length} ${transfers.length === 1 ? "transfer" : "transfers"}`);
-  const list = byId("transfers");
-  list.replaceChildren();
-  for (const t of transfers) {
-    const entry = document.createElement("article");
-    const title = document.createElement("strong");
-    const detail = document.createElement("small");
-    if (["unsupported", "missing", "fixed", "invalidated"].includes(t.outcome)) title.className = "loss";
-    title.textContent = `${t.item} · ${t.property.replaceAll("_", " ")}`;
-    detail.textContent = `${t.origin} → ${t.outcome} · ${t.reason.replaceAll("_", " ")}`;
-    entry.append(title, detail, [t.consequence, t.remedy].filter(Boolean).join(" "));
-    list.append(entry);
-  }
+    `${selection.kind === "whole" ? "Whole file" : "Selection"} · ${selection.definitions} ${solidFormats.has(report.target?.format) ? "part" : "layer"}${selection.definitions === 1 ? "" : "s"} · ${count || "no"} ${count === 1 ? "change" : "changes"} to review`);
   if (refused) {
     const limitAdvice = current?.command
       ? " Select fewer parts or use the local command below."
@@ -337,7 +376,7 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
     text("summary", "No output was written.");
     return state("refused", reasons[report.code] || message);
   }
-  if (!written) return state("planned", "Plan ready. Review what changes below, then convert.");
+  if (!written) return state("planned", count > 0 ? "Plan ready. Review what changes, then convert." : "Plan ready. Convert to get your file.");
   state("written", "Converted and checked. Ready to download.");
   const download = byId("download");
   download.href = localUrl(artifact, "application/octet-stream");
@@ -363,7 +402,10 @@ byId("convert").onclick = () => {
   send("convert", current.job);
 };
 byId("cancel").onclick = () => restart("cancel");
-byId("whole").onclick = whole;
+byId("whole").onclick = () => {
+  whole();
+  byId("items").querySelector("input:enabled")?.focus();
+};
 byId("available").onclick = () => { checkAvailable(); subset(); };
 byId("unit").onchange = e => open(current.file, e.target.value || null);
 for (const id of ["target", "look", "repair"]) byId(id).onchange = update;

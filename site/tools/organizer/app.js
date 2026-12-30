@@ -1,4 +1,5 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
+import { copyOnPress } from "../copy.js";
 import { readChecks } from "./checks.js";
 import { BEDS, CUSTOM_BED_ID, DEFAULT_BED_ID, MAX_ROWS, PRESETS, mm, parseConfig } from "./config.js";
 import { fcadSource } from "./fcad.js";
@@ -147,7 +148,7 @@ function drawChoices() {
   const bed = BEDS.find((own) => own.id === form.bed.id);
   byId("custom-bed").hidden = bed !== undefined;
   byId("bed-size").hidden = bed === undefined;
-  byId("bed-size").textContent = bed ? `Print area: ${bed.width} × ${bed.depth} × ${bed.height} mm` : "";
+  byId("bed-size").textContent = bed ? `${bed.width} × ${bed.depth} × ${bed.height} mm` : "";
 }
 
 function drawForm() {
@@ -392,9 +393,8 @@ function drawFit() {
 }
 
 function planRoom() {
-  const width = byId("plan").clientWidth;
-  const most = wide.matches ? Math.min(420, Math.max(210, innerHeight * 0.33)) : Math.min(440, Math.max(230, innerHeight * 0.5));
-  return { width, height: most };
+  const { clientWidth: width, clientHeight } = byId("plan");
+  return { width, height: wide.matches ? clientHeight : Math.min(440, Math.max(230, innerHeight * 0.5)) };
 }
 
 function drawPlanView() {
@@ -502,7 +502,9 @@ function update() {
     drawPlanView();
     drawLegend(byId("legend"), layout.plan, parsed.config.objects);
     byId("plan-margin").textContent = marginText(layout.plan);
+    setText(byId("more-note"), `${mm(layout.plan.height)} mm high, ${mm(parsed.config.wall)} mm walls`);
   }
+  if (["tray-wall", "tray-floor", "tray-clearance", "tray-height"].some((id) => bad.has(id))) byId("more").open = true;
   const unfit = new Set((layout?.problems ?? []).flatMap((own) => own.objects));
   for (const row of byId("objects").children) row.classList.toggle("is-unfit", unfit.has(Number(row.dataset.object)));
   byId("plan-panel").dataset.stale = String(!layout);
@@ -516,16 +518,12 @@ function edited() {
   update();
 }
 
-/* ---- tabs. A narrow window has a tab for the plan, which a wide one shows all the time */
-
-let view = "plan";
+/* ---- tabs */
 
 function selectView(next) {
-  view = next;
-  const shown = wide.matches && next === "plan" ? "model" : next;
-  byId("results").dataset.view = shown;
+  byId("results").dataset.view = next;
   for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
-    const isShown = tab.dataset.view === shown;
+    const isShown = tab.dataset.view === next;
     tab.setAttribute("aria-selected", String(isShown));
     tab.tabIndex = isShown ? 0 : -1;
   }
@@ -538,6 +536,7 @@ for (const preset of PRESETS) {
   button.type = "button";
   button.value = preset.id;
   button.textContent = preset.label;
+  button.ariaLabel = preset.name;
   button.addEventListener("click", () => {
     const isEdited = byId("presets").querySelector("[aria-pressed=true]") === null;
     offerUndo(isEdited ? form : replaced);
@@ -594,8 +593,7 @@ for (const tab of tabs) {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (!step) return;
     event.preventDefault();
-    const usable = tabs.filter((own) => own.offsetParent !== null);
-    const next = usable[(usable.indexOf(tab) + step + usable.length) % usable.length];
+    const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
     selectView(next.dataset.view);
     next.focus();
   });
@@ -609,17 +607,8 @@ for (const id of ["get-3mf", "get-fcad"]) {
 
 byId("retry").addEventListener("click", startBuild);
 
-byId("copy-code").addEventListener("click", async () => {
-  const button = byId("copy-code");
-  try {
-    await navigator.clipboard.writeText(byId("code").textContent);
-    button.textContent = "Copied";
-  } catch {
-    getSelection().selectAllChildren(byId("code"));
-    button.textContent = "Selected";
-  }
-  setTimeout(() => { button.textContent = "Copy"; }, 1600);
-});
+copyOnPress(byId("copy-code"), byId("code"));
+copyOnPress(byId("copy-prompt"), byId("prompt"));
 
 byId("dock").addEventListener("click", (event) => {
   event.preventDefault();
@@ -627,15 +616,18 @@ byId("dock").addEventListener("click", (event) => {
   byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 });
 new IntersectionObserver(([seen]) => { byId("dock").hidden = seen.isIntersecting; }).observe(byId("results"));
+// with everything above the window counted as seen, only results further down are not
+new IntersectionObserver(([seen]) => {
+  byId("dock-arrow").textContent = seen.isIntersecting ? "↑" : "↓";
+}, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
 
-wide.addEventListener("change", () => {
-  selectView(view);
-  drawPlanView();
-});
-let planWidth = 0;
-new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width === planWidth) return;
-  planWidth = entry.contentRect.width;
+wide.addEventListener("change", drawPlanView);
+let drawnRoom = "";
+new ResizeObserver(([{ contentRect: { width, height } }]) => {
+  // on a narrow window the drawing sets its own height
+  const room = wide.matches ? `${width} ${height}` : String(width);
+  if (room === drawnRoom) return;
+  drawnRoom = room;
   drawPlanView();
 }).observe(byId("plan"));
 document.fonts.ready.then(drawPlanView);

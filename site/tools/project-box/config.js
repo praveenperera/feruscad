@@ -9,11 +9,12 @@ const trimmed = (value, digits) => String(Number(value.toFixed(digits)));
 /** A length in millimeters for a .fcad literal, such as `41.5` */
 export const mm = (length) => trimmed(length / UNITS_PER_MM, 2);
 
-/** How a length reads in the unit that the form shows */
+/** How a length reads in the unit that the form shows. `brief` is the rounded one of a label */
 export const UNITS = {
-  mm: { show: mm, parse: (value) => units(value) },
+  mm: { show: mm, brief: mm, parse: (value) => units(value) },
   in: {
     show: (length) => trimmed(length / UNITS_PER_MM / MM_PER_INCH, 3),
+    brief: (length) => trimmed(length / UNITS_PER_MM / MM_PER_INCH, 2),
     parse: (value) => units(value * MM_PER_INCH),
   },
 };
@@ -61,35 +62,35 @@ const ENCLOSURE = { wall: 2.4, corner: 5, lip: 3.5 };
 export const PRESETS = [
   {
     id: "proto-70",
-    label: "Protoboard 70 × 50",
-    note: "Hole spacing on protoboards varies by maker. Measure yours from center to center.",
+    name: "Protoboard",
+    note: "Hole spacing varies by maker. Measure yours from center to center.",
     screw: "M2.5",
     lengths: { boardLength: 70, boardWidth: 50, clearance: 2, headroom: 18, holeX: 62, holeY: 42, standoff: 4, notchWidth: 10, notchDepth: 8, notchAt: 0 },
   },
   {
     id: "proto-80",
-    label: "Protoboard 80 × 60",
-    note: "Hole spacing on protoboards varies by maker. Measure yours from center to center.",
+    name: "Protoboard",
+    note: "Hole spacing varies by maker. Measure yours from center to center.",
     screw: "M2.5",
     lengths: { boardLength: 80, boardWidth: 60, clearance: 2, headroom: 18, holeX: 72, holeY: 52, standoff: 4, notchWidth: 10, notchDepth: 8, notchAt: 0 },
   },
   {
     id: "sensor-50",
-    label: "Sensor board 50 × 40",
-    note: "For boards with holes 4 mm from each edge. Measure yours from center to center.",
+    name: "Sensor",
+    note: "Hole spacing varies by maker. Measure yours from center to center.",
     screw: "M2.5",
     lengths: { boardLength: 50, boardWidth: 40, clearance: 2, headroom: 15, holeX: 42, holeY: 32, standoff: 4, notchWidth: 8, notchDepth: 7, notchAt: 0 },
   },
   {
     id: "pi-zero",
-    label: "Raspberry Pi Zero",
+    name: "Pi Zero",
     note: "The notch is centered on the power port. Move or widen it to reach the USB data port.",
     screw: "M2.5",
     lengths: { boardLength: 65, boardWidth: 30, clearance: 2, headroom: 15, holeX: 58, holeY: 23, standoff: 4, notchWidth: 12, notchDepth: 20, notchAt: 21.5 },
   },
   {
     id: "pi-pico",
-    label: "Raspberry Pi Pico",
+    name: "Pi Pico",
     note: "For a Pico without header pins. The notch is centered on the USB port.",
     screw: "M2",
     lengths: { boardLength: 21, boardWidth: 51, clearance: 2, headroom: 10, holeX: 11.4, holeY: 47, standoff: 4, notchWidth: 12, notchDepth: 16, notchAt: 0 },

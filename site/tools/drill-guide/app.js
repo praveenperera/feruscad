@@ -1,4 +1,5 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
+import { copyOnPress } from "../copy.js";
 import { createViewer } from "./viewer.js";
 import { readChecks } from "./checks.js";
 import {
@@ -477,17 +478,8 @@ for (const id of ["get-3mf", "get-fcad"]) {
 
 byId("retry").addEventListener("click", startBuild);
 
-byId("copy-code").addEventListener("click", async () => {
-  const button = byId("copy-code");
-  try {
-    await navigator.clipboard.writeText(byId("code").textContent);
-    button.textContent = "Copied";
-  } catch {
-    getSelection().selectAllChildren(byId("code"));
-    button.textContent = "Selected";
-  }
-  setTimeout(() => { button.textContent = "Copy"; }, 1600);
-});
+copyOnPress(byId("copy-code"), byId("code"));
+copyOnPress(byId("copy-prompt"), byId("prompt"));
 
 byId("dock").addEventListener("click", (event) => {
   event.preventDefault();

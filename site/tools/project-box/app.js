@@ -1,4 +1,5 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
+import { copyOnPress } from "../copy.js";
 import { BOARD_THICKNESS, PILOT_SHARE, longestScrew, planBox } from "./box.js";
 import { notchReach, readChecks } from "./checks.js";
 import {
@@ -40,14 +41,23 @@ function drawNotes() {
   const diameter = screw ? units(screw.size) : form.lengths.screw.length;
   const { length: height } = form.lengths.standoff;
   setText(byId("screw-note"), [
-    diameter ? `The pilot hole is ${text(diameter * PILOT_SHARE)} wide, so the screw cuts its own thread.` : "The screw cuts its own thread.",
+    diameter ? `${text(diameter * PILOT_SHARE)} pilot hole, so the screw cuts its own thread.` : "The screw cuts its own thread.",
     height && `Use screws up to ${text(longestScrew(height))} long with a ${text(BOARD_THICKNESS)} board.`,
   ].filter(Boolean).join(" "));
   const fit = FITS.find((own) => own.id === form.fit);
   setText(byId("fit-note"), `${text(units(fit.gap))} gap on each side. ${fit.about}.`);
   const { wall } = form.lengths;
   setText(byId("more-line"), `${wall.length === null ? "" : `${text(wall.length)} walls, `}${fit.id.toLowerCase()} fit`);
-  setText(byId("preset-note"), PRESETS.find((own) => own.id === presetId)?.note ?? "Measure your board and enter its sizes below.");
+  setText(byId("preset-note"), PRESETS.find((own) => own.id === presetId)?.note ?? "Measure your board and enter its sizes.");
+}
+
+function drawPresetSizes() {
+  for (const { id, name, lengths } of PRESETS) {
+    const button = byId("presets").querySelector(`[value="${id}"]`);
+    const [length, width] = [lengths.boardLength, lengths.boardWidth].map((own) => UNITS[form.unit].brief(units(own)));
+    setText(button.querySelector("small"), `${length} × ${width}`);
+    button.ariaLabel = `${name}, ${length} by ${width} ${form.unit}`;
+  }
 }
 
 function drawChoices() {
@@ -58,6 +68,7 @@ function drawChoices() {
   for (const node of document.querySelectorAll("[data-unit]")) setText(node, form.unit);
   byId("custom-screw").hidden = form.screw !== CUSTOM_SCREW_ID;
   for (const button of byId("presets").children) button.setAttribute("aria-pressed", String(button.value === presetId));
+  drawPresetSizes();
   drawNotes();
 }
 
@@ -373,7 +384,7 @@ function drawNoCode() {
 /** Position has a sign, and a taller box lifts a notch away from the board, so the note says where it ends */
 function drawNotchNote() {
   const reach = plan?.notch ? ` The notch goes ${notchReach(plan, text)}.` : "";
-  setText(byId("notch-note"), `Depth is measured down from the rim. Position is measured from the middle, positive to the right.${reach}`);
+  setText(byId("notch-note"), `Depth runs down from the rim. Position 0 is the middle, positive is to the right.${reach}`);
 }
 
 /** Puts each problem below its fields, since a phone shows the list of problems far away from them */
@@ -424,16 +435,16 @@ function selectView(view) {
 
 /* ---- start */
 
-function presetButton(id, label) {
+function presetButton(id, name, note = "") {
   const button = document.createElement("button");
   button.type = "button";
   button.value = id;
-  button.textContent = label;
+  button.append(Object.assign(document.createElement("b"), { textContent: name }), Object.assign(document.createElement("small"), { textContent: note }));
   return button;
 }
 
 for (const preset of PRESETS) {
-  const button = presetButton(preset.id, preset.label);
+  const button = presetButton(preset.id, preset.name);
   button.addEventListener("click", () => {
     form = withPreset(form, preset);
     presetId = preset.id;
@@ -443,7 +454,7 @@ for (const preset of PRESETS) {
   byId("presets").append(button);
 }
 const CUSTOM = "custom";
-const customButton = presetButton(CUSTOM, "Custom");
+const customButton = presetButton(CUSTOM, "Custom", "your board");
 customButton.addEventListener("click", () => {
   presetId = CUSTOM;
   drawChoices();
@@ -528,27 +539,19 @@ for (const id of ["get-3mf", "get-fcad"]) {
 
 byId("retry").addEventListener("click", startBuild);
 
-byId("copy-code").addEventListener("click", async () => {
-  const button = byId("copy-code");
-  try {
-    await navigator.clipboard.writeText(byId("code").textContent);
-    button.textContent = "Copied";
-  } catch {
-    getSelection().selectAllChildren(byId("code"));
-    button.textContent = "Selected";
-  }
-  setTimeout(() => { button.textContent = "Copy"; }, 1600);
-});
+copyOnPress(byId("copy-code"), byId("code"));
+copyOnPress(byId("copy-prompt"), byId("prompt"));
 
 byId("dock").addEventListener("click", (event) => {
   event.preventDefault();
+  selectView("diagram");
   byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 });
 new IntersectionObserver(([seen]) => { byId("dock").hidden = seen.isIntersecting; }).observe(byId("results"));
-// a window that reaches up without end meets the results unless they are still below
+// with everything above the window counted as seen, only results further down are not
 new IntersectionObserver(([seen]) => {
-  byId("dock-go").textContent = seen.isIntersecting ? "View box ↑" : "View box ↓";
-}, { rootMargin: "1000000px 0px 0px 0px" }).observe(byId("results"));
+  byId("dock-arrow").textContent = seen.isIntersecting ? "↑" : "↓";
+}, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
 
 let drawnFor = "";
 new ResizeObserver(() => {

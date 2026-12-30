@@ -10,8 +10,9 @@ import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 
 import { loadModelWasm } from "../demos/model-worker.js";
+import { assertAgentPrompt, assertStarter } from "./agent-prompt.mjs";
 import { readChecks } from "../tools/hose-adapter/checks.js";
-import { PRESETS, TAPERS, fieldText, mm, parseConfig, units } from "../tools/hose-adapter/config.js";
+import { PRESETS, TAPERS, fieldText, mm, parseConfig, presetSizes, units } from "../tools/hose-adapter/config.js";
 import { fcadSource } from "../tools/hose-adapter/fcad.js";
 import { shapeOf } from "../tools/hose-adapter/shape.js";
 
@@ -374,6 +375,16 @@ function assertPublicCopy(text, label) {
   assert.equal(found, null, `${label}: "${found?.[0]}" is no public copy`);
 }
 
+/** The views share one place, so only the one of the selected tab shows */
+async function assertOneView(page, view, label) {
+  const shown = await page.locator(".gen-panel").evaluateAll((all) =>
+    all.filter((own) => getComputedStyle(own).visibility === "visible").map((own) => own.id));
+  assert.deepEqual(shown, [`${view}-panel`], `${label}: views on screen`);
+  assert.equal(await page.locator(".gen-tabs-row [aria-selected=true]").getAttribute("id"), `${view}-tab`, `${label}: selected tab`);
+}
+
+const openMore = (page) => page.evaluate(() => { document.getElementById("more").open = true; });
+
 async function assertFrame(page, viewport, label) {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(wide, 0, `${label}: the page scrolls sideways`);
@@ -390,7 +401,7 @@ async function assertFrame(page, viewport, label) {
   }).map((own) => own.selectedOptions[0].text));
   assert.deepEqual(tight, [], `${label}: a choice is cut off`);
   if (viewport.isPhone) {
-    const small = await page.locator("#controls :is(select, input):visible, #presets button, .gen-downloads a").evaluateAll((all) =>
+    const small = await page.locator("#controls :is(select, input, summary):visible, #presets button, .gen-downloads a").evaluateAll((all) =>
       all.map((own) => (own.closest(".gen-segments label, .gen-check") ?? own).getBoundingClientRect()).filter((box) => box.height < 36 || box.width < 36).length);
     assert.equal(small, 0, `${label}: small touch targets`);
   }
@@ -405,7 +416,10 @@ for (const viewport of VIEWPORTS) {
       assert.equal(await textOf(page, "fit-word"), "Prints without supports");
       assert.equal(await textOf(page, "fit-size"), "Ø68.55 mm × 78 mm tall");
       await assertDiagram(page, label);
+      await assertOneView(page, "diagram", label);
       await assertFrame(page, viewport, label);
+      await openMore(page);
+      await assertFrame(page, viewport, `${label} with all fields`);
       const shoot = async (view) => {
         if (!SCREENSHOT_DIR) return;
         await page.evaluate((isPhone) => (isPhone ? document.getElementById("results").scrollIntoView() : scrollTo(0, 0)), Boolean(viewport.isPhone));
@@ -446,14 +460,13 @@ check("fit of each end on its own, units and limits", async () => {
   assert.deepEqual(await sizes(), ["63.75 mm", "68.55 mm", "26.75 mm", "31.55 mm"]);
   await choose(page, "a-fit", "inside");
   assert.deepEqual(await sizes(), ["58.45 mm", "63.25 mm", "26.75 mm", "31.55 mm"]);
-  assert.equal(await textOf(page, "a-measured-label"), "Measured inside diameter");
+  assert.equal(await textOf(page, "a-measured-label"), "Inside diameter");
   assert.ok((await diagramTexts(page)).includes("Slides inside Ø63.5 mm"));
   await choose(page, "b-fit", "over");
   assert.deepEqual(await sizes(), ["58.45 mm", "63.25 mm", "32.05 mm", "36.85 mm"]);
-  assert.equal(await textOf(page, "b-inner-note"), "slides over Ø31.8 mm");
   const drawn = await diagramTexts(page);
   for (const words of ["OD 63.25 mm", "ID 58.45 mm", "OD 36.85 mm", "ID 32.05 mm", "Slides over Ø31.8 mm"]) assert.ok(drawn.includes(words), `the diagram has "${words}"`);
-  assert.equal(await page.locator("#presets [aria-pressed=true]").textContent(), "Custom");
+  assert.equal(await page.locator("#presets [aria-pressed=true]").getAttribute("value"), "custom");
 
   await page.selectOption("#b-clearance-id", "loose");
   assert.deepEqual((await sizes()).slice(2), ["32.2 mm", "37 mm"]);
@@ -466,7 +479,9 @@ check("fit of each end on its own, units and limits", async () => {
   const code = await textOf(page, "code");
   await choose(page, "unit", "in");
   assert.equal(await page.inputValue("#a-measured"), "2.5");
-  assert.deepEqual(await page.locator(".unit-word").allTextContents(), ["inches", "inches", "inches"]);
+  assert.deepEqual([...new Set(await page.locator("#controls .gen-unit i").allTextContents())], ["in"]);
+  assert.deepEqual(await page.locator("#presets small").allTextContents(), ["2-1/2 → 1-1/4", "1.42 → 1.06", "1-7/8 → 1-1/4", "4 → 2-1/2", "your sizes"]);
+  assert.equal(await page.locator("#presets [aria-pressed=true]").getAttribute("aria-label"), "Shop-Vac, 2-1/2 in to 1-1/4 in");
   assert.equal(await textOf(page, "a-inner"), "2.51 in");
   assert.ok((await diagramTexts(page)).includes("ID 2.51 in"));
   assert.equal(await textOf(page, "code"), code, "the .fcad stays in mm");
@@ -494,10 +509,13 @@ check("fit of each end on its own, units and limits", async () => {
 
 check("transition, taper, ridges and bed", async () => {
   const { page, errors, close } = await openPage(DESKTOP);
+  assert.equal(await textOf(page, "more-note"), "25 mm collars, 2.4 mm wall");
+  assert.equal(await page.locator("#transition").isVisible(), false);
+  await openMore(page);
   await page.fill("#transition", "14");
   assert.equal(await textOf(page, "fit-word"), "Needs supports");
   assert.equal(await page.locator("#fit").getAttribute("data-state"), "warn");
-  assert.match(await textOf(page, "slope-note"), /^The slope is 55\.4° from vertical\. Use 20 mm or longer to print without supports/);
+  assert.match(await textOf(page, "slope-note"), /^55\.4° slope needs supports\. Use 20 mm or longer to print without them\./);
   assert.equal(await page.locator("#diagram .slope.is-steep").textContent(), "55.4° slope");
   if (engine) {
     await settled(page);
@@ -516,8 +534,8 @@ check("transition, taper, ridges and bed", async () => {
     await choose(page, "taper", String(taper));
     assert.notEqual(await wall(), straight, `a taper of ${taper} shows in the diagram`);
   }
-  assert.equal(await textOf(page, "a-inner-note"), "slides over Ø63.5 mm, narrows to 62.53 mm");
-  assert.equal(await textOf(page, "stops-note"), "The transition already stops both ends, so no ridge is needed.");
+  assert.equal(await textOf(page, "a-taper-note"), "ID narrows to 62.53 mm");
+  assert.equal(await textOf(page, "stops-note"), "Not needed. The transition already stops both ends.");
   assert.equal(await page.locator("#stops").isDisabled(), true);
   await page.fill("#b-measured", "90");
   await choose(page, "b-fit", "over");
@@ -546,6 +564,7 @@ check("transition, taper, ridges and bed", async () => {
 for (const viewport of [DESKTOP, PHONE, SMALL_PHONE]) {
   check(`diagram labels on ${viewport.name}`, async () => {
     const { page, errors, close } = await openPage(viewport);
+    await openMore(page);
     const extremes = [
       { a: "15", b: "15", collar: "60", transition: "120", wall: "2.4" },
       { a: "150", b: "148", collar: "12", transition: "10", wall: "5" },
@@ -577,10 +596,12 @@ if (engine) check("files of every preset", async () => {
   const { page, errors, close } = await openPage(DESKTOP);
   for (const preset of PRESETS) {
     await page.click(`#presets button[value="${preset.id}"]`);
-    assert.equal(await page.locator("#presets [aria-pressed=true]").textContent(), preset.label);
+    const [from, to] = presetSizes(preset, "mm");
+    assert.equal(await page.locator("#presets [aria-pressed=true]").getAttribute("aria-label"), `${preset.name}, ${from} mm to ${to} mm`);
     await assertFilesMatch(page, `hose-adapter-${preset.a.measured}mm-to-${preset.b.measured}mm`);
     assert.equal(await textOf(page, "build-status"), "");
   }
+  await openMore(page);
   await choose(page, "taper", "0.5");
   await choose(page, "unit", "in");
   assert.match(await assertFilesMatch(page, "hose-adapter-100mm-to-63.5mm"), /input taper: Angle = 0\.5deg/);
@@ -604,6 +625,7 @@ if (engine) check("files of every preset", async () => {
 if (engine) check("camera and slow rebuilds", async () => {
   const { page, errors, close } = await openPage(DESKTOP);
   await settled(page);
+  await page.click("#model-tab");
   assert.equal(await cameraOf(page), null);
   const box = await page.locator("#model-view").boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -633,6 +655,7 @@ if (engine) check("camera and slow rebuilds", async () => {
   assert.match(await page.locator("#checks").innerText(), /OD 34\.75 mm · ID 29\.95 mm/);
 
   await page.click("#model-tab");
+  await openMore(page);
   await page.fill("#wall", "9");
   await settled(page, "blocked");
   assert.equal(await page.locator("#model-stale").innerText(), "Last valid adapter");
@@ -660,12 +683,25 @@ check("failed load and retry", async () => {
   await close();
 });
 
+for (const viewport of [DESKTOP, PHONE]) {
+  check(`starter and agent prompt on ${viewport.name}`, async () => {
+    const { page, errors, close } = await openPage(viewport);
+    await page.waitForFunction(() => document.getElementById("code").textContent.includes("fn build"));
+    await assertStarter(page, "hose-adapter");
+    await assertAgentPrompt(page, "hose-adapter", viewport.name);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+    assert.deepEqual(errors, []);
+    await close();
+  });
+}
+
 check("dock, tabs and links", async () => {
   const { page, errors, close } = await openPage(PHONE);
   await page.waitForSelector("#dock:not([hidden])");
   assert.equal(await textOf(page, "dock-arrow"), "↓", "the results are further down");
   await page.locator("footer").scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
+  await page.click("#more summary");
   await page.locator("#wall").evaluate((own) => own.scrollIntoView({ block: "start" }));
   await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Prints without supports/);
@@ -674,6 +710,11 @@ check("dock, tabs and links", async () => {
   await page.locator("#diagram-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
+  await page.click("#code-tab");
+  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
+  await page.waitForSelector("#dock:not([hidden])");
+  await page.click("#dock");
+  await assertOneView(page, "diagram", "the dock link shows what it names");
   assert.equal(await page.locator('link[rel="canonical"]').getAttribute("href"), `https://feruscad.com${PATH}`);
   assert.equal(await page.locator("header .brand").evaluate((own) => new URL(own.href).pathname), "/");
   assert.deepEqual(errors, []);

@@ -1,21 +1,18 @@
-.hose-end .gen-fields { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.25fr) minmax(0, .8fr); margin-top: var(--space-12); }
-.hose-custom-clearance { margin-top: var(--space-12); }
-.hose-sizes { display: grid; grid-template-columns: 1.15fr 1fr; margin: var(--space-12) 0 0; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ground); }
-.hose-sizes > div { min-width: 0; padding: var(--space-8) var(--space-12); }
-.hose-sizes > div:not(.is-fit) { border-left: 1px solid var(--line); }
+.gen { --controls: 35rem; }
+.hose-card { display: grid; gap: var(--space-24); }
+.hose-ends { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-24); }
+.hose-end { gap: var(--space-12); }
+.hose-sizes { display: grid; gap: var(--space-4); margin: 0; padding-top: var(--space-12); border-top: 1px solid var(--line); }
+.hose-sizes > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-8); min-width: 0; font-size: var(--text-s); }
+.hose-sizes dt { color: var(--soft); }
+.hose-sizes dd { margin: 0; font: 500 var(--text-m)/1.35 var(--mono); font-variant-numeric: tabular-nums; }
 .hose-sizes .is-fit { order: -1; }
-.hose-sizes dt { font-size: var(--text-s); font-weight: 600; }
-.hose-sizes dd { margin: 0; font: 500 var(--text-ui)/1.35 var(--mono); font-variant-numeric: tabular-nums; }
-.hose-sizes .is-fit dt + dd { font-size: var(--text-xl); font-weight: 600; color: var(--mark); }
-.hose-sizes .hose-size-note { font: 450 var(--text-s)/1.35 Archivo, system-ui, sans-serif; color: var(--soft); }
-.hose-shape { display: grid; gap: var(--space-16); }
-.hose-shape legend { margin-bottom: 0; }
-.hose-row { display: grid; gap: var(--space-4); }
-.hose-row .gen-note { margin-top: 0; }
-.hose-shape .gen-fields .gen-segments span { min-height: 32px; }
-.gen input[data-auto=true] { color: var(--soft); border-style: dashed; }
+.hose-sizes .is-fit dt { font-weight: 600; color: var(--ink); }
+.hose-sizes .is-fit dd { font-weight: 600; color: var(--mark); }
+.hose-more { display: grid; gap: var(--space-16); }
+.hose-more .gen-fields.two { align-items: center; }
+.gen input[data-auto=true] { color: var(--soft); }
 .gen-note[data-state=warn] { color: var(--t-bad); font-weight: 560; }
-.gen-downloads { flex-wrap: wrap; justify-content: flex-end; }
 
 .hose-key { position: static; justify-content: center; flex-wrap: wrap; gap: var(--space-4) var(--space-24); margin-top: var(--space-8); }
 .hose-key span { display: flex; align-items: center; gap: var(--space-8); font: 500 var(--text-s)/1.3 Archivo, system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
@@ -45,17 +42,20 @@
 .diagram :is(.arc, .slope).is-steep { stroke: var(--t-bad); }
 .diagram .slope.is-steep { fill: var(--t-bad); stroke: none; }
 
-@media (max-width: 77.99rem) {
-  .hose-diagram { display: grid; align-items: center; }
-  .gen-downloads { justify-content: stretch; }
+@media (min-width: 78rem) {
+  .gen-views { --panel: clamp(24rem, 56vh, 34rem); }
+  .hose-diagram { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  .diagram { display: grid; align-items: center; min-height: 0; }
 }
+@media (max-width: 77.99rem) { .hose-diagram { display: grid; align-items: center; } }
 @media (max-width: 49rem) {
-  .gen-preset-list button { font-size: .8125rem; letter-spacing: -.02em; }
-  .gen-preset-list button:last-child { grid-column: 1 / -1; }
-  .hose-end .gen-fields { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
-  .hose-end .hose-measured { grid-column: 1 / -1; }
-  .hose-shape .gen-fields .gen-segments span { min-height: 36px; }
-  .hose-shape .gen-segments span { padding-inline: 2px; white-space: nowrap; }
+  .hose-card .gen-strip { display: grid; grid-template-columns: repeat(3, auto); }
+  .hose-card .gen-strip button:last-child { grid-column: span 2; }
+  .hose-ends { grid-template-columns: minmax(0, 1fr); }
+  .hose-end { grid-template-columns: minmax(0, 1fr) 10.25rem; }
+  .hose-end > :not(.gen-field) { grid-column: 1 / -1; }
+  .hose-sizes { grid-template-columns: minmax(0, 1fr) 10.25rem; gap: var(--space-12); }
+  .hose-sizes > div { display: block; }
   .gen-downloads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gen-downloads .button.primary { grid-column: 1 / -1; }
   .diagram text { font-size: 11.5px; }

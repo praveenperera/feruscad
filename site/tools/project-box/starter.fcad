@@ -1,0 +1,155 @@
+//! Electronics project box with a matching lid for a 70 x 50 mm board
+
+/// Board length, along x
+input board_length: Length = 70mm in 20mm..=200mm
+
+/// Board width, along y
+input board_width: Length = 50mm in 20mm..=200mm
+
+/// Free space between the board and each wall
+input clearance: Length = 2mm in 0.5mm..=15mm
+
+/// From the underside of the board up to the lid lip
+input headroom: Length = 18mm in 5mm..=80mm
+
+/// Distance between the mounting holes along x, center to center
+input hole_x: Length = 62mm in 6mm..=196mm
+
+/// Distance between the mounting holes along y, center to center
+input hole_y: Length = 42mm in 6mm..=196mm
+
+/// Nominal screw diameter
+input screw: Length = 2.5mm in 1.6mm..=4mm
+
+/// Height of the standoffs above the floor
+input standoff: Length = 4mm in 2mm..=20mm
+
+/// Width of the cable notch in the front wall
+input notch_width: Length = 10mm in 4mm..=60mm
+
+/// Depth of the cable notch below the rim
+input notch_depth: Length = 8mm in 3mm..=100mm
+
+/// Distance of the cable notch from the middle of the front wall
+input notch_at: Length = 0mm in -100mm..=100mm
+
+/// Thickness of the walls, the floor and the lid
+input wall: Length = 2.4mm in 1.6mm..=4mm
+
+/// Radius of the upright outer edges
+input corner: Length = 5mm in 2mm..=12mm
+
+/// How tightly the lid fits
+input fit: Fit = .Sliding
+
+/// How far the lid lip reaches into the box
+input lip: Length = 3.5mm in 2mm..=8mm
+
+let room_x = board_length + 2 * clearance
+let room_y = board_width + 2 * clearance
+let width = room_x + 2 * wall
+let depth = room_y + 2 * wall
+let height = wall + standoff + headroom + lip
+
+/// Radius of the upright inner edges
+let inner_corner = max(corner - wall, 0.5mm)
+
+/// Thickness of the lid lip
+let lip_wall = 2mm
+
+/// Outer radius of a standoff
+let post = screw / 2 + 2mm
+
+/// Pilot hole diameter. The screw cuts its own thread
+let pilot = 0.84 * screw
+
+fn build() -> Result<Design> {
+    require max(width, depth) <= 256mm, "the box is larger than the printer bed"
+    require clearance >= 0.3 * inner_corner + 0.3mm, "the board touches the rounded inside corners"
+    let (beside_x, beside_y) = ((room_x - hole_x) / 2, (room_y - hole_y) / 2)
+    let into_corner = hypot(max(inner_corner - beside_x, 0mm), max(inner_corner - beside_y, 0mm))
+    require hole_x + pilot + 1mm <= board_length, "the mounting holes are too far apart along x"
+    require hole_y + pilot + 1mm <= board_width, "the mounting holes are too far apart along y"
+    require min(hole_x, hole_y) >= 2 * post + 0.5mm, "the standoffs touch each other"
+    require min(beside_x, beside_y) >= post + 0.5mm, "the standoffs touch the walls"
+    require into_corner + post + 0.5mm <= max(inner_corner, post + 0.5mm), "the standoffs touch the rounded inside corners"
+    require abs(notch_at) + notch_width / 2 <= width / 2 - max(corner, wall + lip_wall) - 1mm, "the notch runs into a corner"
+    require notch_depth <= height - wall - 1mm, "the notch reaches the floor"
+
+    let outline = rounded_rectangle(width, height: depth, radius: corner)?
+    let room = rounded_rectangle(width: room_x, height: room_y, radius: inner_corner)?
+    let shell = outline.extrude(height)?
+        .chamfer(edges().beside(faces().facing(-Z)), size: 0.8mm)?
+        .cut(room.extrude(height, on: level(wall)?)?)?
+
+    // the standoffs start inside the floor, so they become one piece with it
+    let (x, y) = (hole_x / 2, hole_y / 2)
+    let posts = for at in [(-x, -y), (x, -y), (-x, y), (x, y)] {
+        let hole = circle(radius: printer.hole(pilot) / 2, at)?
+        circle(radius: post, at)?.with_holes([hole])?.extrude(wall / 2 + standoff, on: level(wall / 2)?)?
+    }
+    let shell = shell.join_all(posts)?
+
+    // a U-shaped cable notch in the front wall, open at the rim
+    let opening = rounded_rectangle(width: notch_width, height: 2 * notch_depth, radius: 2mm, at: (notch_at, height))?
+    let front = FRONT.moved((0mm, wall + 1mm - depth / 2, 0mm))?
+    let shell = shell.cut(opening.extrude(wall + 2mm, on: front)?)?
+
+    // the lip is smaller than the inside of the box by the gap of the chosen fit
+    let gap = printer.gap(fit)
+    let (lip_x, lip_y) = (room_x - 2 * gap, room_y - 2 * gap)
+    let lip_corner = max(inner_corner - gap, 0.2mm)
+    let inside = rounded_rectangle(
+        width: lip_x - 2 * lip_wall,
+        height: lip_y - 2 * lip_wall,
+        radius: max(lip_corner - lip_wall, 0.5mm),
+    )?
+    let ring = rounded_rectangle(width: lip_x, height: lip_y, radius: lip_corner)?
+        .with_holes([inside])?
+        .extrude(lip + wall / 2, on: level(height - lip)?)?
+
+    // the lip stops on both sides of the notch
+    let gap_in_lip = box(
+        width: notch_width + 1mm,
+        depth: 2 * (gap + lip_wall + 1mm),
+        height: 2 * height,
+        center: (notch_at, -room_y / 2, height),
+    )?
+    let ring = ring.cut(gap_in_lip)?
+
+    let lid = outline.extrude(wall, on: level(height)?)?
+        .chamfer(edges().beside(faces().facing(Z)), size: 0.8mm)?
+        .join(ring)?
+
+    // vent slots inside the lip
+    let (vents_x, vents_y) = (lip_x - 2 * lip_wall - 4mm, lip_y - 2 * lip_wall - 4mm)
+    let count = min(floor((vents_x - 2mm) / 5mm) + 1, 12)
+    let slots = for i in 0..count {
+        let at = ((i - (count - 1) / 2) * 5mm, 0mm)
+        rounded_rectangle(width: 2mm, height: min(vents_y, 40mm), radius: 1mm, at)?
+            .extrude(wall + 2mm, on: level(height - 1mm)?)?
+    }
+    let lid = lid.cut_all(slots)?
+
+    let base = part("box", shell)?
+    // modeled in place, printed with its flat side down
+    let lid = part("lid", lid, print: turn(180deg, around: X))?
+    design(
+        parts: [base, lid],
+        fits: [fit_of(base, lid, fit, pulled: Z * 1mm)?],
+        requirements: [fits_in(base, (256mm, 256mm, 256mm))?, fits_in(lid, (256mm, 256mm, 256mm))?],
+    )
+}
+
+/// The level plane at a height
+fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
+
+test "box and lid sizes" {
+    holds
+    part count is 2
+    size x of "box" between 78.78mm and 78.82mm
+    size y of "box" between 58.78mm and 58.82mm
+    size z of "box" between 27.88mm and 27.92mm
+    size x of "lid" between 78.78mm and 78.82mm
+    size z of "lid" between 5.88mm and 5.92mm
+}

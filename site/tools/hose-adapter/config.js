@@ -41,12 +41,19 @@ export const BEDS = [
   { id: "180", side: 180 },
 ];
 
+/** `inches` is each size as it is sold, for the sizes that have such a name */
 export const PRESETS = [
-  { id: "shop-vac", label: 'Shop-Vac 2-1/2" → 1-1/4"', a: { fit: "over", measured: 63.5 }, b: { fit: "inside", measured: 31.8 } },
-  { id: "festool", label: "Festool 36 mm → 27 mm", a: { fit: "over", measured: 36 }, b: { fit: "inside", measured: 27 } },
-  { id: "small-vac", label: 'Shop-Vac 1-7/8" → 1-1/4"', a: { fit: "over", measured: 47.6 }, b: { fit: "inside", measured: 31.8 } },
-  { id: "dust-port", label: '4" Dust Port → 2-1/2" Hose', a: { fit: "over", measured: 100 }, b: { fit: "inside", measured: 63.5 } },
+  { id: "shop-vac", name: "Shop-Vac", inches: ["2-1/2", "1-1/4"], a: { fit: "over", measured: 63.5 }, b: { fit: "inside", measured: 31.8 } },
+  { id: "festool", name: "Festool", a: { fit: "over", measured: 36 }, b: { fit: "inside", measured: 27 } },
+  { id: "small-vac", name: "Shop-Vac small", inches: ["1-7/8", "1-1/4"], a: { fit: "over", measured: 47.6 }, b: { fit: "inside", measured: 31.8 } },
+  { id: "dust-port", name: "Dust port", inches: ["4", "2-1/2"], a: { fit: "over", measured: 100 }, b: { fit: "inside", measured: 63.5 } },
 ];
+
+/** The two sizes of a preset, without the unit */
+export function presetSizes({ inches, a, b }, unit) {
+  if (unit === "in" && inches) return inches;
+  return [a, b].map(({ measured }) => (measured / LENGTH_UNITS[unit].perUnit).toFixed(2).replace(/\.?0+$/, ""));
+}
 
 const problem = (field, message) => ({ field, message });
 

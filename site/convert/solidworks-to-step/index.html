@@ -106,17 +106,17 @@
       <button type="button" class="primary" id="convert" disabled>Convert</button>
     </section>
     <div class="results">
-      <section id="result" class="panel" hidden>
-        <div class="bar"><h2>Preview</h2>
+      <section id="result" class="panel" aria-label="Preview" hidden>
+        <a id="download" class="primary">Download</a>
+        <div class="stage" id="view"></div>
+        <div class="bar">
+          <p id="hint"></p>
           <div id="tools">
             <button type="button" id="out" aria-label="Zoom out">−</button>
             <button type="button" id="in" aria-label="Zoom in">+</button>
             <button type="button" id="fit">Fit</button>
           </div>
         </div>
-        <div class="stage" id="view"></div>
-        <p id="hint" class="note"></p>
-        <a id="download" class="primary">Download</a>
       </section>
       <section id="plan" class="panel" hidden>
         <div class="bar"><h2 id="title">Conversion plan</h2><a id="report">Download report.json</a></div>

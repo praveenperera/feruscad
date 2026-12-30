@@ -54,95 +54,112 @@
         <h1>Electronics project box<span>.</span></h1>
         <p>Enter your board size and mounting holes. The box gets standoffs in the right places, a cable notch and a lid that fits.</p>
       </div>
-      <div class="gen-presets" role="group" aria-labelledby="presets-label">
-        <span id="presets-label" class="gen-label">Start from</span>
-        <div id="presets" class="gen-preset-list"></div>
-        <p id="preset-note" class="gen-note"></p>
-      </div>
     </div>
 
     <form id="controls" class="gen-controls" novalidate autocomplete="off">
-      <fieldset class="gen-card">
-        <legend class="is-spoken">Board</legend>
-        <div class="gen-head">
-          <h2>Board</h2>
-          <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
-            <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
-            <label><input type="radio" name="unit" value="in"><span>in</span></label>
+      <div class="gen-card pb-card">
+        <div class="gen-group">
+          <div class="gen-label">
+            <span id="presets-label" class="gen-name">Start from</span>
+            <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
+              <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
+              <label><input type="radio" name="unit" value="in"><span>in</span></label>
+            </div>
           </div>
+          <div id="presets" class="gen-strip" role="group" aria-labelledby="presets-label"></div>
+          <p id="preset-note" class="gen-note"></p>
         </div>
-        <div class="gen-fields">
-          <label class="gen-field" for="boardLength"><span>Length (X)</span><span class="gen-unit"><input id="boardLength" data-length="boardLength" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-          <label class="gen-field" for="boardWidth"><span>Width (Y)</span><span class="gen-unit"><input id="boardWidth" data-length="boardWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-          <label class="gen-field" for="headroom"><span>Component height</span><span class="gen-unit"><input id="headroom" data-length="headroom" type="text" inputmode="decimal" aria-describedby="headroom-note"><i data-unit>mm</i></span></label>
-          <label class="gen-field" for="clearance"><span>Clearance per side</span><span class="gen-unit"><input id="clearance" data-length="clearance" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-        </div>
-        <p id="headroom-note" class="gen-note">Component height runs from the underside of the board to the top of the tallest part.</p>
-      </fieldset>
+        <fieldset class="gen-group" aria-labelledby="board-label">
+          <div class="gen-label"><span id="board-label" class="gen-name">Board</span></div>
+          <div class="gen-fields two">
+            <label class="gen-field" for="boardLength"><span>Length (X)</span><span class="gen-unit"><input id="boardLength" data-length="boardLength" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="boardWidth"><span>Width (Y)</span><span class="gen-unit"><input id="boardWidth" data-length="boardWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="headroom"><span>Component height</span><span class="gen-unit"><input id="headroom" data-length="headroom" type="text" inputmode="decimal" aria-describedby="headroom-note"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="clearance"><span>Clearance per side</span><span class="gen-unit"><input id="clearance" data-length="clearance" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+          </div>
+          <p id="headroom-note" class="gen-note">Component height is from the underside of the board to the top of the tallest part.</p>
+        </fieldset>
+      </div>
 
-      <fieldset class="gen-card is-late">
-        <legend class="is-spoken">Standoffs</legend>
-        <div class="gen-head">
-          <h2>Standoffs</h2>
-          <label class="pb-switch"><input type="checkbox" id="hasStandoffs" data-flag="hasStandoffs" aria-label="Include standoffs"><span></span></label>
-        </div>
-        <div data-shown-by="hasStandoffs">
-          <div class="gen-fields three">
-            <label class="gen-field" for="holeX"><span>Hole spacing X</span><span class="gen-unit"><input id="holeX" data-length="holeX" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="gen-field" for="holeY"><span>Hole spacing Y</span><span class="gen-unit"><input id="holeY" data-length="holeY" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="gen-field" for="standoff"><span>Height</span><span class="gen-unit"><input id="standoff" data-length="standoff" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+      <div class="gen-card pb-card pb-parts">
+        <fieldset class="gen-group" aria-labelledby="standoffs-label">
+          <div class="gen-label"><span id="standoffs-label" class="gen-name">Standoffs</span><label class="gen-switch"><input type="checkbox" id="hasStandoffs" data-flag="hasStandoffs" aria-label="Include standoffs"><span></span></label></div>
+          <div class="pb-part" data-shown-by="hasStandoffs">
+            <div class="gen-fields three">
+              <label class="gen-field" for="holeX"><span>Spacing X</span><span class="gen-unit"><input id="holeX" data-length="holeX" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+              <label class="gen-field" for="holeY"><span>Spacing Y</span><span class="gen-unit"><input id="holeY" data-length="holeY" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+              <label class="gen-field" for="standoff"><span>Height</span><span class="gen-unit"><input id="standoff" data-length="standoff" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            </div>
+            <div class="gen-group">
+              <span class="gen-field-name" id="screw-label">Screw</span>
+              <div class="gen-segments" id="screws" role="radiogroup" aria-labelledby="screw-label" aria-describedby="screw-note"></div>
+              <div id="custom-screw" class="gen-fields three" hidden>
+                <label class="gen-field" for="screw"><span>Screw diameter</span><span class="gen-unit"><input id="screw" data-length="screw" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+              </div>
+              <p id="screw-note" class="gen-note"></p>
+            </div>
+            <p class="gen-note">Holes must be centered on the board. Raspberry Pi 4 and 5 will not line up.</p>
           </div>
-          <span class="gen-field-name" id="screw-label">Screw</span>
-          <div class="gen-segments" id="screws" role="radiogroup" aria-labelledby="screw-label"></div>
-          <div id="custom-screw" class="gen-fields three" hidden>
-            <label class="gen-field" for="screw"><span>Screw diameter</span><span class="gen-unit"><input id="screw" data-length="screw" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-          </div>
-          <p id="screw-note" class="gen-note"></p>
-          <p class="gen-note">The four holes must be centered on the board. Boards with holes set toward one end, such as the Raspberry Pi 4 and 5, do not line up.</p>
-        </div>
-        <p class="gen-note" data-hidden-by="hasStandoffs">The board lies on the floor of the box. For foam or tape, add its thickness to the component height.</p>
-      </fieldset>
+          <p class="gen-note" data-hidden-by="hasStandoffs">The board rests on the floor. Add any foam or tape to the component height.</p>
+        </fieldset>
 
-      <fieldset class="gen-card is-late">
-        <legend class="is-spoken">Cable notch</legend>
-        <div class="gen-head">
-          <h2>Cable notch</h2>
-          <label class="pb-switch"><input type="checkbox" id="hasNotch" data-flag="hasNotch" aria-label="Include a cable notch"><span></span></label>
-        </div>
-        <div data-shown-by="hasNotch">
-          <div class="gen-fields three">
-            <label class="gen-field" for="notchWidth"><span>Width</span><span class="gen-unit"><input id="notchWidth" data-length="notchWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="gen-field" for="notchDepth"><span>Depth</span><span class="gen-unit"><input id="notchDepth" data-length="notchDepth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="gen-field" for="notchAt"><span>Position</span><span class="gen-unit"><input id="notchAt" data-length="notchAt" type="text"><i data-unit>mm</i></span></label>
+        <fieldset class="gen-group" aria-labelledby="notch-label">
+          <div class="gen-label"><span id="notch-label" class="gen-name">Cable notch</span><label class="gen-switch"><input type="checkbox" id="hasNotch" data-flag="hasNotch" aria-label="Include a cable notch"><span></span></label></div>
+          <div class="pb-part" data-shown-by="hasNotch">
+            <div class="gen-fields three">
+              <label class="gen-field" for="notchWidth"><span>Width</span><span class="gen-unit"><input id="notchWidth" data-length="notchWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+              <label class="gen-field" for="notchDepth"><span>Depth</span><span class="gen-unit"><input id="notchDepth" data-length="notchDepth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+              <label class="gen-field" for="notchAt"><span>Position</span><span class="gen-unit"><input id="notchAt" data-length="notchAt" type="text"><i data-unit>mm</i></span></label>
+            </div>
+            <p id="notch-note" class="gen-note"></p>
           </div>
-          <p id="notch-note" class="gen-note"></p>
-        </div>
-        <p class="gen-note" data-hidden-by="hasNotch">The walls stay closed.</p>
-      </fieldset>
+        </fieldset>
+      </div>
 
-      <details class="gen-card gen-more is-late" id="more">
+      <div class="gen-row gen-choice">
+        <span id="bed-label" class="gen-name">Printer bed</span>
+        <div id="beds" class="gen-segments" role="radiogroup" aria-labelledby="bed-label"></div>
+      </div>
+
+      <details id="more" class="gen-more gen-row is-late">
         <summary>Box and lid <small id="more-line"></small></summary>
-        <fieldset class="gen-more-body">
-          <legend class="is-spoken">Box and lid</legend>
+        <div class="gen-more-body pb-part">
           <div class="gen-fields three">
             <label class="gen-field" for="wall"><span>Wall thickness</span><span class="gen-unit"><input id="wall" data-length="wall" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
             <label class="gen-field" for="corner"><span>Corner radius</span><span class="gen-unit"><input id="corner" data-length="corner" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
             <label class="gen-field" for="lip"><span>Lid lip depth</span><span class="gen-unit"><input id="lip" data-length="lip" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
           </div>
-          <span class="gen-field-name" id="fit-label">Lid fit</span>
-          <div class="gen-segments" id="fits" role="radiogroup" aria-labelledby="fit-label"></div>
-          <p id="fit-note" class="gen-note"></p>
+          <div class="gen-group">
+            <span class="gen-field-name" id="fit-label">Lid fit</span>
+            <div class="gen-segments" id="fits" role="radiogroup" aria-labelledby="fit-label" aria-describedby="fit-note"></div>
+            <p id="fit-note" class="gen-note"></p>
+          </div>
           <label class="gen-check"><input type="checkbox" id="hasVents" data-flag="hasVents"><span>Vent slots in the lid</span></label>
-        </fieldset>
+        </div>
       </details>
 
-      <fieldset class="gen-card is-late">
-        <legend class="is-spoken">Printer bed</legend>
-        <div class="gen-head pb-bed">
-          <h2>Printer bed</h2>
-          <div class="gen-segments" id="beds" role="radiogroup" aria-label="Printer bed"></div>
+      <details id="agent" class="gen-more gen-row is-late">
+        <summary>Use with an AI agent <small>copy a prompt</small></summary>
+        <div class="gen-more-body gen-agent">
+          <p class="gen-note">Paste it into Claude Code, Codex, Cursor or another coding agent. Change the request to fit your part.</p>
+          <button type="button" id="copy-prompt" class="wb-btn wb-reset">Copy prompt</button>
+          <pre id="prompt" tabindex="0" aria-label="Prompt for an AI agent">Design an electronics project box for 3D printing with FerusCAD.
+
+My request (replace this with your own):
+- The board is 85 × 56 mm, with mounting holes 75 × 46 mm apart, center to center.
+- Add a 10 × 4 mm opening for a USB-C plug in the left wall, level with the top of the board.
+- Add two mounting tabs on the outside, each with a hole for an M4 screw.
+- My printer bed is 256 × 256 mm.
+
+Steps:
+1. Read this skill and follow it: https://raw.githubusercontent.com/praveenperera/feruscad/master/skills/feruscad/SKILL.md
+If the feruscad command is missing, ask me before you install it.
+2. Download this working model, save it as project-box.fcad and edit it: https://feruscad.com/tools/project-box/starter.fcad
+It is a box with a lid for a 70 × 50 mm board, with standoffs, a cable notch and vents. Keep everything my request does not change.
+3. Run "feruscad check project-box.fcad". Fix every error, and fix or explain every warning. Then run "feruscad look project-box.fcad" and check the picture against my request.
+4. Run "feruscad export project-box.fcad". Give me the edited .fcad file and the printable .3mf file, with the final sizes and anything you assumed.</pre>
         </div>
-      </fieldset>
+      </details>
     </form>
 
     <section id="results" class="gen-results" aria-label="Your project box" data-view="diagram">
@@ -202,7 +219,7 @@
     </section>
   </div>
 
-  <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span id="dock-go" class="gen-dock-go">View box ↑</span></a>
+  <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="gen-dock-go">View diagram <span id="dock-arrow" aria-hidden="true">↓</span></span></a>
 
   <section class="gen-guide" aria-labelledby="guide-heading">
     <h2 id="guide-heading">Before you print</h2>
