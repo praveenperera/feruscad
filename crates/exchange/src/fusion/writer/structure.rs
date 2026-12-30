@@ -2,7 +2,8 @@
 //!
 //! A [`package::Package`] holds the members of the archive, a [`segment::Segment`] the records of
 //! one of its streams, and a [`kernel::Stream`] the solids. Each can be read, changed and written
-//! again, and each writes back the same bytes when nothing changed
+//! again. A package and a segment write back the same bytes when nothing changed, and a stream
+//! writes its records in the form that Fusion opens
 
 pub mod bytes;
 pub mod design;

@@ -1,11 +1,18 @@
 //! A solid as the kernel of Fusion stores it: numbered entities that point at each other, and in
 //! `.smbh` files the changes that each step of the timeline made to them
 
+use std::collections::BTreeMap;
+
 use eyre::{OptionExt, Result, bail, ensure};
 
 use super::bytes::{Reader, Writer};
 
 const MAGIC: &[u8; 14] = b"ASM BinaryFile";
+
+/// Where a use of an edge names the edge
+pub const COEDGE_EDGE: usize = 6;
+/// Where an edge names one of its uses
+const EDGE_USE: usize = 7;
 
 /// How many bytes a whole number takes
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +181,7 @@ impl Stream {
     /// Writes the stream in the form that Fusion opens, or fails when a record has no such form
     pub fn write(mut self) -> Result<Vec<u8>> {
         self.normalize_for_fusion();
+        self.link_edges_to_uses()?;
         for entity in &self.entities {
             check_entity(entity)?;
         }
@@ -229,6 +237,33 @@ impl Stream {
         names
             .position(|n| ends.contains(&n.as_str()))
             .unwrap_or(self.entities.len())
+    }
+
+    /// Points each edge that names no use of itself at the first one. All edges in Fusion files name
+    /// one, and the kernel follows it from a curved edge to the faces beside it
+    pub fn link_edges_to_uses(&mut self) -> Result<()> {
+        let end = self.active();
+        let active = &mut self.entities[..end];
+        let mut uses = BTreeMap::new();
+        for (place, entity) in active.iter().enumerate() {
+            if name(entity).ends_with("coedge") {
+                let Some(Token::Ref(edge)) = values(entity).get(COEDGE_EDGE) else {
+                    bail!("coedge {place} names no edge");
+                };
+                uses.entry(usize::try_from(*edge)?)
+                    .or_insert(i64::try_from(place)?);
+            }
+        }
+        for (edge, first) in uses {
+            let entity = active.get_mut(edge).ok_or_eyre("a loose reference")?;
+            let names = entity.len() - values(entity).len();
+            match entity.get_mut(names + EDGE_USE) {
+                Some(Token::Ref(own)) if *own < 0 => *own = first,
+                Some(Token::Ref(_)) => {}
+                other => bail!("edge {edge} has {other:?} instead of its use"),
+            }
+        }
+        Ok(())
     }
 
     /// Normalizes ASM 231+ records emitted by `cadmpeg-codec-f3d` to match native Autodesk Fusion
@@ -386,6 +421,14 @@ fn history_section_prefix_len(entity: &[Token]) -> usize {
         ] if a == "End" && b == "of" && c == "ASM" && d == "History" && e == "Section" => 5,
         _ => 0,
     }
+}
+
+/// The values of an entity after its name
+pub fn values(entity: &[Token]) -> &[Token] {
+    let names = entity
+        .iter()
+        .take_while(|t| matches!(t, Token::Name(_) | Token::Base(_)));
+    &entity[names.count()..]
 }
 
 /// The name of an entity, with its base classes from the most derived one on

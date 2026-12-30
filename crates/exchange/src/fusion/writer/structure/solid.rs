@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 
-use super::kernel::{Entity, Head, Stream, TextWidth, Token, name};
+use super::kernel::{COEDGE_EDGE, Entity, Head, Stream, TextWidth, Token, name, values};
 
 /// The state of a file before its first step
 pub const FIRST_STATE: i64 = 2;
@@ -136,14 +136,6 @@ fn is_named(entity: &[Token], wanted: &str) -> bool {
     name(entity) == wanted
 }
 
-/// The values of an entity after its name
-fn values(entity: &[Token]) -> &[Token] {
-    let names = entity
-        .iter()
-        .take_while(|t| matches!(t, Token::Name(_) | Token::Base(_)));
-    &entity[names.count()..]
-}
-
 fn value_mut(entity: &mut Entity, place: usize) -> Result<&mut Token> {
     let names = entity.len() - values(entity).len();
     entity
@@ -177,7 +169,6 @@ const SHELL_FACE: usize = 5;
 const FACE_LOOP: usize = 4;
 const FACE_SURFACE: usize = 7;
 const LOOP_COEDGE: usize = 4;
-const COEDGE_EDGE: usize = 6;
 const COEDGE_SENSE: usize = 7;
 const EDGE_VERTICES: [usize; 2] = [3, 5];
 const EDGE_CURVE: usize = 8;
@@ -189,8 +180,11 @@ type Side = (usize, Option<FaceName>);
 impl Solid {
     /// The bodies that are there after the last step of a stream, with the names that they have
     pub fn named(stream: &Stream) -> Result<Vec<Self>> {
+        let mut stream = stream.clone();
+        stream.link_edges_to_uses()?;
+        stream.entities.truncate(stream.active());
         let whole = Self {
-            entities: stream.entities[..stream.active()].to_vec(),
+            entities: stream.entities,
         };
         let bodies: Vec<_> = whole.all("body").collect();
         ensure!(!bodies.is_empty(), "the stream has no body");

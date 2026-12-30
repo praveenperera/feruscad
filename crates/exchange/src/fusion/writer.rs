@@ -701,7 +701,7 @@ mod tests {
         PlannedRule, PlannedSketch, StepOrigin,
     };
     use feruscad_kernel::{Direction, PlaneName, RoundOptions, cylinder, v2, v3};
-    use structure::kernel::{Entity, Stream, Token, name};
+    use structure::kernel::{Entity, Stream, Token, name, values};
 
     fn key(name: &str) -> Key {
         name.parse().unwrap()
@@ -775,6 +775,28 @@ mod tests {
         );
     }
 
+    // the mesher of Fusion 2707.1.38 failed on curved parts whose edges named no use
+    fn assert_edges_name_a_use(out: &FusionExport) {
+        for ending in [".smb", ".smbh"] {
+            let records = body_records(out, ending);
+            let edges = records
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| name(r) == "edge");
+            let mut count = 0;
+            for (place, edge) in edges {
+                let Token::Ref(first) = values(edge)[7] else {
+                    panic!("{edge:?}");
+                };
+                let coedge = &records[usize::try_from(first).expect("the edge names a use")];
+                assert_eq!(name(coedge), "coedge");
+                assert_eq!(values(coedge)[6], Token::Ref(place.try_into().unwrap()));
+                count += 1;
+            }
+            assert!(count > 0, "the part has edges");
+        }
+    }
+
     // Fusion 2707.1.38 opened a planetary sprocket whose edges and history end had this form, and refused it without them
     #[test]
     fn fixed_solid_keeps_the_record_forms_that_fusion_opens() {
@@ -788,6 +810,7 @@ mod tests {
         let pipe = cylinder(10., 30., options).unwrap().cut(&bore).unwrap();
         let out = write_fusion_fixed("pipe", &pipe, Placement::STILL).unwrap();
         assert_history_end_is_joined(&out);
+        assert_edges_name_a_use(&out);
         for ending in [".smb", ".smbh"] {
             let curves: Vec<_> = body_records(&out, ending)
                 .into_iter()

@@ -661,7 +661,7 @@ mod tests {
     use super::super::{
         formula::Kind,
         recipe::{Along, Part, Rule, Sketch},
-        structure::kernel::{Entity, Token, name},
+        structure::kernel::{Entity, Token, name, values},
     };
     use super::*;
 
@@ -689,9 +689,14 @@ mod tests {
 
     /// Stores the first straight edge as a spline between the same ends, the way the format library does
     fn bend_first_edge(stream: &mut Stream) -> Result<()> {
-        let is_straight = |e: &&mut Entity| name(e) == "straight-curve";
-        let edge = stream.entities.iter_mut().find(is_straight);
-        let edge = edge.ok_or_eyre("no straight edge")?;
+        let edge = stream.entities.iter().find(|e| name(e) == "edge");
+        let [.., Token::Real(end), _, Token::Ref(line), _, _] =
+            edge.ok_or_eyre("no edge")?.as_slice()
+        else {
+            bail!("another edge: {edge:?}");
+        };
+        let (end, line) = (*end, usize::try_from(*line)?);
+        let edge = &mut stream.entities[line];
         let [
             _,
             _,
@@ -705,7 +710,7 @@ mod tests {
         else {
             bail!("another straight edge: {edge:?}");
         };
-        let to = [0, 1, 2].map(|i| from[i] + way[i]);
+        let to = [0, 1, 2].map(|i| from[i] + end * way[i]);
         let mut curve = vec![
             Token::Base("intcurve".into()),
             Token::Name("curve".into()),
@@ -719,7 +724,7 @@ mod tests {
             Token::Int(2),
             Token::Real(0.0),
             Token::Int(1),
-            Token::Real(1.0),
+            Token::Real(end),
             Token::Int(1),
         ];
         curve.extend(from.iter().chain(&to).map(|&at| Token::Real(at)));
@@ -757,6 +762,13 @@ mod tests {
             let finished = [".smb", ".smbh"].map(|ending| read(&package, ending));
             for (entities, is_bent) in finished.iter().zip([!is_bent_first, true]) {
                 let entities = entities.as_ref().map_err(|e| eyre::eyre!("{e:#}"))?;
+                let edges = entities.iter().filter(|e| name(e) == "edge");
+                let uses: Vec<_> = edges.map(|e| values(e)[7].clone()).collect();
+                assert!(uses.len() >= 12, "a slab has twelve edges");
+                assert!(
+                    uses.iter().all(|u| matches!(u, Token::Ref(0..))),
+                    "{uses:?}"
+                );
                 let curves = entities
                     .iter()
                     .filter(|e| name(e).ends_with("intcurve-curve"));
