@@ -223,7 +223,7 @@ theorem count_domain (whole fraction lo hi value : Int) :
     exact ⟨fun e => ⟨h.1, h.2.1, h.2.2, Option.some.inj e⟩,
       fun e => congrArg some e.2.2.2⟩
   · rename_i h
-    exact ⟨fun e => by cases e, fun e => False.elim (h ⟨e.1, e.2.1, e.2.2.1⟩)⟩
+    exact ⟨fun e => (by cases e), fun e => False.elim (h ⟨e.1, e.2.1, e.2.2.1⟩)⟩
 
 /-! Exact fixed point units. Compare in trillionths of one tick to avoid rounding the allowance. -/
 def slack (largest floor : Nat) := max (floor * 1000000000000) largest

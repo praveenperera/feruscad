@@ -88,10 +88,21 @@ impl Formula {
     }
 }
 
+struct Binding {
+    choice: Key,
+}
+
 struct Parameters {
     formulas: [(Key, Formula); 3],
+    bindings: BTreeMap<Key, Binding>,
 }
 impl Parameters {
+    fn new(formulas: [(Key, Formula); 3]) -> Self {
+        Self {
+            formulas,
+            bindings: BTreeMap([None; 3], PhantomData),
+        }
+    }
     fn value(&self, _: &Key) -> Result<(), ()> {
         Ok(())
     }
@@ -118,22 +129,20 @@ fn cycles() {
 #[kani::unwind(5)]
 fn closure() {
     let (ab, ac, bc): (bool, bool, bool) = kani::any();
-    let p = Parameters {
-        formulas: [
-            (
-                2,
-                Formula(FormulaExpr, usize::from(ac) | usize::from(bc) << 1),
-            ),
-            (1, Formula(FormulaExpr, usize::from(ab))),
-            (0, Formula(FormulaExpr, 0)),
-        ],
-    };
+    let p = Parameters::new([
+        (
+            2,
+            Formula(FormulaExpr, usize::from(ac) | usize::from(bc) << 1),
+        ),
+        (1, Formula(FormulaExpr, usize::from(ab))),
+        (0, Formula(FormulaExpr, 0)),
+    ]);
     let wanted = 1 | usize::from(ab) << 1 | usize::from(ac || (ab && bc)) << 2;
     assert!(p.driven_by(&0).0 == wanted, "missed dependency");
 }
 
 mod assembly {
-    use super::{BTreeSet, Formula, FormulaExpr, Key, ModelError, Parameters, formula_error};
+    use super::{formula_error, BTreeSet, Formula, FormulaExpr, Key, ModelError, Parameters};
 
     include!(concat!(env!("OUT_DIR"), "/assembly.rs"));
 
@@ -348,13 +357,11 @@ mod assembly {
     fn downstream() {
         let (size, tool, gap, limit): (bool, bool, bool, bool) = kani::any();
         let direct = |b: bool| usize::from(b) << 2;
-        let parameters = Parameters {
-            formulas: [
-                (2, Formula(FormulaExpr, 2)),
-                (1, Formula(FormulaExpr, 1)),
-                (0, Formula(FormulaExpr, 0)),
-            ],
-        };
+        let parameters = Parameters::new([
+            (2, Formula(FormulaExpr, 2)),
+            (1, Formula(FormulaExpr, 1)),
+            (0, Formula(FormulaExpr, 0)),
+        ]);
         let part = Part {
             name: 3,
             first: Step {
