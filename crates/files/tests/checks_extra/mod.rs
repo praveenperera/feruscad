@@ -203,8 +203,11 @@ pub fn nozzle(test: NozzleTest) -> AssemblyCheck {
     }
 }
 
+/// A size with another value
+type Edit = (&'static str, f64);
+
 /// Every check by name, with an edit that breaks it and an edit that keeps it
-pub fn checks() -> Vec<(&'static str, AssemblyCheck, [(&'static str, f64); 2])> {
+pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
     let pair = |a, b| [key(a), key(b)];
     let along = |axis| Travel::Along(way(axis));
     let high = SolidMeasure::High(SolidTerm::Part(key("lid")), BoxAxis::Z);
