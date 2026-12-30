@@ -716,7 +716,6 @@ fn replay_fcad(path: &str, changes: Edits<'_>, retained: &[&str]) {
         if retained.is_empty() {
             assert_geometry(built, &fresh);
         } else {
-            // The phone stand explicitly omits the arm placement.
             assert_eq!(built.parts().len(), retained.len());
             for &name in retained {
                 let part = fresh
@@ -790,6 +789,7 @@ fn wave_2c_corpus() {
         ("models/ladder/scalloped-knob.fcad", "grooves", 6.),
         ("models/ladder/wall-plate.fcad", "apart", 80.),
         ("site/demos/drawer-organizer/model.fcad", "cols", 4.),
+        ("site/demos/phone-stand/model.fcad", "width", 84.),
     ] {
         replay_fcad(path, &[(input, value)], &[]);
     }
@@ -797,11 +797,7 @@ fn wave_2c_corpus() {
 
 #[cfg_attr(test, test)]
 fn partial_corpus() {
-    replay_fcad(
-        "site/demos/phone-stand/model.fcad",
-        &[("width", 84.)],
-        &["base", "arm"],
-    );
+    replay_fcad("models/ladder/screw-jar.fcad", &[("turns", 2.0)], &["jar"]);
 }
 
 fn sdk_design(parts: Vec<Part>) -> Design {
