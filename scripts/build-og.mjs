@@ -1,5 +1,7 @@
-// Writes the 1200×630 social previews in site/og/. Needs playwright-core:
-//   node scripts/build-og.mjs [card name ...]
+// Writes the 1200×630 social previews in site/og/ and updates scripts/og-hashes.json.
+// Pinned renderer: Playwright chromium_headless_shell-1255 (Chrome for Testing 159.0.8154.6).
+//   node scripts/build-og.mjs [--allow-browser-mismatch] [card name ...]
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -10,6 +12,9 @@ const { chromium } = createRequire(import.meta.url)("playwright-core");
 
 const SITE = resolve(fileURLToPath(new URL("../site", import.meta.url)));
 const OUT = join(SITE, "og");
+const HASHES = resolve(fileURLToPath(new URL("./og-hashes.json", import.meta.url)));
+const PINNED_PLAYWRIGHT_DIR = "chromium_headless_shell-1255";
+const PINNED_BROWSER_VERSION = "159.0.8154.6";
 const ORIGIN = "http://og.invalid";
 const TYPES = { ".svg": "image/svg+xml", ".webp": "image/webp", ".woff2": "font/woff2" };
 
@@ -210,19 +215,28 @@ async function paint() {
 
 function findChromium() {
   if (process.env.CHROMIUM) return process.env.CHROMIUM;
-  if (existsSync(chromium.executablePath())) return chromium.executablePath();
   const cache = join(homedir(), ".cache", "ms-playwright");
+  const pinned = join(cache, PINNED_PLAYWRIGHT_DIR, "chrome-headless-shell-linux64/chrome-headless-shell");
+  if (existsSync(pinned)) return pinned;
+  if (existsSync(chromium.executablePath())) return chromium.executablePath();
   return readdirSync(cache).filter((name) => name.startsWith("chromium")).sort().reverse()
     .flatMap((name) => ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux64/chrome"].map((path) => join(cache, name, path)))
     .find(existsSync);
 }
 
-const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(CARDS);
+const rawArgs = process.argv.slice(2);
+const allowMismatch = rawArgs.includes("--allow-browser-mismatch");
+const selected = rawArgs.filter((arg) => arg !== "--allow-browser-mismatch");
+const names = selected.length > 0 ? selected : Object.keys(CARDS);
 for (const name of names) if (!Object.hasOwn(CARDS, name)) throw new Error(`no card named ${name}, use one of ${Object.keys(CARDS).join(", ")}`);
 
 mkdirSync(OUT, { recursive: true });
 const browser = await chromium.launch({ executablePath: findChromium(), args: ["--disable-gpu"] });
 try {
+  const version = browser.version();
+  if (!allowMismatch && version !== PINNED_BROWSER_VERSION) {
+    throw new Error(`expected Chromium ${PINNED_BROWSER_VERSION} (${PINNED_PLAYWRIGHT_DIR}), got ${version}; pass --allow-browser-mismatch to override`);
+  }
   const page = await browser.newPage({ viewport: { width: 1200, height: 630 } });
   await page.route("**/*", (request) => {
     const { pathname } = new URL(request.request().url());
@@ -230,13 +244,18 @@ try {
     if (pathname.startsWith("/card/")) return request.fulfill({ contentType: "text/html", body: cardHtml(card) });
     return request.fulfill({ contentType: TYPES[extname(pathname)], body: readFileSync(join(SITE, pathname)) });
   });
+  const hashes = existsSync(HASHES) ? JSON.parse(readFileSync(HASHES, "utf8")) : { browser: version, files: {} };
+  hashes.browser = version;
   for (const name of names) {
     await page.goto(`${ORIGIN}/card/${name}`);
     await page.evaluate(paint);
     const png = await page.screenshot();
     writeFileSync(join(OUT, `${name}.png`), png);
+    hashes.files[`${name}.png`] = createHash("sha256").update(png).digest("hex");
     console.log(`${name}.png ${(png.length / 1024).toFixed(0)} KB`);
   }
+  const ordered = Object.fromEntries(Object.keys(CARDS).sort().map((name) => [`${name}.png`, hashes.files[`${name}.png`]]));
+  writeFileSync(HASHES, `${JSON.stringify({ browser: hashes.browser, files: ordered }, null, 2)}\n`);
 } finally {
   await browser.close();
 }
