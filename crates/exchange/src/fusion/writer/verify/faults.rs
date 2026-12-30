@@ -394,3 +394,248 @@ fn a_decoder_that_sees_a_reversed_extrusion_is_heard() -> Result<()> {
     assert_eq!(count, 2);
     Ok(())
 }
+
+/// What differs between two designs whose sizes and solids are all the same
+#[derive(Clone, Copy, PartialEq)]
+enum Choice {
+    /// The hole stands on the first sketch, and the pocket uses the first ring
+    First,
+    /// The hole stands on the other sketch, which has a point at the same place
+    OtherBore,
+    /// The pocket uses the other sketch, which has a circle at the same place
+    OtherRing,
+    /// The hole and the pocket change the other of two equal bodies
+    OtherBody,
+}
+
+/// A plate with a hole and a pocket. A second plate and a second sketch of each kind are the same as
+/// the first ones, but have sizes of their own
+fn doubled(choice: Choice) -> Result<Recipe> {
+    let mut recipe = Recipe::default();
+    let mut bodies = Vec::new();
+    for name in ["left", "right"] {
+        let mut size = |what: &str, mm| {
+            let size = Formula::amount(mm, Kind::Length)?;
+            recipe.add_size(&format!("{name}_{what}"), size)
+        };
+        let (wide, high) = (size("wide", 40.)?, size("high", 6.)?);
+        let mut base = Sketch::default();
+        let ends = [[0., 0.], [40., 0.], [40., 40.], [0., 40.]].map(|[x, y]| base.point(x, y));
+        let [a, b, _, d] = ends;
+        let [ab, bc, cd, da] = base.polygon(ends);
+        base.rules([
+            Rule::Coincident(Part::Origin, Part::Point(a)),
+            Rule::Horizontal(ab),
+            Rule::Vertical(bc),
+            Rule::Horizontal(cd),
+            Rule::Vertical(da),
+            Rule::Distance(Part::Point(a), Part::Point(b), Along::Shortest, wide),
+            Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, wide),
+        ]);
+        let base = recipe.sketch(base)?;
+        bodies.push(recipe.extrude(base, None, high)?);
+    }
+    let (mut bores, mut rings) = (Vec::new(), Vec::new());
+    for name in ["first", "other"] {
+        let mut size = |what: &str, mm| {
+            let size = Formula::amount(mm, Kind::Length)?;
+            recipe.add_size(&format!("{name}_{what}"), size)
+        };
+        let sizes = [
+            ("bore_x", 10.),
+            ("bore_y", 12.),
+            ("ring_x", 25.),
+            ("ring_y", 28.),
+        ];
+        let sizes: Vec<_> = sizes
+            .into_iter()
+            .map(|(what, mm)| size(what, mm))
+            .collect::<Result<_>>()?;
+        let radius = size("ring_r", 5.)?;
+        let mut placed = |at: [f64; 2], [x, y]: [usize; 2], is_ring: bool| {
+            let mut sketch = Sketch::default();
+            let p = sketch.point(at[0], at[1]);
+            sketch.rules([
+                Rule::Distance(Part::Origin, Part::Point(p), Along::X, sizes[x]),
+                Rule::Distance(Part::Origin, Part::Point(p), Along::Y, sizes[y]),
+            ]);
+            if is_ring {
+                let ring = sketch.curve(Curve::Circle {
+                    center: p,
+                    radius: recipe.length(radius)?,
+                });
+                sketch.rules([Rule::Radius(ring, radius)]);
+            }
+            Ok::<_, eyre::Report>((recipe.sketch(sketch)?, p))
+        };
+        bores.push(placed([10., 12.], [0, 1], false)?);
+        rings.push(placed([25., 28.], [2, 3], true)?.0);
+    }
+    let diameter = recipe.add_size("diameter", Formula::amount(4., Kind::Length)?)?;
+    let depth = recipe.add_size("depth", Formula::amount(6., Kind::Length)?)?;
+    let body = bodies[usize::from(choice == Choice::OtherBody)];
+    let (bore, center) = bores[usize::from(choice == Choice::OtherBore)];
+    recipe.hole(body, bore, center, diameter)?;
+    let ring = rings[usize::from(choice == Choice::OtherRing)];
+    recipe.pocket(body, ring, None, depth, None)?;
+    Ok(recipe)
+}
+
+/// Writes one choice, and reads it as another one: by the records alone, and by the decoder alone
+fn read_as(written: Choice, wanted: Choice) -> Result<[Result<()>; 2]> {
+    let own = doubled(written)?;
+    let file = encode(&own, &states(&own, Tolerance::STANDARD)?)?;
+    let options = super::fusion::archive::options();
+    let read = F3dCodec.decode(&mut Cursor::new(&file.bytes), &options)?;
+    let package = Package::read(&file.bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    let wanted = doubled(wanted)?;
+    super::sizes(&wanted, &segment)?;
+    let targets = super::timeline(&own, &segment)?;
+    Ok([
+        super::timeline(&wanted, &segment).map(drop),
+        readback::features(&wanted, read.ir(), targets),
+    ])
+}
+
+#[test]
+fn a_hole_and_a_pocket_use_their_own_equal_inputs() -> Result<()> {
+    for (choice, records, decoded) in [
+        (
+            Choice::OtherBore,
+            "wrong point of a hole",
+            "decoded position of a hole changed",
+        ),
+        (
+            Choice::OtherRing,
+            "a profile lies in another sketch",
+            "decoded profile changed",
+        ),
+        (
+            Choice::OtherBody,
+            "the item changes another body",
+            "decoded target of a hole changed",
+        ),
+    ] {
+        for (written, wanted) in [(choice, Choice::First), (Choice::First, choice)] {
+            for (found, message) in read_as(written, wanted)?
+                .into_iter()
+                .zip([records, decoded])
+            {
+                let error = format!("{:#}", found.unwrap_err());
+                assert!(error.contains(message), "{error}");
+            }
+        }
+        for found in read_as(choice, choice)? {
+            found?;
+        }
+    }
+    Ok(())
+}
+
+/// The record that a hole names at some place, as it is found by a reader of its parts
+fn hole_of(segment: &Segment) -> Result<item::HoleParts> {
+    item::hole_parts(segment.only(item::HOLE.guid())?)
+}
+
+fn set_place(segment: &mut Segment, id: u64, at: usize) -> Result<()> {
+    segment.get_mut(id)?.body[at..at + 8].copy_from_slice(&2.5_f64.to_le_bytes());
+    Ok(())
+}
+
+#[test]
+fn a_hole_cannot_state_another_place() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    let hole = hole_of(&segment)?;
+    let track = segment.only(item::POINT_TRACK.guid())?.id;
+    for (record, at) in [(hole.point, 31), (hole.point, 39), (track, 10), (track, 18)] {
+        let mut segment = segment.clone();
+        set_place(&mut segment, record, at)?;
+        rejected(&recipe, &segment, "wrong place of a hole");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hole_cannot_name_another_point() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    let names = segment.all_of(item::SKETCH_POINT.guid());
+    let names: Vec<_> = names.into_iter().map(|record| record.id).collect();
+    // one for what holds it, one for what was picked, and one for where that was
+    assert_eq!(names.len(), 3);
+    for name in names {
+        for at in [10, 18] {
+            let mut segment = segment.clone();
+            segment.get_mut(name)?.body[at] ^= 1;
+            rejected(&recipe, &segment, "wrong point of a hole");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hole_cannot_follow_the_plane_of_another_sketch() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    // the plane of the sketch of the pocket, which is at the same place
+    let other = segment.all_of(super::SKETCH)[2];
+    let other = super::super::structure::design::sketch(&segment, other)?.container;
+    let carrier = hole_of(&segment)?.carrier;
+    let next = |id, at| -> Result<u64> {
+        let named = Reader::at(&segment.get(id)?.body, at).reference()?;
+        named.ok_or_eyre("it names nothing")
+    };
+    let whole = next(next(carrier, item::CARRIER_INPUT)?, 10)?;
+    let mut moved = segment.clone();
+    moved.get_mut(whole)?.body[10..18].copy_from_slice(&other.to_le_bytes());
+    rejected(&recipe, &moved, "wrong carrier of a hole");
+
+    let mut down = segment.clone();
+    let along = &mut down.get_mut(carrier)?.body[54..62];
+    assert_eq!(*along, 1_f64.to_le_bytes());
+    along.copy_from_slice(&(-1_f64).to_le_bytes());
+    rejected(&recipe, &down, "wrong direction of a hole");
+    Ok(())
+}
+
+#[test]
+fn a_hole_cannot_have_another_tip_or_extent() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    let hole = hole_of(&segment)?;
+    let mut swapped = segment.clone();
+    let scope = swapped.only(item::HOLE.guid())?.id;
+    redirect(&mut swapped, scope, 182, 210)?;
+    rejected(&recipe, &swapped, "expected TipAngle, got HoleDiameter");
+
+    let scope = segment.get(scope)?;
+    let link = |at| Reader::at(&scope.body, at).reference();
+    assert_eq!(
+        [link(182)?, link(210)?],
+        [Some(hole.diameter), Some(hole.tip)]
+    );
+    // the first of the switches says that it has no thread
+    let at = 9 + 1 + 4 + 4 + 39 + 4 + 23 + 8 + 4;
+    let mut tapped = segment.clone();
+    tapped.get_mut(scope.id)?.body[at] = 0;
+    rejected(&recipe, &tapped, "is no plain hole up through everything");
+    Ok(())
+}
+
+#[test]
+fn a_pocket_cannot_use_another_loop() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    let curves = segment.all_of(item::CURVES.guid());
+    let own = curves.iter().max_by_key(|own| own.id);
+    let own = own.ok_or_eyre("no loop")?;
+    let (own, end) = (own.id, own.paired.ok_or_eyre("no second header")?);
+    for (at, message) in [
+        // the number of a curve, and the word that says that the region has no holes
+        (10 + 11 + 4 + 4 + 4 + 4, "a profile has another loop"),
+        (10 + 11 + 4, "says no curves around region"),
+        (end - 5, "holes or another end"),
+    ] {
+        let mut segment = segment.clone();
+        segment.get_mut(own)?.body[at] ^= 2;
+        rejected(&recipe, &segment, message);
+    }
+    Ok(())
+}

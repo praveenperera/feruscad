@@ -692,16 +692,10 @@ pub struct HoleParts {
 /// The name of the value that a hole through everything keeps in case a person gives it a depth
 const SPARE_DEPTH: &str = "SavedHoleDepthInNonDistanceExtentsCase";
 
-/// The scope of a plain hole at a point of a sketch through everything
-pub fn hole(
-    shared: &Shared,
-    of: HoleParts,
-    refs: &[u64],
-    tail: &Tail,
-    beside: Beside,
-) -> Result<Draft> {
-    let mut draft = Draft::default();
-    let out = &mut draft.values;
+/// What a plain hole at a point of a sketch through everything says before the end of its scope
+fn hole_words(of: HoleParts) -> Result<Writer> {
+    let mut words = Writer::default();
+    let out = &mut words;
     out.zeros(9)
         .u8(1)
         .u32(1)
@@ -725,8 +719,61 @@ pub fn hole(
         .zeros(20)
         .u32(1)
         .reference(of.body);
+    Ok(words)
+}
+
+/// The scope of a plain hole at a point of a sketch through everything
+pub fn hole(
+    shared: &Shared,
+    of: HoleParts,
+    refs: &[u64],
+    tail: &Tail,
+    beside: Beside,
+) -> Result<Draft> {
+    let mut draft = Draft {
+        values: hole_words(of)?,
+        ..Draft::default()
+    };
     scope_end(&mut draft, shared, refs, tail, beside)?;
     Ok(draft)
+}
+
+/// Reads which records a hole names, and refuses one that is not a plain hole through everything
+pub fn hole_parts(hole: &Record) -> Result<HoleParts> {
+    let link = |r: &mut Reader<'_>| r.reference()?.ok_or_eyre("a hole lacks an input");
+    let mut r = Reader::new(&hole.body);
+    r.take(9 + 1 + 4)?;
+    r.ascii()?;
+    r.ascii()?;
+    r.take(8 + 4 + 4 + 4 + 16 + 4 + 1 + 4 + 4)?;
+    let track = link(&mut r)?;
+    let identity = r.u64()?;
+    r.take(4 + 4)?;
+    let (point, carrier) = (link(&mut r)?, link(&mut r)?);
+    r.take(1)?;
+    let (diameter, settings) = (link(&mut r)?, link(&mut r)?);
+    r.take(6)?;
+    let tip = link(&mut r)?;
+    r.take(4)?;
+    let through = link(&mut r)?;
+    r.take(20 + 4)?;
+    let parts = HoleParts {
+        track,
+        identity,
+        point,
+        carrier,
+        diameter,
+        tip,
+        settings,
+        through,
+        body: link(&mut r)?,
+    };
+    ensure!(
+        hole.body.starts_with(&hole_words(parts)?.0),
+        "item {} is no plain hole up through everything",
+        hole.id
+    );
+    Ok(parts)
 }
 
 /// The scope of a fillet with one set of edges
@@ -1076,6 +1123,33 @@ pub fn curves(selection: u64, around: &[u64]) -> Result<Draft> {
     Ok(draft)
 }
 
+/// Reads the numbers of the curves around a region, which has no holes
+pub fn curves_around(region: &Record, curves: &Record) -> Result<Vec<u64>> {
+    let mut r = Reader::at(&curves.body, 10);
+    let of = r.reference()?;
+    ensure!(
+        of == Some(region.id) && [r.u32()?, r.u32()?] == [1, 1],
+        "record {} says no curves around region {}",
+        curves.id,
+        region.id
+    );
+    let count = r.count(4 + 8 + 12 + 4 + 4 + 8)?;
+    let mut around = Vec::with_capacity(count);
+    for _ in 0..count {
+        ensure!(r.u32()? == 3, "a region has something else than a curve");
+        around.push(r.u64()?);
+        let rest = [r.take(12)?, r.take(4)?, r.take(4)?, r.take(8)?].concat();
+        let mut wanted = Writer::default();
+        wanted.zeros(12).u32(1).u32(1).zeros(8);
+        ensure!(rest == wanted.0, "a region uses a curve in another way");
+    }
+    ensure!(
+        r.take(5)? == [1, 0, 0, 0, 0],
+        "a region has holes or another end"
+    );
+    Ok(around)
+}
+
 /// The place of a point of a sketch or its plane, as an input
 pub fn place(shared: &Shared, names: u64, track: u64, beside: Beside) -> Result<Draft> {
     let mut draft = Draft::start();
@@ -1290,6 +1364,24 @@ impl Carried {
     }
 }
 
+/// Where a carrier names its input
+pub const CARRIER_INPUT: usize = 10 + 4 + 6 * 8 + 16 + 4 + 1 + 3 * 8 + 4;
+
+/// What the carrier of a direction by the plane of a sketch says before it names that
+pub fn plane_carrier() -> Writer {
+    carrier_words([0.0; 3], Carried::Plane)
+}
+
+fn carrier_words(at: [f64; 3], carried: Carried) -> Writer {
+    let mut words = Draft::start().values;
+    words.u32(8);
+    for value in at.into_iter().chain([0.0, 0.0, 1.0]) {
+        words.f64(value);
+    }
+    words.zeros(16).u32(carried.word()).u8(0);
+    words
+}
+
 fn carrier(
     shared: &Shared,
     at: [f64; 3],
@@ -1297,13 +1389,10 @@ fn carrier(
     [input, wrapper]: [u64; 2],
     beside: Beside,
 ) -> Draft {
-    let mut draft = Draft::start();
-    let out = &mut draft.values;
-    out.u32(8);
-    for value in at.into_iter().chain([0.0, 0.0, 1.0]) {
-        out.f64(value);
-    }
-    out.zeros(16).u32(carried.word()).u8(0);
+    let mut draft = Draft {
+        values: carrier_words(at, carried),
+        ..Draft::default()
+    };
     reference_end(&mut draft, shared, input, wrapper, beside);
     draft
 }

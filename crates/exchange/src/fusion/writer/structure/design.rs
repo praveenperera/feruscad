@@ -46,7 +46,8 @@ const LOCAL: usize = 24;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sketch {
     scope: u64,
-    container: u64,
+    /// The record that holds what is drawn, by which other items name it
+    pub container: u64,
     /// Its points
     pub points: Vec<Point>,
     /// Its curves in the order in which they were drawn
@@ -324,6 +325,72 @@ fn maker(segment: &Segment, identities: &Identities, body: &Record) -> Result<u6
     made_by.ok_or_eyre(format!("no item has the number {identity}"))
 }
 
+/// Reads the sketch of an item of the timeline
+pub fn sketch(segment: &Segment, scope: &Record) -> Result<Sketch> {
+    let containers = segment.all_of(CONTAINER).into_iter();
+    let containers: Vec<_> = containers.filter(|c| scope.names(c.id)).collect();
+    let [container] = containers.as_slice() else {
+        bail!("sketch {} has {} containers", scope.id, containers.len());
+    };
+    let inside = |guid| {
+        let all = segment.all_of(guid).into_iter();
+        all.filter(|record| {
+            let end = record.body.len().checked_sub(11);
+            let owner = end.map(|at| Reader::at(&record.body, at).reference());
+            matches!(owner, Some(Ok(Some(id))) if id == container.id)
+        })
+    };
+    // the sketch frame has its own origin, even when a hole is drawn there
+    let points = inside(POINT)
+        .filter(|record| record.body.get(162) == Some(&1))
+        .map(|record| {
+            // the place stands after the tag, a reference and eight more bytes
+            let mut r = Reader::at(&record.body, 130);
+            Ok(Point {
+                record: record.id,
+                tag: property(record, "pt_tag")?,
+                at: [r.f64()?, r.f64()?],
+            })
+        });
+    let points = points.collect::<Result<Vec<_>>>()?;
+    let point = |r: &mut Reader<'_>| {
+        let id = r.reference()?.ok_or_eyre("a curve lacks a point")?;
+        let found = points.iter().find(|point| point.record == id);
+        found.copied().ok_or_eyre("a curve lacks a point")
+    };
+    let mut curves = Vec::new();
+    for (guid, is_line) in [(LINE, true), (CIRCLE, false)] {
+        for record in inside(guid) {
+            // the points stand after the geometry, the end before the start
+            let mut r = Reader::at(&record.body, 270);
+            let form = if is_line {
+                let end = point(&mut r)?;
+                Form::Line([point(&mut r)?, end])
+            } else {
+                let center = point(&mut r)?;
+                match r.reference() {
+                    Ok(Some(_)) => {
+                        let mut r = Reader::at(&record.body, 281);
+                        let end = point(&mut r)?;
+                        Form::Arc([point(&mut r)?, end])
+                    }
+                    // a circle has other values here
+                    _ => Form::Circle(center),
+                }
+            };
+            let id = property(record, "crv_primary_id")?;
+            curves.push(Drawn { id, form });
+        }
+    }
+    curves.sort_by_key(|curve| curve.id);
+    Ok(Sketch {
+        scope: scope.id,
+        container: container.id,
+        points,
+        curves,
+    })
+}
+
 /// The extrusion that made the only body in a group of inputs
 pub fn grouped_body(segment: &Segment, group: u64) -> Result<u64> {
     let group = segment.get(group)?;
@@ -549,75 +616,10 @@ impl Design {
         for id in items {
             let scope = self.segment.get(id)?;
             if self.segment.type_of(scope).guid == SKETCH {
-                sketches.push(self.sketch(scope)?);
+                sketches.push(sketch(&self.segment, scope)?);
             }
         }
         Ok(sketches)
-    }
-
-    fn sketch(&self, scope: &Record) -> Result<Sketch> {
-        let containers = self.segment.all_of(CONTAINER).into_iter();
-        let containers: Vec<_> = containers.filter(|c| scope.names(c.id)).collect();
-        let [container] = containers.as_slice() else {
-            bail!("sketch {} has {} containers", scope.id, containers.len());
-        };
-        let inside = |guid| {
-            let all = self.segment.all_of(guid).into_iter();
-            all.filter(|record| {
-                let end = record.body.len().checked_sub(11);
-                let owner = end.map(|at| Reader::at(&record.body, at).reference());
-                matches!(owner, Some(Ok(Some(id))) if id == container.id)
-            })
-        };
-        // the sketch frame has its own origin, even when a hole is drawn there
-        let points = inside(POINT)
-            .filter(|record| record.body.get(162) == Some(&1))
-            .map(|record| {
-                // the place stands after the tag, a reference and eight more bytes
-                let mut r = Reader::at(&record.body, 130);
-                Ok(Point {
-                    record: record.id,
-                    tag: property(record, "pt_tag")?,
-                    at: [r.f64()?, r.f64()?],
-                })
-            });
-        let points = points.collect::<Result<Vec<_>>>()?;
-        let point = |r: &mut Reader<'_>| {
-            let id = r.reference()?.ok_or_eyre("a curve lacks a point")?;
-            let found = points.iter().find(|point| point.record == id);
-            found.copied().ok_or_eyre("a curve lacks a point")
-        };
-        let mut curves = Vec::new();
-        for (guid, is_line) in [(LINE, true), (CIRCLE, false)] {
-            for record in inside(guid) {
-                // the points stand after the geometry, the end before the start
-                let mut r = Reader::at(&record.body, 270);
-                let form = if is_line {
-                    let end = point(&mut r)?;
-                    Form::Line([point(&mut r)?, end])
-                } else {
-                    let center = point(&mut r)?;
-                    match r.reference() {
-                        Ok(Some(_)) => {
-                            let mut r = Reader::at(&record.body, 281);
-                            let end = point(&mut r)?;
-                            Form::Arc([point(&mut r)?, end])
-                        }
-                        // a circle has other values here
-                        _ => Form::Circle(center),
-                    }
-                };
-                let id = property(record, "crv_primary_id")?;
-                curves.push(Drawn { id, form });
-            }
-        }
-        curves.sort_by_key(|curve| curve.id);
-        Ok(Sketch {
-            scope: scope.id,
-            container: container.id,
-            points,
-            curves,
-        })
     }
 
     fn reserve<const N: usize>(&mut self) -> [u64; N] {

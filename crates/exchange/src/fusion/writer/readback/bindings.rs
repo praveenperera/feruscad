@@ -1,19 +1,20 @@
 //! Follow the links in the saved Design segment. A decoder may reconstruct a
 //! feature from parameter roles even when the feature names the wrong owner
 
-use super::super::write::joining;
 use super::super::{
+    build::pocket_loop,
     formula::Kind,
-    recipe::{BodyId, Recipe, Rule, SizeId, SketchId, Stated, Step},
+    recipe::{BodyId, PointId, Recipe, Rule, SizeId, SketchId, Stated, Step},
     structure::{
         bytes::Reader,
-        design::{CONTAINER, entry_body, grouped_body},
-        item,
-        measure::SPECK,
+        design::{self, CONTAINER, entry_body, grouped_body},
+        item::{self, Draft, Kind as Form},
+        measure::{CM, SPECK, is_same_place},
         parameter::Parameter,
         plane,
         segment::{Record, Segment},
     },
+    write::{TIP, curves_in_file, joining, point_in_file, tip_in_file},
 };
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Boolean;
@@ -23,8 +24,14 @@ use std::collections::BTreeMap;
 /// Each local parameter belongs to one dimension, even for a shared driving size
 pub(crate) type Dimensions = BTreeMap<String, (SketchId, Rule)>;
 
-/// The step in the file that made each body
-pub(crate) type Makers = BTreeMap<BodyId, u64>;
+/// The items of the file up to a step
+#[derive(Debug, Default)]
+pub(crate) struct Earlier {
+    /// The one that made each body
+    pub(crate) makers: BTreeMap<BodyId, u64>,
+    /// The one of each sketch
+    pub(crate) sketches: BTreeMap<SketchId, u64>,
+}
 
 fn link(reader: &mut Reader<'_>) -> Result<u64> {
     reader
@@ -36,11 +43,20 @@ fn at(record: &Record, offset: usize) -> Result<u64> {
     link(&mut Reader::at(&record.body, offset))
 }
 
+fn is_at(r: &mut Reader<'_>, wanted: [f64; 3]) -> Result<()> {
+    let found = [r.f64()?, r.f64()?, r.f64()?];
+    ensure!(
+        is_same_place(&found, &wanted),
+        "wrong place of a hole: {found:?}"
+    );
+    Ok(())
+}
+
 struct Scope<'a> {
     recipe: &'a Recipe,
     segment: &'a Segment,
     feature: &'a Record,
-    makers: &'a Makers,
+    earlier: &'a Earlier,
 }
 
 impl<'a> Scope<'a> {
@@ -108,8 +124,160 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
+    /// The item that made a body
+    fn maker(&self, body: BodyId) -> Result<u64> {
+        let own = self.earlier.makers.get(&body).copied();
+        own.ok_or_eyre("no step made a body")
+    }
+
+    /// A sketch as the file has it
+    fn drawn(&self, sketch: SketchId) -> Result<design::Sketch> {
+        let scope = self.earlier.sketches.get(&sketch);
+        let scope = scope.ok_or_eyre("a step uses a sketch that comes later")?;
+        design::sketch(self.segment, self.segment.get(*scope)?)
+    }
+
+    /// Checks a group with the body that a step changes
+    fn changes(&self, group: u64, body: BodyId) -> Result<()> {
+        ensure!(
+            grouped_body(self.segment, group)? == self.maker(body)?,
+            "the item changes another body"
+        );
+        Ok(())
+    }
+
+    /// Checks a record that has to say the same as one that the writer would put there
+    fn says(&self, id: u64, kind: &Form, wanted: &Draft, what: &str) -> Result<()> {
+        let own = self.record(id, kind.guid())?;
+        ensure!(own.body.starts_with(&wanted.values.0), "wrong {what}");
+        Ok(())
+    }
+
+    /// Checks a group with the region inside all loops of a sketch
+    fn profile(&self, group: u64, sketch: SketchId) -> Result<()> {
+        let group = self.record(group, item::GROUP.guid())?;
+        let mut members = Reader::at(&group.body, 10);
+        ensure!(members.count(11)? == 1, "a profile has several regions");
+        let region = self.record(link(&mut members)?, item::REGION.guid())?;
+        let around = self.record(at(region, 10)?, item::CURVES.guid())?;
+        let mut found = item::curves_around(region, around)?;
+        let drawn = self.drawn(sketch)?;
+        let mut container = Reader::at(&region.body, 10 + 11 + 4);
+        container.utf16()?;
+        ensure!(
+            container.utf16()? == drawn.container.to_string(),
+            "a profile lies in another sketch"
+        );
+        let own = self.recipe.sketch_of(sketch);
+        let mut wanted = curves_in_file(own, &drawn, &pocket_loop(own)?)?;
+        wanted.sort_unstable();
+        found.sort_unstable();
+        ensure!(found == wanted, "a profile has another loop");
+        Ok(())
+    }
+
+    /// A plain hole up through a body at a point of a sketch
+    fn hole(
+        &self,
+        body: BodyId,
+        sketch: SketchId,
+        center: PointId,
+        diameter: SizeId,
+    ) -> Result<()> {
+        let parts = item::hole_parts(self.feature)?;
+        self.driver(parts.diameter, "HoleDiameter", diameter)?;
+        let tip = self.parameter(parts.tip, "TipAngle")?;
+        ensure!(
+            tip.equation == tip_in_file()
+                && tip.unit == Kind::Angle.unit()
+                && (Kind::Angle.of_file(tip.value) - TIP).abs() < SPECK,
+            "wrong tip of a hole: {}",
+            tip.equation
+        );
+        let settings = self.record(parts.settings, item::SETTINGS.guid())?;
+        ensure!(
+            at(settings, 10)? == self.feature.id,
+            "the settings belong to another feature"
+        );
+        self.changes(parts.through, body)?;
+        self.changes(parts.body, body)?;
+
+        let (own, drawn) = (self.recipe.sketch_of(sketch), self.drawn(sketch)?);
+        let tag = point_in_file(own, &drawn, center)?;
+        let name = item::sketch_point(drawn.container, tag);
+        let is_named = |id| self.says(id, &item::SKETCH_POINT, &name, "point of a hole");
+        // the point that it stays on
+        let held = at(self.record(parts.track, item::POINTER.guid())?, 14)?;
+        self.says(
+            parts.track,
+            &item::POINTER,
+            &item::held_pointer(held),
+            "point of a hole",
+        )?;
+        is_named(held)?;
+        // where it starts: the place, what was picked, and where that was
+        let place = self.record(parts.point, item::HOLE_POINT.guid())?;
+        let [x, y] = own.place(center).map(|mm| mm / CM);
+        let spot = [x, y, 0.];
+        let mut r = Reader::new(&place.body);
+        ensure!(
+            r.take(10 + 4 + 17)?.iter().all(|&own| own == 0),
+            "wrong start of a hole"
+        );
+        is_at(&mut r, spot)?;
+        ensure!(
+            r.u32()? == 10,
+            "a hole starts at something else than a point"
+        );
+        r.take(3 * 8 + 4)?;
+        let (picked, track) = self.picked(link(&mut r)?)?;
+        is_named(picked)?;
+        let track = self.record(track, item::POINT_TRACK.guid())?;
+        let mut r = Reader::at(&track.body, 10);
+        is_at(&mut r, spot)?;
+        r.take(1 + 16 * 8)?;
+        let pointer = link(&mut r)?;
+        let again = at(self.record(pointer, item::POINTER.guid())?, 10)?;
+        is_named(again)?;
+        // the direction: the plane of the same sketch, which looks up
+        let carrier = self.record(parts.carrier, item::HOLE_CARRIER.guid())?;
+        let mut r = Reader::at(&carrier.body, item::CARRIER_INPUT);
+        let input = link(&mut r)?;
+        ensure!(
+            carrier.body.starts_with(&item::plane_carrier().0),
+            "wrong direction of a hole"
+        );
+        let (picked, track) = self.picked(input)?;
+        self.says(
+            picked,
+            &item::WHOLE,
+            &item::whole(drawn.container),
+            "carrier of a hole",
+        )?;
+        self.says(
+            track,
+            &item::PLANE_TRACK,
+            &item::plane_track(),
+            "carrier of a hole",
+        )
+    }
+
+    /// The records that name what was picked and where it was
+    fn picked(&self, input: u64) -> Result<(u64, u64)> {
+        let place = self.record(input, item::PLACE.guid())?;
+        let mut r = Reader::at(&place.body, 10);
+        let name = link(&mut r)?;
+        r.take(4)?;
+        r.utf16()?;
+        r.utf16()?;
+        r.take(4 + 4 + 4)?;
+        Ok((name, link(&mut r)?))
+    }
+
     fn extrusion(
         &self,
+        sketch: SketchId,
+        body: Option<BodyId>,
         start: Option<&Stated>,
         depth: SizeId,
         lean: Option<&Stated>,
@@ -144,14 +312,22 @@ impl<'a> Scope<'a> {
         );
         ensure!(reader.reference()?.is_none(), "unexpected second side");
         let taper = link(&mut reader)?;
-        match lean {
-            Some(lean) => self.stated(taper, "TaperAngle", lean, Kind::Angle),
-            None => {
-                let found = self.parameter(taper, "TaperAngle")?;
-                ensure!(found.value == 0., "unexpected taper {}", found.equation);
-                Ok(())
-            }
+        if let Some(lean) = lean {
+            self.stated(taper, "TaperAngle", lean, Kind::Angle)?;
+        } else {
+            let found = self.parameter(taper, "TaperAngle")?;
+            ensure!(found.value == 0., "unexpected taper {}", found.equation);
         }
+        // the region that it uses, and the body that it changes
+        let Some(body) = body else {
+            return Ok(());
+        };
+        reader.take(1 + 4 + 36)?;
+        ensure!(reader.u32()? == 1, "an extrusion of several profiles");
+        self.profile(link(&mut reader)?, sketch)?;
+        reader.take(3 * 4)?;
+        ensure!(reader.u32()? == 1, "an extrusion changes several bodies");
+        self.changes(link(&mut reader)?, body)
     }
 
     /// The turn that an owner holds, which is a full one
@@ -264,11 +440,7 @@ impl<'a> Scope<'a> {
     }
 
     fn combination(&self, op: Boolean, target: BodyId, tool: BodyId) -> Result<()> {
-        let made_by = |body: BodyId| {
-            let own = self.makers.get(&body).copied();
-            own.ok_or_eyre("no step made a body of a combination")
-        };
-        let (target, tool) = (made_by(target)?, made_by(tool)?);
+        let (target, tool) = (self.maker(target)?, self.maker(tool)?);
         let mut reader = Reader::at(&self.feature.body, 10);
         ensure!(
             reader.u32()? == joining(op).word(),
@@ -388,8 +560,11 @@ impl<'a> Scope<'a> {
             Step::Plane { ref level, .. } => self.plane(level),
             Step::Sketch(id) => self.sketch(id, targets),
             Step::Extrude {
-                ref start, height, ..
-            } => self.extrusion(start.as_ref(), height, None, item::NEW_BODY),
+                sketch,
+                ref start,
+                height,
+                ..
+            } => self.extrusion(sketch, None, start.as_ref(), height, None, item::NEW_BODY),
             Step::Revolve { .. } => self.revolution(item::NEW_BODY),
             Step::Turned { op, .. } => self.revolution(joining(op).feature_word()),
             Step::Swept { ref twist, .. } => self.sweep(twist),
@@ -399,6 +574,8 @@ impl<'a> Scope<'a> {
                 ..
             } => self.pattern(count, turn.as_ref()),
             Step::Raised {
+                body,
+                sketch,
                 ref start,
                 depth,
                 ref lean,
@@ -406,15 +583,16 @@ impl<'a> Scope<'a> {
                 ..
             } => {
                 let op = joining(op).feature_word();
-                self.extrusion(start.as_ref(), depth, lean.as_ref(), op)
+                self.extrusion(sketch, Some(body), start.as_ref(), depth, lean.as_ref(), op)
             }
             Step::Move { by, .. } => self.motion(by),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
-            Step::Hole { diameter, .. } => {
-                // the writer emits a simple through drill with no thread or counterbore
-                self.driver(at(self.feature, 182)?, "HoleDiameter", diameter)
-                    .map(drop)
-            }
+            Step::Hole {
+                body,
+                sketch,
+                center,
+                diameter,
+            } => self.hole(body, sketch, center, diameter),
             Step::Fillet { radius, .. } => {
                 let set = self.record(at(self.feature, 14)?, item::FILLET_SET.guid())?;
                 self.driver(at(set, 52)?, "Radius", radius).map(drop)
@@ -433,14 +611,14 @@ pub(crate) fn check(
     segment: &Segment,
     id: u64,
     step: &Step,
-    makers: &Makers,
+    earlier: &Earlier,
     targets: &mut Dimensions,
 ) -> Result<()> {
     Scope {
         recipe,
         segment,
         feature: segment.get(id)?,
-        makers,
+        earlier,
     }
     .check(step, targets)
     .wrap_err_with(|| format!("parameter binding of feature {id}"))

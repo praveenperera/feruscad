@@ -1,7 +1,7 @@
 //! Compare the archive with the source stages and the lowered construction
 
 use super::{
-    readback::bindings::{Dimensions, Makers},
+    readback::bindings::{Dimensions, Earlier},
     recipe::{BodyId, Recipe, Step},
     structure::{
         design::{SKETCH, named_bodies},
@@ -316,12 +316,15 @@ fn timeline(recipe: &Recipe, segment: &Segment) -> Result<Dimensions> {
     let found: Vec<_> = timeline.iter().map(|&(_, kind)| kind).collect();
     let wanted: Vec<_> = recipe.steps().map(kind).collect();
     ensure!(found == wanted, "the timeline is {found:?}");
-    let mut makers = Makers::new();
+    let mut earlier = Earlier::default();
     for ((id, _), step) in timeline.into_iter().zip(recipe.steps()) {
         if let Some(body) = step.made() {
-            makers.insert(body, id);
+            earlier.makers.insert(body, id);
         }
-        super::readback::bindings::check(recipe, segment, id, step, &makers, &mut targets)?;
+        if let Step::Sketch(sketch) = step {
+            earlier.sketches.insert(*sketch, id);
+        }
+        super::readback::bindings::check(recipe, segment, id, step, &earlier, &mut targets)?;
     }
     Ok(targets)
 }

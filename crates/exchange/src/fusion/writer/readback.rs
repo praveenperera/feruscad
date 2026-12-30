@@ -9,6 +9,7 @@ use super::{
         Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, Sketch, SketchId, Stated, Step,
     },
     structure::measure::SPECK,
+    write::TIP,
 };
 use cadmpeg_ir::CadIr;
 use eyre::{OptionExt, Result, ensure};
@@ -24,7 +25,7 @@ use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{FeatureId, SketchEntityId, SketchId as DecodedId};
 use cadmpeg_ir::design::ops::body::{PatternInstances, PatternSeeds};
 use cadmpeg_ir::design::ops::datum::DatumElement;
-use cadmpeg_ir::design::ops::dressup::FilletSet;
+use cadmpeg_ir::design::ops::dressup::{FilletSet, HoleBottom, HoleHead, HolePositions, HoleShape};
 use cadmpeg_ir::design::ops::shared::{Limit, PatternLayout, RunSides, Spacing, Span};
 use cadmpeg_ir::design::ops::sketch::{
     AngleOperands, AngleSector, DefiningRole, DistanceAxis, EntityDefinition, EntityRole, Operand,
@@ -33,7 +34,7 @@ use cadmpeg_ir::design::ops::sketch::{
 use cadmpeg_ir::design::ops::swept::{
     ExtrudeDirection, ExtrudeOrigin, SweepOrientation, SweepSection, Twist,
 };
-use cadmpeg_ir::design::options::{Boolean, BooleanOp};
+use cadmpeg_ir::design::options::{Boolean, BooleanOp, ProfileRef, Targets};
 use cadmpeg_ir::design::parameter::{DesignParameter, ParameterValue};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::selection::{MemberOrder, PickTarget, Picked, Picks, PrincipalEntity};
@@ -57,6 +58,8 @@ enum ReadStep {
         is_offset: bool,
         /// Whether it goes up from there
         is_upward: bool,
+        /// What it uses
+        inputs: Inputs,
     },
     /// A revolution
     Revolve {
@@ -66,6 +69,8 @@ enum ReadStep {
         is_full: bool,
         /// The line that it turns around, if it is a single one of a sketch
         axis: Option<SketchEntityId>,
+        /// What it uses
+        inputs: Inputs,
     },
     /// A sweep that joins what it makes with a body
     Swept {
@@ -73,6 +78,8 @@ enum ReadStep {
         twist: Option<f64>,
         /// The ends in mm of the edge that it follows, if the library traced a single one
         path: Option<[[f64; 3]; 2]>,
+        /// What it uses
+        inputs: Inputs,
     },
     /// Copies of an item around an axis
     Around {
@@ -85,12 +92,22 @@ enum ReadStep {
         /// The angle over which they spread, in radians
         turn: Option<f64>,
     },
-    /// A hole
+    /// A plain hole
     Hole {
         /// Whether it goes through everything
         is_through: bool,
         /// Whether it goes up from its sketch
         is_upward: bool,
+        /// The sketch whose plane gives the direction, if it is a single one
+        carrier: Option<DecodedId>,
+        /// The point where it starts, if it is a single one of a sketch
+        center: Option<SketchEntityId>,
+        /// The body that it changes, if it is a single one
+        target: Option<DecodedBody>,
+        /// The diameter in mm
+        diameter: Option<f64>,
+        /// The angle at the tip, in radians
+        tip: Option<f64>,
     },
     /// A fillet with the ends in mm of each edge that the library traced through the solids of all
     /// steps. An edge that it could not trace is nothing
@@ -110,6 +127,56 @@ enum ReadStep {
     },
     /// Any other step, by its kind
     Other,
+}
+
+/// What an item makes from the region of a sketch, and on which body
+#[derive(Clone, Debug, PartialEq)]
+struct Inputs {
+    /// The sketch and the curves around all its regions, if the library read them
+    profile: Option<(DecodedId, Vec<SketchEntityId>)>,
+    /// The body that it changes, or nothing for an item that makes its own or has several
+    target: Option<DecodedBody>,
+}
+
+impl Inputs {
+    fn of(profile: &ProfileRef, boolean: Option<&Boolean>) -> Self {
+        Self {
+            profile: regions(&profile.picks),
+            target: match boolean {
+                Some(Boolean::Apply {
+                    targets: Some(own), ..
+                }) => only_target(own),
+                _ => None,
+            },
+        }
+    }
+}
+
+fn only_target(targets: &Targets) -> Option<DecodedBody> {
+    match targets {
+        Targets::Selected(own) => only_body(&own.picks),
+        _ => None,
+    }
+}
+
+/// The curves around some regions of a single sketch, with those of their holes
+fn regions<O: MemberOrder>(picked: &Picks<O>) -> Option<(DecodedId, Vec<SketchEntityId>)> {
+    let mut found: Option<(DecodedId, Vec<SketchEntityId>)> = None;
+    for own in picks(picked) {
+        let PickTarget::SketchRegion { sketch, region } = &own.target else {
+            return None;
+        };
+        let (of, around) = found.get_or_insert_with(|| (sketch.clone(), Vec::new()));
+        let uses = region.outer.iter().chain(region.holes.iter().flatten());
+        for own in uses {
+            // a part of a curve is no curve of a loop
+            if own.fragment.is_some() || of != sketch {
+                return None;
+            }
+            around.push(own.entity.clone());
+        }
+    }
+    found
 }
 
 /// A step of a timeline with its name in the file
@@ -146,6 +213,7 @@ impl ReadStep {
                     }
                     None => false,
                 },
+                inputs: Inputs::of(&extrude.profile, extrude.output.boolean.as_ref()),
             },
             FeatureOperation::Revolve(revolve) => Self::Revolve {
                 op: match &revolve.output.boolean {
@@ -164,6 +232,7 @@ impl ReadStep {
                         [input] => only_curve(input.reference.as_ref()?),
                         _ => None,
                     }),
+                inputs: Inputs::of(&revolve.profile, revolve.output.boolean.as_ref()),
             },
             FeatureOperation::Sweep(sweep) => {
                 let share = |own: &Option<Dimension<Fraction>>| {
@@ -171,8 +240,10 @@ impl ReadStep {
                 };
                 let extent = sweep.extent.as_ref();
                 let extent = extent.map(|own| [share(&own.along), share(&own.against)]);
+                let SweepSection::Profile(profile) = &sweep.section else {
+                    return Self::Other;
+                };
                 let is_plain = extent == Some([Some(1.0), Some(0.0)])
-                    && matches!(sweep.section, SweepSection::Profile(_))
                     && sweep.controls.orientation == Some(SweepOrientation::FollowPath)
                     && sweep.controls.scaling.is_none()
                     && sweep.guides.is_empty()
@@ -195,6 +266,7 @@ impl ReadStep {
                         [one] => traced(one),
                         _ => None,
                     },
+                    inputs: Inputs::of(profile, sweep.output.boolean.as_ref()),
                 }
             }
             FeatureOperation::Pattern(pattern) => {
@@ -230,9 +302,34 @@ impl ReadStep {
             }
             FeatureOperation::Hole(hole) => {
                 let way = hole.direction.as_ref().and_then(|d| d.resolved.as_ref());
+                let HoleShape::Bore(bore) = &hole.shape else {
+                    return Self::Other;
+                };
+                let Some(HoleBottom::DrillPoint { angle, .. }) = &bore.bottom else {
+                    return Self::Other;
+                };
+                let is_plain = bore.head == Some(HoleHead::Plain)
+                    && bore.taper.is_none()
+                    && hole.thread.is_none()
+                    && hole.standard.is_none()
+                    && hole.series.is_empty();
+                let (HolePositions::Points { points, .. }, true) = (&hole.positions, is_plain)
+                else {
+                    return Self::Other;
+                };
                 Self::Hole {
                     is_through: matches!(hole.extent, Some(Limit::ThroughAll)),
                     is_upward: way == Some(&UnitVector3::Z_AXIS),
+                    carrier: hole.start.as_ref().and_then(|own| only_plane(&own.picks)),
+                    center: only_entity(&points.picks),
+                    target: hole.targets.as_ref().and_then(only_target),
+                    diameter: bore
+                        .diameter
+                        .as_ref()
+                        .and_then(|own| evaluated(own, sizes, |own| own.get())),
+                    tip: angle
+                        .as_ref()
+                        .and_then(|own| evaluated(own, sizes, |own| own.get())),
                 }
             }
             FeatureOperation::Fillet(fillet) => {
@@ -316,9 +413,28 @@ fn only_curve(picked: &InputReference) -> Option<SketchEntityId> {
     let InputReference::Picks(selection) = picked else {
         return None;
     };
-    match picks(&selection.picks)[..] {
+    only_entity(&selection.picks)
+}
+
+/// The point or curve of a selection that has a single one
+fn only_entity<O: MemberOrder>(picked: &Picks<O>) -> Option<SketchEntityId> {
+    match picks(picked)[..] {
         [one] => match &one.target {
-            PickTarget::SketchEntity(curve) => Some(curve.clone()),
+            PickTarget::SketchEntity(own) => Some(own.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The sketch of a selection that has only its plane
+fn only_plane<O: MemberOrder>(picked: &Picks<O>) -> Option<DecodedId> {
+    match picks(picked)[..] {
+        [one] => match &one.target {
+            PickTarget::SketchFrame {
+                sketch,
+                entity: PrincipalEntity::XyPlane,
+            } => Some(sketch.clone()),
             _ => None,
         },
         _ => None,
@@ -554,7 +670,7 @@ fn verify_sketch(
     ir: &CadIr,
     dims: &[DimCheck<'_>],
     geom_actual: &[&SketchRelation<Planar>],
-) -> Result<()> {
+) -> Result<Found> {
     let geom_expected: Vec<Rule> = sketch
         .all_rules()
         .iter()
@@ -742,7 +858,11 @@ fn verify_sketch(
         saw_mapping: false,
     };
     if search.assign_curves(0) {
-        return Ok(());
+        return Ok(Found {
+            id: decoded_id.clone(),
+            points: search.points,
+            curves: search.curves,
+        });
     }
     if let Some(name) = search.first_dim_error {
         eyre::bail!("wrong sketch members or direction for {name}");
@@ -775,28 +895,114 @@ fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<Decoded
     Ok(first)
 }
 
-/// Each body that a combination uses has to come from the step that made it
-fn check_combined_bodies(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<()> {
+/// Each body that a step uses has to come from the step that made it
+fn check_bodies(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<()> {
     let first = first_steps(ir, steps)?;
     let mut makers = BTreeMap::new();
     for (step, (id, read)) in recipe.steps().zip(steps) {
         if let Some(body) = step.made() {
             makers.insert(body, *id);
         }
-        let (
-            Step::Combine { body, tool, .. },
-            ReadStep::Combine {
-                target, tool: used, ..
-            },
-        ) = (step, read)
-        else {
-            continue;
-        };
-        for (role, own, found) in [("target", body, target), ("tool", tool, used)] {
-            let (wanted, maker) = (makers.get(own).copied(), first.get(found));
+        let check = |role: &str, own: BodyId, found: Option<&DecodedBody>| {
+            let maker = found.and_then(|found| first.get(found));
+            let wanted = makers.get(&own).copied();
             ensure!(
                 wanted.is_some() && wanted == maker,
-                "decoded {role} of a combination changed: {maker:?} made it and not {wanted:?}"
+                "decoded {role} changed: {maker:?} made it and not {wanted:?}"
+            );
+            Ok(())
+        };
+        match (step, read) {
+            (
+                Step::Combine { body, tool, .. },
+                ReadStep::Combine {
+                    target, tool: used, ..
+                },
+            ) => {
+                check("target of a combination", *body, Some(target))?;
+                check("tool of a combination", *tool, Some(used))?;
+            }
+            (Step::Hole { body, .. }, ReadStep::Hole { target, .. }) => {
+                check("target of a hole", *body, target.as_ref())?;
+            }
+            (
+                Step::Raised { body, .. } | Step::Turned { body, .. } | Step::Swept { body, .. },
+                ReadStep::Extrude { inputs, .. }
+                | ReadStep::Revolve { inputs, .. }
+                | ReadStep::Swept { inputs, .. },
+            ) => check("target of a profile", *body, inputs.target.as_ref())?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A sketch as the library read it, with its points and curves in the order of the recipe
+struct Found {
+    id: DecodedId,
+    points: Vec<SketchEntityId>,
+    curves: Vec<SketchEntityId>,
+}
+
+/// Each step has to use the points, curves and regions of its own sketch
+fn check_drawings(
+    recipe: &Recipe,
+    steps: &[ReadFeature<'_>],
+    sketches: &BTreeMap<SketchId, Found>,
+) -> Result<()> {
+    for (step, (_, read)) in recipe.steps().zip(steps) {
+        let Some(sketch) = step.sketch() else {
+            continue;
+        };
+        let own = sketches.get(&sketch).ok_or_eyre("a step has no sketch")?;
+        let curve = |id: CurveId| own.curves.get(id.index());
+        match (step, read) {
+            (
+                Step::Hole { center, .. },
+                ReadStep::Hole {
+                    carrier,
+                    center: at,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    at.is_some() && at.as_ref() == own.points.get(center.index()),
+                    "decoded position of a hole changed"
+                );
+                ensure!(
+                    carrier.as_ref() == Some(&own.id),
+                    "decoded carrier of a hole changed"
+                );
+            }
+            (Step::Around { circle, .. }, ReadStep::Around { circle: at, .. }) => ensure!(
+                at.is_some() && at.as_ref() == curve(*circle),
+                "decoded axis of a pattern changed"
+            ),
+            (
+                Step::Revolve { axis, .. } | Step::Turned { axis, .. },
+                ReadStep::Revolve { axis: at, .. },
+            ) => ensure!(
+                at.is_some() && at.as_ref() == curve(*axis),
+                "decoded axis of a revolution changed"
+            ),
+            _ => {}
+        }
+        if let ReadStep::Extrude { inputs, .. }
+        | ReadStep::Revolve { inputs, .. }
+        | ReadStep::Swept { inputs, .. } = read
+        {
+            let drawing = recipe.sketch_of(sketch);
+            let around = drawing.curves().map(|(id, _)| id);
+            let around = around.filter(|id| !drawing.is_guide(*id));
+            let mut wanted: Vec<_> = around.filter_map(curve).cloned().collect();
+            wanted.sort_unstable();
+            let found = inputs.profile.clone().map(|(of, mut around)| {
+                around.sort_unstable();
+                (of, around)
+            });
+            ensure!(
+                found == Some((own.id.clone(), wanted)),
+                "decoded profile changed: {found:?}"
             );
         }
     }
@@ -828,7 +1034,7 @@ pub(super) fn features(
         }
         before = Some(*id);
     }
-    check_combined_bodies(recipe, ir, &steps)?;
+    check_bodies(recipe, ir, &steps)?;
     let rules: usize = recipe
         .steps()
         .map(|step| match step {
@@ -888,13 +1094,15 @@ pub(super) fn features(
         }
     }
     ensure!(targets.is_empty(), "missing decoded dimensions");
+    let mut found = BTreeMap::new();
     for (id, decoded_id) in &sketches {
         let dims = dims_by_sketch.remove(id).unwrap_or_default();
         let geom = geom_by_sketch.remove(decoded_id).unwrap_or_default();
-        verify_sketch(recipe.sketch_of(*id), decoded_id, ir, &dims, &geom)?;
+        let own = verify_sketch(recipe.sketch_of(*id), decoded_id, ir, &dims, &geom)?;
+        found.insert(*id, own);
     }
     ensure!(geom_by_sketch.is_empty(), "unexpected sketch constraints");
-    Ok(())
+    check_drawings(recipe, &steps, &found)
 }
 
 fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> Result<bool> {
@@ -912,6 +1120,7 @@ fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> R
                 op,
                 is_offset,
                 is_upward,
+                ..
             },
         ) => {
             let is_same = match (step, op) {
@@ -922,23 +1131,21 @@ fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> R
             is_same && *is_offset == start.is_some() && *is_upward
         }
         (
-            Step::Revolve { sketch, axis, .. },
+            Step::Revolve { .. },
             ReadStep::Revolve {
                 op: None,
                 is_full: true,
-                axis: Some(found),
+                ..
             },
-        ) => is_curve(recipe.sketch_of(*sketch), *axis, ir, found),
+        ) => true,
         (
-            Step::Turned {
-                sketch, axis, op, ..
-            },
+            Step::Turned { op, .. },
             ReadStep::Revolve {
                 op: Some(own),
                 is_full: true,
-                axis: Some(found),
+                ..
             },
-        ) => is_joining(*op, own) && is_curve(recipe.sketch_of(*sketch), *axis, ir, found),
+        ) => is_joining(*op, own),
         (
             Step::Swept {
                 body,
@@ -949,40 +1156,40 @@ fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> R
             ReadStep::Swept {
                 twist: Some(found),
                 path,
+                ..
             },
         ) => {
             (found - twist.value().to_radians()).abs() < SPECK
                 && are_edges(recipe, *body, &[*corner], &[*path])?
         }
         (
-            Step::Around {
-                sketch,
-                circle,
-                count,
-                turn,
-                ..
-            },
+            Step::Around { count, turn, .. },
             ReadStep::Around {
-                circle: Some(found),
                 count: Some(many),
                 turn: Some(angle),
                 ..
             },
         ) => {
             let wanted = turn.as_ref().map_or(TAU, |turn| turn.value().to_radians());
-            is_curve(recipe.sketch_of(*sketch), *circle, ir, found)
-                && (many - count.value()).abs() < SPECK
-                && (angle - wanted).abs() < SPECK
+            (many - count.value()).abs() < SPECK && (angle - wanted).abs() < SPECK
         }
         (Step::Move { by, .. }, ReadStep::Move(Some(rows))) => is_motion(*by, rows),
         (Step::Combine { op, .. }, ReadStep::Combine { op: found, .. }) => is_joining(*op, found),
         (
-            Step::Hole { .. },
+            Step::Hole { diameter, .. },
             ReadStep::Hole {
                 is_through,
                 is_upward,
+                diameter: Some(wide),
+                tip: Some(tip),
+                ..
             },
-        ) => *is_through && *is_upward,
+        ) => {
+            *is_through
+                && *is_upward
+                && (wide - recipe.length(*diameter)?.mm()).abs() < SPECK
+                && (tip - TIP.to_radians()).abs() < SPECK
+        }
         (Step::Fillet { body, corners, .. }, ReadStep::Fillet(edges))
         | (Step::Chamfer { body, corners, .. }, ReadStep::Chamfer(edges)) => {
             are_edges(recipe, *body, corners, edges)?
@@ -1020,26 +1227,6 @@ fn is_joining(op: Operation, found: &BooleanOp) -> bool {
             | (Operation::Cut, BooleanOp::Cut)
             | (Operation::Common, BooleanOp::Intersect)
     )
-}
-
-/// Whether an entity of the file is a line or circle of a sketch
-fn is_curve(sketch: &Sketch, curve: CurveId, ir: &CadIr, found: &SketchEntityId) -> bool {
-    let mut entities = ir.design.sketch_entities.iter();
-    let entity = entities.find(|own| own.id == *found);
-    entity.is_some_and(|own| match (&own.definition, sketch.curve_of(curve)) {
-        (
-            EntityDefinition::Free(PlanarCurve::Line { start, end }),
-            Curve::Line { start: a, end: b },
-        ) => near(sketch, a, start) && near(sketch, b, end),
-        (
-            EntityDefinition::Free(PlanarCurve::Circle { center, radius }),
-            Curve::Circle {
-                center: middle,
-                radius: wide,
-            },
-        ) => near(sketch, middle, center) && (wide.mm() - radius.get()).abs() < SPECK,
-        _ => false,
-    })
 }
 
 /// Whether a matrix of rows puts every place where a motion puts it

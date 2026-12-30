@@ -39,7 +39,7 @@ const MEET: f64 = 1e-6;
 
 /// The angle at the tip of a drill, in degrees. A hole through everything shows no tip, but its
 /// step has to state one
-const TIP: f64 = 118.0;
+pub(super) const TIP: f64 = 118.0;
 
 /// What the format library says when it puts a plane of its own below a sketch
 const RAISED_SKETCH: &str = "writer.sketch-support-substituted";
@@ -468,7 +468,7 @@ impl<'a> Work<'a> {
                 let point = self.point(*sketch, &drawn, *center)?;
                 let tip = parameter::Formula {
                     name: None,
-                    equation: format!("{TIP} deg"),
+                    equation: tip_in_file(),
                     value: Kind::Angle.in_file(TIP),
                     unit: Unit::Angle,
                 };
@@ -563,42 +563,11 @@ impl<'a> Work<'a> {
 
     /// The lasting numbers of some curves in the file, which draws them in the order of the recipe
     fn curves(&self, sketch: SketchId, drawn: &Drawn, wanted: &[CurveId]) -> Result<Vec<u64>> {
-        let own = self.recipe.sketch_of(sketch);
-        ensure!(
-            own.curves().count() == drawn.curves.len(),
-            "the file has {} curves in a sketch",
-            drawn.curves.len()
-        );
-        let ids = wanted.iter().map(|id| {
-            let found = &drawn.curves[id.index()];
-            let is_near = |a: [f64; 2], point: PointId| {
-                let b = own.place(point);
-                (0..2).all(|i| (a[i] - b[i] / CM).abs() < MEET)
-            };
-            let is_same = match (own.curve_of(*id), found.form) {
-                (Curve::Line { start, end }, Form::Line([a, b])) => {
-                    is_near(a.at, start) && is_near(b.at, end)
-                }
-                (Curve::Arc { start, end, .. }, Form::Arc([a, b])) => {
-                    is_near(a.at, start) && is_near(b.at, end)
-                }
-                (Curve::Circle { center, .. }, Form::Circle(middle)) => is_near(middle.at, center),
-                _ => false,
-            };
-            ensure!(is_same, "curve {} is another one in the file", id.index());
-            Ok(found.id)
-        });
-        ids.collect()
+        curves_in_file(self.recipe.sketch_of(sketch), drawn, wanted)
     }
 
     fn point(&self, sketch: SketchId, drawn: &Drawn, point: PointId) -> Result<u64> {
-        let place = self.recipe.sketch_of(sketch).place(point).map(|mm| mm / CM);
-        let is_there = |p: &&super::structure::design::Point| is_same_place(&p.at[..2], &place);
-        let found: Vec<_> = drawn.points.iter().filter(is_there).collect();
-        match found.as_slice() {
-            [one] => Ok(one.tag),
-            _ => bail!("the file has {} points at {place:?}", found.len()),
-        }
+        point_in_file(self.recipe.sketch_of(sketch), drawn, point)
     }
 
     /// Edges by the names of the faces around them, which stay the same when a size changes
@@ -696,6 +665,51 @@ pub(super) fn stated(recipe: &Recipe, amount: &Stated, kind: Kind) -> parameter:
         equation: recipe.words(amount.formula()),
         value: kind.in_file(amount.value()),
         unit,
+    }
+}
+
+/// The angle at the tip of a drill, as the file states it
+pub(super) fn tip_in_file() -> String {
+    format!("{TIP} deg")
+}
+
+/// The lasting numbers in the file of some curves of a sketch
+pub(super) fn curves_in_file(own: &Sketch, drawn: &Drawn, wanted: &[CurveId]) -> Result<Vec<u64>> {
+    ensure!(
+        own.curves().count() == drawn.curves.len(),
+        "the file has {} curves in a sketch",
+        drawn.curves.len()
+    );
+    let ids = wanted.iter().map(|id| {
+        let found = &drawn.curves[id.index()];
+        let is_near = |a: [f64; 2], point: PointId| {
+            let b = own.place(point);
+            (0..2).all(|i| (a[i] - b[i] / CM).abs() < MEET)
+        };
+        let is_same = match (own.curve_of(*id), found.form) {
+            (Curve::Line { start, end }, Form::Line([a, b])) => {
+                is_near(a.at, start) && is_near(b.at, end)
+            }
+            (Curve::Arc { start, end, .. }, Form::Arc([a, b])) => {
+                is_near(a.at, start) && is_near(b.at, end)
+            }
+            (Curve::Circle { center, .. }, Form::Circle(middle)) => is_near(middle.at, center),
+            _ => false,
+        };
+        ensure!(is_same, "curve {} is another one in the file", id.index());
+        Ok(found.id)
+    });
+    ids.collect()
+}
+
+/// The lasting tag in the file of a point of a sketch, which has to be the only one at its place
+pub(super) fn point_in_file(own: &Sketch, drawn: &Drawn, point: PointId) -> Result<u64> {
+    let place = own.place(point).map(|mm| mm / CM);
+    let is_there = |p: &&super::structure::design::Point| is_same_place(&p.at[..2], &place);
+    let found: Vec<_> = drawn.points.iter().filter(is_there).collect();
+    match found.as_slice() {
+        [one] => Ok(one.tag),
+        _ => bail!("the file has {} points at {place:?}", found.len()),
     }
 }
 
