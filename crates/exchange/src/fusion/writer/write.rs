@@ -687,15 +687,16 @@ mod tests {
         Ok(recipe)
     }
 
-    /// Stores the first straight edge as a spline between the same ends, the way the format library does
+    /// Stores the first straight edge as a spline between the same ends that runs from 0 to 1, the
+    /// way the format library does, so both the curve and the edge differ from the straight one
     fn bend_first_edge(stream: &mut Stream) -> Result<()> {
-        let edge = stream.entities.iter().find(|e| name(e) == "edge");
-        let [.., Token::Real(end), _, Token::Ref(line), _, _] =
-            edge.ok_or_eyre("no edge")?.as_slice()
+        let edge = stream.entities.iter_mut().find(|e| name(e) == "edge");
+        let [.., Token::Real(edge_end), _, Token::Ref(line), _, _] =
+            edge.ok_or_eyre("no edge")?.as_mut_slice()
         else {
-            bail!("another edge: {edge:?}");
+            bail!("another form of edge");
         };
-        let (end, line) = (*end, usize::try_from(*line)?);
+        let (end, line) = (std::mem::replace(edge_end, 1.0), usize::try_from(*line)?);
         let edge = &mut stream.entities[line];
         let [
             _,
@@ -724,7 +725,7 @@ mod tests {
             Token::Int(2),
             Token::Real(0.0),
             Token::Int(1),
-            Token::Real(end),
+            Token::Real(1.0),
             Token::Int(1),
         ];
         curve.extend(from.iter().chain(&to).map(|&at| Token::Real(at)));
@@ -760,11 +761,12 @@ mod tests {
                 Ok(Stream::read(package.get(one(package, ending)?)?)?.entities)
             };
             let finished = [".smb", ".smbh"].map(|ending| read(&package, ending));
-            for (entities, is_bent) in finished.iter().zip([!is_bent_first, true]) {
+            let expected = [(!is_bent_first, 12), (true, 13)];
+            for (entities, (is_bent, edge_count)) in finished.iter().zip(expected) {
                 let entities = entities.as_ref().map_err(|e| eyre::eyre!("{e:#}"))?;
                 let edges = entities.iter().filter(|e| name(e) == "edge");
                 let uses: Vec<_> = edges.map(|e| values(e)[7].clone()).collect();
-                assert!(uses.len() >= 12, "a slab has twelve edges");
+                assert_eq!(uses.len(), edge_count, "twelve edges and one older version");
                 assert!(
                     uses.iter().all(|u| matches!(u, Token::Ref(0..))),
                     "{uses:?}"
