@@ -29,6 +29,7 @@
   --inset: 12px;
   --bar: 38px;
   --cube: 96px;
+  --home: 32px;
   --thumb: 16px;
 }
 @media (prefers-color-scheme: dark) {
@@ -93,7 +94,11 @@ html, body {
   display: inline-flex; align-items: center; min-height: var(--bar); max-width: 100%; padding: 3px; gap: 2px;
 }
 #plateBar { flex-wrap: wrap; }
-.top-right { max-width: 100%; }
+.top-right { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; }
+.tool { height: var(--bar); padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.tool:hover:not(.active) { background: var(--surface-solid); border-color: var(--muted); }
+.tool:active { border-color: var(--accent); }
+.tool.active { background: var(--accent); border-color: var(--accent); }
 .menu, .list-close { display: none; }
 button {
   appearance: none; border: none; background: transparent; color: var(--text);
@@ -170,7 +175,7 @@ button:disabled:hover { background: transparent; }
 /* the overall size stays in the corner, and what a tool needs goes beside it, or above it where the frame is narrow */
 .bottom {
   position: absolute; z-index: 10; bottom: var(--inset); left: var(--inset);
-  right: calc(var(--cube) + 2 * var(--inset));
+  right: calc(var(--cube) + var(--home) + 2 * var(--inset));
   display: flex; flex-wrap: wrap-reverse; align-items: flex-end; gap: 8px;
 }
 .dims-pill {
@@ -253,6 +258,12 @@ select {
   .cube [data-look]:hover path, .cube circle:hover { fill: var(--accent); }
   .cube [data-look]:hover text { fill: var(--accent-fg); }
 }
+/* beside the upper left of the cube, above the row of the size */
+.view-home {
+  position: absolute; z-index: 12; right: calc(var(--inset) + var(--cube)); bottom: calc(var(--inset) + var(--cube) - var(--home));
+  display: grid; place-items: center; width: var(--home); height: var(--home); padding: 0;
+}
+.view-home svg { width: 18px; height: 18px; }
 /* lines and numbers of the overall size, over the picture */
 .measures { position: absolute; inset: 0; z-index: 8; width: 100%; height: 100%; pointer-events: none; }
 .measures path { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linecap: round; }
@@ -290,7 +301,7 @@ select {
 }
 /* a page that shows this in a low frame still needs to see the part */
 @media (max-height: 380px) and (min-width: 480px) and (pointer: fine) {
-  :root { --inset: 8px; --bar: 32px; --cube: 68px; }
+  :root { --inset: 8px; --bar: 32px; --cube: 68px; --home: 28px; }
   .toolbar, .bottom { gap: 4px; }
   .toolbar button { padding: 0 7px; font-size: 12px; }
   .dims-pill { padding: 0 9px; gap: 6px; font-size: 12px; }
@@ -298,9 +309,12 @@ select {
 }
 /* a finger needs 44 px for everything it presses */
 @media (max-width: 479px), (pointer: coarse) {
-  :root { --bar: 48px; --cube: 112px; --thumb: 24px; }
+  :root { --bar: 48px; --cube: 112px; --home: 44px; --thumb: 24px; }
   .toolbar, .bottom { gap: 6px; }
   .seg { padding: 1px; }
+  .tool { height: var(--bar); font-size: 14.5px; border-radius: var(--radius); }
+  .view-home { height: var(--home); padding: 0; }
+  .view-home svg { width: 21px; height: 21px; }
   .bottom .panel { box-shadow: none; }
   button, .legend-head button, .legend-section button, .part-solo { height: 44px; min-width: 44px; padding: 0 10px; font-size: 14.5px; border-radius: 8px; }
   /* what shows is a little smaller than what a finger can press */
@@ -331,7 +345,7 @@ select {
   .title-card h1 { max-width: none; }
   #modeBar button, .top-right button { flex: 1 1 auto; }
   .top-right { flex: 1 1 100%; flex-wrap: wrap; order: -2; }
-  .top-right button { padding: 0 1px; font-size: 14px; }
+  .top-right .tool { padding: 0 1px; font-size: 14px; }
   .bottom { right: var(--inset); }
   .controls { flex: 1 1 100%; order: -1; }
   .play select { flex: 1 1 60px; min-width: 0; }
@@ -339,6 +353,7 @@ select {
   .play .ctrl-val { order: 2; }
   .legend { max-height: 36%; }
   .cube { bottom: calc(var(--inset) + var(--lift)); }
+  .view-home { bottom: calc(var(--inset) + var(--lift) + var(--cube) - var(--home)); }
   .dims-pill { max-width: calc(100% - var(--cube) - 8px); }
 }
 /* a low frame has room for one row above the part and one below it, so the tools wait in a menu */
@@ -351,12 +366,12 @@ select {
   .menu { display: block; flex: none; }
   .top-right {
     position: absolute; top: calc(100% + 6px); right: 0; width: 300px;
-    display: none; grid-template-columns: 1fr 1fr; gap: 0; padding: 4px; background: var(--surface-solid);
+    display: none; gap: 6px; padding: 6px; pointer-events: auto;
+    background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
   }
-  .top-right.open { display: grid; }
-  .top-right button { padding: 0 3px; background-color: var(--surface-hover); }
-  .top-right button.active { background-color: var(--accent); }
-  .top-right #modeBar { grid-column: 1 / -1; padding: 0; gap: 0; border: none; box-shadow: none; background: none; }
+  .top-right.open { display: flex; }
+  .top-right .tool { flex: 1 1 40%; height: 44px; padding: 0 3px; box-shadow: none; }
+  .top-right #modeBar { flex: 1 1 100%; padding: 0; gap: 0; border: none; box-shadow: none; background: none; }
   #modeBar button { flex: 1 1 0; }
   .bottom { right: var(--inset); }
   .controls {
@@ -366,6 +381,8 @@ select {
   .ctrl-group { flex: 1 0 auto; flex-wrap: nowrap; max-width: none; }
   .play select { max-width: 92px; }
   .cube { bottom: calc(var(--inset) + var(--lift)); }
+  /* beside the cube it would cover the part */
+  .view-home { right: var(--inset); bottom: calc(var(--inset) + var(--lift) + var(--cube)); }
   .dims-pill { max-width: calc(100% - var(--cube) - 1px); padding: 0 9px; font-size: 14px; }
   .legend { max-height: calc(100% - var(--above) - 8px - var(--inset)); }
   .legend-head .list-close { display: block; }
@@ -393,13 +410,12 @@ select {
     <div class="hud menu panel seg">
       <button id="btnTools" type="button" aria-expanded="false" aria-controls="tools">Tools</button>
     </div>
-    <div id="tools" class="hud top-right panel seg">
-      <button id="btnReset" type="button" title="Reset view (R)">Reset view</button>
-      <button id="btnCut" type="button" title="Cut the model open">Cross-section</button>
-      <button id="btnExplode" type="button" title="Move the parts apart" style="display:none">Explode</button>
-      <button id="btnMotion" type="button" title="Play how the parts move or go together (Space)" style="display:none">Play</button>
-      <button id="btnHardware" type="button" title="Hide or show reference hardware, which is not printed (H)" style="display:none">Hardware</button>
-      <button id="btnLegend" type="button" title="Show or hide the parts list" style="display:none">Parts</button>
+    <div id="tools" class="hud top-right">
+      <button id="btnCut" type="button" class="panel tool" aria-pressed="false" title="Cut the model open">Cross-section</button>
+      <button id="btnExplode" type="button" class="panel tool" title="Move the parts apart" style="display:none">Explode</button>
+      <button id="btnMotion" type="button" class="panel tool" title="Play how the parts move or go together (Space)" style="display:none">Play</button>
+      <button id="btnHardware" type="button" class="panel tool" title="Hide or show reference hardware, which is not printed (H)" style="display:none">Hardware</button>
+      <button id="btnLegend" type="button" class="panel tool" title="Show or hide the parts list" style="display:none">Parts</button>
     </div>
   </div>
 
@@ -447,6 +463,9 @@ select {
 
   <div class="hint">Drag to turn · Scroll to zoom · Right-drag to pan</div>
 
+  <button id="btnReset" type="button" class="panel tool view-home" aria-label="Reset view" title="Reset view (R)">
+    <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 8.5 9 3l6.5 5.5M4.5 7v8h9V7M7.5 15v-4.5h3V15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
   <svg id="axesSvg" class="cube" viewBox="-56 -56 112 112" role="group" aria-label="View direction"></svg>
 
   <div id="fallback" class="fallback" role="alert">
@@ -2875,7 +2894,7 @@ select {
   });
 
   function isCovered(left, top, right, low) {
-    return [modeBar, tools, btnTools.parentElement, btnDims, controls, axesSvg].some(function (own) {
+    return [modeBar, tools, btnTools.parentElement, btnDims, controls, btnReset, axesSvg].some(function (own) {
       var box = own.getBoundingClientRect();
       return box.width > 0 && box.left < right && box.right > left && box.top < low && box.bottom > top;
     });

@@ -3917,7 +3917,7 @@ fn build() -> Result<Design> {
     const boxesOf = (viewer) => viewer.locator("#app").evaluate((app) => {
       const own = app.ownerDocument;
       const names = {
-        picker: ".title-card", modes: "#modeBar", plates: "#plateBar", menu: ".menu", tools: ".top-right", parts: "#legend", size: "#btnDims", controls: "#controls", cube: "#axesSvg",
+        picker: ".title-card", modes: "#modeBar", plates: "#plateBar", menu: ".menu", tools: ".top-right", parts: "#legend", size: "#btnDims", controls: "#controls", home: "#btnReset", cube: "#axesSvg",
       };
       const frame = app.getBoundingClientRect();
       const boxes = Object.entries(names).flatMap(([name, selector]) => {
@@ -3978,14 +3978,26 @@ fn build() -> Result<Design> {
         await page.keyboard.press("Escape");
         return names;
       };
-      assert.deepEqual(await toolNames(), ["Reset view", "Cross-section"], `${name}: tools of a single part`);
+      assert.deepEqual(await toolNames(), ["Cross-section"], `${name}: tools of a single part`);
+      // resetting the view is an action beside the cube, and the cross-section a toggle of its own
+      assert.equal(await page.locator("#btnReset").getAttribute("aria-label"), "Reset view");
+      assert.equal(await page.locator("#btnReset").getAttribute("title"), "Reset view (R)");
+      assert.equal(await page.locator("#btnCut").getAttribute("aria-pressed"), "false");
+      assert.equal(await page.locator(".seg #btnReset, .seg #btnCut").count(), 0, `${name}: neither looks like a tab`);
+      const beside = await page.evaluate(() => {
+        const home = document.getElementById("btnReset").getBoundingClientRect(), cube = document.getElementById("axesSvg").getBoundingClientRect();
+        const drawn = [...document.querySelectorAll("#axesSvg path, #axesSvg text, #axesSvg line")].map((el) => el.getBoundingClientRect()).filter((box) => box.width > 0);
+        return { left: cube.left - home.right, top: home.top - cube.top, above: cube.top - home.bottom, right: cube.right - home.right, isOverDrawn: drawn.some((box) => box.left < home.right && box.right > home.left && box.top < home.bottom && box.bottom > home.top) };
+      });
+      const gaps = isLow ? [beside.above, beside.right] : [beside.left, beside.top];
+      assert.ok(gaps.every((gap) => Math.abs(gap) < 1) && !beside.isOverDrawn, `${name}: Reset view stands ${isLow ? "above" : "at the upper left of"} the cube: ${JSON.stringify(beside)}`);
       assert.equal(await page.locator("#btnUp").count(), 0);
       assert.equal(await text("overallDims"), "140 × 100 × 40 mm");
       await showTools(page);
       assert.equal(await page.locator("#modeBar").isVisible(), true, `${name}: a single part also has its build plate`);
       if (hasTouch) await assertTouchTargets(`${name}, one part`, page);
       await page.keyboard.press("Escape");
-      assert.deepEqual(await assertApart(`${name}, one part`, page), [...bars, "size", "cube"]);
+      assert.deepEqual(await assertApart(`${name}, one part`, page), [...bars, "size", "home", "cube"]);
       const orange = await page.locator("#btnAssembled").evaluate((el) => getComputedStyle(el).backgroundColor.match(/\d+/g).map(Number));
       assert.ok(orange[0] > 180 && orange[0] > 1.8 * orange[1] && orange[1] > orange[2], `${name}: the accent is orange, got ${orange}`);
       const heights = await page.locator(isLow ? ".title-card, .menu, #btnDims" : ".title-card, #modeBar, .top-right, #btnDims").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height));
@@ -3993,7 +4005,7 @@ fn build() -> Result<Design> {
 
       // the part fills the room between the bars, and lies in the middle of it
       const covered = async () => {
-        const picture = (await page.screenshot({ scale: "css", style: "#toolbar, #bottom, #axesSvg, #legend, .hint { visibility: hidden !important }" })).toString("base64");
+        const picture = (await page.screenshot({ scale: "css", style: "#toolbar, #bottom, #btnReset, #axesSvg, #legend, .hint { visibility: hidden !important }" })).toString("base64");
         return page.evaluate(async (data) => {
           const image = new Image();
           image.src = `data:image/png;base64,${data}`;
@@ -4045,7 +4057,8 @@ fn build() -> Result<Design> {
       });
       assert.deepEqual(onLine, [], `${name}: a size must stand beside its line, and no line without its size`);
       await press("btnCut");
-      assert.deepEqual(await assertApart(`${name}, cut`, page), [...bars, "size", "controls", "cube"]);
+      assert.deepEqual(await assertApart(`${name}, cut`, page), [...bars, "size", "controls", "home", "cube"]);
+      assert.equal(await page.locator("#btnCut").getAttribute("aria-pressed"), "true");
       if (hasTouch) await assertTouchTargets(`${name}, cut`, page);
       const cutOpen = await covered();
       assert.ok(cutOpen.box[1] >= cutOpen.room[0] - 1 && cutOpen.box[3] <= cutOpen.room[1] + 1, `${name}: the cut part must move out from under the bars: ${JSON.stringify(cutOpen)}`);
@@ -4111,7 +4124,7 @@ fn build() -> Result<Design> {
 
       // an assembly has more tools, and the size is that of what shows
       await open("phone-stand");
-      assert.deepEqual(await toolNames(), ["Reset view", "Cross-section", "Explode", "Play", "Parts"]);
+      assert.deepEqual(await toolNames(), ["Cross-section", "Explode", "Play", "Parts"]);
       const isLegendOpen = await page.locator("#legend").isVisible();
       assert.equal(isLegendOpen, width >= 760, `${name}: the parts list opens by itself only where it has room`);
       await assertApart(`${name}, assembly`, page);
@@ -4131,7 +4144,7 @@ fn build() -> Result<Design> {
       assert.equal(await text("overallDims"), "76 × 118 × 96.4 mm");
       await press("btnPlate");
       assert.equal(await text("overallDims"), "140 × 118 × 18 mm", `${name}: the plate has its own size`);
-      assert.deepEqual(await toolNames(), ["Reset view", "Cross-section", "Parts"], `${name}: parts on a plate do not explode or play`);
+      assert.deepEqual(await toolNames(), ["Cross-section", "Parts"], `${name}: parts on a plate do not explode or play`);
       await assertApart(`${name}, plate`, page);
       await press("btnAssembled");
       assert.equal(await text("overallDims"), "76 × 118 × 96.4 mm");
