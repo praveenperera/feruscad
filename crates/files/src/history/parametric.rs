@@ -44,6 +44,7 @@ pub use intent::{
 };
 pub use key::{Key, KeyError};
 pub use mechanical::{PlannedMechanical, PlannedPrintSettings, PlannedSupports};
+pub(crate) use output::ConstructionScope;
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use profiles2d::{PlannedCornerJoin, PlannedProfile2d, PlannedSegment2d, ProfileBoolOp};
 pub use rebuild::pattern::{MAX_PATTERN_INSTANCES, PatternLayout, PatternOp, PlannedPattern};

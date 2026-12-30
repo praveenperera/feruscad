@@ -249,7 +249,7 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
         )
         .replace(
             "let top = rectangle(width: 10mm, height: 8mm, at: (30mm, 0mm))?.extrude(2mm)?",
-            "let top = base.moved(mirror(through: FRONT))?.moved((30mm, 12mm, 0mm))?",
+            "let top_box = rectangle(width: 20mm, height: 12mm)?.bounds()\n    let top = rectangle(width: top_box.width, height: top_box.height, at: (40mm, 6mm))?.extrude(3mm)?",
         );
     let folder = Folder::new(
         "cad-partial",
@@ -269,7 +269,7 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
             "strict CAD history refused",
             "capture_omission",
             "top",
-            "base.moved(",
+            ".bounds()",
             "--cad-history allow-fixed",
         ],
     );
@@ -990,24 +990,19 @@ fn build() -> Result<Design> {
 fn omitted_drivers_and_unknown_design_changes_block_strict_history() {
     for (global, binding, why) in [
         (
-            "let arc = 4mm * 90deg.radians()",
-            "let h = arc / 2",
-            "line 2: 4mm * 90deg.radians()",
+            "",
+            "let span = rectangle(width: 8mm, height: 4mm)?.bounds().width\n    let h = span / 2",
+            ".bounds()",
         ),
         (
-            "fn size_of_pin() -> Length { 5mm + 1mm * 0deg.radians() }",
-            "let h = size_of_pin()",
+            "fn size_of_pin() -> Result<Length> { Ok(rectangle(width: 5mm, height: 4mm)?.bounds().width) }",
+            "let h = size_of_pin()?",
             "size_of_pin()",
         ),
         (
-            "/// Pin length\ninput count: Int = 3 in 1..=5",
-            "let h = count * 2mm",
-            "line 3: count",
-        ),
-        (
-            "let _stock_height = 5mm",
-            "let h = _stock_height",
-            "line 2: 5mm",
+            "/// Tag text\ninput tag: Text = \"PIN\" in 1..=8",
+            "let h = if tag == \"PIN\" { 4mm } else { 5mm }",
+            "tag",
         ),
         (
             "/// Select an alternate design\ninput alternate: Bool = false",
@@ -1543,10 +1538,10 @@ fn build() -> Result<Design> {
 #[test]
 fn freecad_falls_back_only_for_the_requested_part_and_names_the_missing_driver() {
     let model = r#"//! Plate and pin
-fn size_of_pin() -> Length { 5mm + 1mm * 0deg.radians() }
+fn size_of_pin() -> Result<Length> { Ok(rectangle(width: 5mm, height: 4mm)?.bounds().width) }
 fn build() -> Result<Design> {
     let plate = part("plate", rectangle(width: 10mm, height: 5mm, at: (30mm, 0mm))?.extrude(4mm)?)?
-    let pin = part("pin", circle(radius: 3mm)?.extrude(size_of_pin())?)?
+    let pin = part("pin", circle(radius: 3mm)?.extrude(size_of_pin()?)?)?
     design(parts: [plate, pin])
 }"#;
     let folder = Folder::new("cad-freecad-driver", &[("model.fcad", model)]);
@@ -1708,12 +1703,44 @@ fn build() -> Result<Design> {
         "blue whole-body color preserved"
     );
 
-    let placed_model = r#"//! Plate moved with place:
+    let const_placed = r#"//! Plate moved with constant place:
 /// Plate thickness
 input thick: Length = 4mm in 2mm..=8mm
 fn build() -> Result<Design> {
     let s = rectangle(width: 24mm, height: 12mm, at: (12mm, 6mm))?.extrude(thick)?
     design(parts: [part("plate", s, place: (10mm, 0mm, 0mm))?])
+}
+"#;
+    let const_dir = Folder::new(
+        "cad-freecad-const-placed-part",
+        &[("model.fcad", const_placed)],
+    );
+    let (_, const_bytes) = editable_document(&const_dir, &["--cad-history", "strict"]);
+    let const_saved = read_fcstd(&const_bytes).unwrap();
+    let const_part = const_saved
+        .objects
+        .iter()
+        .find(|o| o.kind == "App::Part")
+        .unwrap();
+    assert_eq!(const_part.place.map().origin.x, 10.);
+    let (_, const_local_bytes) = editable_document(
+        &const_dir,
+        &["--cad-part", "plate", "--cad-history", "strict"],
+    );
+    let const_local_saved = read_fcstd(&const_local_bytes).unwrap();
+    let const_local_part = const_local_saved
+        .objects
+        .iter()
+        .find(|o| o.kind == "App::Part")
+        .unwrap();
+    assert_eq!(const_local_part.place.map().origin.x, 0.);
+
+    let placed_model = r#"//! Plate moved with parametric place:
+/// Plate thickness
+input thick: Length = 4mm in 2mm..=8mm
+fn build() -> Result<Design> {
+    let s = rectangle(width: 24mm, height: 12mm, at: (12mm, 6mm))?.extrude(thick)?
+    design(parts: [part("plate", s, place: (thick, 0mm, 0mm))?])
 }
 "#;
     let placed_dir = Folder::new(
@@ -1757,17 +1784,19 @@ fn build() -> Result<Design> {
 fn freecad_fallback_text_stays_one_line_per_loss() {
     let model = r#"//! Multi-line unsupported construction
 fn build() -> Result<Design> {
-    let body = cone(
-        bottom: 10mm,
-        top: 4mm,
+    let box_loop = rectangle(
+        width: 10mm,
         height: 12mm,
-        at: (0mm, 0mm, 0mm),
     )?
-    design(parts: [part("cone", body)?])
+    let body = rectangle(
+        width: box_loop.bounds().width,
+        height: box_loop.bounds().height,
+    )?.extrude(8mm)?
+    design(parts: [part("plate", body)?])
 }
 "#;
     let folder = Folder::new("cad-freecad-short-fallback", &[("model.fcad", model)]);
-    let (exit, text) = folder.told(&["export", "model.fcad", "--fcstd", "cone.FCStd"]);
+    let (exit, text) = folder.told(&["export", "model.fcad", "--fcstd", "plate.FCStd"]);
     assert_eq!(exit, 0, "{text}");
     assert_has(
         &text,
@@ -1781,7 +1810,7 @@ fn build() -> Result<Design> {
         "misleading empty-model text should not appear: {text}"
     );
     assert!(
-        !text.contains("top: 4mm"),
+        !text.contains("height: box_loop.bounds().height"),
         "multi-line raw source should stay collapsed in text output: {text}"
     );
 

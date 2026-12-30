@@ -12,6 +12,7 @@ use super::object::{Depth as Cut, Id, Kind, Objects, Seams};
 use super::shape::Shape;
 use super::{FcstdFile, FcstdModel, FcstdPaint, Planner, archive, assemble, brep, read};
 use crate::PartName;
+use crate::history::parametric::ConstructionScope;
 use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
@@ -904,6 +905,7 @@ pub(crate) fn editable(
     built: &Rebuilt,
     assembly: &FcstdModel,
     keys: &HashMap<PartName, Key>,
+    scope: ConstructionScope,
 ) -> Result<FcstdFile, OutputError> {
     let model = built.model();
     let mut planner = Planner::default();
@@ -960,7 +962,11 @@ pub(crate) fn editable(
     let file = assemble(assembly, &mut planner, |planner, part, own| {
         let label = &part.name;
         let ((body_plan, body_rebuilt), place) = verified[&(label, &own.name)];
-        if place != part.place || !body_rebuilt.matches_solid(own.solid) {
+        let place_matches = match scope {
+            ConstructionScope::Assembly => place == part.place,
+            ConstructionScope::Definition => part.place == Placement::STILL,
+        };
+        if !place_matches || !body_rebuilt.matches_solid(own.solid) {
             return Err(OutputError::History(format!(
                 "{label}: rebuilt placement or geometry differs from the verified body"
             )));

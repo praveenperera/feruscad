@@ -169,7 +169,7 @@ close(path: Path) -> Result<Loop>
 with_holes(drawing: Drawing, holes: List<Drawing>) -> Result<Drawing>
 join(drawing: Drawing, other: Drawing) -> Result<Drawing>
 cut(drawing: Drawing, other: Drawing) -> Result<Drawing>
-offset(drawing: Drawing, distance: Length) -> Result<Drawing>
+offset(drawing: Drawing, distance: Length, join: Option<CornerJoin>) -> Result<Drawing>
 moved(drawing: Drawing, by: Point2) -> Result<Drawing>
 ```
 

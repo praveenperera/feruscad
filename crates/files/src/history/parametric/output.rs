@@ -266,7 +266,7 @@ impl RebuiltPart {
 }
 
 #[derive(Clone, Copy)]
-enum ConstructionScope {
+pub(crate) enum ConstructionScope {
     Assembly,
     Definition,
 }
@@ -316,7 +316,7 @@ impl Rebuilt {
     ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
         let model = self.model();
         self.require_editable(scope)?;
-        let file = authored::editable(self, assembly, keys)?;
+        let file = authored::editable(self, assembly, keys, scope)?;
         let mut told = Told {
             model,
             all: Vec::new(),

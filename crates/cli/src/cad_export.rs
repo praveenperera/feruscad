@@ -466,6 +466,15 @@ fn capture(
     };
     // the verified build has already resolved precedence and converted units
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
+        if selected.is_some()
+            && usable
+            && input
+                .name()
+                .parse::<Key>()
+                .is_ok_and(|key| model.parameters().value(&key).is_err())
+        {
+            continue;
+        }
         match apply_input(&model, input.name(), input.value()) {
             Ok(updated) => model = updated,
             Err(why) => {
