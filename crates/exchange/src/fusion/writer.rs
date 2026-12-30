@@ -510,7 +510,7 @@ impl Part<'_> {
             milestones,
             assumptions,
         } = model::translate(self.model, self.plan, self.built, prefix)?;
-        let written = write::write(&recipe, &milestones)?;
+        let (written, body) = write::write(&recipe, &milestones)?;
         let mut items = self.items(Some((&recipe, prefix)), why)?;
         items.extend(assumptions);
         for (id, size) in recipe.sizes() {
@@ -559,7 +559,7 @@ impl Part<'_> {
                 Step::Extrude {
                     start: Some(start), ..
                 }
-                | Step::Pocket {
+                | Step::Raised {
                     start: Some(start), ..
                 } => {
                     let is_from_floor = matches!(
@@ -627,7 +627,7 @@ impl Part<'_> {
         };
         Ok(finish(
             written,
-            std::slice::from_ref(self.built.solid.as_ref()),
+            std::slice::from_ref(&body),
             Some(&recipe),
             level,
             items,

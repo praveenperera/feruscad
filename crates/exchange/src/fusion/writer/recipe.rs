@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
+use std::num::NonZeroU32;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{Boolean, Origin};
@@ -18,6 +19,12 @@ use super::solve::solved;
 
 /// What counts as nothing, in mm or degrees
 const SPECK: f64 = 1e-6;
+
+/// The part of a size that an edit is likely to change it by
+const USUAL_EDIT: f64 = 0.25;
+
+/// How many copies a pattern can have
+const MOST: f64 = 2000.0;
 
 /// A size in mm above 0 and finite
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -91,6 +98,14 @@ impl Stated {
     /// The value now, in mm or degrees
     pub fn value(&self) -> f64 {
         self.value
+    }
+
+    /// The value as a number of things, of which there is at least one
+    pub fn count(&self) -> Result<NonZeroU32> {
+        let is_whole = self.value.fract() == 0.0 && (1.0..=MOST).contains(&self.value);
+        ensure!(is_whole, "{} is no number of copies", self.value);
+        let count: u32 = format!("{:.0}", self.value).parse()?;
+        NonZeroU32::new(count).ok_or_eyre("a pattern has no copy")
     }
 }
 
@@ -237,7 +252,7 @@ impl Rule {
     }
 }
 
-/// Points, curves and rules on the XY plane
+/// Points, curves and rules on the XY plane or on one parallel to it
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sketch {
     points: Vec<[f64; 2]>,
@@ -403,6 +418,13 @@ impl Arc {
 /// One entry of the timeline
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
+    /// Puts a plane parallel to the ground for the sketch that comes next
+    Plane {
+        /// The sketch that lies on it
+        sketch: SketchId,
+        /// How far above the ground it is
+        level: Stated,
+    },
     /// Draws a sketch
     Sketch(SketchId),
     /// Extrudes the filled region of a sketch upward to a new body
@@ -425,8 +447,8 @@ pub enum Step {
         /// The line that it turns around
         axis: CurveId,
     },
-    /// Takes the region of a sketch away from a body, upward from a level
-    Pocket {
+    /// Extrudes the region of a sketch upward from a level, and uses that on a body
+    Raised {
         /// The body
         body: BodyId,
         /// The region
@@ -437,6 +459,45 @@ pub enum Step {
         depth: SizeId,
         /// The angle by which its walls lean outward on the way up
         lean: Option<Stated>,
+        /// What happens to the material of both
+        op: Boolean,
+    },
+    /// Turns the region of a sketch all the way around a line of the sketch, and uses that on a body
+    Turned {
+        /// The body
+        body: BodyId,
+        /// The region
+        sketch: SketchId,
+        /// The line that it turns around
+        axis: CurveId,
+        /// What happens to the material of both
+        op: Boolean,
+    },
+    /// Sweeps the region of a sketch up along an upright edge of a body while it turns around that edge,
+    /// and joins it with the body
+    Swept {
+        /// The body
+        body: BodyId,
+        /// The region, on the level where the edge starts
+        sketch: SketchId,
+        /// The corner of the body whose upright edge is the way
+        corner: PointId,
+        /// How far it turns on the way, counterclockwise as seen from above
+        twist: Stated,
+    },
+    /// Repeats the cut or addition right before it around the middle of an upright circle,
+    /// counterclockwise
+    Around {
+        /// The body
+        body: BodyId,
+        /// The sketch of what it repeats
+        sketch: SketchId,
+        /// A circle of that sketch
+        circle: CurveId,
+        /// How many there are with the first one
+        count: Stated,
+        /// The angle from the first one to the last one, or nothing for a full turn with even gaps
+        turn: Option<Stated>,
     },
     /// Drills upward through everything
     Hole {
@@ -489,11 +550,16 @@ impl Step {
     /// The size that sets how far or how wide the step goes
     pub fn size(&self) -> Option<SizeId> {
         match *self {
-            Self::Sketch(_) | Self::Revolve { .. } | Self::Move { .. } | Self::Combine { .. } => {
-                None
-            }
+            Self::Plane { .. }
+            | Self::Sketch(_)
+            | Self::Revolve { .. }
+            | Self::Turned { .. }
+            | Self::Swept { .. }
+            | Self::Around { .. }
+            | Self::Move { .. }
+            | Self::Combine { .. } => None,
             Self::Extrude { height: size, .. }
-            | Self::Pocket { depth: size, .. }
+            | Self::Raised { depth: size, .. }
             | Self::Hole { diameter: size, .. }
             | Self::Fillet { radius: size, .. }
             | Self::Chamfer { size, .. } => Some(size),
@@ -503,27 +569,33 @@ impl Step {
     /// How far above its sketch the step starts, or nothing for one that starts on the sketch
     pub fn start(&self) -> Option<&Stated> {
         match self {
-            Self::Extrude { start, .. } | Self::Pocket { start, .. } => start.as_ref(),
+            Self::Extrude { start, .. } | Self::Raised { start, .. } => start.as_ref(),
             _ => None,
         }
     }
 
     /// The amounts of the step that have no name of their own
     pub fn stated(&self) -> impl Iterator<Item = &Stated> {
-        let lean = match self {
-            Self::Pocket { lean, .. } => lean.as_ref(),
-            _ => None,
+        let others = match self {
+            Self::Raised { lean, .. } => [lean.as_ref(), None],
+            Self::Plane { level, .. } => [Some(level), None],
+            Self::Swept { twist, .. } => [Some(twist), None],
+            Self::Around { count, turn, .. } => [Some(count), turn.as_ref()],
+            _ => [None, None],
         };
-        self.start().into_iter().chain(lean)
+        self.start().into_iter().chain(others.into_iter().flatten())
     }
 
     /// The body that the step makes or changes
     pub fn body(&self) -> Option<BodyId> {
         match *self {
-            Self::Sketch(_) => None,
+            Self::Plane { .. } | Self::Sketch(_) => None,
             Self::Extrude { body, .. }
             | Self::Revolve { body, .. }
-            | Self::Pocket { body, .. }
+            | Self::Raised { body, .. }
+            | Self::Turned { body, .. }
+            | Self::Swept { body, .. }
+            | Self::Around { body, .. }
             | Self::Hole { body, .. }
             | Self::Fillet { body, .. }
             | Self::Chamfer { body, .. }
@@ -545,9 +617,13 @@ impl Step {
         match *self {
             Self::Extrude { sketch, .. }
             | Self::Revolve { sketch, .. }
-            | Self::Pocket { sketch, .. }
+            | Self::Raised { sketch, .. }
+            | Self::Turned { sketch, .. }
+            | Self::Swept { sketch, .. }
+            | Self::Around { sketch, .. }
             | Self::Hole { sketch, .. } => Some(sketch),
-            Self::Sketch(_)
+            Self::Plane { .. }
+            | Self::Sketch(_)
             | Self::Fillet { .. }
             | Self::Chamfer { .. }
             | Self::Move { .. }
@@ -634,6 +710,8 @@ pub struct Recipe {
     names: SourceNames,
     sizes: Vec<NamedSize>,
     sketches: Vec<Sketch>,
+    /// How far above the ground the plane of a sketch is. The others lie on the ground
+    planes: BTreeMap<SketchId, Stated>,
     /// The sketch of each body and how it grew
     bodies: Vec<(SketchId, Growth)>,
     /// The sketches, extrusions and revolutions, which make the bodies
@@ -710,12 +788,35 @@ impl Recipe {
     /// Adds a sketch as the next step, with its points moved to where its rules want them. Fails when
     /// the rules contradict each other or leave anything open
     pub fn sketch(&mut self, sketch: Sketch) -> Result<SketchId> {
+        self.sketch_at(sketch, None)
+    }
+
+    /// Adds a sketch like [`Self::sketch`] on a plane of its own at a level, or on the ground
+    pub fn sketch_at(&mut self, sketch: Sketch, level: Option<Stated>) -> Result<SketchId> {
         self.check_rules(&sketch)?;
         let sketch = solved(&sketch, self)?;
         let id = SketchId(self.sketches.len());
         self.sketches.push(sketch);
+        if let Some(level) = level {
+            self.planes.insert(id, level.clone());
+            self.add_base(Step::Plane { sketch: id, level });
+        }
         self.add_base(Step::Sketch(id));
         Ok(id)
+    }
+
+    /// How far above the ground the plane of a sketch is, or nothing for the ground itself
+    pub fn plane_of(&self, sketch: SketchId) -> Option<&Stated> {
+        self.planes.get(&sketch)
+    }
+
+    /// Fails for a sketch that does not lie on the ground
+    fn grounded(&self, sketch: SketchId) -> Result<()> {
+        ensure!(
+            self.plane_of(sketch).is_none(),
+            "a sketch above the ground only makes something that turns"
+        );
+        Ok(())
     }
 
     /// Adds an extrusion to a new body as the next step
@@ -726,6 +827,7 @@ impl Recipe {
         height: SizeId,
     ) -> Result<BodyId> {
         self.length(height)?;
+        self.grounded(sketch)?;
         let body = BodyId(self.bodies.len());
         let growth = Growth::Upward {
             start: start.clone(),
@@ -747,6 +849,7 @@ impl Recipe {
             matches!(self.sketch_of(sketch).curve_of(axis), Curve::Line { .. }),
             "a body turns around a line"
         );
+        self.grounded(sketch)?;
         let body = BodyId(self.bodies.len());
         self.bodies.push((sketch, Growth::Around));
         self.add_base(Step::Revolve { body, sketch, axis });
@@ -762,14 +865,119 @@ impl Recipe {
         depth: SizeId,
         lean: Option<Stated>,
     ) -> Result<()> {
+        self.raised(body, sketch, (start, depth, lean), Boolean::Cut)
+    }
+
+    /// Extrudes the region of a sketch from a level over a depth, with walls that may lean, and uses
+    /// that on a body as the next step
+    pub fn raised(
+        &mut self,
+        body: BodyId,
+        sketch: SketchId,
+        (start, depth, lean): (Option<Stated>, SizeId, Option<Stated>),
+        op: Boolean,
+    ) -> Result<()> {
         self.length(depth)?;
+        self.grounded(sketch)?;
         self.present(body)?;
-        self.add(Step::Pocket {
+        self.add(Step::Raised {
             body,
             sketch,
             start,
             depth,
             lean,
+            op,
+        });
+        Ok(())
+    }
+
+    /// Uses a full turn around a line of a sketch on a body as the next step
+    pub fn turned(
+        &mut self,
+        body: BodyId,
+        sketch: SketchId,
+        axis: CurveId,
+        op: Boolean,
+    ) -> Result<()> {
+        ensure!(
+            matches!(self.sketch_of(sketch).curve_of(axis), Curve::Line { .. }),
+            "a region turns around a line"
+        );
+        self.present(body)?;
+        self.add(Step::Turned {
+            body,
+            sketch,
+            axis,
+            op,
+        });
+        Ok(())
+    }
+
+    /// Sweeps the region of a sketch along the upright edge over a corner of a body, and joins it with
+    /// the body as the next step
+    pub fn swept(
+        &mut self,
+        body: BodyId,
+        sketch: SketchId,
+        corner: PointId,
+        twist: Stated,
+    ) -> Result<()> {
+        self.present(body)?;
+        self.sketch_of_body(body).corner(corner)?;
+        let [low, _] = self.levels(body)?;
+        let level = self.plane_of(sketch).map_or(0.0, Stated::value);
+        ensure!(
+            (level - low).abs() < SPECK,
+            "a region at {level} mm is swept along an edge that starts at {low} mm"
+        );
+        ensure!(
+            twist.value() != 0.0,
+            "a region that does not turn needs no sweep"
+        );
+        self.add(Step::Swept {
+            body,
+            sketch,
+            corner,
+            twist,
+        });
+        Ok(())
+    }
+
+    /// Repeats the last step, which has to cut or add something, around the middle of a circle of its
+    /// sketch
+    pub fn around(&mut self, circle: CurveId, count: Stated, turn: Option<Stated>) -> Result<()> {
+        let last = self.items.last().map(|entry| &entry.step);
+        let Some(
+            &(Step::Raised {
+                body,
+                sketch,
+                op: Boolean::Cut | Boolean::Join,
+                ..
+            }
+            | Step::Turned {
+                body,
+                sketch,
+                op: Boolean::Cut | Boolean::Join,
+                ..
+            }),
+        ) = last
+        else {
+            bail!("a pattern repeats a cut or an addition, and neither is right before it");
+        };
+        ensure!(
+            matches!(
+                self.sketch_of(sketch).curve_of(circle),
+                Curve::Circle { .. }
+            ),
+            "a pattern goes around a circle"
+        );
+        count.count()?;
+        self.add(Step::Around {
+            body,
+            sketch,
+            circle,
+            count,
+            turn,
         });
         Ok(())
     }
@@ -808,6 +1016,7 @@ impl Recipe {
         diameter: SizeId,
     ) -> Result<()> {
         self.length(diameter)?;
+        self.grounded(sketch)?;
         self.present(body)?;
         self.add(Step::Hole {
             body,
@@ -869,13 +1078,63 @@ impl Recipe {
         Ok(Stated { formula, value })
     }
 
+    /// What a formula counts
+    pub fn kind_of(&self, formula: &Formula) -> Result<Kind> {
+        Ok(self.value("of a part", formula)?.1)
+    }
+
     /// Whether an edit is likely to take a length to the other side of 0
     ///
     /// That is so for one that is 0 now or that uses a size which is 0 now, as such a size is an
-    /// offset to either side, and for one that follows an angle
+    /// offset to either side, for one that follows an angle, and for one that is close to 0 for the
+    /// sizes that it is made of
     pub fn may_change_side(&self, formula: &Formula) -> Result<bool> {
         let mut seen = vec![false; self.sizes.len()];
-        self.formula_may_change_side(formula, &mut seen)
+        Ok(
+            self.formula_may_change_side(formula, &mut seen)?
+                || self.is_close_to_a_side(formula)?,
+        )
+    }
+
+    /// Whether an edit of one size by up to [`USUAL_EDIT`] takes a formula to 0 or past it
+    fn is_close_to_a_side(&self, formula: &Formula) -> Result<bool> {
+        let (now, _) = self.value("of a place", formula)?;
+        let used = self.used_by(formula);
+        let mut roots = used
+            .iter()
+            .filter(|&&id| self.named(id).formula.is_fixed())
+            .flat_map(|&id| [1.0 - USUAL_EDIT, 1.0 + USUAL_EDIT].map(|part| (id, part)));
+        Ok(roots.any(|(root, part)| {
+            let mut values: BTreeMap<SizeId, f64> = BTreeMap::new();
+            for &id in &used {
+                let own = self.named(id);
+                let of = |id: SizeId| (values[&id], self.named(id).kind);
+                let value = if id == root {
+                    own.value * part
+                } else if let Ok((value, _)) = own.formula.value(&of) {
+                    value
+                } else {
+                    return false;
+                };
+                values.insert(id, value);
+            }
+            let of = |id: SizeId| (values[&id], self.named(id).kind);
+            formula
+                .value(&of)
+                .is_ok_and(|(then, _)| then * now.signum() < SPECK)
+        }))
+    }
+
+    /// The sizes that a formula follows, also through other sizes. Each comes after those it uses
+    fn used_by(&self, formula: &Formula) -> BTreeSet<SizeId> {
+        let mut used = BTreeSet::new();
+        let mut open = formula.sizes();
+        while let Some(id) = open.pop() {
+            if used.insert(id) {
+                open.extend(self.named(id).formula.sizes());
+            }
+        }
+        used
     }
 
     fn formula_may_change_side(&self, formula: &Formula, seen: &mut [bool]) -> Result<bool> {

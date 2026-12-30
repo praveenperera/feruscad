@@ -4,6 +4,8 @@
 //! those bodies, and may use another one up. It stands with its sizes, inputs and needs in every list of the file
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+use std::num::NonZeroU32;
 
 use eyre::{OptionExt, Result, bail, ensure};
 
@@ -13,6 +15,7 @@ use super::item::{
 };
 use super::names::{self, Collection};
 use super::parameter::{Formula, Parameter, Unit};
+use super::plane;
 use super::segment::{Record, Segment};
 use super::tables::{Context, Identities, Need, Needs, Ordered, Owned, Table, Timeline};
 
@@ -89,7 +92,7 @@ impl Form {
     }
 }
 
-/// Where a cut goes from the plane of its sketch
+/// Where a cut or addition goes from the plane of its sketch
 #[derive(Clone, Debug, PartialEq)]
 pub struct Depth {
     /// How far from the sketch it starts, or nothing for one that starts on the sketch
@@ -120,6 +123,37 @@ pub struct Drill {
     pub tip: Formula,
 }
 
+/// A line of a sketch that a region turns around
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Axis {
+    /// The lasting number of the line in its sketch
+    pub line: u64,
+    /// How far the sketch is above the ground, in cm
+    pub level: f64,
+}
+
+/// An upright circle around the axis of a pattern
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Around {
+    /// The lasting number of the circle in its sketch
+    pub circle: u64,
+    /// Its middle in cm
+    pub at: [f64; 3],
+    /// Its radius in cm
+    pub radius: f64,
+}
+
+/// How many items a pattern has with its seed, and how far apart
+#[derive(Clone, Debug, PartialEq)]
+pub struct Repeated {
+    /// How many there are now
+    pub count: NonZeroU32,
+    /// How that number is computed
+    pub equation: Formula,
+    /// The angle over which they spread. A full turn has as many gaps as items
+    pub turn: Formula,
+}
+
 /// An item that was added
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Made {
@@ -129,6 +163,15 @@ pub struct Made {
     pub identity: u64,
     /// The state of the solid after it
     pub state: u32,
+}
+
+/// A pattern that was added
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    /// The item itself
+    pub made: Made,
+    /// The lasting number of each copy, which the names of its faces have beside those of the seed
+    pub copies: Vec<u64>,
 }
 
 /// The place of a body among all that extrusions made
@@ -167,6 +210,9 @@ enum Use {
     /// It uses it up
     Tool,
 }
+
+/// The number of the path among the parts that a sweep makes
+const PATH: u64 = 3;
 
 /// How a combination names the item that made one of its bodies
 const MADE_BODY_OF: Need = Need::Other(0x10);
@@ -313,6 +359,12 @@ pub fn entry_body(segment: &Segment, node: u64) -> Result<u64> {
 /// The extrusions that made the bodies which an item names as its inputs
 pub fn named_bodies(segment: &Segment, item: u64) -> Result<BTreeSet<u64>> {
     let scope = segment.get(item)?;
+    if segment.type_of(scope).guid == item::PATTERN.guid() {
+        let spread = Reader::at(&scope.body, 10).reference()?;
+        let spread = segment.get(spread.ok_or_eyre("a pattern spreads nothing")?)?;
+        let node = item::spread_names(spread)?.node;
+        return Ok(BTreeSet::from([entry_body(segment, node)?]));
+    }
     let identities: Identities = Table::of(segment)?.1;
     let bodies = segment.all_of(item::BODY.guid()).into_iter();
     let bodies = bodies.filter(|record| scope.names(record.id));
@@ -389,10 +441,13 @@ impl Design {
         let mut makers = Vec::new();
         for &id in timeline.items().iter() {
             let guid = &segment.type_of(segment.get(id)?).guid;
-            if guid == item::CUT.guid() || guid == item::REVOLVE {
+            if guid == item::CUT.guid() || guid == item::TURNED.guid() {
                 makers.push(id);
             } else {
-                ensure!(guid == SKETCH, "item {id} is no sketch");
+                ensure!(
+                    guid == SKETCH || guid == plane::PLANE,
+                    "item {id} is no sketch"
+                );
             }
         }
         let taken = names::Taken::new(&segment, parameters)?;
@@ -415,9 +470,9 @@ impl Design {
         let bodies = bodies.collect::<Result<Vec<_>>>()?;
         // the word of the timeline for a step that made a body, and the type of its start
         let form = |id| -> Result<(&str, &str)> {
-            let is_turned = segment.type_of(segment.get(id)?).guid == item::REVOLVE;
+            let is_turned = segment.type_of(segment.get(id)?).guid == item::TURNED.guid();
             Ok(if is_turned {
-                ("Revolve", item::REVOLVE_START)
+                ("Revolve", item::TURNED_START.guid())
             } else {
                 ("Extrude", item::START.guid())
             })
@@ -629,20 +684,42 @@ impl Design {
         times
     }
 
-    /// A size with its owner, as the next of the item
-    fn size(&mut self, work: &mut Work, ids: [u64; 3], role: &str, size: &Formula) -> Result<()> {
+    /// How many sizes an item has so far
+    fn local(&self, work: &Work) -> Result<u32> {
         let is_owner = |id| {
             let record = self.segment.get(id);
-            record.is_ok_and(|record| self.segment.type_of(record).guid == item::OWNER.guid())
+            record.is_ok_and(|record| {
+                let guid = self.segment.type_of(record).guid.as_str();
+                guid == item::OWNER.guid() || guid == item::COUNT_OWNER.guid()
+            })
         };
-        let local = work
-            .refs
-            .iter()
-            .filter(|&&id| is_owner(id))
-            .count()
-            .try_into()?;
+        let owners = work.refs.iter().filter(|&&id| is_owner(id));
+        Ok(owners.count().try_into()?)
+    }
+
+    /// A size with its owner, as the next of the item
+    fn size(&mut self, work: &mut Work, ids: [u64; 3], role: &str, size: &Formula) -> Result<()> {
+        let local = self.local(work)?;
         self.owned_size(&work.shared, local, ids, role, size)?;
         work.input(ids[1], &[]);
+        Ok(())
+    }
+
+    /// A count with its owner, as the next size of the item
+    fn count(
+        &mut self,
+        work: &mut Work,
+        [parameter, owner, time]: [u64; 3],
+        role: &str,
+        repeated: &Repeated,
+    ) -> Result<()> {
+        let local = self.local(work)?;
+        let ordinal = self.parameter(parameter, owner, role, &repeated.equation)?;
+        let (shared, count) = (&work.shared, repeated.count.get());
+        let record = item::count_owner(shared, local, ordinal, count, parameter, time);
+        self.put(owner, &item::COUNT_OWNER, record)?;
+        self.put(time, &item::TIMES, item::owner_time(owner, self.clock))?;
+        work.input(owner, &[]);
         Ok(())
     }
 
@@ -654,6 +731,14 @@ impl Design {
         role: &str,
         size: &Formula,
     ) -> Result<()> {
+        let ordinal = self.parameter(parameter, owner, role, size)?;
+        let record = item::owner(shared, local, ordinal, size.value, parameter, time);
+        self.put(owner, &item::OWNER, record)?;
+        self.put(time, &item::TIMES, item::owner_time(owner, self.clock))
+    }
+
+    /// Adds the parameter of an owner behind all others, and says which place it has
+    fn parameter(&mut self, parameter: u64, owner: u64, role: &str, size: &Formula) -> Result<u32> {
         let ordinal = names::last_place(&self.segment, &self.parameters)? + 1;
         let first = *self
             .parameters
@@ -669,9 +754,7 @@ impl Design {
         self.segment.add(parameter, &kind, made.encode()?, None)?;
         names::append(&mut self.segment, &self.parameters, &[parameter], ordinal)?;
         self.parameters.members.push(parameter);
-        let record = item::owner(shared, local, ordinal, size.value, parameter, time);
-        self.put(owner, &item::OWNER, record)?;
-        self.put(time, &item::TIMES, item::owner_time(owner, self.clock))
+        Ok(ordinal)
     }
 
     /// Starts the extrusion that made a body away from its sketch. This has to come before all items
@@ -999,14 +1082,15 @@ impl Design {
         Ok(())
     }
 
-    /// Takes the region inside a loop of curves of a sketch away from a body. Each wall is named
-    /// after its curve, so that the first curve makes the wall `3`
-    pub fn cut(
+    /// Extrudes the region inside a loop of curves of a sketch, and uses that on a body. Each wall is
+    /// named after its curve, so that the first curve makes the wall `3`
+    pub fn raised(
         &mut self,
         target: BodyIndex,
         sketch: &Sketch,
         around: &[u64],
         depth: &Depth,
+        op: Joining,
     ) -> Result<Made> {
         let walls = neighbors(sketch, around)?;
         let kind = ItemKind {
@@ -1018,44 +1102,24 @@ impl Design {
         let [scope] = self.reserve();
         let mut work = self.work(scope, target, kind)?;
         let body: [u64; 7] = self.reserve();
-        let [profile, profile_times, profile_companion] = self.reserve();
-        let [region, region_times, region_companion, curves] = self.reserve();
+        let profile: [u64; 7] = self.reserve();
         let offset = depth.from.as_ref().map(|from| (from, self.reserve()));
         let (along, taper) = (self.reserve(), self.reserve());
         let [start, start_times, start_companion] = self.reserve();
         let [times, companion, made] = self.reserve();
-        let [body_wrapper, region_identity, wrapper] = self.reserve();
+        let [body_wrapper, wrapper, region_identity] = self.reserve();
         let wall_ids: Vec<[u64; 2]> = walls.iter().map(|_| self.reserve()).collect();
         let [start_identity] = self.reserve();
 
         self.body_group(&mut work, target, body, Use::Cut, body_wrapper)?;
 
-        let beside = Beside {
-            times: profile_times,
-            companion: profile_companion,
-        };
-        let draft = item::group(&work.shared, &[region], Role::Drawn, None, wrapper, beside)?;
-        self.put(profile, &item::GROUP, draft)?;
-        self.beside(profile, &[region], beside)?;
-        self.put(wrapper, &item::WRAPPER, item::wrapper())?;
-        work.input(profile, &[(region, Need::Input)]);
-
-        let beside = Beside {
-            times: region_times,
-            companion: region_companion,
-        };
-        let (container, identity) = (sketch.container, region_identity);
-        let draft = item::region(&work.shared, curves, container, identity, beside)?;
-        self.put(region, &item::REGION, draft)?;
-        self.beside(region, &[sketch.scope], beside)?;
-        self.put(curves, &item::CURVES, item::curves(region, around)?)?;
-        let number = self.number();
-        self.put(
-            region_identity,
-            &item::IDENTITY,
-            item::identity(&work.shared, number, None)?,
+        let profile = self.profile(
+            &mut work,
+            sketch,
+            around,
+            profile,
+            [wrapper, region_identity],
         )?;
-        work.input(region, &[(sketch.scope, Need::Geometry)]);
 
         if let Some((from, ids)) = offset {
             self.size(&mut work, ids, "ProfileOffset", from)?;
@@ -1094,15 +1158,11 @@ impl Design {
         let needs: Vec<_> = inputs.iter().map(|&id| (id, Need::Input)).collect();
         work.input(start, &needs);
 
-        let faces: Vec<u64> = wall_ids.iter().map(|ids| ids[0]).collect();
-        self.put(made, &item::MADE, item::made(&faces, 3)?)?;
-        for ((&[wall, wall_curve], &curve), beside) in wall_ids.iter().zip(around).zip(&walls) {
-            self.put(wall, &item::WALL, item::wall_of(wall_curve))?;
-            let draft = item::wall_curve(curve, beside)?;
-            self.put(wall_curve, &item::WALL_CURVE, draft)?;
-        }
+        let walls = wall_ids.into_iter().zip(around.iter().copied().zip(&walls));
+        self.walls(made, walls)?;
 
-        let parts = item::CutParts {
+        let parts = item::RaisedParts {
+            op,
             offset,
             depth: along[1],
             taper: taper[1],
@@ -1117,8 +1177,468 @@ impl Design {
             &[body[0], start],
             made,
             beside,
-            |shared, _, refs, tail| item::cut(shared, parts, refs, tail, beside),
+            |shared, _, refs, tail| item::upright(shared, parts, refs, tail, beside),
         )
+    }
+
+    /// The region inside a loop of curves as the input of an item, in a group of its own
+    fn profile(
+        &mut self,
+        work: &mut Work,
+        sketch: &Sketch,
+        around: &[u64],
+        [
+            group,
+            times,
+            companion,
+            region,
+            region_times,
+            region_companion,
+            curves,
+        ]: [u64; 7],
+        [wrapper, identity]: [u64; 2],
+    ) -> Result<u64> {
+        self.group(
+            work,
+            [group, times, companion, wrapper],
+            Role::Drawn,
+            region,
+        )?;
+        let beside = Beside {
+            times: region_times,
+            companion: region_companion,
+        };
+        let draft = item::region(&work.shared, curves, sketch.container, identity, beside)?;
+        self.put(region, &item::REGION, draft)?;
+        self.beside(region, &[sketch.scope], beside)?;
+        self.put(curves, &item::CURVES, item::curves(region, around)?)?;
+        let number = self.number();
+        self.put(
+            identity,
+            &item::IDENTITY,
+            item::identity(&work.shared, number, None)?,
+        )?;
+        work.input(region, &[(sketch.scope, Need::Geometry)]);
+        Ok(group)
+    }
+
+    /// A group with one input
+    fn group(
+        &mut self,
+        work: &mut Work,
+        [group, times, companion, wrapper]: [u64; 4],
+        role: Role,
+        member: u64,
+    ) -> Result<()> {
+        let beside = Beside { times, companion };
+        let draft = item::group(&work.shared, &[member], role, None, wrapper, beside)?;
+        self.put(group, &item::GROUP, draft)?;
+        self.beside(group, &[member], beside)?;
+        self.put(wrapper, &item::WRAPPER, item::wrapper())?;
+        work.input(group, &[(member, Need::Input)]);
+        Ok(())
+    }
+
+    /// The table of the walls that an item made from curves
+    fn walls<'w>(
+        &mut self,
+        made: u64,
+        walls: impl Iterator<Item = ([u64; 2], (u64, &'w Neighbors))>,
+    ) -> Result<()> {
+        let mut faces = Vec::new();
+        for ([wall, wall_curve], (curve, beside)) in walls {
+            self.put(wall, &item::WALL, item::wall_of(wall_curve))?;
+            let draft = item::wall_curve(curve, beside)?;
+            self.put(wall_curve, &item::WALL_CURVE, draft)?;
+            faces.push(wall);
+        }
+        self.put(made, &item::MADE, item::made(&faces, 3)?)
+    }
+
+    /// Turns the region inside a loop of curves of a sketch all the way around one of them, and uses
+    /// that on a body. Each wall is named after its curve, so that the first curve beside the axis
+    /// makes the wall `3`
+    pub fn turned(
+        &mut self,
+        target: BodyIndex,
+        sketch: &Sketch,
+        around: &[u64],
+        axis: Axis,
+        op: Joining,
+    ) -> Result<Made> {
+        let line = sketch.curves.iter().find(|curve| curve.id == axis.line);
+        let Some(Form::Line(ends)) = line.map(|curve| curve.form) else {
+            bail!("a region turns around a line of its sketch");
+        };
+        let beside = neighbors(sketch, around)?;
+        let walls = around.iter().copied().zip(&beside);
+        let walls: Vec<_> = walls.filter(|(curve, _)| *curve != axis.line).collect();
+        let kind = ItemKind {
+            row: &item::TURNED,
+            family: "Revolve",
+            counter: "DcRevolveFeatureMetaType",
+            identities: 2,
+        };
+        let [scope] = self.reserve();
+        let mut work = self.work(scope, target, kind)?;
+        let body: [u64; 7] = self.reserve();
+        let profile: [u64; 7] = self.reserve();
+        let [group, group_times, group_companion] = self.reserve();
+        let picked: [u64; 4] = self.reserve();
+        let angle = self.reserve();
+        let [start, start_times, start_companion] = self.reserve();
+        let [times, companion, made] = self.reserve();
+        let wall_ids: Vec<[u64; 2]> = walls.iter().map(|_| self.reserve()).collect();
+        let [body_wrapper, wrapper, axis_wrapper] = self.reserve();
+        let [start_identity, region_identity] = self.reserve();
+        let [track, curve, curve_name] = self.reserve();
+        let points: [[u64; 2]; 2] = [self.reserve(), self.reserve()];
+
+        self.body_group(&mut work, target, body, Use::Cut, body_wrapper)?;
+        let profile = self.profile(
+            &mut work,
+            sketch,
+            around,
+            profile,
+            [wrapper, region_identity],
+        )?;
+
+        let ids = [group, group_times, group_companion, axis_wrapper];
+        self.group(&mut work, ids, Role::Axis, picked[0])?;
+        let name = || item::sketch_curve(sketch.container, axis.line);
+        let kind_of_name = &item::SKETCH_CURVE;
+        self.picked(&mut work, picked, sketch, name(), kind_of_name, track)?;
+        self.put(curve, &item::POINTER, item::pointer(curve_name))?;
+        self.put(curve_name, &item::SKETCH_CURVE, name())?;
+        for ([pointer, name], end) in points.into_iter().zip(ends) {
+            self.put(pointer, &item::POINTER, item::pointer(name))?;
+            let draft = item::sketch_point(sketch.container, end.tag);
+            self.put(name, &item::SKETCH_POINT, draft)?;
+        }
+        let [from, to] = ends.map(|end| [end.at[0], end.at[1], axis.level]);
+        let along = std::array::from_fn(|i| to[i] - from[i]);
+        let names = item::LineNames {
+            curve,
+            ends: points.map(|ids| ids[0]),
+        };
+        let draft = item::line_track(from, along, names);
+        self.put(track, &item::EDGE_TRACK, draft)?;
+
+        let whole = Formula {
+            name: None,
+            equation: "360.0 deg".to_owned(),
+            value: TAU,
+            unit: Unit::Angle,
+        };
+        self.size(&mut work, angle, "AlongAngle", &whole)?;
+
+        let inputs = [profile, group, angle[1]];
+        let beside = Beside {
+            times: start_times,
+            companion: start_companion,
+        };
+        let draft = item::start(&work.shared, start_identity, beside);
+        self.put(start, &item::TURNED_START, draft)?;
+        self.beside(start, &inputs, beside)?;
+        let number = self.number();
+        self.put(
+            start_identity,
+            &item::IDENTITY,
+            item::identity(&work.shared, number, None)?,
+        )?;
+        work.input(start, &inputs.map(|id| (id, Need::Input)));
+        self.walls(made, wall_ids.into_iter().zip(walls))?;
+
+        let parts = item::TurnedParts {
+            op,
+            angle: angle[1],
+            axis: group,
+            start,
+            profile,
+            body: body[0],
+        };
+        let beside = Beside { times, companion };
+        self.finish_item(
+            work,
+            kind,
+            &[body[0], start],
+            made,
+            beside,
+            |shared, _, refs, tail| item::turned(shared, parts, refs, tail, beside),
+        )
+    }
+
+    /// Sweeps the region inside a loop of curves of a sketch along an edge of a body while it turns, and
+    /// joins it with the body. The path has the number 3, so that the first curve makes the wall `4`
+    pub fn swept(
+        &mut self,
+        target: BodyIndex,
+        sketch: &Sketch,
+        around: &[u64],
+        path: &Picked,
+        twist: &Formula,
+    ) -> Result<Made> {
+        let kind = ItemKind {
+            row: &item::SWEPT,
+            family: "Sweep",
+            counter: "DcSweepFeatureMetaType",
+            identities: 2,
+        };
+        let [scope] = self.reserve();
+        let mut work = self.work(scope, target, kind)?;
+        let body: [u64; 7] = self.reserve();
+        let profile: [u64; 7] = self.reserve();
+        let [group, group_times, group_companion] = self.reserve();
+        // the reference leaves three numbers free after the edge, and readers find its end by them
+        let [edge, times, companion, recipe, ..]: [u64; 7] = self.reserve();
+        let edge = [edge, times, companion, recipe];
+        let sizes: [[u64; 3]; 6] = std::array::from_fn(|_| self.reserve());
+        let [start, start_times, start_companion] = self.reserve();
+        let [times, companion, made] = self.reserve();
+        let [body_wrapper, wrapper, path_wrapper] = self.reserve();
+        let [region_identity, start_identity] = self.reserve();
+        let picked: [u64; 3] = self.reserve();
+        let walls: Vec<[u64; 5]> = around.iter().map(|_| self.reserve()).collect();
+
+        self.body_group(&mut work, target, body, Use::Cut, body_wrapper)?;
+        let profile = self.profile(
+            &mut work,
+            sketch,
+            around,
+            profile,
+            [wrapper, region_identity],
+        )?;
+        let ids = [group, group_times, group_companion, path_wrapper];
+        self.group(&mut work, ids, Role::Through, edge[0])?;
+        self.path(&mut work, path, edge, picked)?;
+
+        let share = |value: f64| Formula {
+            name: None,
+            equation: format!("{value}"),
+            value,
+            unit: Unit::Number,
+        };
+        let straight = Formula {
+            name: None,
+            equation: "0.0 deg".to_owned(),
+            value: 0.0,
+            unit: Unit::Angle,
+        };
+        // the whole way along the path, and as much of a rail as a sweep without one states
+        for (ids, (role, size)) in sizes.into_iter().zip([
+            ("AlongDistance", share(1.0)),
+            ("AgainstDistance", share(0.0)),
+            ("AlongRailDistance", share(1.0)),
+            ("AgainstRailDistance", share(1.0)),
+            ("TwistAngle", twist.clone()),
+            ("TaperAngle", straight),
+        ]) {
+            self.size(&mut work, ids, role, &size)?;
+        }
+        let owners = sizes.map(|ids| ids[1]);
+
+        let mut inputs = vec![profile, group];
+        inputs.extend(owners);
+        let beside = Beside {
+            times: start_times,
+            companion: start_companion,
+        };
+        let draft = item::swept_start(&work.shared, start_identity, beside);
+        self.put(start, &item::SWEPT_START, draft)?;
+        self.beside(start, &inputs, beside)?;
+        let number = self.number();
+        self.put(
+            start_identity,
+            &item::IDENTITY,
+            item::identity(&work.shared, number, None)?,
+        )?;
+        let needs: Vec<_> = inputs.iter().map(|&id| (id, Need::Input)).collect();
+        work.input(start, &needs);
+
+        let mut faces = vec![picked[1]];
+        for ([wall, of_path, path_curve, of_curve, curve], &id) in walls.into_iter().zip(around) {
+            self.put(wall, &item::SWEPT_WALL, item::swept_wall(of_path, of_curve))?;
+            for (own, named, by) in [(of_path, path_curve, PATH), (of_curve, curve, id)] {
+                self.put(own, &item::WALL, item::wall_of(named))?;
+                let draft = item::wall_curve(by, &Neighbors::default())?;
+                self.put(named, &item::WALL_CURVE, draft)?;
+            }
+            faces.push(wall);
+        }
+        self.put(made, &item::MADE, item::made(&faces, PATH)?)?;
+
+        let [along, against, along_rail, against_rail, twist, taper] = owners;
+        let parts = item::SweptParts {
+            op: Joining::Join,
+            sizes: item::SweptSizes {
+                along,
+                against,
+                along_rail,
+                against_rail,
+                twist,
+                taper,
+            },
+            path: group,
+            start,
+            profile,
+            body: body[0],
+        };
+        let beside = Beside { times, companion };
+        self.finish_item(
+            work,
+            kind,
+            &[body[0], start],
+            made,
+            beside,
+            |shared, _, refs, tail| item::swept(shared, parts, refs, tail, beside),
+        )
+    }
+
+    /// An edge of the body of an item as the path that it follows
+    fn path(
+        &mut self,
+        work: &mut Work,
+        path: &Picked,
+        [edge, times, companion, recipe]: [u64; 4],
+        [track, named, copy]: [u64; 3],
+    ) -> Result<()> {
+        let Body {
+            node,
+            made_by,
+            identity,
+            ..
+        } = *self.body(work.target)?;
+        ensure!(path.recipe.made_by == identity, "a path is of another item");
+        let beside = Beside { times, companion };
+        let draft = item::edge(&work.shared, Role::Through, recipe, track, node, beside)?;
+        self.put(edge, &item::EDGE, draft)?;
+        self.beside(edge, &[made_by], beside)?;
+        self.put(recipe, &item::RECIPE, item::edge_recipe(&path.recipe)?)?;
+        let number = self.number();
+        let draft = item::identity(&work.shared, number, Some(named))?;
+        self.put(track, &item::IDENTITY, draft)?;
+        self.put(named, &item::ROUND, item::pointer(copy))?;
+        self.put(copy, &item::RECIPE, item::edge_recipe(&path.recipe)?)?;
+        work.input(edge, &[(made_by, Need::Input)]);
+        Ok(())
+    }
+
+    /// Repeats an item around the middle of a circle of a sketch
+    pub fn around(
+        &mut self,
+        target: BodyIndex,
+        seed: Made,
+        sketch: &Sketch,
+        around: Around,
+        repeated: &Repeated,
+    ) -> Result<Pattern> {
+        let kind = ItemKind {
+            row: &item::PATTERN,
+            family: "C-Pattern",
+            counter: "DcCircularPatternMetaType",
+            identities: 1,
+        };
+        let node = self.body(target)?.node;
+        let [scope, times, companion, made] = self.reserve();
+        let mut work = self.work(scope, target, kind)?;
+        let [inputs, inputs_times, inputs_companion, spread] = self.reserve();
+        let [group, group_times, group_companion] = self.reserve();
+        let [place, place_times, place_companion, place_name] = self.reserve();
+        let (count, turn) = (self.reserve(), self.reserve());
+        let [axis, axis_times, axis_companion] = self.reserve();
+        let picked: [u64; 4] = self.reserve();
+        let [own] = self.reserve();
+        let copies = (1..repeated.count.get()).map(|_| {
+            let record = self.segment.reserve();
+            let identity = self.lists.identities.1.add(record, 1)?[0];
+            Ok(item::Copied { record, identity })
+        });
+        let copies = copies.collect::<Result<Vec<_>>>()?;
+        let [group_wrapper, track, pointer, circle_name, axis_wrapper] = self.reserve();
+        let bodies: [[u64; 3]; 2] = [self.reserve(), self.reserve()];
+
+        for [identity, pointer, whole] in bodies {
+            let number = self.number();
+            let draft = item::identity(&work.shared, number, Some(pointer))?;
+            self.put(identity, &item::IDENTITY, draft)?;
+            self.put(pointer, &item::POINTER, item::pointer(whole))?;
+            self.put(whole, &item::WHOLE, item::whole(node))?;
+        }
+
+        let ids = [group, group_times, group_companion, group_wrapper];
+        self.group(&mut work, ids, Role::Drilled, place)?;
+
+        let beside = Beside {
+            times: place_times,
+            companion: place_companion,
+        };
+        let draft = item::seed(&work.shared, place_name, node, beside)?;
+        self.put(place, &item::PLACE, draft)?;
+        self.beside(place, &[seed.scope, place], beside)?;
+        self.put(place_name, &item::WHOLE, item::whole(seed.scope))?;
+        work.input(place, &[(seed.scope, Need::Input)]);
+
+        self.count(&mut work, count, "countU", repeated)?;
+        self.size(&mut work, turn, "TotalAngle", &repeated.turn)?;
+
+        let beside = Beside {
+            times: axis_times,
+            companion: axis_companion,
+        };
+        let draft = item::pattern_axis(&work.shared, around.at, picked[0], axis_wrapper, beside);
+        self.put(axis, &item::HOLE_CARRIER, draft)?;
+        self.beside(axis, &[picked[0]], beside)?;
+        self.put(axis_wrapper, &item::WRAPPER, item::wrapper())?;
+        work.input(axis, &[(picked[0], Need::Input)]);
+        let name = || item::sketch_curve(sketch.container, around.circle);
+        let kind_of_name = &item::SKETCH_CURVE;
+        self.picked(&mut work, picked, sketch, name(), kind_of_name, track)?;
+        let draft = item::circle_track(around.at, around.radius, pointer);
+        self.put(track, &item::CIRCLE_TRACK, draft)?;
+        self.put(pointer, &item::POINTER, item::pointer(circle_name))?;
+        self.put(circle_name, &item::SKETCH_CURVE, name())?;
+
+        for (number, id) in (1..).zip([own].into_iter().chain(copies.iter().map(|c| c.record))) {
+            self.put(id, &item::COPY, item::copy(number, spread))?;
+        }
+        let identities = copies.iter().map(|copy| copy.identity).collect();
+        let parts = item::SpreadParts {
+            angle: turn[1],
+            axis,
+            node,
+            seed: own,
+            copies,
+            count: count[1],
+            group,
+        };
+        self.put(spread, &item::SPREAD, item::spread(scope, &parts)?)?;
+
+        let beside = Beside {
+            times: inputs_times,
+            companion: inputs_companion,
+        };
+        let bodies = bodies.map(|ids| ids[0]);
+        let draft = item::pattern_inputs(&work.shared, place, bodies, beside);
+        self.put(inputs, &item::PATTERN_INPUTS, draft)?;
+        let of = [group, count[1], turn[1], axis];
+        self.beside(inputs, &of, beside)?;
+        work.input(inputs, &of.map(|id| (id, Need::Input)));
+
+        self.put(made, &item::MADE, item::made(&[], 1)?)?;
+        let beside = Beside { times, companion };
+        let parts = item::PatternParts { spread, inputs };
+        let made = self.finish_item(
+            work,
+            kind,
+            &[inputs],
+            made,
+            beside,
+            |shared, _, refs, tail| item::pattern(shared, parts, refs, tail, beside),
+        )?;
+        Ok(Pattern {
+            made,
+            copies: identities,
+        })
     }
 
     /// Drills through everything at a point of a sketch
@@ -1422,7 +1942,7 @@ impl Design {
                 "an edge is of another item"
             );
             let beside = Beside { times, companion };
-            let draft = item::edge(&work.shared, recipe, track, node, beside)?;
+            let draft = item::edge(&work.shared, Role::Treated, recipe, track, node, beside)?;
             self.put(member, &item::EDGE, draft)?;
             self.beside(member, &[made_by], beside)?;
             self.put(recipe, &item::RECIPE, item::edge_recipe(&edge.recipe)?)?;

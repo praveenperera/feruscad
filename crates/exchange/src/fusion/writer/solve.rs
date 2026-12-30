@@ -15,22 +15,93 @@ const SQUARE: f64 = 90.0;
 /// places now. Fails when the rules leave anything open, as a guess would then stand in for what a
 /// person meant
 pub fn solved(sketch: &Sketch, sizes: &Recipe) -> Result<Sketch> {
-    let mut work = Work {
-        sketch,
-        solver: Solver::new(),
-        pins: Vec::new(),
-        origin: None,
-    };
-    for (_, [x, y]) in sketch.points() {
-        let pin = work.solver.pin(v2(x, y));
-        work.pins.push(pin);
+    let arcs = threaded(sketch);
+    if arcs.is_empty() {
+        return settled(sketch, sizes);
     }
-    for (_, curve) in sketch.curves() {
-        if let Curve::Arc { center, start, end } = curve {
-            let [center, a, b] = [center, start, end].map(|point| work.point(point).0);
-            work.as_far([center, a], [center, b]);
+    settled(&centered(sketch, &arcs, sizes)?, sizes)
+}
+
+/// An arc whose center follows from three places on it
+struct Threaded {
+    center: PointId,
+    through: [PointId; 3],
+}
+
+fn threaded(sketch: &Sketch) -> Vec<Threaded> {
+    let found = sketch.all_rules().iter().filter_map(|rule| {
+        let Rule::Coincident(Part::Point(middle), Part::Curve(arc)) = *rule else {
+            return None;
+        };
+        let Curve::Arc { center, start, end } = sketch.curve_of(arc) else {
+            return None;
+        };
+        Some(Threaded {
+            center,
+            through: [start, middle, end],
+        })
+    });
+    found.collect()
+}
+
+/// The sketch with better guesses for the centers of flat arcs, which are far away from the places
+/// that they follow from. The rest of the sketch is solved for these places first
+fn centered(sketch: &Sketch, arcs: &[Threaded], sizes: &Recipe) -> Result<Sketch> {
+    let mut work = Work::new(sketch);
+    work.arcs(|center| arcs.iter().all(|arc| arc.center != center));
+    for &rule in sketch.all_rules() {
+        let is_of_arc = match rule {
+            Rule::Coincident(_, Part::Curve(curve)) | Rule::Radius(curve, _) => {
+                matches!(sketch.curve_of(curve), Curve::Arc { .. })
+            }
+            _ => false,
+        };
+        if !is_of_arc {
+            work.require(rule, sizes, &mut Vec::new())?;
         }
     }
+    let places = work
+        .solver
+        .solve()
+        .map_err(|e| eyre!("the places of the sketch have no solution: {e}"))?;
+    let place = |point: PointId| {
+        let at = places.place(work.pins[point.index()])?;
+        Ok::<_, eyre::Report>([at.x, at.y])
+    };
+    sketch.moved(
+        |point| {
+            let Some(arc) = arcs.iter().find(|arc| arc.center == point) else {
+                return place(point);
+            };
+            let [a, b, c] = arc.through.map(place);
+            let center = middle_of([a?, b?, c?]);
+            ensure!(
+                center.iter().all(|own| own.is_finite()),
+                "three places of an arc lie on a line"
+            );
+            Ok(center)
+        },
+        |circle| match sketch.curve_of(circle) {
+            Curve::Circle { radius, .. } => Ok(radius),
+            _ => bail!("only a circle has a radius"),
+        },
+    )
+}
+
+/// The middle of the circle through three places
+pub fn middle_of([[ax, ay], [bx, by], [cx, cy]]: [[f64; 2]; 3]) -> [f64; 2] {
+    let (bx, by, cx, cy) = (bx - ax, by - ay, cx - ax, cy - ay);
+    let twice = 2.0 * (bx * cy - by * cx);
+    let (b, c) = (bx * bx + by * by, cx * cx + cy * cy);
+    [
+        ax + (cy * b - by * c) / twice,
+        ay + (bx * c - cx * b) / twice,
+    ]
+}
+
+fn settled(sketch: &Sketch, sizes: &Recipe) -> Result<Sketch> {
+    let mut work = Work::new(sketch);
+    work.arcs(|_| true);
     let mut radii = Vec::new();
     for &rule in sketch.all_rules() {
         work.require(rule, sizes, &mut radii)?;
@@ -73,7 +144,31 @@ struct Work<'a> {
     origin: Option<Pin>,
 }
 
-impl Work<'_> {
+impl<'a> Work<'a> {
+    fn new(sketch: &'a Sketch) -> Self {
+        let mut solver = Solver::new();
+        let pins = sketch.points().map(|(_, [x, y])| solver.pin(v2(x, y)));
+        let pins = pins.collect();
+        Self {
+            sketch,
+            solver,
+            pins,
+            origin: None,
+        }
+    }
+
+    /// Both ends of an arc are as far from its center, for the centers that count
+    fn arcs(&mut self, counts: impl Fn(PointId) -> bool) {
+        for (_, curve) in self.sketch.curves() {
+            if let Curve::Arc { center, start, end } = curve
+                && counts(center)
+            {
+                let [center, a, b] = [center, start, end].map(|point| self.point(point).0);
+                self.as_far([center, a], [center, b]);
+            }
+        }
+    }
+
     fn origin(&mut self) -> Pin {
         let solver = &mut self.solver;
         *self.origin.get_or_insert_with(|| {

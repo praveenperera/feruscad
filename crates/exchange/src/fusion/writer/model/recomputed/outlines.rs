@@ -183,6 +183,97 @@ fn wavy(is_clockwise: bool) -> PlannedLoop {
     })
 }
 
+/// A slot along y whose last place says the start in other words, or another place that is there now
+fn slot_back_to(last: [Formula; 2]) -> ParametricModel {
+    let high = || of("long") / 2.;
+    let segments = vec![
+        arc([mm(0.), mm(0.) - high() - mm(3.)], mm(3.), mm(0.) - high()),
+        line(mm(3.), high()),
+        arc([mm(0.), high() + mm(3.)], mm(-3.), high()),
+        line(last[0].clone(), last[1].clone()),
+    ];
+    let slot = profile(PlannedProfile2d::Path {
+        start: [mm(-3.), mm(0.) - high()],
+        segments,
+        closed: true,
+    });
+    part(
+        pad(PlannedPlane::xy(), around(&[], slot, vec![]), of("thick")),
+        vec![],
+        vec![("long", mm(20.)), ("other", mm(20.)), ("thick", mm(4.))],
+    )
+}
+
+#[test]
+fn a_path_ends_at_its_start_for_all_sizes_or_is_refused() {
+    let turned = |of: fn(Formula) -> Formula| mm(3.) * of(Formula::degrees(180.));
+    let same = [
+        turned(Formula::cos),
+        of("long") / 2. * Formula::number(-1.) + turned(Formula::sin),
+    ];
+    assert_same("slot", &slot_back_to(same), "long", &[12., 31.]);
+
+    let apart = slot_back_to([mm(-3.), mm(0.) - of("other") / 2.]);
+    let rebuilt = apart.rebuild().unwrap();
+    let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict);
+    let refused = format!("{:?}", file.unwrap_err());
+    assert!(
+        refused.contains("other sizes can take the two apart"),
+        "{refused}"
+    );
+}
+
+/// A slot along y with a parameter for its radius, and ends of two arcs each. It starts at one of the
+/// joints of such an arc or at the end of a side
+fn slot_of_quarters(is_split_at_start: bool) -> ParametricModel {
+    let at = |is_upper: bool, degrees: f64| {
+        let round =
+            |turn: fn(Formula) -> Formula| of("wide") / 2. * turn(Formula::degrees(degrees));
+        let middle = of("long") / 2. * Formula::number(if is_upper { 1. } else { -1. });
+        [round(Formula::cos), middle + round(Formula::sin)]
+    };
+    let quarter = |is_upper, from: f64| {
+        let [x, y] = at(is_upper, from + 90.);
+        arc(at(is_upper, from + 45.), x, y)
+    };
+    let straight = |is_upper, degrees| {
+        let [x, y] = at(is_upper, degrees);
+        line(x, y)
+    };
+    let mut segments = vec![
+        quarter(false, 180.),
+        quarter(false, 270.),
+        straight(true, 0.),
+        quarter(true, 0.),
+        quarter(true, 90.),
+        straight(false, 180.),
+    ];
+    let mut start = at(false, 180.);
+    if is_split_at_start {
+        segments.rotate_left(1);
+        start = at(false, 270.);
+    }
+    let slot = profile(PlannedProfile2d::Path {
+        start,
+        segments,
+        closed: true,
+    });
+    part(
+        pad(PlannedPlane::xy(), around(&[], slot, vec![]), of("thick")),
+        vec![],
+        vec![("long", mm(20.)), ("wide", mm(8.)), ("thick", mm(4.))],
+    )
+}
+
+#[test]
+fn arcs_along_one_circle_make_one_wall() {
+    for is_split_at_start in [false, true] {
+        let model = slot_of_quarters(is_split_at_start);
+        assert_near("quarters", &model, ("long", &[12., 31.]), 1e-3);
+        assert_near("quarters", &model, ("wide", &[5., 11.]), 1e-3);
+    }
+}
+
 #[test]
 fn paths_follow_their_places() {
     for (label, on) in planes() {

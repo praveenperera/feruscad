@@ -1,7 +1,7 @@
 //! Writes cones, balls and turned sketches as a region that goes all the way around a line
 //!
-//! Such a sketch has to lie on the ground of the file. So a body that stands is drawn lying and then
-//! put up by a fixed motion
+//! Such a sketch lies on the ground of the file, or on a plane above it when sizes drive its level. So
+//! a body that stands is drawn lying and then put up by a fixed motion
 
 use eyre::{OptionExt, Result, bail, ensure};
 use feruscad_files::parametric::{
@@ -10,7 +10,7 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, Plane, V3, v3};
 
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
-use super::super::recipe::{BodyId, Curve, CurveId, Part, PointId, Rule, Sketch, SketchId};
+use super::super::recipe::{BodyId, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
 use super::grow::{Drawn, Grown, Travel};
 use super::outline::plain;
 use super::place::{
@@ -25,7 +25,10 @@ const FULL_TURN: f64 = 360.0;
 const GUIDE: f64 = 10.0;
 
 /// Why no plane through the middle of a body can hold its sketch
-const NO_BENCH: &str = "parameters move or tilt the middle of the body across each plane that it could be drawn on, and a sketch that turns has to stay on a fixed one";
+const NO_BENCH: &str = "parameters tilt each plane through the middle of the body, and a sketch can only lie on one that keeps its direction";
+
+/// Why no block can hold a turned sketch
+const UNKNOWN_REACH: &str = "parameters drive the level of the plane of a turned sketch, which does not state how far it goes from its axis";
 
 /// The sizes of a body with straight sides around an axis
 pub(super) struct Taper {
@@ -37,7 +40,7 @@ pub(super) struct Taper {
     pub height: Shift,
 }
 
-/// A plane through the middle of a round body that lies on the ground of the file
+/// A plane through the middle of a round body that is level in the file
 struct Bench {
     laid: Laid,
     /// The turn that lays it down
@@ -171,7 +174,8 @@ impl Translation<'_> {
 
     /// Lays one of some planes through the middle of a body down. The first one wins whose level no
     /// size changes, and one that needs no motion afterwards goes before others
-    fn bench(&self, spindle: &Spindle, leaves: &[Leaf], beside: &Frame) -> Result<Option<Bench>> {
+    fn bench(&self, spindle: &Spindle, leaves: &[Leaf], beside: &Frame) -> Result<Bench> {
+        let mut raised = None;
         for turn in [Some(beside.turn), Some(Placement::STILL), None] {
             for leaf in leaves {
                 let frame = Frame {
@@ -182,30 +186,84 @@ impl Translation<'_> {
                 else {
                     continue;
                 };
+                let turn = frame.turn;
                 if laid.level.is_fixed() {
-                    let turn = frame.turn;
-                    return Ok(Some(Bench { laid, turn }));
+                    return Ok(Bench { laid, turn });
                 }
+                raised.get_or_insert(Bench { laid, turn });
             }
         }
-        Ok(None)
+        raised.ok_or_eyre(NO_BENCH)
     }
 
     /// Turns a drawn region around one of its lines and puts the body where a frame has it
+    ///
+    /// A region on a driven level cannot make a body of its own. It cuts a round block down there,
+    /// which holds all of it
     fn spun(
         &mut self,
+        name: &Key,
         bench: &Bench,
         (sketch, axis): (Sketch, CurveId),
+        (at, reach): ([Shift; 2], &Reach),
         beside: &Frame,
     ) -> Result<BodyId> {
-        let drawn = self.recipe.sketch(sketch)?;
-        let body = self.recipe.revolve(drawn, axis)?;
-        let level = bench.laid.level.mm(&self.recipe)?;
-        let by = Placement::shift(v3(0.0, 0.0, level))?
+        let level = &bench.laid.level;
+        let (body, low) = if level.is_fixed() {
+            let drawn = self.recipe.sketch(sketch)?;
+            (self.recipe.revolve(drawn, axis)?, level.mm(&self.recipe)?)
+        } else {
+            let body = self.holding(name, at, level, reach)?;
+            let level = level.formula().cloned().ok_or_eyre("a level is driven")?;
+            let level = self.stated(level, Kind::Length, "level")?;
+            let drawn = self.recipe.sketch_at(sketch, Some(level))?;
+            self.recipe.turned(body, drawn, axis, Boolean::Common)?;
+            (body, 0.0)
+        };
+        let by = Placement::shift(v3(0.0, 0.0, low))?
             .then(bench.turn.inverse())
             .then(beside.turn);
         self.moved(body, by)?;
         Ok(body)
+    }
+
+    /// An upright cylinder that holds a round body whatever its sizes are, with the place on the axis
+    /// that the body counts from in its middle
+    fn holding(
+        &mut self,
+        name: &Key,
+        at: [Shift; 2],
+        level: &Shift,
+        reach: &Reach,
+    ) -> Result<BodyId> {
+        let (Some(along), Some(around)) = (&reach.along, &reach.around) else {
+            bail!("{UNKNOWN_REACH}");
+        };
+        let mut far = Shift::fixed(1.0)?;
+        for part in [&along.low, &along.tall, around] {
+            let own = part.formula().cloned();
+            let own = own.map(|own| Shift::of(own.through(Function::Abs)));
+            far = far.plus(&own.transpose()?.unwrap_or_default())?;
+        }
+        let expr = |own: &Shift| own.formula().cloned().ok_or_eyre("a block has a size");
+        let radius = self.generated(expr(&far)?, &format!("{name}_block_radius"))?;
+        let height = expr(&far.times(2.0)?)?;
+        let height = self.generated(height, &format!("{name}_block_height"))?;
+        let mut sketch = Sketch::default();
+        let [x, y] = &at;
+        let center = sketch.point(x.mm(&self.recipe)?, y.mm(&self.recipe)?);
+        let label = format!("{name}_block_middle");
+        self.pinned(&mut sketch, Part::Origin, center, [x, y], &label)?;
+        let circle = Curve::Circle {
+            center,
+            radius: self.recipe.length(radius)?,
+        };
+        let circle = sketch.curve(circle);
+        sketch.rules([Rule::Radius(circle, radius)]);
+        let start = level.minus(&far)?.formula().cloned();
+        let start = start.map(|low| self.stated(low, Kind::Length, "level"));
+        let drawn = self.recipe.sketch(sketch)?;
+        self.recipe.extrude(drawn, start.transpose()?, height)
     }
 
     /// Moves a body unless it stays where it is
@@ -309,11 +367,7 @@ impl Translation<'_> {
             along: Some(along),
             around: Some(widest(bottom, top)?),
         };
-        let Some(bench) = self.bench(spindle, &leaves, &beside)? else {
-            let up = spindle.upright(&beside).ok_or_eyre(NO_BENCH)?;
-            let body = self.molded(name, &beside.place(&spindle.at)?, up, taper)?;
-            return self.grown(body, spindle, reach, faces, beside);
-        };
+        let bench = self.bench(spindle, &leaves, &beside)?;
         let laid = &bench.laid;
         let mut sketch = Sketch::default();
         let start = self.middle(&mut sketch, laid, name)?;
@@ -343,78 +397,9 @@ impl Translation<'_> {
         let Some(&around) = lines.last() else {
             bail!("a cone has sides");
         };
-        let body = self.spun(&bench, (sketch, around), &beside)?;
+        let at = laid.at.clone();
+        let body = self.spun(name, &bench, (sketch, around), (at, &reach), &beside)?;
         self.grown(body, spindle, reach, faces, beside)
-    }
-
-    /// An upright frustum that sizes move in every direction. An extrusion of a new body has straight
-    /// walls in the file, so a cylinder is cut by a wider one with a tapered pocket, which leaves what
-    /// was in the pocket
-    fn molded(&mut self, name: &Key, at: &Way, up: f64, taper: &Taper) -> Result<BodyId> {
-        let Taper {
-            bottom,
-            top,
-            height,
-        } = taper;
-        let ends = [bottom, top].map(|own| own.formula().cloned());
-        let ([Some(bottom), Some(top)], Some(tall)) = (ends, height.formula().cloned()) else {
-            bail!(
-                "parameters move a pointed cone along both sides of its axis, which is unsupported"
-            );
-        };
-        let [x, y, level] = at;
-        let (low, narrow, wide) = if up > 0.0 {
-            (level.clone(), bottom, top)
-        } else {
-            (level.minus(height)?, top, bottom)
-        };
-        let start = low.formula().cloned();
-        let start = start.map(|low| self.recipe.stated(low, Kind::Length));
-        let start = start.transpose()?;
-        let height = self.generated(tall.clone(), &format!("{name}_height"))?;
-        let most = narrow.clone().or(Extreme::Most, wide.clone());
-        let lean = wide
-            .both(Sign::Minus, narrow.clone())
-            .both(Sign::Over, tall);
-        let lean = self
-            .recipe
-            .stated(lean.through(Function::Atan), Kind::Angle)?;
-        let mut round = |radius, part: &str| -> Result<SketchId> {
-            let mut sketch = Sketch::default();
-            let center = sketch.point(x.mm(&self.recipe)?, y.mm(&self.recipe)?);
-            let middle = format!("{name}_middle");
-            self.pinned(&mut sketch, Part::Origin, center, [x, y], &middle)?;
-            let size = self.generated(radius, &format!("{name}_{part}_radius"))?;
-            let radius = self.recipe.length(size)?;
-            let circle = sketch.curve(Curve::Circle { center, radius });
-            sketch.rules([Rule::Radius(circle, size)]);
-            self.recipe.sketch(sketch)
-        };
-        let beyond = |mm| {
-            Ok::<_, eyre::Report>(
-                most.clone()
-                    .both(Sign::Plus, Expr::amount(mm, Kind::Length)?),
-            )
-        };
-        let blank = round(beyond(1.0)?, "blank")?;
-        let mold = round(beyond(2.0)?, "mold")?;
-        let opening = round(narrow, "low")?;
-        let blank = self.recipe.extrude(blank, start.clone(), height)?;
-        let mold = self.recipe.extrude(mold, start.clone(), height)?;
-        self.recipe
-            .pocket(mold, opening, start, height, Some(lean))?;
-        self.recipe.combine(blank, mold, Boolean::Cut)?;
-        self.assumptions.push(
-            super::super::evidence(
-                name.as_str(),
-                "feature",
-                crate::Origin::Generated,
-                crate::Outcome::Translated,
-                "cone_from_tapered_pocket",
-            )
-            .detail("The cone is what a tapered pocket of a helping body leaves of a cylinder"),
-        );
-        Ok(blank)
     }
 
     /// A ball, as half of a circle around the line between its ends
@@ -439,7 +424,6 @@ impl Translation<'_> {
             });
         }
         let bench = self.bench(&spindle, &leaves, &beside)?;
-        let bench = bench.ok_or_eyre(NO_BENCH)?;
         let mut sketch = Sketch::default();
         let center = self.middle(&mut sketch, &bench.laid, name)?;
         let size = radius.formula().cloned();
@@ -447,6 +431,23 @@ impl Translation<'_> {
             bail!("a ball has a radius");
         };
         let size = self.generated(size, &format!("{name}_radius"))?;
+        let line = self.half_disc(&mut sketch, center, size)?;
+        let reach = Reach {
+            along: Some(Span::beside(&Shift::default(), &Shift::default())?),
+            around: Some(radius),
+        };
+        let at = bench.laid.at.clone();
+        let body = self.spun(name, &bench, (sketch, line), (at, &reach), &beside)?;
+        self.grown(body, &spindle, reach, [], beside)
+    }
+
+    /// The region that turns around the line that this gives into a ball
+    pub(super) fn half_disc(
+        &self,
+        sketch: &mut Sketch,
+        center: PointId,
+        size: SizeId,
+    ) -> Result<CurveId> {
         let far = self.recipe.length(size)?.mm();
         let [x, y] = sketch.place(center);
         let [start, end] = [-far, far].map(|up| sketch.point(x, y + up));
@@ -461,12 +462,7 @@ impl Translation<'_> {
             Rule::Plumb(center, end),
             Rule::Radius(round, size),
         ]);
-        let body = self.spun(&bench, (sketch, line), &beside)?;
-        let reach = Reach {
-            along: Some(Span::beside(&Shift::default(), &Shift::default())?),
-            around: Some(radius),
-        };
-        self.grown(body, &spindle, reach, [], beside)
+        Ok(line)
     }
 
     /// A sketch of the source that turns around a line in its plane
@@ -514,17 +510,17 @@ impl Translation<'_> {
             });
         }
         let bench = self.bench(&spindle, &leaves, &beside)?;
-        let bench = bench.ok_or_eyre(NO_BENCH)?;
         let laid = &bench.laid;
         let mut sketch = self.drawing(drawn, laid, &Outline::AsPlanned)?.sketch;
+        let at = laid.placed([u.clone(), v.clone()])?;
         let start = {
-            let [x, y] = laid.placed([u.clone(), v.clone()])?;
+            let [x, y] = &at;
             let start = sketch.point(x.mm(&self.recipe)?, y.mm(&self.recipe)?);
             self.pinned(
                 &mut sketch,
                 Part::Origin,
                 start,
-                [&x, &y],
+                [x, y],
                 &format!("{name}_axis"),
             )?;
             start
@@ -534,8 +530,8 @@ impl Translation<'_> {
         let end = format!("{name}_axis_end");
         let end = self.beyond(&mut sketch, laid, start, [x?, y?], &end)?;
         let guide = sketch.guide(Curve::Line { start, end });
-        let body = self.spun(&bench, (sketch, guide), &beside)?;
         let Section { reach, faces, wing } = self.section(drawn, axis, [u, v])?;
+        let body = self.spun(name, &bench, (sketch, guide), (at, &reach), &beside)?;
         if let Some(angle) = angle {
             let (signed, out) =
                 wing.ok_or_eyre("the sketch does not state how far it goes from its axis")?;
@@ -628,7 +624,7 @@ impl Translation<'_> {
         let label = format!("{label}_height");
         let (span, height) = self.reach(&laid, Travel::Along, tall, &label)?;
         let start = span.low.formula().cloned();
-        let start = start.map(|low| self.recipe.stated(low, Kind::Length));
+        let start = start.map(|low| self.stated(low, Kind::Length, "level"));
         let drawn = self.recipe.sketch(sketch)?;
         let body = self.recipe.extrude(drawn, start.transpose()?, height)?;
         self.moved(body, turn.inverse().then(beside.turn))?;

@@ -1,16 +1,36 @@
 //! Draws the loops of a sketch as curves with rules that keep their form when a size changes
 
-use eyre::{Result, bail, ensure};
+use std::f64::consts::TAU;
+
+use eyre::{OptionExt, Result, bail, ensure};
 use feruscad_files::parametric::{
     Formula, Key, PlannedLoop, PlannedProfile2d, PlannedSegment2d, PlannedSketch,
 };
 use feruscad_kernel::{V2, v2};
 
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
-use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule};
+use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule, Sketch};
+use super::super::solve::middle_of;
 use super::place::{Laid, Shift};
 use super::{Drawing, SPECK, Translation};
 use crate::Outcome;
+
+/// Draws the arc through three places of a sketch
+pub fn arc_through(sketch: &mut Sketch, [first, middle, last]: [PointId; 3]) -> Result<()> {
+    let [a, b, c] = [first, middle, last].map(|own| sketch.place(own));
+    let [x, y] = middle_of([a, b, c]);
+    ensure!(x.is_finite() && y.is_finite(), "an arc has no middle");
+    let center = sketch.point(x, y);
+    let bend = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    let (start, end) = if bend > 0.0 {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    let arc = sketch.curve(Curve::Arc { center, start, end });
+    sketch.rules([Rule::Coincident(Part::Point(middle), Part::Curve(arc))]);
+    Ok(())
+}
 
 /// A turn, in degrees
 const TURN: f64 = 360.0;
@@ -55,9 +75,109 @@ pub(super) struct Sheet<'a> {
 }
 
 /// A place of a path, in the file
+#[derive(Clone)]
 struct Stop {
     at: [Shift; 2],
     now: V2,
+}
+
+impl Stop {
+    fn is_fixed(&self) -> bool {
+        self.at.iter().all(Shift::is_fixed)
+    }
+
+    /// Whether both are the same place, whatever the sizes are
+    fn is_always_at(&self, other: &Self) -> Result<bool> {
+        let [x, y] = [0, 1].map(|i| self.at[i].is_always(&other.at[i]));
+        Ok(x? && y?)
+    }
+}
+
+/// A piece of a path, from where the one before it ends
+struct Leg {
+    /// What the names of its sizes start with
+    name: String,
+    /// A place on the way, for an arc
+    through: Option<Stop>,
+    to: Stop,
+}
+
+impl Leg {
+    /// Whether another arc goes on along the circle of this one, whatever the sizes are
+    fn goes_on(&self, from: &Stop, next: &Self) -> Result<bool> {
+        let (Some(on), Some(beyond)) = (&self.through, &next.through) else {
+            return Ok(false);
+        };
+        let places = [from, on, &self.to, beyond, &next.to];
+        let [a, b, c, d, e] = places.map(|own| own.now);
+        let Some(center) = middle_between([a, b, c]) else {
+            return Ok(false);
+        };
+        let radius = (a - center).len();
+        let is_beside = |at: V2| ((at - center).len() - radius).abs() < SPECK;
+        let turn = |from: V2, to: V2| (from - center).cross(to - center);
+        let way = (b - a).cross(c - b).signum();
+        // each part is less than half a turn, and all of them together are less than a whole one
+        let parts = [(a, b), (b, c), (c, d), (d, e)];
+        let is_short = parts.iter().all(|&(from, to)| turn(from, to) * way > SPECK);
+        if !is_beside(d) || !is_beside(e) || !is_short || !is_partial(center, way, &parts) {
+            return Ok(false);
+        }
+        is_always_alike(places)
+    }
+}
+
+/// Whether some turns around a center make up less than a whole one
+fn is_partial(center: V2, way: f64, parts: &[(V2, V2)]) -> bool {
+    let angle = |&(from, to): &(V2, V2)| {
+        let (from, to) = (from - center, to - center);
+        feruscad_kernel::trig::atan2(from.cross(to) * way, from.dot(to))
+    };
+    parts.iter().map(angle).sum::<f64>() < TAU - SPECK
+}
+
+/// Whether the form between some places stays the same for all sizes, which only move and scale it
+fn is_always_alike(places: [&Stop; 5]) -> Result<bool> {
+    let [first, others @ ..] = places;
+    let mut ways = Vec::new();
+    for other in others {
+        for i in [0, 1] {
+            let way = other.at[i].minus(&first.at[i])?;
+            if let Some(way) = way.formula() {
+                ways.push(way.clone());
+            }
+        }
+    }
+    Expr::are_multiples(ways)
+}
+
+/// The pieces of a path with one arc in place of several along one circle. The engine makes one wall
+/// of these too
+fn joined(home: &Stop, legs: Vec<Leg>) -> Result<Vec<Leg>> {
+    let mut all: Vec<Leg> = Vec::new();
+    for leg in legs {
+        let from = all.iter().nth_back(1).map_or(home, |own| &own.to);
+        let goes_on = match all.last() {
+            Some(last) => last.goes_on(from, &leg)?,
+            None => false,
+        };
+        match all.last_mut() {
+            Some(last) if goes_on => {
+                last.through = Some(std::mem::replace(&mut last.to, leg.to));
+            }
+            _ => all.push(leg),
+        }
+    }
+    Ok(all)
+}
+
+/// The middle of the circle through three places
+fn middle_between([from, through, to]: [V2; 3]) -> Option<V2> {
+    let (a, b) = (through - from, to - from);
+    let twice = 2.0 * a.cross(b);
+    let (aa, bb) = (a.dot(a), b.dot(b));
+    let way = v2(b.y * aa - a.y * bb, a.x * bb - b.x * aa);
+    (twice.abs() > SPECK).then(|| from + way * (1.0 / twice))
 }
 
 impl Translation<'_> {
@@ -227,45 +347,62 @@ impl Translation<'_> {
         start: &[Formula; 2],
         segments: &[PlannedSegment2d],
     ) -> Result<Vec<PointId>> {
-        let home = self.stop(laid, start.each_ref())?;
-        let first = self.stopped(drawing, &home, &format!("{step}_start"))?;
-        let mut corners = vec![first];
-        let (mut before, mut last) = (home.now, first);
-        let mut from = start.each_ref();
-        for (index, segment) in segments.iter().enumerate() {
+        let mut home = self.stop(laid, start.each_ref())?;
+        let legs = segments.iter().enumerate().map(|(index, segment)| {
             let (PlannedSegment2d::LineTo { x, y } | PlannedSegment2d::ArcTo { x, y, .. }) =
                 segment;
-            let name = format!("{step}_stop_{}", index + 1);
-            let stop = self.stop(laid, [x, y])?;
-            let is_last = index + 1 == segments.len();
-            let end = if is_last && stop.at == home.at {
+            let through = match segment {
+                PlannedSegment2d::LineTo { .. } => None,
+                PlannedSegment2d::ArcTo { through, .. } => {
+                    Some(self.stop(laid, through.each_ref())?)
+                }
+            };
+            Ok(Leg {
+                name: format!("{step}_stop_{}", index + 1),
+                through,
+                to: self.stop(laid, [x, y])?,
+            })
+        });
+        let mut legs = legs.collect::<Result<Vec<_>>>()?;
+        if let [first, .., last] = legs.as_slice()
+            && last.to.is_always_at(&home)?
+            && let Some(before) = legs.iter().nth_back(1)
+            && last.goes_on(&before.to, first)?
+        {
+            // the path starts in the middle of an arc
+            home = first.to.clone();
+            legs.rotate_left(1);
+        }
+        let legs = joined(&home, legs)?;
+
+        let first = self.stopped(drawing, &home, &format!("{step}_start"))?;
+        let mut corners = vec![first];
+        let (mut before, mut last) = (&home, first);
+        for (index, Leg { name, through, to }) in legs.iter().enumerate() {
+            let is_last = index + 1 == legs.len();
+            let end = if is_last && to.is_always_at(&home)? {
                 first
             } else {
-                let is_home = is_last && (stop.now - home.now).len() < SPECK;
                 ensure!(
-                    !is_home,
+                    !is_last || (to.now - home.now).len() >= SPECK,
                     "the path ends at its start now, but other sizes can take the two apart"
                 );
-                let end = self.stopped(drawing, &stop, &name)?;
+                let end = self.stopped(drawing, to, name)?;
                 corners.push(end);
                 end
             };
-            match segment {
-                PlannedSegment2d::LineTo { .. } => side(drawing, [last, end]),
-                PlannedSegment2d::ArcTo { through, .. } => {
-                    let between = self.stop(laid, through.each_ref())?;
-                    let is_fixed = [from[0], from[1], &through[0], &through[1], x, y]
-                        .into_iter()
-                        .all(Formula::is_fixed);
-                    if !is_fixed {
-                        self.assumed_bend(&name);
+            match through {
+                None => side(drawing, [last, end]),
+                Some(through) => {
+                    if ![before, through, to].into_iter().all(Stop::is_fixed) {
+                        self.assumed_bend(name);
                     }
-                    let places = [before, between.now, stop.now];
-                    let on = self.stopped(drawing, &between, &format!("{name}_through"))?;
+                    let places = [before, through, to].map(|own| own.now);
+                    let on = self.stopped(drawing, through, &format!("{name}_through"))?;
                     bent(drawing, [last, on, end], places)?;
                 }
             }
-            (before, last, from) = (stop.now, end, [x, y]);
+            (before, last) = (to, end);
         }
         if last != first {
             side(drawing, [last, first]);
@@ -405,13 +542,10 @@ fn bent(
     [start, on, end]: [PointId; 3],
     [from, through, to]: [V2; 3],
 ) -> Result<()> {
-    let (a, b) = (through - from, to - from);
-    let twice = 2.0 * a.cross(b);
-    ensure!(twice.abs() > SPECK, "the points of an arc lie on a line");
-    let (aa, bb) = (a.dot(a), b.dot(b));
-    let center = from + v2((b.y * aa - a.y * bb) / twice, (a.x * bb - b.x * aa) / twice);
+    let center = middle_between([from, through, to]);
+    let center = center.ok_or_eyre("the points of an arc lie on a line")?;
     let center = drawing.sketch.point(center.x, center.y);
-    let (start, end) = if twice > 0.0 {
+    let (start, end) = if (through - from).cross(to - from) > 0.0 {
         (start, end)
     } else {
         (end, start)

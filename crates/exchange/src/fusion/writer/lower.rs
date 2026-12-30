@@ -48,7 +48,7 @@ use feruscad_kernel::{Placement, Solid};
 use super::formula::Kind;
 use super::recipe::{
     Along, Curve, CurveId, NamedSize, Part, PointId, Recipe, Rule, Size, SizeId, Sketch, SketchId,
-    Step,
+    Stated, Step,
 };
 
 /// The records of a design whose timeline has `steps` alone, with one of the `bodies` from each
@@ -79,8 +79,11 @@ pub fn lower(
     for (number, step) in steps.iter().enumerate() {
         let id = feature_id(number)?;
         let operation = match **step {
+            // the library makes a plane for each sketch that lies on none of the origin
+            Step::Plane { .. } => continue,
             Step::Sketch(sketch) => {
-                add_sketch(&mut ir, sketch, recipe.sketch_of(sketch), &id)?;
+                let level = recipe.plane_of(sketch).map(Stated::value);
+                add_sketch(&mut ir, sketch, recipe.sketch_of(sketch), level, &id)?;
                 FeatureOperation::Sketch(sketch_id(sketch)?)
             }
             Step::Extrude { sketch, height, .. } => {
@@ -89,7 +92,10 @@ pub fn lower(
             Step::Revolve { sketch, axis, .. } => {
                 FeatureOperation::Revolve(Box::new(revolve(sketch, axis)?))
             }
-            Step::Pocket { .. }
+            Step::Raised { .. }
+            | Step::Turned { .. }
+            | Step::Swept { .. }
+            | Step::Around { .. }
             | Step::Hole { .. }
             | Step::Fillet { .. }
             | Step::Chamfer { .. }
@@ -134,10 +140,17 @@ pub fn lower(
     Ok(ir)
 }
 
+/// The engine could not follow the exact edges of a solid between its facets
+#[derive(Debug, thiserror::Error)]
+#[error("a curved surface would become facets")]
+pub(super) struct Faceted;
+
 /// The exact surfaces and edges of some solids. STEP is the only form that both sides share
 pub fn bodies_of(solids: &[Solid]) -> Result<CadIr> {
     let step = exchange(solids, RoundFaces::Exact)?;
-    eyre::ensure!(step.curved.facets == 0, "exact curved surface required");
+    if step.curved.facets > 0 {
+        return Err(Faceted.into());
+    }
     let mut ir = decode(step, solids.len())?;
     as_written(&mut ir)?;
     Ok(ir)
@@ -619,7 +632,13 @@ fn relation(id: SketchId, rule: Rule) -> Result<SketchRelation<Planar>> {
     })
 }
 
-fn add_sketch(ir: &mut CadIr, id: SketchId, sketch: &Sketch, owner: &FeatureId) -> Result<()> {
+fn add_sketch(
+    ir: &mut CadIr,
+    id: SketchId,
+    sketch: &Sketch,
+    level: Option<f64>,
+    owner: &FeatureId,
+) -> Result<()> {
     for (p, place) in sketch.points() {
         let mut point = entity(
             id,
@@ -650,12 +669,17 @@ fn add_sketch(ir: &mut CadIr, id: SketchId, sketch: &Sketch, owner: &FeatureId) 
             native_ref: None,
         });
     }
-    let on_ground = lying_on(PickTarget::Principal {
-        entity: PrincipalEntity::XyPlane,
-        container: None,
-    });
+    let support = match level {
+        // sketches with one support share a plane, so each names itself
+        Some(_) => PickTarget::Feature(owner.clone()),
+        None => PickTarget::Principal {
+            entity: PrincipalEntity::XyPlane,
+            container: None,
+        },
+    };
+    let origin = Point3::new(0.0, 0.0, level.unwrap_or_default());
     let frame = FrameValue {
-        origin: FinitePoint3::new(Point3::new(0.0, 0.0, 0.0)).ok_or_eyre("no origin")?,
+        origin: FinitePoint3::new(origin).ok_or_eyre("no origin")?,
         x_axis: UnitVector3::X_AXIS,
         y_axis: UnitVector3::Y_AXIS,
         z_axis: UnitVector3::Z_AXIS,
@@ -665,7 +689,10 @@ fn add_sketch(ir: &mut CadIr, id: SketchId, sketch: &Sketch, owner: &FeatureId) 
         id: sketch_id(id)?,
         owner: owner.clone(),
         name: None,
-        plane: SketchPlane::Placed(Box::new(Construction::new(vec![on_ground], Some(frame)))),
+        plane: SketchPlane::Placed(Box::new(Construction::new(
+            vec![lying_on(support)],
+            Some(frame),
+        ))),
         origin: None,
         solve: SketchSolve {
             state: None,

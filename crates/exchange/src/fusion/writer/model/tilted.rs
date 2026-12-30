@@ -136,7 +136,7 @@ impl Translation<'_> {
         let label = format!("{name}_length");
         let (span, length) = self.reach(laid, Travel::Along, far, &label)?;
         let level = span.low.formula().cloned();
-        let level = level.map(|low| self.recipe.stated(low, super::Kind::Length));
+        let level = level.map(|low| self.stated(low, super::Kind::Length, "level"));
         let base = self.recipe.sketch(sketch)?;
         let body = self.recipe.extrude(base, level.transpose()?, length)?;
         let levels = vec![(None, span.low.clone()), (None, span.high.clone())];

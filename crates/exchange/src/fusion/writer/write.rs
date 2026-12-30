@@ -4,29 +4,31 @@
 //! The record writer adds the later steps with their inputs and faces
 
 use std::collections::BTreeSet;
+use std::f64::consts::TAU;
 
 use super::structure::design::{
-    BodyIndex, Depth, Design, Drill, Form, Made, Picked, Sketch as Drawn,
+    Around, Axis, BodyIndex, Depth, Design, Drill, Form, Made, Picked, Repeated, Sketch as Drawn,
 };
 use super::structure::item::{self, EdgeRecipe, Joining};
 use super::structure::kernel::{Head, Stream};
 use super::structure::names;
 use super::structure::package::Package;
 use super::structure::parameter::{self, Unit, set_equations};
-use super::structure::plain;
 use super::structure::segment::Segment;
 use super::structure::solid::{FaceName, Solid, history};
+use super::structure::{plain, plane};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
 
 use super::archive;
-use super::build::{Built, Corner, Cut, FIRST_WALL, Stage, pocket_loop, states};
+use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
 use super::formula::Kind;
-use super::lower::{bodies_of, lower};
-use super::model::Milestone;
+use super::lower::{Faceted, bodies_of, lower};
+use super::model::{Fit, Milestone};
 use super::named::Names;
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, SizeId, SketchId, Stated, Step};
+use super::verify::Likeness;
 
 /// How many mm a cm has
 const CM: f64 = 10.0;
@@ -41,6 +43,9 @@ const MEET: f64 = 1e-6;
 /// The angle at the tip of a drill, in degrees. A hole through everything shows no tip, but its
 /// step has to state one
 const TIP: f64 = 118.0;
+
+/// What the format library says when it puts a plane of its own below a sketch
+const RAISED_SKETCH: &str = "writer.sketch-support-substituted";
 
 /// The bytes of a file and an account of what they hold. Nothing has read them back yet
 #[derive(Clone, Debug)]
@@ -84,16 +89,46 @@ impl<'a> Split<'a> {
     }
 }
 
-/// Writes a recipe as a file, after a look at the solids that it has to give on the way
-pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<Written> {
-    let built = states(recipe, Tolerance::STANDARD)?;
+/// Writes a recipe as a file, after a look at the solids that it has to give on the way. Gives the
+/// body that the file has to hold too, which is the one of the source if both are the same
+pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<(Written, Shape)> {
+    let coarse = match drawn(recipe, milestones, Tolerance::STANDARD) {
+        Err(error) if error.downcast_ref::<Faceted>().is_some() => error,
+        written => return written,
+    };
+    // the engine finds exact edges between facets. Where faces meet at a small angle, only finer
+    // facets show which edges are there
+    for [chord, degrees] in FINER {
+        let written = drawn(recipe, milestones, Tolerance::new(chord, degrees)?);
+        if written.is_ok() {
+            return written;
+        }
+    }
+    Err(coarse)
+}
+
+/// The chords in mm and turns in degrees of the facets to try after the standard ones
+const FINER: [[f64; 2]; 2] = [[0.003, 4.0], [0.005, 5.0]];
+
+fn drawn(recipe: &Recipe, milestones: &[Milestone], facets: Tolerance) -> Result<(Written, Shape)> {
+    let built = states(recipe, facets)?;
+    let mut last = None;
     for milestone in milestones {
         let state = built.states().get(milestone.after);
         let solid = state.and_then(|bodies| bodies.get(milestone.body.index()));
         let solid = solid.ok_or_eyre("missing stage")?;
-        super::verify::same(&milestone.solid, solid).wrap_err(Stage(milestone.stage))?;
+        let source = &milestone.solid;
+        let likeness = match milestone.fit {
+            Fit::Exact => super::verify::likeness(source, solid),
+            Fit::Within(mm) => super::verify::close(source, solid, mm).map(|()| Likeness::Facets),
+        };
+        last = Some(match likeness.wrap_err(Stage(milestone.stage))? {
+            Likeness::Same if facets == Tolerance::STANDARD => source,
+            Likeness::Same | Likeness::Facets => solid,
+        });
     }
-    encode(recipe, &built)
+    let last = last.ok_or_eyre("no body to compare")?.clone();
+    Ok((encode(recipe, &built)?, last))
 }
 
 pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
@@ -109,7 +144,9 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
         .map(|&id| recipe.named(id).name().to_ascii_lowercase())
         .collect();
     let ir = lower(recipe, &split.base, &sizes, &ground)?;
-    let (bytes, losses) = archive::library_file(&ir)?;
+    let (bytes, mut losses) = archive::library_file(&ir)?;
+    // the plane below a raised sketch is one of the recipe, and gets its equation here
+    losses.retain(|loss| loss.code != RAISED_SKETCH);
 
     let mut package = Package::read(&bytes)?;
     let (path, mut segment) = Segment::of(&package, "Design")?;
@@ -122,6 +159,11 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
             .map(|id| recipe.equation(id))
     };
     set_equations(&mut segment, equation)?;
+    let levels = split.base.iter().filter_map(|step| match step {
+        Step::Plane { level, .. } => Some(recipe.words(level.formula())),
+        _ => None,
+    });
+    plane::set_distances(&mut segment, &levels.collect::<Vec<_>>())?;
 
     let is_raised = split.base.iter().any(|step| step.start().is_some());
     if is_raised || !split.items.is_empty() {
@@ -216,6 +258,8 @@ struct Work<'a> {
     head: Head,
     bodies: Vec<Held>,
     names: Names,
+    /// What each item so far made
+    items: Vec<Made>,
     states: Vec<Vec<Solid>>,
 }
 
@@ -269,6 +313,7 @@ impl<'a> Work<'a> {
             head: stream.head,
             bodies,
             names,
+            items: Vec::new(),
             // each extrusion adds one body to those before it
             states: (1..=solids.len()).map(|n| solids[..n].to_vec()).collect(),
         })
@@ -306,12 +351,14 @@ impl<'a> Work<'a> {
         let mut now = self.states.last().ok_or_eyre("no body is there")?.clone();
         let body = step.body().ok_or_eyre("a sketch changes no body")?;
         let target = self.held(body)?.index;
+        let mut copies = Vec::new();
         let made = match step {
-            Step::Pocket {
+            Step::Raised {
                 sketch,
                 start,
                 depth,
                 lean,
+                op,
                 ..
             } => {
                 let drawn = self.drawn(*sketch)?;
@@ -324,7 +371,66 @@ impl<'a> Work<'a> {
                     along: self.size(*depth)?,
                     lean: lean.map(|lean| stated(self.recipe, lean, Kind::Angle)),
                 };
-                self.design.cut(target, &drawn, &ids, &depth)?
+                self.design
+                    .raised(target, &drawn, &ids, &depth, joining(*op))?
+            }
+            Step::Turned {
+                sketch, axis, op, ..
+            } => {
+                let drawn = self.drawn(*sketch)?;
+                let around = pocket_loop(self.recipe.sketch_of(*sketch))?;
+                let ids = self.curves(*sketch, &drawn, &around)?;
+                let axis = Axis {
+                    line: self.curves(*sketch, &drawn, &[*axis])?[0],
+                    level: self.level(*sketch),
+                };
+                let op = joining(*op);
+                self.design.turned(target, &drawn, &ids, axis, op)?
+            }
+            Step::Swept {
+                sketch,
+                corner,
+                twist,
+                ..
+            } => {
+                let drawn = self.drawn(*sketch)?;
+                let around = pocket_loop(self.recipe.sketch_of(*sketch))?;
+                let ids = self.curves(*sketch, &drawn, &around)?;
+                let path = self.edges(body, &[*corner])?.remove(0);
+                let twist = stated(self.recipe, twist, Kind::Angle);
+                self.design.swept(target, &drawn, &ids, &path, &twist)?
+            }
+            Step::Around {
+                sketch,
+                circle,
+                count,
+                turn,
+                ..
+            } => {
+                let drawn = self.drawn(*sketch)?;
+                let own = self.recipe.sketch_of(*sketch);
+                let Curve::Circle { center, radius } = own.curve_of(*circle) else {
+                    bail!("a pattern goes around a circle");
+                };
+                let [x, y] = own.place(center).map(|mm| mm / CM);
+                let around = Around {
+                    circle: self.curves(*sketch, &drawn, &[*circle])?[0],
+                    at: [x, y, self.level(*sketch)],
+                    radius: radius.mm() / CM,
+                };
+                let repeated = Repeated {
+                    count: count.count()?,
+                    equation: stated(self.recipe, count, Kind::Number),
+                    turn: turn
+                        .as_ref()
+                        .map_or_else(whole_turn, |turn| stated(self.recipe, turn, Kind::Angle)),
+                };
+                let seed = *self.items.last().ok_or_eyre("nothing to repeat")?;
+                let pattern = self
+                    .design
+                    .around(target, seed, &drawn, around, &repeated)?;
+                copies = pattern.copies;
+                pattern.made
             }
             Step::Hole {
                 sketch,
@@ -366,14 +472,24 @@ impl<'a> Work<'a> {
                     .take_over(self.shape(item, *tool)?, made.identity)?;
                 made
             }
-            Step::Sketch(_) | Step::Extrude { .. } | Step::Revolve { .. } => {
+            Step::Plane { .. } | Step::Sketch(_) | Step::Extrude { .. } | Step::Revolve { .. } => {
                 bail!("{step:?} changes no body")
             }
         };
-        for (part, number) in self.built.parts(item) {
-            let name = FaceName::new(number, made.identity)?;
+        for (part, by) in self.built.parts(item) {
+            let name = match by {
+                MadeBy::Own(number) => FaceName::new(number, made.identity)?,
+                MadeBy::Copy { number, copy } => {
+                    let seed = self.items.last().ok_or_eyre("nothing to repeat")?;
+                    let copy = *copies.get(copy).ok_or_eyre("a copy has no number")?;
+                    FaceName::new(number, seed.identity)?
+                        .taken_over(made.identity)?
+                        .taken_over(copy)?
+                }
+            };
             self.names.learn(part.clone(), name)?;
         }
+        self.items.push(made);
 
         let shape = self.shape(item + 1, body)?;
         let mut next = Solid::bare(&stream_of(shape)?)?;
@@ -381,7 +497,7 @@ impl<'a> Work<'a> {
         next.inherit(&now[body.index()])?;
         match step {
             Step::Combine { tool, .. } => next.absorb(&now[tool.index()], made.identity)?,
-            Step::Pocket { sketch, .. } => self.link_walls(&mut next, step, *sketch, made)?,
+            Step::Raised { sketch, .. } => self.link_walls(&mut next, step, *sketch, made)?,
             _ => {}
         }
         now[body.index()] = next;
@@ -396,7 +512,7 @@ impl<'a> Work<'a> {
         shape.ok_or_eyre("a body was not built")
     }
 
-    /// Links the edges on the level where a pocket starts to their curves
+    /// Links the edges on the level where an extrusion starts to their curves
     fn link_walls(
         &self,
         next: &mut Solid,
@@ -412,6 +528,11 @@ impl<'a> Work<'a> {
             next.link_edges(&wall, low / CM, id)?;
         }
         Ok(())
+    }
+
+    /// How far a sketch is above the ground, in cm
+    fn level(&self, sketch: SketchId) -> f64 {
+        self.recipe.plane_of(sketch).map_or(0.0, Stated::value) / CM
     }
 
     /// The lasting numbers of some curves in the file, which draws them in the order of the recipe
@@ -430,6 +551,9 @@ impl<'a> Work<'a> {
             };
             let is_same = match (own.curve_of(*id), found.form) {
                 (Curve::Line { start, end }, Form::Line([a, b])) => {
+                    is_near(a.at, start) && is_near(b.at, end)
+                }
+                (Curve::Arc { start, end, .. }, Form::Arc([a, b])) => {
                     is_near(a.at, start) && is_near(b.at, end)
                 }
                 (Curve::Circle { center, .. }, Form::Circle(middle)) => is_near(middle.at, center),
@@ -548,6 +672,16 @@ fn stated(recipe: &Recipe, amount: &Stated, kind: Kind) -> parameter::Formula {
     }
 }
 
+/// A full turn, over which a pattern has as many gaps as copies
+fn whole_turn() -> parameter::Formula {
+    parameter::Formula {
+        name: None,
+        equation: "360.0 deg".to_owned(),
+        value: TAU,
+        unit: Unit::Angle,
+    }
+}
+
 fn one<'a>(package: &'a Package, ending: &str) -> Result<&'a str> {
     match package.find("Breps.BlobParts", ending)[..] {
         [one] => Ok(one),
@@ -569,9 +703,12 @@ fn is_near(a: [f64; 2], b: [f64; 2], speck: f64) -> bool {
 /// The kind of a step in the words of the timeline
 pub fn kind(step: &Step) -> &'static str {
     match step {
+        Step::Plane { .. } => "Plane",
         Step::Sketch(_) => "Sketch",
-        Step::Extrude { .. } | Step::Pocket { .. } => "Extrude",
-        Step::Revolve { .. } => "Revolve",
+        Step::Extrude { .. } | Step::Raised { .. } => "Extrude",
+        Step::Revolve { .. } | Step::Turned { .. } => "Revolve",
+        Step::Swept { .. } => "Sweep",
+        Step::Around { .. } => "Circular Pattern",
         Step::Hole { .. } => "Hole",
         Step::Fillet { .. } => "Fillet",
         Step::Chamfer { .. } => "Chamfer",

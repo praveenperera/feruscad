@@ -37,7 +37,8 @@ impl Names {
     pub fn learn_all(&mut self, solid: &Solid, shape: &Shape) -> Result<()> {
         let topology = shape.topology()?;
         for (face, own) in paired(solid, &topology)? {
-            let (names, parts) = (solid.face_names(face)?, topology.names_of(own)?);
+            let names = solid.face_names(face)?;
+            let parts = names_of(&topology, &own)?;
             let ([name], [part]) = (names.as_slice(), parts.as_slice()) else {
                 bail!("a face of a new body has {names:?} for {parts:?}");
             };
@@ -70,7 +71,7 @@ impl Names {
         let topology = shape.topology()?;
         for (face, own) in paired(solid, &topology)? {
             let mut names = FaceNames::new();
-            for part in topology.names_of(own)? {
+            for part in names_of(&topology, &own)? {
                 let name = self.0.get(&part);
                 names.push(name.ok_or_else(|| eyre!("nothing made {part}"))?.clone());
             }
@@ -86,46 +87,170 @@ impl Names {
     }
 }
 
-/// The face of the engine for each face of a solid in a file
-fn paired<'a>(solid: &Solid, topology: &'a Topology<'_>) -> Result<Vec<(usize, &'a Face)>> {
-    let faces = solid.faces()?;
-    ensure!(
-        faces.len() == topology.faces().len(),
-        "{} faces became {}",
-        topology.faces().len(),
-        faces.len()
-    );
+/// Every name of some faces, once
+fn names_of(topology: &Topology<'_>, faces: &[&Face]) -> Result<Vec<Part>> {
+    let mut names = Vec::new();
+    for face in faces {
+        for name in topology.names_of(face)? {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// How far a corner may be off where a round face ends in a sharp tip, in mm. The facets of two
+/// surfaces that meet at a small angle cross far from where the surfaces do. The nearest wins
+const TIPS: [f64; 2] = [0.1, 0.3];
+
+/// The faces of the engine for each face of a solid in a file. An exact body has one face where
+/// two flush ones meet, and several where one winds around its axis
+fn paired<'a>(solid: &Solid, topology: &'a Topology<'_>) -> Result<Vec<(usize, Vec<&'a Face>)>> {
     let mut left: Vec<&Face> = topology.faces().iter().collect();
-    let mut pairs = Vec::with_capacity(faces.len());
-    for (face, surface) in faces {
+    let (mut pairs, mut merged) = (Vec::new(), Vec::new());
+    for (face, surface) in solid.faces()? {
         let corners = solid.corners(face)?;
         let mut found = Vec::new();
         for (place, own) in left.iter().enumerate() {
-            if is_on(&surface, own.surface()) && is_around(&corners, topology, own)? {
+            if is_on(&surface, own.surface()) && is_around(&corners, topology, own, MEET)? {
                 found.push(place);
             }
         }
-        let [place] = found[..] else {
-            bail!("{} faces are like one of the file", found.len());
-        };
-        pairs.push((face, left.swap_remove(place)));
+        if found.len() > 1 {
+            // the corners of a narrow face also lie along the border of a wide one beside it
+            let mut own = Vec::new();
+            for place in found {
+                if has_no_other_corner(&corners, topology, left[place])? {
+                    own.push(place);
+                }
+            }
+            found = own;
+        }
+        match found[..] {
+            [place] => pairs.push((face, vec![left.swap_remove(place)])),
+            [] => merged.push((face, surface, corners)),
+            _ => bail!("{} faces are like one of the file", found.len()),
+        }
+    }
+    for (face, surface, corners) in merged {
+        let mut parts = Vec::new();
+        for meet in std::iter::once(MEET).chain(TIPS) {
+            if parts.is_empty() {
+                parts = parts_of(&surface, &corners, topology, &left, meet)?;
+            }
+            if parts.is_empty() {
+                parts = patched(&surface, &corners, topology, meet)?;
+            }
+        }
+        ensure!(!parts.is_empty(), "no face is like one of the file");
+        left.retain(|own| !parts.iter().any(|part| part.id() == own.id()));
+        pairs.push((face, parts));
+    }
+    for face in left {
+        ensure!(
+            is_sliver(topology, face)?,
+            "a face of {:.4} mm² is not in the file",
+            face.area()
+        );
     }
     Ok(pairs)
 }
 
-fn is_around(corners: &[[f64; 3]], topology: &Topology<'_>, face: &Face) -> Result<bool> {
+/// The face that one of a file is only a patch of
+fn patched<'a>(
+    surface: &Surface,
+    corners: &[[f64; 3]],
+    topology: &'a Topology<'_>,
+    meet: f64,
+) -> Result<Vec<&'a Face>> {
+    let mut found = Vec::new();
+    for own in topology.faces() {
+        if !corners.is_empty()
+            && is_on(surface, own.surface())
+            && is_around(corners, topology, own, meet)?
+        {
+            found.push(own);
+        }
+    }
+    ensure!(found.len() < 2, "a patch is on {} faces", found.len());
+    Ok(found)
+}
+
+/// The faces that make up one of a file, or none if a corner of it is on none of them
+fn parts_of<'a>(
+    surface: &Surface,
+    corners: &[[f64; 3]],
+    topology: &Topology<'_>,
+    left: &[&'a Face],
+    meet: f64,
+) -> Result<Vec<&'a Face>> {
+    let mut is_met = vec![false; corners.len()];
+    let mut parts = Vec::new();
+    for own in left {
+        if !is_on(surface, own.surface()) {
+            continue;
+        }
+        let mut is_part = false;
+        for (at, is_met) in corners.iter().zip(&mut is_met) {
+            if is_at_border(at, topology, own, meet)? {
+                (is_part, *is_met) = (true, true);
+            }
+        }
+        if is_part {
+            parts.push(*own);
+        }
+    }
+    if is_met.contains(&false) {
+        parts.clear();
+    }
+    Ok(parts)
+}
+
+/// Whether a face only fills the gap between the facets of its neighbors, which an exact body has
+/// not
+fn is_sliver(topology: &Topology<'_>, face: &Face) -> Result<bool> {
+    let edges = topology.edges_of(face)?;
+    let around: f64 = edges.as_slice().iter().map(|edge| edge.length()).sum();
+    Ok(face.area() <= MEET * around / 2.0)
+}
+
+/// Whether each corner of a face is one of these
+fn has_no_other_corner(corners: &[[f64; 3]], topology: &Topology<'_>, face: &Face) -> Result<bool> {
+    let vertices = topology.vertices_of(face)?;
+    Ok(vertices.as_slice().iter().all(|vertex| {
+        let mut all = corners.iter();
+        all.any(|&[x, y, z]| (v3(x, y, z) * CM - vertex.at()).len() < MEET)
+    }))
+}
+
+fn is_around(
+    corners: &[[f64; 3]],
+    topology: &Topology<'_>,
+    face: &Face,
+    meet: f64,
+) -> Result<bool> {
     // a whole ball or ring has no rim. The file cuts it open along a seam, which the engine has not
     let mut edges = topology.edges().iter();
     if !edges.any(|edge| edge.face_ids().contains(&face.id())) {
         return Ok(true);
     }
-    for &[x, y, z] in corners {
-        let at = v3(x * CM, y * CM, z * CM);
-        if topology.spot_on(face, at, MEET)? != FaceSpot::Border {
+    for at in corners {
+        if !is_at_border(at, topology, face, meet)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn is_at_border(
+    &[x, y, z]: &[f64; 3],
+    topology: &Topology<'_>,
+    face: &Face,
+    meet: f64,
+) -> Result<bool> {
+    let at = v3(x * CM, y * CM, z * CM);
+    Ok(topology.spot_on(face, at, meet)? == FaceSpot::Border)
 }
 
 /// Whether a face of a file lies on a surface of the engine with its material on the same side
@@ -156,8 +281,10 @@ fn is_on(surface: &Surface, skin: Skin) -> bool {
                 && (radius * CM - wide).abs() < SPECK
                 && *is_hollow == hollow
         }
-        // the corners tell cones apart, as they lie on the rims
-        (Surface::Cone, Skin::Cone { .. }) | (Surface::Torus, Skin::Torus { .. }) => true,
+        // the corners tell these apart, as they lie on the rims
+        (Surface::Cone, Skin::Cone { .. })
+        | (Surface::Torus, Skin::Torus { .. })
+        | (Surface::Spline, Skin::Free) => true,
         (
             Surface::Sphere {
                 at,

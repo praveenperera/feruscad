@@ -869,8 +869,15 @@ Fusion also keeps these steps editable:
   rectangles with sides along the axis of the rotation
 - offsets that are 0 now. An edit can move them to both sides
 - rounded rectangles, paths of lines and arcs, slots and regular polygons, also as holes of a sketch
-- cones, spheres and `revolve`, as the first body or as a tool. A `revolve` by less than a full turn is
-  cut out of the full one
+- cones, spheres and `revolve`, as the first body or as a tool, also on a construction plane. A `revolve` by
+  less than a full turn is cut out of the full one
+- balls and upright cylinders that are cut or joined on a ring, with their count and angle
+- straight external, internal and planetary gears. Teeth, module, pressure angle, backlash, clearance and profile
+  shift stay editable. The file is within 0.03 mm of the source. An edit cannot change whether the feet of the
+  teeth are undercut, so export the part again for that
+- `threaded_rod` and `thread_cutter`, with diameter, pitch, length, clearance, `crest`, `root` and `depth`.
+  The file is within 0.03 mm of the source. No Fusion run has confirmed the direction of the thread, so check it
+  after the first edit
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve` or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
 
@@ -881,13 +888,13 @@ Fusion strict mode refuses:
 
 - other outlines that tilt with a parameter, and a plane or an axis whose direction follows a parameter. A
   cylinder between two places is fine if parameters only move it or change its length
-- a cone, sphere or `revolve` whose axis or center parameters move or tilt away from every origin plane. One
-  example is a round cut from the side whose height and angle around Z both follow parameters. An upright cone
-  that is not pointed can still move in every direction
+- a cone, sphere or `revolve` whose axis parameters tilt so that no plane through it keeps its direction
 - a `revolve` whose angle follows a parameter and is 180° or 360° now, or that a parameter also tilts
 - a drill or through pocket that enters the body at an angle, and a countersink that reaches the floor of its hole
 - profile offsets, ellipses and splines
-- patterns, threads, gears, sweeps, lofts and shells
+- helical and herringbone gears, and planets whose feet are hollowed to give way
+- linear and grid patterns, and rings of other tools or of whole bodies
+- springs, sweeps, lofts and shells
 - parts with several bodies, and assemblies
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.

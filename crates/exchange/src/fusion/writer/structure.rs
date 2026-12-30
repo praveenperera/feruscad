@@ -14,6 +14,8 @@ pub mod names;
 pub mod package;
 pub mod parameter;
 pub mod plain;
+pub mod plane;
 pub mod segment;
 pub mod solid;
+pub mod spline;
 pub mod tables;

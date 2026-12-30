@@ -443,22 +443,52 @@ fn round_bodies_that_no_sketch_holds_are_refused() {
         of("angle") + Formula::degrees(180.),
     ));
     assert!(now_half.contains("a half one now"), "{now_half}");
-    let carried = refused(revolved(
-        front(mm(6.)),
-        spool(of("away"), mm(9.), mm(12.)),
-        mm(2.),
+    let tilting = refused(cone(
+        toward([mm(0.), mm(0.), of("away")], [1., 0., 1.]),
+        [5., 3., 9.].map(mm),
     ));
-    assert!(carried.contains("stay on a fixed one"), "{carried}");
-    let raised = refused(cone(
-        toward([mm(0.), mm(0.), of("away")], [0., 1., 0.]),
-        [5., 5., 9.].map(mm),
-    ));
-    assert!(raised.contains("stay on a fixed one"), "{raised}");
-    let anywhere = refused(cone(
-        toward([of("away"), of("away"), mm(0.)], [0., 0., 1.]),
-        [5., 0., 4.].map(mm),
-    ));
-    assert!(anywhere.contains("pointed cone"), "{anywhere}");
+    assert!(tilting.contains("keeps its direction"), "{tilting}");
+}
+
+#[test]
+fn round_bodies_follow_a_level_that_sizes_drive() {
+    for (label, own) in [
+        (
+            "carried",
+            revolved(front(mm(6.)), spool(of("away"), mm(9.), mm(12.)), mm(2.)),
+        ),
+        (
+            "raised",
+            cone(
+                toward([mm(0.), mm(0.), of("away")], [0., 1., 0.]),
+                [5., 5., 9.].map(mm),
+            ),
+        ),
+        (
+            "pointed",
+            cone(
+                toward([of("away"), of("away"), mm(0.)], [0., 0., 1.]),
+                [5., 0., 4.].map(mm),
+            ),
+        ),
+        (
+            "ball",
+            PlannedShape::Sphere {
+                center: [of("away"), of("away") * 2., -of("away")],
+                radius: mm(4.),
+            },
+        ),
+    ] {
+        let turn = spun(CardinalAxis::PosZ, of("angle"));
+        let sizes = vec![("away", mm(3.)), ("angle", Formula::degrees(0.))];
+        let model = part(shape(own), vec![turn], sizes);
+        assert_same(label, &model, "angle", &[0., 35., -70.]);
+        if label == "carried" {
+            assert_same(label, &model, "away", &[3., 4.]);
+        } else {
+            assert_same(label, &model, "away", &[3., 0., -5.]);
+        }
+    }
 }
 
 #[test]

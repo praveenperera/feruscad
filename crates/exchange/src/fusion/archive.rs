@@ -39,6 +39,15 @@ pub(super) fn options_within(expanded_bytes: usize) -> DecodeOptions {
     options
 }
 
+/// For a file that this program just wrote itself, whose whole history is read back
+pub(super) fn own_options() -> DecodeOptions {
+    let mut options = options();
+    let limits = &mut options.policy.limits;
+    limits.max_retained_bytes = 1 << 30;
+    limits.max_entities = 8_000_000;
+    options
+}
+
 fn structural_options(expanded_bytes: usize) -> DecodeOptions {
     let total = total_limit(expanded_bytes);
     let mut options = crate::geometry::decode_options();
