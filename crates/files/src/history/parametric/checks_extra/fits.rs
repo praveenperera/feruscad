@@ -6,7 +6,9 @@ use feruscad_kernel::{
 use feruscad_units::Dimension;
 
 use super::super::fits::{GAP_WITHIN, TOUCH, tidy};
-use super::super::{Formula, Key, Rebuilt, RebuiltPart, Travel};
+use super::super::{
+    Check, Formula, Key, ParametricModel, PlannedRequirement, Rebuilt, RebuiltPart, Travel,
+};
 use super::{HeldFit, PlayLimit, text};
 
 /// The densest known material has about 22.6 g/cm³, and the SDK refuses more than 100 g/cm³
@@ -22,6 +24,41 @@ fn volume_error(part: &RebuiltPart) -> f64 {
             .sum()
     };
     part.bodies().map(|own| of_body(&own.solid)).sum()
+}
+
+impl ParametricModel {
+    /// Whether a fit holds these two parts together. Its class can come from a choice, and then the one
+    /// that is selected now counts
+    pub(in super::super) fn is_pressed(&self, a: &Key, b: &Key) -> bool {
+        let p = self.parameters();
+        let is_press = |gap: &Key| match p.choice_rule(gap) {
+            Some((choice, _)) => p.selected(choice) == Some("Press"),
+            None => p.printer_rule(gap).and_then(|own| own.fit()) == Some("press"),
+        };
+        let mut all = self.requirements();
+        all.any(|(own, _)| match &own.check {
+            Check::Clearance {
+                between: [c, d],
+                gap,
+                ..
+            } => {
+                p.is_fit_of(&own.name)
+                    && ([a, b] == [c, d] || [a, b] == [d, c])
+                    && gap.parameters().iter().any(is_press)
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether a requirement is about a slide of two parts that a fit holds together
+    pub(in super::super) fn is_held_slide(&self, own: &PlannedRequirement) -> bool {
+        match &own.check {
+            Check::Clearance {
+                between: [a, b], ..
+            } => self.parameters().is_keeps_clear(&own.name) && self.is_pressed(a, b),
+            _ => false,
+        }
+    }
 }
 
 /// How two parts sit in relation to each other

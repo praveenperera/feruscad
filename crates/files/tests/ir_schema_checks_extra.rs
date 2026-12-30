@@ -549,3 +549,61 @@ fn a_size_within_a_tool_affects_its_check() {
     let affected = model.affected_by(&key("pitch")).unwrap().requirements;
     assert_eq!(affected, BTreeSet::from([key("held")]));
 }
+
+/// The class of the fit between two parts decides whether they can slide on each other at all
+#[test]
+fn a_slide_follows_the_class_of_its_fit() {
+    let pair = |a, b| [key(a), key(b)];
+    let printer = Parameters::calibration(0.4, 0.2, 0.2, [-0.1, 0.1, 0.25, 0.4]).unwrap();
+    let classes = ["Press", "Sliding"].map(String::from);
+    let class = || key("class");
+    let mut parameters = Parameters::for_printer(vec![(key("least"), mm(1.))], printer, vec![])
+        .unwrap()
+        .with_choice(class(), classes.to_vec(), "Sliding")
+        .unwrap()
+        .with_fit_gap(key("fit"), class())
+        .unwrap()
+        .with_lookup(
+            key("asked"),
+            class(),
+            classes.map(|own| (own, of("least"))).to_vec(),
+        )
+        .unwrap();
+    let slab = |name: &str, z| pad(name, rectangle(100., mm(16.), None), mm(10.), mm(z));
+    let up = [mm(0.), mm(0.), mm(5.)];
+    let fit = parameters
+        .fit_of(key("fits"), pair("high", "low"), key("fit"), None)
+        .unwrap();
+    // a fit does not care which of the two comes first
+    let slide = parameters
+        .keeps_clear(key("slides"), pair("low", "high"), up.clone(), of("asked"))
+        .unwrap();
+    let other = parameters
+        .keeps_clear(key("others"), pair("low", "top"), up, of("asked"))
+        .unwrap();
+    let parts = [("low", 0.), ("high", 12.), ("top", 40.)]
+        .map(|(name, z)| PlannedPart::new_bodies(key(name), vec![slab(name, z)]).unwrap());
+    let own = ModelParts {
+        parameters,
+        parts: parts.to_vec(),
+        occurrences: Vec::new(),
+        mates: Vec::new(),
+        requirements: vec![fit, slide, other],
+        outputs: Vec::new(),
+    };
+    let first = ParametricModel::new(key("pair"), own).unwrap();
+    let first = first.rebuild().unwrap();
+    assert_eq!(status_of(&first, "slides"), Status::Measured);
+
+    let pressed = first.model().with_choice(&class(), "Press").unwrap();
+    let (pressed, _) = pressed.rebuild_from(&first).unwrap();
+    let Status::Failed { reason, .. } = status_of(&pressed, "slides") else {
+        panic!("the two go as one");
+    };
+    assert!(reason.contains("are joined"), "{reason}");
+    assert_eq!(status_of(&pressed, "others"), Status::Measured);
+
+    let back = pressed.model().with_choice(&class(), "Sliding").unwrap();
+    let (back, _) = back.rebuild_from(&pressed).unwrap();
+    assert_eq!(status_of(&back, "slides"), Status::Measured);
+}

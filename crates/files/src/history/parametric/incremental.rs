@@ -154,6 +154,8 @@ impl ParametricModel {
                         }
                 )
                 && inputs.check_unchanged(&req.name, &req.check)
+                // another class of a fit can have the same gap
+                && old.is_held_slide(before) == self.is_held_slide(req)
                 && req
                     .check
                     .geometry()

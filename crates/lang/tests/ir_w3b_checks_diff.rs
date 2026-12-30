@@ -67,6 +67,8 @@ fn fault(check: &Check, reason: &str) -> Fault {
     let on = |what, all: &[Key]| about(what, names(all).iter().map(String::as_str));
     let refused = || Fault::Refused(reason.to_owned());
     match check {
+        // the model keeps a slide of two parts as a clearance on the way
+        Check::Clearance { .. } if reason.contains("keeps_clear") => on("motion", &[]),
         Check::Clearance { between, .. } => on("clearance", between),
         Check::RestsOn { upper, lower, .. } => on("rests on", &[upper.clone(), lower.clone()]),
         Check::Motion(own) => match own.as_ref() {
@@ -869,45 +871,76 @@ fn a_press_fit_holds_the_parts_of_a_slide() {
     );
 }
 
-/// The parts go as one for a class of the choice alone, or nobody knows whether they do
+/// The parts of a slide go as one for one class of the choice, and slide for all others
+#[test]
+fn a_chosen_class_decides_whether_a_slide_can_go() {
+    let chosen = design(
+        r#"/// How the bar sits beside the rail
+input class: Fit = .Sliding
+/// Gap between the two
+input gap: Length = 0.2mm in 0mm..=1mm
+fn build() -> Result<Design> {
+    let rail = part("rail", box(width: 10mm, depth: 10mm, height: 10mm, center: (0mm, 0mm, 0mm))?)?
+    let bar = part("bar", box(width: 10mm, depth: 10mm, height: 10mm, center: (10mm + gap, 0mm, 0mm))?)?
+    let slide = motion(0mm, 8mm)?.with_fixed(rail)?.with_moving(bar, [pushed_slide(Z)])?
+    design(parts: [rail, bar], fits: [fit_of(rail, bar, class, pulled: (0mm, 0mm, 0mm))?], requirements: [slide.keeps_clear(0.05mm)?])
+}"#,
+    );
+    let own = complete(&chosen).rebuild().unwrap();
+    let motion = |own: &Rebuilt| {
+        let mut all = own.model().requirements();
+        let slide = all
+            .find(|(own, _)| own.reason.contains("keeps_clear"))
+            .unwrap();
+        match slide.1 {
+            Status::Measured => None,
+            other => Some(format!("{other:?}")),
+        }
+    };
+    assert_eq!(motion(&own), None);
+    for class in ["Press", "Snug", "Loose"] {
+        let edited = own.model().with_choice(&key("class"), class).unwrap();
+        let after = edited.rebuild().unwrap();
+        let (quick, _) = edited.rebuild_from(&own).unwrap();
+        assert_eq!(faults_of(&quick), faults_of(&after));
+        compare_with_new_build(&after, &chosen, &[("class".into(), format!(".{class}"))]);
+        let told = motion(&after);
+        assert_eq!(told.is_some(), class == "Press", "{told:?}");
+    }
+}
+
+/// Stops go another way where the parts go as one, and nobody knows whether they do
 #[test]
 fn checks_that_an_unknown_press_fit_could_change_are_told() {
-    let requirements = "requirements: [motion(0mm, tall)?.with_fixed(ring)?.with_moving(pin, [pushed_slide(Z)])?.keeps_clear(0.2mm)?, pin.stops_at(1mm, along: Z)?]";
+    let slide = "motion(0mm, tall)?.with_fixed(ring)?.with_moving(pin, [pushed_slide(Z)])?.keeps_clear(0.2mm)?";
+    let stop = "pin.stops_at(1mm, along: Z)?";
     let sources = [
         (
             "/// How the pin sits\ninput class: Fit = .Press",
             "[fit_of(ring, pin, class, pulled: (0mm, 0mm, 0mm))?]",
+            vec![stop],
         ),
         // nobody reads this list before the build
         (
             "/// How tight the pin is\ninput force: Length = 1mm in 0mm..=2mm",
             "if force > 0mm { [press(ring, pin, overlap: 0.2mm)?] } else { [pin.rests_on(ring)?] }",
+            vec![slide, stop],
         ),
     ];
-    for (input, fits) in sources {
+    for (input, fits, requirements) in sources {
         let source = design(&pressed(
             input,
-            &format!("design(parts: [ring, pin], fits: {fits}, {requirements})"),
+            &format!(
+                "design(parts: [ring, pin], fits: {fits}, requirements: [{}])",
+                requirements.join(", ")
+            ),
         ));
         told_losses(&source);
         let kept = kept_checks(&source);
-        let is_sure = |own: &Check| {
-            matches!(own, Check::Motion(own) if !matches!(
-                own.as_ref(),
-                MotionCheck::Assembly(own) if matches!(
-                    own.as_ref(),
-                    AssemblyCheck::Held { .. } | AssemblyCheck::Joined { .. } | AssemblyCheck::Play { .. }
-                )
-            )) || matches!(
-                own,
-                Check::Clearance {
-                    pulled: Some(_),
-                    ..
-                }
-            )
-        };
-        let slides = kept.iter().rev().take(2);
-        assert!(!slides.into_iter().any(is_sure), "{kept:#?}");
+        let asked = &kept[kept.len() - requirements.len()..];
+        for own in asked {
+            assert!(matches!(own, Check::Outside), "{own:#?}");
+        }
     }
 }
 
@@ -988,7 +1021,7 @@ fn gears_that_the_sdk_refuses_do_not_hold() {
 }
 
 #[test]
-fn a_mass_with_a_relief_or_of_a_part_in_pieces() {
+fn a_mass_with_a_relief_is_told() {
     let source = |extra: &str| {
         design(&format!(
             r#"let tall = 10mm

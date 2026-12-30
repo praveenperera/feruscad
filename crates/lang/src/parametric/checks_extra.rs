@@ -14,6 +14,7 @@ use feruscad_files::parametric::{
 
 use super::choices::Clearance;
 use super::expand::{self, Frame};
+use super::printer::Rule;
 use super::{
     Binary, Expr, ExprKind, Guard, Kind, Lower, Node, Owner, Resolved, Scope, Series, Site, Span,
     Statement, Value, bare, key,
@@ -982,7 +983,7 @@ impl Lower<'_> {
         };
         let Some(fits) = list.items() else {
             // any two parts could be pressed into each other
-            self.lose_held(None, list.span);
+            self.lose_held(None, true, list.span);
             return;
         };
         for fit in fits {
@@ -995,8 +996,13 @@ impl Lower<'_> {
             }
             match self.fit_targets(fit, captured) {
                 Some(pair) if pressed == Pressed::Yes => self.hold(&pair, fit.span),
-                // each class of a choice would need checks of its own
-                pair => self.lose_held(pair.as_ref(), fit.span),
+                // each class of a choice would need checks of its own, except for slides
+                pair => {
+                    let is_followed = pair
+                        .as_ref()
+                        .is_some_and(|pair| self.follow_choice(fit, pair));
+                    self.lose_held(pair.as_ref(), !is_followed, fit.span);
+                }
             }
         }
     }
@@ -1018,9 +1024,42 @@ impl Lower<'_> {
         }
     }
 
-    /// Gives up on every check that depends on whether these two parts go as one. Without a pair it can
-    /// be any two
-    fn lose_held(&mut self, pair: Option<&[Key; 2]>, span: Span) {
+    /// Lets every slide of a pair follow the choice behind the class of its fit. A rebuild looks at the
+    /// fit, so the slide only has to say that the choice matters. False if the model has no such fit
+    fn follow_choice(&mut self, fit: &Node, pair: &[Key; 2]) -> bool {
+        let Some(Kind::Choice(choice)) = fit.arg(2).map(|own| &own.kind) else {
+            return false;
+        };
+        let has_fit = self.clearances.iter().any(|(_, own)| match own {
+            Clearance::Fit(between, gap, _) => {
+                is_same(between, pair)
+                    && matches!(self.rules.get(gap), Some(Rule::FitGap(own)) if own == choice)
+            }
+            Clearance::Slide(..) => false,
+        });
+        let known = self.choices.get(choice).filter(|_| has_fit);
+        let Some(labels) = known.map(|own| own.labels.clone()) else {
+            return false;
+        };
+        for row in 0..self.clearances.len() {
+            let least = match &self.clearances[row].1 {
+                Clearance::Slide(parts, _, least) if is_same(parts, pair) => least.clone(),
+                _ => continue,
+            };
+            let arms = labels.iter().map(|own| (own.clone(), least.clone()));
+            let Some(table) = self.table(fit.span, choice, arms.collect()) else {
+                return false;
+            };
+            if let Clearance::Slide(_, _, least) = &mut self.clearances[row].1 {
+                *least = table;
+            }
+        }
+        true
+    }
+
+    /// Gives up on every check that depends on whether these two parts go as one, also on slides unless
+    /// they follow the choice. Without a pair it can be any two
+    fn lose_held(&mut self, pair: Option<&[Key; 2]>, slides: bool, span: Span) {
         let mut is_lost = false;
         for requirement in &mut self.parts.requirements {
             let Check::Motion(motion) = &requirement.check else {
@@ -1036,7 +1075,7 @@ impl Lower<'_> {
             }
         }
         // the requirement of a slide says already that the answer comes from outside
-        is_lost |= !self.take_slides(pair).is_empty();
+        is_lost |= slides && !self.take_slides(pair).is_empty();
         if is_lost {
             self.loss(IntentKind::Requirements, span);
         }

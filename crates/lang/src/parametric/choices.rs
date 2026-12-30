@@ -369,7 +369,12 @@ impl Lower<'_> {
         Some(self.node(span, kind).with_switches(&switches))
     }
 
-    fn table(&mut self, span: Span, choice: &Key, arms: Vec<(String, Formula)>) -> Option<Formula> {
+    pub(super) fn table(
+        &mut self,
+        span: Span,
+        choice: &Key,
+        arms: Vec<(String, Formula)>,
+    ) -> Option<Formula> {
         self.choices.get(choice)?;
         let name = self.derived(span, "lookup", Rule::Lookup(choice.clone(), arms));
         Some(Formula::of(&name))
