@@ -127,8 +127,10 @@ download is orange. Spacing, text sizes, radii and state colors are tokens in `:
 
 ### Prompts for coding agents
 
-Each design tool ends its form with **Use with an AI agent**, a prompt to copy. The prompt links the FerusCAD skill and the
-`starter.fcad` of the tool, which is the default model of the page. After a change to the defaults or to `fcad.js`, write the starter again:
+Each design tool ends its form with **Use with an AI agent**, a prompt to copy. The default state links the FerusCAD skill
+and the tool's `starter.fcad` (the default model of the page); when the user customizes a supported tool (such as
+`/tools/hose-adapter/`), the prompt embeds the live `.fcad` source directly. After a change to the defaults or to `fcad.js`,
+write the starter again:
 
 ```sh
 UPDATE_STARTERS=1 node site/tests/hose-adapter.mjs
@@ -156,7 +158,7 @@ the downloads do not.
 - **42 mm grid** makes one flat-bottomed bin for each group of equal objects. A bin is 42 mm per unit less 0.5 mm, in 7 mm height
   steps. It has no Gridfinity base profile, magnet holes or stacking lip, and the page has to say so.
 - Each generator passes the chosen printer bed (`bed_mm`) directly to `feruscad_model.wasm.gz`, so `.3mf` plate layout and bed checks match the selected printer without needing a slicer Arrange pass.
-- `/tools/hose-adapter/` requests verified analytical `.step` output via `include_step` alongside `.3mf` and `.fcad`.
+- `/tools/hose-adapter/` supports independent End A / End B tapers with seating-depth estimates, hides stop ridges when a collar or taper already stops the hose, offers printable banded fit-test rings alongside full adapters, and requests verified analytical `.step` output via `include_step` alongside `.3mf` and `.fcad`.
 - The downloads are for the plan on screen and only work after its checks pass. The `.fcad` checks each tray against the
   chosen printer with `fits_in`.
 
