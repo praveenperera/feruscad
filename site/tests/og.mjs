@@ -38,10 +38,11 @@ function crc32(buffer) {
 }
 
 function extractHead(html, path) {
-  const open = html.search(/<head\b[^>]*>/i);
-  const close = html.search(/<\/head>/i);
+  const uncommented = html.replace(/<!--[\s\S]*?-->/g, "");
+  const open = uncommented.search(/<head\b[^>]*>/i);
+  const close = uncommented.search(/<\/head>/i);
   assert.ok(open >= 0 && close > open, `${path}: missing <head>...</head>`);
-  return html.slice(open, close).replace(/<!--[\s\S]*?-->/g, "");
+  return uncommented.slice(open, close);
 }
 
 function socialTags(head, path) {
@@ -74,6 +75,7 @@ function decodePng(file) {
   assert.ok(chunks.length >= 2, `${file}: too few PNG chunks`);
   assert.equal(chunks[0].type, "IHDR", `${file}: first chunk`);
   assert.equal(chunks.at(-1).type, "IEND", `${file}: last chunk`);
+  assert.equal(chunks.filter(({ type }) => type === "IEND").length, 1, `${file}: expected exactly one IEND chunk`);
   assert.equal(chunks.at(-1).data.length, 0, `${file}: non-empty IEND chunk`);
   const [width, height] = [chunks[0].data.readUInt32BE(0), chunks[0].data.readUInt32BE(4)];
   const [depth, colorType, , , interlace] = chunks[0].data.subarray(8);

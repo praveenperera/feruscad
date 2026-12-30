@@ -215,13 +215,19 @@ async function paint() {
 
 function findChromium() {
   if (process.env.CHROMIUM) return process.env.CHROMIUM;
-  const cache = join(homedir(), ".cache", "ms-playwright");
-  const pinned = join(cache, PINNED_PLAYWRIGHT_DIR, "chrome-headless-shell-linux64/chrome-headless-shell");
-  if (existsSync(pinned)) return pinned;
+  const caches = [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedir(), ".cache", "ms-playwright")]
+    .filter((dir) => dir && dir !== "0" && existsSync(dir));
+  for (const cache of caches) {
+    const pinned = join(cache, PINNED_PLAYWRIGHT_DIR, "chrome-headless-shell-linux64/chrome-headless-shell");
+    if (existsSync(pinned)) return pinned;
+  }
   if (existsSync(chromium.executablePath())) return chromium.executablePath();
-  return readdirSync(cache).filter((name) => name.startsWith("chromium")).sort().reverse()
-    .flatMap((name) => ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux64/chrome"].map((path) => join(cache, name, path)))
-    .find(existsSync);
+  for (const cache of caches) {
+    const found = readdirSync(cache).filter((name) => name.startsWith("chromium")).sort().reverse()
+      .flatMap((name) => ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux64/chrome"].map((path) => join(cache, name, path)))
+      .find(existsSync);
+    if (found) return found;
+  }
 }
 
 const rawArgs = process.argv.slice(2);
@@ -245,6 +251,9 @@ try {
     return request.fulfill({ contentType: TYPES[extname(pathname)], body: readFileSync(join(SITE, pathname)) });
   });
   const hashes = existsSync(HASHES) ? JSON.parse(readFileSync(HASHES, "utf8")) : { browser: version, files: {} };
+  if (selected.length > 0 && hashes.browser && hashes.browser !== version) {
+    throw new Error(`cannot partially regenerate cards with Chromium ${version} while ${HASHES} records ${hashes.browser}; omit card names to regenerate all cards`);
+  }
   hashes.browser = version;
   for (const name of names) {
     await page.goto(`${ORIGIN}/card/${name}`);
