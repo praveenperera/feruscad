@@ -206,6 +206,16 @@ function isOptionalAbsentCadManifest(urlPath) {
   return Boolean(match && !existsSync(join(SITE_DIR, "demos", match[1], "downloads", "downloads.json")));
 }
 
+function isOptionalAbsentCadConsoleError(msg, origin) {
+  const locUrl = msg.location()?.url || "";
+  if (!locUrl.startsWith(`${origin}/`) || !msg.text().includes("404")) return false;
+  try {
+    return isOptionalAbsentCadManifest(new URL(locUrl).pathname);
+  } catch {
+    return false;
+  }
+}
+
 // A rebuilt model takes the place of the last one inside of the open viewer page. This runs in each page and notes, in a viewer inside of the
 // main page, which text the model came from and how the orientation cube looks in its first frame. The main page counts the viewer pages
 function noteShownModels() {
@@ -306,7 +316,20 @@ async function assertCubeTargets(label, page, viewer) {
     assert.deepEqual([face.look, others], [name, []], `${label}: ${name} looks straight at the eye`);
     assert.ok(face.width >= 44 && face.height >= 44, `${label}: ${name} is only ${face.width.toFixed(1)}x${face.height.toFixed(1)}`);
     for (const [x, y] of [[-21, 0], [21, 0], [0, -21], [0, 21], [21, 21]]) {
-      assert.equal(await press(face.x + x, face.y + y), name, `${label}: a press ${x}, ${y} px beside the middle of ${name}`);
+      await cube.evaluate((el, target) => {
+        el._faceHits = 0;
+        el._onFaceHit = (ev) => {
+          if (ev.target.closest("[data-look]:not(.turn)")?.dataset.look === target) el._faceHits += 1;
+        };
+        el.addEventListener("click", el._onFaceHit);
+      }, name);
+      const after = await press(face.x + x, face.y + y);
+      const hits = await cube.evaluate((el) => {
+        el.removeEventListener("click", el._onFaceHit);
+        return el._faceHits;
+      });
+      assert.equal(hits, 1, `${label}: a press ${x}, ${y} px beside the middle of ${name} must hit the face`);
+      assert.equal(after, name, `${label}: a press ${x}, ${y} px beside the middle of ${name}`);
     }
   }
   await viewer.locator("#btnReset").evaluate((el) => el.click());
@@ -445,12 +468,7 @@ try {
     });
     page.on("console", (msg) => {
       if (msg.type() !== "error") return;
-      const locUrl = msg.location()?.url || "";
-      if (locUrl.startsWith(`${origin}/`) && msg.text().includes("404")) {
-        try {
-          if (isOptionalAbsentCadManifest(new URL(locUrl).pathname)) return;
-        } catch {}
-      }
+      if (isOptionalAbsentCadConsoleError(msg, origin)) return;
       errors.push(`console.error: ${msg.text()}`);
     });
     page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
@@ -4337,7 +4355,7 @@ fn build() -> Result<Design> {
     console.log(`PASS steady viewer ${vp.name}: edits stay in one page and canvas, no slug, no jump, no blink`);
   };
   await verifyViewerControls();
-  // seven parts on top of each other, so each has other parts below it and wants a shadow map of its own
+  // eight parts on top of each other, so the seventh partial shadow map exercises the full-scene fallback
   const verifyTallStack = async () => {
     const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
     page.setDefaultTimeout(30000);
@@ -4350,12 +4368,12 @@ fn build() -> Result<Design> {
       const html = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "viewer.html"), "utf8");
       const data = html.match(/\n  var DATA = (.*);\n/)[1], scene = JSON.parse(data);
       const [part] = scene.parts, height = 50;
-      scene.parts = Array.from({ length: 7 }, (_, at) => ({
+      scene.parts = Array.from({ length: 8 }, (_, at) => ({
         ...part, name: `tray-${at + 1}`, explode: [0, 0, at * 20],
         assembledMat: part.assembledMat.map((value, i) => (i === 14 ? value + at * height : value)),
         assembledBounds: part.assembledBounds.map((value, i) => (i % 3 === 2 ? value + at * height : value)),
       }));
-      scene.assembledBounds = [...part.assembledBounds.slice(0, 5), part.assembledBounds[5] + 6 * height];
+      scene.assembledBounds = [...part.assembledBounds.slice(0, 5), part.assembledBounds[5] + 7 * height];
       return route.fulfill({ contentType: "text/html; charset=utf-8", body: html.replace(data, () => JSON.stringify(scene)) });
     });
     await page.goto(`${origin}/demos/drawer-organizer/viewer.html`);
@@ -4365,22 +4383,22 @@ fn build() -> Result<Design> {
       const last = await cube();
       await act();
       await until(page, (old) => document.getElementById("axesSvg").innerHTML !== old, last).catch((cause) => {
-        throw new Error(`seven stacked parts: no frame after ${what}: ${errors.join("; ")}`, { cause });
+        throw new Error(`eight stacked parts: no frame after ${what}: ${errors.join("; ")}`, { cause });
       });
     };
     await until(page, () => document.getElementById("axesSvg").childElementCount > 0).catch((cause) => {
-      throw new Error(`seven stacked parts: no first frame: ${errors.join("; ")}`, { cause });
+      throw new Error(`eight stacked parts: no first frame: ${errors.join("; ")}`, { cause });
     });
-    assert.equal(await page.locator("#overallDims").textContent(), "140 × 100 × 340 mm");
+    assert.equal(await page.locator("#overallDims").textContent(), "140 × 100 × 390 mm");
     await drawnAfter("a turn", () => page.locator('#axesSvg [data-look="front"]').click());
     await page.locator("#btnExplode").click();
     assert.equal(await page.locator("#explodeVal").textContent(), "60%");
     await drawnAfter("Explode", () => page.locator("#btnReset").click());
     await page.locator("#btnCut").click();
     await drawnAfter("a cut", () => page.locator('#axesSvg [data-look="top"]:not(.turn)').click());
-    assert.deepEqual(errors, [], `seven stacked parts: ${errors.join("; ")}`);
+    assert.deepEqual(errors, [], `eight stacked parts: ${errors.join("; ")}`);
     await page.close();
-    console.log("PASS seven stacked parts: every frame draws, also exploded and cut");
+    console.log("PASS eight stacked parts: every frame draws, also exploded and cut");
   };
 
   // a model that no longer says what can be played, while somebody plays it
@@ -4407,6 +4425,7 @@ fn build() -> Result<Design> {
     assert.equal(await viewer.locator("#btnPlay").textContent(), how === "a scrub" ? "Play" : "Pause");
     const swaps = await page.evaluate(() => document.getElementById("demo-view").contentWindow.fcadViewer.swaps);
     await page.click("#code-tab");
+    await until(page, () => document.getElementById("demo-editor").value.includes("design(parts:"));
     const run = async (source, isDone) => {
       await page.locator("#demo-editor").evaluate((el, text) => {
         el.value = text;
@@ -4562,7 +4581,11 @@ fn build() -> Result<Design> {
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
-        page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
+        page.on("console", (msg) => {
+          if (msg.type() === "error" && !isOptionalAbsentCadConsoleError(msg, origin)) {
+            errors.push(msg.text());
+          }
+        });
 
         for (const path of ["/", "/convert/", "/agents/"]) {
           await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
@@ -4616,7 +4639,11 @@ fn build() -> Result<Design> {
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
-      page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
+      page.on("console", (msg) => {
+        if (msg.type() === "error" && !isOptionalAbsentCadConsoleError(msg, origin)) {
+          errors.push(msg.text());
+        }
+      });
 
       await page.addInitScript(() => {
         const RealWorker = window.Worker;
@@ -4928,7 +4955,9 @@ fn build() -> Result<Design> {
       const watchPage = (p) => {
         p.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
         p.on("console", (msg) => {
-          if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+          if (msg.type() === "error" && !isOptionalAbsentCadConsoleError(msg, origin)) {
+            errors.push(`console.error: ${msg.text()}`);
+          }
         });
       };
 
