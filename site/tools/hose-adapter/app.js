@@ -1,7 +1,7 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
 import { copyOnPress } from "../copy.js";
 import { readChecks } from "./checks.js";
-import { BEDS, CLEARANCES, CUSTOM_CLEARANCE, LEAST_BORE, PRESETS, TAPERS, fieldText, lengthText, mm, numberText, parseConfig, presetSizes, units } from "./config.js";
+import { BEDS, CLEARANCES, CUSTOM_CLEARANCE, LEAST_BORE, LIMITS, PRESETS, RING_HEIGHT, RING_OFFSET, TAPERS, fieldText, lengthText, mm, numberText, parseConfig, presetSizes, units } from "./config.js";
 import { drawDiagram } from "./diagram.js";
 import { fcadSource } from "./fcad.js";
 import { agentPrompt, modelName } from "./prompt.js";
@@ -82,8 +82,6 @@ function drawChoices() {
   check("transitionMode", form.transitionMode);
   check("mode", form.mode);
   const rings = form.mode === "rings";
-  byId("dimensions-label").textContent = rings ? "Ring dimensions" : "Adapter dimensions";
-  byId("dimensions").classList.toggle("rings", rings);
   byId("transition-group").hidden = rings;
   byId("ring-note").hidden = !rings;
   byId("results").dataset.mode = form.mode;
@@ -98,7 +96,6 @@ function drawChoices() {
     const { fit, clearanceId } = form[key];
     check(`${key}-fit`, fit);
     byId(`${key}-taper`).value = form[key].taper;
-    byId(`${key}-collar`).closest("label").hidden = rings;
     byId(`${key}-cue`).textContent = rings ? (key === "a" ? "1–3 bands" : "4–6 bands") : (key === "a" ? "bottom of drawing" : "top of drawing");
     byId(`${key}-sizes`).hidden = rings;
     byId(`${key}-measured-label`).textContent = fit === "over" ? "Outside diameter" : "Inside diameter";
@@ -258,7 +255,6 @@ function accept(result, source, viewerHtml, own, bedKey) {
 function fail(messages, log) {
   restoreChecked();
   build = { kind: "failed", messages, log };
-  byId("prompt").textContent = agentPrompt(form, null, messages);
   drawBuild();
   drawChecks();
 }
@@ -282,7 +278,11 @@ async function runBuild(source, ownShape, bedMm, bedKey) {
     });
     if (own !== request) return;
     if (result.ok) accept(result, source, viewerHtml, ownShape, bedKey);
-    else fail(readChecks(result.summary, ownShape, form.unit).problems, result.summary.check_text);
+    else {
+      const { problems } = readChecks(result.summary, ownShape, form.unit);
+      byId("prompt").textContent = agentPrompt(form, { kind: "blocked", problems });
+      fail(problems, result.summary.check_text);
+    }
   } catch (error) {
     if (error instanceof SupersededError || own !== request) return;
     fail([publicError(error)], "");
@@ -294,7 +294,7 @@ function startBuild() {
   stopBuild();
   if (!canBuild()) {
     build = { kind: "blocked" };
-    byId("prompt").textContent = agentPrompt(form, null, outcome().problems);
+    byId("prompt").textContent = agentPrompt(form, { kind: "blocked", problems: outcome().problems });
     drawBuild();
     drawChecks();
     return;
@@ -305,7 +305,7 @@ function startBuild() {
   drawCode(source);
   const isDefault = source === starterSource && form.unit === defaults.unit && !form.hasStops
     && form.transitionMode === "auto" && ENDS.every((key) => form[key].clearanceId === defaults[key].clearanceId);
-  byId("prompt").textContent = agentPrompt(form, { shape, source }, [], isDefault);
+  byId("prompt").textContent = agentPrompt(form, isDefault ? { kind: "starter" } : { kind: "live", shape, source });
   if (checked?.source === source && checked?.bedKey === bedKey) {
     build = { kind: "ready" };
     drawBuild();
@@ -383,7 +383,9 @@ function drawEnds() {
     else {
       const size = shown(2 * end.root - (isOver ? 2 * shape.wall : 0));
       const change = shape.kind === "rings" ? "Nominal fit" : `${isOver ? "ID narrows" : "OD widens"} to ${size}`;
-      note.textContent = `${change}. ${contactText(end, form.unit)}.`;
+      const beyondRing = shape.kind === "rings" && end.seat.kind === "contact" && end.seat.depth > shape.height;
+      note.textContent = `${change}. ${contactText(end, form.unit)}.`
+        + (beyondRing ? ` The ${shown(shape.height)} ring is too short to test that contact.` : "");
     }
   }
 }
@@ -402,7 +404,10 @@ function drawStops() {
   const note = byId("stops-note");
   const applicable = shape?.kind === "adapter" ? ENDS.filter((key) => shape[key].canPass) : [];
   byId("stops-row").hidden = !applicable.length;
-  if (!applicable.length) return;
+  if (!applicable.length) {
+    note.textContent = "";
+    return;
+  }
   const names = applicable.map((key) => `End ${key.toUpperCase()}`).join(" and ");
   const plural = applicable.length > 1;
   const subject = plural ? "hoses" : shape[applicable[0]].fit === "over" ? "port" : "hose";
@@ -422,10 +427,6 @@ function drawMore() {
   if (shape?.isSteep || more.querySelector("[aria-invalid=true]")) more.open = true;
   if (!shape) {
     byId("more-note").textContent = "";
-    return;
-  }
-  if (shape.kind === "rings") {
-    byId("more-note").textContent = `${shown(shape.wall)} wall`;
     return;
   }
   const collars = [...new Set(ENDS.map((key) => shape[key].collar))];
@@ -524,8 +525,9 @@ function update() {
   shape = parsed.ok ? shapeOf(parsed.config) : null;
   inputProblems = parsed.ok ? [] : parsed.problems.map((own) => own.message);
   if (form.mode === "rings") {
-    byId("ring-note").textContent = "Test the first 12 mm of each collar at your clearance and 0.1 mm tighter and looser."
-      + (shape && shape.rings.length < 6 ? " Sizes outside 0–1.5 mm clearance are omitted." : "");
+    const range = `${numberText(units(LIMITS.clearance.min), form.unit)}–${shown(units(LIMITS.clearance.max))}`;
+    byId("ring-note").textContent = `Test the first ${shown(RING_HEIGHT)} of each collar at your clearance and ${shown(RING_OFFSET)} tighter and looser.`
+      + (shape && shape.rings.length < 6 ? ` Sizes outside ${range} clearance are omitted.` : "");
   }
   if (shape?.kind === "adapter" && form.transitionMode === "auto") {
     form.transition = fieldText(shape.transition, form.unit);

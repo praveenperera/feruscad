@@ -1,4 +1,4 @@
-import { LEAST_BORE, LIMITS, RING_HEIGHT, UNITS_PER_MM, lengthText, units } from "./config.js";
+import { LEAST_BORE, LIMITS, RING_HEIGHT, RING_OFFSET, UNITS_PER_MM, lengthText, units } from "./config.js";
 
 export const STEEPEST = 45;
 export const MIN_SHOULDER_MM = 0.0001;
@@ -29,8 +29,10 @@ function collarOf(end, wall) {
   return { ...end, mouth, root, seat, outerDiameter: 2 * mouth, innerDiameter: 2 * (mouth - wall) };
 }
 
-/** Whether the slope next to a collar leaves the hose or port room to slide on */
-const slidesOn = (fit, own, other) => (fit === "over" ? own.root < other.root + RIDGE : other.root < own.root + RIDGE);
+function canPassCollar({ seat, fit, root }, other) {
+  if (seat.kind === "contact") return false;
+  return fit === "over" ? root < other.root + RIDGE : other.root < root + RIDGE;
+}
 
 /** The shortest transition that leans by at most `degrees` */
 function transitionFor(degrees, drop, wall) {
@@ -78,7 +80,7 @@ export function shapeOf(config) {
   const { wall, hasStops, bed } = config;
   const collars = { a: collarOf(config.a, wall), b: collarOf(config.b, wall) };
   const endOf = (key, other) => {
-    const canPass = slidesOn(collars[key].fit, collars[key], collars[other]);
+    const canPass = canPassCollar(collars[key], collars[other]);
     const own = { ...collars[key], canPass, hasRidge: hasStops && canPass };
     return { ...own, ...edgesOf(own, wall) };
   };
@@ -131,13 +133,13 @@ function ringSet(config) {
   const b = collarOf(config.b, wall);
   const isTurned = b.mouth > a.mouth;
   const rings = [a, b].flatMap((end, row) => VARIANTS.flatMap((variant, column) => {
-    const offset = (column - 1) * units(0.1);
+    const offset = (column - 1) * RING_OFFSET;
     const clearance = end.clearance + offset;
     if (clearance < 0 || clearance > units(LIMITS.clearance.max)) return [];
     const key = row ? "b" : "a";
     const bands = row * VARIANTS.length + column + 1;
     const name = `${key}-${bands}-${variant}`;
-    const { mouth, root } = collarOf({ ...end, clearance }, wall);
+    const { mouth, root } = collarOf({ ...end, clearance, collar: RING_HEIGHT }, wall);
     const over = end.fit === "over";
     const mating = over ? mouth - wall : mouth;
     const sign = over ? 1 : -1;

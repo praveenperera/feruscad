@@ -87,6 +87,8 @@ function slopeWall({ outside, inside, a, b, wall }) {
   assert.deepEqual(ridge(end("over", 40), end("over", 90)), [true, false]);
   assert.deepEqual(ridge(end("inside", 90), end("inside", 40)), [true, false]);
   assert.deepEqual(ridge(end("over", 40), end("over", 40)), [true, true]);
+  assert.deepEqual(ridge(end("over", 40, { taper: 1 }), end("over", 40)), [false, true]);
+  assert.deepEqual(ridge(end("inside", 40), end("inside", 40, { taper: 1 })), [true, false]);
 }
 passed("slope, wall, taper and stop ridges");
 
@@ -123,6 +125,8 @@ for (const a of ["over", "inside"]) {
   }
 }
 programs.push(
+  ["two-stops", rawOf({ a: end("over", 40), b: end("over", 40), hasStops: true })],
+  ["one-stop", rawOf({ a: end("inside", 40), b: end("inside", 40, { taper: 1 }), hasStops: true })],
   ["taper-a", rawOf({ a: end("over", 57, { taper: 1 }), b: end("inside", 38) })],
   ["taper-shift", rawOf({ a: end("inside", 63, { taper: 2 }), b: end("over", 38, { taper: 1 }) })],
   ["taper-b", rawOf({ a: end("over", 57), b: end("inside", 38, { taper: 5 }) })],
@@ -269,7 +273,7 @@ if (process.env.FERUSCAD_BIN) check(`command line: format, tests and range ends 
         feruscad("check", "--ends", file).then((answer) => assert.doesNotMatch(answer, /^warns|with \d+ warning/m, label)),
       ]);
     });
-    for (const label of ["shop-vac", "over-40-over-40-1.5-stops"]) {
+    for (const label of ["shop-vac", "two-stops", "one-stop"]) {
       const step = join(folder, `${label}.step`);
       await feruscad("export", join(folder, `${label}.fcad`), "--step", step);
       const text = readFileSync(step, "utf8");
@@ -645,9 +649,19 @@ check("transition, taper, ridges and bed", async () => {
   assert.equal(await page.locator("#stops-row").isHidden(), true);
   await page.fill("#b-measured", "90");
   await choose(page, "b-fit", "over");
+  assert.equal(await page.isVisible("#stops-row"), false, "End A seats on the taper");
+  assert.equal(await textOf(page, "stops-note"), "");
+  const seated = await textOf(page, "code");
+  assert.match(seated, /input a_taper: Angle = 5deg/);
+  await page.selectOption("#a-taper", "0");
   assert.equal(await textOf(page, "stops-note"), "At End A, nothing stops the port from sliding past the collar.");
   assert.equal(await page.locator("#stops-row").isVisible(), true);
   await page.check("#stops");
+  await page.selectOption("#a-taper", "5");
+  assert.equal(await page.isVisible("#stops-row"), false);
+  assert.equal(await textOf(page, "code"), seated, "a saved ridge preference cannot change a seated taper");
+  await page.selectOption("#a-taper", "0");
+  assert.equal(await page.isChecked("#stops"), true);
   await page.fill("#b-measured", "31.8");
   await choose(page, "b-fit", "inside");
   assert.equal(await page.locator("#stops-row").isHidden(), true);
@@ -720,12 +734,52 @@ for (const viewport of [DESKTOP, PHONE, SMALL_PHONE]) {
   });
 }
 
-async function assertLivePrompt(page, expected) {
+check("ring reach, clearance units and blocked ring instructions", async () => {
+  const { page, errors, close } = await openPage(PHONE);
+  await page.fill("#a-measured", "57");
+  await page.selectOption("#a-taper", "0.5");
+  await page.selectOption("#b-taper", "1");
+  await page.selectOption("#b-clearance-id", "loose");
+  assert.match(await textOf(page, "a-taper-note"), /Contact about 14\.32 mm past the bevel/);
+  await choose(page, "mode", "rings");
+  assert.match(await textOf(page, "a-taper-note"), /14\.32 mm past the bevel\. The 12 mm ring is too short/);
+  assert.match(await textOf(page, "b-taper-note"), /11\.46 mm past the bevel\. The 12 mm ring is too short/,
+    "ring reach includes the bevel");
+  const source = await textOf(page, "code");
+  assert.match(source, /let height = 12mm/);
+  await openMore(page);
+  await page.fill("#a-collar", "14");
+  assert.match(await textOf(page, "a-taper-note"), /No contact within the collar/);
+  assert.equal(await textOf(page, "code"), source, "collar length affects seating but not ring geometry");
+  await page.selectOption("#b-clearance-id", "sliding");
+  assert.match(await textOf(page, "b-taper-note"), /7\.16 mm past the bevel\.$/);
+  await page.selectOption("#a-clearance-id", "custom");
+  await page.fill("#a-clearance", "0");
+  assert.match(await textOf(page, "ring-note"), /12 mm.*0\.1 mm.*0–1\.5 mm/);
+  await choose(page, "unit", "in");
+  assert.match(await textOf(page, "ring-note"), /0\.472 in.*0\.004 in.*0–0\.059 in/);
+  assert.doesNotMatch(await textOf(page, "ring-note"), /mm/);
+  await choose(page, "unit", "mm");
+  await page.fill("#wall", "9");
+  await settled(page, "blocked");
+  const prompt = await textOf(page, "prompt");
+  assert.match(prompt, /Wall thickness is 9 mm/);
+  assert.match(prompt, /full adapter in https:\/\/feruscad\.com\/tools\/hose-adapter\/starter\.fcad as a reference/);
+  assert.match(prompt, /Create fit-rings\.fcad with only the separate test rings/);
+  assert.match(prompt, /12 mm rings.*±0\.1 mm.*1, 2 and 3 raised bands on End A and 4, 5 and 6 on End B/);
+  assert.match(prompt, /feruscad export fit-rings\.fcad/);
+  assert.doesNotMatch(prompt, /Keep .*bands|Keep the band markings|fn build/);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+async function assertLivePrompt(page, expected, offlineName) {
+  const filename = offlineName ?? await page.getAttribute("#get-fcad", "download");
   const prompt = await textOf(page, "prompt");
   const code = await textOf(page, "code");
   assert.match(code, /fn build/);
-  assert.ok(prompt.includes(`2. Save the current model below as ${await page.getAttribute("#get-fcad", "download")} and edit it:\n\n\`\`\`fcad\n${code}\`\`\``));
-  assert.doesNotMatch(prompt, /starter\.fcad/);
+  assert.ok(prompt.includes(`2. Save the current model below as ${filename} and edit it:\n\n\`\`\`fcad\n${code}\`\`\``));
+  assert.doesNotMatch(prompt, /starter\.fcad|Resolve these problems/);
   for (const words of expected) assert.ok(prompt.includes(words), words);
 }
 
@@ -775,7 +829,7 @@ if (engine) check("independent tapers, live prompt and ring downloads", async ()
   await settled(page);
   await assertLivePrompt(page, ["inside a hose of ID 57 mm", "1.5 mm diametral clearance (custom)"]);
   assert.equal(await page.locator("#diagram [data-ring]").count(), 5);
-  assert.match(await textOf(page, "b-taper-note"), /No contact within the collar/);
+  assert.match(await textOf(page, "b-taper-note"), /17\.18 mm past the bevel\. The 12 mm ring is too short/);
   await choose(page, "mode", "adapter");
   await openMore(page);
   await page.fill("#a-collar", "29");
@@ -876,6 +930,12 @@ check("failed load and retry", async () => {
   const sorry = ["The adapter could not be built. Check your connection, then try again or reload the page."];
   assert.deepEqual(await page.locator("#fit-problems li").allTextContents(), sorry);
   assertPublicCopy(await page.locator("#results").innerText(), "offline");
+  await page.fill("#a-measured", "57");
+  await settled(page, "failed");
+  await assertLivePrompt(page, ["OD 57 mm"], "hose-adapter-57mm-to-31.8mm.fcad");
+  await choose(page, "mode", "rings");
+  await settled(page, "failed");
+  await assertLivePrompt(page, ["OD 57 mm", "let height = 12mm"], "fit-rings-57mm-to-31.8mm.fcad");
   if (engine) {
     isOffline = false;
     await page.click("#retry");

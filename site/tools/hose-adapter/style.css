@@ -65,7 +65,6 @@
 .hose-taper { grid-column: 1 / -1; }
 .hose-build .gen-segments { width: min(100%, 16rem); }
 .hose-build .gen-note { margin: 0 0 var(--space-12); }
-.hose-more #dimensions.rings { grid-template-columns: 1fr; }
 #results[data-mode=adapter] .ring-caption, #results[data-mode=rings] .hose-key span { display: none; }
 .hose-diagram .ring-caption { margin: 0; font-size: var(--text-s); text-align: center; color: var(--soft); }
 .hose-build .gen-choice { padding-top: 0; }

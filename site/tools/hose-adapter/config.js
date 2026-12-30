@@ -29,6 +29,7 @@ export const LIMITS = {
 export const LEAST_BORE = 5;
 export const TAPERS = Array.from({ length: 11 }, (_, i) => i / 2);
 export const RING_HEIGHT = units(12);
+export const RING_OFFSET = units(0.1);
 
 export const CLEARANCES = [
   { id: "snug", label: "Snug", value: 0.15 },
@@ -74,7 +75,7 @@ function readLength(raw, limit, field, label, unit, problems) {
   return length;
 }
 
-function readEnd(raw, key, unit, problems, rings) {
+function readEnd(raw, key, unit, problems) {
   const name = `End ${key.toUpperCase()}`;
   const preset = CLEARANCES.find((own) => own.id === raw.clearanceId);
   const taper = TAPERS.find((value) => String(value) === String(raw.taper));
@@ -86,7 +87,7 @@ function readEnd(raw, key, unit, problems, rings) {
     clearance: preset
       ? units(preset.value)
       : readLength(raw.clearance, LIMITS.clearance, `${key}-clearance`, `${name} clearance`, unit, problems),
-    collar: rings ? RING_HEIGHT : readLength(raw.collar, LIMITS.collar, `${key}-collar`, `${name} collar length`, unit, problems),
+    collar: readLength(raw.collar, LIMITS.collar, `${key}-collar`, `${name} collar length`, unit, problems),
   };
 }
 
@@ -98,8 +99,8 @@ export function parseConfig(raw) {
   const problems = [];
   const unit = raw.unit === "in" ? "in" : "mm";
   const rings = raw.mode === "rings";
-  const a = readEnd(raw.a, "a", unit, problems, rings);
-  const b = readEnd(raw.b, "b", unit, problems, rings);
+  const a = readEnd(raw.a, "a", unit, problems);
+  const b = readEnd(raw.b, "b", unit, problems);
   const wall = readLength(raw.wall, LIMITS.wall, "wall", "Wall thickness", unit, problems);
   const transition = !rings && raw.transitionMode === "custom"
     ? { kind: "custom", length: readLength(raw.transition, LIMITS.transition, "transition", "Transition length", unit, problems) }
