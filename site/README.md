@@ -4,7 +4,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `tools/hose-adapter/`, `tools/project-box/`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `tools/generator.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `tools/hose-adapter/`, `tools/project-box/`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
@@ -52,6 +52,7 @@ The four featured models are **Drawer organizer** (selected on load), **Cable or
 Use the arrow keys on the model tabs or the dropdown in the top left of the 3D view.
 The dropdown uses the same two groups in the same order in both the embedded and full-screen viewers,
 letting you switch among all ten models without leaving full screen and keeping the main page in sync when you return.
+After **Back**, the main page also keeps the model you had picked in that tab, and corrects the viewer if the browser restores another one.
 On mobile the viewer stays above the controls until you scroll past the model.
 
 Zoom, pan and orbit stay while you change sliders, run code or return to the example. The build plate,
@@ -117,6 +118,10 @@ node site/tests/tools.mjs
 
 The test compares the menu of all pages, then checks the menu and the gallery in Chromium on desktop and phone sizes.
 `CHROMIUM` and `SCREENSHOT_DIR` work as for the homepage test below.
+
+The four design tools share `tools/generator.css`, whose classes start with `gen-`. The `style.css` of a tool holds only what
+that tool alone needs. A card with `is-late` follows the results on a narrow screen. Spacing, text sizes, radii and
+state colors are tokens in `:root` of the main `style.css`, for every page.
 
 ## Drawer organizer
 

@@ -22,7 +22,7 @@ function inWords({ kind, part, detail }, plan, text) {
   const measured = measuredIn(detail);
   if (kind === "clearance") return `The gap around the lid is ${measured === null ? "wrong" : text(measured)}, and this fit needs ${text(plan.fit.gap)}.`;
   if (kind === "body-width") return `${name} has a spot that is too thin to print. Use thicker walls.`;
-  if (kind === "size" || kind === "bed") return `${name} is larger than the ${text(plan.bed)} print bed.`;
+  if (kind === "size" || kind === "bed") return `${name} is larger than the ${text(plan.bed)} printer bed.`;
   if (kind === "bodies") return `${name} comes apart into separate pieces.`;
   if (kind === "overhang" || kind === "mid-air") return `${name} has an overhang that needs supports.`;
   if (kind === "overlap") return "The box and lid overlap when closed.";
@@ -43,7 +43,7 @@ export function readChecks(summary, plan, { text, size }) {
   const { standoffs, notch, room, headroom, lip, fit, bed, isSideBySide } = plan;
   const gap = lines.find((line) => line.kind === "clearance" && line.verdict === "holds");
   const measured = gap && measuredIn(gap.detail);
-  const space = `${text(bed)} print bed`;
+  const space = `${text(bed)} printer bed`;
   const facts = [
     `Inside: ${size(room.x, room.y, room.z)}`,
     gap && measured !== null && `Lid gap: ${text(fit.gap)} on each side (${fit.id.toLowerCase()} fit), measured ${text(measured)} at the tightest point`,

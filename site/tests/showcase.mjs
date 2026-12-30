@@ -966,7 +966,7 @@ try {
         editor.value += "\n";
         editor.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      assert.equal(await page.textContent("#playground-status"), "Unsaved edits");
+      assert.equal(await page.textContent("#playground-status"), "Run to apply edits");
       await assertCleanPublicCopy(page, `${vp.name} ${targetSlug} edited`);
       await page.evaluate(() => document.getElementById("playground-reset").click());
       assert.equal(await page.inputValue("#demo-editor"), inPlace.editor);
@@ -1105,7 +1105,7 @@ try {
       highlightHasComment: (document.getElementById("demo-source")?.textContent || "").includes("// dirty edit"),
     }));
     assert.equal(dirtyCheck.statusState, "dirty");
-    assert.match(dirtyCheck.statusText, /Unsaved edits/i);
+    assert.match(dirtyCheck.statusText, /Run to apply edits/i);
     assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} dirty state`);
     assert.equal(dirtyCheck.resetDisabled, false);
     assert.equal(dirtyCheck.disabled3mf, "true", "dirty code edits must immediately disable .3mf");
@@ -1340,7 +1340,7 @@ try {
       assert.equal(trayReset.colsVal, "3");
       assert.equal(trayReset.href3mf, "demos/drawer-organizer/drawer-organizer.3mf");
       assert.equal(trayReset.hrefFcad, "demos/drawer-organizer/model.fcad");
-      assert.equal(trayReset.exportCmd, "feruscad export drawer-organizer.fcad width=180mm cols=4");
+      assert.equal(trayReset.exportCmd, "feruscad export drawer-organizer.fcad");
       assert.ok(trayReset.source.includes("input width: Length = 140mm"));
       assert.equal(trayReset.editorVal, trayReset.source);
       if (hasTrayCadManifest) {
@@ -1700,7 +1700,7 @@ try {
           assert.ok(await page.locator("#demo-cad-list a").count() >= 6);
         }
         assert.equal(await selectedBattery(), "AA");
-        assert.equal(await page.textContent("#demo-export"), "feruscad export battery-tray.fcad battery=AA");
+        assert.equal(await page.textContent("#demo-export"), "feruscad export battery-tray.fcad");
         assert.equal(await page.inputValue("#demo-editor"), batterySource);
         assert.equal(await page.getAttribute("#demo-3mf", "href"), "demos/battery-tray/battery-tray.3mf");
         assert.equal(await page.getAttribute("#demo-get", "href"), "demos/battery-tray/model.fcad");
@@ -2062,7 +2062,7 @@ try {
       assert.equal(staleCheck.slug, "wall-bracket");
       assert.equal(staleCheck.href3mf, "demos/wall-bracket/wall-bracket.3mf", "stale rebuild must not overwrite wall-bracket .3mf");
       assert.equal(staleCheck.hrefFcad, "demos/wall-bracket/model.fcad", "stale rebuild must not overwrite wall-bracket .fcad");
-      assert.equal(staleCheck.exportCmd, "feruscad export wall-bracket.fcad width=60mm");
+      assert.equal(staleCheck.exportCmd, "feruscad export wall-bracket.fcad");
       assert.equal(staleCheck.statusState, "idle");
       assert.equal(staleCheck.resetDisabled, true);
     }
@@ -3168,7 +3168,7 @@ fn build() -> Result<Design> {
       assert.notEqual((await look()).page, newest.page);
       await page.locator("#demo-editor").pressSequentially(" ");
       const typed = await look();
-      assert.equal(typed.status, "Unsaved edits");
+      assert.equal(typed.status, "Run to apply edits");
       await refusedBack(typed);
 
       // Reset and another model drop checks that are still held
@@ -4033,7 +4033,7 @@ fn build() -> Result<Design> {
         el.value = src.replace("input count: Int = 5", "input count: Int = 6");
         el.dispatchEvent(new Event("input", { bubbles: true }));
       }, baseCode);
-      assert.equal(await page.textContent("#playground-status"), "Unsaved edits");
+      assert.equal(await page.textContent("#playground-status"), "Run to apply edits");
       await page.click("#playground-run");
       await page.click("#playground-run"); // duplicate click for identical in-flight code build is ignored
       await page.waitForFunction(() => document.getElementById("playground-progress")?.dataset.active === "true", null, { timeout: 2000 });
@@ -4047,7 +4047,7 @@ fn build() -> Result<Design> {
       const codeReport = await readProbe();
       assert.equal(codeReport.runChanged, false, `${vp.name}: Run button changed during Code Run`);
       assert.deepEqual(codeReport.progressTransitions, [false, true, false], `${vp.name}: Code Run progress transitions: ${JSON.stringify(codeReport.progressTransitions)}`);
-      assert.deepEqual(codeReport.statusTextsSeen, ["Unsaved edits", "Updating…"], `${vp.name}: Code Run status sequence: ${JSON.stringify(codeReport.statusTextsSeen)}`);
+      assert.deepEqual(codeReport.statusTextsSeen, ["Run to apply edits", "Updating…"], `${vp.name}: Code Run status sequence: ${JSON.stringify(codeReport.statusTextsSeen)}`);
       assert.equal(await page.textContent("#playground-status"), "");
       assert.equal(await page.getAttribute("#playground-status-bar", "data-visible"), "false");
 

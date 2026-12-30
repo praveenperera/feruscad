@@ -55,45 +55,45 @@
       <article class="tool-card">
         <div class="tool-art">
           <img src="organizer.webp" width="1280" height="720" alt="A kitchen drawer organizer with a compartment for each utensil, split into four trays.">
-          <p><span>460 × 330 mm drawer, 4 trays</span></p>
+          <p>460 × 330 mm drawer</p>
         </div>
         <div class="tool-text">
           <h3>Drawer organizer</h3>
           <p>Create custom compartments for your drawer.</p>
-          <a class="button primary" href="/tools/organizer/">Design an organizer</a>
+          <a class="button" href="/tools/organizer/">Design an organizer</a>
         </div>
       </article>
       <article class="tool-card">
         <div class="tool-art">
           <img src="drill-guide/render.webp" width="1600" height="1152" alt="An L-shaped cabinet pull drill guide with two drill holes and center alignment notches.">
-          <p><span>96 mm pull · 38 mm offset · 5 mm bit</span></p>
+          <p>96 mm hole spacing</p>
         </div>
         <div class="tool-text">
           <h3>Cabinet pull drill guide</h3>
           <p>Drill evenly spaced holes for knobs and handles.</p>
-          <a class="button primary" href="/tools/drill-guide/">Make a drill guide</a>
+          <a class="button" href="/tools/drill-guide/">Make a drill guide</a>
         </div>
       </article>
       <article class="tool-card">
         <div class="tool-art">
           <img src="hose-adapter.webp" width="1280" height="720" alt="A tapered 3D printable vacuum hose adapter connecting two pipe diameters.">
-          <p><span>63.5 mm → 31.8 mm · 34° slope</span></p>
+          <p>63.5 mm to 31.8 mm</p>
         </div>
         <div class="tool-text">
           <h3>Vacuum hose adapter</h3>
           <p>Connect two hoses with different diameters.</p>
-          <a class="button primary" href="/tools/hose-adapter/">Design an adapter</a>
+          <a class="button" href="/tools/hose-adapter/">Design an adapter</a>
         </div>
       </article>
       <article class="tool-card">
         <div class="tool-art">
           <img src="project-box.webp" width="1280" height="720" alt="A 3D printable electronics project box with internal standoffs, a cable notch, and a raised vented lid.">
-          <p><span>70 × 50 mm board · 4 standoffs · snap lid</span></p>
+          <p>70 × 50 mm board</p>
         </div>
         <div class="tool-text">
           <h3>Electronics project box</h3>
           <p>Create a fitted enclosure with mounting posts and a lid.</p>
-          <a class="button primary" href="/tools/project-box/">Design a project box</a>
+          <a class="button" href="/tools/project-box/">Design a project box</a>
         </div>
       </article>
     </div>
@@ -101,51 +101,53 @@
 
   <section class="tools-section" aria-labelledby="conversion-tools-heading">
     <h2 id="conversion-tools-heading">Conversion tools</h2>
-    <article class="tool-card tool-card-wide">
-      <div class="tool-art">
-        <img src="convert.webp" width="1280" height="720" alt="A flanged part as a smooth CAD solid, and the same part as a triangle mesh.">
-        <p><span>STEP</span><svg width="28" height="10" viewBox="0 0 28 10" fill="none" stroke="currentColor" stroke-width="1.5" role="img" aria-label="to"><path d="M0 5h26m-4-4 4 4-4 4"/></svg><span>STL</span></p>
-      </div>
-      <div class="tool-text">
-        <div class="tool-title">
-          <h3>CAD converter</h3>
-          <span class="tool-badge">Experimental</span>
+    <div class="tool-cards">
+      <article class="tool-card">
+        <div class="tool-art">
+          <img src="convert.webp" width="1280" height="720" alt="A flanged part as a smooth CAD solid, and the same part as a triangle mesh.">
+          <p><span>STEP</span><svg width="28" height="10" viewBox="0 0 28 10" fill="none" stroke="currentColor" stroke-width="1.5" role="img" aria-label="to"><path d="M0 5h26m-4-4 4 4-4 4"/></svg><span>STL</span></p>
         </div>
-        <p>Convert between CAD and 3D printing formats.</p>
-        <a class="button primary" href="/convert/">Convert a file</a>
-      </div>
-    </article>
+        <div class="tool-text">
+          <div class="tool-title">
+            <h3>CAD converter</h3>
+            <span class="tool-badge">Experimental</span>
+          </div>
+          <p>Convert between CAD and 3D printing formats.</p>
+          <a class="button" href="/convert/">Convert a file</a>
+        </div>
+      </article>
 
-    <nav class="tool-routes" aria-label="Direct conversion pages">
-      <div class="tool-route-group">
-        <h3>For 3D printing</h3>
-        <ul>
-          <li><a href="/convert/step-to-stl/">STEP to STL</a></li>
-          <li><a href="/convert/step-to-3mf/">STEP to 3MF</a></li>
-          <li><a href="/convert/fusion-to-stl/">Fusion 360 to STL</a></li>
-          <li><a href="/convert/solidworks-to-stl/">SOLIDWORKS to STL</a></li>
-          <li><a href="/convert/stl-to-3mf/">STL to 3MF</a></li>
-        </ul>
-      </div>
-      <div class="tool-route-group">
-        <h3>For other CAD programs</h3>
-        <ul>
-          <li><a href="/convert/solidworks-to-step/">SOLIDWORKS to STEP</a></li>
-          <li><a href="/convert/fusion-to-step/">Fusion 360 to STEP</a></li>
-          <li><a href="/convert/inventor-to-step/">Inventor to STEP</a></li>
-          <li><a href="/convert/freecad-to-step/">FreeCAD to STEP</a></li>
-          <li><a href="/convert/parasolid-to-step/">Parasolid to STEP</a></li>
-          <li><a href="/convert/iges-to-step/">IGES to STEP</a></li>
-        </ul>
-      </div>
-      <div class="tool-route-group">
-        <h3>For flat drawings</h3>
-        <ul>
-          <li><a href="/convert/dxf-to-svg/">DXF to SVG</a></li>
-          <li><a href="/convert/svg-to-dxf/">SVG to DXF</a></li>
-        </ul>
-      </div>
-    </nav>
+      <nav class="tool-routes" aria-label="Direct conversion pages">
+        <div class="tool-route-group">
+          <h3>For 3D printing</h3>
+          <ul>
+            <li><a href="/convert/step-to-stl/">STEP to STL</a></li>
+            <li><a href="/convert/step-to-3mf/">STEP to 3MF</a></li>
+            <li><a href="/convert/fusion-to-stl/">Fusion 360 to STL</a></li>
+            <li><a href="/convert/solidworks-to-stl/">SOLIDWORKS to STL</a></li>
+            <li><a href="/convert/stl-to-3mf/">STL to 3MF</a></li>
+          </ul>
+        </div>
+        <div class="tool-route-group">
+          <h3>For other CAD programs</h3>
+          <ul>
+            <li><a href="/convert/solidworks-to-step/">SOLIDWORKS to STEP</a></li>
+            <li><a href="/convert/fusion-to-step/">Fusion 360 to STEP</a></li>
+            <li><a href="/convert/inventor-to-step/">Inventor to STEP</a></li>
+            <li><a href="/convert/freecad-to-step/">FreeCAD to STEP</a></li>
+            <li><a href="/convert/parasolid-to-step/">Parasolid to STEP</a></li>
+            <li><a href="/convert/iges-to-step/">IGES to STEP</a></li>
+          </ul>
+        </div>
+        <div class="tool-route-group">
+          <h3>For flat drawings</h3>
+          <ul>
+            <li><a href="/convert/dxf-to-svg/">DXF to SVG</a></li>
+            <li><a href="/convert/svg-to-dxf/">SVG to DXF</a></li>
+          </ul>
+        </div>
+      </nav>
+    </div>
   </section>
 </main>
 <footer class="wrap">

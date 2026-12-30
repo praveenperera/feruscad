@@ -49,42 +49,38 @@
 <main id="main" class="wrap agents-main">
   <section class="agents-hero">
     <h1>FerusCAD for AI agents<span>.</span></h1>
-    <p class="lead">Give coding agents a compact language, offline API lookup, printability checks, and CAD export in one command-line tool. Every part is plain text in <code>.fcad</code> files that an agent can build, check, render, and revise.</p>
+    <p class="lead">One command-line tool gives your agent a compact modeling language, offline API lookup, printability checks, and CAD export. Every part is a plain-text <code>.fcad</code> file.</p>
     <div class="actions">
       <a class="button primary" href="/llms.txt">Read llms.txt</a>
-      <a class="button" href="/llms-full.txt">Read llms-full.txt</a>
-      <a class="button" href="../#install">Install CLI</a>
+      <a class="button" href="../#install">Install FerusCAD</a>
     </div>
   </section>
 
   <section class="agents-section" aria-labelledby="context-heading">
-    <h2 id="context-heading">Context files for models and tools</h2>
-    <p class="section-intro">Point your coding agent or tool harness at these plain-text reference files on <code>feruscad.com</code>.</p>
+    <h2 id="context-heading">Reference files for your agent</h2>
     <div class="agents-grid">
       <article class="agent-card">
         <h3><a href="/llms.txt">/llms.txt</a></h3>
-        <p>Concise overview with installation commands, core CLI workflow, exit codes, language rules, and complete starter models.</p>
-        <p class="card-meta">Best for system prompts, project instructions, and quick orientation.</p>
+        <p>Short overview: installation, commands, exit codes, language rules, and complete starter models. Use it in system prompts and project instructions.</p>
       </article>
       <article class="agent-card">
         <h3><a href="/llms-full.txt">/llms-full.txt</a></h3>
-        <p>Full <code>.fcad</code> modeling reference covering units, sketches, holes, fillets, assemblies, print checks, and CAD export flags.</p>
-        <p class="card-meta">Best when an agent needs full syntax and operation signatures without browsing GitHub.</p>
+        <p>Full <code>.fcad</code> reference: units, sketches, holes, fillets, assemblies, print checks, and CAD export flags. Use it when an agent needs every signature.</p>
       </article>
     </div>
   </section>
 
   <section class="agents-section" aria-labelledby="setup-heading">
-    <h2 id="setup-heading">Install the skill and CLI</h2>
+    <h2 id="setup-heading">Install the skill and command line</h2>
     <div class="agents-grid">
       <article class="agent-card">
-        <h3>Install the agent skill</h3>
-        <p>Adds FerusCAD modeling instructions directly to coding assistants that support skills.</p>
+        <h3>Agent skill</h3>
+        <p>Adds the modeling instructions to coding agents that support skills.</p>
         <div class="cmd"><code>npx skills add praveenperera/feruscad --skill feruscad</code><button class="copy" type="button">Copy</button></div>
       </article>
       <article class="agent-card">
-        <h3>Install the CLI</h3>
-        <p>Install via npm, shell script, Cargo, or source build. See <a href="../#install">all install options</a> or the <a href="https://github.com/praveenperera/feruscad/blob/master/docs/install.md">installation guide ↗</a>.</p>
+        <h3>Command line</h3>
+        <p>Also available as a shell script, through Cargo, or from source. <a href="../#install">All install options</a></p>
         <div class="cmd"><code>npm i -g feruscad</code><button class="copy" type="button">Copy</button></div>
       </article>
     </div>
@@ -95,25 +91,25 @@
     <ol class="workflow-steps">
       <li>
         <h3>Look up calls offline instead of guessing</h3>
-        <p>FerusCAD ships searchable task guides, call signatures, and error explanations directly in the CLI.</p>
+        <p>Task guides, call signatures, and error explanations are searchable from the command line.</p>
         <div class="cmd"><code>feruscad guide round edges
 feruscad calls Solid
 feruscad explain missing_unit</code><button class="copy" type="button">Copy</button></div>
       </li>
       <li>
         <h3>Build in small steps and read every warning</h3>
-        <p>Create a starter model with <code>feruscad new clip</code>, then check printability, clearances, and declared input ranges. Exit code <code>0</code> can still include warnings; inspect every warning line or pass <code>--json</code>.</p>
+        <p>Create a starter model with <code>feruscad new clip</code>, then check printability, clearances, and declared input ranges. Exit code <code>0</code> can still include warnings, so read every warning line or pass <code>--json</code>.</p>
         <div class="cmd"><code>feruscad check part.fcad --ends --json
 feruscad test part.fcad</code><button class="copy" type="button">Copy</button></div>
       </li>
       <li>
         <h3>Inspect renders while iterating</h3>
-        <p>Render a six-view sheet or cut section PNG to catch misplaced holes or orientation mistakes before exporting.</p>
+        <p>Render six views or a cross-section as a PNG to catch misplaced holes and wrong orientations before you export.</p>
         <div class="cmd"><code>feruscad look part.fcad --view iso --cut x=0</code><button class="copy" type="button">Copy</button></div>
       </li>
       <li>
-        <h3>Export print files and CAD, or convert existing files</h3>
-        <p>Write 3MF, STL, STEP, FreeCAD, Inventor, SOLIDWORKS, and Fusion 360 files from one verified model, or inspect and convert existing CAD files.</p>
+        <h3>Export or convert files</h3>
+        <p>Write 3MF, STL, STEP, FreeCAD, Inventor, SOLIDWORKS, and Fusion 360 files from one model, or inspect and convert existing CAD files.</p>
         <div class="cmd"><code>feruscad export part.fcad --step part.step --fcstd part.FCStd --json
 feruscad formats --json
 feruscad inspect motor.step --json</code><button class="copy" type="button">Copy</button></div>
@@ -124,11 +120,11 @@ feruscad inspect motor.step --json</code><button class="copy" type="button">Copy
   <section class="agents-section" aria-labelledby="more-heading">
     <h2 id="more-heading">More references</h2>
     <ul class="ref-links">
-      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/agents.md">Full guide for coding assistants ↗</a> — diagnostic filtering, model tests, optimization, and handoff checklist.</li>
-      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Quick reference ↗</a> — complete starter model, common traps, and everyday operations.</li>
-      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md">35 short recipes ↗</a> — copyable patterns for brackets, enclosures, threads, gears, and hinges.</li>
-      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/convert.md">CAD conversion guide ↗</a> — supported input and output formats, CLI options, and limits.</li>
-      <li><a href="https://github.com/praveenperera/feruscad/blob/master/crates/feruscad/README.md">Rust SDK ↗</a> — build and check parametric parts directly from Rust code.</li>
+      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/agents.md">Full guide for coding assistants ↗</a><span>Diagnostic filtering, model tests, optimization, and handoff checklist.</span></li>
+      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Quick reference ↗</a><span>Complete starter model, common traps, and everyday operations.</span></li>
+      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md">35 short recipes ↗</a><span>Copyable patterns for brackets, enclosures, threads, gears, and hinges.</span></li>
+      <li><a href="https://github.com/praveenperera/feruscad/blob/master/docs/convert.md">CAD conversion guide ↗</a><span>Supported input and output formats, CLI options, and limits.</span></li>
+      <li><a href="https://github.com/praveenperera/feruscad/blob/master/crates/feruscad/README.md">Rust SDK ↗</a><span>Build and check parametric parts directly from Rust code.</span></li>
     </ul>
   </section>
 </main>

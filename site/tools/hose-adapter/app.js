@@ -499,7 +499,7 @@ function selectView(next) {
   view = next;
   const visible = wide.matches && next === "diagram" ? "model" : next;
   byId("results").dataset.view = visible;
-  for (const tab of document.querySelectorAll(".hose-tabs-row [role=tab]")) {
+  for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
     const isShown = tab.dataset.view === visible;
     tab.setAttribute("aria-selected", String(isShown));
     tab.tabIndex = isShown ? 0 : -1;
@@ -592,7 +592,7 @@ byId("wall").addEventListener("input", (event) => {
 });
 byId("controls").addEventListener("submit", (event) => event.preventDefault());
 
-const tabs = [...document.querySelectorAll(".hose-tabs-row [role=tab]")];
+const tabs = [...document.querySelectorAll(".gen-tabs-row [role=tab]")];
 for (const tab of tabs) {
   tab.addEventListener("click", () => selectView(tab.dataset.view));
   tab.addEventListener("keydown", (event) => {

@@ -49,7 +49,7 @@ let height = wall + ${standoffs ? "standoff + " : ""}headroom + lip`,
 
 function rules({ standoffs, notch, bed }) {
   return [
-    `    require max(width, depth) <= ${len(bed)}, "the box is larger than the print bed"`,
+    `    require max(width, depth) <= ${len(bed)}, "the box is larger than the printer bed"`,
     `    require clearance >= 0.3 * inner_corner + 0.3mm, "the board touches the rounded inside corners"`,
     ...(standoffs ? [
       `    let (beside_x, beside_y) = ((room_x - hole_x) / 2, (room_y - hole_y) / 2)`,

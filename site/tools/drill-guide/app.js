@@ -67,7 +67,7 @@ function drawTexts() {
 
 function drawUnit() {
   const { unit } = form;
-  for (const words of document.querySelectorAll(".dg-unit i")) words.textContent = unit;
+  for (const words of document.querySelectorAll(".gen-unit i")) words.textContent = unit;
   // a fraction needs the slash, which a phone leaves out of its number keys
   for (const { id } of Object.values(FIELDS)) byId(id).inputMode = unit === "mm" ? "decimal" : "text";
   byId("spacing-note").textContent = `${rangeText(FIELDS.spacing, unit)}. ${unit === "mm" ? "A 3 in pull is 76.2 mm." : "Fractions such as 3-1/2 work."}`;
@@ -421,7 +421,7 @@ function selectView(next) {
   view = next;
   const shown = wide.matches && next === "plan" ? "model" : next;
   byId("results").dataset.view = shown;
-  for (const tab of document.querySelectorAll(".org-tabs-row [role=tab]")) {
+  for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
     const isShown = tab.dataset.view === shown;
     tab.setAttribute("aria-selected", String(isShown));
     tab.tabIndex = isShown ? 0 : -1;
@@ -464,7 +464,7 @@ for (const [key, { id }] of Object.entries(FIELDS)) {
   });
 }
 
-const tabs = [...document.querySelectorAll(".org-tabs-row [role=tab]")];
+const tabs = [...document.querySelectorAll(".gen-tabs-row [role=tab]")];
 for (const tab of tabs) {
   tab.addEventListener("click", () => selectView(tab.dataset.view));
   tab.addEventListener("keydown", (event) => {

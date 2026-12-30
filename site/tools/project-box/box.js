@@ -84,7 +84,7 @@ function bedProblems(outside, bed, text) {
   const largest = Math.max(outside.x, outside.y);
   if (largest <= bed) return [];
   const fields = outside.x > bed ? ["boardLength"] : ["boardWidth"];
-  return [{ fields, message: `The box is ${text(largest)} long, ${text(largest - bed)} more than the ${text(bed)} print bed.` }];
+  return [{ fields, message: `The box is ${text(largest)} long, ${text(largest - bed)} more than the ${text(bed)} printer bed.` }];
 }
 
 /**

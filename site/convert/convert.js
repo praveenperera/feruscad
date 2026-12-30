@@ -4,19 +4,7 @@ import { preview } from "./preview.js";
 const byId = id => document.getElementById(id);
 const text = (id, value) => { byId(id).textContent = value; };
 const solidFormats = new Set(["step", "xt", "xb", "iges", "fcstd", "f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "3mf", "glb", "stl", "obj"]);
-const { presetSource, presetTarget } = document.body.dataset;
-const sourceNames = {
-  step: "a STEP file",
-  sldprt: "a SOLIDWORKS part",
-  f3d: "a Fusion 360 file",
-  ipt: "an Inventor part",
-  dxf: "a DXF drawing",
-  fcstd: "a FreeCAD document",
-  xt: "a Parasolid file",
-  iges: "an IGES file",
-  stl: "an STL file",
-  svg: "an SVG file",
-};
+const { presetTarget } = document.body.dataset;
 const ring = "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
   "0 CIRCLE 8 flange 10 0 20 0 40 32 0 CIRCLE 8 bore 10 0 20 0 40 16 " +
   "0 CIRCLE 8 bolts 10 24 20 0 40 3 0 CIRCLE 8 bolts 10 -24 20 0 40 3 " +
@@ -137,8 +125,7 @@ function restart(reason, replacement) {
           const advice = command ? "Try the local command below for large files." : "Try a smaller file.";
           state("recovered", "Conversion stopped or ran out of memory. " + advice);
         } else {
-          state("idle", reason === "cancel" ? "Cancelled. Choose another file."
-            : `Ready. Drop ${sourceNames[presetSource] ?? "a file"} or choose one below.`);
+          state("idle", reason === "cancel" ? "Cancelled. Choose another file." : "");
         }
         break;
       case "open":

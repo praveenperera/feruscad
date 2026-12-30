@@ -368,7 +368,7 @@ async function assertFrame(page, viewport, label) {
   assert.equal(wide, 0, `${label}: the page scrolls sideways`);
   assertPublicCopy(await page.evaluate(() => document.body.textContent), label);
   if (viewport.isPhone) {
-    const small = await page.locator("#controls input:visible, .org-downloads a, .org-tabs-row button:visible").evaluateAll((all) =>
+    const small = await page.locator("#controls input:visible, .gen-downloads a, .gen-tabs-row button:visible").evaluateAll((all) =>
       all.map((own) => (own.closest("label") ?? own).getBoundingClientRect())
         .filter((box) => box.width > 0 && (box.height < 36 || box.width < 24)).length);
     assert.equal(small, 0, `${label}: small touch targets`);

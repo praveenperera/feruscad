@@ -549,8 +549,8 @@ async function assertFrame(page, viewport, label) {
   assert.equal(await page.locator("header nav [aria-current=page]").getAttribute("href"), "/tools/organizer/");
   assertPublicCopy(await page.evaluate(() => document.body.textContent), label);
   if (viewport.isPhone) {
-    const small = await page.locator("#controls button:visible, #controls select:visible, #controls input:visible, .org-preset-list button, .org-downloads a").evaluateAll((all) =>
-      all.map((own) => (own.closest(".obj-turn, .org-segments label") ?? own).getBoundingClientRect())
+    const small = await page.locator("#controls button:visible, #controls select:visible, #controls input:visible, .gen-preset-list button, .gen-downloads a").evaluateAll((all) =>
+      all.map((own) => (own.closest(".obj-turn, .gen-segments label") ?? own).getBoundingClientRect())
         .filter((box) => box.width > 0 && (box.height < 36 || box.width < 32)).length);
     assert.equal(small, 0, `${label}: small touch targets`);
   }

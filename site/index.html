@@ -53,7 +53,7 @@
     <div class="wrap">
       <div class="pitch">
         <h1>Parametric CAD<br>for 3D printing<span>.</span></h1>
-        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, STEP, and CAD files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360. CAD files keep editable history where supported. Other formats use fixed solids.</p>
+        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances, then exports 3MF, STL, STEP, and files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360.</p>
         <div class="actions">
           <a class="button primary" href="/convert/">Try the converter <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h15m-6-6 6 6-6 6"/></svg></a>
           <a class="button" href="#install"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="m2 4 6 6-6 6m8 0h8"/></svg>Install FerusCAD</a>
@@ -104,7 +104,7 @@
     </div>
     <div id="demo" role="tabpanel" aria-labelledby="d-drawer-organizer">
       <p id="demo-about">Size the tray to your drawer and choose up to twelve equal compartments with rounded inside corners.</p>
-      <p class="organizer-link"><a href="/tools/organizer/">Make an organizer that fits your own objects →</a></p>
+      <p class="organizer-link"><a href="/tools/organizer/">Fit an organizer to your own objects →</a></p>
       <div class="bench">
         <div class="stage">
           <iframe id="demo-view" src="demos/drawer-organizer/viewer.html" loading="lazy" title="Interactive 3D view of the drawer organizer"></iframe>
@@ -172,7 +172,7 @@
           <div class="ps-hardware">
             <h4>Required hardware (separate)</h4>
             <ul class="ps-hw-list">
-              <li><strong>1× <span data-ps-bolt>M6 × 90 mm</span> bolt</strong> <span>Matched live to stand width (65–68 mm → 80 mm, 69–78 mm → 90 mm, 79–88 mm → 100 mm, 89–95 mm → 110 mm)</span></li>
+              <li><strong>1× <span data-ps-bolt>M6 × 90 mm</span> bolt</strong> <span>Length by stand width (65–68 mm → 80 mm, 69–78 mm → 90 mm, 79–88 mm → 100 mm, 89–95 mm → 110 mm)</span></li>
               <li><strong>1× M6 nylon-insert locknut</strong> <span>Holds clamping tension without backing off</span></li>
               <li><strong>2× M6 outer flat washers</strong> <span>Sit against the outer base cheeks</span></li>
               <li><strong>2× 0.5 mm friction washers</strong> <span>One on each side between the arm barrel and base ears, matching the 0.5 mm clearance gap</span></li>
@@ -259,24 +259,20 @@
           <ul id="demo-cad-list" class="cad-list"></ul>
         </div>
       </details>
-      <div class="cmd"><code id="demo-export">feruscad export drawer-organizer.fcad width=180mm cols=4</code><button class="copy" type="button">Copy</button></div>
+      <p class="cmd-label" id="demo-export-label">Export from the command line</p>
+      <div class="cmd" role="group" aria-labelledby="demo-export-label"><code id="demo-export">feruscad export drawer-organizer.fcad</code><button class="copy" type="button">Copy</button></div>
       <div class="demo-cards">
-        <section class="meta-card prompt-card" aria-labelledby="prompt-heading">
-          <div class="card-head">
-            <h3 id="prompt-heading">Prompt</h3>
-            <span id="demo-prompt-badge" class="badge">Sample prompt</span>
-          </div>
+        <section class="meta-card prompt-card" aria-labelledby="demo-prompt-badge">
+          <h3 id="demo-prompt-badge">Sample prompt</h3>
           <blockquote id="demo-prompt">Make a drawer tray 140 mm wide, 100 mm deep and 40 mm high with three columns and two rows. Round the corners and let me change the dimensions and wall thickness.</blockquote>
         </section>
         <section class="meta-card print-card" aria-labelledby="print-guide-heading">
-          <div class="card-head">
-            <h3 id="print-guide-heading">Print &amp; Material Guide</h3>
-          </div>
+          <h3 id="print-guide-heading">Printing guide</h3>
           <dl class="guide-list">
-            <div><dt>Recommended filament</dt><dd id="demo-filament">PLA shrinks little as it cools, which helps the wide base stay flat; switch to PETG if the drawer gets warm.</dd></div>
-            <div><dt>Print orientation</dt><dd id="demo-orientation">tray: print with the floor flat on the bed and the compartments open at the top with zero overhangs.</dd></div>
+            <div><dt>Filament</dt><dd id="demo-filament">PLA shrinks little as it cools, which helps the wide base stay flat. Use PETG if the drawer gets warm.</dd></div>
+            <div><dt>Orientation</dt><dd id="demo-orientation">Print with the floor flat on the bed and the compartments open at the top. There are no overhangs.</dd></div>
             <div hidden><dt>Assembly</dt><dd id="demo-assembly"></dd></div>
-            <div><dt>Material constraints</dt><dd id="demo-constraints">Leave clearance around the tray and check your usable build volume. Keep the first layer clean and even to limit corner lift on wide trays.</dd></div>
+            <div><dt>Before you print</dt><dd id="demo-constraints">Leave clearance around the tray and check your usable build volume. Keep the first layer clean and even to limit corner lift on wide trays.</dd></div>
           </dl>
         </section>
       </div>
@@ -288,9 +284,9 @@
       <div class="bar">
         <div>
           <h2>Browser tools</h2>
-          <p class="home-tools-intro">Free design generators and a CAD file converter that run on your device.</p>
+          <p class="home-tools-intro">Free tools that run on your device.</p>
         </div>
-        <a href="/tools/">Browse all tools →</a>
+        <a href="/tools/">All tools →</a>
       </div>
       <div class="home-tool-grid">
         <article class="home-tool-card">

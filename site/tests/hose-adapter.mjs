@@ -378,7 +378,7 @@ async function assertFrame(page, viewport, label) {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(wide, 0, `${label}: the page scrolls sideways`);
   assertPublicCopy(await page.evaluate(() => document.body.innerText), label);
-  const clipped = await page.locator("#controls :is(dd, label, .hose-note), #presets button").evaluateAll((all) =>
+  const clipped = await page.locator("#controls :is(dd, label, .gen-note), #presets button").evaluateAll((all) =>
     all.filter((own) => own.scrollWidth > own.clientWidth + 1 && own.clientWidth > 0).map((own) => own.textContent));
   assert.deepEqual(clipped, [], `${label}: text is cut off`);
   const tight = await page.locator("#controls select").evaluateAll((all) => all.filter((own) => {
@@ -390,8 +390,8 @@ async function assertFrame(page, viewport, label) {
   }).map((own) => own.selectedOptions[0].text));
   assert.deepEqual(tight, [], `${label}: a choice is cut off`);
   if (viewport.isPhone) {
-    const small = await page.locator("#controls :is(select, input):visible, #presets button, .hose-downloads a").evaluateAll((all) =>
-      all.map((own) => (own.closest(".hose-segments label, .hose-check") ?? own).getBoundingClientRect()).filter((box) => box.height < 36 || box.width < 36).length);
+    const small = await page.locator("#controls :is(select, input):visible, #presets button, .gen-downloads a").evaluateAll((all) =>
+      all.map((own) => (own.closest(".gen-segments label, .gen-check") ?? own).getBoundingClientRect()).filter((box) => box.height < 36 || box.width < 36).length);
     assert.equal(small, 0, `${label}: small touch targets`);
   }
 }

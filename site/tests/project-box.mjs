@@ -90,7 +90,7 @@ passed("millimeters and inches");
   assert.deepEqual(messagesOf(typed(form, { notchAt: -28.4 })), []);
   assert.deepEqual(messagesOf(typed(presetForm("pi-pico"), { notchWidth: 20 })), ["The cable notch is 20 mm wide. The front wall has room for 17.8 mm between its corners."]);
   const large = { boardLength: 190, holeX: 180 };
-  assert.deepEqual(messagesOf(typed({ ...form, bed: "180" }, large)), ["The box is 198.8 mm long, 18.8 mm more than the 180 mm print bed."]);
+  assert.deepEqual(messagesOf(typed({ ...form, bed: "180" }, large)), ["The box is 198.8 mm long, 18.8 mm more than the 180 mm printer bed."]);
   assert.deepEqual(messagesOf(typed(form, large)), []);
   assert.deepEqual(messagesOf(typed({ ...form, hasStandoffs: false, hasNotch: false }, { holeX: "", notchDepth: 999 })), [], "what is off is not read");
   const tight = planOf(typed(form, { clearance: 0.5, corner: 12, holeX: 60, holeY: 40 }));
@@ -351,8 +351,8 @@ async function assertFrame(page, viewport, label) {
   const found = FORBIDDEN_COPY.exec(await page.evaluate(() => document.body.innerText));
   assert.equal(found, null, `${label}: "${found?.[0]}" is no public copy`);
   if (!viewport.isPhone) return;
-  const small = await page.locator("#controls :is(input, summary):visible, #presets button, .pb-downloads a, .pb-tabs-row button:visible").evaluateAll((all) =>
-    all.map((own) => (own.closest(".pb-segments label, .pb-check") ?? own).getBoundingClientRect())
+  const small = await page.locator("#controls :is(input, summary):visible, #presets button, .gen-downloads a, .gen-tabs-row button:visible").evaluateAll((all) =>
+    all.map((own) => (own.closest(".gen-segments label, .gen-check") ?? own).getBoundingClientRect())
       .filter((box) => box.width > 0 && (box.height < 36 || box.width < 32)).length);
   assert.equal(small, 0, `${label}: small touch targets`);
 }
@@ -420,7 +420,7 @@ for (const viewport of VIEWPORTS) {
         const checks = await page.locator("#checks").innerText();
         assert.match(checks, /78\.8 × 58\.8 × 27\.9 mm · [\d.,]+ cm³/);
         assert.match(checks, /Lid gap: 0\.2 mm on each side/);
-        assert.match(checks, /fit the 256 mm print bed, side by side/);
+        assert.match(checks, /fit the 256 mm printer bed, side by side/);
         await toResults();
         await shoot(page, `${viewport.name}-${colorScheme}-checks`);
         await assertFrame(page, viewport, `${label} with the checks`);
@@ -529,7 +529,7 @@ check("edits, options and problems", async () => {
   await pick(page, "unit", "in");
   assert.equal(await page.inputValue("#boardLength"), "2.756");
   assert.ok((await diagram(page)).includes("2.756 × 1.969 in"));
-  assert.equal(await page.locator(".pb-unit i").first().textContent(), "in");
+  assert.equal(await page.locator(".gen-unit i").first().textContent(), "in");
   await page.fill("#boardLength", "3");
   assert.ok((await diagram(page)).includes("3 × 1.969 in"));
   await pick(page, "unit", "mm");
@@ -540,7 +540,7 @@ check("edits, options and problems", async () => {
   assert.match((await texts(page, "#fit-notes li"))[0], /^Corner radius reduced from 12 mm to /);
   await pick(page, "bed", "180");
   await page.fill("#boardLength", "190");
-  assert.match((await problems())[0], /18\.8 mm more than the 180 mm print bed\.$/);
+  assert.match((await problems())[0], /18\.8 mm more than the 180 mm printer bed\.$/);
   assert.deepEqual(errors, []);
   await close();
 });

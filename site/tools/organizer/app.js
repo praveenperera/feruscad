@@ -524,7 +524,7 @@ function selectView(next) {
   view = next;
   const shown = wide.matches && next === "plan" ? "model" : next;
   byId("results").dataset.view = shown;
-  for (const tab of document.querySelectorAll(".org-tabs-row [role=tab]")) {
+  for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
     const isShown = tab.dataset.view === shown;
     tab.setAttribute("aria-selected", String(isShown));
     tab.tabIndex = isShown ? 0 : -1;
@@ -587,7 +587,7 @@ byId("add-object").addEventListener("click", () => {
   byId("objects").lastElementChild.querySelector("input").focus();
 });
 
-const tabs = [...document.querySelectorAll(".org-tabs-row [role=tab]")];
+const tabs = [...document.querySelectorAll(".gen-tabs-row [role=tab]")];
 for (const tab of tabs) {
   tab.addEventListener("click", () => selectView(tab.dataset.view));
   tab.addEventListener("keydown", (event) => {

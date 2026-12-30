@@ -15,6 +15,7 @@
 <link rel="icon" href="../../icon.svg" type="image/svg+xml">
 <link rel="preload" href="../../fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="../generator.css">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 <script type="module" src="../../nav.js"></script>
@@ -46,132 +47,132 @@
     </a>
   </nav>
 </header>
-<main id="main" class="wrap pb">
-  <div class="pb-bench">
-    <div class="pb-start">
-      <div class="pb-intro">
+<main id="main" class="wrap gen">
+  <div class="gen-bench">
+    <div>
+      <div class="gen-intro">
         <h1>Electronics project box<span>.</span></h1>
         <p>Enter your board size and mounting holes. The box gets standoffs in the right places, a cable notch and a lid that fits.</p>
       </div>
-      <div class="pb-presets" role="group" aria-labelledby="presets-label">
-        <span id="presets-label" class="pb-label">Start from</span>
-        <div id="presets" class="pb-preset-list"></div>
-        <p id="preset-note" class="pb-note"></p>
+      <div class="gen-presets" role="group" aria-labelledby="presets-label">
+        <span id="presets-label" class="gen-label">Start from</span>
+        <div id="presets" class="gen-preset-list"></div>
+        <p id="preset-note" class="gen-note"></p>
       </div>
     </div>
 
-    <form id="controls" class="pb-controls" novalidate autocomplete="off">
-      <fieldset class="pb-card pb-first">
-        <legend>Board</legend>
-        <div class="pb-head">
+    <form id="controls" class="gen-controls" novalidate autocomplete="off">
+      <fieldset class="gen-card">
+        <legend class="is-spoken">Board</legend>
+        <div class="gen-head">
           <h2>Board</h2>
-          <div class="pb-segments pb-units" role="radiogroup" aria-label="Units">
+          <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
             <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
             <label><input type="radio" name="unit" value="in"><span>in</span></label>
           </div>
         </div>
-        <div class="pb-fields">
-          <label class="pb-field" for="boardLength"><span>Length (X)</span><span class="pb-unit"><input id="boardLength" data-length="boardLength" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-          <label class="pb-field" for="boardWidth"><span>Width (Y)</span><span class="pb-unit"><input id="boardWidth" data-length="boardWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-          <label class="pb-field" for="headroom"><span>Component height</span><span class="pb-unit"><input id="headroom" data-length="headroom" type="text" inputmode="decimal" aria-describedby="headroom-note"><i data-unit>mm</i></span></label>
-          <label class="pb-field" for="clearance"><span>Clearance per side</span><span class="pb-unit"><input id="clearance" data-length="clearance" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+        <div class="gen-fields">
+          <label class="gen-field" for="boardLength"><span>Length (X)</span><span class="gen-unit"><input id="boardLength" data-length="boardLength" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+          <label class="gen-field" for="boardWidth"><span>Width (Y)</span><span class="gen-unit"><input id="boardWidth" data-length="boardWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+          <label class="gen-field" for="headroom"><span>Component height</span><span class="gen-unit"><input id="headroom" data-length="headroom" type="text" inputmode="decimal" aria-describedby="headroom-note"><i data-unit>mm</i></span></label>
+          <label class="gen-field" for="clearance"><span>Clearance per side</span><span class="gen-unit"><input id="clearance" data-length="clearance" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
         </div>
-        <p id="headroom-note" class="pb-note">Component height runs from the underside of the board to the top of the tallest part.</p>
+        <p id="headroom-note" class="gen-note">Component height runs from the underside of the board to the top of the tallest part.</p>
       </fieldset>
 
-      <fieldset class="pb-card">
-        <legend>Standoffs</legend>
-        <div class="pb-head">
+      <fieldset class="gen-card is-late">
+        <legend class="is-spoken">Standoffs</legend>
+        <div class="gen-head">
           <h2>Standoffs</h2>
           <label class="pb-switch"><input type="checkbox" id="hasStandoffs" data-flag="hasStandoffs" aria-label="Include standoffs"><span></span></label>
         </div>
         <div data-shown-by="hasStandoffs">
-          <div class="pb-fields three">
-            <label class="pb-field" for="holeX"><span>Hole spacing X</span><span class="pb-unit"><input id="holeX" data-length="holeX" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="pb-field" for="holeY"><span>Hole spacing Y</span><span class="pb-unit"><input id="holeY" data-length="holeY" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="pb-field" for="standoff"><span>Height</span><span class="pb-unit"><input id="standoff" data-length="standoff" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+          <div class="gen-fields three">
+            <label class="gen-field" for="holeX"><span>Hole spacing X</span><span class="gen-unit"><input id="holeX" data-length="holeX" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="holeY"><span>Hole spacing Y</span><span class="gen-unit"><input id="holeY" data-length="holeY" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="standoff"><span>Height</span><span class="gen-unit"><input id="standoff" data-length="standoff" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
           </div>
-          <span class="pb-field-name" id="screw-label">Screw</span>
-          <div class="pb-segments" id="screws" role="radiogroup" aria-labelledby="screw-label"></div>
-          <div id="custom-screw" class="pb-fields three" hidden>
-            <label class="pb-field" for="screw"><span>Screw diameter</span><span class="pb-unit"><input id="screw" data-length="screw" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+          <span class="gen-field-name" id="screw-label">Screw</span>
+          <div class="gen-segments" id="screws" role="radiogroup" aria-labelledby="screw-label"></div>
+          <div id="custom-screw" class="gen-fields three" hidden>
+            <label class="gen-field" for="screw"><span>Screw diameter</span><span class="gen-unit"><input id="screw" data-length="screw" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
           </div>
-          <p id="screw-note" class="pb-note"></p>
-          <p class="pb-note">The four holes must be centered on the board. Boards with holes set toward one end, such as the Raspberry Pi 4 and 5, do not line up.</p>
+          <p id="screw-note" class="gen-note"></p>
+          <p class="gen-note">The four holes must be centered on the board. Boards with holes set toward one end, such as the Raspberry Pi 4 and 5, do not line up.</p>
         </div>
-        <p class="pb-note" data-hidden-by="hasStandoffs">The board lies on the floor of the box. For foam or tape, add its thickness to the component height.</p>
+        <p class="gen-note" data-hidden-by="hasStandoffs">The board lies on the floor of the box. For foam or tape, add its thickness to the component height.</p>
       </fieldset>
 
-      <fieldset class="pb-card">
-        <legend>Cable notch</legend>
-        <div class="pb-head">
+      <fieldset class="gen-card is-late">
+        <legend class="is-spoken">Cable notch</legend>
+        <div class="gen-head">
           <h2>Cable notch</h2>
           <label class="pb-switch"><input type="checkbox" id="hasNotch" data-flag="hasNotch" aria-label="Include a cable notch"><span></span></label>
         </div>
         <div data-shown-by="hasNotch">
-          <div class="pb-fields three">
-            <label class="pb-field" for="notchWidth"><span>Width</span><span class="pb-unit"><input id="notchWidth" data-length="notchWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="pb-field" for="notchDepth"><span>Depth</span><span class="pb-unit"><input id="notchDepth" data-length="notchDepth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="pb-field" for="notchAt"><span>Position</span><span class="pb-unit"><input id="notchAt" data-length="notchAt" type="text"><i data-unit>mm</i></span></label>
+          <div class="gen-fields three">
+            <label class="gen-field" for="notchWidth"><span>Width</span><span class="gen-unit"><input id="notchWidth" data-length="notchWidth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="notchDepth"><span>Depth</span><span class="gen-unit"><input id="notchDepth" data-length="notchDepth" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="notchAt"><span>Position</span><span class="gen-unit"><input id="notchAt" data-length="notchAt" type="text"><i data-unit>mm</i></span></label>
           </div>
-          <p id="notch-note" class="pb-note"></p>
+          <p id="notch-note" class="gen-note"></p>
         </div>
-        <p class="pb-note" data-hidden-by="hasNotch">The walls stay closed.</p>
+        <p class="gen-note" data-hidden-by="hasNotch">The walls stay closed.</p>
       </fieldset>
 
-      <details class="pb-card pb-more" id="more">
+      <details class="gen-card gen-more is-late" id="more">
         <summary>Box and lid <small id="more-line"></small></summary>
-        <fieldset class="pb-more-body">
-          <legend>Box and lid</legend>
-          <div class="pb-fields three">
-            <label class="pb-field" for="wall"><span>Wall thickness</span><span class="pb-unit"><input id="wall" data-length="wall" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="pb-field" for="corner"><span>Corner radius</span><span class="pb-unit"><input id="corner" data-length="corner" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
-            <label class="pb-field" for="lip"><span>Lid lip depth</span><span class="pb-unit"><input id="lip" data-length="lip" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+        <fieldset class="gen-more-body">
+          <legend class="is-spoken">Box and lid</legend>
+          <div class="gen-fields three">
+            <label class="gen-field" for="wall"><span>Wall thickness</span><span class="gen-unit"><input id="wall" data-length="wall" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="corner"><span>Corner radius</span><span class="gen-unit"><input id="corner" data-length="corner" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
+            <label class="gen-field" for="lip"><span>Lid lip depth</span><span class="gen-unit"><input id="lip" data-length="lip" type="text" inputmode="decimal"><i data-unit>mm</i></span></label>
           </div>
-          <span class="pb-field-name" id="fit-label">Lid fit</span>
-          <div class="pb-segments" id="fits" role="radiogroup" aria-labelledby="fit-label"></div>
-          <p id="fit-note" class="pb-note"></p>
-          <label class="pb-check"><input type="checkbox" id="hasVents" data-flag="hasVents"><span>Vent slots in the lid</span></label>
+          <span class="gen-field-name" id="fit-label">Lid fit</span>
+          <div class="gen-segments" id="fits" role="radiogroup" aria-labelledby="fit-label"></div>
+          <p id="fit-note" class="gen-note"></p>
+          <label class="gen-check"><input type="checkbox" id="hasVents" data-flag="hasVents"><span>Vent slots in the lid</span></label>
         </fieldset>
       </details>
 
-      <fieldset class="pb-card">
-        <legend>Print bed</legend>
-        <div class="pb-head pb-bed">
-          <h2>Print bed</h2>
-          <div class="pb-segments" id="beds" role="radiogroup" aria-label="Print bed"></div>
+      <fieldset class="gen-card is-late">
+        <legend class="is-spoken">Printer bed</legend>
+        <div class="gen-head pb-bed">
+          <h2>Printer bed</h2>
+          <div class="gen-segments" id="beds" role="radiogroup" aria-label="Printer bed"></div>
         </div>
       </fieldset>
     </form>
 
-    <section id="results" class="pb-results" aria-label="Your project box" data-view="diagram">
-      <div class="pb-fit" id="fit" data-state="fits">
+    <section id="results" class="gen-results" aria-label="Your project box" data-view="diagram">
+      <div class="gen-fit" id="fit" data-state="fits">
         <p id="fit-line" role="status"><strong id="fit-word"></strong> <span id="fit-size"></span></p>
       </div>
-      <div class="actions pb-downloads">
+      <div class="actions gen-downloads">
         <a id="get-3mf" class="button primary" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
         <a id="get-fcad" class="button" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .fcad<small>editable source</small></span></a>
       </div>
-      <div class="pb-issues" aria-live="polite">
+      <div class="gen-issues" aria-live="polite">
         <ul id="fit-problems" class="check-issues" hidden></ul>
-        <ul id="fit-notes" class="pb-fit-notes" hidden></ul>
+        <ul id="fit-notes" class="gen-fit-notes" hidden></ul>
       </div>
 
-      <div class="pb-views">
-        <div class="pb-tabs-row">
+      <div class="gen-views">
+        <div class="gen-tabs-row">
           <div class="tabs" role="tablist" aria-label="Views">
             <button type="button" role="tab" id="diagram-tab" aria-controls="diagram-panel" data-view="diagram">Diagram</button>
             <button type="button" role="tab" id="model-tab" aria-controls="model-panel" data-view="model">3D</button>
             <button type="button" role="tab" id="checks-tab" aria-controls="checks-panel" data-view="checks">Checks</button>
             <button type="button" role="tab" id="code-tab" aria-controls="code-panel" data-view="code">Code</button>
           </div>
-          <div class="pb-status">
+          <div class="gen-status">
             <p id="build-status" class="wb-status-text" role="status"></p>
             <button type="button" id="retry" class="wb-btn wb-reset" hidden>Try again</button>
           </div>
           <div id="build-progress" class="wb-progress" data-active="false" aria-hidden="true"></div>
         </div>
-        <div id="diagram-panel" class="pb-panel pb-diagram" role="tabpanel" aria-labelledby="diagram-tab">
+        <div id="diagram-panel" class="gen-panel gen-drawing pb-diagram" role="tabpanel" aria-labelledby="diagram-tab">
           <div id="diagram" class="diagram"></div>
           <ul class="dia-legend" aria-label="Colors">
             <li data-key="board">Board</li>
@@ -181,19 +182,19 @@
             <li data-key="lid">Lid</li>
           </ul>
         </div>
-        <div id="model-panel" class="pb-panel stage pb-stage" role="tabpanel" aria-labelledby="model-tab">
+        <div id="model-panel" class="gen-panel stage gen-stage" role="tabpanel" aria-labelledby="model-tab">
           <iframe id="model-view" title="Interactive 3D view of your project box"></iframe>
-          <p id="model-empty" class="pb-empty">Building the 3D view…</p>
-          <p id="model-stale" class="pb-stale" hidden></p>
+          <p id="model-empty" class="gen-empty">Building the 3D view…</p>
+          <p id="model-stale" class="gen-stale" hidden></p>
         </div>
-        <div id="checks-panel" class="pb-panel pb-checks" role="tabpanel" aria-labelledby="checks-tab" tabindex="0">
+        <div id="checks-panel" class="gen-panel gen-checks" role="tabpanel" aria-labelledby="checks-tab" tabindex="0">
           <div id="checks" class="check-summary"></div>
           <details id="check-details" class="check-raw" hidden>
             <summary>Show technical details</summary>
             <pre class="check-raw-pre"><code id="check-log"></code></pre>
           </details>
         </div>
-        <div id="code-panel" class="pb-panel pb-code" role="tabpanel" aria-labelledby="code-tab">
+        <div id="code-panel" class="gen-panel gen-code" role="tabpanel" aria-labelledby="code-tab">
           <button type="button" id="copy-code" class="wb-btn wb-reset">Copy</button>
           <pre tabindex="0" aria-label="Source of the project box"><code id="code"></code></pre>
         </div>
@@ -201,11 +202,11 @@
     </section>
   </div>
 
-  <a id="dock" class="pb-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span id="dock-go" class="pb-dock-go">View box ↑</span></a>
+  <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span id="dock-go" class="gen-dock-go">View box ↑</span></a>
 
-  <section class="pb-guide" aria-labelledby="guide-heading">
+  <section class="gen-guide" aria-labelledby="guide-heading">
     <h2 id="guide-heading">Before you print</h2>
-    <div class="pb-guide-grid">
+    <div class="gen-guide-grid">
       <div><h3>Measure</h3><p>Measure hole spacing from center to center. Side clearance must be larger than any connector that sticks out past the edge of the board.</p></div>
       <div><h3>Print</h3><p>The box prints floor down and the lid prints flat side down, both without supports. The lid has no latch or screws, so choose the snug fit if the box will be moved around. Use PETG or ABS if the electronics run warm.</p></div>
       <div><h3>Edit</h3><p>The <code>.fcad</code> file has every size as a named input. Change it with the <a href="../../#install">FerusCAD command line</a> or your coding agent.</p></div>

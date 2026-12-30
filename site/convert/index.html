@@ -16,7 +16,7 @@
 </head>
 <body>
 <header class="top wrap">
-  <a class="brand" href="../"><img src="../icon.svg" width="30" height="30" alt="">FerusCAD</a>
+  <a class="brand" href="../"><img src="../icon.svg" width="34" height="34" alt="">FerusCAD</a>
   <nav aria-label="Main">
     <a href="../#parts">Models</a>
     <details class="tools-menu">
@@ -43,7 +43,7 @@
 <main class="wrap">
   <div class="bar heading">
     <h1>Convert CAD files</h1>
-    <span class="local"><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="8" width="12" height="9" rx="2"/><path d="M4 8V5a4 4 0 0 1 8 0v3M8 11v3"/></svg> Runs on your device</span>
+    <span class="local"><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="8" width="12" height="9" rx="2"/><path d="M4 8V5a4 4 0 0 1 8 0v3M8 11v3"/></svg> Runs on your device. Files are not uploaded.</span>
     <button type="button" id="cancel" hidden>Cancel</button>
   </div>
   <p class="notice">This converter is experimental. <a href="https://github.com/praveenperera/feruscad/issues/new?template=bug_report.yml" target="_blank" rel="noopener">Report an issue on GitHub</a>.</p>
@@ -54,7 +54,7 @@
     <div id="drop" class="stage">
       <div>
         <h2>Drop a CAD file here</h2>
-        <p>Fusion 360 F3D and F3Z, Inventor IPT, SOLIDWORKS SLDPRT, STEP, Parasolid XT/XB, IGES, FCStd, 3MF, GLB, STL, OBJ, DXF, or SVG · Up to 25 MiB</p>
+        <p>CAD part, mesh, or drawing · Up to 25 MiB</p>
         <button type="button" class="primary" id="choose" disabled>Choose file</button>
         <button type="button" class="link" id="sample" data-sample-kind="drawing" disabled>Try a sample drawing</button>
       </div>
@@ -78,10 +78,18 @@
         <text x="297" y="25" fill="var(--mark)" stroke="none">Ø 32</text>
       </svg>
     </div>
-    <div class="pairs">
-      <article><h3>Solid CAD and 3D meshes</h3><p>Convert Fusion 360 F3D and F3Z, Inventor IPT, SOLIDWORKS SLDPRT, STEP, Parasolid XT/XB, IGES, FreeCAD FCStd and 3D meshes between solid and mesh formats. Export one supported solid as a fixed IPT part. For IAM or SLDASM assemblies with separate files, use the local command line.</p></article>
-      <article><h3>DXF ↔ SVG</h3><p>Choose layers and drawing units. Export cut paths or display SVG, or convert SVG back to DXF.</p></article>
-    </div>
+    <section class="guide">
+      <h2>Supported files</h2>
+      <table class="compare">
+        <thead><tr><th scope="col"></th><th scope="col">Opens</th><th scope="col">Saves as</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Solid CAD</th><td>STEP, Fusion 360 F3D and F3Z, Inventor IPT, SOLIDWORKS SLDPRT, FreeCAD FCStd, Parasolid X_T and X_B, IGES</td><td>STEP, FCStd, Parasolid, IGES, 3MF, STL, OBJ, GLB. One solid from STEP, Fusion 360, Inventor, or SOLIDWORKS can also be saved as an IPT with fixed dimensions.</td></tr>
+          <tr><th scope="row">3D meshes</th><td>3MF, STL, OBJ, GLB</td><td>3MF, STL, OBJ, GLB</td></tr>
+          <tr><th scope="row">Drawings</th><td>DXF, SVG</td><td>DXF to SVG with cut or display lines, SVG to DXF</td></tr>
+        </tbody>
+      </table>
+      <p>IAM and SLDASM assemblies with separate part files need the <a href="../#install">FerusCAD command line</a>.</p>
+    </section>
   </section>
   <div id="work" hidden>
     <section class="panel">
@@ -133,7 +141,6 @@
     <h3>Run in a terminal</h3>
     <div class="cmd"><code id="command"></code><button type="button" class="copy" id="copy">Copy</button></div>
   </section>
-  <p class="privacy">Your files stay on this device.</p>
   <nav class="routes" aria-labelledby="routes-heading">
     <h2 id="routes-heading">Popular conversions</h2>
     <div class="route-group">

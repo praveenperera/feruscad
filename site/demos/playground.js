@@ -468,7 +468,7 @@ function mountPlayground(api) {
       text = "Update failed";
     } else if (kind === "dirty") {
       visible = true;
-      text = "Unsaved edits";
+      text = "Run to apply edits";
     } else if (showProgress) {
       visible = true;
       text = progressMessage();
@@ -1119,11 +1119,7 @@ function mountPlayground(api) {
       nameSpan.className = "param-name";
       nameSpan.textContent = param.label || param.name;
 
-      const keyCode = document.createElement("code");
-      keyCode.className = "param-key";
-      keyCode.textContent = param.name;
-
-      label.append(nameSpan, keyCode);
+      label.append(nameSpan);
 
       const output = document.createElement("output");
       output.className = "param-value";

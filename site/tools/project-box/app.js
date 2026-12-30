@@ -388,7 +388,7 @@ function drawFieldProblems(problems) {
     line.className = "pb-error";
     line.id = `problem-${fields[0]}`;
     line.textContent = message;
-    byId(fields[0]).closest(".pb-fields").after(line);
+    byId(fields[0]).closest(".gen-fields").after(line);
     for (const key of fields) {
       byId(key).setAttribute("aria-invalid", "true");
       byId(key).setAttribute("aria-describedby", line.id);
@@ -415,7 +415,7 @@ function update() {
 
 function selectView(view) {
   byId("results").dataset.view = view;
-  for (const tab of document.querySelectorAll(".pb-tabs-row [role=tab]")) {
+  for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
     const isShown = tab.dataset.view === view;
     tab.setAttribute("aria-selected", String(isShown));
     tab.tabIndex = isShown ? 0 : -1;
@@ -507,7 +507,7 @@ for (const flag of document.querySelectorAll("[data-flag]")) {
 }
 byId("controls").addEventListener("submit", (event) => event.preventDefault());
 
-const tabs = [...document.querySelectorAll(".pb-tabs-row [role=tab]")];
+const tabs = [...document.querySelectorAll(".gen-tabs-row [role=tab]")];
 for (const [at, tab] of tabs.entries()) {
   tab.addEventListener("click", () => selectView(tab.dataset.view));
   tab.addEventListener("keydown", (event) => {

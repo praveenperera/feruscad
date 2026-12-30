@@ -15,6 +15,7 @@
 <link rel="icon" href="../../icon.svg" type="image/svg+xml">
 <link rel="preload" href="../../fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="../generator.css">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 <script type="module" src="../../nav.js"></script>
@@ -46,120 +47,120 @@
     </a>
   </nav>
 </header>
-<main id="main" class="wrap org">
-  <div class="org-bench">
-    <div class="org-start">
-      <div class="org-intro">
+<main id="main" class="wrap gen">
+  <div class="gen-bench">
+    <div>
+      <div class="gen-intro">
         <h1>Cabinet pull drill guide<span>.</span></h1>
         <p>Drill the holes for every knob or pull in the same place. The lip hooks over the edge of a drawer or door, and the notches line up with your center line.</p>
       </div>
     </div>
 
-    <form id="controls" class="org-controls" novalidate autocomplete="off">
-      <fieldset class="org-card org-drawer">
-        <legend class="dg-legend">Hole pattern</legend>
-        <div class="dg-head">
+    <form id="controls" class="gen-controls" novalidate autocomplete="off">
+      <fieldset class="gen-card">
+        <legend class="is-spoken">Hole pattern</legend>
+        <div class="gen-head">
           <h2>Hole pattern</h2>
-          <div class="org-segments" role="radiogroup" aria-label="Units">
+          <div class="gen-segments is-units" role="radiogroup" aria-label="Units">
             <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
-            <label><input type="radio" name="unit" value="in"><span>inches</span></label>
+            <label><input type="radio" name="unit" value="in"><span>in</span></label>
           </div>
         </div>
         <div class="dg-group">
-          <span id="pulls-label" class="org-field-name">Hole spacing, center to center</span>
+          <span id="pulls-label" class="gen-field-name">Hole spacing, center to center</span>
           <div id="pulls" class="dg-chips" role="radiogroup" aria-labelledby="pulls-label"></div>
-          <p id="pulls-note" class="org-note" hidden>These are metric pulls with their usual inch names. For an exact inch size, choose Custom.</p>
+          <p id="pulls-note" class="gen-note" hidden>These are metric pulls with their usual inch names. For an exact inch size, choose Custom.</p>
           <div id="custom-spacing" class="dg-size" hidden>
-            <span class="dg-unit"><input id="spacing" type="text" autocomplete="off" spellcheck="false" aria-label="Custom hole spacing" aria-describedby="spacing-note"><i></i></span>
-            <p id="spacing-note" class="org-note"></p>
+            <span class="gen-unit"><input id="spacing" type="text" autocomplete="off" spellcheck="false" aria-label="Custom hole spacing" aria-describedby="spacing-note"><i></i></span>
+            <p id="spacing-note" class="gen-note"></p>
           </div>
         </div>
         <div class="dg-group">
-          <label class="org-field-name" for="offset">Edge offset</label>
+          <label class="gen-field-name" for="offset">Edge offset</label>
           <div class="dg-size">
-            <span class="dg-unit"><input id="offset" type="text" autocomplete="off" spellcheck="false" aria-describedby="offset-note"><i></i></span>
-            <p id="offset-note" class="org-note"></p>
+            <span class="gen-unit"><input id="offset" type="text" autocomplete="off" spellcheck="false" aria-describedby="offset-note"><i></i></span>
+            <p id="offset-note" class="gen-note"></p>
           </div>
         </div>
         <div class="dg-group">
-          <span id="drills-label" class="org-field-name">Drill bit</span>
+          <span id="drills-label" class="gen-field-name">Drill bit</span>
           <div id="drills" class="dg-chips" role="radiogroup" aria-labelledby="drills-label"></div>
           <div id="custom-drill" class="dg-size" hidden>
-            <span class="dg-unit"><input id="drill" type="text" autocomplete="off" spellcheck="false" aria-label="Custom drill bit" aria-describedby="drill-range"><i></i></span>
-            <p id="drill-range" class="org-note"></p>
+            <span class="gen-unit"><input id="drill" type="text" autocomplete="off" spellcheck="false" aria-label="Custom drill bit" aria-describedby="drill-range"><i></i></span>
+            <p id="drill-range" class="gen-note"></p>
           </div>
-          <p id="drill-note" class="org-note"></p>
+          <p id="drill-note" class="gen-note"></p>
         </div>
       </fieldset>
 
-      <fieldset class="org-card">
-        <legend class="dg-legend">Printer bed</legend>
-        <div class="dg-bed">
+      <fieldset class="gen-card">
+        <legend class="is-spoken">Printer bed</legend>
+        <div class="gen-head dg-bed">
           <h2>Printer bed</h2>
-          <div class="org-segments" role="radiogroup" aria-label="Printer bed">
+          <div class="gen-segments" role="radiogroup" aria-label="Printer bed">
             <label><input type="radio" name="bed" value="256"><span>256 mm</span></label>
             <label><input type="radio" name="bed" value="180"><span>180 mm</span></label>
           </div>
         </div>
       </fieldset>
 
-      <details id="more" class="org-card dg-more">
+      <details id="more" class="gen-card gen-more is-late">
         <summary>Guide dimensions <small id="more-note"></small></summary>
-        <div class="dg-more-body">
-          <div class="org-fields three">
-            <label class="org-field" for="thickness"><span>Guide thickness</span><span class="dg-unit"><input id="thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
-            <label class="org-field" for="lip-depth"><span>Lip depth</span><span class="dg-unit"><input id="lip-depth" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
-            <label class="org-field" for="lip-thickness"><span>Lip thickness</span><span class="dg-unit"><input id="lip-thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
+        <div class="gen-more-body">
+          <div class="gen-fields three">
+            <label class="gen-field" for="thickness"><span>Guide thickness</span><span class="gen-unit"><input id="thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
+            <label class="gen-field" for="lip-depth"><span>Lip depth</span><span class="gen-unit"><input id="lip-depth" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
+            <label class="gen-field" for="lip-thickness"><span>Lip thickness</span><span class="gen-unit"><input id="lip-thickness" type="text" autocomplete="off" spellcheck="false"><i></i></span></label>
           </div>
-          <p class="org-note">A thicker guide keeps the bit straighter. Lip depth is how far the lip reaches over the edge.</p>
-          <label class="dg-check"><input id="notch" type="checkbox"><span>Center notch<small>V-notches in the plate and the lip, to line up with a pencil line</small></span></label>
+          <p class="gen-note">A thicker guide keeps the bit straighter. Lip depth is how far the lip reaches over the edge.</p>
+          <label class="gen-check"><input id="notch" type="checkbox"><span>Center notch<small>V-notches in the plate and the lip, to line up with a pencil line</small></span></label>
         </div>
       </details>
     </form>
 
-    <section id="results" class="org-results" aria-label="Your drill guide" data-view="plan">
-      <div class="org-fit" id="fit" data-state="fits">
+    <section id="results" class="gen-results" aria-label="Your drill guide" data-view="plan">
+      <div class="gen-fit" id="fit" data-state="fits">
         <p id="fit-line" role="status"><strong id="fit-word"></strong> <span id="fit-size"></span></p>
       </div>
-      <div class="actions org-downloads">
+      <div class="actions gen-downloads">
         <a id="get-3mf" class="button primary" download="pull-drill-guide.3mf" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
         <a id="get-fcad" class="button" download="pull-drill-guide.fcad" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .fcad<small>editable source</small></span></a>
       </div>
-      <div class="org-issues">
+      <div class="gen-issues">
         <ul id="fit-problems" class="check-issues" hidden></ul>
-        <ul id="fit-notes" class="org-fit-notes" hidden></ul>
+        <ul id="fit-notes" class="gen-fit-notes" hidden></ul>
       </div>
 
-      <div class="org-views">
-        <div class="org-tabs-row">
+      <div class="gen-views">
+        <div class="gen-tabs-row">
           <div class="tabs" role="tablist" aria-label="Views">
             <button type="button" role="tab" id="plan-tab" class="only-narrow" aria-controls="plan-panel" data-view="plan">Diagram</button>
             <button type="button" role="tab" id="model-tab" aria-controls="model-panel" data-view="model">3D</button>
             <button type="button" role="tab" id="checks-tab" aria-controls="checks-panel" data-view="checks">Checks</button>
             <button type="button" role="tab" id="code-tab" aria-controls="code-panel" data-view="code">Code</button>
           </div>
-          <div class="org-status">
+          <div class="gen-status">
             <p id="build-status" class="wb-status-text" role="status"></p>
             <button type="button" id="retry" class="wb-btn wb-reset" hidden>Try again</button>
           </div>
           <div id="build-progress" class="wb-progress" data-active="false" aria-hidden="true"></div>
         </div>
-        <figure id="plan-panel" class="org-panel org-plan" role="tabpanel" aria-labelledby="plan-tab">
+        <figure id="plan-panel" class="gen-panel gen-drawing" role="tabpanel" aria-labelledby="plan-tab">
           <div id="plan" class="plan"></div>
         </figure>
-        <div id="model-panel" class="org-panel stage org-stage" role="tabpanel" aria-labelledby="model-tab">
+        <div id="model-panel" class="gen-panel stage gen-stage" role="tabpanel" aria-labelledby="model-tab">
           <iframe id="model-view" title="Interactive 3D view of your drill guide"></iframe>
-          <p id="model-empty" class="org-empty">Building the 3D view…</p>
-          <p id="model-stale" class="org-stale" hidden></p>
+          <p id="model-empty" class="gen-empty">Building the 3D view…</p>
+          <p id="model-stale" class="gen-stale" hidden></p>
         </div>
-        <div id="checks-panel" class="org-panel org-checks" role="tabpanel" aria-labelledby="checks-tab" tabindex="0">
+        <div id="checks-panel" class="gen-panel gen-checks" role="tabpanel" aria-labelledby="checks-tab" tabindex="0">
           <div id="checks" class="check-summary"></div>
           <details id="check-details" class="check-raw" hidden>
             <summary>Show technical details</summary>
             <pre class="check-raw-pre"><code id="check-log"></code></pre>
           </details>
         </div>
-        <div id="code-panel" class="org-panel org-code" role="tabpanel" aria-labelledby="code-tab">
+        <div id="code-panel" class="gen-panel gen-code" role="tabpanel" aria-labelledby="code-tab">
           <button type="button" id="copy-code" class="wb-btn wb-reset">Copy</button>
           <pre tabindex="0" aria-label="pull-drill-guide.fcad"><code id="code"></code></pre>
         </div>
@@ -167,11 +168,11 @@
     </section>
   </div>
 
-  <a id="dock" class="org-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="org-dock-go">View diagram</span></a>
+  <a id="dock" class="gen-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="gen-dock-go">View diagram</span></a>
 
-  <section class="org-guide" aria-labelledby="guide-heading">
+  <section class="gen-guide" aria-labelledby="guide-heading">
     <h2 id="guide-heading">Print and use</h2>
-    <div class="org-guide-grid">
+    <div class="gen-guide-grid">
       <div><h3>Print</h3><p>Print it as it comes, plate down and without supports. PLA or PETG works. Use four or more walls so the plastic around the holes is solid.</p></div>
       <div><h3>Line up</h3><p>Draw a center line on the wood, longer than the guide. Hook the lip over the edge, line up the bottom notch with the line, and clamp the guide. On a door, hook it over the side edge away from the hinges.</p></div>
       <div><h3>Drill</h3><p>Try it on scrap wood first, and clamp scrap behind the hole to prevent splinters. Go slowly and keep the bit square. A printed hole wears with use, so for many holes fit steel drill bushings: choose Custom and enter their outside diameter less 0.3 mm.</p></div>
