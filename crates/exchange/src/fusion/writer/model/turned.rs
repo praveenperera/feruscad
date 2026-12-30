@@ -13,7 +13,7 @@ use super::super::defect;
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::super::range::Side;
 use super::super::recipe::{BodyId, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
-use super::grow::{Drawn, Grown, Travel};
+use super::grow::{Drawn, Grown, Sides, Travel};
 use super::outline::plain;
 use super::place::{
     Extent, Extents, Frame, LEANS, Laid, Leaf, Shift, Span, Spin, Spindle, Way, along,
@@ -68,8 +68,9 @@ struct Lathe<'a> {
 /// A sketch beside the axis that it turns around
 struct Section {
     reach: Reach,
-    /// How far along the axis its flat sides are that go straight away from it
-    faces: Vec<(Option<FaceName>, Shift)>,
+    /// How far along the axis its flat sides are that go straight away from it, by the names of the
+    /// faces that they make
+    faces: Vec<(FaceName, Shift)>,
     /// The signed radial reach and initial direction from the axis to the sketch, where known
     wing: Option<(Shift, Direction)>,
 }
@@ -335,10 +336,7 @@ impl Translation<'_> {
         });
         let leaves = leaves.collect::<Result<Vec<_>>>()?;
         let own = FaceName::feature(name.as_str());
-        let faces = [
-            (Some(own.start()), Shift::default()),
-            (Some(own.end()), height.clone()),
-        ];
+        let faces = [(own.start(), Shift::default()), (own.end(), height.clone())];
         let side = height.formula().and_then(|own| self.recipe.side(own));
         let along = match side {
             Some(Side::Above) => Span::upward(Shift::default(), height.clone())?,
@@ -673,11 +671,17 @@ impl Translation<'_> {
                         }
                     }
                 }
-                for (a, b) in levels.iter().zip(levels.iter().cycle().skip(1)) {
-                    if let (Some(a), Some(b)) = (a, b)
+                let middle = [from[0].mm(&self.recipe)?, from[1].mm(&self.recipe)?];
+                let sides = Sides::around(drawn, names, |[u, v]| {
+                    (u - middle[0]) * rx + (v - middle[1]) * ry
+                });
+                let next = levels.iter().cycle().skip(1);
+                for (line, (a, b)) in levels.iter().zip(next).enumerate() {
+                    if let (Some(a), Some(b), Some(sides)) = (a, b, &sides)
                         && a == b
+                        && let Some(name) = sides.name(line)
                     {
-                        faces.push((None, a.clone()));
+                        faces.push((name, a.clone()));
                     }
                 }
                 if all_stated {
@@ -761,7 +765,7 @@ impl Translation<'_> {
         body: BodyId,
         spindle: &Spindle,
         reach: Reach,
-        faces: impl IntoIterator<Item = (Option<FaceName>, Shift)>,
+        faces: impl IntoIterator<Item = (FaceName, Shift)>,
         frame: Frame,
     ) -> Result<Grown> {
         let at = frame.place(&spindle.at)?;

@@ -160,8 +160,8 @@ impl Translation<'_> {
         let [x, y] = laid.at.each_ref().map(|own| Span::beside(own, &far));
         let own = FaceName::feature(name.as_str());
         let levels = vec![
-            (Some(own.start()), laid.level.clone()),
-            (Some(own.end()), span.far_from(&laid.level).clone()),
+            (own.start(), laid.level.clone()),
+            (own.end(), span.far_from(&laid.level).clone()),
         ];
         let extents = Extents::of(Extent([Some(x?), Some(y?), Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))

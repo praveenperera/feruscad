@@ -8,14 +8,17 @@ use feruscad_files::parametric::{
     PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedRule, PlannedSketch,
     PlannedTransform, RebuiltBody, SketchState, Support, Work,
 };
-use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, v3};
+use feruscad_kernel::{
+    Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, Surface, V2, v3,
+};
 
 use super::super::defect;
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{BodyId, PointId, Source};
 use super::outline::{is_one_simple_loop, plain};
 use super::place::{
-    Driven, Extent, Extents, Frame, Laid, Shift, Span, Spin, Stack, Way, is_same_turn, moved_level,
+    Driven, Extent, Extents, Frame, LEANS, Laid, Shift, Span, Spin, Stack, Way, is_same_turn,
+    moved_level,
 };
 use super::turned::laying;
 use super::{FailedStep, Outline, SPECK, Translation};
@@ -25,9 +28,8 @@ use crate::Outcome;
 pub(super) struct Grown {
     body: BodyId,
     frame: Frame,
-    /// The level faces that later sketches can lie on, by their names in the source. Those of a stored
-    /// block have none
-    levels: Vec<(Option<FaceName>, Shift)>,
+    /// The level faces that later sketches can lie on, by their names in the source
+    levels: Vec<(FaceName, Shift)>,
     /// Where its material is
     extents: Extents,
     /// The corners of its outline, whose upright edges can be finished until the body moves
@@ -434,10 +436,7 @@ impl<'a> Translation<'a> {
         Ok(Grown {
             body,
             frame,
-            levels: vec![
-                (Some(pad.start()), laid.level.clone()),
-                (Some(pad.end()), far),
-            ],
+            levels: vec![(pad.start(), laid.level.clone()), (pad.end(), far)],
             extents: Extents::of(Extent([x, y, Some(span)])),
             corners,
             fit: Fit::Exact,
@@ -578,7 +577,7 @@ impl<'a> Translation<'a> {
         Ok(Grown {
             body,
             frame,
-            levels: vec![(None, span.low.clone()), (None, span.high.clone())],
+            levels: named_ends(base, &span)?,
             extents: Extents::of(Extent([Some(x?), Some(y?), Some(span)])),
             corners,
             fit: Fit::Exact,
@@ -808,7 +807,7 @@ impl<'a> Translation<'a> {
         let end = span.far_from(&shaft.laid.level).clone();
         self.cut(grown, shaft, &Outline::AsPlanned, &span.low, depth, None)?;
         let floor = FaceName::feature(shaft.drawn.step.as_str()).end();
-        grown.levels.push((Some(floor), end));
+        grown.levels.push((floor, end));
         Ok(())
     }
 
@@ -983,7 +982,7 @@ impl Grown {
     pub(super) fn new(
         body: BodyId,
         frame: Frame,
-        levels: Vec<(Option<FaceName>, Shift)>,
+        levels: Vec<(FaceName, Shift)>,
         extents: Extents,
         corners: Vec<PointId>,
     ) -> Self {
@@ -1011,11 +1010,14 @@ impl Grown {
         self.body
     }
 
-    /// Takes in material whose level faces have no names in the source
-    pub(super) fn gains(&mut self, own: Extent, levels: impl IntoIterator<Item = Shift>) {
+    /// Takes in material with its level faces
+    pub(super) fn gains(
+        &mut self,
+        own: Extent,
+        levels: impl IntoIterator<Item = (FaceName, Shift)>,
+    ) {
         self.extents.join(Extents::of(own));
-        self.levels
-            .extend(levels.into_iter().map(|own| (None, own)));
+        self.levels.extend(levels);
     }
 
     pub(super) fn frame(&self) -> &Frame {
@@ -1045,7 +1047,8 @@ impl Grown {
         Ok(())
     }
 
-    /// The level of a face, by its name or else by its place now
+    /// The level of a face that a step names. Two faces can be at the same height now and follow
+    /// different sizes, so nothing but the name tells which one it is
     fn level(
         &self,
         face: &FaceName,
@@ -1054,28 +1057,121 @@ impl Grown {
         on: &Support,
         work: &mut Translation<'_>,
     ) -> Result<Option<Shift>> {
-        if let Some((_, level)) = self
-            .levels
-            .iter()
-            .find(|(name, _)| name.as_ref() == Some(face))
-        {
-            return Ok(Some(level.clone()));
-        }
+        let mut found = self.levels.iter().filter(|(name, _)| name == face);
+        let Some((_, level)) = found.next() else {
+            return Ok(None);
+        };
+        ensure!(
+            found.all(|(_, other)| other == level),
+            "more than one level face has the name {face}"
+        );
         let mut now = frame.map(&work.recipe)?.point(state.plane.origin()).z;
         if let Support::FaceOffset { offset, .. } = on {
             now -= work.value(offset)? * frame.turn.map().vector(state.plane.normal().vector()).z;
         }
-        let mut found: Vec<Shift> = Vec::new();
-        for (_, level) in &self.levels {
-            if (level.mm(&work.recipe)? - now).abs() < SPECK && !found.contains(level) {
-                found.push(level.clone());
-            }
+        if (level.mm(&work.recipe)? - now).abs() > SPECK {
+            return Err(defect(format!(
+                "the face {face} is at {now} mm in the source and not where its name says"
+            )));
         }
-        Ok(match found.as_slice() {
-            [one] => Some(one.clone()),
-            _ => None,
+        Ok(Some(level.clone()))
+    }
+}
+
+/// The names of the lower and the upper face of a block
+fn named_ends(block: &Solid, span: &Span) -> Result<Vec<(FaceName, Shift)>> {
+    let topology = block.topology()?;
+    let mut levels = Vec::new();
+    for face in topology.faces() {
+        let Surface::Flat { outward, .. } = face.surface() else {
+            continue;
+        };
+        let up = outward.vector().z;
+        let level = if up > 1.0 - LEANS {
+            &span.high
+        } else if up < LEANS - 1.0 {
+            &span.low
+        } else {
+            continue;
+        };
+        for name in topology.names_of(face)? {
+            levels.push((name, level.clone()));
+        }
+    }
+    Ok(levels)
+}
+
+/// How close to its axis the engine takes a line of a turned sketch for one on it, in mm
+const ON_AXIS: f64 = 1e-9;
+
+/// The faces that the lines of a polygon make, as the engine numbers them
+pub(super) struct Sides {
+    feature: FaceName,
+    /// The lines that make a face, in the order of their numbers
+    lines: Vec<usize>,
+    /// How many edges of holes have numbers after them
+    others: usize,
+}
+
+impl Sides {
+    /// Those of an extrusion, or nothing for holes whose number of edges is not known here
+    pub(super) fn of(drawn: Drawn<'_>, names: &[Key]) -> Option<Self> {
+        let places = places_of(drawn, names)?;
+        let next = places.iter().cycle().skip(1);
+        let area: f64 = places.iter().zip(next).map(|(a, b)| a.cross(*b)).sum();
+        let mut lines: Vec<usize> = (0..names.len()).collect();
+        // the engine goes around every outline counterclockwise
+        if area < 0.0 {
+            lines.reverse();
+        }
+        let edges = |hole| match plain(hole) {
+            PlannedLoop::Polygon(own) | PlannedLoop::UnorientedPolygon(own) => Some(own.len()),
+            PlannedLoop::Circle { .. } => Some(1),
+            PlannedLoop::RoundedRectangle { .. } | PlannedLoop::Profile2d(_) => None,
+        };
+        let others = drawn.sketch.holes().iter().map(edges);
+        Some(Self {
+            feature: FaceName::feature(drawn.step.as_str()),
+            lines,
+            others: others.sum::<Option<usize>>()?,
         })
     }
+
+    /// Those of a sketch that turns around an axis. The engine looks at it from the side where it lies
+    /// to the right of the axis, and a line on the axis makes no face. `right` gives how far a place is
+    /// on that side
+    pub(super) fn around(
+        drawn: Drawn<'_>,
+        names: &[Key],
+        right: impl Fn([f64; 2]) -> f64,
+    ) -> Option<Self> {
+        let mut own = Self::of(drawn, names)?;
+        let places = places_of(drawn, names)?;
+        let far: Vec<f64> = places.iter().map(|at| right([at.x, at.y])).collect();
+        let low = far.iter().copied().fold(f64::MAX, f64::min);
+        let high = far.iter().copied().fold(f64::MIN, f64::max);
+        if low + high < 0.0 {
+            own.lines.reverse();
+        }
+        let is_on = |place: usize| far[place % far.len()].abs() <= ON_AXIS;
+        own.lines.retain(|&line| !(is_on(line) && is_on(line + 1)));
+        Some(own)
+    }
+
+    /// The face that a line of the polygon makes, if it makes one
+    pub(super) fn name(&self, line: usize) -> Option<FaceName> {
+        let number = self.lines.iter().position(|own| *own == line)?;
+        Some(self.feature.side(number, self.lines.len() + self.others))
+    }
+}
+
+/// Where some points of a sketch are now
+fn places_of(drawn: Drawn<'_>, names: &[Key]) -> Option<Vec<V2>> {
+    let places = names.iter().map(|name| {
+        let mut places = drawn.state.places.iter();
+        places.find(|(own, _)| own == name).map(|(_, at)| *at)
+    });
+    places.collect()
 }
 
 /// Whether a sketch is a circle without anything in it

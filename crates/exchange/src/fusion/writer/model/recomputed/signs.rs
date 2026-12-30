@@ -18,20 +18,11 @@ fn part(
     then: Vec<PlannedFeature>,
     sizes: Vec<(&str, Formula)>,
 ) -> ParametricModel {
-    let sizes = sizes.into_iter().map(|(name, own)| (key(name), own));
     let first = FirstFeature {
         name: key("stock"),
         work: first,
     };
-    ParametricModel::new(
-        key("design"),
-        ModelParts {
-            parameters: Parameters::new(sizes.collect()).unwrap(),
-            parts: vec![PlannedPart::single(key("part"), first, then)],
-            ..Default::default()
-        },
-    )
-    .unwrap()
+    super::part(first, then, sizes)
 }
 
 fn pad(on: PlannedPlane, sketch: PlannedSketch, height: Formula) -> FirstWork {

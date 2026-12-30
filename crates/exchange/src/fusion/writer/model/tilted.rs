@@ -5,11 +5,11 @@
 
 use eyre::Result;
 use feruscad_files::parametric::{PlannedLoop, PlannedSketch};
-use feruscad_kernel::{Direction, Placement, Plane, v3};
+use feruscad_kernel::{Direction, FaceName, Placement, Plane, v3};
 
 use super::super::recipe::{Curve, Part, Sketch};
 use super::Translation;
-use super::grow::{Drawn, Grown, Travel};
+use super::grow::{Drawn, Grown, Sides, Travel};
 use super::outline::plain;
 use super::place::{
     Axes, Extent, Extents, Frame, LEANS, Laid, Leaf, Shift, Spin, Spindle, Way, along, plus,
@@ -22,6 +22,8 @@ struct Block {
     long: [Shift; 2],
     /// The same square to that axis
     wide: [Shift; 2],
+    /// The names of the faces at its first and last place
+    ends: [FaceName; 2],
 }
 
 impl Translation<'_> {
@@ -82,7 +84,7 @@ impl Translation<'_> {
         if axis.vector().dot(normal.vector()).abs() > LEANS {
             return Ok(None);
         }
-        let Some(Block { long, wide }) = self.rectangle(drawn, axis)? else {
+        let Some(Block { long, wide, ends }) = self.rectangle(drawn, axis)? else {
             return Ok(None);
         };
         let across = Direction::new(normal.vector().cross(axis.vector()))?;
@@ -99,7 +101,9 @@ impl Translation<'_> {
             if let Some(laid) = Laid::beside(origin, frame.driven.spin(), &leaf, &frame)? {
                 let far = long[1].minus(&long[0])?;
                 let sides = [wide, [Shift::default(), height.clone()]];
-                return self.barred(drawn, &laid, sides, far, frame).map(Some);
+                return self
+                    .barred(drawn, &laid, sides, (far, ends), frame)
+                    .map(Some);
             }
         }
         Ok(None)
@@ -110,7 +114,7 @@ impl Translation<'_> {
         drawn: Drawn<'_>,
         laid: &Laid,
         [[left, right], [low, high]]: [[Shift; 2]; 2],
-        far: Shift,
+        (far, [start_face, end_face]): (Shift, [FaceName; 2]),
         frame: Frame,
     ) -> Result<Grown> {
         let name = drawn.step;
@@ -139,7 +143,10 @@ impl Translation<'_> {
         let level = level.map(|low| self.stated(low, super::Kind::Length, "level"));
         let base = self.recipe.sketch(sketch)?;
         let body = self.recipe.extrude(base, level.transpose()?, length)?;
-        let levels = vec![(None, span.low.clone()), (None, span.high.clone())];
+        let levels = vec![
+            (start_face, laid.level.clone()),
+            (end_face, span.far_from(&laid.level).clone()),
+        ];
         let extents = Extents::of(Extent([None, None, Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, corners))
     }
@@ -152,6 +159,9 @@ impl Translation<'_> {
             return Ok(None);
         };
         let plane = drawn.state.plane;
+        let Some(sides) = Sides::of(drawn, names) else {
+            return Ok(None);
+        };
         let along_it = Plane::new(v3(0.0, 0.0, 0.0), axis, plane.normal())?;
         let Some(axes) = Axes::of(plane, laying(along_it)?) else {
             return Ok(None);
@@ -170,14 +180,19 @@ impl Translation<'_> {
         let Ok(mut corners) = <[[Shift; 2]; 4]>::try_from(corners) else {
             return Ok(None);
         };
-        if corners[0][1] != corners[1][1] {
-            corners.rotate_left(1);
-        }
+        let first = usize::from(corners[0][1] != corners[1][1]);
+        corners.rotate_left(first);
         let [[a, c], [b, c2], [b2, d], [a2, d2]] = corners;
         let is_square = a == a2 && b == b2 && c == c2 && d == d2;
+        // the sides square to the axis are the last and the second one from the corner at its start
+        let [Some(near_end), Some(far_end)] = [3, 1].map(|line| sides.name((first + line) % 4))
+        else {
+            return Ok(None);
+        };
         Ok(is_square.then_some(Block {
             long: [a, b],
             wide: [c, d],
+            ends: [near_end, far_end],
         }))
     }
 }

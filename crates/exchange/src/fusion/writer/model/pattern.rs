@@ -5,7 +5,7 @@ use feruscad_files::parametric::{
     Boolean, Formula, Key, Operand, PatternLayout, PatternOp, PlannedLoop, PlannedPattern,
     PlannedPlane, PlannedShape, PlannedSketch, RebuiltBody,
 };
-use feruscad_kernel::{Plane, PlaneName};
+use feruscad_kernel::{FaceName, Plane, PlaneName};
 
 use super::super::defect;
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
@@ -197,7 +197,12 @@ impl<'a> Translation<'a> {
                 self.recipe
                     .raised(grown.body(), drawn, (start, depth, None), ring.op)?;
                 if ring.op == Boolean::Join {
-                    grown.gains(extent, [span.low, span.high]);
+                    let own = FaceName::feature(name.as_str());
+                    let faces = [
+                        (own.start(), laid.level.clone()),
+                        (own.end(), span.far_from(&laid.level).clone()),
+                    ];
+                    grown.gains(extent, faces);
                 }
                 seed.ring
             }

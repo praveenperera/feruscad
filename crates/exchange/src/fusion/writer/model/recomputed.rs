@@ -1,6 +1,7 @@
 //! Changes a size of a written recipe, as an edit in Fusion does, and compares the result with a
 //! rebuild of the source that has the same change
 
+mod faces;
 mod gears;
 mod outlines;
 mod rings;
@@ -18,7 +19,7 @@ use feruscad_files::parametric::{
     PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement,
     PlannedRule, PlannedSketch, PlannedTransform, Purpose, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{Solid, Tolerance, v2};
+use feruscad_kernel::{Solid, Tolerance, v2, v3};
 
 fn key(name: &str) -> Key {
     name.parse().unwrap()
