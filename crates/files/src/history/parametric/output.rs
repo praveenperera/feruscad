@@ -6,8 +6,8 @@ use feruscad_kernel::{InspectError, Painted, Placement, ShapeErrorKind, Solid, S
 use thiserror::Error;
 
 use super::{
-    IntentKind, ItemId, Key, Member, OutputId, ParametricModel, PlannedBody, Rebuilt, RebuiltBody,
-    RebuiltPart,
+    IntentKind, ItemId, Key, Member, OutputId, ParametricModel, PlannedBody, PlannedPart, Rebuilt,
+    RebuiltBody, RebuiltPart,
 };
 use crate::fcstd::authored;
 use crate::history::{Origin, Outcome, Transfer};
@@ -331,7 +331,21 @@ impl Rebuilt {
             ConstructionScope::Definition => "in the part's local coordinates",
         };
         for own in model.occurrences() {
-            told.place(&own.name, Outcome::Translated, position);
+            let driven = matches!(scope, ConstructionScope::Definition)
+                && model
+                    .parts()
+                    .iter()
+                    .find(|p| p.name == own.part)
+                    .is_some_and(has_driven_placement);
+            if driven {
+                told.place(
+                    &own.name,
+                    Outcome::Unsupported,
+                    "parametric placement omitted in local part coordinates",
+                );
+            } else {
+                told.place(&own.name, Outcome::Translated, position);
+            }
         }
         told.common(OutputFormat::FreeCad);
         told.all.extend(model.noted.iter().cloned());
@@ -351,6 +365,14 @@ impl Rebuilt {
             return Err(OutputError::History(
                 "mates would become fixed placements".into(),
             ));
+        }
+        if matches!(scope, ConstructionScope::Assembly)
+            && let Some(part) = model.parts().iter().find(|p| has_driven_placement(p))
+        {
+            return Err(OutputError::History(format!(
+                "{}: places driven by parameters would become fixed placements",
+                part.name
+            )));
         }
         if let Some(loss) = model.noted.iter().find(|note| {
             note.outcome.is_loss()
@@ -578,14 +600,34 @@ impl Rebuilt {
             }
         }
         for own in self.model().occurrences() {
-            told.place(
-                &own.name,
-                Outcome::Translated,
-                "placed copy sharing document parameters, with independent local features",
-            );
+            let driven = self
+                .model()
+                .parts()
+                .iter()
+                .find(|p| p.name == own.part)
+                .is_some_and(has_driven_placement);
+            if driven {
+                told.place(
+                    &own.name,
+                    Outcome::Fixed,
+                    "parametric placement written as a fixed position",
+                );
+            } else {
+                told.place(
+                    &own.name,
+                    Outcome::Translated,
+                    "placed copy sharing document parameters, with independent local features",
+                );
+            }
         }
         Ok(bytes)
     }
+}
+
+fn has_driven_placement(part: &PlannedPart) -> bool {
+    part.place
+        .as_ref()
+        .is_some_and(|motion| motion.sizes().iter().any(|size| !size.formula.is_fixed()))
 }
 
 /// Whether a body alone has facets for curved faces in a STEP file

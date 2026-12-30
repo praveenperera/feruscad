@@ -1491,11 +1491,6 @@ fn build() -> Result<Design> {
             vec!["left", "right"],
             vec![[250, 250, 250], [20, 40, 200]],
         ),
-        (
-            vec!["--cad-part", "spare", "--cad-history", "allow-fixed"],
-            vec!["spare"],
-            vec![[90, 100, 115]],
-        ),
     ] {
         let report = export(&folder, &[args, &extra].concat());
         let history = &report["export"]["fcstd_history"];
@@ -1539,6 +1534,53 @@ fn build() -> Result<Design> {
             let packed = u32::from_be_bytes([r, g, b, 0]);
             assert_has(view, &[&format!("<PropertyColor value=\"{packed}\"/>")]);
         }
+    }
+    let spare_report = export(
+        &folder,
+        &[
+            args,
+            &["--cad-part", "spare", "--cad-history", "allow-fixed"],
+        ]
+        .concat(),
+    );
+    let spare_history = &spare_report["export"]["fcstd_history"];
+    assert_eq!(
+        spare_history["editability"], "editable_history",
+        "{spare_history}"
+    );
+    let spare_bodies = spare_report["export"]["fcstd"]["bodies"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        spare_bodies
+            .iter()
+            .map(|b| b["body"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["spare"]
+    );
+    let spare_bytes = fs::read(&path).unwrap();
+    let spare_saved = read_fcstd(&spare_bytes).unwrap();
+    let spare_part = spare_saved
+        .objects
+        .iter()
+        .find(|o| o.kind == "App::Part")
+        .unwrap();
+    assert_eq!(spare_part.label, "spare");
+    assert_eq!(spare_part.place.map().origin.y, 0.);
+    let spare_gui = xml(&spare_bytes, "GuiDocument.xml");
+    let spare_packed = u32::from_be_bytes([90, 100, 115, 0]);
+    for name in ["Body", "Pad"] {
+        let view = spare_gui
+            .split_once(&format!("<ViewProvider name=\"{name}\""))
+            .unwrap()
+            .1
+            .split_once("</ViewProvider>")
+            .unwrap()
+            .0;
+        assert_has(
+            view,
+            &[&format!("<PropertyColor value=\"{spare_packed}\"/>")],
+        );
     }
 }
 
