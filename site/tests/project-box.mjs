@@ -626,9 +626,7 @@ for (const viewport of VIEWPORTS) {
       await assertOneView(page, "diagram", label);
       await assertFrame(page, viewport, label);
       const toResults = async () => {
-        if (!viewport.isPhone) return;
-        await page.locator("#results").evaluate((own) => own.scrollIntoView());
-        await page.waitForSelector("#dock[hidden]", { state: "attached" });
+        if (viewport.isPhone) await page.locator("#results").evaluate((own) => own.scrollIntoView());
       };
       if (engine) await settled(page);
       await toResults();
@@ -1140,7 +1138,6 @@ check("dock and tabs", async () => {
   assert.match(await page.locator("#dock").innerText(), /View diagram/);
   assert.equal(await page.locator("#dock-arrow").textContent(), "↓");
   await page.locator(".gen-guide").scrollIntoViewIfNeeded();
-  await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Board fits/);
   await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
   await page.fill("#holeY", "49");
@@ -1148,16 +1145,15 @@ check("dock and tabs", async () => {
   await page.locator("#holeY").scrollIntoViewIfNeeded();
   await shoot(page, "phone-light-problem");
   await page.fill("#holeY", "42");
-  await page.locator(".gen-guide").scrollIntoViewIfNeeded();
-  await page.waitForSelector("#dock:not([hidden])");
+  await page.locator("#holeY").blur();
+  await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
   await page.click("#dock");
-  await page.waitForSelector("#dock[hidden]", { state: "attached" });
+  await page.waitForFunction(() => Math.abs(document.getElementById("results").getBoundingClientRect().top - 24) < 1);
   await page.locator("#diagram-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
   await page.click("#code-tab");
-  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
-  await page.waitForSelector("#dock:not([hidden])");
+  await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
   await page.click("#dock");
   await assertOneView(page, "diagram", "the dock link shows what it names");
   assert.deepEqual(errors, []);

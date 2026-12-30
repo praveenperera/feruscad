@@ -504,7 +504,6 @@ for (const viewport of VIEWPORTS) {
       const shoot = async (view) => {
         if (!SCREENSHOT_DIR) return;
         await page.evaluate((isPhone) => (isPhone ? document.getElementById("results").scrollIntoView({ behavior: "instant" }) : scrollTo({ top: 0, behavior: "instant" })), Boolean(viewport.isPhone));
-        if (viewport.isPhone) await page.waitForSelector("#dock[hidden]", { state: "attached" });
         await page.waitForTimeout(400);
         await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-${view}.png`) });
       };
@@ -513,7 +512,6 @@ for (const viewport of VIEWPORTS) {
         await shoot("diagram");
         if (SCREENSHOT_DIR && [PHONE, DESKTOP].includes(viewport)) {
           await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
-          if (viewport.isPhone) await page.waitForSelector("#dock:not([hidden])");
           await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-controls.png`) });
         }
         await page.click("#model-tab");
@@ -959,22 +957,19 @@ for (const viewport of [DESKTOP, PHONE]) {
 
 check("dock, tabs and links", async () => {
   const { page, errors, close } = await openPage(PHONE);
-  await page.waitForSelector("#dock:not([hidden])");
   assert.equal(await textOf(page, "dock-arrow"), "↓", "the results are further down");
   await page.locator("footer").scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
   await page.click("#more summary");
   await page.locator("#wall").evaluate((own) => own.scrollIntoView({ block: "start" }));
-  await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Prints without supports/);
   await page.click("#dock");
-  await page.waitForSelector("#dock[hidden]", { state: "attached" });
+  await page.waitForFunction(() => Math.abs(document.getElementById("results").getBoundingClientRect().top - 24) < 1);
   await page.locator("#diagram-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
   await page.click("#code-tab");
-  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
-  await page.waitForSelector("#dock:not([hidden])");
+  await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
   await page.click("#dock");
   await assertOneView(page, "diagram", "the dock link shows what it names");
   assert.equal(await page.locator('link[rel="canonical"]').getAttribute("href"), `https://feruscad.com${PATH}`);

@@ -490,10 +490,7 @@ for (const viewport of VIEWPORTS) {
       await assertOneView(page, "plan", label);
       await assertFrame(page, viewport, label);
       if (engine) await settled(page);
-      if (viewport.isPhone) {
-        await page.locator("#fit").evaluate((own) => own.scrollIntoView());
-        await page.waitForSelector("#dock[hidden]", { state: "attached" });
-      }
+      if (viewport.isPhone) await page.locator("#fit").evaluate((own) => own.scrollIntoView());
       await shot(page, "diagram");
       if (engine) {
         await page.click("#model-tab");
@@ -533,7 +530,6 @@ for (const viewport of VIEWPORTS) {
       if (SCREENSHOT_DIR) {
         if (engine) await settled(page);
         await page.locator("#fit").evaluate((own) => own.scrollIntoView());
-        await page.waitForSelector("#dock[hidden]", { state: "attached" });
         await shot(page, "right-stop");
       }
       await choose(page, "corner", "left");
@@ -545,10 +541,7 @@ for (const viewport of VIEWPORTS) {
       await assertFrame(page, viewport, `${label} with stop and sleeve`);
       await page.evaluate(() => scrollTo(0, 0));
       await shot(page, "configured", { fullPage: true });
-      if (viewport.isPhone) {
-        await page.locator("#fit").evaluate((own) => own.scrollIntoView());
-        await page.waitForSelector("#dock[hidden]", { state: "attached" });
-      }
+      if (viewport.isPhone) await page.locator("#fit").evaluate((own) => own.scrollIntoView());
       await shot(page, "sleeve");
       if (engine && SCREENSHOT_DIR && viewport.name === "desktop") {
         await page.click("#model-tab");
@@ -924,26 +917,22 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
 
 check("dock and tabs", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[2]);
-  await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Fits a 256 mm bed/);
   assert.equal(await page.locator("#dock-arrow").textContent(), "↓", "the diagram is further down");
   await page.focus("#offset");
   assert.equal(await page.isVisible("#dock"), false);
-  assert.equal(await page.getAttribute("#dock", "hidden"), null);
   await page.locator("#offset").blur();
   assert.equal(await page.isVisible("#dock"), true);
   await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
   await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
-  await page.evaluate(() => scrollTo(0, 0));
-  await page.waitForSelector("#dock:not([hidden])");
+  await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
   await page.click("#dock");
-  await page.waitForSelector("#dock[hidden]", { state: "attached" });
+  await page.waitForFunction(() => Math.abs(document.getElementById("results").getBoundingClientRect().top - 24) < 1);
   await page.locator("#plan-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
   await page.click("#code-tab");
-  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
-  await page.waitForSelector("#dock:not([hidden])");
+  await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
   await page.click("#dock");
   await assertOneView(page, "plan", "the dock link shows what it names");
   assert.deepEqual(errors, []);

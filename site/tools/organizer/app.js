@@ -1,5 +1,6 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
 import { copyOnPress } from "../copy.js";
+import { connectDock } from "../dock.js";
 import { readChecks } from "./checks.js";
 import { BEDS, CUSTOM_BED_ID, MAX_NAME_LENGTH, MAX_ROWS, PRESETS, entryText, formFor, inUnit, measure, mm, newObject, parseConfig, units } from "./config.js";
 import { fcadSource } from "./fcad.js";
@@ -707,16 +708,7 @@ byId("copy-link").addEventListener("click", async () => {
   copiedTimer = setTimeout(() => { words.textContent = "Copy link"; }, COPIED_MS);
 });
 
-byId("dock").addEventListener("click", (event) => {
-  event.preventDefault();
-  selectView("plan");
-  byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-});
-new IntersectionObserver(([seen]) => { byId("dock").hidden = seen.isIntersecting; }).observe(byId("results"));
-// with everything above the window counted as seen, only results further down are not
-new IntersectionObserver(([seen]) => {
-  byId("dock-arrow").textContent = seen.isIntersecting ? "↑" : "↓";
-}, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
+connectDock(() => selectView("plan"));
 
 wide.addEventListener("change", drawPlanView);
 let drawnRoom = "";

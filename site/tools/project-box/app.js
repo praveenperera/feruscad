@@ -1,5 +1,6 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
 import { copyOnPress } from "../copy.js";
+import { connectDock } from "../dock.js";
 import { PILOT_SHARE, planBox } from "./box.js";
 import { lidScrews, openingReach, readChecks } from "./checks.js";
 import {
@@ -629,16 +630,7 @@ byId("retry").addEventListener("click", startBuild);
 copyOnPress(byId("copy-code"), byId("code"));
 copyOnPress(byId("copy-prompt"), byId("prompt"));
 
-byId("dock").addEventListener("click", (event) => {
-  event.preventDefault();
-  selectView("diagram");
-  byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-});
-new IntersectionObserver(([seen]) => { byId("dock").hidden = seen.isIntersecting; }).observe(byId("results"));
-// with everything above the window counted as seen, only results further down are not
-new IntersectionObserver(([seen]) => {
-  byId("dock-arrow").textContent = seen.isIntersecting ? "↑" : "↓";
-}, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
+connectDock(() => selectView("diagram"));
 
 let drawnFor = "";
 new ResizeObserver(() => {

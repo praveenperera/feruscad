@@ -158,20 +158,31 @@
 @media (min-width: 78rem) { .gen-drawing { height: var(--panel); } }
 @media (min-width: 78rem) and (max-height: 47rem) { .gen-results { position: static; } }
 @media (max-width: 77.99rem) {
-  .gen-bench { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: var(--space-12); }
+  .gen-bench { --dock: 48px; --dock-gap: var(--space-12); --dock-end: 12rem; display: flex; flex-direction: column; align-items: stretch; gap: var(--dock-gap); }
   .gen-controls { display: contents; }
-  .gen-results { position: static; grid-column: 1; grid-row: auto; order: 1; }
+  .gen-results {
+    position: relative; top: auto; z-index: 7; order: 1; margin-top: calc(-1 * (var(--dock) + var(--dock-end) + var(--dock-gap)));
+    background: var(--ground); box-shadow: 0 0 0 var(--dock-gap) var(--ground);
+  }
   .gen-results > :nth-child(n) { grid-column: 1 / -1; }
   .is-late { order: 2; }
   .gen-downloads { order: 1; }
   .gen-downloads .button { flex: 1 1 0; }
   .gen-stage, .gen-checks, .gen-code { height: 0; min-height: max(100%, 20rem); }
   .gen-results[data-view=checks] .gen-checks { height: auto; }
+  /* the dock rests under the opaque results, which slide over it, so scrolling never inserts or removes it.
+     Its margin makes it leave with the last settings, before the guide */
   .gen-dock {
-    order: 3; position: sticky; bottom: var(--space-8); z-index: 6; display: flex; align-items: center; gap: var(--space-8); min-height: 48px;
-    margin-top: var(--space-12); padding: var(--space-8) var(--space-16); border: 1px solid var(--bar); border-radius: var(--radius-l);
+    order: 1; position: sticky; bottom: calc(var(--space-8) + env(safe-area-inset-bottom, 0px)); z-index: 6;
+    display: flex; align-items: center; gap: var(--space-8); height: var(--dock);
+    margin-bottom: var(--dock-end); padding-inline: var(--space-16); border: 1px solid var(--bar); border-radius: var(--radius-l);
     background: var(--sheet); box-shadow: 0 6px 20px -8px rgba(0, 0, 0, .45); text-decoration: none; font-size: var(--text-m);
   }
+  /* settings that follow the results keep the dock at the top of the window */
+  .gen-bench:has(.gen-card.is-late, #more[open]) > .gen-dock { top: calc(var(--space-8) + env(safe-area-inset-top, 0px)); }
+  .gen-dock:focus-visible { z-index: 8; }
+  .gen-bench:has(:is(input[type=text], input[type=number]):focus) > .gen-dock { visibility: hidden; }
+  .gen-controls :is(a, button, input, select, summary) { scroll-margin-block: calc(var(--dock) + var(--space-16)); }
   .gen-dock strong { flex: none; }
   .gen-dock span:not(.gen-dock-go, .gen-dock-go span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
   .gen-dock-go { margin-left: auto; flex: none; font-weight: 620; }

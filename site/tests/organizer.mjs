@@ -1613,18 +1613,15 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
 check("dock and tabs", async () => {
   const { page, errors, close } = await openPage(VIEWPORTS[2]);
   await page.locator("#bed-id").scrollIntoViewIfNeeded();
-  await page.waitForSelector("#dock:not([hidden])");
   assert.match(await page.locator("#dock").innerText(), /Everything fits/);
-  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
   await page.waitForFunction(() => document.getElementById("dock-arrow").textContent === "↑");
   await page.click("#dock");
-  await page.waitForSelector("#dock[hidden]", { state: "attached" });
+  await page.waitForFunction(() => Math.abs(document.getElementById("results").getBoundingClientRect().top - 24) < 1);
   await page.locator("#plan-tab").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
   await page.click("#code-tab");
-  await page.locator(".gen-guide").evaluate((own) => own.scrollIntoView());
-  await page.waitForSelector("#dock:not([hidden])");
+  await page.locator("#bed-id").scrollIntoViewIfNeeded();
   await page.click("#dock");
   await assertOneView(page, "plan", "the dock link shows what it names");
   assert.deepEqual(errors, []);

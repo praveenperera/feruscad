@@ -1,5 +1,6 @@
 import { createModelClient, SupersededError } from "../../demos/model-client.js";
 import { copyOnPress } from "../copy.js";
+import { connectDock } from "../dock.js";
 import { readChecks } from "./checks.js";
 import { BEDS, CLEARANCES, CUSTOM_CLEARANCE, LEAST_BORE, LIMITS, PRESETS, RING_HEIGHT, RING_OFFSET, TAPERS, fieldText, lengthText, mm, numberText, parseConfig, presetSizes, units } from "./config.js";
 import { drawDiagram } from "./diagram.js";
@@ -681,16 +682,7 @@ byId("retry").addEventListener("click", startBuild);
 copyOnPress(byId("copy-code"), byId("code"));
 copyOnPress(byId("copy-prompt"), byId("prompt"));
 
-byId("dock").addEventListener("click", (event) => {
-  event.preventDefault();
-  selectView("diagram");
-  byId("results").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-});
-new IntersectionObserver((entries) => { byId("dock").hidden = entries.at(-1).isIntersecting; }).observe(byId("results"));
-// with everything above the window counted as seen, only results further down are not
-new IntersectionObserver((entries) => {
-  byId("dock-arrow").textContent = entries.at(-1).isIntersecting ? "↑" : "↓";
-}, { rootMargin: "100000px 0px 0px 0px" }).observe(byId("results"));
+connectDock(() => selectView("diagram"));
 
 wide.addEventListener("change", drawDiagramView);
 let drawnRoom = "";

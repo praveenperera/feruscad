@@ -371,7 +371,153 @@ async function checkHomepageTools(viewport, colorScheme) {
   passed(label);
 }
 
+/* ---- the dock of a design tool on a phone */
+
+const DESIGN_TOOLS = TOOLS.filter(({ path }) => path.startsWith("/tools/"));
+const PHONES = VIEWPORTS.filter(({ isPhone }) => isPhone);
+const SCROLL_STEP = 16;
+const COLLAPSED_BAR = 76;
+
+const nextFrame = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+
+async function openTool(viewport, path) {
+  const opened = await openPage(viewport, { path });
+  await opened.page.addStyleTag({ content: "html { scroll-behavior: auto !important; overflow-anchor: none; }" });
+  await opened.page.evaluate(async () => {
+    const SETTLED_FRAMES = 40;
+    for (let same = 0, last = 0; same < SETTLED_FRAMES;) {
+      await new Promise((done) => requestAnimationFrame(done));
+      const { scrollHeight } = document.documentElement;
+      const isBusy = document.getElementById("results").dataset.busy === "true" || document.getElementById("dock-word").textContent === "";
+      same = !isBusy && scrollHeight === last ? same + 1 : 0;
+      last = scrollHeight;
+    }
+  });
+  await opened.page.evaluate(() => {
+    window.dockState = () => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const [dock, bench, results, guide, footer] = ["#dock", ".gen-bench", "#results", ".gen-guide", "footer"].map(box);
+      let shown = 0;
+      for (let y = Math.ceil(dock.top); y < dock.bottom; y += 1) {
+        if (document.elementFromPoint(dock.left + dock.width / 2, y)?.closest("#dock")) shown += 1;
+      }
+      return {
+        scroll: scrollY, height: innerHeight, shown, arrow: document.getElementById("dock-arrow").textContent,
+        dock: { top: dock.top, bottom: dock.bottom }, benchEnd: bench.bottom, resultsTop: results.top, resultsEnd: results.bottom,
+        tops: { results: results.top + scrollY, guide: guide.top + scrollY, footer: footer.top + scrollY, page: document.documentElement.scrollHeight },
+        guideTop: guide.top,
+      };
+    };
+  });
+  return opened;
+}
+
+/** The dock may only appear or go as fast as the page and the window move, and nothing else on the page may move */
+function assertSteady(states, label) {
+  for (const [index, now] of states.entries()) {
+    const at = `${label} at ${now.scroll}px in a ${now.height}px window`;
+    assert.deepEqual(now.tops, states[0].tops, `${at}: the page shifted`);
+    if (index > 0) {
+      const before = states[index - 1];
+      const moved = Math.abs(now.scroll - before.scroll) + Math.abs(now.height - before.height);
+      assert.ok(Math.abs(now.shown - before.shown) <= moved + 1, `${at}: the dock went from ${before.shown}px to ${now.shown}px in a ${moved}px step`);
+    }
+    if (now.shown > 0) {
+      assert.ok(now.dock.bottom < now.benchEnd && now.dock.bottom < now.guideTop, `${at}: the dock reached the guide`);
+      assert.equal(now.arrow, now.resultsTop > 0 ? "↓" : "↑", `${at}: arrow`);
+    }
+  }
+}
+
+const readAt = (page, positions) => page.evaluate(async (all) => {
+  const states = [];
+  for (const y of all) {
+    scrollTo(0, y);
+    await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+    states.push(window.dockState());
+  }
+  return states;
+}, positions);
+
+async function checkDockScroll(viewport, { path }) {
+  const label = `${viewport.name} ${path} dock`;
+  const { page, close } = await openTool(viewport, path);
+  const hasLateCards = await page.locator(".gen-card.is-late").count() > 0;
+  const end = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+  const down = [...Array(Math.ceil(end / SCROLL_STEP)).keys()].map((step) => step * SCROLL_STEP).concat(end);
+  const states = await readAt(page, [...down, ...down.toReversed()]);
+  assertSteady(states, label);
+
+  const above = states.filter(({ resultsTop, height }) => resultsTop > height);
+  assert.ok(above.every(({ shown }) => shown === 48), `${label}: shows in full while the results are further down`);
+  assert.equal(above.length > 0, !hasLateCards, `${label}: the organizer starts with its results in the window`);
+  const past = states.filter(({ resultsEnd }) => resultsEnd < 0);
+  assert.equal(past.some(({ shown }) => shown === 48), hasLateCards, `${label}: follows only settings below the results`);
+  assert.equal(states[down.length - 1].shown, 0, `${label}: gone at the footer`);
+
+  const { resultsTop, resultsEnd } = states[0];
+  for (const edge of [resultsTop - viewport.height, resultsEnd]) {
+    const from = Math.max(0, Math.round(edge) - 120);
+    const offsets = [...Array(16).keys()].map((step) => from + step * SCROLL_STEP);
+    const near = [];
+    for (const [index, y] of [...offsets, ...offsets.toReversed()].entries()) {
+      const barShare = [0, 0.5, 1, 0.5][index % 4];
+      await page.setViewportSize({ width: viewport.width, height: viewport.height + COLLAPSED_BAR * barShare });
+      near.push(...await readAt(page, [y]));
+    }
+    assertSteady(near, `${label} with moving browser bars`);
+  }
+  await close();
+}
+
+async function checkDockUse(viewport, { path }) {
+  const label = `${viewport.name} ${path} dock`;
+  const { page, close } = await openTool(viewport, path);
+  await page.locator("#more > summary").tap();
+  const covered = await page.evaluate(async () => {
+    const fields = [...document.querySelectorAll(".gen-controls :is(input, select, summary, button)")].filter((field) => !field.disabled && field.checkVisibility());
+    const found = [];
+    for (const field of [...fields, ...fields.toReversed()]) {
+      field.focus();
+      await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+      const own = field.getBoundingClientRect();
+      const { dock, shown } = window.dockState();
+      if (shown > 0 && own.top < dock.bottom && own.bottom > dock.top) found.push(field.id || field.textContent || field.name);
+    }
+    document.activeElement.blur();
+    return { count: fields.length, found };
+  });
+  assert.ok(covered.count > 10, `${label}: ${covered.count} fields`);
+  assert.deepEqual(covered.found, [], `${label}: covers a focused field`);
+
+  const wall = page.locator("#more input").first();
+  await wall.evaluate((own) => own.scrollIntoView({ block: "start" }));
+  await nextFrame(page);
+  const editing = await page.evaluate(() => window.dockState());
+  assert.deepEqual([editing.shown, editing.arrow], [48, "↑"], `${label}: stays with the open sizes below the results`);
+
+  if (await page.locator(".gen-card.is-late").count() === 0) {
+    await page.evaluate(() => scrollTo(0, 0));
+    await nextFrame(page);
+    await page.locator(".gen-controls input[type=radio]:not(:checked)").first().evaluate((own) => own.click());
+    const above = await page.evaluate(() => window.dockState());
+    assert.deepEqual([above.shown, above.arrow], [48, "↓"], `${label}: shows while the settings change`);
+  }
+  assert.equal(await page.locator("#dock-word").innerText(), await page.locator("#fit-word").textContent(), `${label}: same words as the results`);
+  await page.locator("#code-tab").evaluate((own) => own.click());
+  await page.locator("#dock").tap();
+  await page.waitForFunction(() => Math.abs(document.getElementById("results").getBoundingClientRect().top - 24) < 1);
+  assert.match(await page.locator("#results").getAttribute("data-view"), /^(?:plan|diagram)$/, `${label}: shows the drawing`);
+  await nextFrame(page);
+  assert.equal(await page.evaluate(() => window.dockState().shown), 0, `${label}: gone over the results`);
+  await close();
+}
+
 try {
+  for (const viewport of PHONES) {
+    for (const check of [checkDockScroll, checkDockUse]) await Promise.all(DESIGN_TOOLS.map((tool) => check(viewport, tool)));
+    passed(`dock of ${DESIGN_TOOLS.length} design tools on ${viewport.name}`);
+  }
   for (const viewport of VIEWPORTS) {
     for (const colorScheme of ["light", "dark"]) {
       await checkMenu(viewport, colorScheme);
