@@ -1642,7 +1642,7 @@ impl Lower<'_> {
             for guard in std::mem::take(&mut self.guards) {
                 if self.keeps_switches_of(&guard.left)
                     && self.keeps_switches_of(&guard.right)
-                    && let Some(found) = self.guard_checks(&guard, &captured)
+                    && let Some(found) = self.guard_checks(&guard, design, &captured)
                     && found.iter().all(|check| keep_check(check, &mut checks))
                 {
                     guard.left.calls(&mut seen, &Owner::Global);

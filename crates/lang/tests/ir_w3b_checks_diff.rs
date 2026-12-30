@@ -676,3 +676,419 @@ fn options_that_the_model_cannot_hold_are_told() {
         );
     }
 }
+
+/// Whether the shared model lost a requirement, with what it says about that
+fn told_losses(source: &Source) -> Vec<String> {
+    let own = partial(source);
+    let lost = own.omissions().iter();
+    let told: Vec<_> = lost
+        .filter(|own| own.what == IntentKind::Requirements)
+        .map(|own| own.why.clone())
+        .collect();
+    assert!(!told.is_empty(), "{own:#?}");
+    told
+}
+
+/// The checks of a model that lost something, in the order of the design
+fn kept_checks(source: &Source) -> Vec<Check> {
+    let own = partial(source).into_partial_model();
+    let all = own.requirements();
+    all.map(|(own, _)| own.check.clone()).collect()
+}
+
+/// What a new build says where the SDK refuses it
+fn refusal(source: &Source) -> String {
+    let mut run = capture::run(&Job {
+        source,
+        sizes: &[],
+        printer: Printer::unmeasured(),
+        limits: Default::default(),
+        read: &|file: FileName| panic!("no file {file:?}"),
+    })
+    .unwrap_or_else(|errors| panic!("{}: {errors:?}", source.name()));
+    match run.take_result() {
+        BuildOutcome::Refused(why) => format!("{why:?}"),
+        other => panic!("{}: {other:?}", source.text()),
+    }
+}
+
+/// Two plates on each other and a bar beside them, which `gap` keeps away
+fn beside(body: &str) -> String {
+    format!(
+        r#"let gap = 0.4mm
+let least = 0.2mm
+fn build() -> Result<Design> {{
+    let base = part("base-plate", box(width: 20mm, depth: 20mm, height: 4mm, center: (0mm, 0mm, 2mm))?)?
+    let lid = part("lid", box(width: 20mm, depth: 20mm, height: 4mm, center: (0mm, 0mm, 6mm))?)?
+    let bar = part("bar", box(width: 4mm, depth: 20mm, height: 8mm, center: (12mm + gap, 0mm, 4mm))?)?
+{body}
+}}"#
+    )
+}
+
+#[test]
+fn clearance_between_all_parts_of_an_assembly() {
+    let bodies = [
+        // by the parts and by their names
+        r#"    let whole = assembly("all", parts: [base, lid, bar])?
+    whole.check_clearance(least: least, touching: [pair(base, lid)])?
+    design(parts: whole.parts()?)"#,
+        r#"    let whole = assembly("all", parts: [base, lid, bar])?
+    check_clearance(whole, least: least, touching: [pair("lid", "base-plate")])?
+    design(parts: [base, lid, bar])"#,
+        // a loose group is like its parts, and a rigid one lets them touch
+        r#"    let some = assembly("some", parts: [lid, bar])?
+    assembly("all", parts: [base], groups: [some])?.check_clearance(least: least, touching: [pair(base, lid)])?
+    design(parts: [base, lid, bar])"#,
+        r#"    let stack = rigid_group("stack", parts: [base, lid])?
+    assembly("all", parts: [bar], groups: [stack])?.check_clearance(least: least)?
+    design(parts: [base, lid, bar])"#,
+        // a rigid group alone is asked for the gaps between its own parts
+        r#"    let stack = rigid_group("stack", parts: [base, lid, bar])?
+    stack.check_clearance(least: least, touching: [pair(base, lid)])?
+    design(parts: [base, lid, bar])"#,
+    ];
+    for body in bodies {
+        let source = design(&beside(body));
+        let own = built(&source);
+        for (edit, faults) in [
+            (Edit("gap", 0.3), vec![]),
+            (Edit("least", 0.4), vec![]),
+            (Edit("gap", 0.1), vec![Fault::Crowded]),
+            (Edit("gap", -0.1), vec![Fault::Crowded]),
+            (Edit("least", 0.5), vec![Fault::Crowded]),
+        ] {
+            let found = edited(&source, &own, edit);
+            assert_eq!(found, faults.into_iter().collect(), "{body}");
+        }
+    }
+}
+
+#[test]
+fn clearance_where_the_mates_put_the_parts() {
+    let mated = |check: &str| {
+        design(&format!(
+            r#"let gap = 0.4mm
+fn build() -> Result<Design> {{
+    let low = rectangle(width: 40mm, height: 20mm)?.extrude(6mm)?.named("low")?
+    let high = rectangle(width: 20mm, height: 20mm)?.extrude(5mm)?.named("high")?
+    let rail = part("rail", low)?
+    let slide = part("slide", high, place: (0mm, 0mm, 20mm))?
+    let top = low.named_face("low".end())?.seat(of: rail)?
+    let bottom = high.named_face("high".start())?.seat(of: slide)?
+    let loose = assembly("all", parts: [rail, slide])?
+    let mated = loose.mated([top.distance(bottom, gap: gap)?], held: [rail])?
+    {check}
+    design(parts: mated.parts()?)
+}}"#
+        ))
+    };
+    let source = mated("mated.assembly().check_clearance(least: 0.2mm)?");
+    let own = built(&source);
+    assert_eq!(edited(&source, &own, Edit("gap", 0.3)), BTreeSet::new());
+    assert_eq!(
+        edited(&source, &own, Edit("gap", 0.1)),
+        BTreeSet::from([Fault::Crowded])
+    );
+
+    // the model has no places from before the mates
+    let loose = mated("loose.check_clearance(least: 0.2mm)?");
+    assert!(told_losses(&loose)[0].contains("check_clearance"));
+}
+
+#[test]
+fn clearances_that_the_model_cannot_ask_for_are_told() {
+    let lost = [
+        // it moves the parts away from where the design has them
+        r#"assembly("all", parts: [base, bar], place: (1mm, 0mm, 0mm))?.check_clearance(least: least)?"#,
+        // this part is not in the design
+        r#"assembly("all", parts: [base, part("post", box(width: 2mm, depth: 2mm, height: 2mm, center: (0mm, 0mm, 40mm))?)?])?.check_clearance(least: least)?"#,
+        r#"assembly("all", parts: [base, bar])?.check_inter_group_clearance(least: least)?"#,
+    ];
+    for check in lost {
+        let source = design(&beside(&format!(
+            "    {check}\n    design(parts: [base, lid, bar])"
+        )));
+        let told = told_losses(&source);
+        assert!(
+            told.iter().any(|why| why.contains("clearance")),
+            "{told:#?}"
+        );
+    }
+}
+
+/// A pin that is wider than the hole in a ring
+fn pressed(inputs: &str, design: &str) -> String {
+    format!(
+        r#"{inputs}
+let radius = 5.2mm
+let tall = 6mm
+fn build() -> Result<Design> {{
+    let ring = part("ring", cylinder(radius: 10mm, height: tall, at: (0mm, 0mm, 0mm))?
+        .cut(cylinder(radius: 5mm, height: 20mm, at: (0mm, 0mm, -5mm))?)?)?
+    let pin = part("pin", cylinder(radius, height: 6mm, at: (0mm, 0mm, 0mm))?)?
+    {design}
+}}"#
+    )
+}
+
+/// The SDK refuses a motion of a part against another one that a press fit holds, even where a looser
+/// pin would have room enough for it
+#[test]
+fn a_press_fit_holds_the_parts_of_a_slide() {
+    let source = design(&pressed(
+        "",
+        "design(parts: [ring, pin], fits: [press(ring, pin, overlap: 0.2mm)?], requirements: [motion(0mm, tall)?.with_fixed(ring)?.with_moving(pin, [pushed_slide(Z)])?.keeps_clear(0.2mm)?])",
+    ));
+    let own = complete(&source).rebuild().unwrap();
+    compare_with_new_build(&own, &source, &[]);
+    let motion = || about("motion", []);
+    assert_eq!(faults_of(&own), BTreeSet::from([motion()]));
+    assert_eq!(
+        edited(&source, &own, Edit("radius", 4.7)),
+        BTreeSet::from([motion(), about("clearance", ["pin", "ring"])])
+    );
+
+    // the same slide holds where nothing says that the two are one
+    let loose = design(&pressed(
+        "",
+        "design(parts: [ring, pin], requirements: [motion(0mm, tall)?.with_fixed(ring)?.with_moving(pin, [pushed_slide(Z)])?.keeps_clear(0.2mm)?])",
+    ));
+    let own = complete(&loose).rebuild().unwrap();
+    assert_eq!(edited(&loose, &own, Edit("radius", 4.7)), BTreeSet::new());
+
+    // a stop is where the press fit is
+    check_design(
+        &pressed(
+            "",
+            "design(parts: [ring, pin], fits: [press(ring, pin, overlap: 0.2mm)?], requirements: [pin.stops_at(1mm, along: Z)?])",
+        ),
+        Edit("tall", 7.),
+        Edit("radius", 5.5),
+        vec![about("clearance", ["pin", "ring"])],
+    );
+}
+
+/// The parts go as one for a class of the choice alone, or nobody knows whether they do
+#[test]
+fn checks_that_an_unknown_press_fit_could_change_are_told() {
+    let requirements = "requirements: [motion(0mm, tall)?.with_fixed(ring)?.with_moving(pin, [pushed_slide(Z)])?.keeps_clear(0.2mm)?, pin.stops_at(1mm, along: Z)?]";
+    let sources = [
+        (
+            "/// How the pin sits\ninput class: Fit = .Press",
+            "[fit_of(ring, pin, class, pulled: (0mm, 0mm, 0mm))?]",
+        ),
+        // nobody reads this list before the build
+        (
+            "/// How tight the pin is\ninput force: Length = 1mm in 0mm..=2mm",
+            "if force > 0mm { [press(ring, pin, overlap: 0.2mm)?] } else { [pin.rests_on(ring)?] }",
+        ),
+    ];
+    for (input, fits) in sources {
+        let source = design(&pressed(
+            input,
+            &format!("design(parts: [ring, pin], fits: {fits}, {requirements})"),
+        ));
+        told_losses(&source);
+        let kept = kept_checks(&source);
+        let is_sure = |own: &Check| {
+            matches!(own, Check::Motion(own) if !matches!(
+                own.as_ref(),
+                MotionCheck::Assembly(own) if matches!(
+                    own.as_ref(),
+                    AssemblyCheck::Held { .. } | AssemblyCheck::Joined { .. } | AssemblyCheck::Play { .. }
+                )
+            )) || matches!(
+                own,
+                Check::Clearance {
+                    pulled: Some(_),
+                    ..
+                }
+            )
+        };
+        let slides = kept.iter().rev().take(2);
+        assert!(!slides.into_iter().any(is_sure), "{kept:#?}");
+    }
+}
+
+#[test]
+fn seats_need_a_part_that_nobody_prints() {
+    let source = design(&in_a_pocket(
+        "design(parts: [base, block], fits: [block.seats(base)?])",
+    ));
+    assert!(refusal(&source).contains("both parts print"));
+    assert!(told_losses(&source)[0].contains("seats"));
+    assert!(matches!(kept_checks(&source)[..], [.., Check::Outside]));
+}
+
+#[test]
+fn ribs_that_a_nozzle_can_draw() {
+    check_design(
+        r#"let pitch = 3mm
+fn build() -> Result<Design> {
+    let blank = cylinder(radius: 18mm, height: 26mm, at: (0mm, 0mm, 0mm))?
+    let grip = blank.gripped(on: blank.skin_at(at: (18mm, 0mm, 13mm), up: Z)?, length: 13mm, pitch: pitch)?
+    STANDARD_NOZZLE.check_grip(grip)?
+    design(parts: [part("knob", blank)?])
+}"#,
+        Edit("pitch", 3.5),
+        Edit("pitch", 0.7),
+        vec![Fault::Unprintable],
+    );
+}
+
+/// A pair of gears that has to run, once in the shared model and once in a new build
+#[test]
+fn gears_that_the_sdk_refuses_do_not_hold() {
+    let source = |first: &str, second: &str| {
+        design(&format!(
+            r#"fn build() -> Result<Design> {{
+    let small = gear(module: 1.5mm, backlash: 0.25mm, {first})?
+    let large = gear(module: 1.5mm, backlash: 0.25mm, {second})?
+    ensure(small.mesh(large)?.contact >= 1.0, "the teeth have to touch")?
+    design(parts: [part("plate", box(width: 20mm, depth: 20mm, height: 3mm, center: (0mm, 0mm, 0mm))?)?])
+}}"#
+        ))
+    };
+    let reasons = |source: &Source| -> Vec<String> {
+        let built = complete(source).rebuild().unwrap();
+        let all = built.model().requirements();
+        all.filter_map(|(_, own)| match own {
+            Status::Failed { reason, .. } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect()
+    };
+    let left = "teeth: 18, thickness: 6mm, lean: .Herringbone(20deg, .Left)";
+    let right =
+        |thick: f64| format!("teeth: 30, thickness: {thick}mm, lean: .Herringbone(20deg, .Right)");
+    let plain = "teeth: 30, thickness: 6mm";
+    for (first, second) in [
+        (left, right(6.)),
+        (
+            "teeth: 10, thickness: 6mm, undercut: .Allowed",
+            plain.into(),
+        ),
+        ("teeth: 18, thickness: 8mm", plain.into()),
+    ] {
+        built(&source(first, &second));
+    }
+    for (first, second, why) in [
+        (left, right(8.), "as thick"),
+        (
+            "teeth: 10, thickness: 6mm",
+            plain.into(),
+            "lose a part of the flanks",
+        ),
+    ] {
+        let source = source(first, &second);
+        assert!(refusal(&source).contains(why));
+        assert!(reasons(&source)[0].contains(why));
+    }
+}
+
+#[test]
+fn a_mass_with_a_relief_or_of_a_part_in_pieces() {
+    let source = |extra: &str| {
+        design(&format!(
+            r#"let tall = 10mm
+fn build() -> Result<Design> {{
+    let block = part("block", box(width: 20mm, depth: 10mm, height: tall, center: (0mm, 0mm, tall / 2))?{extra})?
+    design(parts: [block], requirements: [mass_at_most(block, 3g, density: 1.24g/cm3)?])
+}}"#
+        ))
+    };
+    let none = source(", relief: .By(0mm)");
+    let own = built(&none);
+    assert_eq!(
+        edited(&none, &own, Edit("tall", 13.)),
+        BTreeSet::from([about("mass", ["block"])])
+    );
+    for relief in [", relief: .By(0.2mm)", ", relief: .ByPrinter"] {
+        let source = source(relief);
+        let told = told_losses(&source);
+        assert!(
+            told.iter().any(|why| why.contains("mass_at_most")),
+            "{told:#?}"
+        );
+    }
+}
+
+/// A grid makes the walls of a blend, so the volume may be off, and a limit that close is not clear
+#[test]
+fn a_mass_that_may_be_off_does_not_hold() {
+    let source = |grams: f64| {
+        design(&format!(
+            r#"fn build() -> Result<Design> {{
+    let left = box(width: 10mm, depth: 10mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let right = box(width: 10mm, depth: 10mm, height: 4mm, center: (8mm, 0mm, 2mm))?
+    let joint = part("joint", left.blend(right, radius: 2mm, cell: 0.4mm)?)?
+    design(parts: [joint], requirements: [mass_at_most(joint, {grams}g, density: 1g/cm3)?])
+}}"#
+        ))
+    };
+    let own = built(&source(5.));
+    let grams = own.part(&key("joint")).unwrap().volume() / 1000.;
+    let close = source(grams + 1e-4);
+    let own = complete(&close).rebuild().unwrap();
+    assert_eq!(faults_of(&own), BTreeSet::from([about("mass", ["joint"])]));
+    compare_with_new_build(&own, &close, &[]);
+}
+
+/// The SDK refuses a part that one screw or one play names twice
+#[test]
+fn parts_that_are_named_twice_are_told() {
+    let screw = |last: &str, through: &str| {
+        format!(
+            r#"fn build() -> Result<Design> {{
+    let s = screw(.SocketHeadCap, .M3, 12mm)?
+    let cover = part("cover", box(width: 24mm, depth: 24mm, height: 10mm, center: (0mm, 0mm, 25mm))?)?
+    let base = part("base", box(width: 24mm, depth: 24mm, height: 10mm, center: (0mm, 0mm, 15mm))?)?
+    let held = check_fastener(s, at: (0mm, 0mm, 30mm), into: -Z, under: cover, last: {last}, through: [{through}], medium: .Metal)?
+    design(parts: [base, cover], requirements: [held])
+}}"#
+        )
+    };
+    let sources = [
+        screw("cover", "base"),
+        screw("base", "cover"),
+        in_a_pocket(
+            "design(parts: [base, block], requirements: [block.slides_free(Z, together_with: [block])?])",
+        ),
+        in_a_pocket(
+            "design(parts: [base, block], requirements: [block.slides_free(Z, together_with: [base], without: [base])?])",
+        ),
+    ];
+    for source in sources {
+        let source = design(&source);
+        refusal(&source);
+        told_losses(&source);
+    }
+}
+
+/// A requirement that nobody keeps does not count, and what lowering it tried leaves nothing behind
+#[test]
+fn a_check_that_fails_to_lower_leaves_nothing_behind() {
+    let source = design(
+        r#"/// Whether a post stands on the block
+input tall: Bool = false
+fn build() -> Result<Design> {
+    let block = box(width: 20mm, depth: 20mm, height: 4mm, center: (0mm, 0mm, 2mm))?
+    for x in [1mm, 2mm] {
+        let post = if tall { block.join(cylinder(radius: 3mm, height: 9mm, at: (x, 0mm, 0mm))?)? } else { block }
+        ensure(post.volume() > 1mm3 || x > 1mm, "no measure can be in this")?
+    }
+    let shape = if tall { block.join(cylinder(radius: 3mm, height: 9mm, at: (0mm, 0mm, 0mm))?)? } else { block }
+    design(parts: [part("block", shape)?])
+}"#,
+    );
+    let own = partial(&source);
+    let mut choices = own
+        .omissions()
+        .iter()
+        .filter(|own| own.what == IntentKind::Choices);
+    // the shape of the part still depends on the switch, and that is told where it does
+    let told = &choices.next().expect("the switch is fixed").why;
+    assert!(told.contains("line 10"), "{told}");
+    assert!(choices.next().is_none(), "{own:#?}");
+}

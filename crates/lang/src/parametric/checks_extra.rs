@@ -1,16 +1,18 @@
 //! Checks of finished assemblies: how parts hold each other and how far they go, screws, mass, gears
 //! that run together, what solids measure, and details for a nozzle
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Check, Formula, GripRunOut, HeldFit, IntentKind, Key, Limit,
-    Measurement, MeshMeasure, MotionCheck, MotionStock, NozzleTest, Parameters, PlannedGrip,
-    PlannedGripPattern, PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace,
-    PlannedScrew, PlannedTransform, PlayLimit, ScrewHold, ScrewKind, ScrewRules, ScrewSize,
-    ScrewThread, ScrewTool, SolidCompare, SolidMeasure, SolidTerm, Travel,
+    AssemblyCheck, BoxAxis, Check, Drive, Formula, GripRunOut, HeldFit, IntentKind, Key, Limit,
+    Measurement, MeshMeasure, MotionCheck, MotionStock, MotionTest, NozzleTest, Parameters,
+    PlannedDirection, PlannedGrip, PlannedGripPattern, PlannedInstall, PlannedMesh, PlannedNozzle,
+    PlannedPart, PlannedPrintedFace, PlannedScrew, PlannedTransform, PlayLimit, ScrewHold,
+    ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool, SolidCompare, SolidMeasure,
+    SolidTerm, Travel,
 };
 
+use super::choices::Clearance;
 use super::expand::{self, Frame};
 use super::{
     Binary, Expr, ExprKind, Guard, Kind, Lower, Node, Owner, Resolved, Scope, Series, Site, Span,
@@ -25,20 +27,16 @@ const GAP_WITHIN: f64 = 0.02;
 /// to the nearest 1e-6 mm
 const ROUNDING: f64 = 0.5e-6;
 
-/// Calls that check something without any value, or whose value is a requirement
-const STATEMENTS: [&str; 11] = [
+/// Calls that check something and give no value
+const STATEMENTS: [&str; 4] = [
     "check_drawing",
     "check_relief",
     "check_grip",
-    "check_fastener",
-    "press",
-    "seats",
-    "rests_on",
-    "slides_free",
-    "stops_at",
-    "part_play",
-    "mass_at_most",
+    "check_clearance",
 ];
+
+/// Where a call that makes a part has the relief of its first layer
+const RELIEF: usize = 16;
 
 /// A comparison with a measure on at least one side
 struct Compared<'a> {
@@ -51,6 +49,23 @@ struct Compared<'a> {
 enum Wanted {
     Check(Check),
     Solids(SolidCompare),
+}
+
+/// What a fit of a design says about two parts that go as one
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pressed {
+    No,
+    Yes,
+    /// Another selection or a value that nobody knows here decides
+    Maybe,
+}
+
+/// A part of an assembly that keeps a clearance
+struct Member<'a> {
+    name: &'a str,
+    placed: Key,
+    /// The outermost rigid group that it is in, by the row of the first part of that
+    bound: Option<usize>,
 }
 
 fn seen_from_right(limit: Limit) -> Limit {
@@ -328,6 +343,25 @@ impl Node {
         Some(AssemblyCheck::Nozzle { nozzle, test }.into())
     }
 
+    /// Whether this fit holds its two parts together. Anything that nobody knows may do that
+    fn pressed(&self) -> Pressed {
+        match self.call() {
+            "press" => Pressed::Yes,
+            "seats" | "rests_on" => Pressed::No,
+            "fit_of" | "clearance" => match self.arg(2) {
+                Some(class) if class.call() == "Press" => Pressed::Yes,
+                Some(class)
+                    if matches!(class.call(), "Snug" | "Sliding" | "Loose" | "mesh_gap")
+                        || class.length().is_some() =>
+                {
+                    Pressed::No
+                }
+                _ => Pressed::Maybe,
+            },
+            _ => Pressed::Maybe,
+        }
+    }
+
     /// Which way a part goes, along slot `at` or around the one after it
     fn way(&self, at: usize) -> Option<Travel> {
         match (self.arg(at), self.arg(at + 1)) {
@@ -393,19 +427,19 @@ impl Lower<'_> {
     ) -> Option<T> {
         let owner = std::mem::replace(&mut self.active, Owner::Binding(span));
         let calls = std::mem::take(&mut self.calls);
-        let (notes, guards) = (self.notes.len(), self.guards.len());
-        let requirements = self.parts.requirements.len();
+        let (guards, requirements) = (self.guards.len(), self.parts.requirements.len());
+        let before = self.checkpoint();
+        let notes = self.notes.len();
         let found = lower(self).filter(|_| self.notes.len() == notes);
         self.active = owner;
-        let new = std::mem::replace(&mut self.calls, calls);
-        if found.is_some() {
-            for (site, call) in new {
-                self.calls.entry(site).or_insert(call);
-            }
-        } else {
-            self.notes.truncate(notes);
+        if found.is_none() {
+            self.roll_back(before);
             self.guards.truncate(guards);
             self.parts.requirements.truncate(requirements);
+        }
+        let new = std::mem::replace(&mut self.calls, calls);
+        for (site, call) in new {
+            self.calls.entry(site).or_insert(call);
         }
         found
     }
@@ -522,10 +556,14 @@ impl Lower<'_> {
     pub(super) fn guard_checks(
         &self,
         guard: &Guard,
+        design: &Node,
         captured: &BTreeMap<Site, Key>,
     ) -> Option<Vec<Check>> {
         if STATEMENTS.contains(&guard.left.call()) {
-            return self.statement_checks(&guard.left, captured);
+            let own = &guard.left;
+            let check = own.nozzle_test();
+            let check = check.or_else(|| self.clearance_of_all(own, design, captured))?;
+            return Some(vec![check]);
         }
         if let Some(own) = guard.check(captured) {
             return Some(vec![own]);
@@ -556,16 +594,6 @@ impl Lower<'_> {
             checks.push(AssemblyCheck::Solids(solids).into());
         }
         Some(checks)
-    }
-
-    fn statement_checks(&self, own: &Node, captured: &BTreeMap<Site, Key>) -> Option<Vec<Check>> {
-        let check = self
-            .placed_check(own, captured)
-            .or_else(|| self.motion_requirement(own, captured));
-        match check {
-            Some(check) => Some(vec![check]),
-            None => self.assembly_checks(own, captured),
-        }
     }
 
     fn compared_check(&self, own: &Compared<'_>, captured: &BTreeMap<Site, Key>) -> Option<Wanted> {
@@ -669,10 +697,17 @@ impl Lower<'_> {
         };
         let mut checks = Vec::new();
         let own = match item.call() {
-            "seats" if !item.extra(2) => AssemblyCheck::Held {
-                between: [target(0)?, target(1)?],
-                fit: HeldFit::Seat,
-            },
+            "seats" if !item.extra(2) => {
+                let between = [target(0)?, target(1)?];
+                // the SDK refuses a design with a seat between two parts that print
+                if !between.iter().any(|name| self.is_reference(name)) {
+                    return None;
+                }
+                AssemblyCheck::Held {
+                    between,
+                    fit: HeldFit::Seat,
+                }
+            }
             // without an overlap the printer decides, and in a round hole the SDK measures another way
             "press" if item.arg(4).is_none_or(|own| own.truth() == Some(false)) => {
                 let overlap = item.arg(2)?.length()?;
@@ -732,11 +767,14 @@ impl Lower<'_> {
                 };
                 self.play(target(0)?, item.way(1)?, limit, targets(6)?, targets(7)?)?
             }
-            "mass_at_most" if !item.extra(3) => AssemblyCheck::MassAtMost {
-                part: target(0)?,
-                limit: item.arg(1)?.scalar()?,
-                density: item.arg(2)?.scalar()?,
-            },
+            // the model has the solid before the relief of its first layer
+            "mass_at_most" if !item.extra(3) && !self.is_relieved(item.arg(0)?) => {
+                AssemblyCheck::MassAtMost {
+                    part: target(0)?,
+                    limit: item.arg(1)?.scalar()?,
+                    density: item.arg(2)?.scalar()?,
+                }
+            }
             "check_fastener" if !item.extra(14) && self.has_every_part() => {
                 let screw = item.arg(0)?.planned_screw()?;
                 let mut stack = vec![target(3)?];
@@ -746,6 +784,9 @@ impl Lower<'_> {
                     stack.push(last);
                 }
                 let without = targets(7)?;
+                if is_repeated(stack.iter().chain(&without)) {
+                    return None;
+                }
                 let limit = |slot| match item.arg(slot) {
                     Some(own) => own.length().map(Some),
                     None => Some(None),
@@ -773,10 +814,126 @@ impl Lower<'_> {
                     screw,
                 }))
             }
-            _ => return Some(vec![item.nozzle_test()?]),
+            _ => return None,
         };
         checks.push(own.into());
         Some(checks)
+    }
+
+    /// The part itself, by the name of its place
+    fn placed_part(&self, name: &Key) -> Option<&PlannedPart> {
+        let mut places = self.parts.occurrences.iter();
+        let part = places.find(|own| own.name == *name)?;
+        self.parts.parts.iter().find(|own| own.name == part.part)
+    }
+
+    fn is_reference(&self, name: &Key) -> bool {
+        self.placed_part(name).is_some_and(|own| own.reference)
+    }
+
+    /// Whether the first layer of a part gets narrower than its solid
+    fn is_relieved(&self, part: &Node) -> bool {
+        part.arg(RELIEF).is_some_and(|own| {
+            let width = own.arg(0).and_then(Node::length);
+            own.call() != "By" || !width.is_some_and(|own| is_literal(&own, |mm| mm == 0.))
+        })
+    }
+
+    /// The parts of an assembly or a rigid group that has no place of its own
+    fn members<'a>(
+        &self,
+        whole: &'a Node,
+        captured: &BTreeMap<Site, Key>,
+        bound: Option<usize>,
+        all: &mut Vec<Member<'a>>,
+    ) -> Option<()> {
+        let bound = match whole.call() {
+            // an assembly of nothing but one rigid group
+            "assembly" if whole.arg(0)?.call() == "rigid_group" && !whole.extra(1) => {
+                return self.members(whole.arg(0)?, captured, bound, all);
+            }
+            "assembly" => bound,
+            "rigid_group" => Some(bound.unwrap_or(all.len())),
+            _ => return None,
+        };
+        if whole.extra(3) {
+            return None;
+        }
+        for part in whole.arg(1)?.items()? {
+            let (name, _) = part.any_part_raw_and_key()?;
+            all.push(Member {
+                name,
+                placed: self.target(part, captured)?,
+                bound,
+            });
+        }
+        let groups = whole.arg(2).map_or(Some(&[][..]), Node::items)?;
+        groups
+            .iter()
+            .try_for_each(|own| self.members(own, captured, bound, all))
+    }
+
+    /// What `check_clearance` asks of an assembly or a rigid group whose parts are where the design has
+    /// them
+    fn clearance_of_all(
+        &self,
+        item: &Node,
+        design: &Node,
+        captured: &BTreeMap<Site, Key>,
+    ) -> Option<Check> {
+        if item.call() != "check_clearance" || item.extra(3) {
+            return None;
+        }
+        let mut whole = item.arg(0)?;
+        if whole.call() == "assembly" && whole.arg(0)?.call() == "mated" && !whole.extra(1) {
+            // the model knows no places but those that the mates of the design find
+            let mated = whole.arg(0)?;
+            let parts = design.arg(0)?;
+            if parts.call() != "parts" || parts.arg(0)?.site() != mated.site() {
+                return None;
+            }
+            whole = mated.arg(0)?;
+        } else if !self.parts.mates.is_empty() {
+            return None;
+        }
+        let mut members = Vec::new();
+        self.members(whole, captured, None, &mut members)?;
+        if members.is_empty() || is_repeated(members.iter().map(|own| &own.placed)) {
+            return None;
+        }
+        let mut touching = Vec::new();
+        for pair in item.arg(2).map_or(Some(&[][..]), Node::items)? {
+            let named = |slot| {
+                let own = pair.arg(slot)?;
+                let name = match &own.kind {
+                    Kind::Text(own) => own.as_str(),
+                    _ => own.any_part_raw_and_key()?.0,
+                };
+                members.iter().find(|own| own.name == name)
+            };
+            if pair.call() != "pair" || pair.extra(2) {
+                return None;
+            }
+            let (a, b) = (named(0)?, named(1)?);
+            if a.placed != b.placed {
+                touching.push([a.placed.clone(), b.placed.clone()]);
+            }
+        }
+        // the check of a group is about how its own parts go together, and does not let them touch
+        if whole.call() != "rigid_group" {
+            for (row, a) in members.iter().enumerate() {
+                let bound = members[row + 1..]
+                    .iter()
+                    .filter(|b| a.bound.is_some() && a.bound == b.bound);
+                touching.extend(bound.map(|b| [a.placed.clone(), b.placed.clone()]));
+            }
+        }
+        let own = AssemblyCheck::ClearanceAll {
+            least: item.arg(1)?.length()?,
+            members: members.into_iter().map(|own| own.placed).collect(),
+            touching,
+        };
+        Some(own.into())
     }
 
     /// How far a part goes among all others needs every one of them
@@ -801,9 +958,11 @@ impl Lower<'_> {
         together: Vec<Key>,
         without: Vec<Key>,
     ) -> Option<AssemblyCheck> {
-        self.has_every_part().then(|| {
-            let mut moving = vec![first];
-            moving.extend(together);
+        let mut moving = vec![first];
+        moving.extend(together);
+        // the SDK refuses a part that is named twice
+        let is_clear = !is_repeated(moving.iter().chain(&without));
+        (is_clear && self.has_every_part()).then(|| {
             let obstacles = self.others(|name| moving.contains(name) || without.contains(name));
             AssemblyCheck::Play {
                 moving,
@@ -818,40 +977,96 @@ impl Lower<'_> {
     /// Tells every play and motion which of its parts a press fit of the design holds together. They
     /// stay together however little they overlap
     pub(super) fn hold_pressed_parts(&mut self, design: &Node, captured: &BTreeMap<Site, Key>) {
-        let fits = design.arg(1).and_then(Node::items).unwrap_or_default();
+        let Some(list) = design.arg(1) else {
+            return;
+        };
+        let Some(fits) = list.items() else {
+            // any two parts could be pressed into each other
+            self.lose_held(None, list.span);
+            return;
+        };
         for fit in fits {
-            let class = fit.arg(2);
-            // each class of a choice would need checks of its own
-            let is_open = class.is_some_and(|own| matches!(own.kind, Kind::Choice(_)));
-            let is_pressed = match fit.call() {
-                "press" => true,
-                "fit_of" | "clearance" => is_open || class.is_some_and(|own| own.call() == "Press"),
-                _ => false,
+            let pressed = match fit.pressed() {
+                Pressed::Yes if !self.keeps_switches_of(fit) => Pressed::Maybe,
+                own => own,
             };
-            let Some(pair) = is_pressed
-                .then(|| self.fit_targets(fit, captured))
-                .flatten()
-            else {
+            if pressed == Pressed::No || self.is_about_others(fit) {
                 continue;
-            };
-            let mut is_lost = false;
-            for requirement in &mut self.parts.requirements {
-                let Check::Motion(motion) = &mut requirement.check else {
-                    continue;
-                };
-                if is_open {
-                    if press(&mut motion.clone(), &pair) {
-                        requirement.check = Check::Outside;
-                        is_lost = true;
-                    }
-                } else {
-                    press(motion, &pair);
-                }
             }
-            if is_lost {
-                self.loss(IntentKind::Requirements, fit.span);
+            match self.fit_targets(fit, captured) {
+                Some(pair) if pressed == Pressed::Yes => self.hold(&pair, fit.span),
+                // each class of a choice would need checks of its own
+                pair => self.lose_held(pair.as_ref(), fit.span),
             }
         }
+    }
+
+    fn hold(&mut self, pair: &[Key; 2], span: Span) {
+        for requirement in &mut self.parts.requirements {
+            if let Check::Motion(motion) = &mut requirement.check {
+                press(motion, pair);
+            }
+        }
+        let mut is_lost = false;
+        for (row, slide) in self.take_slides(Some(pair)) {
+            let check = slide.and_then(|motion| joined(motion, pair));
+            is_lost |= check.is_none();
+            self.parts.requirements[row].check = check.unwrap_or(Check::Outside);
+        }
+        if is_lost {
+            self.loss(IntentKind::Requirements, span);
+        }
+    }
+
+    /// Gives up on every check that depends on whether these two parts go as one. Without a pair it can
+    /// be any two
+    fn lose_held(&mut self, pair: Option<&[Key; 2]>, span: Span) {
+        let mut is_lost = false;
+        for requirement in &mut self.parts.requirements {
+            let Check::Motion(motion) = &requirement.check else {
+                continue;
+            };
+            let depends = match pair {
+                Some(pair) => press(&mut motion.clone(), pair),
+                None => can_hold(motion),
+            };
+            if depends {
+                requirement.check = Check::Outside;
+                is_lost = true;
+            }
+        }
+        // the requirement of a slide says already that the answer comes from outside
+        is_lost |= !self.take_slides(pair).is_empty();
+        if is_lost {
+            self.loss(IntentKind::Requirements, span);
+        }
+    }
+
+    /// Takes the slides of a pair out of what a printer or a mode still has to finish, or those of all
+    /// pairs, with the rows of their requirements. A motion that no formula can hold is None
+    fn take_slides(&mut self, pair: Option<&[Key; 2]>) -> Vec<(usize, Option<MotionCheck>)> {
+        let mut found = Vec::new();
+        self.clearances.retain(|(row, own)| {
+            let Clearance::Slide(parts, travel, gap) = own else {
+                return true;
+            };
+            let is_wanted = pair.is_none_or(|pair| is_same(parts, pair));
+            if is_wanted {
+                found.push((*row, sweep_of(parts, travel, gap)));
+            }
+            !is_wanted
+        });
+        found
+    }
+
+    /// Whether a fit names a part that the shared model does not have, which moves in none of its checks
+    fn is_about_others(&self, fit: &Node) -> bool {
+        let is_absent = |slot| {
+            let part = fit.arg(slot).and_then(Node::any_part_raw_and_key);
+            let mut places = self.parts.occurrences.iter();
+            part.is_some_and(|(_, name)| places.all(|own| own.part != name))
+        };
+        matches!(fit.call(), "press" | "fit_of" | "clearance") && (is_absent(0) || is_absent(1))
     }
 
     fn fit_targets(&self, fit: &Node, captured: &BTreeMap<Site, Key>) -> Option<[Key; 2]> {
@@ -862,12 +1077,57 @@ impl Lower<'_> {
     }
 }
 
+fn is_repeated<'a>(names: impl IntoIterator<Item = &'a Key>) -> bool {
+    let mut known = BTreeSet::new();
+    !names.into_iter().all(|name| known.insert(name))
+}
+
+fn is_same(a: &[Key; 2], b: &[Key; 2]) -> bool {
+    let [first, second] = b;
+    a == b || a.each_ref() == [second, first]
+}
+
+/// The motion of a slide of the second part, from its place over the whole way
+fn sweep_of(parts: &[Key; 2], travel: &[Formula; 3], gap: &Formula) -> Option<MotionCheck> {
+    let [fixed, moving] = parts.clone().map(MotionStock::Placed);
+    let [x, y, z] = travel.clone();
+    let length = (x.squared() + y.squared() + z.squared()).sqrt();
+    let way = Travel::Along(PlannedDirection::Vector(travel.clone()));
+    expand::fits(&length).then(|| MotionCheck::Sweep {
+        drive: Drive::Slide,
+        range: [Formula::mm(0.), length],
+        tracks: vec![
+            (fixed, Vec::new()),
+            (moving, vec![(way, Formula::number(1.))]),
+        ],
+        touching: Vec::new(),
+        test: MotionTest::KeepsClear(gap.clone()),
+    })
+}
+
+fn joined(mut motion: MotionCheck, pair: &[Key; 2]) -> Option<Check> {
+    press(&mut motion, pair).then(|| Check::Motion(Box::new(motion)))
+}
+
+/// Whether two parts of a check could be held together at all
+fn can_hold(motion: &MotionCheck) -> bool {
+    match motion {
+        MotionCheck::Sweep { tracks, .. } => {
+            let placed = |(stock, _): &&(MotionStock, _)| matches!(stock, MotionStock::Placed(_));
+            tracks.iter().filter(placed).count() > 1
+        }
+        MotionCheck::StopsAt { obstacles, .. } => !obstacles.is_empty(),
+        MotionCheck::GearGap { .. } => false,
+        MotionCheck::Assembly(own) => match own.as_ref() {
+            AssemblyCheck::Play { obstacles, .. } => !obstacles.is_empty(),
+            AssemblyCheck::Joined { motion, .. } => can_hold(motion),
+            _ => false,
+        },
+    }
+}
+
 /// Holds two parts together in a check, and tells whether that changes anything
 fn press(motion: &mut MotionCheck, pair: &[Key; 2]) -> bool {
-    let is_same = |own: &[Key; 2]| {
-        let [a, b] = own;
-        own == pair || [b, a] == pair.each_ref()
-    };
     let crossing = |moving: &[Key], obstacles: &[Key]| {
         let [a, b] = pair;
         [[a, b], [b, a]]
@@ -883,7 +1143,7 @@ fn press(motion: &mut MotionCheck, pair: &[Key; 2]) -> bool {
                 let mut stocks = tracks.iter().map(|(stock, _)| stock);
                 stocks.any(|own| matches!(own, MotionStock::Placed(own) if own == name))
             };
-            pair.iter().all(is_there) && !touching.iter().any(|(own, _)| is_same(own))
+            pair.iter().all(is_there) && !touching.iter().any(|(own, _)| is_same(own, pair))
         }
         _ => false,
     };
@@ -922,7 +1182,7 @@ fn press(motion: &mut MotionCheck, pair: &[Key; 2]) -> bool {
                 }
                 _ => return false,
             };
-            let new = new.filter(|_| !pressed.iter().any(is_same));
+            let new = new.filter(|_| !pressed.iter().any(|own| is_same(own, pair)));
             let is_new = new.is_some();
             pressed.extend(new);
             return is_new;
