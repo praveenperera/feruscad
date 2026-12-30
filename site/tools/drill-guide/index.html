@@ -62,13 +62,13 @@
         <div class="dg-group">
           <div class="dg-label">
             <span id="pulls-label" class="dg-name">Hole spacing</span>
-            <span class="dg-cue">center to center</span>
+            <span id="pulls-cue" class="dg-cue">center to center</span>
             <div class="gen-segments is-units dg-quiet" role="radiogroup" aria-label="Units">
               <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
               <label><input type="radio" name="unit" value="in"><span>in</span></label>
             </div>
           </div>
-          <div id="pulls" class="dg-strip" role="radiogroup" aria-labelledby="pulls-label"></div>
+          <div id="pulls" class="dg-strip" role="radiogroup" aria-labelledby="pulls-label pulls-cue"></div>
           <p id="pulls-note" class="gen-note" hidden>For 64, 96, 128, 160 and 192 mm pulls. Use Custom for exact inches.</p>
           <div id="custom-spacing" class="dg-size" hidden>
             <span class="gen-unit"><input id="spacing" type="text" autocomplete="off" spellcheck="false" aria-label="Custom hole spacing" aria-describedby="spacing-note"><i></i></span>

@@ -4340,6 +4340,35 @@ fn build() -> Result<Design> {
         open: "demos/cable-organizer/viewer.html",
       }, `${vp.name}: Back to earlier homepage visit must keep its own model`);
 
+      // 7) Clicking a #demo anchor link (View in 3D) keeps the chosen model across Back
+      await mainPage.goto(`${origin}/`, { waitUntil: "networkidle" });
+      const openLink = mainPage.locator("[data-open='d-spur-gears']").first();
+      if (await openLink.isVisible()) {
+        await openLink.click();
+        await mainPage.waitForFunction(() => (
+          document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select")?.value === "spur-gears"
+        ));
+        await mainPage.goto(`${origin}/convert/`, { waitUntil: "networkidle" });
+        await mainPage.goBack({ waitUntil: "networkidle" });
+        await mainPage.locator("#demo-view").scrollIntoViewIfNeeded();
+        await mainPage.waitForFunction(() => document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select"));
+        await mainPage.waitForLoadState("networkidle");
+        assert.deepEqual(await mainPage.evaluate(() => {
+          const view = document.getElementById("demo-view");
+          return {
+            selected: document.querySelector("[data-demo][aria-selected=true]").dataset.demo,
+            viewer: view.contentWindow.location.pathname,
+            picker: view.contentDocument.getElementById("fcad-model-select").value,
+            open: document.getElementById("demo-open").getAttribute("href"),
+          };
+        }), {
+          selected: "spur-gears",
+          viewer: "/demos/spur-gears/viewer.html",
+          picker: "spur-gears",
+          open: "demos/spur-gears/viewer.html",
+        }, `${vp.name}: Back after #demo anchor link must keep the chosen model`);
+      }
+
       assert.deepEqual(errors, [], `${vp.name} full-screen picker errors: ${errors.join("; ")}`);
       await context.close();
       console.log(`PASS ${vp.name}: full-screen model picker, cross-section switch, blob switch, and return sync`);

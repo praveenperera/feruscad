@@ -1092,6 +1092,10 @@ document.addEventListener("feruscad:demo-change", () => {
   }
 });
 
+window.addEventListener("hashchange", () => {
+  if (shown) rememberSelection(shown);
+});
+
 if (pickerApi) {
   window.addEventListener("storage", (event) => {
     if (event.key === pickerApi.STORAGE_KEY) applySyncedSelection();
