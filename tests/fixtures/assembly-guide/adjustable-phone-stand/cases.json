@@ -1,0 +1,12 @@
+{
+  "sizes": {"width": "64mm", "thickness": "6mm", "tilt": "10deg", "incomplete": false},
+  "variants": {
+    "narrow": {},
+    "wide": {"width": "74mm"},
+    "incomplete": {"incomplete": true},
+    "thicker": {"thickness": "8mm"},
+    "wide-thick": {"width": "74mm", "thickness": "8mm"},
+    "threshold": {"width": "65.8mm"},
+    "above": {"width": "65.81mm"}
+  }
+}

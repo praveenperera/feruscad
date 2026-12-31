@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "sizes": {"width": "64mm", "thickness": "6mm", "tilt": "10deg", "incomplete": true},
+  "part_counts": {"printed": 4, "reference": 6},
+  "parts": [
+    {"name": "base", "role": "printed", "callout": 1, "offset_mm": [0, 0, -16], "print": {"axis": "X", "angle_deg": 0}},
+    {"name": "left-arm", "role": "printed", "callout": 2, "offset_mm": [-22, 0, 0], "print": {"axis": "Y", "angle_deg": 90}},
+    {"name": "right-arm", "role": "printed", "callout": 3, "offset_mm": [22, 0, 0], "print": {"axis": "Y", "angle_deg": -90}},
+    {"name": "clamp", "role": "printed", "callout": 4, "offset_mm": [0, 0, 0], "print": {"axis": "X", "angle_deg": -90}},
+    {"name": "bolt", "role": "reference", "callout": 5, "offset_mm": [-134, 0, 0]},
+    {"name": "left-flat-washer", "role": "reference", "callout": 6, "offset_mm": [-33, 0, 0]},
+    {"name": "left-friction-washer", "role": "reference", "callout": 7, "offset_mm": [-11, 0, 0]},
+    {"name": "right-friction-washer", "role": "reference", "callout": 8, "offset_mm": [11, 0, 0]},
+    {"name": "right-flat-washer", "role": "reference", "callout": 9, "offset_mm": [33, 0, 0]},
+    {"name": "retainer", "role": "reference", "callout": 10, "offset_mm": [44, 0, 0]}
+  ],
+  "report": {
+    "procedure_coverage": {
+      "has_assembly_order": true,
+      "ordered_parts": ["left-arm", "left-friction-washer", "clamp", "right-friction-washer", "right-arm", "left-flat-washer", "bolt", "right-flat-washer", "retainer"],
+      "base_parts": ["base"],
+      "unlisted_parts": [],
+      "short_stroke_steps": [],
+      "has_removal_order": false,
+      "motion_certificates_requested": 0,
+      "motion_certificates_verified": 0
+    },
+    "answers": [
+      {
+        "id": "assembly-order:base+left-arm+left-friction-washer+clamp+right-friction-washer+right-arm+left-flat-washer+bolt+right-flat-washer+retainer",
+        "verdict": "holds",
+        "excepted": false
+      }
+    ]
+  },
+  "stack": ["bolt", "left-flat-washer", "left-arm", "left-friction-washer", "clamp", "right-friction-washer", "right-arm", "right-flat-washer", "retainer"],
+  "hardware": [
+    {
+      "parts": ["bolt"],
+      "quantity": 1,
+      "supplied": {"kind": "socket_head_cap", "thread": "M6", "length_mm": 90},
+      "inferred": {"pitch_mm": 1}
+    },
+    {
+      "parts": ["left-flat-washer", "right-flat-washer"],
+      "quantity": 2,
+      "supplied": {"kind": "flat_washer", "thickness_mm": 1.6},
+      "inferred": {"id_mm": 6.4, "od_mm": 12}
+    },
+    {
+      "parts": ["left-friction-washer", "right-friction-washer"],
+      "quantity": 2,
+      "supplied": {"kind": "friction_washer", "thickness_mm": 0.5},
+      "inferred": {"id_mm": 6.4, "od_mm": 16}
+    },
+    {"parts": ["retainer"], "quantity": 1, "supplied": {}, "inferred": {}}
+  ],
+  "shopping_list": [0, 1, 2],
+  "tools": [{"part": "bolt", "kind": "hex_key", "size_mm": 5, "source": "inferred", "basis": "M6 socket head cap table"}],
+  "steps": [
+    {
+      "part": "left-arm",
+      "direction": "-Z",
+      "distance_mm": 120,
+      "instruction": "Lower the 6 mm left arm into the left slot until its shoulders rest on the base."
+    },
+    {
+      "part": "left-friction-washer",
+      "direction": "-X",
+      "distance_mm": 120,
+      "instruction": "Hold a 0.5 mm friction washer against the inside of the left arm. Align the holes."
+    },
+    {
+      "part": "clamp",
+      "direction": "-Z",
+      "distance_mm": 120,
+      "instruction": "Lower the 64 mm clamp at 10° back from vertical with the shelf facing forward. Support it at the pivot."
+    },
+    {
+      "part": "right-friction-washer",
+      "direction": "-X",
+      "distance_mm": 120,
+      "instruction": "Hold the other 0.5 mm friction washer against the right side of the clamp."
+    },
+    {
+      "part": "right-arm",
+      "direction": "-Z",
+      "distance_mm": 120,
+      "instruction": "Lower the 6 mm right arm into the right slot. Keep both washers aligned."
+    },
+    {
+      "part": "left-flat-washer",
+      "direction": "X",
+      "distance_mm": 120,
+      "instruction": "Hold a 1.6 mm flat washer against the outside of the left arm."
+    },
+    {
+      "part": "bolt",
+      "direction": "X",
+      "distance_mm": 100,
+      "instruction": "Slide the M6 × 90 mm socket head bolt through the left flat washer and the aligned hinge from the left."
+    },
+    {
+      "part": "right-flat-washer",
+      "direction": "-X",
+      "distance_mm": 120,
+      "instruction": "Slide the second 1.6 mm flat washer over the exposed bolt against the right arm."
+    },
+    {
+      "part": "retainer",
+      "direction": "-X",
+      "distance_mm": 120,
+      "instruction": "Stop before fitting the retainer. Confirm its specification and tool."
+    }
+  ],
+  "provenance": {
+    "supplied": ["sizes", "parts.name", "parts.role", "parts.print", "report.procedure_coverage.base_parts", "steps.part", "steps.direction", "steps.distance_mm"],
+    "inferred": ["part_counts", "parts.callout", "parts.offset_mm", "stack", "hardware.parts", "hardware.quantity", "shopping_list", "steps.instruction"]
+  },
+  "missing_information": [
+    {"code": "torque", "parts": ["bolt", "retainer"], "step": 9},
+    {"code": "thread_engagement", "parts": ["bolt", "retainer"], "step": 9},
+    {"code": "tool_clearance", "parts": ["bolt", "retainer"], "step": 9},
+    {"code": "hardware_spec", "parts": ["retainer"], "step": 9},
+    {"code": "tool_size", "parts": ["retainer"], "step": 9}
+  ]
+}
