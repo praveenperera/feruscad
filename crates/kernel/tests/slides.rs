@@ -90,6 +90,32 @@ fn a_post_stops_a_slider_however_little_that_shares_with_its_floor() {
 }
 
 #[test]
+fn a_skin_stops_a_slider_from_0_02_mm_on_and_not_a_little_earlier() {
+    let slider = rest((0.0, 60.0), (0.0, 60.0), (0.0, 5.0));
+    let guide = |deep: f64| rest((-10.0, 200.0), (-10.0, 70.0), (-5.0, deep));
+    for deep in [0.018, 0.019, 0.0195, 0.0199] {
+        assert_near(free(&slider, &guide(deep), Direction::X), 200.0, 1e-6);
+        // the corner between two such skins is no stop either
+        let side = rest((-10.0, 200.0), (60.0 - deep, 70.0), (-5.0, 10.0));
+        let channel = guide(deep).union(&side).unwrap();
+        assert_near(free(&slider, &channel, Direction::X), 200.0, 1e-6);
+        // a post that comes later is one
+        let post = rest((70.0, 72.0), (29.0, 31.0), (-1.0, 3.0));
+        for way in [&guide(deep), &channel] {
+            let (travel, place) = stop(&slider, &way.union(&post).unwrap(), Direction::X);
+            assert_near(travel, 10.0, 0.03);
+            assert_near(place.x, 70.0, 0.05);
+        }
+        // so is a step to a skin that is deep enough
+        let step = guide(deep).union(&rest((90.0, 200.0), (0.0, 60.0), (-5.0, 0.021)));
+        assert_near(stop(&slider, &step.unwrap(), Direction::X).0, 30.0, 0.05);
+    }
+    for deep in [0.02, 0.0201, 0.021, 0.03] {
+        assert_eq!(stop(&slider, &guide(deep), Direction::X).0, 0.0);
+    }
+}
+
+#[test]
 fn a_neighbor_in_line_with_the_floor_is_no_stop_and_a_step_up_to_it_is() {
     let slider = rest((0.0, 20.0), (0.0, 20.0), (0.0, 5.0));
     let first = rest((0.0, 50.0), (0.0, 20.0), (-5.0, 0.0));

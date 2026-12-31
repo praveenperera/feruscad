@@ -73,7 +73,8 @@ kept when the parts came nearer.
 - `decide.rs` and `nearest.rs` take the answers about two triangles as right. These are `look_into`,
   `unclear` and `keeps_off`
 - Skins (`with_touching`, `with_joined`) and the ways down of loose parts (`at_rest`) have no model here
-- `slide_to` has a search of its own, which nothing here is about
+- `play_of`, which `slide_to` is for a single obstacle, combines the search for the first contact with skins and with balls in what
+  two parts share. The skins, the balls and that combination have no model here
 - Where a movement is given as a path, it is compared with the path at 4,000 even steps and at three places of each piece. A
   bump between these places stays unseen
 - When the kernel cannot tell what two pressed parts share, their overlap counts as 0 mm deep. None is known,

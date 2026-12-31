@@ -5,10 +5,10 @@
 
 use super::leg::{Frame, Leg, MovingBox, Reach};
 use super::ring::Turning;
+use super::touch::{Touch, square_to};
 use crate::bounds::Bounds;
 use crate::budget::check_budget;
 use crate::error::ShapeError;
-use crate::slide::touch::{Touch, square_to};
 use crate::solid::Solid;
 use crate::tree::{BoxTree, TreeKind};
 use crate::vector::V3;

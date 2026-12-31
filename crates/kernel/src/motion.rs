@@ -15,6 +15,7 @@ mod ring;
 mod search;
 mod skin;
 mod support;
+mod touch;
 
 use std::fmt;
 use std::sync::Arc;

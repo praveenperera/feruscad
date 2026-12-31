@@ -130,7 +130,8 @@ New for models in `feruscad`: `Gear` (`external`, `ring`, `mate`, `ring_around`,
   and at most 1,000 of them, and never looks between those. So a thin part passed through a thin wall, in `play_of` and in `at_rest`
   as in every `with_touching`. Here the surface of what lies 0.01 mm deep in each part is made (`motion/skin.rs`), and the search for a
   first contact proves over the whole way that the two surfaces stay apart. Two parts share a ball of 0.02 mm just when these
-  surfaces meet
+  surfaces meet. Only a play whose parts already share a little less than 0.02 mm goes on with a proof for 0.026 mm, and with looks
+  0.2 mm apart for what lies between the two depths
 - **Touching does not hang on the last digits.** Blood drops two parts as clear once anything more than 0 is proven between them, and only then
   compares their gap with the 0.0001 mm that count as touching. So a block that slides onto a floor met it at once when it stood at 0.3, and
   47 mm later or never when it stood at 0.1 + 0.2. Now a pair is only clear when it is farther apart than that, for the first contact, for
@@ -210,8 +211,8 @@ The next ones were each made for a fault that this engine had carried over, so t
 
 ### Limits
 
-- Something thinner than 0.02 mm counts as contact for parts that may touch and for parts on their way in `play_of`. Something up to a
-  tenth thinner than the limit can count already
+- Something thinner than 0.02 mm counts as contact for parts that may touch and for parts on their way in `play_of`. For parts that may
+  touch, something up to a tenth thinner than the limit can count already
 - A `deep` that is allowed also hides whatever is thinner than it
 - A path is compared with its function at 4,000 even steps of the range and at three places of each piece. A bump that is shorter than
   1/1000 of the range may stay unseen. The reference looks only at the three places and misses bumps of 1/100 of the range

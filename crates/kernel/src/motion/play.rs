@@ -3,8 +3,9 @@
 use std::f64::consts::PI;
 
 use super::moves::PartMove;
-use super::skin::Skin;
-use super::{Approach, Motion, MotionError};
+use super::skin::{self, Skin};
+use super::{Motion, MotionError};
+use crate::ball::over::{BallOver, PressedCorners};
 use crate::ball::{BALL_STEP, InnerBall};
 use crate::error::ShapeErrorKind::{Nothing, OverBudget};
 use crate::solid::Solid;
@@ -21,6 +22,22 @@ const ENOUGH: f64 = DEEP / 2.0;
 /// How deep in both parts nothing may ever meet for a way that is free, in mm. A little less than
 /// the ball, so that parts of 0.02 mm still have something that deep
 pub(super) const SKIN: f64 = 0.0099;
+
+/// What two parts share can end the search for places as deep as [`SKIN`] a little before it is
+/// [`DEEP`]. It never ends the one for places of this depth then, in mm, not even where two such
+/// skins meet at a right angle
+const BEYOND: f64 = 0.013;
+const _: () = assert!(2.0 * BEYOND - CORNER * DEEP > (skin::CLEAR + skin::MEET) * BEYOND);
+
+/// The proof about balls ignores one that is wider by less than half of this, in mm. So it starts a
+/// little lower, and a skin of exactly [`DEEP`] is a stop
+const BARELY: f64 = 2e-6;
+
+/// How much wider than the skins a ball in such a corner is, rounded up
+const CORNER: f64 = 1.18;
+
+/// How many steps tell whether the part goes on to sink in
+const STEPS: usize = 12;
 
 /// The proof finds a stop when what lies deep in both is about to meet, and the ball that tells it
 /// fits a little later. When the part goes no farther than this in between, in mm, and is still
@@ -81,6 +98,11 @@ pub struct Play {
 ///
 /// `going` tells the direction by its ratio, whose size does not matter. All others stay where they
 /// are, and each has a name
+///
+/// A part may slide along another one, which stops it when they reach 0.02 mm into each other. A way
+/// without a stop is proven all along, however thin what the part passes is. Only where both already
+/// share a skin of nearly 0.02 mm, the proof is for 0.026 mm from there on. What lies between the two
+/// is looked for every 0.2 mm, or at 720 places on a long way
 pub fn play_of(
     part: &Solid,
     others: &[(&str, &Solid)],
@@ -174,12 +196,12 @@ impl Push<'_> {
     /// Without a stop, it slides along, and that is proven for all of the way
     fn stop(&self, first: f64, at: V3, past: f64) -> Result<Option<(f64, V3)>, MotionError> {
         if first == 0.0
-            && let Some(b) = self.sunk_after(0.0, ENOUGH - BALL_STEP, ENOUGH)?
+            && let Some(b) = self.pressed_after(0.0)?
         {
             return Ok(Some((0.0, b.center)));
         }
         let motion = self.motion(past)?;
-        let Some(sink) = motion.first_sink([PART, OTHER], [first, past])? else {
+        let Some(sink) = self.first_sink(&motion, [first, past])? else {
             return Ok(None);
         };
         if sink.value <= first {
@@ -231,6 +253,73 @@ impl Push<'_> {
         };
         let begin = self.not_before(begin, looks.before, self.speed(place).len())?;
         Ok(Some((begin, at)))
+    }
+
+    /// Where the part first gets too deep into the other one, and nearly there at the least
+    fn first_sink(
+        &self,
+        motion: &Motion,
+        [first, past]: [f64; 2],
+    ) -> Result<Option<Sink>, MotionError> {
+        let Some(sink) = motion.first_sink(SKIN, [first, past])? else {
+            return Ok(None);
+        };
+        if self.goes_on(sink)? {
+            return Ok(Some(sink));
+        }
+        // the part slides on with a skin that is a little too thin to stop it
+        let deeper = motion.first_sink(BEYOND, [sink.value, past])?;
+        let end = deeper.map_or(past, |own| own.value);
+        let mut before = sink.value;
+        for value in motion.looks()? {
+            if value <= before {
+                continue;
+            }
+            if value >= end {
+                break;
+            }
+            if self.pressed_after(value)?.is_some() {
+                let (value, place) = self.sinks_from([before, value], ENOUGH)?;
+                return Ok(Some(Sink { value, place }));
+            }
+            before = value;
+        }
+        Ok(deeper)
+    }
+
+    /// Whether the part is too deep in the other one right after a place where it nearly is
+    ///
+    /// What both share gets wider by no more than the part moves. So no step goes past the place
+    /// where it is too deep, however soon it has passed something thin. The widest ball can be missed
+    /// where the two meet askew, so the last step asks for a proof
+    fn goes_on(&self, sink: Sink) -> Result<bool, MotionError> {
+        let speed = self.speed(sink.place).len();
+        if speed == 0.0 {
+            return Ok(false);
+        }
+        let mut way = 0.0;
+        for _ in 0..STEPS {
+            if way > SAME_STOP {
+                break;
+            }
+            let value = sink.value + way / speed;
+            let ball = self.sunk_after(value, 0.0, ENOUGH)?;
+            let missing = ENOUGH - ball.map_or(0.0, |b| b.radius);
+            if missing <= BALL_STEP {
+                if self.pressed_after(value)?.is_some() {
+                    return Ok(true);
+                }
+                // in a corner the ball does not tell how far the next step may go
+                way = SAME_STOP;
+                break;
+            }
+            way += 2.0 * missing;
+        }
+        let Some(shared) = self.shared_after(sink.value + way / speed)? else {
+            return Ok(false);
+        };
+        let ball = shared.ball_over(ENOUGH, PressedCorners::LeaveOut)?;
+        Ok(matches!(ball, BallOver::Found(_)))
     }
 
     /// Moves a guess of where a stop began to where the part starts to sink in, if that is much
@@ -292,7 +381,9 @@ impl Push<'_> {
             let ball = self.sunk_after(value, 0.0, ENOUGH)?;
             Ok(ball.map_or(0.0, |b| b.radius))
         };
-        if deep <= next {
+        // a look between the two may find the part a little way into what stops it
+        let is_soon = (deep - first) * self.speed(place).len() < 2.0 * DEEP;
+        if deep <= next || is_soon {
             // it goes on sinking in from the first contact on, and that is known exactly
             let start = radius_after(first)?;
             let halfway = radius_after((first + deep) / 2.0)?;
@@ -348,12 +439,35 @@ impl Push<'_> {
         over: f64,
         most: f64,
     ) -> Result<Option<InnerBall>, MotionError> {
+        let shared = self.shared_after(value)?;
+        Ok(shared.and_then(|own| own.widest_ball(over, most)))
+    }
+
+    /// The ball that shows that the part is too deep in the other one after a move, if it is
+    ///
+    /// Where two skins meet in a corner, a wider ball fits than in either of them. That is no stop
+    fn pressed_after(&self, value: f64) -> Result<Option<InnerBall>, MotionError> {
+        let Some(shared) = self.shared_after(value)? else {
+            return Ok(None);
+        };
+        let Some(ball) = shared.widest_ball(ENOUGH - BALL_STEP, ENOUGH) else {
+            return Ok(None);
+        };
+        let counted = shared.ball_over(ENOUGH - BARELY, PressedCorners::LeaveOut)?;
+        let is_in_corner = matches!(
+            counted,
+            BallOver::Nowhere { .. } | BallOver::OnlyInCorners { .. }
+        );
+        Ok((!is_in_corner).then_some(ball))
+    }
+
+    fn shared_after(&self, value: f64) -> Result<Option<Solid>, MotionError> {
         let there = self.part.moved(self.going.at(value))?;
         if !there.bounds().touches(self.other.bounds()) {
             return Ok(None);
         }
         match there.intersect(self.other) {
-            Ok(shared) => Ok(shared.widest_ball(over, most)),
+            Ok(shared) => Ok(Some(shared)),
             Err(e) => match e.kind {
                 Nothing => Ok(None),
                 OverBudget(_) => Err(e.into()),
@@ -366,6 +480,13 @@ impl Push<'_> {
             },
         }
     }
+}
+
+/// Where two parts get too deep into each other
+#[derive(Clone, Copy)]
+struct Sink {
+    value: f64,
+    place: V3,
 }
 
 /// Regular places on the way around a stop
@@ -393,20 +514,22 @@ impl Motion {
         })
     }
 
-    /// The first place of the drive in a range at which two parts are in each other by twice
-    /// that depth. Proves that they are not anywhere before
-    fn first_sink(
-        &self,
-        names: [&str; 2],
-        [from, to]: [f64; 2],
-    ) -> Result<Option<Approach>, MotionError> {
-        let parts = [self.number(names[0])?, self.number(names[1])?];
+    /// The first place of the drive in a range at which the two parts of a push are in each other by
+    /// twice a depth. Proves that they are not anywhere before
+    fn first_sink(&self, depth: f64, [from, to]: [f64; 2]) -> Result<Option<Sink>, MotionError> {
+        let parts = [self.number(PART)?, self.number(OTHER)?];
         let facets = self.facets();
         let pair = self.together(parts, [&facets[0], &facets[1]]);
-        let [mut one, mut two] = parts.map(|i| Skin::of(&self.part(i).solid, SKIN));
+        let [mut one, mut two] = parts.map(|i| Skin::of(&self.part(i).solid, depth));
         let range = [from, to].map(|value| self.share(value));
         let sink = pair.first_sink([&mut one, &mut two], range)?;
-        Ok(sink.map(|near| self.approach(parts, near)))
+        Ok(sink.map(|near| {
+            let near = self.approach(parts, near);
+            Sink {
+                value: near.value,
+                place: near.place,
+            }
+        }))
     }
 
     /// The values of the drive where the two parts of a push are compared
