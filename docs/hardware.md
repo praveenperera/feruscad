@@ -38,7 +38,7 @@ countersunk head, whose `length` includes the head. `place` moves the solids the
 | --- | --- |
 | `fastener:../head` | The head rests on its face with clearance around it, and does not protrude from its counterbore or countersink. `may_stand_out: true` allows it. A countersink has 90 degrees |
 | `fastener:../hole` | The screw passes freely through all parts that it clamps, which are all except the one with the thread |
-| `fastener:../thread` | The thread engagement is long enough: 1.5 diameters in plastic, 1 in metal, and the full length of an insert or a nut. `thread: 5mm` sets another length. The core of the screw must fit into its hole, and the corners of a nut into its pocket |
+| `fastener:../thread` | The thread engagement is long enough: 1.5 diameters in plastic, 1 in metal, 2 in wood, and the full depth of an anchor, insert or nut. `thread: 5mm` sets another length. The core of the screw must fit into its hole, and the corners of a nut into its pocket |
 | `fastener:../tip` | The hole extends at least one pitch below the tip, or `tip_room`, and is nowhere too narrow for the screw. Otherwise the screw bottoms out before it clamps |
 | `fastener:../wall` | 1.6 mm of material around the head, the hole and the thread, or `wall`. Around an insert it is the wall its manufacturer specifies, from 1.3 mm at M2 to 4.5 mm at M8 |
 | `fastener:../floor` | 1.6 mm under the head, or `wall`, and the same below a hole that ends in the last part. Under a countersunk head it is measured at the edge of the hole, where the material is thinnest |
@@ -48,6 +48,29 @@ countersunk head, whose `length` includes the head. `place` moves the solids the
 - The check does not support washers. Measure from the face below the washer, and use a screw whose thread is long enough with it
 - The check measures the parts along straight lines from the axis of the screw, in 48 directions and at 12 heights of each zone. It can
   miss a slit that lies between them. It does not check the holding force of the screw, or whether the screw can reach its hole
+
+### Wood and wall anchors
+
+Suppose a 12 mm M3 socket head screw sits on a 4 mm plate with a 3.4 mm clearance hole.
+With the screw measured from the underside of the head at `seat`, 8 mm of thread reach the panel.
+
+For a 20 mm wooden panel, model a pilot hole in `panel`. In this example a 2.5 mm hole 12 mm
+deep clears the modeled core and leaves wood for the thread. Use
+`check_fastener(s, at: seat, into: -Z, under: plate, last: panel, medium: .Wood)?`.
+The default minimum engagement is **twice the nominal diameter**, or 6 mm here.
+Use `thread:` to set another minimum. Choose the actual pilot and engagement for the screw and wood species.
+
+For a wall anchor, model the wall as a reference part with a plain 6 mm bore 12 mm deep. Use
+`check_fastener(s, at: seat, into: -Z, under: plate, last: wall, medium: .Anchor(hole: 6mm, depth: 8mm))?`.
+Both dimensions must be positive and the bore must be at least as wide as the screw.
+FerusCAD checks the bore diameter from the entry face through the full 8 mm of embedment.
+The screw thread must reach into the anchor over that same length by default.
+A `thread:` override changes only the required overlap. A through hole needs no floor below it.
+For a hollow wall, count only the supported bore depth in the panel. The check does not model expansion behind it.
+
+Both examples check head seating and flushness, clearance through the plate and any `through` parts,
+wall and floor thickness, tip room and tool access. Anchor pull-out strength depends on the anchor
+rating and substrate, such as drywall, masonry or a stud. Check the manufacturer's load and installation limits separately.
 
 ### Tool access and room for a screwdriver
 
@@ -59,7 +82,7 @@ blocking part. The order supplies every obstacle. A driven step rejects `without
 
 For a tapped hole use `insert_step_threaded` with the same arguments. Include
 `drive.thread_fit()?` in `fits` for the overlap of the thread crests. Only the
-threaded length may engage the last part. For a nut or insert use
+threaded length may engage the last part. For a nut, insert or anchor use
 `insert_step_driven`. Add `drive.with_handle(bar, turn: -90deg)?` to check a
 handle in screw coordinates through approach, signed swing and withdrawal.
 Positive angles turn counterclockwise looking down on the head.

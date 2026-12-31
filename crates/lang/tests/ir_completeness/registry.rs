@@ -218,7 +218,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1149, 30));
+    assert_eq!(counts, (1151, 30));
     assert_eq!(verified.len(), 21);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
@@ -1070,10 +1070,12 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "HoleFit.Coarse",
             "HoleFit.Fine",
             "HoleFit.Medium",
+            "Medium.Anchor(hole: Length, depth: Length)",
             "Medium.HeatSetInsert(insert: HeatSetInsert, grip: Length)",
             "Medium.Metal",
             "Medium.Nut(nut: HexNut, grip: Length)",
             "Medium.Plastic",
+            "Medium.Wood",
             "MetricSize.M10",
             "MetricSize.M2",
             "MetricSize.M2_5",

@@ -1,6 +1,6 @@
 //! Preserve the installation, editable handle and service order as one check.
 use super::{AssemblyOrder, Check, Draft, Formula, PartFit, PlacedCheck, direction, lower};
-use crate::{DriveTool, FastenerInstall, FastenerKind, Medium, MetricSize};
+use crate::{DriveTool, FastenerInstall, FastenerKind, Medium, MetricSize, Part};
 use feruscad_files::parametric::{
     AssemblyCheck, DriverInstall, Engagement, Insertion, PlannedDriver, PlannedHandle,
     PlannedInsertStep, PlannedProcedure, PlannedScrew, ProcedureStep, ScrewHold, ScrewKind,
@@ -101,6 +101,17 @@ impl Draft {
         Ok(AssemblyCheck::Procedure(Box::new(procedure)).into())
     }
 
+    pub(super) fn fastener(&self, install: &FastenerInstall, parts: &[Part]) -> PlacedCheck {
+        let mut plan = self.install(install)?.standalone();
+        // The named parts include both the stack and explicit exclusions.
+        for part in parts {
+            if !install.names().any(|name| name == part.name()) {
+                plan.around.push(self.placed(part.name())?);
+            }
+        }
+        Ok(AssemblyCheck::Fastener(Box::new(plan)).into())
+    }
+
     fn install(&self, install: &FastenerInstall) -> Result<DriverInstall, &'static str> {
         let screw = install.fastener();
         let (at, into, medium, rules) = install.specification();
@@ -137,6 +148,11 @@ impl Draft {
             engagement: Engagement::Clear(match medium {
                 Medium::Plastic => ScrewHold::Plastic,
                 Medium::Metal => ScrewHold::Metal,
+                Medium::Wood => ScrewHold::Wood,
+                Medium::Anchor { hole, depth } => ScrewHold::Anchor {
+                    hole: Formula::fixed(*hole),
+                    depth: Formula::fixed(*depth),
+                },
                 Medium::HeatSetInsert { grip, .. } => ScrewHold::Insert {
                     grip: Formula::fixed(*grip),
                 },

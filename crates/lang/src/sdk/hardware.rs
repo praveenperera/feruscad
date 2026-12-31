@@ -61,6 +61,11 @@ impl Describe for Medium {
         match self {
             Self::Plastic => "Plastic".into(),
             Self::Metal => "Metal".into(),
+            Self::Wood => "Wood".into(),
+            Self::Anchor { hole, depth } => {
+                let (hole, depth) = (Quantity::from(*hole), Quantity::from(*depth));
+                format!("Anchor(hole: {hole}, depth: {depth})")
+            }
             Self::HeatSetInsert { insert, grip } => {
                 let grip = Quantity::from(*grip);
                 format!("HeatSetInsert({}, grip: {grip})", insert.describe())
@@ -572,6 +577,18 @@ fn checks(all: &mut Registry) {
     });
     all.case::<Medium, _, _>("Metal", "a tapped hole in metal", [], || Medium::Metal);
     all.case::<Medium, _, _>(
+        "Wood",
+        "a pilot hole in wood, with two nominal screw diameters of engagement by default",
+        [],
+        || Medium::Wood,
+    );
+    all.case::<Medium, _, _>(
+        "Anchor",
+        "a wall anchor at the entry face of the last part. Give the plain bore diameter and embedment depth. Pull-out strength depends on the anchor rating and substrate",
+        ["!hole", "!depth"],
+        |hole: Length, depth: Length| Medium::Anchor { hole, depth },
+    );
+    all.case::<Medium, _, _>(
         "HeatSetInsert",
         "an insert in the last part. `grip` is the way from where the screw is measured to the top of the insert",
         ["insert", "!grip"],
@@ -585,7 +602,7 @@ fn checks(all: &mut Registry) {
     );
     all.function(
         "check_fastener",
-        "a requirement that a screw sits right: its head rests and lies flush, it clamps, enough of its thread holds, its tip has room, the material around and below it is thick enough, and no part blocks its tool. `at` is where the screw is measured from, see `seat_below`, and `into` the way that it goes. `under` is the part below the head, `last` the one with the thread, which may be the same, and `through` those between. `without` names parts that are not there yet, or the screw itself if the design has it. `thread` is the least length that holds, 1.5 diameters in plastic, 1 in metal and all of an insert or a nut. `wall` is 1.6mm, or what the maker of an insert asks for around it, `tip_room` a pitch, and `access` 40mm if they are not named",
+        "a requirement that a screw sits right: its head rests and lies flush, it clamps, enough of its thread holds, its tip has room, the material around and below it is thick enough, and no part blocks its tool. `at` is where the screw is measured from, see `seat_below`, and `into` the way that it goes. `under` is the part below the head, `last` the part holding the thread or anchor, which may be the same, and `through` those between. `without` names parts that are not there yet, or the screw itself if the design has it. `thread` is the least length that holds, 1.5 diameters in plastic, 1 in metal, 2 in wood and the full depth of an insert, nut or wall anchor. For an anchor this checks thread reach in the specified bore. Pull-out strength depends on the anchor rating and substrate. `wall` is 1.6mm, or what the maker of an insert asks for around it, `tip_room` a pitch, and `access` 40mm if they are not named",
         [
             "screw",
             "!at",

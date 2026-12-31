@@ -4,8 +4,8 @@ use feruscad::{
     BallBearing, Basis, Design, Direction, DriveTool, Exceptions, Fastener, FastenerInstall,
     FastenerKind, FastenerRules, FaultCode, HeatSetInsert, HexNut, HoleFit, HoleOptions, Length,
     Limits, Medium, MetricSize, Move, NemaFrame, NemaMotor, Part, Point3, Printer, Report,
-    Requirement, Solid, SpringInstall, StandardSpring, Subject, ThreadOptions, ThreadSize, Verdict,
-    Washer, degrees, mm, thread_flank_clearance,
+    Requirement, Solid, SpringInstall, StandardSpring, Status, Subject, ThreadOptions, ThreadSize,
+    Verdict, Washer, degrees, mm, thread_flank_clearance,
 };
 use feruscad_kernel::Interference;
 
@@ -1150,6 +1150,102 @@ fn fixed(screw: Fastener, seat: f64, solids: &[&Solid], medium: Medium) -> Repor
     .through(&between)
     .unwrap();
     report(&parts, vec![install.into()])
+}
+
+#[test]
+fn wood_needs_two_diameters_of_thread_in_the_pilot_hole() {
+    let lid = bored(&slab(24.0, 0.0, 4.0), 3.4, -1.0, 5.0);
+    let panel = bored(&slab(24.0, -20.0, 0.0), 2.5, -12.0, 1.0);
+    let mount = |length| {
+        let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(length)).unwrap();
+        fixed(screw, 4.0, &[&lid, &panel], Medium::Wood)
+    };
+    assert_holds(&mount(10.0));
+    let short = mount(9.0);
+    assert_fails(&short, &["thread"]);
+    assert_measured(&short, "/thread", 5.0, 0.03);
+}
+
+#[test]
+fn an_anchor_needs_a_matching_plain_bore_and_enough_threaded_reach() {
+    let lid = part("lid", &bored(&slab(24.0, 0.0, 4.0), 3.4, -1.0, 5.0));
+    let wall = |thickness: f64| {
+        let solid = bored(&slab(24.0, -thickness, 0.0), 4.2, -20.0, 1.0);
+        Part::reference("wall", &solid).unwrap()
+    };
+    let install = |wall: &Part, length, hole, depth| {
+        let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(length)).unwrap();
+        FastenerInstall::new(
+            screw,
+            at(0.0, 0.0, 4.0),
+            -Direction::Z,
+            &lid,
+            wall,
+            Medium::Anchor {
+                hole: mm(hole),
+                depth: mm(depth),
+            },
+        )
+    };
+    let thin = wall(1.0);
+    let mount = install(&thin, 12.0, 4.2, 1.0).unwrap();
+    assert_holds(&report(&[lid.clone(), thin], vec![mount.into()]));
+    let base = wall(12.0);
+    for (hole, depth) in [(0.0, 8.0), (2.9, 8.0), (4.2, 0.0), (4.2, -1.0)] {
+        assert!(install(&base, 12.0, hole, depth).is_err());
+    }
+    let parts = [lid.clone(), base.clone()];
+    for (length, hole) in [(11.0, 4.2), (12.0, 4.0), (12.0, 4.5)] {
+        let mount = install(&base, length, hole, 8.0).unwrap();
+        assert_fails(&report(&parts, vec![mount.into()]), &["thread"]);
+    }
+    // A shallow substrate still fails when the screw has plenty of reach.
+    let shallow = wall(6.0);
+    let mount = install(&shallow, 12.0, 4.2, 8.0).unwrap();
+    let found = report(&[lid.clone(), shallow], vec![mount.into()]);
+    assert_fails(&found, &["thread"]);
+    let mount = install(&base, 11.0, 4.2, 8.0)
+        .unwrap()
+        .with_rules(FastenerRules {
+            engagement: Some(mm(7.0)),
+            ..FastenerRules::default()
+        })
+        .unwrap();
+    assert_holds(&report(&parts, vec![mount.into()]));
+}
+
+#[test]
+fn standalone_fasteners_keep_tool_obstacles_and_exclusions_on_replay() {
+    let lid = part("lid", &bored(&slab(24.0, 0.0, 4.0), 3.4, -1.0, 5.0));
+    let cover = part("cover", &slab(24.0, 12.0, 15.0));
+    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(12.0)).unwrap();
+    let anchor = Medium::Anchor {
+        hole: mm(6.0),
+        depth: mm(8.0),
+    };
+    for (medium, bore) in [(Medium::Wood, 2.5), (anchor, 6.0)] {
+        let solid = bored(&slab(24.0, -20.0, 0.0), bore, -12.0, 1.0);
+        let base = Part::reference("base", &solid).unwrap();
+        let parts = vec![lid.clone(), base.clone(), cover.clone()];
+        let seat = at(0.0, 0.0, 4.0);
+        let mount = FastenerInstall::new(screw, seat, -Direction::Z, &lid, &base, medium).unwrap();
+        let clear = mount.clone().without(&[&cover]).unwrap();
+        for (install, pass) in [(mount, false), (clear, true)] {
+            let rules = vec![Requirement::from(install)];
+            let found = report(&parts, rules.clone());
+            if pass {
+                assert_holds(&found);
+            } else {
+                assert_fails(&found, &["tool-access"]);
+            }
+            let printer = Printer::unmeasured();
+            let design = Design::new(&printer, parts.clone(), vec![], rules).unwrap();
+            let model = design.to_parametric().unwrap().into_complete().unwrap();
+            let built = model.rebuild().unwrap();
+            let (_, status) = built.model().requirements().next().unwrap();
+            assert_eq!(matches!(status, Status::Measured), pass, "{status:?}");
+        }
+    }
 }
 
 #[test]

@@ -172,8 +172,11 @@ enum ThreadText {
 enum HoldText {
     ThreadedPlastic,
     ThreadedMetal,
+    ThreadedWood,
     Plastic,
     Metal,
+    Wood,
+    Anchor { hole: FormulaText, depth: FormulaText },
     Insert { grip: FormulaText },
     Nut { grip: FormulaText },
 }
@@ -619,6 +622,11 @@ impl InstallText {
             hold: match hold {
                 ScrewHold::Plastic => HoldText::Plastic,
                 ScrewHold::Metal => HoldText::Metal,
+                ScrewHold::Wood => HoldText::Wood,
+                ScrewHold::Anchor { hole, depth } => HoldText::Anchor {
+                    hole: FormulaText::of(hole)?,
+                    depth: FormulaText::of(depth)?,
+                },
                 ScrewHold::Insert { grip } => HoldText::Insert {
                     grip: FormulaText::of(grip)?,
                 },
@@ -635,6 +643,7 @@ impl InstallText {
         text.around = None;
         match install.engagement {
             Engagement::Plastic => text.hold = HoldText::ThreadedPlastic,
+            Engagement::Wood => text.hold = HoldText::ThreadedWood,
             Engagement::Metal => text.hold = HoldText::ThreadedMetal,
             Engagement::Clear(_) => {}
         }
@@ -691,9 +700,15 @@ impl InstallText {
             stack: keys(self.stack),
             engagement: match self.hold {
                 HoldText::ThreadedPlastic => Engagement::Plastic,
+                HoldText::ThreadedWood => Engagement::Wood,
                 HoldText::ThreadedMetal => Engagement::Metal,
                 HoldText::Plastic => Engagement::Clear(ScrewHold::Plastic),
                 HoldText::Metal => Engagement::Clear(ScrewHold::Metal),
+                HoldText::Wood => Engagement::Clear(ScrewHold::Wood),
+                HoldText::Anchor { hole, depth } => Engagement::Clear(ScrewHold::Anchor {
+                    hole: hole.formula()?,
+                    depth: depth.formula()?,
+                }),
                 HoldText::Insert { grip } => Engagement::Clear(ScrewHold::Insert {
                     grip: grip.formula()?,
                 }),

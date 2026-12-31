@@ -71,13 +71,15 @@ pub struct DriverInstall {
     pub rules: ScrewRules,
 }
 
-/// Only a direct thread in plastic or metal can allow overlap.
+/// Only a direct thread in plastic, metal or wood can allow overlap.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Engagement {
     /// No overlap allowance.
     Clear(ScrewHold),
     /// Direct fit in plastic.
     Plastic,
+    /// Direct fit in wood.
+    Wood,
     /// Direct fit in metal.
     Metal,
 }
@@ -87,6 +89,7 @@ impl Engagement {
     pub fn engage(&mut self) -> Result<(), &'static str> {
         *self = match self {
             Self::Clear(ScrewHold::Plastic) | Self::Plastic => Self::Plastic,
+            Self::Clear(ScrewHold::Wood) | Self::Wood => Self::Wood,
             Self::Clear(ScrewHold::Metal) | Self::Metal => Self::Metal,
             _ => return Err("the stack has no direct thread fit"),
         };
@@ -112,6 +115,7 @@ impl DriverInstall {
             hold: match &self.engagement {
                 Engagement::Clear(hold) => hold.clone(),
                 Engagement::Plastic => ScrewHold::Plastic,
+                Engagement::Wood => ScrewHold::Wood,
                 Engagement::Metal => ScrewHold::Metal,
             },
         }
