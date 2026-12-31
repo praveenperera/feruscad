@@ -395,8 +395,9 @@ impl<'a> Look<'a> {
             };
             let reach = anchor.map_or(far, |radius| far.max(radius + 1.));
             let lines = Lines::new(&solid, frame, [tip.min(-past) - 1., high], reach);
+            // Sample beyond a small chamfer as well, so it does not lower the entry face.
             let layers = if let Some(radius) = anchor {
-                lines.layers_at(std::iter::once(radius + SKIN))
+                lines.layers_at([radius + SKIN, radius + INSET].into_iter())
             } else if row < own.stack.len() {
                 lines.layers(near_of(radius, screw.pitch), far)
             } else {
@@ -447,11 +448,6 @@ impl<'a> Look<'a> {
     /// How far off the axis the wall of a recess may start. Beyond it is something beside the head
     fn recess_reach(&self) -> f64 {
         self.screw.recess() / 2. + self.head
-    }
-
-    /// The radius of the core of the screw
-    fn core(&self) -> f64 {
-        self.radius - CORE * self.screw.pitch
     }
 
     /// The narrowest place around the axis between two heights, over all parts that are there
@@ -671,6 +667,15 @@ impl<'a> Look<'a> {
         }
     }
 
+    /// Wood can compress around a narrower pilot than a machine thread allows.
+    fn pilot_floor(&self) -> f64 {
+        if matches!(self.screw.hold, Hold::Wood) {
+            0.60 * self.radius
+        } else {
+            self.radius - CORE * self.screw.pitch
+        }
+    }
+
     /// The thread that a hole in the last part has or gets
     fn cut_thread_holds(&self, diameters: f64) -> Verdict {
         let part = self.last();
@@ -678,16 +683,29 @@ impl<'a> Look<'a> {
         let least = self.screw.least_thread.unwrap_or(usual);
         let [low, high] = self.threaded();
         let floor = self.end_of_hole().map_or(low, |(end, ..)| end.max(low));
-        // the core of the screw has to go in before its thread can hold
+        let pilot = self.pilot_floor();
+        let wood = matches!(self.screw.hold, Hold::Wood);
         if let Some(narrow) = part.lines.narrowest(&part.layers_in(floor, high))
-            && narrow < self.core() - GAP_WITHIN
+            && narrow < pilot - GAP_WITHIN
         {
-            return at_least(2. * narrow, 2. * self.core(), || {
-                format!("the hole for the core of the thread in {}", part.name)
+            return at_least(2. * narrow, 2. * pilot, || {
+                if wood {
+                    format!(
+                        "the wood pilot hole in {} (aim for 65–75% of the nominal screw diameter)",
+                        part.name
+                    )
+                } else {
+                    format!("the hole for the core of the thread in {}", part.name)
+                }
             });
         }
-        // a little inside of the crests, where a hole for this thread has material
-        let radius = self.radius - 0.2 * self.screw.pitch;
+        // Count wood only where the pilot is at most nominal minus one pitch.
+        // For machine threads, probe just inside the crests.
+        let radius = if wood {
+            self.radius - 0.5 * self.screw.pitch + GAP_WITHIN
+        } else {
+            self.radius - 0.2 * self.screw.pitch
+        };
         let mut whole = 0.;
         for way in ways(AROUND) {
             let mut held: Vec<Stretch> = Vec::new();
@@ -704,7 +722,14 @@ impl<'a> Look<'a> {
             whole += held.iter().map(|own| own.length()).sum::<f64>();
         }
         at_least(whole / AROUND as f64, least, || {
-            format!("the thread that holds in {}", part.name)
+            if wood {
+                format!(
+                    "the thread that holds in {} (use a wood pilot hole about 65–75% of the nominal screw diameter and check the screw reach)",
+                    part.name
+                )
+            } else {
+                format!("the thread that holds in {}", part.name)
+            }
         })
     }
 
@@ -717,7 +742,7 @@ impl<'a> Look<'a> {
 
     fn anchor_zone(&self, depth: f64) -> Result<Stretch, String> {
         let entry = self.last().layers.last().ok_or("no entry for the anchor")?;
-        let to = entry.to.min(self.neck);
+        let to = entry.to;
         Ok(Stretch {
             from: to - depth,
             to,
@@ -729,8 +754,8 @@ impl<'a> Look<'a> {
         let zone = self.anchor_zone(depth)?;
         let radius = hole / 2.;
         let inset = GAP_WITHIN.min(zone.length() / 4.);
-        let ends = [zone.from + inset, zone.to - inset];
-        for height in zone.heights().chain(ends) {
+        // Leave room for a broken or curved entry edge, but check the full depth.
+        for height in zone.heights().chain([zone.from + inset]) {
             for way in ways(AROUND) {
                 let wall = part.lines.wall(way, height);
                 if wall.is_none_or(|own| (own.from - radius).abs() > GAP_WITHIN) {
@@ -744,7 +769,19 @@ impl<'a> Look<'a> {
             }
         }
         let least = self.screw.least_thread.unwrap_or(depth);
-        let reach = self.overlap([zone.from, zone.to]);
+        let overlap = self.overlap([zone.from, zone.to]);
+        // For full embedment measure from the entry face even when the cone
+        // extends into the bore. An explicit engagement counts only thread.
+        let reach = if self.screw.least_thread.is_none()
+            && self.screw.is_cone
+            && zone.to > self.neck
+            && overlap > 0.0
+            && self.threaded()[1] >= self.neck - GAP_WITHIN
+        {
+            zone.to - self.tip.max(zone.from)
+        } else {
+            overlap
+        };
         if reach <= 0. {
             return Err(format!("no thread reaches the anchor in {}", part.name));
         }
@@ -870,10 +907,11 @@ impl<'a> Look<'a> {
 
     /// The highest material beside the axis below the head, including beyond the required tip room
     fn jam(&self) -> Option<(f64, &'a Key)> {
-        // a tip is sloped, so it is a little thinner than the core
+        // A sloped tip needs less room than the full pilot.
         let mut found: Option<(f64, &Key)> = None;
+        let pilot = self.pilot_floor();
         for part in &self.parts {
-            for radius in [0.4 * self.core(), 0.8 * self.core()] {
+            for radius in [0.4 * pilot, 0.8 * pilot] {
                 for way in ways(AROUND / 4) {
                     let all = part.lines.upright(way * radius);
                     let own = all

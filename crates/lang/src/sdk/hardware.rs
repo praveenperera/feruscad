@@ -578,7 +578,7 @@ fn checks(all: &mut Registry) {
     all.case::<Medium, _, _>("Metal", "a tapped hole in metal", [], || Medium::Metal);
     all.case::<Medium, _, _>(
         "Wood",
-        "a pilot hole in wood, with two nominal screw diameters of engagement by default",
+        "a wood pilot hole from 60% of the nominal screw diameter up to the nominal diameter minus one pitch, with twice the nominal diameter of engagement by default",
         [],
         || Medium::Wood,
     );

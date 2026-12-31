@@ -418,8 +418,9 @@ impl<'a> Look<'a> {
             };
             let reach = anchor.map_or(far, |radius| far.max(radius + 1.0));
             let lines = Lines::new(&solid, frame, [tip.min(-past) - 1.0, high], reach);
+            // Sample beyond a small chamfer as well, so it does not lower the entry face.
             let layers = if let Some(radius) = anchor {
-                layers_at(&lines, std::iter::once(radius + SKIN))
+                layers_at(&lines, [radius + SKIN, radius + INSET].into_iter())
             } else if install.stack.contains(part.name()) {
                 layers_of(&lines, near_of(thread, pitch), far)
             } else {
@@ -799,6 +800,15 @@ impl<'a> Look<'a> {
         }
     }
 
+    /// Wood can compress around a narrower pilot than a machine thread allows.
+    fn pilot_floor(&self) -> f64 {
+        if matches!(self.install.medium, Medium::Wood) {
+            0.60 * self.screw
+        } else {
+            self.screw - CORE * self.pitch
+        }
+    }
+
     /// The thread that a hole in the last part has or gets
     fn cut_thread(&self, times: f64, what: &str) -> Found {
         let part = self.last();
@@ -809,20 +819,32 @@ impl<'a> Look<'a> {
             .map_or(times * 2.0 * self.screw, Length::in_mm);
         let [low, high] = self.threaded();
         let floor = self.end_of_hole().map_or(low, |(end, ..)| end.max(low));
-        // the core of the screw has to go in before its thread can hold
-        let core = self.screw - CORE * self.pitch;
+        let pilot = self.pilot_floor();
+        let wood = matches!(self.install.medium, Medium::Wood);
         if let Some((narrow, at)) = narrowest_of(&part.lines, &part.layers_in(floor, high))
-            && narrow < core - GAP_WITHIN
+            && narrow < pilot - GAP_WITHIN
         {
-            let text = format!(
-                "is the narrowest place of the hole {what} in {}, which the core of the screw does not get through. Make it a hole of {}",
-                part.name,
-                self.install.fastener.size().thread_hole()
-            );
-            return Found::least(2.0 * narrow, 2.0 * core, text).at(at);
+            let text = if wood {
+                format!(
+                    "is too narrow in {}. Use a wood pilot hole about 65–75% of the nominal screw diameter",
+                    part.name
+                )
+            } else {
+                format!(
+                    "is the narrowest place of the hole {what} in {}, which the core of the screw does not get through. Make it a hole of {}",
+                    part.name,
+                    self.install.fastener.size().thread_hole()
+                )
+            };
+            return Found::least(2.0 * narrow, 2.0 * pilot, text).at(at);
         }
-        // a little inside of the crests, where a hole for this thread has material
-        let radius = self.screw - 0.2 * self.pitch;
+        // Count wood only where the pilot is at most nominal minus one pitch.
+        // For machine threads, probe just inside the crests.
+        let radius = if wood {
+            self.screw - 0.5 * self.pitch + GAP_WITHIN
+        } else {
+            self.screw - 0.2 * self.pitch
+        };
         let mut whole = 0.0;
         for way in ways(AROUND) {
             let mut held: Vec<Stretch> = Vec::new();
@@ -841,6 +863,11 @@ impl<'a> Look<'a> {
         let engaged = whole / AROUND as f64;
         let text = if engaged >= least - GAP_WITHIN {
             format!("of thread hold {what} in {}", part.name)
+        } else if wood {
+            format!(
+                "of thread hold in {}. Use a wood pilot hole about 65–75% of the nominal screw diameter and check the screw reach",
+                part.name
+            )
         } else {
             format!(
                 "of thread hold {what} in {}. Take a longer screw or a deeper hole of {}",
@@ -860,7 +887,7 @@ impl<'a> Look<'a> {
 
     fn anchor_zone(&self, depth: Length) -> Option<Stretch> {
         let entry = self.last().layers.last()?;
-        let to = entry.to.min(self.neck);
+        let to = entry.to;
         Some(Stretch {
             from: to - depth.in_mm(),
             to,
@@ -881,8 +908,8 @@ impl<'a> Look<'a> {
         };
         let radius = hole.in_mm() / 2.0;
         let inset = GAP_WITHIN.min(zone.length() / 4.0);
-        let ends = [zone.from + inset, zone.to - inset];
-        for height in heights(zone).chain(ends) {
+        // Leave room for a broken or curved entry edge, but check the full depth.
+        for height in heights(zone).chain([zone.from + inset]) {
             for way in ways(AROUND) {
                 let wall = wall_of(&part.lines, way, height);
                 if wall.is_none_or(|own| (own.from - radius).abs() > GAP_WITHIN) {
@@ -895,7 +922,19 @@ impl<'a> Look<'a> {
             "of screw thread reach into the anchor in {}. Pull-out strength depends on the anchor rating and substrate",
             part.name
         );
-        let reach = self.overlap([zone.from, zone.to]);
+        let overlap = self.overlap([zone.from, zone.to]);
+        // For full embedment measure from the entry face even when the cone
+        // extends into the bore. An explicit engagement counts only thread.
+        let reach = if self.install.rules.engagement.is_none()
+            && self.is_cone
+            && zone.to > self.neck
+            && overlap > 0.0
+            && self.threaded()[1] >= self.neck - GAP_WITHIN
+        {
+            zone.to - self.tip.max(zone.from)
+        } else {
+            overlap
+        };
         let mut found = Found::least(reach, least.in_mm(), text);
         // Even a requested overlap smaller than the sampling tolerance needs thread.
         found.is_right &= reach > 0.0;
@@ -1061,11 +1100,11 @@ impl<'a> Look<'a> {
 
     /// The highest material beside the axis below the head, including beyond the required tip room
     fn jam(&self) -> Option<(f64, V3, &'a Name)> {
-        // a tip is sloped, so it is a little thinner than the core
-        let core = self.screw - CORE * self.pitch;
+        // A sloped tip needs less room than the full pilot.
+        let pilot = self.pilot_floor();
         let mut found: Option<(f64, V3, &Name)> = None;
         for part in &self.parts {
-            for radius in [0.4 * core, 0.8 * core] {
+            for radius in [0.4 * pilot, 0.8 * pilot] {
                 for way in ways(AROUND / 4) {
                     let all = part.lines.upright(way * radius);
                     let own = all
