@@ -52,14 +52,15 @@ impl<'a> Scope<'a> {
     }
 
     /// The group of the one body that a step changes or goes through
-    fn body(&self, reader: &mut Reader<'_>, body: BodyId) -> Result<()> {
+    pub(super) fn body(&self, reader: &mut Reader<'_>, body: BodyId) -> Result<u64> {
         ensure!(reader.u32()? == 1, "a step changes one body");
+        let group = link(reader)?;
         let made_by = self.items.makers.get(&body).copied();
         ensure!(
-            Some(grouped_body(self.segment, link(reader)?)?) == made_by,
+            Some(grouped_body(self.segment, group)?) == made_by,
             "a step changes another body"
         );
-        Ok(())
+        Ok(group)
     }
 
     /// The loop of a sketch whose region a step uses, and the body that it changes
@@ -195,7 +196,8 @@ impl<'a> Scope<'a> {
         );
         self.body(&mut values, body)?;
         zeros(&mut values, 20)?;
-        self.body(&mut values, body)
+        self.body(&mut values, body)?;
+        Ok(())
     }
 
     fn hole_point(&self, id: u64, wanted: [f64; 3], named: [u64; 2]) -> Result<()> {

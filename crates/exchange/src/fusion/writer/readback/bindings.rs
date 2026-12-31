@@ -266,9 +266,28 @@ impl<'a> Scope<'a> {
         Ok(reader)
     }
 
-    fn motion(&self, by: Placement) -> Result<()> {
-        let record = self.record(at(self.feature, 14)?, item::TRANSFORM.guid())?;
-        let mut values = Reader::at(&record.body, 37);
+    /// The group selected by the Move can disagree with the bodies in its dependency list.
+    fn motion(&self, body: BodyId, by: Placement) -> Result<()> {
+        let mut inputs = Reader::at(&self.feature.body, 9);
+        ensure!(
+            inputs.u8()? == 1 && inputs.u32()? == 0,
+            "unexpected Move options"
+        );
+        let record = self.record(link(&mut inputs)?, item::TRANSFORM.guid())?;
+        let group = self.segment.get(self.body(&mut inputs, body)?)?;
+        let mut members = Reader::at(&group.body, 9);
+        ensure!(
+            members.u8()? == 0 && members.u32()? == 1,
+            "a Move needs one body in its group"
+        );
+        self.record(link(&mut members)?, item::BODY.guid())?;
+
+        const FREE_MOTION: u32 = 5;
+        let mut values = Reader::at(&record.body, 32);
+        ensure!(
+            values.u32()? == FREE_MOTION && values.u8()? == 0,
+            "expected a free motion"
+        );
         let [x, y, z, origin] = by.map().columns();
         let along = |v: V3| [v.x, v.y, v.z];
         let [x, y, z, origin] = [x, y, z, origin * 0.1].map(along);
@@ -280,6 +299,21 @@ impl<'a> Scope<'a> {
                 );
             }
         }
+        for expected in [0., 0., 0., 1.] {
+            ensure!(values.f64()? == expected, "non-affine motion matrix");
+        }
+        // Both the transform and the common item footer name the owning scope.
+        ensure!(
+            values.take(7)? == [0, 0, 1, 0, 0, 0, 0],
+            "unexpected transform options"
+        );
+        let owner = link(&mut values)?;
+        let footer = record.paired.and_then(|end| end.checked_sub(11));
+        let footer = footer.ok_or_eyre("missing transform footer")?;
+        ensure!(
+            owner == self.feature.id && at(record, footer)? == owner,
+            "the transform belongs to another Move"
+        );
         Ok(())
     }
 
@@ -448,7 +482,7 @@ impl<'a> Scope<'a> {
                 rest.take(1 + 4 + 36)?;
                 self.region(&mut rest, sketch, body)
             }
-            Step::Move { by, .. } => self.motion(by),
+            Step::Move { body, by } => self.motion(body, by),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
             Step::Hole {
                 body,

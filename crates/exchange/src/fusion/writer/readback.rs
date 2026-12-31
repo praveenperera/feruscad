@@ -97,8 +97,13 @@ enum ReadStep {
     Fillet(Vec<Option<[[f64; 3]; 2]>>),
     /// A chamfer with its edges like those of a fillet
     Chamfer(Vec<Option<[[f64; 3]; 2]>>),
-    /// A motion of bodies with the rows of its matrix in mm, if the library could compose one
-    Move(Option<[[f64; 4]; 3]>),
+    /// A motion of a single body
+    Move {
+        /// The selected body, before the motion
+        body: DecodedBody,
+        /// The rows of its matrix in mm
+        rows: [[f64; 4]; 3],
+    },
     /// A combination of two bodies
     Combine {
         /// What happens to the material of both
@@ -247,8 +252,18 @@ impl ReadStep {
                 Self::Chamfer(edges.map(traced).collect())
             }
             FeatureOperation::TransformBodies(motion) => {
-                let resolved = motion.transformation.resolved;
-                Self::Move(resolved.map(|matrix| matrix.affine_rows()))
+                // A rule with a single seed can still select several bodies.
+                if !matches!(&motion.bodies.picks, Picks::Named(_)) {
+                    return Self::Other;
+                }
+                let body = only_body(&motion.bodies.picks);
+                match (body, motion.transformation.resolved) {
+                    (Some(body), Some(matrix)) => Self::Move {
+                        body,
+                        rows: matrix.affine_rows(),
+                    },
+                    _ => Self::Other,
+                }
             }
             FeatureOperation::Combine(combine) => {
                 let target = combine
@@ -775,29 +790,41 @@ fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<Decoded
     Ok(first)
 }
 
-/// Each body that a combination uses has to come from the step that made it
-fn check_combined_bodies(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<()> {
+/// Moves and combinations keep the identity of a body through changes to its shape.
+fn check_body_inputs(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<()> {
     let first = first_steps(ir, steps)?;
     let mut makers = BTreeMap::new();
     for (step, (id, read)) in recipe.steps().zip(steps) {
         if let Some(body) = step.made() {
             makers.insert(body, *id);
         }
-        let (
-            Step::Combine { body, tool, .. },
-            ReadStep::Combine {
-                target, tool: used, ..
-            },
-        ) = (step, read)
-        else {
-            continue;
-        };
-        for (role, own, found) in [("target", body, target), ("tool", tool, used)] {
+        let check = |role: &str, own: &BodyId, found: &DecodedBody| -> Result<()> {
             let (wanted, maker) = (makers.get(own).copied(), first.get(found));
             ensure!(
                 wanted.is_some() && wanted == maker,
-                "decoded {role} of a combination changed: {maker:?} made it and not {wanted:?}"
+                "decoded {role} changed: {maker:?} made it and not {wanted:?}"
             );
+            Ok(())
+        };
+        match (step, read) {
+            (Step::Move { body, .. }, ReadStep::Move { body: moved, .. }) => {
+                check("body of a Move", body, moved)?;
+                // A copy introduces a new identity even if its input and matrix agree.
+                ensure!(
+                    !first.values().any(|maker| maker == *id),
+                    "decoded Move made a new body"
+                );
+            }
+            (
+                Step::Combine { body, tool, .. },
+                ReadStep::Combine {
+                    target, tool: used, ..
+                },
+            ) => {
+                check("target of a combination", body, target)?;
+                check("tool of a combination", tool, used)?;
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -828,7 +855,7 @@ pub(super) fn features(
         }
         before = Some(*id);
     }
-    check_combined_bodies(recipe, ir, &steps)?;
+    check_body_inputs(recipe, ir, &steps)?;
     let rules: usize = recipe
         .steps()
         .map(|step| match step {
@@ -974,7 +1001,7 @@ fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> R
                 && (many - count.value()).abs() < SPECK
                 && (angle - wanted).abs() < SPECK
         }
-        (Step::Move { by, .. }, ReadStep::Move(Some(rows))) => is_motion(*by, rows),
+        (Step::Move { by, .. }, ReadStep::Move { rows, .. }) => is_motion(*by, rows),
         (Step::Combine { op, .. }, ReadStep::Combine { op: found, .. }) => is_joining(*op, found),
         (
             Step::Hole { .. },

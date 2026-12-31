@@ -1,4 +1,4 @@
-//! Corrupt only the dimension bindings. Sizes, equations and the saved solid stay intact
+//! Corrupt feature inputs while keeping sizes, equations and saved solids intact
 
 use super::super::{
     build::states,
@@ -15,7 +15,7 @@ use cadmpeg_ir::design::{
 };
 use eyre::{OptionExt, Result};
 use feruscad_files::parametric::Boolean;
-use feruscad_kernel::Tolerance;
+use feruscad_kernel::{Affine, Placement, Tolerance, v3};
 use std::io::Cursor;
 
 #[derive(PartialEq)]
@@ -407,7 +407,100 @@ fn named(segment: &Segment, id: u64, at: usize) -> Result<u64> {
 }
 
 fn overwrite(segment: &mut Segment, id: u64, at: usize, bytes: &[u8]) -> Result<()> {
-    segment.get_mut(id)?.body[at..at + bytes.len()].copy_from_slice(bytes);
+    let end = at.checked_add(bytes.len()).ok_or_eyre("offset overflow")?;
+    let body = &mut segment.get_mut(id)?.body;
+    body.get_mut(at..end)
+        .ok_or_eyre("field outside the record")?
+        .copy_from_slice(bytes);
+    Ok(())
+}
+
+/// The same motion on each of two bodies already changed by earlier steps.
+fn moved() -> Result<(Recipe, Vec<u8>)> {
+    let mut recipe = drilled()?;
+    let by = Placement::new(Affine::turn_z(30.).then(Affine::shift(v3(12., -7., 3.))))?;
+    let bodies: Vec<_> = recipe.bodies().collect();
+    for body in bodies {
+        recipe.motion(body, by)?;
+    }
+    let shapes = states(&recipe, Tolerance::STANDARD)?;
+    let written = encode(&recipe, &shapes)?;
+    let saved = shapes.states().last().ok_or_eyre("no state")?;
+    super::archive(&written.bytes, saved, Some(&recipe))?;
+    Ok((recipe, written.bytes))
+}
+
+#[test]
+fn a_move_cannot_select_another_body_or_borrow_its_transform() -> Result<()> {
+    const TRANSFORM: usize = 14;
+    const COUNT: usize = TRANSFORM + 11;
+    const GROUP: usize = COUNT + 4;
+
+    let (recipe, bytes) = moved()?;
+    let package = Package::read(&bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    let moves = segment.all_of(item::MOVE.guid());
+    let [left, right] = moves.as_slice() else {
+        eyre::bail!("expected two Moves");
+    };
+    for (own, other) in [(left.id, right.id), (right.id, left.id)] {
+        let mut wrong = segment.clone();
+        let group = named(&segment, other, GROUP)?;
+        overwrite(&mut wrong, own, GROUP + 1, &group.to_le_bytes())?;
+        super::dependencies(&recipe, &wrong)?;
+        rejected(&recipe, &wrong, "a step changes another body");
+
+        let mut wrong = segment.clone();
+        let transform = named(&segment, other, TRANSFORM)?;
+        overwrite(&mut wrong, own, TRANSFORM + 1, &transform.to_le_bytes())?;
+        rejected(&recipe, &wrong, "the transform belongs to another Move");
+    }
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, left.id, COUNT, &2u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "a step changes one body");
+
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, left.id, 10, &1u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "unexpected Move options");
+
+    let group = named(&segment, left.id, GROUP)?;
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, group, 10, &2u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "a Move needs one body in its group");
+
+    let transform = named(&segment, left.id, TRANSFORM)?;
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, transform, 32, &0u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "expected a free motion");
+
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, transform, 37 + 12 * 8, &1f64.to_le_bytes())?;
+    rejected(&recipe, &wrong, "non-affine motion matrix");
+    Ok(())
+}
+
+#[test]
+fn a_decoded_move_cannot_select_another_body() -> Result<()> {
+    let (recipe, bytes) = moved()?;
+    let package = Package::read(&bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    let targets = super::timeline(&recipe, &segment)?;
+    let options = super::fusion::archive::Limits::default().options();
+    let read = F3dCodec.decode(&mut Cursor::new(&bytes), &options)?;
+    let mut ir = read.ir().clone();
+    let features = ir.design.features.iter_mut();
+    let mut moves = features.filter_map(|feature| match &mut feature.definition.operation {
+        FeatureOperation::TransformBodies(motion) => Some(motion),
+        _ => None,
+    });
+    let first = moves.next().ok_or_eyre("missing first Move")?;
+    let second = moves.next().ok_or_eyre("missing second Move")?;
+    first.bodies.picks = second.bodies.picks.clone();
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert!(
+        error.to_string().contains("decoded body of a Move changed"),
+        "{error:#}"
+    );
     Ok(())
 }
 
