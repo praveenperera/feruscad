@@ -3,6 +3,7 @@
 mod pages;
 mod words;
 
+use std::cmp::Reverse;
 use std::fmt::Write as _;
 
 use feruscad_lang::diagnostic::Code;
@@ -14,7 +15,7 @@ use crate::look::{explanation_fields, explanation_text};
 use crate::show::line;
 use crate::{Answer, End};
 use pages::{About, Pages, Section};
-use words::{Words, alike, name_of};
+use words::{Fit, Words, alike, name_of};
 
 /// A longer answer would cost its reader more than a second question
 const MOST: usize = 6000;
@@ -294,7 +295,10 @@ impl Guide {
         let mut matching: Vec<_> = all
             .filter(|own| !key.is_empty() && Words::key(own.title) == key)
             .collect();
-        matching.sort_by_key(|own| !Words::same_title(own.title, topic));
+        matching.sort_by_key(|own| {
+            let is_same = Words::same_title(own.title, topic);
+            (!is_same, Reverse(words_in_both(own.title, topic)))
+        });
         matching.into_iter()
     }
 
@@ -314,7 +318,7 @@ impl Guide {
                 found.push((count, section));
             }
         }
-        found.sort_by_key(|(count, own)| (own.about, std::cmp::Reverse(*count)));
+        found.sort_by_key(|(count, own)| (own.about, Reverse(*count)));
         found.into_iter().take(most).map(|(_, own)| own).collect()
     }
 
@@ -329,7 +333,8 @@ impl Guide {
         let Some(words) = Words::of(topic) else {
             return first;
         };
-        let fits = words.sections(&self.pages);
+        let mut fits = words.sections(&self.pages);
+        sort_by_focus(&mut fits, topic);
         let mut calls = words.calls(&self.calls);
         if first.is_none() && fits.is_empty() && calls.is_empty() {
             return None;
@@ -506,6 +511,29 @@ impl Told<'_> {
         }
         pieces.join("\n")
     }
+}
+
+/// Puts a section whose title is about the topic before one that shares a common word with it, such as "SolidWorks parts" for
+/// a question about parts
+fn sort_by_focus(fits: &mut [Fit], topic: &str) {
+    let asked = Words::key(topic);
+    let weighted = |own: &Fit| own.points * (1.0 + focus(own.section.title, &asked));
+    fits.sort_by(|a, b| weighted(b).total_cmp(&weighted(a)));
+}
+
+/// The share of words that a title and a question have in common, from 0 to 1 for the same words
+fn focus(title: &str, asked: &[String]) -> f64 {
+    let title = Words::key(title);
+    let is_asked = |own: &&String| asked.iter().any(|word| own.starts_with(word.as_str()));
+    let shared = title.iter().filter(is_asked).count();
+    2.0 * shared as f64 / (title.len() + asked.len()).max(1) as f64
+}
+
+/// How many words of a title a question has as they are written, also those that say nothing by themselves. Of two titles that
+/// ask for the same, "how parts go together" is closer to "how do parts go together" than "parts that go together"
+fn words_in_both(title: &str, topic: &str) -> usize {
+    let is_asked = |own: &&str| topic.split(' ').any(|word| word.eq_ignore_ascii_case(own));
+    title.split(' ').filter(is_asked).count()
 }
 
 /// The name of a section, as in `docs/faces.md#names`
