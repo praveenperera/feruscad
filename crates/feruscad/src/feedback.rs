@@ -4,6 +4,8 @@ mod calibrate;
 mod coupon;
 mod desired;
 mod fit_calibrate;
+mod fit_coupon;
+mod marks;
 mod record;
 
 pub use calibrate::{

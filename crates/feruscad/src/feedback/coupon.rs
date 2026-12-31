@@ -1,11 +1,15 @@
-//! Short through gauges with a notch at the smallest opening
+//! Short through gauges with a notch at the smallest opening, or with a number at each one
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::{Fault, FaultCode, Length, Loop, Part, Plane, Point2, Result, Solid, mm};
+use crate::{
+    Design, DesignedGap, Fault, FaultCode, GapBasis, Length, Loop, Part, Plane, Point2, Printer,
+    Result, Solid, mm,
+};
 
 use super::{
-    CheckKind, FitResult, Label, MeasuredCheck, Orientation, PriorPrediction, Reading, Size,
+    CheckKind, FitGeometry, FitResult, FitTrial, Label, MeasuredCheck, ObservedFit, Orientation,
+    PriorPrediction, Reading, Size, fit_coupon,
 };
 
 /// Interface dimensions before printer compensation
@@ -38,6 +42,21 @@ pub enum CouponSpec {
         /// Thickness of the plate
         depth: Length,
     },
+    /// Openings in steps around one or more sizes of a mate, with a mate for each size unless it is
+    /// bought. Every opening has its step on it in hundredths of a millimeter, and every row its size
+    /// and an underlined S or T, for steps that count one side or both together
+    Fit {
+        /// What goes into what. The gauge stands on its edge for openings that print `Sideways`, and
+        /// the mates always print upright
+        geometry: FitGeometry,
+        /// Sizes of the mates, in whole hundredths of a millimeter
+        nominals: Vec<Length>,
+        /// Signed gaps in whole hundredths, which all count the same. Below zero the mate is larger
+        /// than the opening
+        steps: Vec<DesignedGap>,
+        /// Thickness of the plate
+        depth: Length,
+    },
 }
 
 /// Parts in print orientation and their dimension sheet
@@ -49,29 +68,136 @@ pub struct Coupon {
     pub manifest: CouponManifest,
 }
 
+impl Coupon {
+    /// The coupon for a printer, to verify and export. Nothing in it is claimed to fit
+    pub fn design(&self, printer: &Printer) -> Result<Design> {
+        Design::new(printer, self.parts.clone(), Vec::new(), Vec::new())
+    }
+}
+
 /// A printable gauge's dimension sheet, without any claimed measurements
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CouponManifest {
-    /// Reference width or diameter before stepping
+    /// Reference width or diameter before stepping, and the smallest one of several
     pub nominal_mm: Size,
     /// Plate thickness
     pub depth_mm: Size,
-    /// From the notched end, followed by the separate peg if present
+    /// Openings from the smallest to the largest, for one size after the other, followed by the separate
+    /// mates if present
     pub targets: Vec<Target>,
 }
 
 /// One dimension to check after printing
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "TargetText", into = "TargetText")]
 pub struct Target {
     /// Feature label for the log
     pub feature: Label,
-    /// Dimension to measure, as it stands when the coupon prints the way it was built
+    /// What is engraved beside it, if anything
+    pub mark: Option<String>,
+    /// Dimension or fit to check, as it stands when the coupon prints the way it was built
     pub kind: CheckKind,
+    /// Drawn size of the mate
+    pub nominal_mm: Size,
+    /// Drawn room around the mate, for an opening
+    pub designed_gap: Option<DesignedGap>,
     /// Actual CAD target including the step
     pub target_mm: Size,
+    /// How deep the opening is, or how far the mate reaches out of its base
+    pub depth_mm: Size,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetText {
+    feature: Label,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<String>,
+    kind: CheckKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    orientation: Option<Orientation>,
+    nominal_mm: Size,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    designed_gap: Option<GapSheet>,
+    target_mm: Size,
+    depth_mm: Size,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct GapSheet(#[serde(with = "crate::fit::sheet")] DesignedGap);
+
+impl From<Target> for TargetText {
+    fn from(own: Target) -> Self {
+        Self {
+            feature: own.feature,
+            mark: own.mark,
+            kind: own.kind,
+            orientation: own.kind.orientation(),
+            nominal_mm: own.nominal_mm,
+            designed_gap: own.designed_gap.map(GapSheet),
+            target_mm: own.target_mm,
+            depth_mm: own.depth_mm,
+        }
+    }
+}
+
+impl TryFrom<TargetText> for Target {
+    type Error = Fault;
+
+    /// Refuses a sheet that somebody changed by hand until its numbers no longer go together
+    fn try_from(own: TargetText) -> Result<Self> {
+        let made = Self {
+            feature: own.feature,
+            mark: own.mark,
+            kind: own.kind,
+            nominal_mm: own.nominal_mm,
+            designed_gap: own.designed_gap.map(|own| own.0),
+            target_mm: own.target_mm,
+            depth_mm: own.depth_mm,
+        };
+        let bad = |reason: &str| {
+            let name = format!("coupon target {}", made.feature.as_str());
+            Err(Fault::new(FaultCode::BadOptions, name, reason))
+        };
+        if own
+            .orientation
+            .is_some_and(|own| made.kind.orientation() != Some(own))
+        {
+            return bad("its orientation is not the one of its kind");
+        }
+        let opening = made
+            .designed_gap
+            .map(|gap| gap.opening(made.nominal_mm.length()).in_mm());
+        if opening.is_some_and(|own| (own - f64::from(made.target_mm)).abs() > 1e-6) {
+            return bad("its target is not its nominal size with the gap");
+        }
+        Ok(made)
+    }
 }
 
 impl Target {
+    /// Record how the mate went into this opening. Refuses a target that is no opening
+    pub fn tried(&self, observed_fit: ObservedFit, actual_mm: Option<Reading>) -> Result<FitTrial> {
+        let Some(designed_gap) = self.designed_gap else {
+            return Err(Fault::new(
+                FaultCode::BadOptions,
+                format!("coupon target {}", self.feature.as_str()),
+                "it is a mate, and only an opening has a fit",
+            ));
+        };
+        Ok(FitTrial {
+            feature: self.feature.clone(),
+            kind: self.kind.try_into()?,
+            nominal_mm: self.nominal_mm,
+            designed_gap,
+            observed_fit,
+            engagement_mm: Some(self.depth_mm),
+            actual_mm,
+        })
+    }
+
     /// Record a physical reading and what was expected before printing
     pub fn measured(
         &self,
@@ -81,7 +207,11 @@ impl Target {
     ) -> MeasuredCheck {
         MeasuredCheck {
             feature: self.feature.clone(),
-            kind: self.kind,
+            kind: match self.kind {
+                CheckKind::PinInHole(own) => CheckKind::HoleDiameter(own),
+                CheckKind::TabInSlot(own) => CheckKind::SlotWidth(own),
+                own => own,
+            },
             nominal_mm: self.target_mm,
             prediction,
             actual_mm,
@@ -90,9 +220,10 @@ impl Target {
     }
 }
 
-const WEB: f64 = 2.4;
+/// Material between openings and beside them
+pub(super) const WEB: f64 = 2.4;
 const NOTCH: f64 = 2.0;
-const BEVEL: f64 = 0.3;
+pub(super) const BEVEL: f64 = 0.3;
 /// The least straight wall between the bevels in mm, so that caliper jaws rest on several layers
 /// instead of a bevel
 const STRAIGHT: f64 = 1.0;
@@ -104,6 +235,15 @@ impl CouponSpec {
     /// between its bevels of 0.3 mm
     pub fn build(&self) -> Result<Coupon> {
         let (reference, steps, depth) = match self {
+            Self::Fit {
+                geometry,
+                nominals,
+                steps,
+                depth,
+            } => {
+                thick_enough(*depth)?;
+                return fit_coupon::build(*geometry, nominals, steps, *depth);
+            }
             Self::HoleGauge {
                 nominal,
                 offsets_mm,
@@ -122,17 +262,7 @@ impl CouponSpec {
         };
         let nominal_mm = Size::try_from(reference.in_mm())?;
         let depth_mm = Size::try_from(depth.in_mm())?;
-        let least = 2.0 * BEVEL + STRAIGHT;
-        if depth.in_mm() < least {
-            return Err(Fault::new(
-                FaultCode::NoRoom,
-                "coupon depth",
-                format!(
-                    "less than {STRAIGHT} mm of straight wall is left to measure between the bevels"
-                ),
-            )
-            .measured(*depth, mm(least)));
-        }
+        thick_enough(*depth)?;
         let mut sizes = Vec::with_capacity(steps.len());
         for &step in steps {
             if step < 0.0 && !matches!(self, Self::HoleGauge { .. }) {
@@ -184,8 +314,15 @@ impl CouponSpec {
             holes.push(profile.moved((mm(center), mm(half)))?);
             targets.push(Target {
                 feature: format!("{name}-{}", i + 1).try_into()?,
+                mark: None,
                 kind,
+                nominal_mm,
+                designed_gap: Some(DesignedGap::new(
+                    f64::from(size) - f64::from(nominal_mm),
+                    GapBasis::Total,
+                )?),
                 target_mm: size,
+                depth_mm,
             });
             x += f64::from(size) + WEB;
         }
@@ -211,8 +348,12 @@ impl CouponSpec {
             parts.push(peg(nominal_mm, depth_mm, x, half)?);
             targets.push(Target {
                 feature: String::from("peg").try_into()?,
+                mark: None,
                 kind: CheckKind::OuterWidth(Orientation::Upright),
+                nominal_mm,
+                designed_gap: None,
                 target_mm: nominal_mm,
+                depth_mm: Size::try_from(f64::from(depth_mm) + 2.0)?,
             });
         }
         Ok(Coupon {
@@ -224,6 +365,20 @@ impl CouponSpec {
             },
         })
     }
+}
+
+/// Refuses a plate without enough straight wall between its bevels
+fn thick_enough(depth: Length) -> Result<()> {
+    let least = 2.0 * BEVEL + STRAIGHT;
+    if depth.in_mm() >= least {
+        return Ok(());
+    }
+    Err(Fault::new(
+        FaultCode::NoRoom,
+        "coupon depth",
+        format!("less than {STRAIGHT} mm of straight wall is left to measure between the bevels"),
+    )
+    .measured(depth, mm(least)))
 }
 
 // a flange provides bed contact and a grip even for a thin pin
