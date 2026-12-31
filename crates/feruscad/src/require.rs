@@ -15,6 +15,7 @@ use crate::hardware::{FastenerInstall, SpringInstall};
 use crate::item::PartItem;
 use crate::joints::latch::LatchRule;
 use crate::measure::MaterialDensity;
+use crate::motion::independent::IndependentParts;
 use crate::motion::order::AssemblyOrder;
 use crate::motion::play::PartPlay;
 use crate::motion::rule::MotionRule;
@@ -933,7 +934,8 @@ impl PartFit {
 /// [`Motion::keeps_clear_with_play`](crate::Motion::keeps_clear_with_play) and
 /// [`Requirement::clearance_with_play`] for parts that are off by play or a load,
 /// [`PartPlay`](crate::PartPlay) for how far a part can go,
-/// [`AssemblyOrder`](crate::AssemblyOrder) for how the parts go together, and
+/// [`AssemblyOrder`](crate::AssemblyOrder) for how the parts go together,
+/// [`Requirement::independent_parts`] for parts that never do, and
 /// [`SnapLatch::in_part`](crate::SnapLatch::in_part) for the force that opens a latch.
 /// [`FastenerInstall`](crate::FastenerInstall) is one for a screw and
 /// [`SpringInstall`](crate::SpringInstall) for a spring
@@ -946,6 +948,8 @@ enum Asked {
     Motion(Box<MotionRule>),
     Play(PartPlay),
     Order(AssemblyOrder),
+    /// Parts that never go together, in place of an order
+    Independent(IndependentParts),
     Latch(LatchRule),
     /// Parts that stand still, each with its play
     Still(Box<StillRule>),
@@ -991,6 +995,10 @@ impl Digested for Requirement {
             Asked::Order(order) => {
                 d.text("assembly order");
                 order.digest_into(d);
+            }
+            Asked::Independent(own) => {
+                d.text("independent parts");
+                own.digest_into(d);
             }
             Asked::Latch(rule) => {
                 d.text("latch");
@@ -1086,6 +1094,10 @@ impl Requirement {
         Self(Asked::Order(order))
     }
 
+    pub(crate) fn of_independent(own: IndependentParts) -> Self {
+        Self(Asked::Independent(own))
+    }
+
     pub(crate) fn of_latch(rule: LatchRule) -> Self {
         Self(Asked::Latch(rule))
     }
@@ -1131,6 +1143,7 @@ impl Requirement {
                 }
                 order.key()
             }
+            Asked::Independent(_) => return Ok(Vec::new()),
             Asked::Still(rule) => {
                 rule.check_fits(fits)?;
                 rule.key()
@@ -1193,7 +1206,7 @@ impl Requirement {
         Ok(Self::of(part, Rule::FitsIn(room)))
     }
 
-    /// The name of the part, or none for a motion, an assembly order, a screw, a tolerance stack, or a clearance with play, which are about several
+    /// The name of the part, or none for a motion, an assembly order, independent parts, a screw, a tolerance stack, or a clearance with play, which are about several
     pub fn part(&self) -> Option<&Name> {
         match &self.0 {
             Asked::Part(rule) => Some(&rule.part),
@@ -1203,6 +1216,7 @@ impl Requirement {
             Asked::Motion(_)
             | Asked::Stack(_)
             | Asked::Order(_)
+            | Asked::Independent(_)
             | Asked::Still(_)
             | Asked::Fastener(_) => None,
         }
@@ -1230,7 +1244,7 @@ impl Requirement {
         printer: &Printer,
     ) -> Vec<Answer> {
         match &self.0 {
-            Asked::Part(_) => Vec::new(),
+            Asked::Part(_) | Asked::Independent(_) => Vec::new(),
             Asked::Motion(motion) => motion.answers(parts, fits, groups),
             Asked::Play(play) => play.answers(parts, fits),
             Asked::Order(order) => vec![order.answer(parts, fits)],
@@ -1261,6 +1275,7 @@ impl Requirement {
             Asked::Motion(_) => "motion",
             Asked::Play(_) => "play",
             Asked::Order(_) => "assembly order",
+            Asked::Independent(_) => "independent parts",
             Asked::Latch(_) => "latch",
             Asked::Still(_) => "clearance with play",
             Asked::Fastener(_) => "fastener",
@@ -1286,6 +1301,13 @@ impl Requirement {
     pub(crate) fn order(&self) -> Option<&AssemblyOrder> {
         match &self.0 {
             Asked::Order(order) => Some(order),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn independent(&self) -> Option<&IndependentParts> {
+        match &self.0 {
+            Asked::Independent(own) => Some(own),
             _ => None,
         }
     }

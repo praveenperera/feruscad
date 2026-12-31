@@ -450,7 +450,10 @@ impl Draft {
             let kind = requirement.kind();
             let parts: Vec<&str> = requirement.names().into_iter().map(Name::as_str).collect();
             let about = parts.first().copied().unwrap_or("design");
-            let reason = format!("{kind} of {}", parts.join(", "));
+            let reason = match parts.is_empty() {
+                true => kind.to_owned(),
+                false => format!("{kind} of {}", parts.join(", ")),
+            };
             let check = match requirement.order() {
                 Some(order) => self.order(order, fits),
                 None => Err("the model cannot check this kind of requirement"),

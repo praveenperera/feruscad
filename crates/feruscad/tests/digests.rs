@@ -312,6 +312,8 @@ fn different() -> Vec<Design> {
         ),
         with_fit(on_body(1.0)),
         // requirements
+        with_rule(Requirement::independent_parts("spares").unwrap()),
+        with_rule(Requirement::independent_parts("samples").unwrap()),
         with_rule(Requirement::volume_at_most(&base(), Volume::mm3(7e3)).unwrap()),
         with_rule(Requirement::volume_at_most(&lid(), Volume::mm3(7e3)).unwrap()),
         with_rule(Requirement::volume_at_most(&base(), Volume::mm3(8e3)).unwrap()),

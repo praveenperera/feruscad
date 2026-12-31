@@ -14,6 +14,7 @@ use crate::place::{Axis, Direction, Move};
 use crate::point::Point3;
 use crate::solid::Solid;
 
+pub(crate) mod independent;
 pub(crate) mod order;
 pub(crate) mod play;
 pub(crate) mod playback;

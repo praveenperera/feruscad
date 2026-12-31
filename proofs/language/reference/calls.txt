@@ -822,6 +822,7 @@ stops_at(part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<
 part_play(part: Part, along: Option<Direction>, around: Option<Axis>, at_most: Option<PlayLimit>, at_least: Option<PlayLimit>, locked: Option<PlayLimit>, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>
 insert_step(part: Part, approach_direction: Direction, distance: Length) -> Result<InsertStep>
 assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>
+independent_parts(reason: Text) -> Result<Requirement>
 design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>
 verify(design: Design) -> Result<Verified>
 painted(solid: Solid) -> Painted
