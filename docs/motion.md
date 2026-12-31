@@ -138,14 +138,19 @@ For a mount, include the [existing surroundings](#install-or-assemble-a-part-amo
 
 Use `insert_step_driven` for a modeled screw with a clearance bore. Match its solid and placement to the fastener.
 Give the seat point (`at`), direction (`into`), part under the head (`under`), last part and medium.
-Use `through` for intermediate parts, `tool` for the driver and `access` for the requested approach length.
+Use `through` for intermediate parts, `tool` for the driver and `access` for the tool envelope length.
+The tool always approaches from outside.
 For a standard tapped hole use `insert_step_threaded` with the same arguments and put `drive.thread_fit()?` in
 `fits` to allow thread crest overlap with the last part. Keep [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver)
 for the seat, material and engagement.
 
-`assembly_order` supplies the obstacles. On the way in these are the base and earlier steps. On the way out they are
-the parts still installed. Ordered steps reject `without` because it could hide a part that is still there.
-An exclusion on a separate fastener check cannot change the order.
+The standalone `check_fastener` counts every part as a tool obstacle, including the modeled screw itself.
+Use `without: [bolt]` on that check and add any parts installed later to the list.
+For example, if the cover goes on after the bolt, use `without: [bolt, cover]`.
+Never exclude an obstacle already in place.
+
+In `assembly_order`, `insert_step_driven` and `insert_step_threaded` reject `without`. The order supplies the obstacles
+automatically. On the way in these are the base and earlier steps. On the way out they are the parts still installed.
 
 For example, seat an M3 socket head at the origin on a tapped plate, pointing into `-Z`. A cover above the head
 starts 4 mm from the axis. The screw clears it but a 12 mm diameter driver needs 6 mm on each side.
@@ -161,7 +166,7 @@ design(parts: [plate, bolt, cover], fits: [drive.thread_fit()?], requirements: [
 ```
 
 Change only the removal list to `[bolt, cover]`. The cover now blocks the tool approach at removal step 1.
-See the [installation and service recipe](recipes.md#install).
+See the [installation and service recipe](recipes.md#install-a-driven-screw).
 
 To check a handle, replace `drive` in `steps` with `drive.with_handle(bar, turn: -90deg)?`.
 Model `bar` in screw coordinates with +Z out of the head. The check covers approach, the signed swing
@@ -211,7 +216,11 @@ If it must slide under a lip, tilt and then slide home, use a Rust `PathChain` o
 Place the solid at its starting pose and pass it to `PathChain::verify` with the
 named obstacles and required gap. Each `PathLeg` slides or turns from the preceding
 endpoint using a direction or axis fixed in world coordinates. A failed check
-identifies the first affected leg, counting from zero. On success, `PathChain::certify_clearance` gives a `PathCertificate`.
+identifies the first affected leg, counting from zero.
+
+`PathChain::certify_clearance` runs a separate proof search and returns a `PathOutcome`. Even if `verify` passes,
+the search can return `NotClear` if it cannot prove clearance, or `Unsupported` for invalid input or an unsupported claim.
+When the proof succeeds, `Holds` contains a `PathCertificate`.
 [Replay the proof](motion-certificates.md#paths-in-rust) with `path.replay`, the same geometry, obstacle order and gap.
 
 ### Procedure coverage

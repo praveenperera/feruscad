@@ -373,10 +373,15 @@ fn ordered_drivers_refuse_manual_exclusions() {
 #[test]
 fn procedure_questions_lead_to_the_matching_model_section() {
     let folder = Folder::new("discover-procedure", &[]);
+    let install = "motion.md#install-or-assemble-a-part-among-existing-ones";
     let removal = "recipes.md#take-apart-for-service-and-removal";
     for (query, expected) in [
         ("assembly", "motion.md#the-order-of-assembly"),
-        ("install", "recipes.md#install"),
+        ("clearance", "language.md#parts-that-go-together"),
+        ("hole", "language.md#holes-bosses-and-slots"),
+        ("install", "start.md#install"),
+        ("install part", install),
+        ("install a bracket", install),
         ("install feruscad", "install.md"),
         ("insertion", "motion.md#insertion-from-outside"),
         ("removal", removal),

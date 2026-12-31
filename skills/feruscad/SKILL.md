@@ -70,9 +70,11 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
    design(parts: [bracket, insert, housing], fits, requirements: [order])
    ```
 
-   Each step slides one rigid part past those already installed. Keep `check_fastener` for seat and engagement. Use `insert_step_driven` for a modeled screw or `insert_step_threaded` with `thread_fit` for a tapped hole. Add `with_handle` for driver swing and `with_removal` for service. See `feruscad guide motion.md#driven-screws-and-driver-swing`.
+   Each step slides one rigid part past those already installed. Keep `check_fastener` for seating and engagement. Its standalone tool check counts the modeled screw itself and parts installed later as obstacles. For a screw modeled as `bolt`, use `without: [bolt]` and add any later parts to the list. Never exclude an obstacle already in place.
 
-   For a multi-move path or a snap that flexes, use the applicable Rust checks or disclose the unchecked step. Never use `without` to hide a blocker. Inspect hand clearance and sight lines separately.
+   Use `insert_step_driven` for a modeled screw or `insert_step_threaded` with `thread_fit` for a tapped hole. Both reject `without` because `assembly_order` supplies the obstacles automatically. Add `with_handle` for driver swing and `with_removal` for service. See `feruscad guide motion.md#driven-screws-and-driver-swing`.
+
+   For a multi-move path or a snap that flexes, use the applicable Rust checks or disclose the unchecked step. Inspect hand clearance and sight lines separately.
 4. **Inspect visually**, even while `check` refuses the model, and open the PNG path in `picture`:
 
    ```sh

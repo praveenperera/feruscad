@@ -308,7 +308,9 @@ impl Guide {
         matching.into_iter()
     }
 
-    /// Prefer a section about the name to one that mentions it often in examples.
+    /// Sections that mention the name as written, with model sections first.
+    /// Prefer focused headings with the exact word, then related headings,
+    /// using the number of mentions to break ties.
     fn with_name(&self, name: &str, most: usize) -> Vec<&Section> {
         let name = name.split('(').next().unwrap_or_default();
         let is_word = |own: char| own.is_alphanumeric() || own == '_';
@@ -324,9 +326,17 @@ impl Guide {
                 found.push((count, section));
             }
         }
+        let key = Words::key(name);
         found.sort_by_key(|(count, own)| {
-            let heading = !own.is_page() && words_in_both(own.title, name) > 0;
-            (own.about, !heading, Reverse(*count))
+            let score = if own.is_page() {
+                0.0
+            } else {
+                focus(own.title, &key)
+            };
+            // "Order of assembly" beats "Parts and assemblies". For "hole",
+            // let usage decide between "Holes, bosses and slots" and "Rows of holes".
+            let exact = score > 0.5 && words_in_both(own.title, name) > 0;
+            (own.about, !exact, score < 0.5, Reverse(*count))
         });
         found.into_iter().take(most).map(|(_, own)| own).collect()
     }
