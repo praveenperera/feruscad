@@ -4,6 +4,18 @@ use super::{Extreme, Formula, Function, Shift, Sign, SizeId};
 use std::ops::RangeInclusive;
 
 impl Shift {
+    /// Bounds enclose both real arithmetic and this crate's `f64` evaluation
+    /// in mm. Fusion's unit scaling and evaluation order may differ near 1e-13 mm.
+    ///
+    /// A formula stores only size IDs. Key the declared limits by the decimal
+    /// `SizeId::index()` from `Recipe::sizes()`, or use [Self::bounds] with IDs.
+    pub(crate) fn bounds_in(
+        &self,
+        ranges: impl Fn(&str) -> Option<(f64, f64)>,
+    ) -> Option<[f64; 2]> {
+        self.bounds(|id| ranges(&id.index().to_string()).map(|(lo, hi)| lo..=hi))
+    }
+
     /// Enclose the length over inclusive size ranges. Missing declarations allow
     /// any finite value. A singularity or an unsupported operation gives no proof.
     pub fn bounds(
@@ -30,35 +42,107 @@ impl Interval {
         Self(-self.1, -self.0)
     }
 
+    // Infinities denote open ends, never input values. Check for overflow at
+    // the largest finite inputs separately from rounding the real endpoints.
+    fn corner(a: f64, sign: Sign, b: f64) -> Option<Self> {
+        let apply = |x: f64, y: f64| match sign {
+            Sign::Plus => x + y,
+            Sign::Minus => x - y,
+            Sign::Times => x * y,
+            Sign::Over => x / y,
+        };
+        // Zero times an arbitrarily large finite value is still exactly zero.
+        if sign == Sign::Times && (a == 0.0 || b == 0.0) {
+            return Some(Self(0.0, 0.0));
+        }
+        let value = apply(a, b);
+        if value.is_nan() {
+            return None;
+        }
+        if value.is_infinite() {
+            let finite = |x: f64| x.clamp(f64::MIN, f64::MAX);
+            return apply(finite(a), finite(b))
+                .is_finite()
+                .then_some(Self(value, value));
+        }
+        let exact = match sign {
+            Sign::Plus | Sign::Minus => a == 0.0 || b == 0.0 || value == 0.0,
+            Sign::Times => a.abs() == 1.0 || b.abs() == 1.0,
+            Sign::Over => a == 0.0 || b.abs() == 1.0 || b.is_infinite(),
+        };
+        if exact {
+            return Some(Self(value, value));
+        }
+        // Underflow can round a nonzero product or quotient to signed zero.
+        // Round outward only on the side that can contain the real result.
+        if value == 0.0 {
+            return Some(if value.is_sign_negative() {
+                Self(value.next_down(), 0.0)
+            } else {
+                Self(0.0, value.next_up())
+            });
+        }
+        Some(Self(value.next_down(), value.next_up()))
+    }
+
     fn both(self, sign: Sign, other: Self) -> Option<Self> {
         let Self(a, b) = self;
         let Self(c, d) = other;
-        let corners = |values: [f64; 4]| {
-            let lo = values.into_iter().fold(f64::INFINITY, f64::min);
-            let hi = values.into_iter().fold(f64::NEG_INFINITY, f64::max);
-            (lo, hi)
+        let endpoints = |x, y, u, v| {
+            Some(Self(
+                Self::corner(x, sign, y)?.0,
+                Self::corner(u, sign, v)?.1,
+            ))
         };
-        let (lo, hi) = match sign {
-            Sign::Plus if a == b && c == d && a == -c => return Some(Self(0.0, 0.0)),
-            Sign::Plus => (a + c, b + d),
-            Sign::Minus => (a - d, b - c),
-            Sign::Times => corners([a * c, a * d, b * c, b * d]),
-            Sign::Over if c > 0.0 || d < 0.0 => corners([a / c, a / d, b / c, b / d]),
-            Sign::Over => return None,
-        };
-        Self::new(lo.next_down(), hi.next_up())
+        match sign {
+            Sign::Plus => endpoints(a, c, b, d),
+            Sign::Minus => endpoints(a, d, b, c),
+            Sign::Times => {
+                let mut range = Self::corner(a, sign, c)?;
+                for (x, y) in [(a, d), (b, c), (b, d)] {
+                    let Self(lo, hi) = Self::corner(x, sign, y)?;
+                    range = Self(range.0.min(lo), range.1.max(hi));
+                }
+                Some(range)
+            }
+            // Choose the extremal denominators directly to avoid infinity / infinity.
+            Sign::Over if c > 0.0 => endpoints(
+                a,
+                if a < 0.0 { c } else { d },
+                b,
+                if b > 0.0 { c } else { d },
+            ),
+            Sign::Over if d < 0.0 => self.negative().both(sign, other.negative()),
+            Sign::Over => None,
+        }
     }
 }
 
 struct Term<'a> {
     formula: &'a Formula,
     range: Interval,
-    coefficient: Interval,
+    coefficient: f64,
+}
+
+impl Term<'_> {
+    // Keep a single symbolic coefficient. Enclose any discrepancy from
+    // inexact scaling or addition in the offset before combining terms.
+    fn update(&mut self, sign: Sign, factor: Interval, offset: &mut Interval) -> Option<()> {
+        let current = Interval(self.coefficient, self.coefficient);
+        let next = current.both(sign, factor)?;
+        if !next.0.is_finite() || !next.1.is_finite() {
+            return None;
+        }
+        self.coefficient = next.0.midpoint(next.1);
+        if next.0 != next.1 {
+            let residual = next.both(Sign::Minus, Interval(self.coefficient, self.coefficient))?;
+            *offset = offset.both(Sign::Plus, residual.both(Sign::Times, self.range)?)?;
+        }
+        Some(())
+    }
 }
 
 /// The offset includes error from evaluating the original expression tree.
-/// Coefficients are intervals too, so even cancellation after inexact scaling
-/// never discards a small residual on the strength of a tolerance.
 struct Linear<'a> {
     offset: Interval,
     terms: Vec<Term<'a>>,
@@ -81,7 +165,7 @@ impl<'a> Linear<'a> {
             terms: vec![Term {
                 formula,
                 range,
-                coefficient: Interval(1.0, 1.0),
+                coefficient: 1.0,
             }],
             range,
         }
@@ -97,8 +181,10 @@ impl<'a> Linear<'a> {
                 Some(Self::constant(value))
             }
             Formula::Size(id) => {
-                let limits = declared(*id).unwrap_or(f64::MIN..=f64::MAX);
-                let range = Interval::new(*limits.start(), *limits.end())?;
+                let range = match declared(*id) {
+                    Some(limits) => Interval::new(*limits.start(), *limits.end())?,
+                    None => Interval(f64::NEG_INFINITY, f64::INFINITY),
+                };
                 Some(Self::atom(formula, range))
             }
             Formula::Negative(part) => Some(Self::of(part, declared)?.negative()),
@@ -148,7 +234,7 @@ impl<'a> Linear<'a> {
         self.range = self.range.negative();
         self.offset = self.offset.negative();
         for term in &mut self.terms {
-            term.coefficient = term.coefficient.negative();
+            term.coefficient = -term.coefficient;
         }
         self
     }
@@ -157,7 +243,8 @@ impl<'a> Linear<'a> {
         self.offset = self.offset.both(Sign::Plus, other.offset)?;
         for term in other.terms {
             if let Some(own) = self.terms.iter_mut().find(|t| t.formula == term.formula) {
-                own.coefficient = own.coefficient.both(Sign::Plus, term.coefficient)?;
+                let factor = Interval(term.coefficient, term.coefficient);
+                own.update(Sign::Plus, factor, &mut self.offset)?;
             } else {
                 self.terms.push(term);
             }
@@ -168,7 +255,7 @@ impl<'a> Linear<'a> {
     fn scale(mut self, sign: Sign, factor: Interval) -> Option<Self> {
         self.offset = self.offset.both(sign, factor)?;
         for term in &mut self.terms {
-            term.coefficient = term.coefficient.both(sign, factor)?;
+            term.update(sign, factor, &mut self.offset)?;
         }
         Some(self)
     }
@@ -177,11 +264,19 @@ impl<'a> Linear<'a> {
         // One ulp at the largest possible magnitude covers this operation's
         // rounding, including subnormal results. Keep it even if terms cancel.
         let peak = natural.0.abs().max(natural.1.abs());
+        if !peak.next_up().is_finite() {
+            // There is no finite error budget. Keep the ordinary interval.
+            return None;
+        }
         let error = peak.next_up() - peak;
         self.offset = self.offset.both(Sign::Plus, Interval(-error, error))?;
         let mut total = self.offset;
         for term in &self.terms {
-            let part = term.coefficient.both(Sign::Times, term.range)?;
+            if term.coefficient == 0.0 {
+                continue;
+            }
+            let coefficient = Interval(term.coefficient, term.coefficient);
+            let part = coefficient.both(Sign::Times, term.range)?;
             total = total.both(Sign::Plus, part)?;
         }
         // Both enclosures must hold. The ordinary one can be tighter, e.g.

@@ -48,9 +48,14 @@ impl Shift {
 
     /// Whether the formula itself ensures that the length cannot go below 0
     fn is_never_negative(&self) -> bool {
-        // A recipe records current sizes, not their edit ranges. Only use
-        // bounds inherent in the formula here, never a snapshot of the sizes.
-        self.bounds(|_| None).is_some_and(|[lo, _]| lo >= 0.0)
+        self.is_never_negative_in(|_| None)
+    }
+
+    /// Use inclusive declared input limits, never current values. Cancellation
+    /// in expressions like (a + b) - (a - c) needs finite ranges to bound the
+    /// rounding error of the original sums. See [Self::bounds_in] for the keys.
+    pub(crate) fn is_never_negative_in(&self, ranges: impl Fn(&str) -> Option<(f64, f64)>) -> bool {
+        self.bounds_in(ranges).is_some_and(|[lo, _]| lo >= 0.0)
     }
 
     /// The value now, in mm
@@ -947,8 +952,13 @@ mod tests {
         let [width, margin, _] = sizes()?;
         let half = Shift::of(width.both(Sign::Over, number(2.0)))?;
         let shift = half.plus(&Shift::of(margin)?)?.minus(&half)?;
-        let ranges = [10.0..=1000.0, 1.0..=5.0];
-        let [lo, hi] = shift.bounds(|id| ranges.get(id.index()).cloned()).unwrap();
+        let ranges = |key: &str| match key {
+            "0" => Some((10.0, 1000.0)),
+            "1" => Some((1.0, 5.0)),
+            _ => None,
+        };
+        assert!(shift.is_never_negative_in(ranges));
+        let [lo, hi] = shift.bounds_in(ranges).unwrap();
         assert!(lo > 0.0 && lo <= 1.0 && hi >= 5.0);
         Ok(())
     }
@@ -957,10 +967,12 @@ mod tests {
     fn scaling_distributes_over_a_sum() -> Result<()> {
         let [a, _, _] = sizes()?;
         let left = number(2.0).both(Sign::Times, a.clone().both(Sign::Plus, length(1.0)));
-        let right = a.both(Sign::Times, number(2.0)).both(Sign::Plus, length(1.0));
+        let right = a
+            .both(Sign::Times, number(2.0))
+            .both(Sign::Plus, length(1.0));
         let shift = Shift::of(left.both(Sign::Minus, right))?;
         let [lo, hi] = shift.bounds(|_| Some(10.0..=1000.0)).unwrap();
-        assert!(lo > 0.0 && lo <= 1.0 && hi >= 1.0 && hi < 2.0);
+        assert!(lo > 0.0 && lo <= 1.0 && (1.0..2.0).contains(&hi));
         Ok(())
     }
 
@@ -969,8 +981,28 @@ mod tests {
         let [a, _, _] = sizes()?;
         let sum = a.clone().both(Sign::Plus, length(1e-16));
         let shift = Shift::of(sum.both(Sign::Minus, a))?;
+        assert!(!shift.is_never_negative());
         let [lo, hi] = shift.bounds(|_| Some(1e12..=1e16)).unwrap();
         assert!(lo <= 0.0 && hi >= 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn one_sided_bounds_preserve_sign_without_declared_limits() -> Result<()> {
+        let [width, _, _] = sizes()?;
+        let clamped = width.clone().or(Extreme::Most, length(0.0));
+        for base in [clamped.clone(), width.through(Function::Abs)] {
+            let shift = Shift::of(base.both(Sign::Plus, length(1.0)))?;
+            assert_eq!(shift.bounds_in(|_| None), Some([1.0, f64::INFINITY]));
+            assert!(shift.is_never_negative());
+        }
+
+        let half = Shift::of(clamped.clone().both(Sign::Over, number(2.0)))?;
+        assert_eq!(half.bounds_in(|_| None), Some([0.0, f64::INFINITY]));
+        assert!(half.is_never_negative());
+
+        let negative = Shift::of(clamped.negated().both(Sign::Times, number(0.5)))?;
+        assert_eq!(negative.bounds_in(|_| None), Some([f64::NEG_INFINITY, 0.0]));
         Ok(())
     }
 
@@ -996,8 +1028,11 @@ mod tests {
     fn invalid_ranges_and_overflow_give_no_proof() -> Result<()> {
         let [a, _, _] = sizes()?;
         let shift = Shift::of(a)?.times(2.0)?;
+        assert!(shift.bounds_in(|_| Some((0.0, f64::INFINITY))).is_none());
         assert!(shift.bounds(|_| Some(f64::NAN..=1.0)).is_none());
         assert!(shift.bounds(|_| Some(1.0..=f64::MAX)).is_none());
+        // A potentially overflowing product cannot cancel with itself.
+        assert!(shift.minus(&shift)?.bounds_in(|_| None).is_none());
         Ok(())
     }
 
