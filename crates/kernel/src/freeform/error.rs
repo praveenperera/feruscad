@@ -2,22 +2,14 @@
 
 use std::fmt;
 
-use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
-use crate::vector::V3;
+use crate::error::{Located, Reason, ShapeErrorKind};
 use crate::works::{AtLeast, AtMost};
 
 /// The part of a bend that a wall can take up and still stay apart from itself
 pub const MOST_OF_BEND: f64 = 0.998;
 
 /// Why the engine refuses a free surface or a solid from one, and where, if that is known
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FreeformError {
-    /// What is wrong
-    pub kind: FreeformErrorKind,
-    /// The place that shows it
-    pub place: Option<V3>,
-}
+pub type FreeformError = Located<FreeformErrorKind>;
 
 /// What is wrong with a free surface, a loft, a patch or a wall along one
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,46 +70,16 @@ pub enum FreeformErrorKind {
     NotClosed,
 }
 
-impl FreeformErrorKind {
-    /// The error at a place
-    pub(crate) fn at(self, place: V3) -> FreeformError {
-        FreeformError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
+impl FreeformErrorKind {}
 
-impl From<FreeformErrorKind> for FreeformError {
-    fn from(kind: FreeformErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
+impl Reason for FreeformErrorKind {}
 
-impl From<Limit> for FreeformError {
-    fn from(limit: Limit) -> Self {
-        ShapeError::from(limit).into()
-    }
-}
-
-impl From<ShapeError> for FreeformError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            // the sketch is one that the caller never sees
-            Some(Place::Sketch(_)) | None => None,
-        };
-        let kind = match e.kind {
-            ShapeErrorKind::TooFine => FreeformErrorKind::TooFine,
-            kind => FreeformErrorKind::Shape(kind),
-        };
-        Self { kind, place }
-    }
-}
-
-impl From<ShapeErrorKind> for FreeformError {
+impl From<ShapeErrorKind> for FreeformErrorKind {
     fn from(kind: ShapeErrorKind) -> Self {
-        ShapeError::from(kind).into()
+        match kind {
+            ShapeErrorKind::TooFine => Self::TooFine,
+            kind => Self::Shape(kind),
+        }
     }
 }
 
@@ -161,15 +123,3 @@ impl fmt::Display for FreeformErrorKind {
         f.write_str(text)
     }
 }
-
-impl fmt::Display for FreeformError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        match self.place {
-            Some(p) => write!(f, ", near ({}, {}, {})", p.x, p.y, p.z),
-            None => Ok(()),
-        }
-    }
-}
-
-impl std::error::Error for FreeformError {}

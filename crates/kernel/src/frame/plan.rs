@@ -9,6 +9,7 @@ use super::error::FrameErrorKind::{
 };
 use super::{BarRadius, FrameError, rod};
 use crate::bounds::Bounds;
+use crate::error::Reason;
 use crate::gap::point_segment_gap2;
 use crate::ids::{Id, Table, id};
 use crate::plane::Direction;

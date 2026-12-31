@@ -2,19 +2,11 @@
 
 use std::fmt;
 
-use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
-use crate::vector::V3;
+use crate::error::{Located, Reason, ShapeErrorKind};
 use crate::works::AtLeast;
 
-/// Why a frame cannot be built, and where
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FrameError {
-    /// What is wrong
-    pub kind: FrameErrorKind,
-    /// The place that shows it: a point, or the middle of a bar
-    pub place: Option<V3>,
-}
+/// Why a frame cannot be built, and where: at a point, or in the middle of a bar
+pub type FrameError = Located<FrameErrorKind>;
 
 /// What is wrong with a frame. Points and bars go by their number in the list, from 0
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,37 +92,11 @@ pub enum FrameErrorKind {
     Shape(ShapeErrorKind),
 }
 
-impl FrameErrorKind {
-    pub(super) fn at(self, place: V3) -> FrameError {
-        FrameError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
+impl Reason for FrameErrorKind {}
 
-impl From<FrameErrorKind> for FrameError {
-    fn from(kind: FrameErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
-impl From<Limit> for FrameError {
-    fn from(limit: Limit) -> Self {
-        ShapeError::from(limit).into()
-    }
-}
-
-impl From<ShapeError> for FrameError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            Some(Place::Sketch(_)) | None => None,
-        };
-        Self {
-            kind: FrameErrorKind::Shape(e.kind),
-            place,
-        }
+impl From<ShapeErrorKind> for FrameErrorKind {
+    fn from(kind: ShapeErrorKind) -> Self {
+        Self::Shape(kind)
     }
 }
 
@@ -179,15 +145,3 @@ impl fmt::Display for FrameErrorKind {
         }
     }
 }
-
-impl fmt::Display for FrameError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        match self.place {
-            Some(V3 { x, y, z }) => write!(f, ", near ({x}, {y}, {z})"),
-            None => Ok(()),
-        }
-    }
-}
-
-impl std::error::Error for FrameError {}

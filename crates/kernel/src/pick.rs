@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use crate::chosen::{ChosenEdges, ChosenFaces, FacesFrom};
 use crate::edge::{FLAT_EDGE, midway};
+use crate::error::Reason;
 use crate::gap::{point_segment_gap2, point_triangle_gap2};
 use crate::ids::{Side, Table, Triangle};
 use crate::inspect_error::{

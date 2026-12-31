@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::bounds::Bounds;
+use crate::error::Reason;
 use crate::ids::{PointId, Side, Table, Triangle};
 use crate::order::by_key;
 use crate::plane::Plane;

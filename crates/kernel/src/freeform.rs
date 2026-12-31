@@ -27,6 +27,7 @@ pub use loft::{GuidedLoftOptions, LoftEnd};
 pub use patch::{FreePatch, PatchOptions};
 pub use wall::WallSide;
 
+use crate::error::Reason;
 use crate::plane::Direction;
 use crate::vector::{ORIGIN, V3};
 use error::{

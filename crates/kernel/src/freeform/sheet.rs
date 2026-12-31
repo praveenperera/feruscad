@@ -7,6 +7,7 @@ use super::error::{
     FreeformErrorKind::{BelowFloor, Crosses, Doubled, NotClosed, Overhang, Overlaps, TooFine},
 };
 use super::near::mean_of;
+use crate::error::Reason;
 use crate::error::{
     Place, ShapeError,
     ShapeErrorKind::{SelfCrossing, StrayHole},

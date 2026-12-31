@@ -4,19 +4,15 @@ use std::fmt;
 
 use super::EdgeNumber;
 use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
+use crate::error::{Located, Reason, ShapeErrorKind};
 use crate::faces::FaceNumber;
 use crate::ids::Id;
 use crate::vector::V3;
 
 /// Why the engine refuses a [`TrimmedBody`](super::TrimmedBody), and where, if that is known
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TrimmedError {
-    /// What is wrong
-    pub kind: TrimmedErrorKind,
-    /// The place that shows it. For a face as a whole it is the first corner of its outline
-    pub place: Option<V3>,
-}
+///
+/// The place of a face as a whole is the first corner of its outline
+pub type TrimmedError = Located<TrimmedErrorKind>;
 
 /// What is wrong with a body of trimmed faces
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,16 +41,6 @@ pub enum TrimmedErrorKind {
     Shape(ShapeErrorKind),
 }
 
-impl TrimmedErrorKind {
-    /// The error at a place
-    pub(super) fn at(self, place: V3) -> TrimmedError {
-        TrimmedError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
-
 impl TrimmedError {
     /// The same error, with this place if it has none
     pub(super) fn or_at(self, place: Option<V3>) -> Self {
@@ -65,41 +51,17 @@ impl TrimmedError {
     }
 }
 
-impl From<TrimmedErrorKind> for TrimmedError {
-    fn from(kind: TrimmedErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
-impl From<Limit> for TrimmedError {
-    fn from(limit: Limit) -> Self {
-        ShapeError::from(limit).into()
-    }
-}
-
-impl From<ShapeError> for TrimmedError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            // the sketch is one that the caller never sees
-            Some(Place::Sketch(_)) | None => None,
-        };
-        Self {
-            kind: TrimmedErrorKind::Shape(e.kind),
-            place,
-        }
-    }
-}
-
 impl From<Limit> for TrimmedErrorKind {
     fn from(limit: Limit) -> Self {
         Self::Shape(ShapeErrorKind::OverBudget(limit))
     }
 }
 
-impl From<ShapeErrorKind> for TrimmedError {
+impl Reason for TrimmedErrorKind {}
+
+impl From<ShapeErrorKind> for TrimmedErrorKind {
     fn from(kind: ShapeErrorKind) -> Self {
-        TrimmedErrorKind::Shape(kind).into()
+        Self::Shape(kind)
     }
 }
 
@@ -140,15 +102,3 @@ impl fmt::Display for TrimmedErrorKind {
         }
     }
 }
-
-impl fmt::Display for TrimmedError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        match self.place {
-            Some(p) => write!(f, ", near ({}, {}, {})", p.x, p.y, p.z),
-            None => Ok(()),
-        }
-    }
-}
-
-impl std::error::Error for TrimmedError {}

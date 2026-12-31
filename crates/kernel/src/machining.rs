@@ -6,6 +6,7 @@ mod ground;
 mod raised;
 mod relief;
 
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::Nothing;
 use crate::solid::Solid;
 

@@ -6,6 +6,7 @@ use std::f64::consts::TAU;
 use crate::bounds::Bounds;
 use crate::budget::check_triangles;
 use crate::chosen::sorted_once;
+use crate::error::Reason;
 use crate::ids::{Id, PointId, Side, Table, Triangle};
 use crate::mesh::{Mesh, six_volumes};
 use crate::order::by_key;

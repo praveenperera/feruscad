@@ -2,18 +2,10 @@
 
 use std::fmt;
 
-use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
-use crate::vector::V3;
+use crate::error::{Located, Reason, ShapeErrorKind};
 
 /// Why a question about a solid has no answer, and where, if that is known
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct InspectError {
-    /// What is wrong
-    pub kind: InspectErrorKind,
-    /// The place that shows it
-    pub place: Option<V3>,
-}
+pub type InspectError = Located<InspectErrorKind>;
 
 /// What is wrong with a question about a solid
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,38 +32,11 @@ pub enum InspectErrorKind {
     Shape(ShapeErrorKind),
 }
 
-impl InspectErrorKind {
-    /// The error at a place
-    pub(crate) fn at(self, place: V3) -> InspectError {
-        InspectError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
+impl Reason for InspectErrorKind {}
 
-impl From<InspectErrorKind> for InspectError {
-    fn from(kind: InspectErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
-impl From<Limit> for InspectError {
-    fn from(limit: Limit) -> Self {
-        ShapeError::from(limit).into()
-    }
-}
-
-impl From<ShapeError> for InspectError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            Some(Place::Sketch(_)) | None => None,
-        };
-        Self {
-            kind: InspectErrorKind::Shape(e.kind),
-            place,
-        }
+impl From<ShapeErrorKind> for InspectErrorKind {
+    fn from(kind: ShapeErrorKind) -> Self {
+        Self::Shape(kind)
     }
 }
 
@@ -91,13 +56,3 @@ impl fmt::Display for InspectErrorKind {
         })
     }
 }
-
-impl fmt::Display for InspectError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        self.place
-            .map_or(Ok(()), |p| write!(f, ", near ({}, {}, {})", p.x, p.y, p.z))
-    }
-}
-
-impl std::error::Error for InspectError {}

@@ -8,6 +8,7 @@ use super::faces::{FACE_FLAT, FaceGroup};
 use super::short::{Short, ShortPlace};
 use super::{EdgeId, FaceId, Grouping, VertexId, angle_between};
 use crate::chosen::ChosenEdges;
+use crate::error::Reason;
 use crate::ids::{PointId, Side, Table, Triangle};
 use crate::inspect_error::{
     InspectError,

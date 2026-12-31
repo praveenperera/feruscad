@@ -2,6 +2,7 @@
 
 use super::LoftEnd;
 use super::outline::{Outline, Track};
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::BadAngle;
 use crate::freeform::error::{
     FreeformError,

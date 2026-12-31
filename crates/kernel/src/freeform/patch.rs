@@ -12,6 +12,7 @@ use super::net::Look;
 use super::plate::{Lean, Plate};
 use super::{SurfaceSpot, WallSide};
 use crate::budget::step;
+use crate::error::Reason;
 use crate::error::{
     Place, ShapeError,
     ShapeErrorKind::{self, OutOfReach},

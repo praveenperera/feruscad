@@ -8,6 +8,7 @@ use super::error::{
 };
 use crate::affine::Affine;
 use crate::bounds::Bounds;
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::{Nothing, OutOfReach};
 use crate::gap::point_triangle_gap2;
 use crate::ids::{Id, Side, Triangle};

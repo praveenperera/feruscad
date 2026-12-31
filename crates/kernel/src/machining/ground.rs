@@ -7,6 +7,7 @@ use super::error::{
     FeatureErrorKind::{NotFlat, SeveralHighest},
 };
 use crate::chosen::ChosenFaces;
+use crate::error::Reason;
 use crate::faces::{FaceNumber, root_of};
 use crate::ids::{PointId, Side, Table, Triangle, id};
 use crate::plane::{Direction, Plane};

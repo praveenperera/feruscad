@@ -8,6 +8,7 @@ mod plane_sum;
 mod proof;
 mod thinning;
 
+use crate::error::Reason;
 use crate::ids::Table;
 use crate::solid::Solid;
 use crate::surface::Surface;

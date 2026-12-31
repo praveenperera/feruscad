@@ -11,7 +11,7 @@ use super::contour::Samples;
 use super::error::{FieldError, FieldErrorKind::TooThin, ThinSpot};
 use super::hits::{Hits, on_line};
 use crate::bounds::Bounds;
-use crate::error::ShapeError;
+use crate::error::{Reason, ShapeError};
 use crate::ids::{PointId, Side, Table};
 use crate::solid::parts;
 use crate::threads::map_all;

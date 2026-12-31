@@ -10,7 +10,7 @@ mod holes;
 mod report;
 
 use crate::budget::step;
-use crate::error::ShapeError;
+use crate::error::{Reason, ShapeError};
 use crate::ids::Side;
 use crate::mesh::Mesh;
 use crate::mesh::edges::Edges;

@@ -14,6 +14,7 @@ use super::{
     Rise, Room, Settings, TIP_MISS, Texture, TextureOptions, TextureScale, TextureSpan, Tips,
 };
 use crate::bounds::Bounds;
+use crate::error::Reason;
 use crate::faces::{END_FACE, START_FACE};
 use crate::freeform::FreeSurface;
 use crate::freeform::error::{FreeformError, FreeformErrorKind};

@@ -1,6 +1,7 @@
 //! How strongly faces bend
 
 use super::{Face, Topology};
+use crate::error::Reason;
 use crate::inspect_error::{InspectError, InspectErrorKind::UnknownCurve};
 use crate::surface::Surface;
 use crate::trig::sin_cos_degrees;

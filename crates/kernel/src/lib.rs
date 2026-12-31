@@ -135,7 +135,7 @@ pub use drawing::{CornerJoin, Drawing, DrawingWidths, FillRule, WidthAt};
 pub use edge::{
     ChamferSize, EdgeError, EdgeRound, EdgeTrouble, FilletRoom, FilletStop, LargestEdge, NoEdgeRoom,
 };
-pub use error::{Excess, Place, ShapeError, ShapeErrorKind};
+pub use error::{Excess, Located, Place, ShapeError, ShapeErrorKind};
 pub use faces::{
     END_FACE, FaceGeometry, FaceName, FaceNameError, FaceNameErrorKind, FaceNumber, FacePart,
     START_FACE, SmoothPatch, SurfaceAccuracy,

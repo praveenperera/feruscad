@@ -5,7 +5,7 @@ mod plan;
 
 use std::f64::consts::PI;
 
-use crate::error::{ShapeError, ShapeErrorKind};
+use crate::error::{Reason, ShapeError, ShapeErrorKind};
 use crate::plane::Direction;
 use crate::primitive::{RoundOptions, cylinder};
 use crate::solid::Solid;

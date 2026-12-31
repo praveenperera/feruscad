@@ -6,6 +6,7 @@ use super::error::{
 };
 use super::net::{MOST_DEGREE, Net, Pole};
 use super::{FreeSurface, LineEnds, MOST_SPOTS, SurfaceOptions};
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::OutOfReach;
 use crate::tolerance::REACH;
 use crate::vector::V3;

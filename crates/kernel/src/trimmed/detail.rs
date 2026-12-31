@@ -12,6 +12,7 @@ use super::fill::{FaceShape, INNER_SLACK};
 use super::work::Work;
 use super::{EdgeNumber, TrimmedBody};
 use crate::budget::{Limit, step};
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::{Degenerate, InsideOut, Nothing, TooFine};
 use crate::faces::{FaceGeometry, FaceNumber, Faces, SmoothPatch, SurfaceAccuracy, root_of};
 use crate::ids::{PointId, Table};

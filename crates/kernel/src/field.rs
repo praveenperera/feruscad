@@ -25,7 +25,7 @@ pub use mesh::ThinParts;
 pub use shapes::{voxel_cut, voxel_intersect, voxel_union};
 
 use crate::bounds::Bounds;
-use crate::error::ShapeError;
+use crate::error::{Reason, ShapeError};
 use crate::solid::Solid;
 use crate::threads::fill_rows;
 use crate::tolerance::REACH;
