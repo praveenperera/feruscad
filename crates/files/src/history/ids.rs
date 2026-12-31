@@ -188,21 +188,52 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
         I: Ord + Into<NonZeroU32>,
     {
         self.next = self.next.max(previous.next);
-        let live: BTreeMap<_, _> = previous
+        // Reserve all shared allocations before looking at paths. A rename
+        // can leave its old path occupied by a different item.
+        let mut live: BTreeMap<_, _> = previous
             .known
-            .iter()
-            .map(|(name, (id, lineage))| (*id, (name, lineage)))
+            .values()
+            .map(|(id, lineage)| (Lineage::as_ptr(lineage), *id))
             .collect();
+        let mut claimed = BTreeSet::new();
+        let mut unmatched = Vec::new();
+        let mut available = BTreeSet::new();
+        let mut adopt = |id: &mut I, target: I| {
+            if *id != target {
+                // A fresh source may have numbered an existing item above
+                // the project counter. Its unused number can go to a new item.
+                if (*id).into() >= previous.next {
+                    available.insert(*id);
+                }
+                changes.insert(item(*id), item(target));
+                *id = target;
+            }
+        };
         for (name, (id, lineage)) in &mut self.known {
-            if (*id).into() >= previous.next {
-                continue;
+            if let Some(target) = live.remove(&Lineage::as_ptr(lineage)) {
+                claimed.insert(target);
+                adopt(id, target);
+            } else {
+                unmatched.push((name, id));
             }
-            if let Some(&(old, origin)) = live.get(id)
-                && (name == old || Lineage::ptr_eq(lineage, origin))
+        }
+
+        // A rebuilt or reopened model has new allocations. Match its paths
+        // even when the incoming number is above the previous counter.
+        let mut conflicts = Vec::new();
+        for (name, id) in unmatched {
+            if let Some(target) = previous.get(name)
+                && claimed.insert(target)
             {
-                continue;
+                adopt(id, target);
+            } else if (*id).into() < previous.next {
+                conflicts.push(id);
             }
-            let fresh = Self::allocate(&mut self.next);
+        }
+        for id in conflicts {
+            let fresh = available
+                .pop_first()
+                .unwrap_or_else(|| Self::allocate(&mut self.next));
             changes.insert(item(*id), item(fresh));
             *id = fresh;
         }

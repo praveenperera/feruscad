@@ -235,9 +235,10 @@ fn undo_and_edit_in_one_replacement_cannot_reuse_a_hole() {
             outcome: Outcome::Approximated,
             why: "about the other hole".into(),
         };
-        let changed = with_model(own.clone(), edited.with_note(note).unwrap());
+        let edited = edited.with_note(note).unwrap();
+        let changed = with_model(own.clone(), edited.clone());
         let new = feature(&changed, "other");
-        assert!(new > old);
+        assert_eq!(new.number().get(), old.number().get() + 1);
         assert!(
             changed
                 .model()
@@ -245,17 +246,43 @@ fn undo_and_edit_in_one_replacement_cannot_reuse_a_hole() {
                 .unwrap()
                 > sketch
         );
-        assert!(
-            changed
-                .model()
-                .transfers()
-                .iter()
-                .any(|note| note.why == "about the other hole" && note.of == ItemId::Feature(new))
-        );
-        let found = resolve_face_ref(changed.model(), &solid(changed.model(), "plate"), &saved);
+        let built = solid(changed.model(), "plate");
+        let found = resolve_face_ref(changed.model(), &built, &saved);
         assert!(
             matches!(found, TopoResolution::Lost { reason: LostReason::FeatureDeleted(id) } if id == old)
         );
+
+        let wall = face("other").side(0, 1);
+        let picked =
+            capture_face_ref(changed.model(), &plate, &plate, &wall, Some(&built)).unwrap();
+        let ids = changed.model().ids_snapshot();
+        let digest = changed.model_digest();
+        let check = |own: &Project| {
+            assert_eq!(feature(own, "other"), new);
+            assert_eq!(own.model().ids_snapshot(), ids);
+            assert!(
+                own.model()
+                    .transfers()
+                    .iter()
+                    .any(|note| note.why == "about the other hole"
+                        && note.of == ItemId::Feature(new))
+            );
+            let built = solid(own.model(), "plate");
+            let found = resolve_face_ref(own.model(), &built, &picked);
+            assert!(matches!(found, TopoResolution::Exact(hit) if hit.name == wall));
+        };
+        check(&changed);
+        let again = with_model(changed, edited.clone());
+        assert_eq!(again.model_digest(), digest);
+        check(&again);
+        let thicker = edited
+            .with_parameter(&key("thick"), Formula::mm(11.0))
+            .unwrap();
+        let resized = with_model(again, thicker.clone());
+        check(&resized);
+        let back = with_model(reopen(&resized), thicker);
+        assert_eq!(back.model_digest(), resized.model_digest());
+        check(&back);
     }
 
     let renamed = own
@@ -266,6 +293,39 @@ fn undo_and_edit_in_one_replacement_cannot_reuse_a_hole() {
     assert_eq!(feature(&own, "slot"), old);
     let found = resolve_face_ref(own.model(), &solid(own.model(), "plate"), &saved);
     assert!(matches!(found, TopoResolution::Exact(hit) if hit.name == face("slot").side(0, 1)));
+}
+
+#[test]
+fn inserting_a_step_in_fresh_source_keeps_the_hole_and_recommits_identically() {
+    let template = bracket();
+    let fresh = |insert_slot: bool| {
+        let mut plate = template.part(&key("plate")).unwrap().clone();
+        let body = plate.single_body_mut().unwrap();
+        body.then.truncate(1); // just base and hole
+        if insert_slot {
+            body.then.insert(0, drill("slot"));
+        }
+        ParametricModel::new(
+            key("design"),
+            ModelParts {
+                parameters: template.parameters().clone(),
+                parts: vec![plate],
+                ..ModelParts::default()
+            },
+        )
+        .unwrap()
+    };
+    let own = project(fresh(false));
+    let hole = feature(&own, "hole");
+    assert_eq!(hole.number().get(), 2);
+    let changed = with_model(own, fresh(true));
+    assert_eq!(feature(&changed, "hole"), hole);
+    assert_eq!(feature(&changed, "slot").number().get(), 3);
+    let ids = changed.model().ids_snapshot();
+    let digest = changed.model_digest();
+    let again = with_model(changed, fresh(true));
+    assert_eq!(again.model().ids_snapshot(), ids);
+    assert_eq!(again.model_digest(), digest);
 }
 
 #[test]
@@ -649,6 +709,46 @@ fn a_fresh_model_with_a_plate_before_bought_keeps_the_step_file() {
     .unwrap();
     let own = reopen(&with_model(own, fresh));
     assert_eq!(own.body_imports()[&(name.clone(), name)], import);
+}
+
+#[test]
+fn inserting_an_equal_copy_before_bought_keeps_the_step_file_for_both() {
+    let (import, solid) = bought();
+    let part = key("plate");
+    let fresh = |names: &[&str]| {
+        let bodies = names.iter().map(|name| PlannedBody {
+            name: key(name),
+            first: FirstFeature {
+                name: key("stock"),
+                work: FirstWork::Imported(Arc::new(solid.clone())),
+            },
+            then: Vec::new(),
+        });
+        ParametricModel::new(
+            key("design"),
+            ModelParts {
+                parts: vec![PlannedPart::new_bodies(part.clone(), bodies.collect()).unwrap()],
+                ..ModelParts::default()
+            },
+        )
+        .unwrap()
+    };
+    let bought = (part.clone(), key("bought"));
+    let own = Project::new_with_body_imports(
+        sources(SOURCE),
+        fresh(&["bought"]),
+        BTreeMap::from([(bought.clone(), import.clone())]),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let model = fresh(&["copy", "bought"]);
+    assert_eq!(
+        model.body_id(&part, &key("copy")),
+        own.model().body_id(&part, &bought.1)
+    );
+    let own = reopen(&with_model(own, model));
+    assert_eq!(own.body_imports()[&bought], import);
+    assert_eq!(own.body_imports()[&(part, key("copy"))], import);
 }
 
 #[test]

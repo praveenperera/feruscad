@@ -418,7 +418,7 @@ impl Project {
         // Match the supplied ids before reconciling divergent histories. Claim
         // every id match first so a name fallback cannot steal a renamed body.
         let mut all = BTreeMap::new();
-        let mut unmatched = Vec::new();
+        let mut by_name = Vec::new();
         for ((part, body), own) in self.model.body_imports() {
             let Some(solid) = solid_of(self.model(), part, body) else {
                 continue;
@@ -434,11 +434,11 @@ impl Project {
                 && solid_of(&model, part, body).as_ref() == Some(&solid)
             {
                 all.insert((part.clone(), body.clone()), own.clone());
-            } else {
-                unmatched.push((part, body, solid, own));
             }
+            // A new, equal copy may have taken the original body's number.
+            by_name.push((part, body, solid, own));
         }
-        for (part, body, solid, own) in unmatched {
+        for (part, body, solid, own) in by_name {
             if solid_of(&model, part, body) == Some(solid) {
                 all.entry((part.clone(), body.clone()))
                     .or_insert_with(|| own.clone());
