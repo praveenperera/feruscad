@@ -96,6 +96,28 @@ fn measures_geometry_and_checks_refusals_after_formatting() {
 }
 
 #[test]
+fn a_test_runs_for_the_printer_at_the_root_of_the_repository() {
+    let folder = Folder::new("model-tests-above", &[]);
+    for path in [".git", "models"] {
+        std::fs::create_dir_all(folder.0.join(path)).unwrap();
+    }
+    let write = |path: &str, text: &str| std::fs::write(folder.0.join(path), text).unwrap();
+    write("models/blocks.fcad", MODEL);
+    let profile = r#"{"format":"kit-printer","version":1,"name":"Bench printer"}"#;
+    write("printer.json", profile);
+    let run = ["test", "models/blocks.fcad", "--json"];
+    let (exit, result) = parsed(&folder, &run);
+    assert_eq!(exit, 0, "{result}");
+    assert_eq!(result["printer"]["name"], "Bench printer");
+    assert_eq!(result["printer"]["chosen"], "above_model");
+    assert_eq!(result["printer"]["file"], "printer.json");
+    write("printer.json", "{}");
+    let (exit, result) = parsed(&folder, &run);
+    assert_eq!(exit, 2, "{result}");
+    assert_eq!(result["problems"][0]["code"], "bad_printer_profile");
+}
+
+#[test]
 fn accepts_contact_and_a_matching_failed_check() {
     let model = MODEL.replace("0mm, 0mm, 6mm", "0mm, 0mm, 4mm");
     let model = model.split("/// Dimensions").next().unwrap();

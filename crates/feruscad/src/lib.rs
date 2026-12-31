@@ -243,7 +243,7 @@ pub use plates::{MovedPart, PartPlace};
 pub use point::{Point2, Point3, polar};
 pub use print::{File, Leftovers, Project, Saved, Skipped, save};
 pub use printer::{
-    Bed, BedEdges, BedMargin, Fit, Gap, Material, Printer, PrinterSource, PrinterValue,
+    Bed, BedEdges, BedMargin, BlockedArea, Fit, Gap, Material, Printer, PrinterSource, PrinterValue,
 };
 pub use relief::Relief;
 pub use repair::{

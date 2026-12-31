@@ -335,10 +335,12 @@ required and supplied settings without measurements, and `next` lists suggested 
 
 ## The printer
 
-The command uses `printer.json` in the model's folder when present. `--printer FILE` overrides it with another profile.
-The first line of the output names the active printer, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model` or `defaults`,
+The command uses `printer.json` in the model's folder when present. Otherwise it uses the nearest one in a folder above, up to and including
+the root of the Git repository, which is the first folder with a `.git`. Outside a repository it looks only in the model's folder.
+`--printer FILE` overrides both with another profile.
+The first line of the output names the active printer, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model`, `above_model` or `defaults`,
 next to `file` and `name`. Each entry in `printer.values` gives its [source](printers.md#where-each-value-comes-from) in `from`. A bare number counts as an estimate. `--bed-margin 15` keeps 15 mm free along each edge of the bed, overriding the
-[margin of the profile](printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` reports the margin in use. A profile that exists but cannot be read is an error; the command never falls back to the defaults silently.
+[margin of the profile](printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` reports the margin in use. The first line also names the [blocked areas](printers.md#blocked-areas-of-the-bed) of the bed, and `printer.values` has them as `bed_exclude_areas_mm.0.min_x` and so on. A profile that exists but cannot be read is an error; the command never falls back to the defaults silently.
 
 `calibrate` writes the [plate that measures a printer](printers.md#print-the-calibration-plate) into `out/calibration`, with the same checks,
 JSON and exit codes as `export`. It takes `rod`, `--out`, `--anew`, `--seconds` and `--printer`. It ignores any `printer.json`, because its

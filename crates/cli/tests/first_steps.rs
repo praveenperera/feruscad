@@ -33,6 +33,14 @@ const DEFAULTS: [&str; 7] = [
     "first_layer.height_mm",
 ];
 
+/// The corner of a bed where a printer cuts its filament
+const CORNER: [&str; 4] = [
+    "bed_exclude_areas_mm.0.min_x",
+    "bed_exclude_areas_mm.0.max_x",
+    "bed_exclude_areas_mm.0.min_y",
+    "bed_exclude_areas_mm.0.max_y",
+];
+
 fn parsed(text: &str) -> Value {
     assert_eq!(text.lines().count(), 1, "{text}");
     serde_json::from_str(text).expect("one JSON object")
@@ -167,6 +175,9 @@ fn every_printer_of_the_list_can_be_taken_and_no_other() {
         let mut unmeasured = vec!["bed_mm.width", "bed_mm.depth", "bed_mm.height"];
         unmeasured.extend(DEFAULTS);
         unmeasured.push("nozzle_mm");
+        if ["bambu-p1s", "bambu-x1c"].contains(&id) {
+            unmeasured.extend(CORNER);
+        }
         assert_eq!(told["printer"]["unmeasured"], json!(unmeasured), "{id}");
         let values = told["printer"]["values"].as_array().unwrap();
         assert_eq!(values[9]["from"], "default");
@@ -301,6 +312,62 @@ fn a_preset_of_an_earlier_version_makes_room_until_somebody_changes_it() {
         let is_same = text_of(&folder.0.join("printer.json")) == there;
         assert_eq!(is_same, state == "kept", "{name}");
     }
+}
+
+/// What v0.3.0 wrote for `--printer bambu-p1s`, without the corner that the printer cuts filament in
+const P1S_OF_0_3_0: &str = r#"{
+  "format": "kit-printer",
+  "version": 1,
+  "name": "Bambu Lab P1S, 0.4 mm nozzle",
+  "bed_mm": {
+    "width": { "value": 256, "source": "manufacturer_spec" },
+    "depth": { "value": 256, "source": "manufacturer_spec" },
+    "height": { "value": 256, "source": "manufacturer_spec" }
+  },
+  "nozzle_mm": { "value": 0.4, "source": "manufacturer_spec" },
+  "first_layer": { "height_mm": { "value": 0.2, "source": "default" } }
+}
+"#;
+
+#[test]
+fn the_corner_that_a_printer_cuts_filament_in_comes_with_its_preset() {
+    let folder = Folder::new("init-corner", &[("printer.json", P1S_OF_0_3_0)]);
+    let init = ["init", "--printer", "bambu-p1s", "--printer-only", "--json"];
+    for state in ["replaced", "kept"] {
+        let (exit, text) = folder.told(&init);
+        assert_eq!(
+            (exit, &parsed(&text)["printer"]["state"]),
+            (0, &json!(state))
+        );
+    }
+    let written = text_of(&folder.0.join("printer.json"));
+    let corner = r#"  "bed_exclude_areas_mm": [
+    { "min_x": 0, "max_x": 18, "min_y": 0, "max_y": 28, "source": "manufacturer_spec" }
+  ],
+"#;
+    assert_eq!(written.replace(corner, ""), P1S_OF_0_3_0);
+
+    let model = r#"//! A block in the corner of the bed
+
+fn build() -> Result<Design> {
+    let block = box(width: 20mm, depth: 20mm, height: 20mm, center: (0mm, 0mm, 10mm))?
+    design(parts: [part("block", block, plate: 1, spot: (-118mm, -118mm))?])
+}
+"#;
+    fs::write(folder.0.join("block.fcad"), model).expect("a file");
+    let (exit, text) = folder.told(&["check", "block.fcad"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &[
+            "Blocked on the bed: 0 to 18 mm from the left and 0 to 28 mm from the front\n",
+            "into the blocked area of the bed, 0 to 18 mm from the left and 0 to 28 mm from the front",
+        ],
+    );
+    let (exit, text) = folder.told(&["init", "--printer", "ender-3", "--printer-only", "--json"]);
+    let told = parsed(&text);
+    assert_eq!((exit, &told["printer"]["state"]), (0, &json!("replaced")));
+    assert!(!text_of(&folder.0.join("printer.json")).contains("exclude"));
 }
 
 #[test]

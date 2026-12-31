@@ -387,3 +387,110 @@ fn a_brim_over_an_edge_without_a_margin_is_in_no_margin_and_hides_no_other() {
         assert_says(&told, "into the margin along the front edge of the bed");
     }
 }
+
+/// A bed of 256 x 256 mm with a blocked corner at its front left, as wide and as deep as this
+fn with_corner(wide: f64, deep: f64) -> Printer {
+    let corner = crate::BlockedArea::new([mm(0.0), mm(wide)], [mm(0.0), mm(deep)]).unwrap();
+    Printer::unmeasured().with_blocked_areas([corner]).unwrap()
+}
+
+/// The answer about the bed for a part whose front left corner is this far from that of the bed
+fn bed_from_corner(printer: &Printer, size: [f64; 2], at: [f64; 2], brim: Option<f64>) -> Answer {
+    let [x, y] = [0, 1].map(|k| at[k] - 128.0 + size[k] / 2.0);
+    let mut part = part("a", &cube(size[0], size[1], 10.0, v3(x, y, 5.0)));
+    if let Some(wide) = brim {
+        part = part.with_brim(Brim::Width(mm(wide))).unwrap();
+    }
+    of(Subject::Bed, on_a_plate_of(printer, vec![part], &[0.0])).remove(0)
+}
+
+#[test]
+fn a_part_in_a_blocked_area_fails_by_how_far_it_has_to_move() {
+    let p = with_corner(18.0, 28.0);
+    for (at, came, by) in [
+        // right beside it, to the right and behind
+        ([18.0, 0.0], Passed, 0.0),
+        ([0.0, 28.0], Passed, 0.0),
+        ([15.0, 10.0], Failed, 3.0),
+        ([5.0, 26.0], Failed, 2.0),
+        ([0.0, 0.0], Failed, 18.0),
+    ] {
+        let told = bed_from_corner(&p, [20.0, 20.0], at, None);
+        assert_is(&told, Subject::Bed, came, by);
+    }
+    let told = bed_from_corner(&p, [20.0, 20.0], [15.0, 10.0], None);
+    assert!(told.text.starts_with(
+        "into the blocked area of the bed, 0 to 18 mm from the left and 0 to 28 mm from the front. The part is 20 x 20 x 10 mm on plate 1"
+    ), "{}", told.text);
+    assert_says(
+        &told,
+        "Move its `spot` off that area, or leave the spot out",
+    );
+    // nothing of it is told without such an area
+    let told = bed_from_corner(&Printer::unmeasured(), [20.0, 20.0], [0.0, 0.0], None);
+    assert_is(&told, Subject::Bed, Passed, 0.0);
+    assert!(!told.text.contains("blocked"), "{}", told.text);
+}
+
+#[test]
+fn a_part_over_a_blocked_area_and_the_edge_tells_both() {
+    let p = with_corner(18.0, 28.0);
+    let told = bed_from_corner(&p, [20.0, 20.0], [-4.0, 0.0], None);
+    assert_is(&told, Subject::Bed, Failed, 4.0);
+    assert_says(
+        &told,
+        "It also reaches 16 mm into the blocked area of the bed, 0 to 18 mm from the left and 0 to 28 mm from the front",
+    );
+    assert!(told.text.starts_with("over the edge"), "{}", told.text);
+    // a margin that it reaches into farther does not hide the area
+    let margin = crate::BedMargin::uniform(mm(10.0)).unwrap();
+    let p = with_corner(13.0, 28.0).with_bed_margin(margin).unwrap();
+    let told = bed_from_corner(&p, [20.0, 20.0], [4.0, 27.0], None);
+    assert_is(&told, Subject::Bed, Failed, 6.0);
+    assert_says(&told, "into the margin of 10 mm along the left edge");
+    assert_says(&told, "It also reaches 1 mm into the blocked area");
+}
+
+#[test]
+fn a_brim_that_reaches_into_a_blocked_area_warns() {
+    let p = with_corner(18.0, 28.0);
+    let told = bed_from_corner(&p, [20.0, 20.0], [23.0, 40.0], Some(5.0));
+    assert_is(&told, Subject::Bed, Passed, 0.0);
+    let told = bed_from_corner(&p, [20.0, 20.0], [21.0, 20.0], Some(5.0));
+    assert_is(&told, Subject::Bed, Warned, 2.0);
+    assert_says(
+        &told,
+        "into the blocked area of the bed, 0 to 18 mm from the left and 0 to 28 mm from the front, with the brim that the part asks for",
+    );
+}
+
+#[test]
+fn a_part_without_room_beside_a_blocked_area_says_so_and_one_with_room_passes() {
+    let p = with_corner(18.0, 28.0);
+    let bed = |size: [f64; 2]| {
+        let flat = part("a", &cube(size[0], size[1], 10.0, ORIGIN));
+        of(Subject::Bed, answers_with(&p, vec![flat], vec![])).remove(0)
+    };
+    assert_is(&bed([238.0, 256.0]), Subject::Bed, Passed, 0.0);
+    let told = bed([245.0, 245.0]);
+    assert_is(&told, Subject::Bed, Failed, 12.5);
+    assert_says(&told, "It has room another way up");
+    let block = part("a", &cube(245.0, 245.0, 245.0, ORIGIN));
+    let told = of(Subject::Bed, answers_with(&p, vec![block], vec![])).remove(0);
+    assert_says(&told, "It has no room beside the blocked areas of the bed");
+}
+
+#[test]
+fn a_part_without_a_layout_is_looked_at_beside_the_blocked_areas() {
+    let middle = crate::BlockedArea::new([mm(100.0), mm(156.0)], [mm(100.0), mm(156.0)]);
+    let p = Printer::unmeasured().with_blocked_areas([middle.unwrap()]);
+    // no part is on plate 2, so there is no layout
+    let far = cube_named("far").with_place(Move(Affine::shift(v3(0.0, 50.0, 0.0))));
+    let far = far.unwrap().with_plate(3).unwrap();
+    let all = answers_with(&p.unwrap(), vec![cube_named("near"), far], vec![]);
+    let beds = of(Subject::Bed, all);
+    assert_eq!(beds.len(), 2);
+    for told in &beds {
+        assert_is(told, Subject::Bed, Passed, 0.0);
+    }
+}
