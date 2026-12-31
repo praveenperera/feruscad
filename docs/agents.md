@@ -77,6 +77,24 @@ Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`
 
 Without an order, `check` prints a `note` that starts with `this design has 2 printed parts with no assembly_order`. It changes no count and no exit code, so read the notes too (`report.notes` with `--json`). [How parts go together](motion.md#how-parts-go-together) has a complete program with a bracket, a removable insert and a housing. If the parts never go together, such as the samples of a test print, put `independent_parts("samples of one test print")?` into `requirements`, and the report gives your reason instead. Never use it to silence the note for parts that somebody assembles.
 
+## Choose the gap of a fit
+
+Never guess a gap, and never carry one over from another size, printer or filament. Three things are separate: the fit that the user **wants** (`loose`, `sliding`, `snug`, `press`), the gap that is **drawn** (clearance, line to line or interference), and the fit that somebody **observed** on a print. For a prompt such as "Make this a snug fit on my printer", here with a 4 mm pin in an upright hole:
+
+1. **Ask what the user has already tried**, with the setup of the print:
+
+   ```sh
+   feruscad fit query --kind pin-in-hole --size 4 --want snug --profile printer.json --filament "PLA Pro" --slicer "Orca 2.3, 0.20 mm Standard" --nozzle 0.4 --layer 0.2 --walls 3 --flow 98 --temp 210 --json
+   ```
+
+   Ask the user for a setting that you do not know, as each one can change the fit
+2. **Exit code 0: draw what it says.** `draw` in the answer has the `opening_mm` and the `check` for the model. At 0 mm that is `line_to_line(plate, pin)?`, and at +0.05 mm per side `clearance(plate, pin, gap: 0.05mm)?`. Do not add `printer.hole(..)` to that width. Never replace 0 mm with a small fake gap or `pulled`
+3. **A gap that the user or the model already has stays.** Add it as `--at-gap 0.1 --per-side`, and tell the user if `chosen_gap.verdict` is `gives_another_fit` or `unknown`. Change it only when they say so
+4. **Exit code 1: there is no number to quote.** Offer the coupon in `next`, such as `feruscad fit coupon --kind pin-in-hole --size 4 --steps=-0.05,0,0.05,0.1,0.15 --per-side --orientation upright`. State `--per-side` or `--total` every time, also when you tell the user a gap: 0.1 mm per side is 0.2 mm on the diameter
+5. **Log what the user reports** with `fit record`, in their words, and ask again. Never record a fit that nobody tried
+
+`line_to_line` and a `line-to-line (0)` in the report are about the drawing and never say how the parts feel. Add `around: Z` to check each side of a part that stands on a floor. [Check a fit](feedback.md#find-the-gap-for-a-fit) explains each step.
+
 ## Look while you work
 
 Numbers cannot catch a hole on the wrong face. Render a PNG without a browser or full export, even while `check` still refuses the model:
@@ -122,7 +140,7 @@ See [convert.md](convert.md) for the full format matrix, browser vs. CLI limits,
 - Use `check-toolpath` to verify sliced G-code for closed bores, missing walls, fused gaps, and trapped support ([toolpath-check.md](toolpath-check.md))
 - Open `out/ledge/pictures/overview.png` and verify every requested feature is present, on the right side, and clear
 - Share `out/ledge/viewer.html` (inline if your interface supports HTML preview, or as a file to open in any desktop/mobile browser). [Viewer links](pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` open at a specific view and cut
-- Report which sizes you chose, which face sits on the bed, which file to open, what [no check can catch](limits.md#what-no-check-tells-you), and that fits remain unmeasured defaults until the user prints the `feruscad calibrate` plate and records measured values with `{ "value": ..., "source": "measured" }` ([printers.md](printers.md#where-each-value-comes-from))
+- Report which sizes you chose, which face sits on the bed, which file to open, what [no check can catch](limits.md#what-no-check-tells-you), and that fits remain unmeasured defaults until the user prints the `feruscad calibrate` plate, or a `fit coupon` at the size of the fit, and records measured values with `{ "value": ..., "source": "measured" }` ([printers.md](printers.md#where-each-value-comes-from))
 
 ## Search for a smaller design
 

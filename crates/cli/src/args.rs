@@ -8,6 +8,7 @@ use feruscad::{BedMargin, LayoutPolicy, Length, StepSchema};
 use feruscad_lang::Limits;
 
 use crate::cad_export::{CadFormat, CadOutput};
+use crate::fit::args::FitCommand;
 use crate::model::StepWanted;
 
 /// Checked models for a 3D printer, from text files that end in .fcad
@@ -94,6 +95,9 @@ pub enum Command {
     New(NewArgs),
     /// Write the files of a plate that measures a printer. What it shows goes into printer.json
     Calibrate(CalibrateArgs),
+    /// Find the gap for a fit by trying it: print a coupon, record how each mate went in, and ask for the size that you need
+    #[command(subcommand)]
+    Fit(FitCommand),
     /// Print the notices of others whose work is in this program, as their licences want
     Notices {
         #[arg(long)]
@@ -134,6 +138,7 @@ impl Command {
             | Self::Init(_)
             | Self::Demo(_)
             | Self::Calibrate(_)
+            | Self::Fit(_)
             | Self::Guide(_)
             | Self::Notices { .. }
             | Self::Explain { .. }
@@ -161,6 +166,7 @@ impl Command {
             Self::Init(own) => own.json,
             Self::Demo(own) => own.json,
             Self::Calibrate(own) => own.json,
+            Self::Fit(own) => own.is_json(),
             Self::Fmt { json, .. }
             | Self::Explain { json, .. }
             | Self::Notices { json }

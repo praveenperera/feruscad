@@ -43,12 +43,13 @@ const HARDWARE: Page = Page {
     text: include_str!("../../../docs/hardware.md"),
 };
 /// What a page tells somebody to type that a test cannot run, since it changes the machine or needs a network
-const BY_HAND: [&str; 5] = [
+const BY_HAND: [&str; 6] = [
     "curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash",
     "cargo binstall feruscad-cli",
     "npm i -g feruscad",
     "feruscad ready bitstand.fcad",
     "feruscad ready ledge.fcad",
+    "feruscad fit query --kind pin-in-hole --size 4 --want snug --profile printer.json --filament \"PLA Pro\" --slicer \"Orca 2.3, 0.20 mm Standard\" --nozzle 0.4 --layer 0.2 --walls 3 --flow 98 --temp 210 --json",
 ];
 
 /// It is used by itself from the place on where the page has it

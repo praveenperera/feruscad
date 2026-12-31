@@ -139,4 +139,19 @@ Sizes go after the file with units (`feruscad check clip.fcad width=80mm`). Exit
 - Compute expected sizes, volume, and hole counts from the request independently and compare with `check`.
 - Report which sizes you chose, which face sits on the bed, and what no check can catch (`feruscad guide limits.md`).
 - Fits are defaults until the user measures their printer with `feruscad calibrate`. Never write unmeasured fits into `printer.json`. A bare number counts as an estimate; write real measurements as `{ "value": 0.15, "source": "measured" }`.
+- Never guess a gap for one size. The fit that the user wants, the gap that is drawn and the fit that a print gave are three separate things. For "Make this a snug fit on my printer", see [the steps below](#make-this-a-snug-fit-on-my-printer).
+- Use `line_to_line(a, b)?` for two parts drawn with 0 mm between them, with `around: Z` for the sides. It checks the drawing, and says nothing about how tight the parts feel.
 - Never send anything to a printer unless asked, and never modify the user's OrcaSlicer projects.
+
+## Make this a snug fit on my printer
+
+1. Ask what the user has tried, here for a 4 mm pin in an upright hole. Ask the user for a setting that you do not know:
+
+   ```sh
+   feruscad fit query --kind pin-in-hole --size 4 --want snug --profile printer.json --filament "PLA Pro" --slicer "Orca 2.3, 0.20 mm Standard" --nozzle 0.4 --layer 0.2 --walls 3 --flow 98 --temp 210 --json
+   ```
+
+2. Exit code 0: draw `draw.opening_mm` as it is, without `printer.hole(..)`, and put `draw.check` into the fits. At 0 mm that is `line_to_line(plate, pin)?`.
+3. Keep a gap that the user or the model already has. Add `--at-gap 0.1 --per-side`, and tell the user if `chosen_gap.verdict` is not `gives_desired_fit`. Change it only when they say so.
+4. Exit code 1: quote no number. Offer the labeled test piece in `next`, such as `feruscad fit coupon --kind pin-in-hole --size 4 --steps=-0.05,0,0.05,0.1,0.15 --per-side --orientation upright`. Always state `--per-side` or `--total`.
+5. Log what the user felt, such as `feruscad fit record --manifest out/fit-coupon/coupon.json --trial 4@0=snug ..`, and ask again. `feruscad guide fit coupon` has the details.

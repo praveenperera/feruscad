@@ -12,6 +12,7 @@ mod ends;
 mod exchange;
 mod features;
 mod file;
+mod fit;
 mod growth;
 mod guide;
 mod init;
@@ -138,6 +139,7 @@ fn answer(command: Command) -> Answer {
         Command::Demo(job) => demo::demo(&job),
         Command::New(job) => new::new(&job),
         Command::Calibrate(job) => calibrate::calibrate(&job),
+        Command::Fit(job) => fit::fit(&job),
         Command::Notices { json } => notices::notices(json),
         Command::Fmt { files, check, json } => look::fmt(&files, check, json),
         Command::Explain { code, json } => look::explain(code.as_deref(), json),

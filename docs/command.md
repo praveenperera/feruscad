@@ -36,6 +36,8 @@ feruscad convert motor.step --to glb                                 # convert t
 feruscad measure out/starter/parts/lid.stl                           # size, volume, thinnest wall and narrowest gap of a file
 feruscad new cable-clip                                             # create cable-clip.fcad, a starter box with a lid
 feruscad calibrate rod=4.98mm                                       # export the calibration plate that measures your printer
+feruscad fit query --help                                           # which gap your own trials support, for one size and setup
+feruscad fit coupon --kind pin-in-hole --size 4 --steps=0,0.05 --per-side # a labeled gauge to try gaps with
 feruscad guide round edges                                          # search these docs for a task, a call or an error
 feruscad fmt models/starter.fcad                                    # format in place
 feruscad notices                                                    # third-party software in the program, with its licences
@@ -345,6 +347,25 @@ next to `file` and `name`. Each entry in `printer.values` gives its [source](pri
 `calibrate` writes the [plate that measures a printer](printers.md#print-the-calibration-plate) into `out/calibration`, with the same checks,
 JSON and exit codes as `export`. It takes `rod`, `--out`, `--anew`, `--seconds` and `--printer`. It ignores any `printer.json`, because its
 purpose is to measure those values.
+
+## Gaps from your own trials
+
+`fit` has three commands, and [the page about fits](feedback.md#find-the-gap-for-a-fit) explains them step by step:
+
+| Command | What it does | Exit code 1 |
+| --- | --- | --- |
+| `fit coupon` | Writes a gauge with engraved steps, its mates and `coupon.json` into `out/fit-coupon` | The coupon does not hold on this printer |
+| `fit record` | Adds one print to `fit-log.jsonl`: how each mate went into its opening, and the setup | |
+| `fit query` | Says which gap gave a fit for this kind, orientation, size and setup | The log supports no answer |
+
+Anything wrong in a call or a file exits with 2 and changes no log. With `--json`, `fit coupon` prints `out`, `files`, `manifest_file`, `manifest`,
+`printer_profile`, `profile_digest` and the `next` command. `fit record` prints `log`, `runs`, `id`, `trials` and `unrecorded`. `fit query` prints
+`log`, `kind`, `orientation`, `nominal_mm`, `setup`, `chosen_gap`, `answers` and `other_setup`, and `ok` is `true` if any of the `answers` is supported. With both `--want` and
+`--at-gap`, `chosen_gap` has the gap as it was given with a `verdict`, and `ok` is `true` only for `gives_desired_fit`. Each answer has its `status`,
+the `want` or the `at_gap` that it is about, its `counts` of prints, and the trials behind it. A supported `want` has `draw`, with `mate_mm`, `opening_mm` and the call that checks it as `check`. One without support has the coupon that would tell in `next`. Fits inside the trials are spelled as in the log, such as `PressRequired`.
+
+`check` and `ready` point to these commands in a `note` if a fit takes its gap from the profile and nobody measured that gap, or if a `fit-log.jsonl` lies
+beside the profile or in a folder above it. The JSON has it as `fit_note`, also for `export`. The note changes no count and no exit code.
 
 ## Sizes and variants
 
@@ -656,6 +677,8 @@ Every answer in `check`, `check --json` and exported `report.json` version 2 nam
 for finite probes or `none` for inconclusive, unsupported or skipped checks. A `holds` verdict is about the check's stated model
 and tolerances. A sampled hold applies to the sampled evidence. An explicit waiver appears as `skipped`, with `none` evidence.
 For clearance with play, `play_evidence` also gives the gap, displacement and pose data for that verdict.
+The answer of a fit has `designed` with its `relation`, which is `clearance`, `line_to_line` or `interference`, and the asked gap as
+`per_side_mm` and `total_mm`. This is the geometry only, and [no claim about how the parts feel](feedback.md#line-to-line-fits-with-no-gap).
 The notes flag printer defaults that have not been measured.
 
 The answer of a tolerance stack also has `tolerance_stack`, both in the JSON and in `report.json`, with the proven range, the contribution of

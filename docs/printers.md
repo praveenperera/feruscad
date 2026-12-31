@@ -225,6 +225,9 @@ the rod. `snug`, `sliding` and `loose` can be 0, where the parts
 need no gap. Walls then [meet line to line](feedback.md#line-to-line-fits-with-no-gap). If even the tightest slot is too
 loose, or the widest too tight, fix the printer first: over- or under-extrusion shifts every number.
 
+These numbers go for all sizes. For a fit at one size, such as a 4 mm pin, print a
+[fit coupon](feedback.md#find-the-gap-for-a-fit) with your own steps and ask `feruscad fit query`.
+
 ## Good to know
 
 - Only `format` and `version` are required. An unknown field is refused, and so is a class with a smaller gap than the

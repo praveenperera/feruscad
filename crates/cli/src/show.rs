@@ -22,6 +22,7 @@ use crate::bought::Bought;
 use crate::cad_export::{CadFile, FreeCadFile};
 use crate::certificate::Certified;
 use crate::features;
+use crate::fit::note::note;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
 use crate::list::shell_word;
 use crate::model::{
@@ -252,7 +253,17 @@ impl Shown<'_> {
                 there_text(out, start, &done.run.out, there);
             }
         }
+        if !matches!(self.command, Command::Export)
+            && let Some(note) = self.fit_note(done)
+        {
+            let _ = writeln!(out, "note {note}");
+        }
         let _ = writeln!(out, "{}", self.last_line(done, held));
+    }
+
+    /// What to do about fits that nobody measured
+    fn fit_note(&self, done: &Done<'_>) -> Option<String> {
+        note(done.build.judged.design()?, self.printer)
     }
 
     /// The design whose features the caller asked for
@@ -411,6 +422,7 @@ impl Shown<'_> {
         fields.extend(build_json(self.source, &done.build));
         let features = self.featured(done).map(features::json);
         fields.push(("features", features.unwrap_or(Json::Null)));
+        fields.push(("fit_note", Json::text_or_null(self.fit_note(done))));
         let blame = done.build.blame.as_ref();
         fields.push(("blame", blame.map_or(Json::Null, Blame::json)));
         let ends = match &done.ends {

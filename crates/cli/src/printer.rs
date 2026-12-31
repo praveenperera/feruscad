@@ -102,20 +102,26 @@ impl Origin {
     /// The search ends at the root of the repository, and without one it stays in the folder. So no
     /// profile of an unrelated folder is ever taken
     fn of_model(folder: &Path) -> Self {
-        let beside = folder.join(FILE);
-        if is_there(&beside) {
-            return Self::Beside(beside);
+        match nearest(folder, FILE) {
+            Some(path) if path.parent() == Some(folder) => Self::Beside(path),
+            Some(path) => Self::Above(path),
+            None => Self::Defaults,
         }
-        let mut above = folder.to_path_buf();
-        for _ in 0..levels_to_root(folder) {
-            above = parent_of(&above);
-            let path = above.join(FILE);
-            if is_there(&path) {
-                return Self::Above(path);
-            }
-        }
-        Self::Defaults
     }
+}
+
+/// The file of this name in a folder, or else in the nearest one above it up to the root of its
+/// repository
+pub fn nearest(folder: &Path, name: &str) -> Option<PathBuf> {
+    let beside = folder.join(name);
+    if is_there(&beside) {
+        return Some(beside);
+    }
+    let mut above = folder.to_path_buf();
+    (0..levels_to_root(folder)).find_map(|_| {
+        above = parent_of(&above);
+        Some(above.join(name)).filter(|path| is_there(path))
+    })
 }
 
 /// Whether something has this name. Also a link that leads nowhere is meant to be a profile

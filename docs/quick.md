@@ -235,6 +235,7 @@ feruscad guide how parts go together   # whether each part can be put in place
 feruscad calls Drawing          # constructors and methods of a type
 feruscad calls thread           # calls with this word in their name, then calls that mention it
 feruscad explain no_edge_room   # what an error code means
+feruscad guide fit coupon       # find the gap for a fit with a small test print
 feruscad fmt sensorbox.fcad     # formats the file
 ```
 
