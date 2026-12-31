@@ -86,12 +86,11 @@ pub enum PathCheck {
 
 /// One independent moving-versus-stationary proof per obstacle, in input order.
 /// Each claim contains the complete move list, names, vertices and required gap.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PathCertificate {
     /// Replay with [PathChain::replay] to bind these proofs to the original solids.
     pub proofs: Vec<Certificate>,
-    // Keep the chosen partition axes so replay can reconstruct each exact claim.
-    axes: Vec<[Option<usize>; 2]>,
 }
 
 /// Result of searching for proofs for the complete path.
@@ -100,9 +99,19 @@ pub enum PathOutcome {
     /// Every obstacle has a proof.
     Holds(PathCertificate),
     /// A proof could not be established.
-    NotClear(proof::NotClear),
+    NotClear {
+        /// Stationary solid whose clearance was unresolved.
+        obstacle: String,
+        /// Why the search did not establish clearance.
+        reason: proof::NotClear,
+    },
     /// Invalid input or unsupported claim.
-    Unsupported(proof::Unsupported),
+    Unsupported {
+        /// Stationary solid involved, or an empty string for an empty list.
+        obstacle: String,
+        /// Why the claim could not be checked.
+        reason: proof::Unsupported,
+    },
 }
 
 fn validate_obstacles(obstacles: &[(&str, &Solid)]) -> Result<()> {
@@ -296,8 +305,10 @@ impl PathChain {
         Ok(PathCheck::Clear)
     }
 
-    /// Searches independently against each obstacle, applying the search
-    /// options per obstacle. Stationary pairs need no separation.
+    /// Searches independently against each obstacle. Stationary pairs need
+    /// no separation. Search options apply per attempt. Two concave solids
+    /// can require up to ten attempts: one whole, then three axes for each
+    /// of the two single partitions and for the joint partition.
     pub fn certify_clearance(
         &self,
         moving: &Solid,
@@ -305,24 +316,35 @@ impl PathChain {
         required_gap: Length,
         options: Options,
     ) -> PathOutcome {
-        if validate_obstacles(obstacles).is_err() {
-            return PathOutcome::Unsupported(proof::Unsupported::Input);
+        if let Err(error) = validate_obstacles(obstacles) {
+            return PathOutcome::Unsupported {
+                obstacle: if obstacles.is_empty() {
+                    String::new()
+                } else {
+                    error.subject.clone()
+                },
+                reason: proof::Unsupported::Input,
+            };
         }
-        let mut proofs = Vec::new();
-        let mut axes = Vec::new();
+        let mut proofs = Vec::with_capacity(obstacles.len());
         for &obstacle in obstacles {
             match self.certify_pair(moving, obstacle, required_gap, options) {
-                Outcome::Holds(cert) => {
-                    axes.push(std::array::from_fn(|i| {
-                        cert.claim.parts[i].partition.as_ref().map(|p| p.axis)
-                    }));
-                    proofs.push(cert);
+                Outcome::Holds(cert) => proofs.push(cert),
+                Outcome::NotClear(reason) => {
+                    return PathOutcome::NotClear {
+                        obstacle: obstacle.0.into(),
+                        reason,
+                    };
                 }
-                Outcome::NotClear(why) => return PathOutcome::NotClear(why),
-                Outcome::Unsupported(why) => return PathOutcome::Unsupported(why),
+                Outcome::Unsupported(reason) => {
+                    return PathOutcome::Unsupported {
+                        obstacle: obstacle.0.into(),
+                        reason,
+                    };
+                }
             }
         }
-        PathOutcome::Holds(PathCertificate { proofs, axes })
+        PathOutcome::Holds(PathCertificate { proofs })
     }
 
     fn certify_pair(
@@ -372,13 +394,17 @@ impl PathChain {
     ) -> bool {
         validate_obstacles(obstacles).is_ok()
             && certificate.proofs.len() == obstacles.len()
-            && certificate.axes.len() == obstacles.len()
             && certificate
                 .proofs
                 .iter()
-                .zip(&certificate.axes)
                 .zip(obstacles)
-                .all(|((cert, &axes), &obstacle)| {
+                .all(|(cert, &obstacle)| {
+                    if cert.claim.parts.len() != 2 {
+                        return false;
+                    }
+                    let axes = std::array::from_fn(|j| {
+                        cert.claim.parts[j].partition.as_ref().map(|p| p.axis)
+                    });
                     cert.claim == self.claim(moving, obstacle, required_gap, axes)
                         && proof::verify(cert)
                 })

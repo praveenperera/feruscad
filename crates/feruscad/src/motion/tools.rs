@@ -274,8 +274,8 @@ impl ToolEnvelope {
     }
 
     /// The stepped revolution validated at construction, with SDK faceting tolerance.
-    pub fn solid(&self) -> Result<Solid> {
-        Ok(self.solid.clone())
+    pub fn solid(&self) -> &Solid {
+        &self.solid
     }
 
     fn driver(
@@ -341,23 +341,24 @@ impl ToolEnvelope {
         )
     }
 
-    /// Short-series L-key for a catalog screw. The full-turn disk straddles
-    /// the bend and includes the free arm's outside edge.
+    /// Short-series L-key for a catalog screw. The sweep disk ends at the
+    /// outside of the bend, measured from the inserted tip.
     pub fn hex_l_key(screw: Fastener, engaged: EngagedArm) -> Result<Self> {
         let (diameter, depth) = hex_dimensions(screw)?;
         let flats = screw.head().across_flats;
-        // Nominal short/long reaches in mm based on ISO 2936 short-series
-        // proportions. These are synthetic, without tolerance or bend guarantees.
+        // Short/long overall bounds in mm, using the outside-of-bend
+        // datum of ISO 2936:2014 Figure 1 for both arms.
         let (short, long) = match flats.in_mm() {
             1.3 => (13., 41.),
-            1.5 => (14., 46.),
-            2.0 => (16., 50.),
-            2.5 => (18., 56.),
-            3.0 => (20., 63.),
-            4.0 => (25., 70.),
-            5.0 => (28., 80.),
-            6.0 => (32., 90.),
-            8.0 => (36., 100.),
+            1.5 => (15., 46.),
+            2.0 => (18., 52.),
+            2.5 => (20., 58.),
+            3.0 => (23., 66.),
+            4.0 => (29., 74.),
+            5.0 => (33., 85.),
+            6.0 => (38., 96.),
+            8.0 => (44., 108.),
+            10.0 => (50., 122.),
             _ => {
                 return Err(Fault::new(
                     FaultCode::BadOptions,
@@ -375,11 +376,12 @@ impl ToolEnvelope {
             depth,
             DimensionalSource::Synthetic(format!("{flats} short-series L-key, full sweep")),
             ToolSegment::new(diameter, depth)?,
-            ToolSegment::new(diameter, mm(reach) - diameter * 0.5 - depth)?,
+            ToolSegment::new(diameter, mm(reach) - diameter - depth)?,
             None,
             ToolOuter::LKey {
                 engaged,
-                sweep: ToolSegment::new(mm(free * 2.0) + diameter, diameter)?,
+                // Reserve the full outside dimension as a conservative radius.
+                sweep: ToolSegment::new(mm(free * 2.0), diameter)?,
             },
         )
     }
@@ -388,8 +390,9 @@ impl ToolEnvelope {
     /// ratchet head. The lever beyond the head is outside this model.
     pub fn socket_with_extension(bolt: Fastener, extension_length: Length) -> Result<Self> {
         let outside = bolt.tool_diameter(DriveTool::Socket)?;
-        // Reserve at least the full socket diameter along the extension,
-        // including the corners of the 1/4-inch square drive.
+        // A 1/4-inch square spans 6.35 * sqrt(2) mm across the corners.
+        // Allow for end fittings within the socket's outside diameter.
+        let extension = mm(11.0).min(outside);
         Self::new(
             RecessKind::HexBolt,
             bolt.head().height,
@@ -398,7 +401,7 @@ impl ToolEnvelope {
                 bolt.head().across_flats
             )),
             ToolSegment::new(outside, mm(16.0))?,
-            ToolSegment::new(outside, extension_length)?,
+            ToolSegment::new(extension, extension_length)?,
             None,
             ToolOuter::Cylinder(ToolSegment::new(mm(26.0), mm(12.0))?),
         )

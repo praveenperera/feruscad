@@ -2,8 +2,8 @@
 
 use feruscad::{
     DimensionalSource, Direction, EngagedArm, Fastener, FastenerKind, Length, MetricSize, Move,
-    PathChain, PathCheck, PathLeg, PathOutcome, PathTravel, PhillipsSize, Point3, RecessKind,
-    Result, Solid, ToolEnvelope, ToolOuter, ToolSegment, TorxSize, degrees, mm,
+    PathCertificate, PathChain, PathCheck, PathLeg, PathOutcome, PathTravel, PhillipsSize, Point3,
+    RecessKind, Result, Solid, ToolEnvelope, ToolOuter, ToolSegment, TorxSize, degrees, mm,
     motion_certificate::{self, Options, Track},
 };
 
@@ -54,7 +54,7 @@ fn recessed_seat_admits_shaft_but_can_still_block_handle() -> Result<()> {
             driver.handle()
         ]
     );
-    let stepped = driver.solid()?.moved(start)?;
+    let stepped = driver.solid().moved(start)?;
     let gap = mm(0.5);
     let lip_only = [("lip", &lip)];
     assert!(matches!(approach.verify(&uniform, &lip_only, gap)?,
@@ -76,12 +76,12 @@ fn preset_profiles_and_provenance() -> Result<()> {
     assert_eq!(long.engaged_arm(), Some(EngagedArm::Long));
     assert!(short.shaft().length() < long.shaft().length());
     assert!(short.sweep_radius().unwrap() > long.sweep_radius().unwrap());
-    assert!((short.sweep_radius().unwrap() - mm(64.732050808)).abs() < mm(1e-8));
-    assert!((long.sweep_radius().unwrap() - mm(21.732050808)).abs() < mm(1e-8));
+    assert_eq!(short.sweep_radius(), Some(mm(66.0)));
+    assert_eq!(long.sweep_radius(), Some(mm(23.0)));
     let socket = ToolEnvelope::socket_with_extension(bolt()?, mm(50.0))?;
     assert_eq!(socket.recess(), RecessKind::HexBolt);
     assert_eq!(socket.shaft().length(), mm(50.0));
-    assert!(socket.shaft().diameter() >= mm(6.35));
+    assert!(socket.shaft().diameter() >= mm(9.0));
     assert!(socket.handle().diameter() > socket.tip().diameter());
     let cross = ToolEnvelope::phillips_driver(PhillipsSize::Ph1, mm(2.3))?;
     let star = ToolEnvelope::torx_driver(TorxSize::T15, mm(1.7))?;
@@ -96,7 +96,7 @@ fn preset_profiles_and_provenance() -> Result<()> {
         ToolEnvelope::precision_hex_driver(screw()?)?,
     ] {
         assert!(matches!(tool.source(), DimensionalSource::Synthetic(_)));
-        let bounds = tool.solid()?.bounds();
+        let bounds = tool.solid().bounds();
         let total = tool.tip().length()
             + tool.shaft().length()
             + tool.collar().map_or(Length::ZERO, ToolSegment::length)
@@ -104,6 +104,50 @@ fn preset_profiles_and_provenance() -> Result<()> {
         assert_eq!(bounds.low().z, Length::ZERO);
         assert!((bounds.high().z - total).abs() < mm(1e-8));
         assert!(tool.engagement_depth() <= tool.tip().length());
+    }
+    Ok(())
+}
+
+#[test]
+fn key_height_includes_the_outside_of_the_bend() -> Result<()> {
+    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M10, mm(20.0))?;
+    assert_eq!(screw.head().across_flats, mm(8.0));
+    for (engaged, height, radius) in [
+        (EngagedArm::Short, 44.0, 108.0),
+        (EngagedArm::Long, 108.0, 44.0),
+    ] {
+        let key = ToolEnvelope::hex_l_key(screw, engaged)?;
+        let bounds = key.solid().bounds();
+        assert_eq!(bounds.low().z, Length::ZERO);
+        assert!((bounds.high().z - mm(height)).abs() < mm(1e-8));
+        assert_eq!(key.sweep_radius(), Some(mm(radius)));
+    }
+    Ok(())
+}
+
+#[test]
+fn socket_extension_clears_a_lip_that_blocks_the_socket_body() -> Result<()> {
+    // Slide sideways until the lip is 6.25 mm from the extension axis.
+    let lip = Solid::block(mm(8.0), mm(8.0), mm(4.0), at(16.25, 0.0, 30.0))?;
+    let obstacles = [("lip", &lip)];
+    let approach = PathChain::new(vec![slide(Direction::X, 6.0)])?;
+    let gap = mm(0.5);
+    for size in [MetricSize::M6, MetricSize::M8, MetricSize::M10] {
+        let bolt = Fastener::new(FastenerKind::HexBolt, size, mm(20.0))?;
+        let socket = ToolEnvelope::socket_with_extension(bolt, mm(50.0))?;
+        let extension_diameter = socket.shaft().diameter();
+        let socket_diameter = socket.tip().diameter();
+        assert!(extension_diameter >= mm(9.0));
+        assert!(extension_diameter < socket_diameter);
+        let uniform = Solid::cylinder(socket_diameter * 0.5, mm(66.0), Point3::ORIGIN)?;
+        assert!(matches!(
+            approach.verify(&uniform, &obstacles, gap)?,
+            PathCheck::Collides { .. }
+        ));
+        assert_eq!(
+            approach.verify(socket.solid(), &obstacles, gap)?,
+            PathCheck::Clear
+        );
     }
     Ok(())
 }
@@ -132,7 +176,7 @@ fn segment_and_engagement_validation() -> Result<()> {
     assert!(measured(mm(6.1)).is_err());
     let tool = measured(mm(3.0))?;
     assert!(matches!(tool.source(), DimensionalSource::Measured(_)));
-    assert_eq!(tool.solid()?.bounds().high().z, mm(18.0));
+    assert_eq!(tool.solid().bounds().high().z, mm(18.0));
     Ok(())
 }
 
@@ -195,7 +239,7 @@ fn elbow_clears_sill_and_binds_replay_to_both_legs_and_obstacles() -> Result<()>
                 ..Options::default()
             }
         ),
-        PathOutcome::NotClear(_)
+        PathOutcome::NotClear { obstacle, .. } if obstacle == "sill"
     ));
     Ok(())
 }
@@ -326,7 +370,7 @@ fn catalog_presets_cover_every_supported_head() -> Result<()> {
                 assert!(ToolEnvelope::precision_hex_driver(fastener).is_err());
                 assert!(ToolEnvelope::hex_l_key(fastener, EngagedArm::Short).is_err());
                 let socket = ToolEnvelope::socket_with_extension(fastener, mm(50.0))?;
-                assert!(socket.shaft().diameter() >= mm(6.35));
+                assert!(socket.shaft().diameter() >= mm(9.0));
                 if size <= M5 {
                     assert!(socket.tip().diameter() >= mm(12.5));
                 }
@@ -340,10 +384,13 @@ fn catalog_presets_cover_every_supported_head() -> Result<()> {
                 ]
             };
             for tool in tools {
-                assert!(
-                    tool.segments().all(|segment| segment.diameter() >= minimum),
-                    "{fastener}"
-                );
+                assert!(tool.tip().diameter() >= minimum, "{fastener}");
+                if kind != HexBolt {
+                    assert!(
+                        tool.segments().all(|segment| segment.diameter() >= minimum),
+                        "{fastener}"
+                    );
+                }
                 assert_eq!(
                     tool.engagement_depth(),
                     head.socket_depth.unwrap_or(head.height)
@@ -397,7 +444,7 @@ fn measured_key_merges_nearly_equal_radii() -> Result<()> {
     assert!(key(" ").is_err());
     let tool = key("synthetic gauge record B")?;
     assert_eq!(tool.sweep_radius(), Some(mm(78.5)));
-    assert_eq!(tool.solid()?.bounds().high().z, mm(26.0));
+    assert_eq!(tool.solid().bounds().high().z, mm(26.0));
     Ok(())
 }
 
@@ -424,7 +471,12 @@ fn pocket_partition_is_bound_to_each_mesh() -> Result<()> {
         else {
             panic!("expected a partitioned proof");
         };
+        let json = serde_json::to_string(&cert).unwrap();
+        let cert: PathCertificate = serde_json::from_str(&json).unwrap();
         assert!(path.replay(moving, &obstacles, gap, &cert));
+        let mut altered = cert.clone();
+        altered.proofs[0].claim.parts.pop();
+        assert!(!path.replay(moving, &obstacles, gap, &altered));
         let mut altered = cert.clone();
         // Reversing one facet preserves its hull but changes the indexed mesh.
         altered.proofs[0].claim.parts[split]
@@ -459,7 +511,20 @@ fn touching_obstacles_have_separate_ordered_proofs() -> Result<()> {
     assert!(path.verify(&part, &[obstacles[0]; 2], gap).is_err());
     assert!(matches!(
         path.certify_clearance(&part, &[], gap, Options::default()),
-        PathOutcome::Unsupported(_)
+        PathOutcome::Unsupported { obstacle, .. } if obstacle.is_empty()
+    ));
+    assert!(matches!(
+        path.certify_clearance(&part, &[obstacles[1]; 2], gap, Options::default()),
+        PathOutcome::Unsupported { obstacle, .. } if obstacle == "right"
+    ));
+    assert!(matches!(
+        path.certify_clearance(&part, &obstacles, mm(-1.0), Options::default()),
+        PathOutcome::Unsupported { obstacle, .. } if obstacle == "left"
+    ));
+    let stop = part.moved(at(6., 0., 0.))?;
+    assert!(matches!(
+        path.certify_clearance(&part, &[obstacles[0], ("stop", &stop)], gap, Options::default()),
+        PathOutcome::NotClear { obstacle, .. } if obstacle == "stop"
     ));
     assert_eq!(path.verify(&part, &obstacles, gap)?, PathCheck::Clear);
     let PathOutcome::Holds(mut cert) =
