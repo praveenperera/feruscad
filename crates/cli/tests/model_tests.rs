@@ -365,3 +365,102 @@ test "warning" { holds }
     assert_eq!(exit, 0, "{result}");
     assert_eq!(result["counts"]["pass"], 1);
 }
+
+#[test]
+fn given_takes_a_case_with_or_without_its_enum() {
+    let model = r#"enum Mode {
+    Flat,
+    Tall,
+}
+
+enum Other {
+    Tall,
+}
+
+/// How high it is
+input mode: Mode = Mode.Flat
+/// A second choice, of the library
+input fit: Fit = Fit.Sliding
+
+fn build() -> Result<Design> {
+    let _unused = Other.Tall
+    let height = match mode {
+        .Flat => 4mm,
+        .Tall => 20mm,
+    }
+    let width = if fit == .Loose { 30mm } else { 20mm }
+    design(parts: [part("a", box(width, depth: 20mm, height, center: (0mm, 0mm, 0mm))?)?])
+}
+
+test "qualified" {
+    given mode = Mode.Tall
+    given fit = Fit.Loose
+    holds
+    size z of design at least 19mm
+    size x of design at least 29mm
+}
+
+test "short" {
+    given mode = .Tall
+    holds
+    size z of design at least 19mm
+}
+"#;
+    let wrong = |given: &str| model.replace("given mode = Mode.Tall", given);
+    let files = [
+        ("right.fcad", model.to_string()),
+        ("spaced.fcad", wrong("given mode = Mode . Tall")),
+        ("other.fcad", wrong("given mode = Other.Tall")),
+        ("missing.fcad", wrong("given mode = Mode.Missing")),
+        ("bare.fcad", wrong("given mode = Tall")),
+        ("open.fcad", wrong("given mode = Mode.")),
+        ("number.fcad", wrong("given mode = 5mm")),
+    ];
+    let files = files.each_ref().map(|(file, text)| (*file, text.as_str()));
+    let folder = Folder::new("model-tests-choices", &files);
+
+    assert_eq!(folder.told(&["fmt", "right.fcad", "--check"]).0, 0);
+    let (exit, result) = parsed(&folder, &["test", "right.fcad", "--json"]);
+    assert_eq!(exit, 0, "{result}");
+    assert_eq!(result["counts"]["pass"], 2, "{result}");
+    assert_eq!(folder.told(&["fmt", "spaced.fcad"]).0, 0);
+    let spaced = std::fs::read_to_string(folder.0.join("spaced.fcad")).unwrap();
+    assert_eq!(spaced, model);
+
+    for (file, code, has) in [
+        (
+            "other.fcad",
+            "unreadable_size",
+            [
+                "`mode` takes a case of `Mode`, not of `Other`",
+                "write `Mode.Tall` or `.Tall`",
+            ],
+        ),
+        (
+            "missing.fcad",
+            "unreadable_size",
+            ["mode=Missing is no Mode", "write one of Flat, Tall"],
+        ),
+        (
+            "bare.fcad",
+            "unexpected_token",
+            ["found `Tall`", "write `.Tall` if it is a case"],
+        ),
+        (
+            "open.fcad",
+            "unexpected_token",
+            ["the name of a case", "`.Wide`"],
+        ),
+        (
+            "number.fcad",
+            "unreadable_size",
+            ["a choice starting with", "`mode` (Mode)"],
+        ),
+    ] {
+        let (exit, result) = parsed(&folder, &["test", file, "--json"]);
+        assert_eq!(exit, 2, "{result}");
+        let problem = &result["problems"][0];
+        assert_eq!(problem["code"], code, "{result}");
+        assert_has(&problem.to_string(), &has);
+    }
+}

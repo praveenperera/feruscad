@@ -4,10 +4,13 @@ use feruscad_units::{Dimension, Quantity};
 
 use super::{Kind, Parser, Read, Sign, Word};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::model_tests::{Assertion, Case, Expect, Literal, Measure, Range, Target};
+use crate::model_tests::{Assertion, Case, ChoiceName, Expect, Literal, Measure, Range, Target};
 use crate::source::Span;
 use crate::syntax::Piece;
 use crate::visible::unseen;
+
+const INPUT_LITERAL: &str =
+    "an input literal, such as `10mm`, `true`, `.Wide`, `Style.Wide` or quoted text";
 
 impl Parser<'_> {
     pub(super) fn is_test(&self) -> bool {
@@ -219,13 +222,15 @@ impl Parser<'_> {
             let (text, span) = self.test_text()?;
             return Ok((Literal::Text(text), span));
         }
+        if matches!(self.token().kind, Kind::BigName | Kind::Sign(Sign::Dot)) {
+            let choice = self.test_choice()?;
+            return Ok((Literal::Choice(choice), start.to(self.previous())));
+        }
         let minus = self.eat(Sign::Minus);
-        let dot = !minus && self.eat(Sign::Dot);
         let token = self.token();
-        let value = match (dot, token.kind) {
-            (true, Kind::BigName) => Literal::Choice(self.slice(token.span).into()),
-            (false, Kind::Whole(n)) => Literal::Whole(if minus { -n } else { n }),
-            (false, Kind::Real(_)) => {
+        let value = match token.kind {
+            Kind::Whole(n) => Literal::Whole(if minus { -n } else { n }),
+            Kind::Real(_) => {
                 let text = self.slice(token.span);
                 Literal::Real(if minus {
                     format!("-{text}")
@@ -233,16 +238,41 @@ impl Parser<'_> {
                     text.into()
                 })
             }
-            (false, Kind::Word(Word::True | Word::False)) if !minus => {
+            Kind::Word(Word::True | Word::False) if !minus => {
                 Literal::Truth(token.kind == Kind::Word(Word::True))
             }
             _ => {
-                return Err(self
-                    .expected("an input literal, such as `10mm`, `true`, `.Wide` or quoted text"));
+                return Err(self.expected(INPUT_LITERAL));
             }
         };
         self.bump();
         Ok((value, start.to(token.span)))
+    }
+
+    /// A case alone, as in `.Wide`, or behind the name of its enum, as in `Style.Wide`
+    fn test_choice(&mut self) -> Read<ChoiceName> {
+        let first = self.token();
+        let enum_name = if first.kind == Kind::BigName {
+            let name = self.slice(first.span).to_string();
+            if !matches!(self.peek(1).kind, Kind::Sign(Sign::Dot | Sign::Colons)) {
+                let hint = format!("write `.{name}` if it is a case");
+                return Err(self.expected_hint(INPUT_LITERAL, Some(&hint)));
+            }
+            self.bump();
+            Some(name)
+        } else {
+            None
+        };
+        self.bump();
+        let case = self.token();
+        if case.kind != Kind::BigName {
+            return Err(self.expected("the name of a case, such as `.Wide`"));
+        }
+        self.bump();
+        Ok(ChoiceName {
+            enum_name,
+            variant: self.slice(case.span).into(),
+        })
     }
 
     fn test_text(&mut self) -> Read<(String, Span)> {
