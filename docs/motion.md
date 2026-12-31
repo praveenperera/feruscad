@@ -15,7 +15,8 @@ The project keeps this reason as a declaration through edits and rebuilds. It ha
 | Can this part be put in place, past the parts that are there already? | `assembly_order` with one `insert_step` per part, see [the order of assembly](#the-order-of-assembly) |
 | Can I drive a screw and later take it out? | Check seating and engagement with [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver), then check [driver swing](#driven-screws-and-driver-swing) and [service order](#service-order-and-how-to-remove-a-screw) |
 | Can a part come out again, or is it held? | `part.slides_free(Z)?` and `part.stops_at(1mm, along: X)?`, see [whether one part is free](#whether-one-part-is-free) |
-| Does a snap flex far enough, or can a part tilt on its way into place? | See the Rust options for [tilt](#tilt-and-multi-move-paths) and [snap deflection](joints.md#what-the-check-proves), then test a physical sample |
+| Does a snap have room to flex? | A `.fcad` assembly order treats parts as rigid. In Rust, check [supported snap joints](joints.md#what-the-check-proves) or use [`FlexInstall`](#cantilever-clips-in-rust) for cantilever arms you pinch before sliding the rigid core straight in. Test a print |
+| Can a part tilt on its way into place? | Use a Rust `PathChain` for [tilt and multi-move paths](#tilt-and-multi-move-paths) |
 | Is there room for a hand, and can anyone see the screw? | Inspect [hand clearance](#hand-clearance-and-stepped-tools) and sight lines with `feruscad look --cut` and in the viewer |
 
 ## Parts that one drive moves

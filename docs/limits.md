@@ -7,7 +7,7 @@ What a printer can do, and what FerusCAD cannot check. **Geometric clearance alo
 | Not checked | What to do |
 | --- | --- |
 | A part, a hook or a clip is too weak | Print it, and load it carefully. Parts split most easily between two layers, so orient the part to carry the load along the layers |
-| A clip does not bend far enough, or breaks | A `.fcad` order treats the clip as rigid. Print the clip alone first |
+| A clip does not bend far enough, or breaks | A `.fcad` assembly order treats the clip as rigid. For a cantilever clip you pinch before insertion, see [`FlexInstall` in Rust](motion.md#cantilever-clips-in-rust) |
 | A spring is too soft or too stiff | Print it and try |
 | A part has no way into its place | A static `clearance` checks only the modeled position. Add an [`assembly_order`](motion.md#the-order-of-assembly) with one `insert_step` per part. Check for short strokes and omissions in [procedure coverage](motion.md#procedure-coverage). For a part that changes orientation during insertion, see [multi-move paths](motion.md#tilt-and-multi-move-paths) |
 | A hinge, a slide or a lid jams in use | Add a `motion` (`keeps_clear`), `slide`, `turn` or `mechanism` check along the travel path. These `.fcad` checks omit friction, torque, elastic deformation and unmodeled tilt |
@@ -17,9 +17,18 @@ What a printer can do, and what FerusCAD cannot check. **Geometric clearance alo
 | A screw, a bearing or a motor has no room | Add it as a [reference part](reference-parts.md), and `overlap` finds what blocks it |
 | The plastic softens in a hot car | Choose another material |
 
-For supported joints, Rust's [`SnapFitOptions` and `SnapLatchOptions`](joints.md#what-the-check-proves)
-check room for deflection and use simplified strain estimates. Insertion assumes full deflection.
-The checks omit the intermediate bending path, layer strength and fatigue. Test the printed joint.
+Rust's [`SnapFitOptions` and `SnapLatchOptions`](joints.md#what-the-check-proves) estimate strain and check
+room to flex separately from insertion at full deflection. They omit the intermediate bending path.
+
+`FlexInstall` checks that the rigid core and pinched arms clear a straight path and the arms have room
+to spring back at the seat. Analytic screening can flag excessive strain but cannot confirm installation.
+A pass requires a printed coupon matching the arm's material and orientation. Its tests must cover the
+required strain, travel and cycles. The coupon and arm must both fit the beam model, and the arm must
+stay within the safe strain limit.
+
+For removal, request a separate check of straight pusher access to every arm and withdrawal along the
+entry path. It assumes you can keep the arms pinched on the way out.
+Test the printed clip for release, holding force, layer strength and fatigue.
 
 As far as we know, nobody has printed a part made with FerusCAD yet. The numbers on this page come from the program, or are common rules
 where the page says so.
