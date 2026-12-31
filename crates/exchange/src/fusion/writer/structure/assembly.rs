@@ -36,7 +36,7 @@ use records::{Around, Occurrence, Placing, Use};
 use renumber::Shift;
 
 pub use records::{Pose, STILL};
-pub(in super::super) use sizes::with_names;
+pub(in super::super) use sizes::{Dimensions, dimension_links, with_names};
 
 /// A part of an assembly as the design of its own that the single-part writer made
 #[derive(Clone, Debug)]
@@ -308,7 +308,7 @@ impl Root {
         package: &mut Package,
         made: &Made,
         first: First,
-    ) -> Result<(Added, Standing)> {
+    ) -> Result<(Added, Standing, ComponentSizes)> {
         self.varied += 1;
         let mut part = Part::open(self, made.name, made.package, self.varied)?;
         let [occurrence, created] = self.reserve();
@@ -400,7 +400,7 @@ impl Root {
         self.placed = placed;
         let context = graft::context(&Design::of(&part.design)?, part.host.component)?;
         let context = part.renamed.of(&context)?;
-        let solids = part.graft(self, package, by)?;
+        let (solids, sizes) = part.graft(self, package, by)?;
         self.show(&solids, aggregate, occurrence)?;
         Ok((
             Added {
@@ -422,6 +422,7 @@ impl Root {
                 after: vec![(placed, first.at)],
                 run: 0,
             },
+            sizes,
         ))
     }
 
@@ -699,8 +700,15 @@ pub struct Assembled {
     pub package: Package,
     /// The record of each occurrence, in the order that was asked for
     pub occurrences: Vec<u64>,
-    /// The sizes of each part that got another name, by their old one in lowercase
-    pub renamed: Vec<BTreeMap<String, String>>,
+    /// The final names and dimension bindings by component name
+    pub sizes: BTreeMap<String, ComponentSizes>,
+}
+
+/// How a checked part's sizes are bound in the assembly
+#[derive(Clone, Debug)]
+pub struct ComponentSizes {
+    pub renamed: BTreeMap<String, String>,
+    pub dimensions: Dimensions,
 }
 
 /// Puts parts into a design that has all sizes which they share
@@ -720,6 +728,7 @@ pub fn assemble(
     let mut added: Vec<Added> = Vec::with_capacity(parts.len());
     let mut standing: BTreeMap<usize, Standing> = BTreeMap::new();
     let mut first_of = Vec::with_capacity(parts.len());
+    let mut component_sizes = BTreeMap::new();
     for (component, made) in parts.iter().enumerate() {
         let mut own = stands
             .iter()
@@ -732,7 +741,9 @@ pub fn assemble(
             is_grounded: is_grounded(stand),
             copies: own.count().try_into()?,
         };
-        let (own, stands) = root.create(&mut catalog, &mut package, made, first)?;
+        let (own, stands, sizes) = root.create(&mut catalog, &mut package, made, first)?;
+        let previous = component_sizes.insert(made.name.to_owned(), sizes);
+        ensure!(previous.is_none(), "duplicate component {}", made.name);
         added.push(own);
         standing.insert(place, stands);
         first_of.push(place);
@@ -784,9 +795,6 @@ pub fn assemble(
     Ok(Assembled {
         package,
         occurrences: standing.iter().map(|own| own.occurrence).collect(),
-        renamed: added
-            .into_iter()
-            .map(|own| own.part.sizes.renamed)
-            .collect(),
+        sizes: component_sizes,
     })
 }

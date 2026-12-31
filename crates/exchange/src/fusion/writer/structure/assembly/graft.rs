@@ -36,7 +36,7 @@ pub struct Part {
     /// Its solids by their names in the archive
     solids: Vec<Member>,
     steps: Steps,
-    pub sizes: Joined,
+    sizes: Joined,
     /// Its new identities
     pub renamed: Renamed,
 }
@@ -102,8 +102,13 @@ impl Part {
         set(&mut self.design, self.host.children, &new)
     }
 
-    /// Moves everything into the design. Returns the solids as the design lists them
-    pub fn graft(&self, root: &mut Root, package: &mut Package, by: Shift) -> Result<Vec<u64>> {
+    /// Moves everything into the design. Returns the solids and the component's size bindings.
+    pub fn graft(
+        &mut self,
+        root: &mut Root,
+        package: &mut Package,
+        by: Shift,
+    ) -> Result<(Vec<u64>, super::ComponentSizes)> {
         let part = Design::of(&self.design)?;
         root.segment.skip_to(self.design.next() + by.records);
         for (kind, ids) in self.design.types() {
@@ -140,7 +145,9 @@ impl Part {
 
         self.put_sketches(root, &part, by)?;
         let solids = part.read(self.host.solids)?.links("list")?;
-        Ok(solids.into_iter().map(|id| by.record(id)).collect())
+        let solids = solids.into_iter().map(|id| by.record(id)).collect();
+        let sizes = std::mem::take(&mut self.sizes).shifted(by, &part, &self.steps.timeline)?;
+        Ok((solids, sizes))
     }
 
     /// Puts a record of the part into the design
@@ -182,12 +189,12 @@ impl Part {
     /// Puts the sizes of the part into the list of the design
     fn put_sizes(&self, root: &mut Root, by: Shift) -> Result<()> {
         let mut owners = Vec::new();
-        for (&id, &ordinal) in &self.sizes.own {
+        for (&id, binding) in &self.sizes.own {
             let id = by.record(id);
             let mut size = Parameter::read(&root.segment, id)?;
             size.collection = root.sizes.id;
             root.segment.get_mut(id)?.body = size.encode()?;
-            owners.extend(size.owner.map(|owner| (owner, id, ordinal)));
+            owners.extend(size.owner.map(|owner| (owner, id, binding.ordinal)));
         }
         let design = Design::of(&root.segment)?;
         let mut bodies = Vec::with_capacity(owners.len());
@@ -201,7 +208,7 @@ impl Part {
             root.segment.get_mut(owner)?.body = body;
         }
         let ids: Vec<u64> = self.sizes.own.keys().map(|&id| by.record(id)).collect();
-        let last = self.sizes.own.values().copied().max();
+        let last = self.sizes.own.values().map(|size| size.ordinal).max();
         let Some(last) = last else {
             return Ok(());
         };

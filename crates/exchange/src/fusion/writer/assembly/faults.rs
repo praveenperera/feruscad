@@ -41,6 +41,15 @@ fn up() -> PlannedTransform {
 }
 
 fn disc(name: &str, height: f64, place: Option<PlannedTransform>) -> Result<PlannedPart> {
+    disc_on(name, height, place, PlannedPlane::xy())
+}
+
+fn disc_on(
+    name: &str,
+    height: f64,
+    place: Option<PlannedTransform>,
+    on: PlannedPlane,
+) -> Result<PlannedPart> {
     let sketch = PlannedSketch::new(
         vec![PlannedPoint {
             name: key("m"),
@@ -60,7 +69,7 @@ fn disc(name: &str, height: f64, place: Option<PlannedTransform>) -> Result<Plan
     let first = FirstFeature {
         name: key("disc"),
         work: FirstWork::Pad {
-            on: PlannedPlane::xy(),
+            on,
             sketch: sketch?,
             height: Formula::mm(height),
             origin: StepOrigin::Authored,
@@ -132,13 +141,18 @@ fn size(design: &Segment, is_owned: bool, equation: &str) -> Result<(u64, Parame
 
 #[test]
 fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
+    let raised = |name, place| {
+        let on = PlannedPlane::xy_offset(Formula::of(&key("wide")) / 10.0);
+        disc_on(name, 4.0, place, on)
+    };
     let parts = ModelParts {
         parameters: Parameters::new(vec![
             (key("wide"), Formula::mm(30.0)),
             (key("low_disc_radius"), Formula::mm(30.0)),
+            (key("spare"), Formula::mm(15.0)),
             (key("gap"), Formula::mm(17.0)),
         ])?,
-        parts: vec![disc("low", 4.0, None)?, disc("high", 4.0, Some(up()))?],
+        parts: vec![raised("low", None)?, raised("high", Some(up()))?],
         ..Default::default()
     };
     let model = ParametricModel::new(key("pair"), parts)?;
@@ -168,11 +182,73 @@ fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
         })?;
     }
 
+    let package = Package::read(&of.export.bytes)?;
+    let design = Segment::of(&package, "Design")?.1;
+    let records = Design::of(&design)?;
+    let radial = records.read(records.only("radius")?)?;
+    let owner = records.only_of(radial.names(), "owner")?;
+    let alias = records.read(owner)?.link("size")?;
+    let local = Parameter::read(&design, alias)?;
+    assert_eq!(local.owner, Some(owner));
+    assert_eq!(local.equation, name);
+    assert_ne!(local.name, name);
+
+    let (offset, start) = with_role(&design, "ProfileOffset")?;
+    let extrusion = records.only("cut")?;
+    let from = start.owner.ok_or_eyre("no offset owner")?;
+    assert!(records.read(extrusion)?.names().any(|id| id == from));
+    assert_eq!(records.read(from)?.link("size")?, offset);
+    assert_eq!(start.equation, "wide / 10");
+
+    for (id, size, equation) in [
+        (alias, &local, "15 mm"),
+        (alias, &local, "spare"),
+        (offset, &start, "3 mm"),
+    ] {
+        let why = format!(
+            "{} is computed as {equation} instead of {}",
+            size.name, size.equation
+        );
+        assert_noticed(&of, &why, |design| {
+            let mut changed = size.clone();
+            changed.equation = equation.into();
+            design.get_mut(id)?.body = changed.encode()?;
+
+            let stored = Stored::read(design)?;
+            let sizes = super::Sizes::read(&stored.sizes, &Default::default())?;
+            sizes.check(&stored.sizes)?;
+            disc.check_sizes(recipe, &sizes)?;
+            sizes.check_component(disc, recipe)
+        })?;
+    }
+    assert_noticed(
+        &of,
+        &format!("owner {owner} no longer uses {}", local.name),
+        |design| set(design, owner, &[("size", New::Reference(Some(offset)))]),
+    )?;
+    assert_noticed(
+        &of,
+        &format!("{} has a different dimension binding", local.name),
+        |design| {
+            let mut detached = local.clone();
+            detached.owner = None;
+            design.get_mut(alias)?.body = detached.encode()?;
+            Ok(())
+        },
+    )?;
+
     for (wide, wanted) in [(30.0, 15.0), (38.0, 19.0)] {
         let pair = of.edited("wide", wide)?;
         assert_eq!(pair.len(), 2);
         for own in pair {
             let points = own.solid.points().iter();
+            let bottom = points.clone().map(|p| p.z).fold(f64::INFINITY, f64::min);
+            let lift = if own.name == key("low") { 0.0 } else { 17.0 };
+            ensure!(
+                (bottom - lift - wide / 10.0).abs() < 1e-9,
+                "{} starts at {bottom}",
+                own.name
+            );
             let radius = points.map(|p| v2(p.x, p.y).len()).fold(0.0, f64::max);
             ensure!(
                 (radius - wanted).abs() < 1e-9,

@@ -14,19 +14,19 @@ use super::{CM, Component};
 const SPECK: f64 = 1e-9;
 
 /// The sizes of a file, computed from their equations
-pub(super) struct Sizes {
+pub(super) struct Sizes<'a> {
     recipe: Recipe,
     ids: BTreeMap<String, SizeId>,
-    equations: BTreeMap<String, String>,
+    parameters: BTreeMap<&'a str, &'a Parameter>,
 }
 
-impl Sizes {
+impl<'a> Sizes<'a> {
     /// Computes all sizes, with another value in mm, degrees or ones for some of them
-    pub fn read(all: &[Parameter], edits: &BTreeMap<String, f64>) -> Result<Self> {
+    pub fn read(all: &'a [Parameter], edits: &BTreeMap<String, f64>) -> Result<Self> {
         let mut sizes = Self {
             recipe: Recipe::replay(),
             ids: BTreeMap::new(),
-            equations: BTreeMap::new(),
+            parameters: BTreeMap::new(),
         };
         let mut left: Vec<&Parameter> = all.iter().collect();
         while !left.is_empty() {
@@ -52,7 +52,7 @@ impl Sizes {
         Parser::new(equation, &self.ids).formula().is_ok()
     }
 
-    fn add(&mut self, size: &Parameter, edit: Option<f64>) -> Result<()> {
+    fn add(&mut self, size: &'a Parameter, edit: Option<f64>) -> Result<()> {
         let kind = match size.unit.as_str() {
             "mm" => Kind::Length,
             "deg" => Kind::Angle,
@@ -76,8 +76,7 @@ impl Sizes {
         );
         let old = self.ids.insert(size.name.to_ascii_lowercase(), id);
         ensure!(old.is_none(), "{} is there twice", size.name);
-        self.equations
-            .insert(size.name.clone(), size.equation.clone());
+        self.parameters.insert(&size.name, size);
         Ok(())
     }
 
@@ -105,21 +104,34 @@ impl Sizes {
                 found.kind(),
                 size.kind()
             );
-            let wanted = with_names(&recipe.equation(id), &component.renamed);
-            let formula = Parser::new(&wanted, &self.ids).formula()?;
-            ensure!(
-                found.formula() == &formula,
-                "{name} is computed as {} instead of {wanted}",
-                self.equation(name)?
-            );
+            self.check_equation(component, name, &recipe.equation(id))?;
         }
         Ok(())
     }
 
+    /// Compare dependencies in the same space of IDs as the parsed archive.
+    pub fn check_equation(&self, component: &Component, name: &str, source: &str) -> Result<()> {
+        let wanted = with_names(source, &component.renamed);
+        let formula = Parser::new(&wanted, &self.ids).formula()?;
+        ensure!(
+            self.named(name)?.formula() == &formula,
+            "{name} is computed as {} instead of {wanted}",
+            self.equation(name)?
+        );
+        Ok(())
+    }
+
+    /// The parameter whose equation was parsed for this exact file name
+    pub fn parameter(&self, name: &str) -> Result<&Parameter> {
+        self.parameters
+            .get(name)
+            .copied()
+            .ok_or_eyre(format!("the file has no size {name}"))
+    }
+
     /// How the file computes a size
     pub fn equation(&self, name: &str) -> Result<&str> {
-        let own = self.equations.get(name).map(String::as_str);
-        own.ok_or_eyre(format!("the file has no size {name}"))
+        Ok(&self.parameter(name)?.equation)
     }
 
     /// Checks that the values in the file are those that the equations give

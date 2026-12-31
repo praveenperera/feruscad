@@ -10,6 +10,9 @@ use eyre::Result;
 use super::super::names::Taken;
 use super::super::parameter::{self, Parameter};
 use super::super::segment::Segment;
+use super::ComponentSizes;
+use super::layout::Design;
+use super::renumber::Shift;
 
 /// How far two values may be apart that come from the same equation
 const SPECK: f64 = 1e-9;
@@ -17,15 +20,98 @@ const SPECK: f64 = 1e-9;
 /// The most characters of an equation. The format library reads no more than 256
 const MOST_WORDS: usize = 240;
 
+/// A parameter kept from a checked part, after choosing its name or shared driver.
+/// The equation still uses the part's names until verification applies the final renames.
+#[derive(Clone, Debug)]
+pub struct Binding {
+    pub name: String,
+    pub equation: String,
+    pub unit: String,
+    pub role: String,
+    pub owner: Option<u64>,
+    /// References back to the step and parameter in the grafted owner
+    pub owner_links: Vec<u64>,
+    pub ordinal: u32,
+}
+
 /// What becomes of the sizes of a part
 #[derive(Clone, Debug, Default)]
 pub struct Joined {
     /// Sizes that the design has already
     pub shared: BTreeSet<u64>,
     /// The other ones in their order, with their place in the list of the design
-    pub own: BTreeMap<u64, u32>,
+    pub own: BTreeMap<u64, Binding>,
     /// The new names of sizes by their old ones in lowercase
     pub renamed: BTreeMap<String, String>,
+}
+
+/// The sizes and the records that use them in one component.
+#[derive(Clone, Debug, Default)]
+pub struct Dimensions {
+    pub parameters: BTreeMap<u64, Binding>,
+    pub links: BTreeMap<u64, Vec<u64>>,
+}
+
+/// Intermediate records between a step and its dimension owners.
+const INPUTS: &[&str] = &[
+    "sketch-container",
+    "distance",
+    "angle",
+    "radius",
+    "frame",
+    "spread",
+    "fillet-set",
+    "chamfer-set",
+];
+
+/// Owners occur directly on steps and indirectly in dimension frames and feature inputs.
+/// Keep the order of the references within each record, including repeated uses.
+pub fn dimension_links(design: &Design, id: u64) -> Result<Vec<u64>> {
+    let mut links = Vec::new();
+    for target in design.read(id)?.names() {
+        let kind = design.name(target)?;
+        if matches!(kind, "owner" | "count-owner") || INPUTS.contains(&kind) {
+            links.push(target);
+        }
+    }
+    Ok(links)
+}
+
+impl Joined {
+    /// Parameter and owner numbers move together when the component is grafted.
+    pub fn shifted(self, by: Shift, design: &Design, steps: &[u64]) -> Result<ComponentSizes> {
+        let mut links = BTreeMap::new();
+        let mut pending = steps.to_vec();
+        while let Some(id) = pending.pop() {
+            if links.contains_key(&by.record(id)) {
+                continue;
+            }
+            let inputs = dimension_links(design, id)?;
+            for &input in &inputs {
+                if INPUTS.contains(&design.name(input)?) {
+                    pending.push(input);
+                }
+            }
+            links.insert(
+                by.record(id),
+                inputs.into_iter().map(|id| by.record(id)).collect(),
+            );
+        }
+        let mut parameters = BTreeMap::new();
+        for (id, mut size) in self.own {
+            if let Some(owner) = size.owner {
+                // All references of both owner layouts stay within the component.
+                let own = design.read(owner)?;
+                size.owner_links = own.names().map(|id| by.record(id)).collect();
+                size.owner = Some(by.record(owner));
+            }
+            parameters.insert(by.record(id), size);
+        }
+        Ok(ComponentSizes {
+            renamed: self.renamed,
+            dimensions: Dimensions { parameters, links },
+        })
+    }
 }
 
 /// Renames the sizes of a part so that they fit beside those of a design, whose last place is `last`.
@@ -57,7 +143,6 @@ pub fn join(
             continue;
         }
         ordinal += 1;
-        joined.own.insert(*id, ordinal);
         size.ordinal = ordinal;
         if let Some(own) = same {
             // equations go on to use the size of the design, and so does this step
@@ -74,8 +159,21 @@ pub fn join(
         if joined.shared.contains(&id) {
             continue;
         }
-        size.equation = with_names(&size.equation, &joined.renamed);
+        let equation = with_names(&size.equation, &joined.renamed);
+        let original = std::mem::replace(&mut size.equation, equation);
         part.get_mut(id)?.body = size.encode()?;
+        joined.own.insert(
+            id,
+            Binding {
+                name: size.name,
+                equation: original,
+                unit: size.unit,
+                role: size.role,
+                owner: size.owner,
+                owner_links: Vec::new(),
+                ordinal: size.ordinal,
+            },
+        );
     }
     Ok(joined)
 }
