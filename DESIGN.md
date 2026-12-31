@@ -627,7 +627,8 @@ The same feature writes F3D parts.
 - The readback of a Combine compares the target and the tool one by one, in the records and as the decoder of
   cadmpeg resolves them. For a Move the records must select one body and give a free motion with the
   expected transform owner and matrix. The independent decoder must resolve the same body by its maker,
-  explicit Move mode and the same matrix. Stored states must show no new body at an intermediate Move.
+  explicit Move mode and the same matrix. Stored states must contain the same body IDs before and after
+  each intermediate Move.
   For a final Move the archive inventory checks the body count. The readback of an extrusion also checks
   that it follows the normal of its sketch
 - Rows keep separate features and their position formulas, including negative spacing.
@@ -711,7 +712,8 @@ The same feature writes F3D parts.
   places, the list of sketches, the tags of all bodies, the joints and the resulting places.
   After joining the components it checks the values and equations of shared and renamed sizes, including
   aliases and unnamed dimensions on sketches and features. It follows the ordered links from each step to
-  its dimension owners and back to their parameters. This check does not compare extent flags or which
+  its dimension owners and back to their parameters. For each Move it verifies that the transform, body
+  group and selected body belong to that step and agree with its inputs. This check does not compare extent flags or which
   sketch entities a dimension measures. It computes the frames from their equations and axes, and every place where the file repeats one has
   to agree. It also compares the places and bodies of all occurrences as the decoder resolves them.
   `FusionAssembly::check` does the same for other bytes

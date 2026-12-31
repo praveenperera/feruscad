@@ -1,8 +1,8 @@
 //! Check the operations and edge selections returned by the independent decoder
 //!
 //! A Move requires explicit Move mode, one named body and a resolved matrix.
-//! Stored states identify the step that created the selected body and reveal
-//! any new body identity introduced by an intermediate Move. The final Move
+//! Stored states identify the step that created the selected body and must
+//! keep the same body identities across each intermediate Move. The final Move
 //! has no stored state, so the archive inventory check catches extra bodies.
 
 pub(super) mod bindings;
@@ -783,11 +783,21 @@ fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<Decoded
     let limits = own_options().policy.limits;
     let mut states = ir.state_bodies();
     let mut first = BTreeMap::new();
-    for (id, _) in steps {
+    let mut previous = None;
+    for (id, step) in steps {
         let after = Evaluated::State(Position::After(Member::Feature((*id).clone())));
         let evaluations = ir.design.evaluations.iter().enumerate();
         let own = evaluations.filter(|(_, own)| own.of == after && own.content.is_some());
         for (index, _) in own {
+            let prior = previous.replace(index);
+            if matches!(step, ReadStep::Move { .. }) {
+                let before = prior.ok_or_eyre("missing state before a Move")?;
+                let bodies = states.at(before, &limits)?.clone();
+                let moved = states.at(index, &limits)?;
+                ensure!(moved.is_subset(&bodies), "decoded Move made a new body");
+                ensure!(bodies.is_subset(moved), "decoded Move lost a body");
+                continue;
+            }
             for body in states.at(index, &limits)? {
                 let body = DecodedBody::mint(*body)?;
                 first.entry(body).or_insert_with(|| (*id).clone());
@@ -816,11 +826,6 @@ fn check_body_inputs(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> 
         match (step, read) {
             (Step::Move { body, .. }, ReadStep::Move { body: moved, .. }) => {
                 check("body of a Move", body, moved)?;
-                // A copy introduces a new identity even if its input and matrix agree.
-                ensure!(
-                    !first.values().any(|maker| maker == *id),
-                    "decoded Move made a new body"
-                );
             }
             (
                 Step::Combine { body, tool, .. },

@@ -563,9 +563,7 @@ fn a_decoded_move_cannot_use_a_single_seed_rule() -> Result<()> {
     })
 }
 
-#[test]
-fn a_decoded_move_cannot_make_a_new_body() -> Result<()> {
-    let (recipe, mut ir, targets) = decoded_moves()?;
+fn move_states(ir: &CadIr) -> Result<(usize, usize)> {
     let features = ir.design.features.iter();
     let after_moves: Vec<_> = features
         .filter_map(|feature| match &feature.definition.operation {
@@ -574,38 +572,83 @@ fn a_decoded_move_cannot_make_a_new_body() -> Result<()> {
         })
         .map(|id| Evaluated::State(Position::After(Member::Feature(id))))
         .collect();
-    let evaluations = &mut ir.design.evaluations;
-    let (move_index, move_id, state) = evaluations
-        .iter_mut()
+    let evaluations = &ir.design.evaluations;
+    let (after, state) = evaluations
+        .iter()
         .enumerate()
-        .filter(|(_, own)| after_moves.contains(&own.of))
-        .find_map(|(index, own)| Some((index, own.id.clone(), own.content.as_mut()?)))
+        .find(|(_, own)| after_moves.contains(&own.of) && own.content.is_some())
         .ok_or_eyre("missing stored state after a Move")?;
+    let base = StateBase::Evaluation(state.id.clone());
+    let before = evaluations
+        .iter()
+        .position(|own| own.content.as_ref().is_some_and(|state| state.base == base))
+        .ok_or_eyre("missing stored state before the Move")?;
+    Ok((before, after))
+}
+
+#[test]
+fn a_decoded_move_cannot_make_a_new_body() -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let (before, after) = move_states(&ir)?;
     let mut extra = ir.geometry.bodies[0].clone();
     let extra_id = BodyId::mint("test:geometry:body#copy")?;
     extra.id = extra_id.clone();
-    state.delta.records.bodies.push(extra);
-
-    let base = StateBase::Evaluation(move_id);
-    let (before_index, before) = evaluations
-        .iter_mut()
-        .enumerate()
-        .filter_map(|(index, own)| Some((index, own.content.as_mut()?)))
-        .find(|(_, state)| state.base == base)
-        .ok_or_eyre("missing stored state before the Move")?;
-    before.delta.removed.push(RecordRef::Body(extra_id.clone()));
+    let evaluations = &mut ir.design.evaluations;
+    evaluations[after]
+        .content
+        .as_mut()
+        .unwrap()
+        .delta
+        .records
+        .bodies
+        .push(extra);
+    evaluations[before]
+        .content
+        .as_mut()
+        .unwrap()
+        .delta
+        .removed
+        .push(RecordRef::Body(extra_id.clone()));
 
     let limits = super::fusion::archive::own_options().policy.limits;
     let mut states = ir.state_bodies();
-    assert!(states.at(move_index, &limits)?.contains(extra_id.as_str()));
-    assert!(
-        !states
-            .at(before_index, &limits)?
-            .contains(extra_id.as_str())
-    );
-
+    assert!(states.at(after, &limits)?.contains(extra_id.as_str()));
+    assert!(!states.at(before, &limits)?.contains(extra_id.as_str()));
     let error = readback::features(&recipe, &ir, targets).unwrap_err();
     assert_eq!(error.to_string(), "decoded Move made a new body");
+    Ok(())
+}
+
+#[test]
+fn an_intermediate_move_cannot_drop_a_body() -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let (before, after) = move_states(&ir)?;
+    let body = ir.geometry.bodies[0].clone();
+    let missing = body.id.clone();
+    let evaluations = &mut ir.design.evaluations;
+    evaluations[after]
+        .content
+        .as_mut()
+        .unwrap()
+        .delta
+        .removed
+        .push(RecordRef::Body(missing.clone()));
+    evaluations[before]
+        .content
+        .as_mut()
+        .unwrap()
+        .delta
+        .records
+        .bodies
+        .push(body);
+
+    let limits = super::fusion::archive::own_options().policy.limits;
+    let mut states = ir.state_bodies();
+    assert!(states.at(before, &limits)?.contains(missing.as_str()));
+    assert!(!states.at(after, &limits)?.contains(missing.as_str()));
+    assert!(ir.geometry.bodies.iter().any(|b| b.id == missing));
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert_eq!(error.to_string(), "decoded Move lost a body");
     Ok(())
 }
 

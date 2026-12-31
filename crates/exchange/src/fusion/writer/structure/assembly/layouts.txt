@@ -227,14 +227,14 @@ kind count-owner A085449A-5144-4B2B-B455-7F7035A40559 1 component
 kind parameter 7A6A3D31-BE74-4E19-9115-20642944C2E4 8 component
   z10 u8 u32 z1 text u32 ref?(owner count-owner) text flag*10 text text text text f64 z1 ref(sizes)
 kind group 2CA5A1CD-C99B-4C9B-91AF-57989148E841 1 component
-  z9 props(DcFeatureOperationIdFlag:step) n(ref(@picks)) z2 n(ref(wrapper)) u32 u32 z10 :cost z1
-  ref(cut turned swept hole fillet chamfer move combine pattern) :owned-end
+  z9 props(DcFeatureOperationIdFlag:step) picks=n(ref(@picks)) z2 n(ref(wrapper)) u32 u32 z10 :cost z1
+  owner=ref(cut turned swept hole fillet chamfer move combine pattern) :owned-end
 set picks = body region place edge
 kind wrapper 2DF7DA30-A4E4-4260-AFD1-D9C7154CB44B 0 component
   z10 flag flag z1
 kind body 9716F783-676D-42E0-93F9-EBF273E7C035 1 component
   z10 u32 step u32 ref(recipe) u32 text text u32 z4 n(ref(identity)) n(ref(node)) u32 u8 z9 :cost z1
-  ref(cut turned swept hole move combine) :owned-end
+  owner=ref(cut turned swept hole move combine) :owned-end
 kind region 4BD53E5A-0B3E-45E5-AE8B-02044306485A 0 component
   z10 ref(curves) u32 text idtext(sketch-container) u32 z4 n(ref(identity)) z4 u32 z10 :cost z1
   ref(cut turned swept) :owned-end
@@ -296,7 +296,7 @@ kind carrier F2A7590D-6654-4674-B393-A2AEF4FEC48A 4 component
   z10 u32 f64*6 z16 u32 z1 f64*3 n(ref(place)) z2 n(ref(wrapper)) z4 u32 z10 :cost z1 ref(hole
   pattern) :owned-end
 kind transform 84E6245F-1CDC-4FB8-8048-163A85FAD3F0 3 component
-  z32 u32 z1 :matrix z2 flag z4 ref(move) z9 :cost z1 ref(move) :owned-end
+  z32 u32 z1 :matrix z2 flag z4 feature=ref(move) z9 :cost z1 owner=ref(move) :owned-end
 kind operation 2E3AC990-483D-4A55-8662-C064B976A957 5 component
   z28 u32 z14 flag z1 ref(combine) z7
 kind pattern-inputs 8DB90DAE-3FF5-4E01-BACC-00AAA3EBB3EF 1 component
@@ -333,7 +333,7 @@ kind chamfer F757D611-217B-4B72-9C41-B617BDCE43DA 3 component
   z10 u32 z1 flag u32 u64 flag z1 n(ref(chamfer-set)) n(ref(group)) :scope-start n(ref(edge group
   owner chamfer-set)) :scope-end
 kind move 64E40C8E-E564-469C-8690-5C4E77C1B02C 0 component
-  z9 props() ref(transform) n(ref(group)) :scope-start n(ref(body group transform)) :scope-end
+  z9 props() transform=ref(transform) groups=n(ref(group)) :scope-start inputs=n(ref(body group transform)) :scope-end
 kind combine 2A94257F-2020-4B19-9A68-103A2672F1B7 1 component
   z10 u32 u32 z2 n(ref(operation) step) n(ref(group)) z8 n(ref(node)) n(ref(group)) :scope-start
   n(ref(body group)) :scope-end

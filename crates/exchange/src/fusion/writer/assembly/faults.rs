@@ -727,3 +727,45 @@ fn a_place_is_computed_from_its_joint() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_component_move_cannot_borrow_an_equal_transform() -> Result<()> {
+    let disc = |name, height, place| {
+        disc_on(
+            name,
+            Formula::mm(height),
+            place,
+            PlannedPlane::canonical(feruscad_kernel::PlaneName::Yz),
+        )
+    };
+    let parts = ModelParts {
+        parameters: Parameters::new(vec![
+            (key("wide"), Formula::mm(30.)),
+            (key("gap"), Formula::mm(50.)),
+        ])?,
+        parts: vec![disc("first", 4., None)?, disc("second", 6., Some(up()))?],
+        ..Default::default()
+    };
+    let model = ParametricModel::new(key("pair"), parts)?;
+    let of = write_fusion_assembly(&model.rebuild()?, HistoryMode::Strict)?;
+    of.check(&of.export.bytes)?;
+    assert_noticed(&of, "the transform belongs to another Move", |design| {
+        let records = Design::of(design)?;
+        let moves = records.all_named("move")?;
+        let [left, right] = moves.as_slice() else {
+            eyre::bail!("expected two Moves, got {moves:?}")
+        };
+        let a = records.read(*left)?.link("transform")?;
+        let b = records.read(*right)?.link("transform")?;
+        assert_ne!(a, b);
+        assert_eq!(&design.get(a)?.body[37..165], &design.get(b)?.body[37..165]);
+        set(design, *left, &[("transform", New::Reference(Some(b)))])
+    })?;
+    assert_noticed(&of, "the Move inputs disagree", |design| {
+        let records = Design::of(design)?;
+        let id = records.all_named("move")?[0];
+        let group = records.read(id)?.links("groups")?[0];
+        let other = records.all_named("move")?[1];
+        set(design, group, &[("owner", New::Reference(Some(other)))])
+    })
+}

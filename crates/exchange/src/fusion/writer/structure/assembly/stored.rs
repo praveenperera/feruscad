@@ -142,6 +142,37 @@ fn check_sketches(design: &Design) -> Result<()> {
     Ok(())
 }
 
+fn check_moves(design: &Design) -> Result<()> {
+    for id in design.all_named("move")? {
+        let motion = design.read(id)?;
+        let transform = motion.link("transform")?;
+        let matrix = design.read(transform)?;
+        ensure!(
+            matrix.link("feature")? == id && matrix.link("owner")? == id,
+            "the transform belongs to another Move"
+        );
+        let groups = motion.links("groups")?;
+        let [group] = groups.as_slice() else {
+            bail!("a Move needs one body group");
+        };
+        let selection = design.read(*group)?;
+        let picks = selection.links("picks")?;
+        let [body] = picks.as_slice() else {
+            bail!("a Move needs one body");
+        };
+        let mut expected = [*body, *group, transform];
+        expected.sort_unstable();
+        ensure!(
+            selection.link("owner")? == id
+                && design.name(*body)? == "body"
+                && design.read(*body)?.link("owner")? == id
+                && motion.links("inputs")? == expected,
+            "the Move inputs disagree with its selection"
+        );
+    }
+    Ok(())
+}
+
 /// The component of an occurrence
 fn component_of(design: &Design, occurrence: u64) -> Result<u64> {
     let mut r = Reader::at(&design.record(occurrence)?.body, 8 + 5);
@@ -162,6 +193,7 @@ impl Stored {
         let root = base::root(&records)?;
         let own = records.read(root)?.link("occurrence")?;
         check_sketches(&records)?;
+        check_moves(&records)?;
         let needs = Tables::of(&records, root)?.needs;
         let needs = Needs::read(design.get(needs)?)?;
         ensure!(
