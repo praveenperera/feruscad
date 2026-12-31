@@ -307,6 +307,8 @@ fn native_holes_report_only_the_limits_that_keep_the_plate_above_ground() {
             .collect::<Vec<_>>()
     };
 
+    let signed = plate(mm(10.) - of("margin"), bounds(), drill());
+    assert_eq!(check(&signed, true, &[0., 8.]).len(), 1);
     let drilled = plate(of("margin"), bounds(), drill());
     let notes = check(&drilled, true, &[0., 8.]);
     let [note] = notes.as_slice() else {

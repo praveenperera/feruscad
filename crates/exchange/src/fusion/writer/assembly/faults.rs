@@ -42,12 +42,12 @@ fn up() -> PlannedTransform {
 }
 
 fn disc(name: &str, height: f64, place: Option<PlannedTransform>) -> Result<PlannedPart> {
-    disc_on(name, height, place, PlannedPlane::xy())
+    disc_on(name, Formula::mm(height), place, PlannedPlane::xy())
 }
 
 fn disc_on(
     name: &str,
-    height: f64,
+    height: Formula,
     place: Option<PlannedTransform>,
     on: PlannedPlane,
 ) -> Result<PlannedPart> {
@@ -72,7 +72,7 @@ fn disc_on(
         work: FirstWork::Pad {
             on,
             sketch: sketch?,
-            height: Formula::mm(height),
+            height,
             origin: StepOrigin::Authored,
         },
     };
@@ -144,13 +144,19 @@ fn size(design: &Segment, is_owned: bool, equation: &str) -> Result<(u64, Parame
 fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
     let raised = |name, place| {
         let on = PlannedPlane::xy_offset(Formula::of(&key("wide")) / 10.0);
-        disc_on(name, 4.0, place, on)
+        disc_on(
+            name,
+            Formula::of(&key("gauge")).positive_length(),
+            place,
+            on,
+        )
     };
     let parts = ModelParts {
         parameters: Parameters::new(vec![
             (key("wide"), Formula::mm(30.0)),
             (key("low_disc_radius"), Formula::mm(30.0)),
-            (key("spare"), Formula::mm(15.0)),
+            (key("gauge"), Formula::mm(4.0)),
+            (key("spare"), Formula::mm(4.0)),
             (key("gap"), Formula::mm(17.0)),
         ])?,
         parts: vec![raised("low", None)?, raised("high", Some(up()))?],
@@ -171,7 +177,7 @@ fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
     for equation in ["15 mm", "low_disc_radius / 2"] {
         let why = format!("{name} is computed as {equation} instead of wide / 2");
         assert_noticed(&of, &why, |design| {
-            let (id, mut own) = size(design, false, "wide / 2")?;
+            let (id, mut own) = size(design, true, "wide / 2")?;
             assert_eq!(own.name, name);
             own.equation = equation.into();
             design.get_mut(id)?.body = own.encode()?;
@@ -186,13 +192,11 @@ fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
     let package = Package::read(&of.export.bytes)?;
     let design = Segment::of(&package, "Design")?.1;
     let records = Design::of(&design)?;
-    let radial = records.read(records.only("radius")?)?;
-    let owner = records.only_of(radial.names(), "owner")?;
-    let alias = records.read(owner)?.link("size")?;
-    let local = Parameter::read(&design, alias)?;
-    assert_eq!(local.owner, Some(owner));
-    assert_eq!(local.equation, name);
-    assert_ne!(local.name, name);
+    let (alias, local) = with_role(&design, "AlongDistance")?;
+    let owner = local.owner.ok_or_eyre("no height owner")?;
+    assert_eq!(records.read(owner)?.link("size")?, alias);
+    assert_eq!(local.equation, "gauge");
+    assert_ne!(local.name, "gauge");
 
     let (offset, start) = with_role(&design, "ProfileOffset")?;
     let extrusion = records.only("cut")?;
@@ -221,7 +225,7 @@ fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
     )?;
 
     for (id, size, equation) in [
-        (alias, &local, "15 mm"),
+        (alias, &local, "4 mm"),
         (alias, &local, "spare"),
         (offset, &start, "3 mm"),
     ] {
@@ -284,7 +288,6 @@ fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
 #[test]
 fn extra_alignment_sizes_are_refused_on_readback() -> Result<()> {
     use super::super::structure::assembly::records::read_joint;
-    use super::super::structure::bytes::Writer;
 
     let of = discs()?;
     let package = Package::read(&of.export.bytes)?;
