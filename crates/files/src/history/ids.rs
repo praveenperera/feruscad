@@ -188,15 +188,15 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
             .any(|(_, lineage)| live.contains(&Lineage::as_ptr(lineage)))
     }
 
-    /// Shared allocations claim their live ids first, regardless of number or path.
-    /// Below `previous.next`, unmatched items adopt an unclaimed live id at the
-    /// same path or get a fresh id. At or above `previous.next`, they keep their
-    /// number unless `allow_path_above_next` lets them adopt a live id by path.
-    /// Numbers freed at or above the counter can go to other new items.
+    /// Connected models keep or adopt live ids solely by shared allocation in
+    /// the first pass. Disconnected models (fresh rebuilds or reopened snapshots)
+    /// also adopt unclaimed live ids by path in the second pass. Any remaining
+    /// item with an id below `previous.next` gets a fresh id so retired ids
+    /// are never reused.
     pub(super) fn reconcile(
         &mut self,
         previous: &Self,
-        allow_path_above_next: bool,
+        disconnected: bool,
         item: fn(I) -> ItemId,
         changes: &mut BTreeMap<ItemId, ItemId>,
     ) where
@@ -236,7 +236,7 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
         let mut conflicts = Vec::new();
         for (name, id) in unmatched {
             let below_next = (*id).into() < previous.next;
-            if (below_next || allow_path_above_next)
+            if disconnected
                 && let Some(target) = previous.get(name)
                 && claimed.insert(target)
             {

@@ -231,6 +231,43 @@ fn recreating_a_hole_under_the_same_name_in_one_replacement_loses_the_old_face()
 }
 
 #[test]
+fn recreating_a_hole_on_a_held_model_after_another_commit_loses_the_old_face() {
+    let plate = key("plate");
+    let before = bracket().with_feature(&plate, drill("extra")).unwrap();
+    let own = project(before.clone());
+    let old = feature(&own, "extra");
+    let wall = face("extra").side(0, 1);
+    let built = solid(own.model(), "plate");
+    let saved = capture_face_ref(own.model(), &plate, &plate, &wall, Some(&built)).unwrap();
+
+    let added = before
+        .with_feature(&plate, drill_at("other", 18.0))
+        .unwrap();
+    let own = with_model(own, added);
+    let other = feature(&own, "other");
+    assert_eq!(feature(&own, "extra"), old);
+    assert_eq!(other.number().get(), old.number().get() + 1);
+    assert_eq!(before.ids_snapshot().features.next, other.number().get());
+    let next = own.model().ids_snapshot().features.next;
+    assert_eq!(next, other.number().get() + 1);
+
+    let edited = before
+        .without_feature(&plate, &key("extra"))
+        .and_then(|model| model.with_feature(&plate, drill_at("extra", 18.0)))
+        .unwrap();
+    assert_eq!(
+        edited.feature_id(&plate, &plate, &key("extra")),
+        Some(other)
+    );
+    let own = with_model(own, edited);
+    assert!(feature(&own, "extra").number().get() >= next);
+    let found = resolve_face_ref(own.model(), &solid(own.model(), "plate"), &saved);
+    assert!(
+        matches!(found, TopoResolution::Lost { reason: LostReason::FeatureDeleted(id) } if id == old)
+    );
+}
+
+#[test]
 fn undo_and_edit_in_one_replacement_cannot_reuse_a_hole() {
     let plate = key("plate");
     let before = bracket();
