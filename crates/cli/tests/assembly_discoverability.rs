@@ -249,3 +249,39 @@ fn a_step_goes_in_at_an_angle() {
     assert_eq!(exit, 1, "{text}");
     assert_has(&text, &["meets housing"]);
 }
+
+/// The first section that the guide gives for these words
+fn first_section(folder: &Folder, words: &[&str]) -> String {
+    let (exit, text) = folder.told(&[&["guide"], words, &["--json"]].concat());
+    assert_eq!(exit, 0, "{words:?}: {text}");
+    let result: Value = serde_json::from_str(&text).expect("one JSON object");
+    let section = &result["topics"][0]["sections"][0]["name"];
+    section
+        .as_str()
+        .unwrap_or_else(|| panic!("{words:?}: {result}"))
+        .to_owned()
+}
+
+#[test]
+fn plain_words_lead_to_the_order_and_to_the_snap_recipe() {
+    let folder = Folder::new("discover-words", &[]);
+    for (words, wanted) in [
+        ("insert a part from above", "motion.md#"),
+        (
+            "can this part be put in place",
+            "motion.md#how-parts-go-together",
+        ),
+        ("snap clip", "recipes.md#a-lid-that-snaps-on-with-clips"),
+    ] {
+        let words: Vec<&str> = words.split(' ').collect();
+        let first = first_section(&folder, &words);
+        assert!(first.starts_with(wanted), "{words:?}: {first}");
+    }
+    // no function makes one, and the command says where to look
+    for word in ["snap", "clip"] {
+        let output = folder.run(&["calls", word]);
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8(text).expect("text");
+        assert_has(&text, &["feruscad guide snap clip"]);
+    }
+}

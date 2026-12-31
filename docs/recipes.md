@@ -11,7 +11,7 @@ feruscad export tray.fcad
 
 Use `feruscad calls shell` to inspect any call's signature and arguments, or `feruscad guide round edges` to search from the terminal. Hardware dimensions for screws and magnets are common defaults—measure your parts first. Programs with `input file`, `font`, or `logo` read that asset from the same folder as the `.fcad` file.
 
-- **Boxes and lids:** [a tray with round corners](#a-tray-with-round-corners), [a round box with a lid](#a-round-box-with-a-lid), [a lid that clicks](#a-lid-that-clicks), [a lid that screws on](#a-lid-that-screws-on)
+- **Boxes and lids:** [a tray with round corners](#a-tray-with-round-corners), [a round box with a lid](#a-round-box-with-a-lid), [a lid that snaps on with clips](#a-lid-that-snaps-on-with-clips), [a lid that screws on](#a-lid-that-screws-on)
 - **Screws, nuts and magnets:** [a hole for a flat head screw](#a-hole-for-a-flat-head-screw), [a hole for a cap screw](#a-hole-for-a-cap-screw), [pockets for a magnet and a nut](#pockets-for-a-magnet-and-a-nut), [a bolt and a nut](#a-bolt-and-a-nut), [hang it on a screw](#hang-it-on-a-screw), [a plate for a motor](#a-plate-for-a-motor)
 - **Many of the same:** [rows of holes](#rows-of-holes), [holes in a circle](#holes-in-a-circle), [a honeycomb](#a-honeycomb), [a left and a right one](#a-left-and-a-right-one)
 - **Round and bent shapes:** [turned from half of a section](#turned-from-half-of-a-section), [a round at the top, a bevel at the foot](#a-round-at-the-top-a-bevel-at-the-foot), [from square to round](#from-square-to-round), [a bent tube](#a-bent-tube), [a spring](#a-spring)
@@ -77,7 +77,7 @@ fn cup(outer: Length, height: Length) -> Result<Solid> {
 }
 ```
 
-### A lid that clicks
+### A lid that snaps on with clips
 
 Two arms bend inward and their hooks jump into windows in the walls; **no check tells whether an arm bends far enough or breaks**, so print it and try.
 
@@ -119,6 +119,9 @@ fn build() -> Result<Design> {
     design(parts: [body, cover], fits: [clearance(body, cover, gap)?])
 }
 ```
+
+The report notes that this design has no `assembly_order`, and here none can help: an order moves rigid parts in straight lines, so it refuses arms that have to bend
+past the wall as a collision. Leave the order out, and print the arms and one wall as a test piece.
 
 ### A lid that screws on
 
@@ -834,6 +837,9 @@ fn leaf(knuckles: List<Int>, way: Int) -> Result<Solid> {
     plate.join_all(knuckles)?.cut(hole)
 }
 ```
+
+To prove that the pin can be put in past the other parts, add an [`assembly_order`](motion.md#the-order-of-assembly) with
+`insert_step(pin, Y, length + 10mm)?`, as in [a rail and a slide](#a-rail-and-a-slide). It covers this straight move of a rigid pin and not how the hinge turns.
 
 ### Two gears
 
