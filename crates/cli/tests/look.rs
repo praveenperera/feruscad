@@ -257,7 +257,12 @@ fn a_model_that_a_check_refuses_shows_and_one_with_errors_says_what_check_says()
 
     fs::remove_file(folder.0.join("sizes.json")).unwrap();
     let args = [
-        "look", "box.fcad", "--file", "sizes.json", "--variant", "large",
+        "look",
+        "box.fcad",
+        "--file",
+        "sizes.json",
+        "--variant",
+        "large",
     ];
     let (exit, _) = folder.told(&args);
     assert_ne!(exit, 0);
@@ -290,6 +295,34 @@ fn a_refusal_preserves_non_png_files_and_directories() {
     fs::create_dir(&path).unwrap();
     assert_eq!(fail().0, 2);
     assert!(path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_or_build_preserves_a_read_only_picture() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let broken = "fn build() -> Result<Design> { nothing }\n";
+    let folder = Folder::new(
+        "look-read-only",
+        &[("box.fcad", BOX), ("broken.fcad", broken)],
+    );
+    let path = folder.0.join("view.png");
+    let (_, png) = drawn(&folder, &["--view", "front", "--out", "view.png"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let (exit, text) = folder.told(&["look", "box.fcad", "--out", "view.png"]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &["error[unwritable_file]: view.png cannot be written"],
+    );
+    assert_eq!(fs::read(&path).unwrap(), png);
+
+    let (exit, text) = folder.told(&["look", "broken.fcad", "--out", "view.png"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_eq!(fs::read(&path).unwrap(), png);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 #[cfg(unix)]

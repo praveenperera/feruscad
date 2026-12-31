@@ -81,7 +81,11 @@ fn output_path(args: &LookArgs) -> PathBuf {
 fn remove_stale_png(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_file() {
         let mut signature = [0; 8];
-        fs::File::open(path)?.read_exact(&mut signature)?;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?
+            .read_exact(&mut signature)?;
         if &signature == b"\x89PNG\r\n\x1a\n" {
             fs::remove_file(path)?;
         }
