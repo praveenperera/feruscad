@@ -1,6 +1,7 @@
 //! Lower only the expressions reached from retained features
 
 pub(super) mod assembly;
+mod axial;
 mod contract;
 mod gear;
 mod grow;
@@ -9,9 +10,11 @@ mod outline;
 mod pattern;
 mod place;
 mod preflight;
+mod spring;
 mod thread;
 mod tilted;
 mod turned;
+mod worm;
 
 use crate::{Outcome, Transfer};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
@@ -35,11 +38,13 @@ use feruscad_units::Dimension;
 use grow::{Chain, Drawn, Grown};
 use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
+pub(super) use spring::spring;
 
 use super::tolerance::SPECK;
 
 pub(super) use grow::{Fit, Milestone};
 pub(super) use preflight::preflight;
+pub(super) use worm::translate as translate_surface;
 
 const HALF: f64 = 180.0;
 
@@ -157,6 +162,8 @@ struct Translation<'a> {
     assumptions: Vec<Transfer>,
     /// The features that a sweep makes as a thread
     threads: BTreeSet<Key>,
+    /// Coordinates shared by several driven endpoints.
+    places: Vec<(Expr, SizeId)>,
     /// What the source guarantees about sizes that the recipe does not have yet
     promised: Vec<contract::Fact>,
 }
@@ -721,6 +728,7 @@ impl<'a> Translation<'a> {
             milestones: Vec::new(),
             assumptions: Vec::new(),
             threads: BTreeSet::new(),
+            places: Vec::new(),
             promised,
         })
     }

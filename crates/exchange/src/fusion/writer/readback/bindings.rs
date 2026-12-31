@@ -4,7 +4,7 @@
 use super::super::write::joining;
 use super::super::{
     formula::Kind,
-    recipe::{BodyId, Recipe, Rule, SizeId, SketchId, Stated, Step},
+    recipe::{BodyId, Coil, Recipe, Rule, SizeId, SketchId, Stated, Step},
     structure::{
         bytes::Reader,
         design::{CONTAINER, entry_body, grouped_body},
@@ -266,6 +266,35 @@ impl<'a> Scope<'a> {
         Ok(reader)
     }
 
+    /// A round wire that winds to the right with a height and a number of turns, and keeps what it
+    /// shares with a body
+    fn coil(&self, wound: &Coil) -> Result<()> {
+        let mut reader = Reader::at(&self.feature.body, 11);
+        let op = joining(Boolean::Common).feature_word();
+        ensure!(
+            [reader.u32()?, reader.u32()?] == [op, 1],
+            "the coil does something else with its material or has another extent"
+        );
+        self.driver(link(&mut reader)?, "Diameter", wound.across)?;
+        self.driver(link(&mut reader)?, "Height", wound.height)?;
+        reader.take(2)?;
+        let start = self.record(link(&mut reader)?, item::COIL_START.guid())?;
+        ensure!(
+            at(start, 10)? == self.feature.id,
+            "the start belongs to another feature"
+        );
+        self.record(link(&mut reader)?, item::FRAME.guid())?;
+        reader.take(1 + 16 * 8)?;
+        let turns = link(&mut reader)?;
+        self.stated(turns, "Revolutions", &wound.turns, Kind::Number)?;
+        reader.take(4)?;
+        self.driver(link(&mut reader)?, "SectionSize", wound.wire)?;
+        reader.take(4)?;
+        let taper = self.parameter(link(&mut reader)?, "TaperAngle")?;
+        ensure!(taper.value == 0., "unexpected taper {}", taper.equation);
+        Ok(())
+    }
+
     fn motion(&self, by: Placement) -> Result<()> {
         let record = self.record(at(self.feature, 14)?, item::TRANSFORM.guid())?;
         let mut values = Reader::at(&record.body, 37);
@@ -430,6 +459,7 @@ impl<'a> Scope<'a> {
                 rest.take(4)?;
                 self.region(&mut rest, sketch, body)
             }
+            Step::Coil { ref coil, .. } => self.coil(coil),
             Step::Around {
                 ref count,
                 ref turn,

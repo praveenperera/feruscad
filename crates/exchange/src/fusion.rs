@@ -10,6 +10,7 @@ pub use history::*;
 pub use writer::{
     FusionAssembly, FusionEditability, FusionExport, FusionExportError, FusionFault,
     FusionOccurrence, RefusedPart, write_fusion, write_fusion_assembly, write_fusion_fixed,
+    write_fusion_spring,
 };
 
 use crate::{

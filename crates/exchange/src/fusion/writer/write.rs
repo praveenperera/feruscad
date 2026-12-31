@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 
 use super::structure::design::{
     Around, Axis, BodyIndex, Depth, Design, Drill, Form, Made, Picked, Repeated, Sketch as Drawn,
+    Wound,
 };
 use super::structure::item::{self, EdgeRecipe, Joining};
 use super::structure::kernel::{Head, Stream};
@@ -19,7 +20,7 @@ use super::structure::solid::{FaceName, Solid, has_ball_seam, history, open_ball
 use super::structure::{assets, plain, plane};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Boolean;
-use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
+use feruscad_kernel::{Affine, Axis as Turned, Placement, Solid as Shape, Tolerance, V3, v3};
 
 use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
 use super::formula::{Formula, Kind};
@@ -108,7 +109,7 @@ pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<(Written, Shap
 }
 
 /// The chords in mm and turns in degrees of the facets to try after the standard ones
-const FINER: [[f64; 2]; 2] = [[0.003, 4.0], [0.005, 5.0]];
+pub(super) const FINER: [[f64; 2]; 2] = [[0.003, 4.0], [0.005, 5.0]];
 
 fn drawn(
     recipe: &Recipe,
@@ -192,7 +193,7 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
     }
     names::fill(&mut segment)?;
     segment.put(&mut package, &path)?;
-    finished(package, losses)
+    finished(package, losses, |_| Ok(()))
 }
 
 /// Writes a design that has sizes and no step
@@ -221,7 +222,11 @@ pub(super) fn sizes_alone(recipe: &Recipe) -> Result<Written> {
 
 /// Brings the segments and the solids of a package of the format library into the form that Fusion
 /// opens
-pub(super) fn finished(mut package: Package, losses: Vec<archive::Loss>) -> Result<Written> {
+pub(super) fn finished(
+    mut package: Package,
+    losses: Vec<archive::Loss>,
+    prepare: impl Fn(&mut Stream) -> Result<()>,
+) -> Result<Written> {
     let (path, mut design) = Segment::of(&package, "Design")?;
     assets::neutralize(&mut design)?;
     plain::rewrite(&mut design, "Design")?;
@@ -235,7 +240,7 @@ pub(super) fn finished(mut package: Package, losses: Vec<archive::Loss>) -> Resu
         act.state_migrators(&[("Application", 1), ("Server", 1)])?;
         act.put(&mut package, &path)?;
     }
-    sign(&mut package)?;
+    sign(&mut package, prepare)?;
     Ok(Written {
         bytes: package.write()?,
         losses,
@@ -259,12 +264,13 @@ fn on_ground(recipe: &Recipe, built: &Built) -> Result<Vec<Shape>> {
 }
 
 /// Signs every stream of solids before packing
-fn sign(package: &mut Package) -> Result<()> {
+fn sign(package: &mut Package, prepare: impl Fn(&mut Stream) -> Result<()>) -> Result<()> {
     let names = [".smb", ".smbh"].map(|ending| package.find("Breps.BlobParts", ending));
     let names: Vec<_> = names.concat().into_iter().map(str::to_owned).collect();
     for name in names {
         let mut stream = Stream::read(package.get(&name)?)?;
         plain::sign(&mut stream.head)?;
+        prepare(&mut stream)?;
         open_balls(&mut stream).wrap_err_with(|| name.clone())?;
         let written = stream.write().wrap_err_with(|| name.clone())?;
         package.set(&name, written)?;
@@ -446,6 +452,22 @@ impl<'a> Work<'a> {
                 let path = self.edges(body, &[*corner])?.remove(0);
                 let twist = stated(self.recipe, twist, Kind::Angle);
                 self.design.swept(target, &drawn, &ids, &path, &twist)?
+            }
+            Step::Coil { sketch, coil, .. } => {
+                let drawn = self.drawn(*sketch)?;
+                let [across, wire, height] =
+                    [coil.across, coil.wire, coil.height].map(|size| self.size(size));
+                let turned = Affine::turn(coil.from, Turned::default());
+                let [x, y] = coil.at;
+                let place = turned.then(Affine::shift(v3(x, y, 0.0)));
+                let wound = Wound {
+                    rows: rows(Placement::new(place)?),
+                    across: across?,
+                    wire: wire?,
+                    turns: stated(self.recipe, &coil.turns, Kind::Number),
+                    height: height?,
+                };
+                self.design.coil(target, &drawn, &wound)?
             }
             Step::Around {
                 sketch,
@@ -763,6 +785,7 @@ pub fn kind(step: &Step) -> &'static str {
         Step::Extrude { .. } | Step::Raised { .. } => "Extrude",
         Step::Revolve { .. } | Step::Turned { .. } => "Revolve",
         Step::Swept { .. } => "Sweep",
+        Step::Coil { .. } => "Coil",
         Step::Around { .. } => "Circular Pattern",
         Step::Hole { .. } => "Hole",
         Step::Fillet { .. } => "Fillet",
@@ -899,7 +922,7 @@ mod tests {
                     assert!(curve.ends_with(&[Token::Close, Token::Is(false), Token::Is(false)]));
                 }
             }
-            sign(&mut package)?;
+            sign(&mut package, |_| Ok(()))?;
             for (ending, before) in [".smb", ".smbh"].into_iter().zip(finished) {
                 assert_eq!(
                     read(&package, ending)?,

@@ -317,6 +317,26 @@ impl Solid {
         Ok(seamed)
     }
 
+    /// Gives the free-form faces of finished bodies the form that Fusion opens, in the stream of a file
+    /// that no timeline made
+    pub fn smooth(stream: &mut Stream) -> Result<()> {
+        let end = stream.active();
+        let tail = stream.entities.split_off(end);
+        let is_loose = |entity: &Entity| entity.iter().all(|value| !names_beyond(value, end));
+        ensure!(
+            stream.entities.iter().chain(&tail).all(is_loose),
+            "a solid names its history"
+        );
+        let whole = Self {
+            entities: std::mem::take(&mut stream.entities),
+        };
+        stream.entities = whole.with_smooth_faces(stream.head.revision())?.entities;
+        let added = end..stream.entities.len();
+        stream.entities.extend(tail);
+        stream.tell_made(added)?;
+        Ok(())
+    }
+
     /// Everything that a body leads to, behind the head of the kernel
     fn part(&self, body: usize) -> Result<Self> {
         self.reached_from(vec![body])
@@ -1417,6 +1437,11 @@ fn preamble(states: usize, free: NextFreeTag) -> Result<Entity> {
         Token::Ref(-1),
     ]);
     Ok(entity)
+}
+
+/// Whether a value is a reference to the place `end` or one after it
+fn names_beyond(value: &Token, end: usize) -> bool {
+    matches!(value, Token::Ref(id) if usize::try_from(*id).is_ok_and(|id| id >= end))
 }
 
 fn moved(entity: &[Token], place: impl Fn(usize) -> Result<usize>) -> Result<Entity> {

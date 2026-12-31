@@ -1,6 +1,8 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
+mod spring;
 mod thread;
+mod worm;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::Boolean;
@@ -13,6 +15,7 @@ use feruscad_kernel::{
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
 use super::tolerance::SPECK;
+pub(super) use worm::{CHORD, FOOT, PRESSURE};
 
 /// How far a corner may be off a face, in mm. A round face is drawn with facets, which its true
 /// places can lie beside
@@ -212,6 +215,12 @@ fn apply(
             let way = Corner::of(recipe, *body, *corner)?.edge();
             let (thread, parts) = thread::swept(drawn, way, twist.value(), &feature, facets)?;
             (*body, before(*body)?.union(&thread)?, parts)
+        }
+        Step::Coil { body, sketch, coil } => {
+            // the block has to be there, but its engine shape has no part in the coil
+            before(*body)?;
+            let (wound, parts) = spring::coiled(recipe, (*body, *sketch), coil, &feature, facets)?;
+            (*body, wound, parts)
         }
         Step::Around {
             body,

@@ -1,6 +1,73 @@
 //! Compare a solid with the one that the steps or the file give in its place
 
-use crate::brep::{near, same_surface};
+use crate::brep::near;
+use feruscad_kernel::{SurfaceSpline, VertexId};
+
+/// Whether two faces lie on the same surface. A file has no weights, so what had some there runs through
+/// the same places with other control points
+fn same_surface(a: &Face, b: &Face) -> bool {
+    /// How far a place may be from the other one, in mm
+    const APART: f64 = super::SPECK;
+    const STEPS: u32 = 16;
+    if crate::brep::same_surface(a, b) {
+        return true;
+    }
+    let (Some((own, out)), Some((other, too))) = (a.spline(), b.spline()) else {
+        return false;
+    };
+    let share = |step: u32| f64::from(step) / f64::from(STEPS);
+    own.is_rational() != other.is_rational()
+        && out == too
+        && (0..=STEPS).all(|u| {
+            (0..=STEPS).all(|v| {
+                let at = [share(u), share(v)];
+                place(own, at).distance_to(place(other, at)) < APART
+            })
+        })
+}
+
+/// The place of a surface at shares of its two directions
+fn place(on: &SurfaceSpline, [u, v]: [f64; 2]) -> V3 {
+    let wide = on.v_knots().len() - on.v_degree() - 1;
+    let rows = on.control_rows().into_iter().zip(on.weights().chunks(wide));
+    let row = rows.map(|(points, weights)| {
+        let own = points.iter().zip(weights);
+        mixed(
+            on.v_knots(),
+            on.v_degree(),
+            v,
+            own.map(|(&at, &weight)| (at * weight, weight)),
+        )
+    });
+    let (sum, weight) = mixed(on.u_knots(), on.u_degree(), u, row);
+    sum * (1.0 / weight)
+}
+
+/// The point of a spline with these controls, by the way of de Boor
+fn mixed(
+    knots: &[f64],
+    degree: usize,
+    at: f64,
+    controls: impl Iterator<Item = (V3, f64)>,
+) -> (V3, f64) {
+    let last = knots.len() - degree - 2;
+    let span = knots.partition_point(|&knot| knot <= at);
+    let span = span.saturating_sub(1).clamp(degree, last);
+    let mut left: Vec<_> = controls.skip(span - degree).take(degree + 1).collect();
+    for level in 1..=degree {
+        for i in (level..=degree).rev() {
+            let (low, high) = (knots[span - degree + i], knots[span + 1 + i - level]);
+            let share = (at - low) / (high - low);
+            let [from, to] = [left[i - 1], left[i]];
+            left[i] = (
+                from.0 * (1.0 - share) + to.0 * share,
+                from.1.mul_add(1.0 - share, to.1 * share),
+            );
+        }
+    }
+    left[degree]
+}
+
 use eyre::{Result, ensure};
 use feruscad_kernel::{Edge, Face, Id, ShapeErrorKind, Solid, Surface, Topology, V3};
 
@@ -120,12 +187,106 @@ impl<'a> Skin<'a> {
                 && (own.count == other.count
                     || Merge::permitted(own.face, [own.count, other.count]).is_some())
         };
-        Ok(pairs(self.regions(), saved.regions(), is_same_region)?
-            && pairs(
-                self.borders().collect(),
-                saved.borders().collect(),
-                |own: &&Edge, other: &&Edge| self.is_same_edge(own, saved, other),
-            )?)
+        if !pairs(self.regions(), saved.regions(), is_same_region)? {
+            return Ok(false);
+        }
+        let own: Vec<_> = self.borders().collect();
+        let other: Vec<_> = saved.borders().collect();
+        if own.len() == other.len() {
+            return pairs(own, other, |a, b| self.is_same_edge(a, saved, b));
+        }
+        // STEP can replace several successive cuts through the same spline
+        // by one curve. Keep both end vertices, both faces and the full path.
+        if own.len() < other.len() || self.solid.euler() != saved.solid.euler() {
+            return Ok(false);
+        }
+        let chains = self.chains(own);
+        let gap = (self.solid.volume() - saved.solid.volume()).abs();
+        let allowance = |skin: &Self| {
+            skin.topology
+                .faces()
+                .iter()
+                .zip(&skin.chords)
+                .map(|(face, chord)| face.area() * chord)
+                .sum::<f64>()
+        };
+        Ok(gap <= allowance(self) + allowance(saved)
+            && pairs(chains, other, |chain, edge| {
+                self.same_chain(chain, saved, edge)
+            })?)
+    }
+
+    /// Join only through degree-two vertices on a plane/spline intersection.
+    fn chains<'b>(&self, mut edges: Vec<&'b Edge>) -> Vec<Chain<'b>> {
+        let mut degree = vec![0; self.tips.len()];
+        for edge in self.topology.edges().iter() {
+            for vertex in edge.end_ids().into_iter().flatten() {
+                degree[vertex.row()] += 1;
+            }
+        }
+        let mut chains = Vec::new();
+        while let Some(edge) = edges.pop() {
+            let mut chain = Chain {
+                parts: vec![edge],
+                ends: edge.end_ids(),
+            };
+            let [a, b] = edge.face_ids().map(|id| &self.topology.faces()[id]);
+            let cut = |a: &Face, b: &Face| {
+                a.spline().is_some() && matches!(b.surface(), Surface::Flat { .. })
+            };
+            if (cut(a, b) || cut(b, a))
+                && let Some(ends) = &mut chain.ends
+            {
+                for end in ends {
+                    while degree[end.row()] == 2 {
+                        let Some((index, next)) =
+                            edges.iter().enumerate().find_map(|(i, other)| {
+                                if other.face_ids() != edge.face_ids() {
+                                    return None;
+                                }
+                                let [x, y] = other.end_ids()?;
+                                if x == *end {
+                                    Some((i, y))
+                                } else if y == *end {
+                                    Some((i, x))
+                                } else {
+                                    None
+                                }
+                            })
+                        else {
+                            break;
+                        };
+                        chain.parts.push(edges.swap_remove(index));
+                        *end = next;
+                    }
+                }
+            }
+            chains.push(chain);
+        }
+        chains
+    }
+
+    fn same_chain(&self, chain: &Chain<'_>, saved: &Self, other: &Edge) -> bool {
+        let [first, ..] = chain.parts.as_slice() else {
+            return false;
+        };
+        if chain.parts.len() == 1 {
+            return self.is_same_edge(first, saved, other);
+        }
+        if !self.same_sides(first, saved, other) || !self.meet(chain.ends, saved, other.end_ids()) {
+            return false;
+        }
+        let reach = |part: &Edge| self.reach(part) + saved.reach(other) + EXACT;
+        chain
+            .parts
+            .iter()
+            .all(|part| strays(part, other) <= reach(part))
+            && other.points().iter().all(|at| {
+                chain
+                    .parts
+                    .iter()
+                    .any(|part| distance(at, part) <= reach(part))
+            })
     }
 
     /// How far an edge can lie off its true course, in mm. One between two flat faces is as exact as
@@ -137,11 +298,15 @@ impl<'a> Skin<'a> {
         all.fold(0.0, f64::max)
     }
 
-    fn is_same_edge(&self, own: &Edge, saved: &Self, other: &Edge) -> bool {
+    fn same_sides(&self, own: &Edge, saved: &Self, other: &Edge) -> bool {
         let [a, b] = own.face_ids().map(|id| &self.topology.faces()[id]);
         let [c, d] = other.face_ids().map(|id| &saved.topology.faces()[id]);
         let is_between = same_surface(a, c) && same_surface(b, d);
-        if !is_between && !(same_surface(a, d) && same_surface(b, c)) {
+        is_between || same_surface(a, d) && same_surface(b, c)
+    }
+
+    fn is_same_edge(&self, own: &Edge, saved: &Self, other: &Edge) -> bool {
+        if !self.same_sides(own, saved, other) {
             return false;
         }
         // the kernel tells lines from circles by the facets, and one facet of an arc is a line. So the
@@ -150,8 +315,12 @@ impl<'a> Skin<'a> {
         if strays(own, other) > reach || strays(other, own) > reach {
             return false;
         }
-        let (Some(from), Some(to)) = (own.end_ids(), other.end_ids()) else {
-            return own.end_ids().is_none() && other.end_ids().is_none();
+        self.meet(own.end_ids(), saved, other.end_ids())
+    }
+
+    fn meet(&self, from: Option<[VertexId; 2]>, saved: &Self, to: Option<[VertexId; 2]>) -> bool {
+        let (Some(from), Some(to)) = (from, to) else {
+            return from.is_none() && to.is_none();
         };
         let ends = from.map(|id| (self.topology.vertices()[id].at(), self.tips[id.row()]));
         let [first, last] = to.map(|id| (saved.topology.vertices()[id].at(), saved.tips[id.row()]));
@@ -188,8 +357,20 @@ impl<'a> Skin<'a> {
     }
 }
 
+struct Chain<'a> {
+    parts: Vec<&'a Edge>,
+    ends: Option<[VertexId; 2]>,
+}
+
 /// How far the first edge goes away from the second one, in mm
 fn strays(own: &Edge, other: &Edge) -> f64 {
+    own.points()
+        .iter()
+        .map(|at| distance(at, other))
+        .fold(0., f64::max)
+}
+
+fn distance(at: &V3, other: &Edge) -> f64 {
     let path = other.points();
     let last = if other.is_closed() {
         path.first()
@@ -197,15 +378,12 @@ fn strays(own: &Edge, other: &Edge) -> f64 {
         None
     };
     let sides = path.iter().zip(path.iter().skip(1).chain(last));
-    let off = |at: &V3| {
-        let all = sides.clone().map(|(&from, &to)| {
-            let way = to - from;
-            let along = (*at - from).dot(way) / way.dot(way);
-            at.distance_to(from + way * along.clamp(0.0, 1.0))
-        });
-        all.fold(f64::INFINITY, f64::min)
-    };
-    own.points().iter().map(off).fold(0.0, f64::max)
+    let all = sides.map(|(&from, &to)| {
+        let way = to - from;
+        let along = (*at - from).dot(way) / way.dot(way);
+        at.distance_to(from + way * along.clamp(0.0, 1.0))
+    });
+    all.fold(f64::INFINITY, f64::min)
 }
 
 fn chord(solid: &Solid, face: &Face) -> f64 {
@@ -219,7 +397,7 @@ fn chord(solid: &Solid, face: &Face) -> f64 {
 }
 
 /// Whether each item of a list has one of its own in the other list
-fn pairs<T>(own: Vec<T>, mut left: Vec<T>, equal: impl Fn(&T, &T) -> bool) -> Result<bool> {
+fn pairs<T, U>(own: Vec<T>, mut left: Vec<U>, equal: impl Fn(&T, &U) -> bool) -> Result<bool> {
     if own.len() != left.len() {
         return Ok(false);
     }

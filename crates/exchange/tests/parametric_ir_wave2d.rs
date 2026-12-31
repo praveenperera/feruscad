@@ -8,8 +8,8 @@ mod free_form;
 mod heads;
 use common::*;
 use feruscad_exchange::{
-    ParametricEditability as Editability, ParametricExportError, ParametricTarget as Writer,
-    export_parametric,
+    Format, ParametricEditability as Editability, ParametricExportError,
+    ParametricTarget as Writer, export_parametric,
 };
 use feruscad_files::parametric::*;
 use feruscad_kernel::FaceName;
@@ -59,9 +59,7 @@ fn exercise(first: FirstWork, later: Option<Work>, losses: &[&str]) {
                 assert_eq!(file.editability, Editability::EditableHistory);
                 readback(&file, format, solid);
             }
-            let Some(file) = export_fixed(&built, (writer, format)) else {
-                continue;
-            };
+            let file = export_fixed(&built, (writer, format));
             if fixed {
                 assert_ne!(file.editability, Editability::EditableHistory);
                 for reason in &losses {
@@ -76,14 +74,18 @@ fn exercise(first: FirstWork, later: Option<Work>, losses: &[&str]) {
             let actual = readback(&file, format, solid);
             if losses.contains(&"ellipse") {
                 let topology = actual.topology().unwrap();
+                // Fusion gets the same walls without weights
+                let is_weighted = format != Format::F3d;
                 assert_eq!(
                     topology
                         .faces()
                         .iter()
-                        .filter(|f| f.spline().is_some_and(|(s, _)| s.is_rational()))
+                        .filter(|f| f
+                            .spline()
+                            .is_some_and(|(s, _)| s.is_rational() == is_weighted))
                         .count(),
                     4,
-                    "{writer:?} lost rational ellipse walls"
+                    "{writer:?} lost ellipse walls"
                 );
             }
         }
@@ -419,10 +421,7 @@ fn multiple_losses_survive_the_first_refusal() {
             panic!("expected refusal from {writer:?}");
         };
         let file = export_fixed(&built, (writer, format));
-        for transfers in [Some(&reasons), file.as_ref().map(|f| &f.transfers)]
-            .into_iter()
-            .flatten()
-        {
+        for transfers in [&reasons, &file.transfers] {
             for (item, reason) in [
                 ("stock", "ellipse"),
                 ("tool", "resize"),
@@ -436,7 +435,6 @@ fn multiple_losses_survive_the_first_refusal() {
                 );
             }
         }
-        let Some(file) = file else { continue };
         assert_eq!(file.editability, Editability::CheckedFixedSolid);
         readback(
             &file,

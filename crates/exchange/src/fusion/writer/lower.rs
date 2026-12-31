@@ -95,6 +95,7 @@ pub fn lower(
             Step::Raised { .. }
             | Step::Turned { .. }
             | Step::Swept { .. }
+            | Step::Coil { .. }
             | Step::Around { .. }
             | Step::Hole { .. }
             | Step::Fillet { .. }

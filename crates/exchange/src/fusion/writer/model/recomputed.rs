@@ -1,24 +1,26 @@
 //! Changes a size of a written recipe, as an edit in Fusion does, and compares the result with a
 //! rebuild of the source that has the same change
 
+mod axial;
 mod gears;
 mod outlines;
 mod rings;
 mod rounds;
 mod signs;
 mod threads;
+mod worms;
 
-use super::super::build::states;
-use super::super::formula::{Formula as Equation, Kind};
-use super::super::recipe::{Recipe, Stated, Step};
-use super::{Translated, translate, with_through_drills};
+use super::super::assembly::replay;
+use super::super::formula::Kind;
+use super::super::recipe::{Recipe, Step};
+use super::{Translated, translate, translate_surface, with_through_drills};
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
     ModelParts, Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead,
     PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement,
     PlannedRule, PlannedSketch, PlannedTransform, Purpose, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{Solid, Tolerance, v2};
+use feruscad_kernel::{Solid, v2};
 
 fn key(name: &str) -> Key {
     name.parse().unwrap()
@@ -162,6 +164,12 @@ fn grown(
 /// The recipe that an export of the model writes
 fn written(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
+    if let Some(body) = model.parts()[0].wave2e_body() {
+        let (source,) = body.first.as_surface_solid().unwrap();
+        let built = rebuilt.parts()[0].single_body().unwrap();
+        let made = translate_surface(model, &body.name, source, &built.solid);
+        return made.unwrap().recipe;
+    }
     let (cuts, built) = rebuilt.extrusions(&key("part")).unwrap();
     let source = model.parts()[0].single_body().unwrap();
     let plan = with_through_drills(&cuts, source);
@@ -171,96 +179,8 @@ fn written(model: &ParametricModel) -> Recipe {
 
 /// The recipe with another value for one size, and all others computed again
 fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
-    let mut now = Recipe::replay();
-    let mut is_known = false;
-    for (id, size) in recipe.sizes() {
-        let formula = if size.name() == name {
-            is_known = true;
-            let amount = Equation::amount(value.abs(), size.kind()).unwrap();
-            if value < 0. { amount.negated() } else { amount }
-        } else {
-            size.formula().clone()
-        };
-        assert_eq!(now.add_size(size.name(), formula).unwrap(), id);
-    }
-    assert!(is_known, "the file has no size {name}");
-    let stated = |now: &Recipe, own: &Option<Stated>, kind| {
-        let own = own.as_ref();
-        own.map(|own| now.stated(own.formula().clone(), kind).unwrap())
-    };
-    for step in recipe.steps() {
-        match step {
-            Step::Plane { .. } => {}
-            Step::Sketch(id) => {
-                let level = recipe.plane_of(*id).cloned();
-                let level = stated(&now, &level, Kind::Length);
-                let drawn = recipe.sketch_of(*id).clone();
-                assert_eq!(now.sketch_at(drawn, level).unwrap(), *id);
-            }
-            Step::Extrude {
-                body,
-                sketch,
-                start,
-                height,
-            } => {
-                let start = stated(&now, start, Kind::Length);
-                assert_eq!(now.extrude(*sketch, start, *height).unwrap(), *body);
-            }
-            Step::Revolve { body, sketch, axis } => {
-                assert_eq!(now.revolve(*sketch, *axis).unwrap(), *body);
-            }
-            Step::Raised {
-                body,
-                sketch,
-                start,
-                depth,
-                lean,
-                op,
-            } => {
-                let start = stated(&now, start, Kind::Length);
-                let lean = stated(&now, lean, Kind::Angle);
-                now.raised(*body, *sketch, (start, *depth, lean), *op)
-                    .unwrap();
-            }
-            Step::Turned {
-                body,
-                sketch,
-                axis,
-                op,
-            } => now.turned(*body, *sketch, *axis, *op).unwrap(),
-            Step::Swept {
-                body,
-                sketch,
-                corner,
-                twist,
-            } => {
-                let twist = now.stated(twist.formula().clone(), Kind::Angle).unwrap();
-                now.swept(*body, *sketch, *corner, twist).unwrap();
-            }
-            Step::Around {
-                circle,
-                count,
-                turn,
-                ..
-            } => {
-                let count = now.stated(count.formula().clone(), Kind::Number).unwrap();
-                let turn = stated(&now, turn, Kind::Angle);
-                now.around(*circle, count, turn).unwrap();
-            }
-            Step::Hole {
-                body,
-                sketch,
-                center,
-                diameter,
-            } => now.hole(*body, *sketch, *center, *diameter).unwrap(),
-            Step::Combine { body, tool, op } => now.combine(*body, *tool, *op).unwrap(),
-            Step::Move { body, by } => now.motion(*body, *by).unwrap(),
-            Step::Fillet { .. } | Step::Chamfer { .. } => {
-                unreachable!("no test here has {step:?}")
-            }
-        }
-    }
-    now
+    assert!(recipe.find(name).is_some(), "the file has no size {name}");
+    replay::changed(recipe, name, value).unwrap()
 }
 
 /// The source with another value for a size
@@ -280,13 +200,7 @@ fn after(model: &ParametricModel, name: &str, value: f64) -> [Solid; 2] {
     let now = written(model);
     let id = now.parameter(name).expect("the file has the parameter");
     let recipe = changed(&now, now.named(id).name(), value);
-    let mut left = recipe.bodies().filter(|&body| !recipe.is_used_up(body));
-    let (Some(body), None) = (left.next(), left.next()) else {
-        panic!("one body has to be left");
-    };
-    let shapes = states(&recipe, Tolerance::STANDARD)
-        .unwrap_or_else(|why| panic!("{name} = {value}: {why:?}"));
-    let file = shapes.states().last().unwrap()[body.index()].clone();
+    let file = replay::solid(&recipe).unwrap_or_else(|why| panic!("{name} = {value}: {why:?}"));
     let source = edited(model, name, value).rebuild().unwrap();
     let source = Solid::clone(&source.parts()[0].single_body().unwrap().solid);
     [source, file]

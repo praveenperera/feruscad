@@ -28,7 +28,7 @@ impl Default for Limits {
 impl Limits {
     /// The defaults with another bound on what the members unpack to, which can be higher
     pub fn expanding(expanded_bytes: usize) -> Self {
-        let expanded = u64::try_from(expanded_bytes).unwrap_or(u64::MAX);
+        let expanded = expanded_bytes.min(256 << 20) as u64;
         Self {
             packed: expanded.max(128 << 20),
             expanded,

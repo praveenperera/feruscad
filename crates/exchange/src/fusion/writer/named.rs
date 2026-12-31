@@ -123,6 +123,19 @@ fn paired<'a>(solid: &Solid, topology: &'a Topology<'_>) -> Result<Vec<(usize, V
             }
             found = own;
         }
+        // the two halves of a wire have the same corners, and any of them does if both are one part
+        if let [first, ref more @ ..] = found[..]
+            && !more.is_empty()
+        {
+            let names = names_of(topology, &[left[first]])?;
+            let mut is_one = !names.is_empty();
+            for &place in more {
+                is_one &= names_of(topology, &[left[place]])? == names;
+            }
+            if is_one {
+                found.truncate(1);
+            }
+        }
         match found[..] {
             [place] => pairs.push((face, vec![left.swap_remove(place)])),
             [] => merged.push((face, surface, corners)),

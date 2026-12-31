@@ -27,7 +27,8 @@ use eyre::{Result, ensure};
 use feruscad_files::{
     RoundFaces,
     parametric::{
-        HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, Rebuilt, RebuiltBody,
+        HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, PlannedPart, Rebuilt,
+        RebuiltBody,
     },
 };
 use feruscad_kernel::{Placement, Solid};
@@ -241,6 +242,43 @@ fn finish(
     })
 }
 
+/// Export a compression spring from explicit end conditions. The shared mechanical
+/// feature has closed-ground ends, which a constant-pitch Coil cannot reproduce.
+pub fn write_fusion_spring(
+    spec: &feruscad_kernel::CompressionSpec,
+    mode: HistoryMode,
+) -> Result<FusionExport, Error> {
+    let invalid = |why: feruscad_kernel::SweepError| Error::InvalidInput(why.to_string());
+    let spring = feruscad_kernel::compression_spring(spec).map_err(invalid)?;
+    let solid = spring.solid().map_err(invalid)?;
+    let attempt = || -> Result<_, Failure> {
+        let (recipe, milestone) =
+            model::spring(spec, spring.pitch(), solid.clone()).map_err(Failure::of_records)?;
+        let (written, body) = write::write(&recipe, &[milestone])?;
+        let mut items = Vec::new();
+        resolved(&recipe, &mut items);
+        finish(written, &[body], Some(&recipe), EditableHistory, items).map_err(Failure::Fault)
+    };
+    match attempt() {
+        Ok(out) => Ok(out),
+        Err(Failure::Refused(why)) if mode == HistoryMode::AllowFixed => {
+            let mut out = write_fusion_fixed("spring", &solid, Placement::STILL)?;
+            out.transfers.push(
+                evidence(
+                    "spring",
+                    "feature",
+                    Origin::Authored,
+                    Outcome::Unsupported,
+                    "unsupported_coil",
+                )
+                .detail(why.to_string()),
+            );
+            Ok(out)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// Write the exact bodies of a placed solid without a feature history
 ///
 /// Rejects faceted substitutions and incomplete readback
@@ -312,7 +350,14 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
     ir.design.scopes = vec![scope];
     ir.finalize();
     let (bytes, losses) = archive::library_file(&ir)?;
-    Ok((solids, write::finished(Package::read(&bytes)?, losses)?))
+    Ok((
+        solids,
+        write::finished(
+            Package::read(&bytes)?,
+            losses,
+            structure::solid::Solid::smooth,
+        )?,
+    ))
 }
 
 struct Part<'a> {
@@ -363,6 +408,181 @@ fn name_refusal(error: &eyre::Report) -> Option<Transfer> {
     })
 }
 
+fn resolved(recipe: &Recipe, items: &mut Vec<Transfer>) {
+    for (id, size) in recipe.sizes() {
+        if size.origin() == Source::Generated || !size.formula().is_fixed() {
+            items.push(
+                evidence(
+                    size.name(),
+                    "equation",
+                    size.origin().into(),
+                    Outcome::Translated,
+                    "driving_equation",
+                )
+                .detail(recipe.equation(id)),
+            );
+        }
+    }
+    for (i, (step, source)) in recipe.steps().zip(recipe.sources()).enumerate() {
+        let item = format!("step-{}", i + 1);
+        items.push(
+            evidence(
+                &item,
+                "timeline",
+                source.origin.into(),
+                Outcome::Translated,
+                "resolved_step",
+            )
+            .detail(write::kind(step)),
+        );
+        match step {
+            Step::Hole { .. } => {
+                items.push(evidence(
+                    &item,
+                    "direction",
+                    Origin::Inferred,
+                    Outcome::Translated,
+                    "through_along_sketch_normal",
+                ));
+                items.push(evidence(
+                    &item,
+                    "drill_tip",
+                    Origin::Inferred,
+                    Outcome::Translated,
+                    "through_tip_118_degrees",
+                ));
+            }
+            Step::Extrude {
+                start: Some(start), ..
+            }
+            | Step::Raised {
+                start: Some(start), ..
+            } => {
+                let is_from_floor = matches!(
+                    start.formula(),
+                    Equation::Both(_, Sign::Minus, depth)
+                        if step.size().is_some_and(|size| **depth == Equation::Size(size))
+                );
+                let reason = if is_from_floor {
+                    "height_minus_blind_depth"
+                } else {
+                    "offset_from_ground_sketch"
+                };
+                items.push(
+                    evidence(
+                        &item,
+                        "start",
+                        Origin::Inferred,
+                        Outcome::Translated,
+                        reason,
+                    )
+                    .detail(recipe.words(start.formula())),
+                );
+            }
+            Step::Move { .. } => items.push(evidence(
+                &item,
+                "motion",
+                Origin::Generated,
+                Outcome::Translated,
+                "fixed_body_motion",
+            )),
+            Step::Combine { .. } => items.push(evidence(
+                &item,
+                "tool",
+                Origin::Generated,
+                Outcome::Translated,
+                "combined_with_new_body",
+            )),
+            _ => {}
+        }
+    }
+}
+fn parameter(items: &mut Vec<Transfer>, name: &Key, translated: Option<&str>, lost: bool) {
+    if let Some(own) = translated.filter(|own| *own != name.as_str()) {
+        items.push(renamed_parameter(name, own));
+    }
+    let (outcome, reason) = if translated.is_some() {
+        (Outcome::Translated, "driving_parameter")
+    } else if lost {
+        (Outcome::Invalidated, "fixed_dimensions")
+    } else {
+        (Outcome::Unsupported, "not_used_by_part")
+    };
+    items.push(evidence(
+        name.as_str(),
+        "parameter",
+        Origin::Authored,
+        outcome,
+        reason,
+    ));
+}
+
+/// A part that the source makes from a worm, plain shapes, motions and combinations
+struct Surfaces<'a> {
+    model: &'a ParametricModel,
+    planned: &'a PlannedPart,
+    name: &'a Key,
+}
+
+impl Surfaces<'_> {
+    fn history(
+        &self,
+        translated: model::Translated,
+    ) -> Result<(FusionExport, Option<Recipe>), Failure> {
+        let model::Translated {
+            recipe,
+            milestones,
+            assumptions,
+        } = translated;
+        let (written, body) = write::write(&recipe, &milestones)?;
+        let feature = evidence(
+            self.name.as_str(),
+            "feature",
+            Origin::Authored,
+            Outcome::Translated,
+            "resolved_feature",
+        );
+        let mut items = vec![feature];
+        for (index, (step, origin, _)) in self.planned.constraints().enumerate() {
+            items.push(evidence(
+                &format!("{step}/{}", index + 1),
+                "constraint",
+                origin.into(),
+                Outcome::Translated,
+                "sketch_relation",
+            ));
+        }
+        for (name, _) in self.model.parameters().formulas() {
+            let own = recipe.parameter(name.as_str());
+            parameter(
+                &mut items,
+                name,
+                own.map(|id| recipe.named(id).name()),
+                false,
+            );
+        }
+        items.extend(assumptions);
+        resolved(&recipe, &mut items);
+        let body = std::slice::from_ref(&body);
+        let out =
+            finish(written, body, Some(&recipe), EditableHistory, items).map_err(Failure::Fault)?;
+        Ok((out, Some(recipe)))
+    }
+
+    /// Why no steps of a file make the part
+    fn refused(&self, error: &eyre::Report) -> Vec<Transfer> {
+        let own = evidence(
+            self.name.as_str(),
+            "history",
+            Origin::Authored,
+            Outcome::Unsupported,
+            "replay_refused",
+        );
+        let own = own.detail(format!("{error:#}"));
+        std::iter::once(own).chain(name_refusal(error)).collect()
+    }
+}
+
 /// Write one rebuilt definition in local coordinates with offline verification
 ///
 /// Strict mode requires complete history. AllowFixed can store an intermediate
@@ -394,6 +614,18 @@ fn write_part(
     let unknown = || Error::UnknownPart(key.clone());
     let planned = model.part(key).ok_or_else(unknown)?;
     let mut losses = crate::parametric::history_losses(planned, crate::ParametricTarget::Fusion);
+    for loss in &mut losses {
+        if loss.reason == "spring" {
+            *loss = evidence(
+                &loss.item,
+                "feature",
+                loss.origin,
+                Outcome::Unsupported,
+                "closed_spring_dead_turns",
+            )
+            .detail("A constant-pitch Fusion Coil omits the closed spring’s dead end turns and changes its volume");
+        }
+    }
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(
@@ -419,7 +651,46 @@ fn write_part(
         }
         return Err(Error::Unsupported(detail));
     }
-    if planned.wave2e_body().is_some() {
+    if let Some(body) = planned.wave2e_body() {
+        let built = rebuilt.part(key).and_then(|own| own.single_body());
+        let built = built.ok_or_else(unknown)?;
+        let surface = body.first.as_surface_solid();
+        let surface = surface.filter(|_| body.then.is_empty());
+        if let Some((source,)) = surface
+            && Losses::can_sweep_worm(&losses)
+        {
+            let surface = Surfaces {
+                model,
+                planned,
+                name: &body.name,
+            };
+            let translated = model::translate_surface(model, &body.name, source, &built.solid);
+            let result = match translated {
+                Ok(made) => {
+                    if mode == HistoryMode::Strict {
+                        let reasons: Vec<_> = made
+                            .assumptions
+                            .iter()
+                            .filter(|item| item.outcome == Outcome::Approximated)
+                            .cloned()
+                            .collect();
+                        if !reasons.is_empty() {
+                            return Err(Error::StrictHistoryRefused {
+                                part: key.clone(),
+                                reasons,
+                            });
+                        }
+                    }
+                    surface.history(made)
+                }
+                Err(error) => Err(Failure::Refused(error)),
+            };
+            match result {
+                Ok(out) => return Ok(out),
+                Err(Failure::Fault(error)) => return Err(error),
+                Err(Failure::Refused(error)) => losses.extend(surface.refused(&error)),
+            }
+        }
         if mode == HistoryMode::Strict {
             if losses.is_empty() {
                 losses.push(
@@ -438,10 +709,6 @@ fn write_part(
                 reasons: losses,
             });
         }
-        let built = rebuilt
-            .part(key)
-            .and_then(|p| p.single_body())
-            .ok_or_else(|| Error::UnknownPart(key.clone()))?;
         let solid = crate::parametric::wave_boundary(planned, &built.solid, &mut losses);
         let mut out = write_fusion_fixed(key.as_str(), &solid, Placement::STILL)?;
         out.transfers.extend(losses);
@@ -575,93 +842,7 @@ impl Part<'_> {
             .items(Some((&recipe, prefix)), why)
             .map_err(Failure::Fault)?;
         items.extend(assumptions);
-        for (id, size) in recipe.sizes() {
-            if size.origin() == Source::Generated || !size.formula().is_fixed() {
-                items.push(
-                    evidence(
-                        size.name(),
-                        "equation",
-                        size.origin().into(),
-                        Outcome::Translated,
-                        "driving_equation",
-                    )
-                    .detail(recipe.equation(id)),
-                );
-            }
-        }
-        for (i, (step, source)) in recipe.steps().zip(recipe.sources()).enumerate() {
-            let item = format!("step-{}", i + 1);
-            items.push(
-                evidence(
-                    &item,
-                    "timeline",
-                    source.origin.into(),
-                    Outcome::Translated,
-                    "resolved_step",
-                )
-                .detail(write::kind(step)),
-            );
-            match step {
-                Step::Hole { .. } => {
-                    items.push(evidence(
-                        &item,
-                        "direction",
-                        Origin::Inferred,
-                        Outcome::Translated,
-                        "through_along_sketch_normal",
-                    ));
-                    items.push(evidence(
-                        &item,
-                        "drill_tip",
-                        Origin::Inferred,
-                        Outcome::Translated,
-                        "through_tip_118_degrees",
-                    ));
-                }
-                Step::Extrude {
-                    start: Some(start), ..
-                }
-                | Step::Raised {
-                    start: Some(start), ..
-                } => {
-                    let is_from_floor = matches!(
-                        start.formula(),
-                        Equation::Both(_, Sign::Minus, depth)
-                            if step.size().is_some_and(|size| **depth == Equation::Size(size))
-                    );
-                    let reason = if is_from_floor {
-                        "height_minus_blind_depth"
-                    } else {
-                        "offset_from_ground_sketch"
-                    };
-                    items.push(
-                        evidence(
-                            &item,
-                            "start",
-                            Origin::Inferred,
-                            Outcome::Translated,
-                            reason,
-                        )
-                        .detail(recipe.words(start.formula())),
-                    );
-                }
-                Step::Move { .. } => items.push(evidence(
-                    &item,
-                    "motion",
-                    Origin::Generated,
-                    Outcome::Translated,
-                    "fixed_body_motion",
-                )),
-                Step::Combine { .. } => items.push(evidence(
-                    &item,
-                    "tool",
-                    Origin::Generated,
-                    Outcome::Translated,
-                    "combined_with_new_body",
-                )),
-                _ => {}
-            }
-        }
+        resolved(&recipe, &mut items);
         let level = if prefix == 0 {
             EditableHistory
         } else {
@@ -783,23 +964,7 @@ impl Part<'_> {
                     }
                 }
             }
-            if let Some(own) = translated.filter(|own| *own != name.as_str()) {
-                items.push(renamed_parameter(name, own));
-            }
-            let (outcome, reason) = if translated.is_some() {
-                (Outcome::Translated, "driving_parameter")
-            } else if lost {
-                (Outcome::Invalidated, "fixed_dimensions")
-            } else {
-                (Outcome::Unsupported, "not_used_by_part")
-            };
-            items.push(evidence(
-                name.as_str(),
-                "parameter",
-                Origin::Authored,
-                outcome,
-                reason,
-            ));
+            parameter(&mut items, name, translated, lost);
         }
         Ok(items)
     }
