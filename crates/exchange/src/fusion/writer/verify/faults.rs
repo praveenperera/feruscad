@@ -1,4 +1,4 @@
-//! Corrupt only the dimension bindings. Sizes, equations and the saved solid stay intact
+//! Corrupt feature inputs while keeping sizes, equations and saved solids intact
 
 use super::super::{
     build::states,
@@ -9,13 +9,20 @@ use super::super::{
     write::encode,
 };
 use cadmpeg_codec_f3d::F3dCodec;
-use cadmpeg_ir::Codec;
 use cadmpeg_ir::design::{
-    dimension::Dimension, feature::FeatureOperation, ops::swept::ExtrudeDirection,
+    dimension::Dimension,
+    evaluation::StateBase,
+    feature::FeatureOperation,
+    ops::body::{TransformBodies, TransformMode},
+    ops::swept::ExtrudeDirection,
+    refs::{Evaluated, Member, Position, RecordRef},
+    selection::{Picks, RuleTerm, SelectionRule},
 };
+use cadmpeg_ir::ids::BodyId;
+use cadmpeg_ir::{CadIr, Codec};
 use eyre::{OptionExt, Result};
 use feruscad_files::parametric::Boolean;
-use feruscad_kernel::Tolerance;
+use feruscad_kernel::{Affine, Placement, Tolerance, v3};
 use std::io::Cursor;
 
 #[derive(PartialEq)]
@@ -407,7 +414,198 @@ fn named(segment: &Segment, id: u64, at: usize) -> Result<u64> {
 }
 
 fn overwrite(segment: &mut Segment, id: u64, at: usize, bytes: &[u8]) -> Result<()> {
-    segment.get_mut(id)?.body[at..at + bytes.len()].copy_from_slice(bytes);
+    let end = at.checked_add(bytes.len()).ok_or_eyre("offset overflow")?;
+    let body = &mut segment.get_mut(id)?.body;
+    body.get_mut(at..end)
+        .ok_or_eyre("field outside the record")?
+        .copy_from_slice(bytes);
+    Ok(())
+}
+
+/// The same motion on each of two bodies already changed by earlier steps.
+fn moved() -> Result<(Recipe, Vec<u8>)> {
+    let mut recipe = drilled()?;
+    let by = Placement::new(Affine::turn_z(30.).then(Affine::shift(v3(12., -7., 3.))))?;
+    let bodies: Vec<_> = recipe.bodies().collect();
+    for body in bodies {
+        recipe.motion(body, by)?;
+    }
+    let shapes = states(&recipe, Tolerance::STANDARD)?;
+    let written = encode(&recipe, &shapes)?;
+    let saved = shapes.states().last().ok_or_eyre("no state")?;
+    super::archive(&written.bytes, saved, Some(&recipe))?;
+    Ok((recipe, written.bytes))
+}
+
+#[test]
+fn a_move_cannot_select_another_body_or_borrow_its_transform() -> Result<()> {
+    const TRANSFORM: usize = 14;
+    const COUNT: usize = TRANSFORM + 11;
+    const GROUP: usize = COUNT + 4;
+
+    let (recipe, bytes) = moved()?;
+    let package = Package::read(&bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    let moves = segment.all_of(item::MOVE.guid());
+    let [left, right] = moves.as_slice() else {
+        eyre::bail!("expected two Moves");
+    };
+    for (own, other) in [(left.id, right.id), (right.id, left.id)] {
+        let mut wrong = segment.clone();
+        let group = named(&segment, other, GROUP)?;
+        overwrite(&mut wrong, own, GROUP + 1, &group.to_le_bytes())?;
+        super::dependencies(&recipe, &wrong)?;
+        rejected(&recipe, &wrong, "a step changes another body");
+
+        let mut wrong = segment.clone();
+        let transform = named(&segment, other, TRANSFORM)?;
+        overwrite(&mut wrong, own, TRANSFORM + 1, &transform.to_le_bytes())?;
+        rejected(&recipe, &wrong, "the transform belongs to another Move");
+    }
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, left.id, COUNT, &2u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "a step changes one body");
+
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, left.id, 10, &1u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "unexpected Move options");
+
+    let group = named(&segment, left.id, GROUP)?;
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, group, 10, &2u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "a Move needs one body in its group");
+
+    let transform = named(&segment, left.id, TRANSFORM)?;
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, transform, 32, &0u32.to_le_bytes())?;
+    rejected(&recipe, &wrong, "expected a free motion");
+
+    let mut wrong = segment.clone();
+    overwrite(&mut wrong, transform, 37 + 12 * 8, &1f64.to_le_bytes())?;
+    rejected(&recipe, &wrong, "non-affine motion matrix");
+    Ok(())
+}
+
+fn decoded_moves() -> Result<(Recipe, CadIr, super::Dimensions)> {
+    let (recipe, bytes) = moved()?;
+    let package = Package::read(&bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    let targets = super::timeline(&recipe, &segment)?;
+    let options = super::fusion::archive::Limits::default().options();
+    let read = F3dCodec.decode(&mut Cursor::new(&bytes), &options)?;
+    readback::features(&recipe, read.ir(), targets.clone())?;
+    Ok((recipe, read.into_parts().0, targets))
+}
+
+fn move_pair(ir: &mut CadIr) -> Result<(&mut TransformBodies, &mut TransformBodies)> {
+    let features = ir.design.features.iter_mut();
+    let mut moves = features.filter_map(|feature| match &mut feature.definition.operation {
+        FeatureOperation::TransformBodies(motion) => Some(motion),
+        _ => None,
+    });
+    let first = moves.next().ok_or_eyre("missing first Move")?;
+    let second = moves.next().ok_or_eyre("missing second Move")?;
+    Ok((first, second))
+}
+
+#[test]
+fn a_decoded_move_cannot_select_another_body() -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let (first, second) = move_pair(&mut ir)?;
+    first.bodies.picks = second.bodies.picks.clone();
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert!(
+        error.to_string().contains("decoded body of a Move changed"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+fn reject_move_operation(change: impl FnOnce(&mut TransformBodies)) -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let (first, _) = move_pair(&mut ir)?;
+    change(first);
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert_eq!(error.to_string(), "decoded operation changed: Other");
+    Ok(())
+}
+
+#[test]
+fn a_decoded_move_cannot_be_a_copy() -> Result<()> {
+    reject_move_operation(|motion| {
+        motion.mode = Some(TransformMode::Copy {
+            count: None,
+            divisions: None,
+        });
+    })
+}
+
+#[test]
+fn a_decoded_move_needs_an_explicit_mode() -> Result<()> {
+    reject_move_operation(|motion| motion.mode = None)
+}
+
+#[test]
+fn a_decoded_move_cannot_use_a_single_seed_rule() -> Result<()> {
+    reject_move_operation(|motion| {
+        let Picks::Named(members) = &motion.bodies.picks else {
+            panic!("expected a named body");
+        };
+        motion.bodies.picks = Picks::Rule {
+            terms: vec![RuleTerm {
+                rule: SelectionRule::Explicit,
+                seeds: members.clone(),
+                propagation: None,
+            }],
+            excluded: Vec::new(),
+            resolved: Some(members.clone()),
+        };
+    })
+}
+
+#[test]
+fn a_decoded_move_cannot_make_a_new_body() -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let features = ir.design.features.iter();
+    let after_moves: Vec<_> = features
+        .filter_map(|feature| match &feature.definition.operation {
+            FeatureOperation::TransformBodies(_) => Some(feature.id.clone()),
+            _ => None,
+        })
+        .map(|id| Evaluated::State(Position::After(Member::Feature(id))))
+        .collect();
+    let evaluations = &mut ir.design.evaluations;
+    let (move_index, move_id, state) = evaluations
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, own)| after_moves.contains(&own.of))
+        .find_map(|(index, own)| Some((index, own.id.clone(), own.content.as_mut()?)))
+        .ok_or_eyre("missing stored state after a Move")?;
+    let mut extra = ir.geometry.bodies[0].clone();
+    let extra_id = BodyId::mint("test:geometry:body#copy")?;
+    extra.id = extra_id.clone();
+    state.delta.records.bodies.push(extra);
+
+    let base = StateBase::Evaluation(move_id);
+    let (before_index, before) = evaluations
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, own)| Some((index, own.content.as_mut()?)))
+        .find(|(_, state)| state.base == base)
+        .ok_or_eyre("missing stored state before the Move")?;
+    before.delta.removed.push(RecordRef::Body(extra_id.clone()));
+
+    let limits = super::fusion::archive::own_options().policy.limits;
+    let mut states = ir.state_bodies();
+    assert!(states.at(move_index, &limits)?.contains(extra_id.as_str()));
+    assert!(
+        !states
+            .at(before_index, &limits)?
+            .contains(extra_id.as_str())
+    );
+
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert_eq!(error.to_string(), "decoded Move made a new body");
     Ok(())
 }
 

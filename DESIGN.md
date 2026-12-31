@@ -622,7 +622,11 @@ The same feature writes F3D parts.
   change which point is outermost. A through
   cut in a turned body whose sketch does not is refused
 - The readback of a Combine compares the target and the tool one by one, in the records and as the decoder of
-  cadmpeg resolves them. The readback of an extrusion also checks that it follows the normal of its sketch
+  cadmpeg resolves them. For a Move the records must select one body and give a free motion with the
+  expected transform owner and matrix. The independent decoder must resolve the same body by its maker,
+  explicit Move mode and the same matrix. Stored states must show no new body at an intermediate Move.
+  For a final Move the archive inventory checks the body count. The readback of an extrusion also checks
+  that it follows the normal of its sketch
 - Rows keep separate features and their position formulas, including negative spacing.
   The writer checks cut outlines and crossing overlaps before writing the step
   records, while allowing strictly nested cuts such as counterbores and stepped

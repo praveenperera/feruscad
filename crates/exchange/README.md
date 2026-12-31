@@ -57,6 +57,12 @@ operation and profile reasons alongside the feature names, including
 nested tools and secondary sections. Print settings are local intent and
 are reported separately from construction history.
 
+### Fusion body moves
+
+The writer checks that each Move selects one body and owns the expected free
+transform. It compares the decoded body, Move mode and matrix with the recipe.
+Stored states and the final body count guard against unintended copies.
+
 ### Fusion rods, worms and springs
 
 A circular pad can follow two moving endpoints in a plane of fixed orientation. A full
