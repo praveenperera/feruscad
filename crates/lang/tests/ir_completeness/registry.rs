@@ -216,7 +216,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1141, 30));
+    assert_eq!(counts, (1142, 30));
     assert_eq!(verified.len(), 20);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
@@ -453,6 +453,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>",
             "clearance(first: FitSide, second: FitSide, gap: Gap, pulled: Option<Point3>, within: Option<Length>, round_hole: Option<Bool>, along: Option<Direction>, around: Option<Direction>) -> Result<PartFit>",
             "insert_step(part: Part, approach_direction: Direction, distance: Length) -> Result<InsertStep>",
+            "turned(direction: Direction, angle: Angle, around: Direction) -> Result<Direction>",
             "rests_on(upper: FitSide, lower: FitSide, down: Option<Direction>, within: Option<Length>) -> Result<PartFit>",
             "DrillHead.Counterbore(radius: Length, depth: Length)",
             "DrillHead.Countersink(radius: Length, angle: Angle)",

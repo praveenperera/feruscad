@@ -214,6 +214,7 @@ row(solid: Solid, count: Int, step: Point3, centered: Option<Bool>) -> Result<So
 grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid>
 circle(solid: Solid, count: Int, around: Axis, start_angle: Option<Angle>, step_angle: Option<Angle>) -> Result<Solid>
 reversed(direction: Direction) -> Direction
+turned(direction: Direction, angle: Angle, around: Direction) -> Result<Direction>
 step(direction: Direction, length: Length) -> Point3
 angle_to(direction: Direction, other: Direction) -> Angle
 x(direction: Direction) -> Number

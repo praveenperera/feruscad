@@ -32,6 +32,23 @@ impl Direction {
             .map(Self)
     }
 
+    /// Turned counterclockwise around another direction, seen from its tip, as [`Move::turn`] turns a shape
+    ///
+    /// ```
+    /// use feruscad::{Angle, Direction};
+    ///
+    /// // straight down, and leaning by 15 degrees
+    /// let way = (-Direction::Z).turned(Angle::degrees(15.0), Direction::X)?;
+    /// assert!((way.y() - 15.0_f64.to_radians().sin()).abs() < 1e-12);
+    /// # Ok::<(), feruscad::Fault>(())
+    /// ```
+    pub fn turned(self, angle: Angle, around: Self) -> Result<Self> {
+        let Move(map) = Move::turn(angle, around);
+        kernel::Direction::new(map.vector(self.0.vector()))
+            .step("direction")
+            .map(Self)
+    }
+
     /// How much of it goes to the right, from -1 to 1. The squares of the three shares add up to 1
     pub fn x(self) -> f64 {
         self.0.vector().x

@@ -121,9 +121,18 @@ fn build() -> Result<Design> {
 - Parts that touch or press against each other in their final positions may also do so on the way, by the same amount
 - If the start position is blocked by something farther out, the step still holds, with a warning. Use a longer `distance` in that case
 - Parts that no step names are listed in the answer as `Not in the order`, and their insertion is not checked. A step is a single straight move, so
-  a part that must tilt or turn into position cannot be expressed as a step
+  a part that must tilt or turn on its way cannot be expressed as a step. A straight way at [an angle](#insert-a-part-from-above-or-at-an-angle) can
 - Parts are rigid, so a snap that has to flex on its way in is refused as a collision
 - A step moves the part alone. [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver) checks the seat of a screw and the way of its tool
+
+### Insert a part from above or at an angle
+
+The `approach_direction` is where the part travels to, and not where it comes from. A part that you insert from above moves down, so it has `-Z`. One that
+slides in from the front has `Y`.
+
+For a straight way at an angle, turn that direction around another one: `insert_step(lid, (-Z).turned(15deg, around: X)?, 40mm)?` moves the lid down and
+15 degrees toward `Y`. The angle is counterclockwise as seen from the tip of `around`, so `-15deg` leans the other way. It can also be an input, and
+the shared model keeps the formula.
 
 ### Install or assemble a part among existing ones
 

@@ -1159,6 +1159,12 @@ fn places(all: &mut Registry) {
         |direction: Direction| -direction,
     );
     all.function(
+        "turned",
+        "turns it counterclockwise around another direction, seen from its tip, as for a part that goes in at an angle",
+        ["direction", "angle", "!around"],
+        |direction: Direction, angle: Angle, around: Direction| direction.turned(angle, around),
+    );
+    all.function(
         "step",
         "the step so far along it, to add to a point. `at + way * 5mm` means the same",
         ["direction", "length"],

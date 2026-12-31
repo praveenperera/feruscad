@@ -50,6 +50,7 @@ sphere(radius: Length, center: Point3) -> Result<Solid> :: 1 center
 torus(ring: Length, tube: Length, center: Point3) -> Result<Solid> :: 0 ring
 torus(ring: Length, tube: Length, center: Point3) -> Result<Solid> :: 1 tube
 torus(ring: Length, tube: Length, center: Point3) -> Result<Solid> :: 2 center
+turned(direction: Direction, angle: Angle, around: Direction) -> Result<Direction> :: 2 around
 axis(through: Point3, along: Direction) -> Axis :: 0 through
 axis(through: Point3, along: Direction) -> Axis :: 1 along
 plane(at: Point3, facing: Direction) -> Result<Plane> :: 0 at

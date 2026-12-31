@@ -2,7 +2,7 @@
 
 use feruscad::{
     Answer, AssemblyOrder, Basis, Design, Direction, Exceptions, FaultCode, InsertStep, Move, Part,
-    PartFit, Point3, Printer, Requirement, RigidGroup, Solid, Subject, Verdict, mm,
+    PartFit, Point3, Printer, Requirement, RigidGroup, Solid, Subject, Verdict, degrees, mm,
 };
 
 const DOWN: f64 = -1.0;
@@ -318,4 +318,21 @@ fn a_group_can_stay_in_the_base_or_outside_the_order() {
                 .any(|answer| answer.id() == expected && answer.verdict.is_holds())
         );
     }
+}
+
+#[test]
+fn a_wedge_goes_in_at_an_angle_only_where_there_is_room() {
+    let wall = part("wall", &span((0.0, 20.0), (0.0, 4.0), (0.0, 20.0)));
+    let foot = part("foot", &span((0.0, 20.0), (4.5, 24.0), (0.0, 4.0)));
+    let parts = [wall.clone(), foot.clone()];
+    let lean = |angle: f64| {
+        let way = (-Direction::Z)
+            .turned(degrees(angle), Direction::X)
+            .unwrap();
+        let step = InsertStep::new(&foot, way, mm(20.0)).unwrap();
+        answer(&parts, &[&wall], vec![step])
+    };
+    // it comes from the side of the wall, or from the other one
+    assert!(matches!(lean(15.0).verdict, Verdict::Fails(_)));
+    assert_eq!(lean(-15.0).verdict, Verdict::Holds(Basis::Bounded));
 }

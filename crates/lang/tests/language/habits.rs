@@ -22,6 +22,7 @@ const KNOWN: &str = "    let a = box(width: 1mm, depth: 1mm, height: 1mm, center
     let place = (0mm, 0mm, 0.5mm)
     let outline = circle(radius: 1mm)?
     let side = loft([outline.on(GROUND), wire_circle(radius: 1mm, around: axis(through: place, along: Z))?])?
+    let way = Z
     let beam = bar(from: (0mm, 0mm, 0mm), to: place, radius: 1mm)
 ";
 
@@ -65,6 +66,7 @@ fn a_known_name_from_elsewhere_gets_code_that_works_here() {
         ("a.intersect(b)", "a.common(b)?"),
         ("a.translate(1mm)", "a.moved((0mm, 0mm, 5mm))?"),
         ("a.rotate(1mm)", "drawing.turned(30deg)?"),
+        ("a.rotate(2mm)", "way.turned(30deg, around: X)?"),
         ("a.rotated(1mm)", "a.moved(turn(30deg, around: Z))?"),
         ("a.scale(2)", "drawing.scaled(2)?"),
         ("a.flip()", "drawing.mirrored()?"),
