@@ -299,3 +299,80 @@ fn a_worm_without_a_ring_moves_past_the_origin() {
     let file = Archive::read(&out.bytes).solid(&[("shift", -7.)]);
     assert_close("shift -7", &fresh, &file);
 }
+
+#[test]
+fn a_refused_chamfer_on_worm_stock_allows_a_checked_fixed_solid() {
+    use feruscad_files::parametric::{
+        EdgeName, FirstFeature, FirstWork, PlannedBody, PlannedFeature, StepOrigin, Work,
+    };
+    use feruscad_kernel::FaceName;
+
+    let sketch = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: key("center"),
+            near: v2(0., 0.),
+        }],
+        vec![PlannedRule::At {
+            point: key("center"),
+            x: mm(0.),
+            y: mm(0.),
+        }],
+        PlannedLoop::Circle {
+            center: key("center"),
+            radius: mm(3.),
+        },
+        vec![],
+    )
+    .unwrap();
+    let shaft = FaceName::feature("shaft");
+    let body = PlannedBody {
+        name: key("stock"),
+        first: FirstFeature {
+            name: key("shaft"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::facing(
+                    [mm(28.), mm(0.), mm(4.)],
+                    PlannedDirection::Cardinal(CardinalAxis::PosY),
+                ),
+                sketch,
+                height: mm(20.),
+                origin: StepOrigin::Authored,
+            },
+        },
+        then: vec![PlannedFeature {
+            name: key("rim"),
+            work: Work::Chamfer {
+                edges: vec![EdgeName([shaft.end(), shaft.side(0, 1)])],
+                size: mm(0.5),
+            },
+            origin: StepOrigin::Authored,
+        }],
+    };
+    let source = model(SurfaceSolid::Boolean {
+        base: Box::new(drive(WormMember::MeshedWorm)),
+        op: Boolean::Join,
+        tool: Box::new(SurfaceSolid::Stock(Box::new(Operand::Construction(
+            Box::new(body),
+        )))),
+    });
+    let now = source.rebuild().unwrap();
+    let out = write_fusion(&now, &key("part"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(
+        out.editability,
+        feruscad_exchange::FusionEditability::CheckedFixedSolid
+    );
+    let err = write_fusion(&now, &key("part"), HistoryMode::Strict).unwrap_err();
+    let FusionExportError::StrictHistoryRefused { reasons, .. } = err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.reason == "replay_refused"
+                && reason
+                    .consequence
+                    .as_deref()
+                    .is_some_and(|why| why.contains("upright corner"))),
+        "{reasons:?}"
+    );
+}

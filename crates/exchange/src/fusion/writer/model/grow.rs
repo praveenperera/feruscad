@@ -20,7 +20,7 @@ use super::place::{
     Driven, Extent, Extents, Frame, Laid, Shift, Span, Spin, Stack, Way, is_same_turn, moved_level,
 };
 use super::turned::laying;
-use super::{FailedStep, Outline, SPECK, Translation};
+use super::{FailedStep, Outline, SPECK, Translation, Unsupported};
 use crate::Outcome;
 
 /// A body of the source while the file grows with it
@@ -273,7 +273,9 @@ impl<'a> Translation<'a> {
 
     pub(super) fn flat(&self, by: &'a PlannedTransform, parts: &mut Vec<Motion<'a>>) -> Result<()> {
         match by {
-            PlannedTransform::ShapeOp(_) => bail!("shape operations are unsupported"),
+            PlannedTransform::ShapeOp(_) => {
+                bail!(Unsupported("shape operations are unsupported".into()))
+            }
             PlannedTransform::Translate(by) if by.iter().all(|own| own.is_fixed()) => {
                 let [x, y, z] = [
                     self.value(&by[0])?,
@@ -331,8 +333,10 @@ impl<'a> Translation<'a> {
         }
         ensure!(
             self.recipe.sided(&lead).is_some(),
-            "nothing in the source keeps {} on one side of 0, where the plane turns around",
-            self.recipe.words(&lead)
+            Unsupported(format!(
+                "nothing in the source keeps {} on one side of 0, where the plane turns around",
+                self.recipe.words(&lead)
+            ))
         );
         Ok(true)
     }
@@ -362,7 +366,10 @@ impl<'a> Translation<'a> {
         };
         ensure!(
             is_fixed,
-            "a plane that tilts with a parameter is unsupported, as no reference shows one"
+            Unsupported(
+                "a plane that tilts with a parameter is unsupported, as no reference shows one"
+                    .into()
+            )
         );
         Ok(origin)
     }
@@ -424,9 +431,9 @@ impl<'a> Translation<'a> {
                 return self.extruded(drawn, height, &laid, frame);
             }
         }
-        self.tilted(drawn, &origin, &height, beside)?.ok_or_eyre(
-            "a rotation that follows parameters tilts the sketch. Only a circle, or a rectangle with sides along the axis of the rotation, can tilt",
-        )
+        self.tilted(drawn, &origin, &height, beside)?.ok_or_else(|| Unsupported(
+            "a rotation that follows parameters tilts the sketch. Only a circle, or a rectangle with sides along the axis of the rotation, can tilt".into(),
+        ).into())
     }
 
     fn extruded(

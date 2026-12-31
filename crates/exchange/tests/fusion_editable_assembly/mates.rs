@@ -767,3 +767,31 @@ fn now_of(model: &ParametricModel, name: &str) -> Placement {
     let own = now.placed().iter().find(|own| own.name.as_str() == name);
     own.unwrap().place
 }
+
+#[test]
+fn a_refused_part_does_not_blame_its_mate_partner() {
+    let model = mated(
+        "imported_base",
+        &[("width", mm(10.))],
+        vec![hardware(), peg("peg", None)],
+        vec![
+            stand("hardware", Placement::STILL, true),
+            stand("peg", at(19., 3., 4.), false),
+        ],
+        vec![mate(
+            "rests",
+            ("hardware", FaceName::feature("bought").end()),
+            ("peg", FaceName::feature("shaft").start()),
+            PlannedMateRule::Coincident,
+        )],
+    );
+    let now = model.rebuild().unwrap();
+    let err = write_fusion_assembly(&now, HistoryMode::Strict).unwrap_err();
+    let FusionExportError::AssemblyRefused(parts) = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert_eq!(parts[0].part, key("hardware"));
+    assert!(parts[0].reasons.iter().any(|own| own.item == "bought"));
+    assert!(parts[0].reasons.iter().all(|own| own.property != "mate"));
+}

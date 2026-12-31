@@ -34,6 +34,10 @@ pub(super) enum Follows {
     Nothing,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the mate references a refused part")]
+struct MissingPart;
+
 /// A mate as a joint can keep it. The first of its faces is the one that stays
 #[derive(Clone, Debug)]
 enum Rule {
@@ -125,17 +129,20 @@ pub(super) fn links(
         let row = placed.position(|placed| placed.name == own.of);
         row.ok_or_else(|| eyre!("there is no occurrence {}", own.of))
     };
-    let mates = rebuilt.model().mates().iter();
-    mates
-        .map(|mate| {
-            let ends = [row(&mate.stays)?, row(&mate.moves)?];
-            Ok(Link {
-                mate: mate.name.clone(),
-                ends,
-                rule: rule(rebuilt, shared, follows, (mate, ends)),
-            })
-        })
-        .collect()
+    let mut links = Vec::new();
+    for mate in rebuilt.model().mates() {
+        let ends = [row(&mate.stays)?, row(&mate.moves)?];
+        let rule = rule(rebuilt, shared, follows, (mate, ends));
+        if rule.as_ref().is_err_and(|why| why.is::<MissingPart>()) {
+            continue;
+        }
+        links.push(Link {
+            mate: mate.name.clone(),
+            ends,
+            rule,
+        });
+    }
+    Ok(links)
 }
 
 fn rule(
@@ -145,9 +152,12 @@ fn rule(
     (mate, [stays, moves]): (&PlannedMate, [usize; 2]),
 ) -> Result<Rule> {
     let model = rebuilt.model();
-    let mut face = |own: &OccurrenceFace, end: usize| -> Result<Datum> {
-        let part = rebuilt.placed()[end].part;
-        let follows = follows[part].ok_or_eyre("its part is not in the file")?;
+    let [a, b] = [stays, moves].map(|end| rebuilt.placed()[end].part);
+    let (left, right) = (
+        follows[a].ok_or(MissingPart)?,
+        follows[b].ok_or(MissingPart)?,
+    );
+    let mut face = |own: &OccurrenceFace, part: usize, follows: Follows| -> Result<Datum> {
         let built = rebuilt.parts()[part].single_body();
         let built = built.ok_or_eyre("its part has several bodies")?;
         if follows == Follows::Nothing {
@@ -163,8 +173,8 @@ fn rule(
         Ok(found)
     };
     let faces = [
-        face(&mate.stays, stays).wrap_err_with(|| mate.stays.of.to_string())?,
-        face(&mate.moves, moves).wrap_err_with(|| mate.moves.of.to_string())?,
+        face(&mate.stays, a, left).wrap_err_with(|| mate.stays.of.to_string())?,
+        face(&mate.moves, b, right).wrap_err_with(|| mate.moves.of.to_string())?,
     ];
     let is_round = |own: &Datum| matches!(own, Datum::Axis { .. });
     Ok(match (&mate.rule, faces.each_ref().map(is_round)) {

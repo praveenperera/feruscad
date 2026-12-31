@@ -28,6 +28,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
+use super::Unsupported;
 use super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::range::{Range, Side};
 use super::recipe::{
@@ -278,7 +279,8 @@ impl<'a> Translation<'a> {
             let part = parts
                 .filter(|(long, _)| *long <= MOST_WORDS)
                 .max_by_key(|(long, _)| *long);
-            let (_, part) = part.ok_or_eyre("an equation is too long for a file")?;
+            let (_, part) =
+                part.ok_or_else(|| Unsupported("an equation is too long for a file".into()))?;
             let part = part.clone();
             let size = self.generated(part.clone(), &format!("{name}_part"))?;
             expr = expr.with_size(&part, size);
@@ -764,7 +766,7 @@ impl Translation<'_> {
                     sides.contains(&a.id()) && sides.contains(&b.id())
                 });
                 let (Some(edge), None) = (found.next(), found.next()) else {
-                    bail!("ambiguous edge");
+                    bail!(Unsupported("ambiguous edge".into()));
                 };
                 let mut ends = [edge.start(), edge.end()].map(|end| map.point(end));
                 ends.sort_by(|a, b| a.z.total_cmp(&b.z));
@@ -777,7 +779,9 @@ impl Translation<'_> {
                 });
                 match (found.next(), found.next()) {
                     (Some(&id), None) => Ok(id),
-                    _ => bail!("finish needs a unique upright corner of the base"),
+                    _ => bail!(Unsupported(
+                        "finish needs a unique upright corner of the base".into()
+                    )),
                 }
             })
             .collect()

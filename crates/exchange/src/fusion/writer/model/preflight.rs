@@ -1,6 +1,6 @@
 //! Finds steps that the file cannot hold before any of them is built
 
-use eyre::{OptionExt, Result, WrapErr, bail, eyre};
+use eyre::{OptionExt, Result, WrapErr, bail};
 use feruscad_files::parametric::{
     Depth, FirstWork, Key, Operand, ParametricModel, PlannedBody, PlannedFeature, PlannedLoop,
     PlannedPlane, PlannedSketch, PlannedTransform, RebuiltBody, Support, Work,
@@ -9,7 +9,7 @@ use feruscad_kernel::{Curve as Edge, Loop, PlaneName, Profile, v2};
 
 use super::grow::is_grounded;
 use super::outline::{is_one_simple_loop, plain};
-use super::{mechanical, pattern, turned};
+use super::{Unsupported, mechanical, pattern, turned};
 
 struct Cut {
     index: usize,
@@ -60,7 +60,9 @@ fn supported(work: &Work) -> Result<()> {
 /// Fails for a motion that no step of the file can follow
 fn steady(by: &PlannedTransform) -> Result<()> {
     match by {
-        PlannedTransform::ShapeOp(_) => bail!("shape operations are unsupported"),
+        PlannedTransform::ShapeOp(_) => {
+            bail!(Unsupported("shape operations are unsupported".into()))
+        }
         PlannedTransform::Translate(_) | PlannedTransform::RotateAxis { .. } => Ok(()),
         PlannedTransform::Compose(parts) => parts.iter().try_for_each(steady),
     }
@@ -177,7 +179,7 @@ fn apart(
             None => base.insert(base_outline().map_err(|e| (i + 2, e))?),
         };
         Profile::with_holes(boundary.clone(), vec![cut.outline.clone()])
-            .wrap_err_with(|| format!("{}: cut outside the base outline", step.name))
+            .wrap_err_with(|| Unsupported(format!("{}: cut outside the base outline", step.name)))
             .map_err(|e| (i + 2, e))?;
         // crossing or touching tools can change the faces named by the later cut,
         // while strictly nested cuts (counterbores, stepped pockets, holes in pockets) work
@@ -208,7 +210,7 @@ fn apart(
                     let name = &part.then[other.index].name;
                     return Err((
                         other.index + 2,
-                        eyre!("{name}: overlapping cuts with {}", step.name),
+                        Unsupported(format!("{name}: overlapping cuts with {}", step.name)).into(),
                     ));
                 }
             }

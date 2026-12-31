@@ -64,7 +64,9 @@ revolution about their line keeps the endpoints and radius driven. A worm uses a
 section and twisted sweep in `AllowFixed`. The involute flanks are approximated with driven
 arcs, reported as `flanks_as_arcs` and refused in Strict. The wheel is unsupported.
 The source must keep the root outside
-the base circle and leave both a crest and a gap.
+the base circle and leave both a crest and a gap. If a stock feature such as a shaft
+rim chamfer cannot be replayed, Strict reports the unsupported step and `AllowFixed`
+can store the checked final solid.
 
 The shared mechanical spring has closed-ground ends. Strict export refuses the missing dead
 turns with `closed_spring_dead_turns`. Use `write_fusion_spring` with a kernel `CompressionSpec`
@@ -82,6 +84,9 @@ For separable rational spline surfaces the writer checks an unweighted represent
 against a 0.000001 mm tolerance.
 
 ### Fusion assemblies
+
+When a part is refused, its refusal covers mates that depend on it. Other parts
+still report their own unsupported placements and mates.
 
 `export_parametric_scope(&rebuilt, &ExportScope::WholeModel, ParametricTarget::Fusion, mode)` and
 `write_fusion_assembly` write one F3D with a component for each part. Mates that Fusion has a joint
