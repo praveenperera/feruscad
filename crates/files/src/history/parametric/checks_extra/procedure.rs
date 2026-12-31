@@ -1,11 +1,11 @@
 //! A single order supplies the obstacles for insertion, driving and service.
-use super::super::{PlannedDirection, PlannedPlane, fits::Whole, frame::FrameError};
+use super::super::{PlannedDirection, PlannedPlane, frame::FrameError};
 use super::fastener::SizedScrew;
 use super::{
     Formula, Key, ModelError, PlannedBody, PlannedInstall, PlannedScrew, Rebuilt, ScrewHold,
     ScrewRules, Sized, body_sizes, solids::check_tool, text,
 };
-use feruscad_kernel::{self as k, Affine, Axis, Direction, Motion, PartMove, Plane, Solid};
+use feruscad_kernel::{self as k, Affine, Axis, Plane, Seat, Seated, Stroke, ToolHandle, ToolPath};
 use feruscad_units::Dimension;
 use std::sync::Arc;
 
@@ -312,7 +312,7 @@ impl PlannedProcedure {
                     .ok_or("unknown removal step")?;
                 let index = there
                     .iter()
-                    .position(|p| p.name == name)
+                    .position(|p| p.name == name.as_str())
                     .ok_or("missing part")?;
                 let part = there.remove(index);
                 step.sweep(built, &part, &there, true)
@@ -323,126 +323,83 @@ impl PlannedProcedure {
     }
 }
 
-fn outside(shape: &Solid, obstacles: &[&Whole<'_>], back: Direction) -> f64 {
-    let along = |p: &k::V3| p.dot(back.vector());
-    let low = shape
-        .points()
-        .iter()
-        .map(along)
-        .fold(f64::INFINITY, f64::min);
-    obstacles
-        .iter()
-        .flat_map(|p| p.solid.points())
-        .map(along)
-        .fold(f64::NEG_INFINITY, f64::max)
-        - low
-}
-
 impl ProcedureStep {
     fn sweep(
         &self,
         built: &Rebuilt,
-        part: &Whole<'_>,
-        installed: &[Whole<'_>],
+        part: &Seated<'_>,
+        there: &[Seated<'_>],
         removing: bool,
     ) -> Result<(), String> {
-        let mut there: Vec<_> = installed.iter().collect();
-        let drive = match &self.insertion {
-            Insertion::Slide { .. } => None,
-            Insertion::Driven(driver) => Some(Driver::resolve(built, driver, part, &there)?),
+        let (way, driver) = match &self.insertion {
+            Insertion::Slide { way, .. } => (way, None),
+            Insertion::Driven(plan) => {
+                let driver = Driver::resolve(built, plan, part, there)?;
+                (&plan.install.into, Some(driver))
+            }
         };
-        let back = match &self.insertion {
-            Insertion::Slide { way, .. } => built.direction(way)?.reversed(),
-            Insertion::Driven(driver) => built.direction(&driver.install.into)?.reversed(),
-        };
+        let back = built.direction(way)?.reversed();
         let distance = built.length(&self.distance)?;
         if !(distance > 0. && distance <= k::REACH) {
             return Err("invalid stroke".into());
         }
-        let end = distance.max(outside(&part.solid, &there, back));
-        let (from, to, along) = if removing {
-            (0., end, back)
+        let end = distance.max(k::way_out(&part.solid, there, back));
+        let way = if removing {
+            Stroke::new(back, [0., end])
         } else {
-            (-end, 0., back.reversed())
+            Stroke::new(back.reversed(), [-end, 0.])
         };
-        if removing && let Some(d) = &drive {
-            d.access(built, part, &mut there)?;
+        let way = way.map_err(text)?;
+        let access = || driver.as_ref().map_or(Ok(()), |d| d.access(part, there));
+        if removing {
+            access()?;
         }
-        let mut unproven = None;
-        for other in &there {
-            let mut sweep = |shape: Arc<Solid>, depth| {
-                let a = part.name.as_str();
-                let b = other.name.as_str();
-                let motion = Motion::new(from, to)
-                    .and_then(|m| m.with_part(a, shape, &[PartMove::Slide { along, ratio: 1. }]))
-                    .and_then(|m| m.with_part(b, Arc::clone(&other.solid), &[]))
-                    .map_err(text)?;
-                match motion.sinks(a, b, depth) {
-                    Ok(Some(_)) => return Err(format!("it meets {b}")),
-                    Ok(None) => {}
-                    Err(e @ k::MotionError::Unproven { .. }) => {
-                        unproven.get_or_insert(e);
-                    }
-                    Err(e) => return Err(text(e)),
-                }
-                Ok(())
-            };
-            const DEEP: f64 = 0.02;
-            let pressed_depth = |solid: &Solid| {
-                solid
-                    .intersect(&other.solid)
-                    .ok()
-                    .and_then(|s| s.widest_ball_within(f64::INFINITY))
-                    .map_or(DEEP, |ball| (2. * ball.radius * 1.25).clamp(DEEP, k::REACH))
-            };
-            if let Some(d) = &drive
-                && d.plan.install.engagement.threaded()
-                && d.plan.install.stack.last() == Some(other.name)
+        let threaded = match &driver {
+            Some(driver) => driver.threaded()?,
+            None => None,
+        };
+        let seat = |other: &Seated<'_>| match (&self.insertion, threaded) {
+            (Insertion::Driven(plan), Some(thread))
+                if plan.install.stack.last().map(Key::as_str) == Some(other.name) =>
             {
-                let end = d.axis.through + back.vector() * (d.screw.thread - d.screw.length);
-                let halves = Plane::facing(end, back)
-                    .and_then(|plane| part.solid.halved(plane))
-                    .map_err(text)?;
-                sweep(Arc::new(halves.front.ok_or("missing screw head")?), DEEP)?;
-                let thread = halves.back.ok_or("missing screw thread")?;
-                let depth = pressed_depth(&thread);
-                sweep(Arc::new(thread), depth)?;
-            } else if let Insertion::Slide { pressed, .. } = &self.insertion
-                && pressed.contains(other.name)
-            {
-                sweep(Arc::clone(&part.solid), pressed_depth(&part.solid))?;
-            } else {
-                sweep(Arc::clone(&part.solid), DEEP)?;
+                thread
             }
+            (Insertion::Slide { pressed, .. }, _)
+                if pressed.iter().any(|own| own.as_str() == other.name) =>
+            {
+                Seat::Pressed
+            }
+            _ => Seat::Loose,
+        };
+        let hit = part.first_in_way(there, way, |other| Ok::<_, k::MotionError>(seat(other)));
+        if let Some(hit) = hit.map_err(text)? {
+            return Err(format!("it meets {}", hit.second));
         }
-        if let Some(e) = unproven {
-            return Err(text(e));
-        }
-        if !removing && let Some(d) = &drive {
-            d.access(built, part, &mut there)?;
+        if !removing {
+            access()?;
         }
         Ok(())
     }
 }
 
+/// A screw in its place, with the way that its tool takes
 struct Driver<'a> {
-    plan: &'a PlannedDriver,
+    plan: &'a DriverInstall,
     screw: SizedScrew,
-    axis: Axis,
-    place: Affine,
+    tool: ToolPath,
 }
 
 impl<'a> Driver<'a> {
     fn resolve(
         built: &Rebuilt,
         plan: &'a PlannedDriver,
-        part: &Whole<'_>,
-        there: &[&Whole<'_>],
+        part: &Seated<'_>,
+        there: &[Seated<'_>],
     ) -> Result<Self, String> {
         let parameters = built.model().parameters();
         let install = &plan.install;
         for name in &install.stack {
-            if !there.iter().any(|p| p.name == name) {
+            if !there.iter().any(|p| p.name == name.as_str()) {
                 return Err(format!("stack part {name} is absent"));
             }
         }
@@ -462,90 +419,42 @@ impl<'a> Driver<'a> {
         if !super::super::output::matches_solid(&part.solid, &expected) {
             return Err("the screw differs from the specified installation".into());
         }
-        Ok(Self {
-            plan,
-            screw,
+        let handle = |own: &PlannedHandle| {
+            let turn = parameters
+                .as_kind(&own.turn, Dimension::ANGLE)
+                .map_err(text)?;
+            if !(turn.abs() > 0. && turn.abs() <= 360.) {
+                return Err("invalid handle turn".to_owned());
+            }
+            let shape = own.shape.built("handle", parameters).map_err(text)?.solid;
+            Ok(ToolHandle { shape, place, turn })
+        };
+        let room = screw.tool_room().and_then(|room| room.moved(place));
+        let tool = ToolPath {
+            room: Arc::new(room.map_err(text)?),
             axis,
-            place,
+            handle: plan.handle.as_ref().map(handle).transpose()?,
+        };
+        Ok(Self {
+            plan: install,
+            screw,
+            tool,
         })
     }
 
-    fn access<'b, 'c>(
-        &self,
-        built: &Rebuilt,
-        part: &'b Whole<'c>,
-        there: &mut Vec<&'b Whole<'c>>,
-    ) -> Result<(), String> {
-        let back = self.axis.direction;
-        let sweep = |phase, solid: Solid, motion, end, obstacles: &[&Whole<'_>]| {
-            let solid = Arc::new(solid);
-            let mut unresolved = None;
-            for p in obstacles {
-                let result = Motion::new(0., end)
-                    .and_then(|m| m.with_part("tool envelope", Arc::clone(&solid), &[motion]))
-                    .and_then(|m| m.with_part(p.name.as_str(), Arc::clone(&p.solid), &[]))
-                    .and_then(|m| m.check_gap(0.));
-                match result {
-                    Ok(()) => {}
-                    Err(e @ (k::MotionError::Collision(_) | k::MotionError::TooClose(_))) => {
-                        return Err(format!("{} blocks the {phase}: {e}", p.name));
-                    }
-                    Err(e) => {
-                        unresolved.get_or_insert((p.name, e));
-                    }
-                }
-            }
-            if let Some((name, e)) = unresolved {
-                return Err(format!(
-                    "clearance for the {phase} past {name} is unproven: {e}"
-                ));
-            }
-            Ok::<_, String>(())
-        };
-        let slide = |phase, solid: Solid, obstacles: &[&Whole<'_>]| {
-            let end = outside(&solid, obstacles, back).max(0.) + 1.;
-            sweep(
-                phase,
-                solid,
-                PartMove::Slide {
-                    along: back,
-                    ratio: 1.,
-                },
-                end,
-                obstacles,
-            )
-        };
-        let room = self
-            .screw
-            .tool_room()
-            .and_then(|room| room.moved(self.place))
-            .map_err(text)?;
-        slide("tool approach", room, there)?;
-        if let Some(h) = &self.plan.handle {
-            let params = built.model().parameters();
-            let turn = params.as_kind(&h.turn, Dimension::ANGLE).map_err(text)?;
-            if !(turn.abs() > 0. && turn.abs() <= 360.) {
-                return Err("invalid handle turn".into());
-            }
-            let shape = h.shape.built("handle", params).map_err(text)?.solid;
-            let start = shape.moved(self.place).map_err(text)?;
-            let end = start.moved(Affine::turn(turn, self.axis)).map_err(text)?;
-            there.push(part);
-            slide("handle approach", start.clone(), there)?;
-            sweep(
-                "handle swing",
-                start,
-                PartMove::Turn {
-                    around: self.axis,
-                    ratio: 1.,
-                },
-                turn,
-                there,
-            )?;
-            slide("handle withdrawal", end, there)?;
-            there.pop();
+    /// Where a thread cuts into its owner, only that part of the screw may overlap it
+    fn threaded(&self) -> Result<Option<Seat>, String> {
+        if !self.plan.engagement.threaded() {
+            return Ok(None);
         }
-        Ok(())
+        let Axis { through, direction } = self.tool.axis;
+        let end = through + direction.vector() * (self.screw.thread - self.screw.length);
+        let end = Plane::facing(end, direction).map_err(text)?;
+        Ok(Some(Seat::Threaded { end }))
+    }
+
+    fn access(&self, part: &Seated<'_>, there: &[Seated<'_>]) -> Result<(), String> {
+        self.tool.check(part, there).map_err(text)
     }
 }
 

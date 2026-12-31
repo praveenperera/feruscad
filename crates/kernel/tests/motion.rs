@@ -10,6 +10,7 @@ mod motion {
     mod cured;
     mod drives;
     mod errors;
+    mod insertions;
     mod paths;
     mod plays;
     mod promises;

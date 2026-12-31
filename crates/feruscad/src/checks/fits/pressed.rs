@@ -1,11 +1,12 @@
 //! Fits whose parts may share a skin: press fits, where it is as deep as the printer or the design wants,
 //! and walls that meet, where it is no deeper than what facets take up
 
+use feruscad_kernel::relation::{DeepCorner, Depth, Relation};
 use feruscad_kernel::{Bounds, PressedCorners, ShapeError, Solid, V3};
 
 use super::super::{Outcome, inside, mm, unclear};
 use super::Wanted;
-use crate::checks::relation::{Corner, Depth, Relation};
+use crate::checks::relation::corner_told;
 use crate::name::Name;
 use crate::report::{Answer, Basis, Limits, Subject};
 use crate::require::{Meets, Resolved};
@@ -23,7 +24,7 @@ pub(in crate::checks) enum Sunk {
 
 impl Sunk {
     /// The corner in which they are deeper in each other than on the walls beside it
-    fn corner(&self) -> Option<&Corner> {
+    fn corner(&self) -> Option<&DeepCorner> {
         match self {
             Self::In {
                 depth: Depth::Within { corner, .. },
@@ -38,7 +39,7 @@ impl Wanted {
     /// How deep the two may be in each other anywhere, in mm, once `sunk` was judged. A corner counts with
     /// what was proven about it
     pub(super) fn deepest(&self, sunk: Option<&Sunk>) -> f64 {
-        let corner = sunk.and_then(Sunk::corner).map_or(0.0, Corner::most);
+        let corner = sunk.and_then(Sunk::corner).map_or(0.0, DeepCorner::most);
         tidy(-self.least).max(corner)
     }
 
@@ -76,7 +77,7 @@ impl Wanted {
             Relation::Apart { gap } => Sunk::Not { gap: *gap },
             Relation::Touch => Sunk::Not { gap: 0.0 },
             Relation::Share(shared) => Sunk::In {
-                space: shared.bounds(),
+                space: shared.solid().bounds(),
                 depth: shared.depth(least, most, corners)?,
             },
             Relation::Unknown(e) => Sunk::Unknown(super::no_overlap(e)),
@@ -109,7 +110,7 @@ impl Wanted {
             Meets::LineToLine => "two of these walls",
             Meets::Pressed | Meets::Apart => "pressed walls",
         };
-        let more = corner.map_or(String::new(), |c| c.told(walls));
+        let more = corner.map_or(String::new(), |c| corner_told(c, walls));
         if !matches!(depth, Depth::Over { .. }) && (self.least..=self.most).contains(&gap) {
             return Ok(self.answer(Outcome::Passed, parts, gap, &more));
         }

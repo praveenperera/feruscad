@@ -1,10 +1,8 @@
 //! The order in which parts go together, as something that a design has to hold
 
-use std::sync::Arc;
-
 mod tool;
 
-use feruscad_kernel::{self as kernel, Motion as Sweep, MotionError, PartMove};
+use feruscad_kernel::{self as kernel, Approach, MotionError, Seat, Seated, Stroke, way_out};
 use feruscad_units::Length;
 
 use super::play::is_pressed;
@@ -18,18 +16,6 @@ use crate::place::Direction;
 use crate::report::{Answer, AnswerKey, Basis, Detail, Subject, Verdict};
 use crate::require::{PartFit, Requirement};
 use crate::text::{tidy, way_text};
-
-/// How deep a part may go into one that it slides along, in mm. The facets of round faces that touch
-/// reach into each other by about half as much
-const DEEP: f64 = 0.02;
-
-/// How much deeper than in its place a pressed part may be on the way there, as a share. A ball in
-/// what two parts share is found to within a tenth
-const PRESSED: f64 = 1.25;
-
-/// A stop that shows this soon after the first contact began there, in mm. After a longer way the
-/// part slid along the other one first
-const HEAD_ON: f64 = 0.1;
 
 /// One part that goes into its place in an [`AssemblyOrder`]
 ///
@@ -67,32 +53,6 @@ pub struct AssemblyOrder {
     base: Vec<Name>,
     steps: Vec<InsertStep>,
     removal: Option<Vec<usize>>,
-}
-
-/// A part of the design with its solid in its place
-#[derive(Clone)]
-struct Placed<'a> {
-    name: &'a Name,
-    solid: Arc<kernel::Solid>,
-}
-
-/// A portion of the moving part with one penetration limit against an obstacle
-struct Region {
-    solid: Arc<kernel::Solid>,
-    deep: f64,
-}
-
-/// What a step ran into
-struct Blocked<'a> {
-    by: &'a Name,
-    /// Signed distance from the seat, negative during insertion and positive during removal
-    at: f64,
-    place: kernel::V3,
-}
-
-enum Stroke {
-    Insert { start: f64, end: f64 },
-    Remove { distance: f64 },
 }
 
 /// Why nobody knows whether a step works
@@ -239,14 +199,14 @@ impl AssemblyOrder {
         self.removal.is_some() || self.steps.iter().any(|s| s.tool.is_some())
     }
 
-    fn placed<'a>(&self, parts: &'a [Part]) -> Result<Vec<Placed<'a>>> {
+    fn placed<'a>(&self, parts: &'a [Part]) -> Result<Vec<Seated<'a>>> {
         self.names()
             .map(|name| {
                 let part = parts.iter().find(|p| p.name() == name).ok_or_else(|| {
                     bad(FaultCode::UnknownPart, name, "the design has no such part")
                 })?;
-                Ok(Placed {
-                    name: part.name(),
+                Ok(Seated {
+                    name: part.name().as_str(),
                     solid: part.placed_whole()?,
                 })
             })
@@ -395,30 +355,28 @@ impl AssemblyOrder {
                 coming,
                 there,
                 fits,
-                Stroke::Insert {
-                    start: distance,
-                    end: 0.0,
-                },
+                step.approach_direction,
+                [-distance, 0.0],
             ) {
                 Ok(None) => {}
                 Ok(Some(hit)) => {
-                    let advice = if self.base.contains(hit.by)
-                        && parts
-                            .iter()
-                            .any(|p| p.name() == hit.by && p.role() == crate::PartRole::Reference)
-                    {
+                    let advice = if self.base.iter().any(|own| own.as_str() == hit.second)
+                        && parts.iter().any(|p| {
+                            p.name().as_str() == hit.second
+                                && p.role() == crate::PartRole::Reference
+                        }) {
                         format!(
                             "It hits the fixed reference obstacle {}. Try another approach direction",
-                            hit.by
+                            hit.second
                         )
                     } else {
                         format!(
                             "Put {name} in before {}, or let it come another way",
-                            hit.by
+                            hit.second
                         )
                     };
                     return Answer {
-                        measured: Some(Length::mm(tidy(rough(-hit.at))).into()),
+                        measured: Some(Length::mm(tidy(rough(-hit.value))).into()),
                         place: Some(hit.place.into()),
                         ..Answer::new(
                             Subject::AssemblyOrder,
@@ -426,7 +384,7 @@ impl AssemblyOrder {
                             format!(
                                 "step {number} does not work: {name} goes toward {} and meets {} that far before its place. {advice}",
                                 way_text(step.approach_direction.0),
-                                hit.by
+                                hit.second
                             ),
                         )
                     };
@@ -459,7 +417,7 @@ impl AssemblyOrder {
                 let name = step.part_name();
                 let pos = remaining
                     .iter()
-                    .position(|p| p.name == name)
+                    .position(|p| p.name == name.as_str())
                     .expect("each part comes out once");
                 let part = remaining.remove(pos);
                 let phase = format!("removal step {}", i + 1);
@@ -472,18 +430,19 @@ impl AssemblyOrder {
                     }
                 }
                 let distance = step.outside(&part, &remaining);
-                match step.hits(&part, &remaining, fits, Stroke::Remove { distance }) {
+                let back = -step.approach_direction;
+                match step.hits(&part, &remaining, fits, back, [0.0, distance]) {
                     Ok(None) => {}
                     Ok(Some(hit)) => {
                         return Answer {
-                            measured: Some(Length::mm(tidy(rough(hit.at))).into()),
+                            measured: Some(Length::mm(tidy(rough(hit.value))).into()),
                             place: Some(hit.place.into()),
                             ..Answer::new(
                                 Subject::AssemblyOrder,
                                 Verdict::Fails(Basis::Bounded),
                                 format!(
                                     "{phase}, {name} cannot come out past {}. Distance is from its seat",
-                                    hit.by
+                                    hit.second
                                 ),
                             )
                         };
@@ -526,18 +485,18 @@ impl AssemblyOrder {
 }
 
 impl InsertStep {
-    fn outside(&self, coming: &Placed<'_>, there: &[Placed<'_>]) -> f64 {
+    fn outside(&self, coming: &Seated<'_>, there: &[Seated<'_>]) -> f64 {
         self.distance
             .in_mm()
-            .max(outside(&coming.solid, there, -self.approach_direction))
+            .max(way_out(&coming.solid, there, (-self.approach_direction).0))
     }
 
     /// Why nothing is known about the way to the start, if other parts are still around it and one
     /// of them is in the way there
     fn shut_in(
         &self,
-        coming: &Placed<'_>,
-        there: &[Placed<'_>],
+        coming: &Seated<'_>,
+        there: &[Seated<'_>],
         fits: &[PartFit],
     ) -> Option<String> {
         let (start, out) = (self.distance.in_mm(), self.outside(coming, there));
@@ -545,135 +504,35 @@ impl InsertStep {
             return None;
         }
         let begins = format!("begins only {} before its place", self.distance);
-        match self.hits(
-            coming,
-            there,
-            fits,
-            Stroke::Insert {
-                start: out,
-                end: start,
-            },
-        ) {
+        match self.hits(coming, there, fits, self.approach_direction, [-out, -start]) {
             Ok(None) => None,
-            Ok(Some(hit)) => Some(format!("{begins}, and {} is in the way there", hit.by)),
+            Ok(Some(hit)) => Some(format!("{begins}, and {} is in the way there", hit.second)),
             Err(_) => Some(format!("{begins}, between parts that are there already")),
         }
     }
 
-    /// The parts of the moving solid that have different penetration limits
-    fn regions(
+    /// What the part runs into on a stretch of its way, whose ends are told from its place
+    fn hits(
         &self,
-        coming: &Placed<'_>,
-        other: &Placed<'_>,
+        coming: &Seated<'_>,
+        there: &[Seated<'_>],
         fits: &[PartFit],
-    ) -> Result<impl Iterator<Item = Region>> {
-        let normal = |solid| Region { solid, deep: DEEP };
-        let pressed = |solid: Arc<kernel::Solid>| Region {
-            deep: depth_in_place(&solid, &other.solid),
-            solid,
-        };
-        let (first, thread) = match (&self.tool, is_pressed(fits, [coming.name, other.name])) {
-            (_, false) => (normal(Arc::clone(&coming.solid)), None),
-            (None, true) => (pressed(Arc::clone(&coming.solid)), None),
-            (Some(tool), true) => {
-                let [head, thread] = tool.split_thread(coming, other)?;
-                (normal(Arc::new(head)), Some(pressed(Arc::new(thread))))
-            }
-        };
-        Ok(std::iter::once(first).chain(thread))
-    }
-
-    /// Search forward in travel order so an early obstacle takes precedence over later ones
-    fn hits<'a>(
-        &self,
-        coming: &Placed<'_>,
-        there: &'a [Placed<'_>],
-        fits: &[PartFit],
-        stroke: Stroke,
-    ) -> std::result::Result<Option<Blocked<'a>>, Missed> {
-        let (along, from, to) = match stroke {
-            Stroke::Insert { start, end } => (self.approach_direction, -start, -end),
-            Stroke::Remove { distance } => (-self.approach_direction, 0.0, distance),
-        };
-        let slide = PartMove::Slide {
-            along: along.0,
-            ratio: 1.0,
-        };
-        let name = coming.name.as_str();
-        let mut first: Option<Blocked<'_>> = None;
-        let mut unproven: Option<(f64, MotionError)> = None;
-        for other in there {
-            for Region { solid, deep } in self.regions(coming, other, fits)? {
-                // a later pair only matters where it is in the way sooner. That can show up to `HEAD_ON` after the first
-                // contact of the pair before it, as a sink counts from the contact that began it
-                let known = first.as_ref().map(|f| f.at);
-                if known.is_some_and(|at| at <= from) {
-                    break;
-                }
-                let until = known.map_or(to, |at| to.min(at + HEAD_ON));
-                let by = other.name.as_str();
-                let sweep = Sweep::new(from, until)?
-                    .with_part(name, solid, &[slide])?
-                    .with_part(by, Arc::clone(&other.solid), &[])?;
-                let sink = match sweep.sinks(name, by, deep) {
-                    // Another part may still block the way before the proof runs out.
-                    Err(error @ MotionError::Unproven { value, .. }) => {
-                        if unproven.as_ref().is_none_or(|(at, _)| value < *at) {
-                            unproven = Some((value, error));
-                        }
-                        continue;
-                    }
-                    sink => sink?,
-                };
-                let Some(sink) = sink else { continue };
-                // the sink shows a little after the contact that begins it
-                let contact = sweep
-                    .collisions()
-                    .ok()
-                    .and_then(|all| all.into_iter().next());
-                let hit = contact
-                    .filter(|c| (0.0..=HEAD_ON).contains(&(sink.value - c.value)))
-                    .unwrap_or(sink);
-                if known.is_none_or(|at| hit.value < at) {
-                    first = Some(Blocked {
-                        by: other.name,
-                        at: hit.value,
-                        place: hit.place,
-                    });
-                }
-            }
-        }
-        if let Some((value, error)) = unproven
-            && first.as_ref().is_none_or(|hit| value < hit.at)
-        {
-            return Err(error.into());
-        }
-        Ok(first)
+        along: Direction,
+        stretch: [f64; 2],
+    ) -> std::result::Result<Option<Approach>, Missed> {
+        let way = Stroke::new(along.0, stretch)?;
+        coming.first_in_way(there, way, |other| {
+            let is_pressed = is_pressed(fits, [coming.name, other.name]);
+            Ok(match &self.tool {
+                _ if !is_pressed => Seat::Loose,
+                None => Seat::Pressed,
+                Some(tool) => tool.threaded_seat(other)?,
+            })
+        })
     }
 }
 
-fn outside(solid: &kernel::Solid, there: &[Placed<'_>], back: Direction) -> f64 {
-    let along = |p: &kernel::V3| p.dot(back.0.vector());
-    let low = solid
-        .points()
-        .iter()
-        .map(along)
-        .fold(f64::INFINITY, f64::min);
-    let points = there.iter().flat_map(|p| p.solid.points());
-    let high = points.map(along).fold(f64::NEG_INFINITY, f64::max);
-    high - low
-}
-
-/// How deep two pressed parts may be in each other on the way, by how deep they are in the end
-fn depth_in_place(one: &kernel::Solid, other: &kernel::Solid) -> f64 {
-    let shared = one.intersect(other).ok();
-    let ball = shared.and_then(|s| s.widest_ball_within(f64::INFINITY));
-    ball.map_or(DEEP, |b| {
-        (2.0 * b.radius * PRESSED).clamp(DEEP, kernel::REACH)
-    })
-}
-
-fn bad(code: FaultCode, name: &Name, reason: &str) -> Fault {
+fn bad(code: FaultCode, name: impl std::fmt::Display, reason: &str) -> Fault {
     Fault::new(code, format!("part {name}"), reason)
 }
 
@@ -726,16 +585,5 @@ mod tests {
         let step = InsertStep::new(&pin, Direction::Z, crate::mm(5.)).unwrap();
         let order = AssemblyOrder::new(&[&base], vec![step]).unwrap();
         assert_eq!(order.short_strokes(&[base]), None);
-    }
-
-    #[test]
-    fn parts_pressed_at_the_size_of_the_world_go_no_deeper_than_the_engine_takes() {
-        let cube = |side: f64| {
-            let size = kernel::v3(side, side, side);
-            kernel::block(size, kernel::BoxPosition::Center(kernel::v3(0.0, 0.0, 0.0))).unwrap()
-        };
-        let deep = |side| depth_in_place(&cube(side), &cube(side));
-        assert!((deep(10.0) - 10.0 * PRESSED).abs() < 1.5);
-        assert_eq!(deep(1.8 * kernel::REACH), kernel::REACH);
     }
 }

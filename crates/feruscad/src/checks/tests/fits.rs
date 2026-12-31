@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use feruscad_kernel::relation::Relation;
 use feruscad_kernel::{
     self as kernel, Affine, Limit, ORIGIN, RoundOptions, ShapeErrorKind, V3, cylinder, v3,
 };
@@ -10,7 +11,6 @@ use feruscad_units::Clearance;
 use super::super::Filed;
 use super::super::Outcome::{Failed, Passed};
 use super::super::fits::{Wanted, judge_overlap};
-use super::super::relation::Relation;
 use super::*;
 use crate::report::Basis;
 use crate::require::{FitRule, GAP_WITHIN, GapLimits};
@@ -1103,18 +1103,17 @@ fn plugged(more: f64) -> [Part; 2] {
     [part("ring", &ring), part("plug", &plug)]
 }
 
-/// The answers about the overlap and the gap of two parts, when the kernel says this about what
-/// they share
+/// The answers about the overlap and the gap of two parts, when the kernel says this about them
 fn told_of(
     [a, b]: &[Part; 2],
-    shared: Result<kernel::Solid, kernel::ShapeError>,
+    relation: impl Fn(&kernel::Solid, &kernel::Solid) -> Relation,
     fit: &PartFit,
 ) -> (Option<Answer>, Answer) {
     let printer = Printer::unmeasured();
     let (first, second) = (solid(a), solid(b));
     let wanted = Wanted::of(&[], fit, &printer).unwrap().unwrap();
     let names = [a.name(), b.name()];
-    let relation = || Relation::of_shared(&first, &second, shared.clone()).unwrap();
+    let relation = || relation(&first, &second);
     let press = wanted.may_overlap().then_some(&wanted);
     (
         judge_overlap(&relation(), press, names).unwrap().0,
@@ -1149,7 +1148,7 @@ fn parts_whose_common_part_nobody_can_compute_are_not_clear() {
     let gap = PartFit::clearance(ring, plug, exact(0.2)).unwrap();
     for kind in [ShapeErrorKind::Tangled, ShapeErrorKind::Open] {
         for fit in [&press, &chosen, &in_hole, &gap] {
-            let (overlap, gap) = told_of(&parts, Err(kind.into()), fit);
+            let (overlap, gap) = told_of(&parts, |_, _| Relation::Unknown(kind.into()), fit);
             let overlap = overlap.unwrap();
             for told in [&overlap, &gap] {
                 assert_eq!(told.verdict, Verdict::NotClear, "{told}");
@@ -1159,16 +1158,15 @@ fn parts_whose_common_part_nobody_can_compute_are_not_clear() {
         }
     }
     // what the kernel does know is told as before
-    let shared = solid(ring).intersect(&solid(plug));
+    let known = |a: &kernel::Solid, b: &kernel::Solid| Relation::of(a, b).unwrap();
     for fit in [&press, &chosen, &in_hole] {
-        let (overlap, gap) = told_of(&parts, shared.clone(), fit);
+        let (overlap, gap) = told_of(&parts, known, fit);
         assert_eq!(outcome(&overlap.unwrap()), Some(Failed));
         assert_eq!(outcome(&gap), Some(Failed));
     }
     for (more, depth) in [(0.0, 0.0), (0.02, -0.01)] {
         let parts = plugged(more);
-        let shared = solid(&parts[0]).intersect(&solid(&parts[1]));
-        let (overlap, gap) = told_of(&parts, shared, &in_hole);
+        let (overlap, gap) = told_of(&parts, known, &in_hole);
         assert!(overlap.is_none(), "{overlap:?}");
         assert_is(&gap, Subject::Clearance, Passed, depth);
     }

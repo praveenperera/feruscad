@@ -413,7 +413,7 @@ impl Rebuilt {
                     .collect::<Result<Vec<_>, _>>()?;
                 let refs = others
                     .iter()
-                    .map(|o| (o.name.as_str(), o.solid.as_ref()))
+                    .map(|o| (o.name, o.solid.as_ref()))
                     .collect::<Vec<_>>();
                 let limit = value(limit)?;
                 let step = way.movement(self, 1.)?;

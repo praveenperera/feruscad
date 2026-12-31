@@ -1,11 +1,10 @@
 //! Parts that hold each other, how far one goes, and what it weighs
 
-use feruscad_kernel::{
-    self as k, Affine, BallOver, PressedCorners, REACH, ShapeErrorKind, Solid, v3,
-};
+use feruscad_kernel::relation::{Depth, Relation, Shared, TOUCH};
+use feruscad_kernel::{self as k, PressedCorners, REACH, Solid, v3};
 use feruscad_units::Dimension;
 
-use super::super::fits::{GAP_WITHIN, SLIDE_ERROR, TOUCH, positive_error, slid, tidy};
+use super::super::fits::{GAP_WITHIN, SLIDE_ERROR, positive_error, slid, tidy};
 use super::super::{
     Check, FitClass, Formula, Key, ParametricModel, PlannedRequirement, Rebuilt, RebuiltPart,
     Travel,
@@ -67,89 +66,28 @@ impl ParametricModel {
     }
 }
 
-/// How two parts sit in relation to each other
-enum Relation {
-    /// This far apart, or 0 if they only touch
-    Apart(f64),
-    Share(Box<Solid>),
-}
-
-/// A shape that holds more than this frees no part after a move of [`TOUCH`]
-fn is_deep(shared: &Solid) -> bool {
-    shared.volume() > TOUCH * shared.area() / 2.
-}
-
-impl Relation {
-    fn of(a: &Solid, b: &Solid) -> Result<Self, String> {
-        if let Some(gap) = a.gap_to(b).map_err(text)? {
-            return Ok(Self::Apart(tidy(gap)));
-        }
-        let shared = a.intersect(b);
-        if let Ok(own) = &shared
-            && is_deep(own)
-        {
-            return Ok(Self::Share(Box::new(own.clone())));
-        }
-        if let Err(e) = &shared
-            && e.is_over_budget()
-        {
-            return Err(e.to_string());
-        }
-        for z in [1., -1., 0.] {
-            for x in [0., 1., -1.] {
-                for y in [0., 1., -1.] {
-                    let way = v3(x, y, z);
-                    if way.len() == 0. {
-                        continue;
-                    }
-                    k::check_budget().map_err(text)?;
-                    let aside = b.moved(Affine::shift(way.unit() * TOUCH)).map_err(text)?;
-                    if a.gap_to(&aside).map_err(text)?.is_some() {
-                        return Ok(Self::Apart(0.));
-                    }
-                }
-            }
-        }
-        match shared {
-            Ok(own) => Ok(Self::Share(Box::new(own))),
-            Err(e) if e.kind == ShapeErrorKind::Nothing => Ok(Self::Apart(0.)),
-            Err(e) => Err(format!(
-                "what the two share cannot be computed, so they may overlap by any depth: {e}"
-            )),
-        }
+/// The material that two parts share, if they do, or how far they are apart
+fn shared_by(a: &Solid, b: &Solid) -> Result<Result<Shared, f64>, String> {
+    match Relation::of(a, b).map_err(text)? {
+        Relation::Apart { gap } => Ok(Err(tidy(gap))),
+        Relation::Touch => Ok(Err(0.)),
+        Relation::Share(shared) => Ok(Ok(shared)),
+        Relation::Unknown(e) => Err(format!(
+            "what the two share cannot be computed, so they may overlap by any depth: {e}"
+        )),
     }
 }
 
 /// Depth in mm under the selected corner policy.
-fn depth(shared: &Solid, least: f64, most: f64, corners: PressedCorners) -> Result<f64, String> {
-    let wide = |ball: Option<k::InnerBall>| ball.map_or(0., |own| 2. * own.radius);
-    let over = |deep: f64| shared.ball_over(deep / 2., corners).map_err(text);
-    let unclear = |at: k::V3| {
-        format!(
+fn depth(shared: &Shared, least: f64, most: f64, corners: PressedCorners) -> Result<f64, String> {
+    match shared.depth(least, most, corners).map_err(text)? {
+        Depth::Within { found, .. } | Depth::Over { found } => Ok(found),
+        Depth::Unclear { place } => Err(format!(
             "nobody can tell how deep the two are in each other near ({}, {}, {}) mm",
-            tidy(at.x),
-            tidy(at.y),
-            tidy(at.z)
-        )
-    };
-    let most = most.max(0.);
-    let elsewhere = match over(most)? {
-        BallOver::Nowhere { most } => most,
-        BallOver::OnlyInCorners { elsewhere, .. } => elsewhere,
-        BallOver::Found(ball) => {
-            let widest = wide(shared.widest_ball(ball.radius, f64::INFINITY));
-            return Ok(widest.max(2. * ball.radius));
-        }
-        BallOver::Unclear(at) => return Err(unclear(at)),
-    };
-    let found = wide(shared.widest_ball_within(elsewhere)).min(most);
-    if tidy(found) >= least {
-        return Ok(found);
-    }
-    match over(least)? {
-        BallOver::Nowhere { .. } | BallOver::OnlyInCorners { .. } => Ok(found),
-        BallOver::Found(ball) => Ok((2. * ball.radius).min(most)),
-        BallOver::Unclear(at) => Err(unclear(at)),
+            tidy(place.x),
+            tidy(place.y),
+            tidy(place.z)
+        )),
     }
 }
 
@@ -235,14 +173,12 @@ impl Rebuilt {
         corners: PressedCorners,
     ) -> Result<Option<String>, String> {
         let (least, most) = (tidy(gap - within), tidy(gap + within));
-        let found = match Relation::of(a, b)? {
-            Relation::Apart(0.)
-                if corners == PressedCorners::Count && (0.0..TOUCH).contains(&-least) =>
-            {
+        let found = match shared_by(a, b)? {
+            Err(0.) if corners == PressedCorners::Count && (0.0..TOUCH).contains(&-least) => {
                 return Err("the separation probe is coarser than the allowed overlap".into());
             }
-            Relation::Apart(gap) => gap,
-            Relation::Share(shared) => tidy(-depth(&shared, tidy(-most), tidy(-least), corners)?),
+            Err(gap) => gap,
+            Ok(shared) => tidy(-depth(&shared, tidy(-most), tidy(-least), corners)?),
         };
         Ok(if (least..=most).contains(&found) {
             None
@@ -317,13 +253,8 @@ impl Rebuilt {
         if within < SLIDE_ERROR {
             return Err("side gap tolerance is below the slide resolution".into());
         }
-        if let Relation::Share(shared) = Relation::of(a, b)?
-            && !matches!(
-                shared
-                    .ball_over(0.0198 / 2., PressedCorners::Count)
-                    .map_err(text)?,
-                BallOver::Nowhere { .. }
-            )
+        if let Ok(shared) = shared_by(a, b)?
+            && !shared.is_thinner_than(0.0198).map_err(text)?
         {
             return Err("overlap prevents a reliable side gap measurement".into());
         }
@@ -434,7 +365,7 @@ impl Rebuilt {
         }
         let in_the_way: Vec<(&str, &Solid)> = others
             .iter()
-            .map(|own| (own.name.as_str(), own.solid.as_ref()))
+            .map(|own| (own.name, own.solid.as_ref()))
             .collect();
         let step = way.movement(self, ratio)?;
         let mut first: Option<(f64, &'a Key)> = None;

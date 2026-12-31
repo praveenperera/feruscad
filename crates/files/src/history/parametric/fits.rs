@@ -5,9 +5,10 @@
 
 use std::sync::Arc;
 
+use feruscad_kernel::relation::is_apart;
 use feruscad_kernel::{
-    Affine, Direction, Meeting, Motion, MotionError, PartMove, REACH, ShapeError, Slide, Solid, V3,
-    v3,
+    Affine, Direction, Meeting, Motion, MotionError, PartMove, REACH, Seat, Seated, Slide, Solid,
+    Stroke, V3, v3,
 };
 use feruscad_units::Dimension;
 
@@ -17,22 +18,11 @@ use super::{
     PlannedRequirement, Purpose, Rebuilt,
 };
 
-/// Parts that come free after a move this short only touch, in mm
-pub(super) const TOUCH: f64 = 0.001;
-
 /// How far a measured gap may be off, in mm, which facets of curves take up
 pub const GAP_WITHIN: f64 = 0.02;
 
 /// How exactly a slide is measured, in mm
 pub(super) const SLIDE_ERROR: f64 = 0.001;
-
-/// How deep a part may go into one that it slides along, in mm. The facets of round faces that touch
-/// reach into each other by about half as much
-const DEEP: f64 = 0.02;
-
-/// A stop that shows this soon after the first contact began there, in mm. After a longer way the
-/// part slid along the other one first
-const HEAD_ON: f64 = 0.1;
 
 /// Rounds a length in mm to what is worth telling
 pub(super) fn tidy(x: f64) -> f64 {
@@ -56,20 +46,6 @@ pub(super) fn positive_error(within: f64) -> Result<f64, String> {
 
 fn told(p: V3) -> String {
     format!("({}, {}, {}) mm", tidy(p.x), tidy(p.y), tidy(p.z))
-}
-
-/// All bodies of a part at its final place
-pub(super) struct Whole<'a> {
-    pub(super) name: &'a Key,
-    pub(super) solid: Arc<Solid>,
-}
-
-/// What a part runs into on the way to its place
-struct Blocked<'a> {
-    by: &'a Key,
-    /// How far before its place
-    before: f64,
-    place: V3,
 }
 
 // The clearance fields carry the two placed names, gap and optional displacement.
@@ -342,12 +318,14 @@ impl Rebuilt {
                 )));
             }
             let coming = self.whole(name).map_err(at)?;
-            let blocked = obstacle(&coming, &there, along, distance);
-            if let Some(Blocked { by, before, place }) = blocked.map_err(|e| at(text(e)))? {
+            let way = Stroke::new(along, [-distance, 0.0]).map_err(|e| at(text(e)))?;
+            let hit = coming.first_in_way(&there, way, |_| Ok::<_, MotionError>(Seat::Loose));
+            if let Some(hit) = hit.map_err(|e| at(text(e)))? {
                 return Err(at(format!(
-                    "it meets {by} {} mm before its place, at {}",
-                    slid(before),
-                    told(place)
+                    "it meets {} {} mm before its place, at {}",
+                    hit.second,
+                    slid(-hit.value),
+                    told(hit.place)
                 )));
             }
             there.push(coming);
@@ -355,7 +333,8 @@ impl Rebuilt {
         Ok(())
     }
 
-    pub(super) fn whole<'a>(&self, name: &'a Key) -> Result<Whole<'a>, String> {
+    /// All bodies of a part at its final place
+    pub(super) fn whole<'a>(&self, name: &'a Key) -> Result<Seated<'a>, String> {
         let own = self.placed().iter().find(|own| own.name == *name);
         let own = own.ok_or_else(|| format!("no placed part {name}"))?;
         let part = &self.parts()[own.part];
@@ -367,8 +346,8 @@ impl Rebuilt {
                 Solid::join_all(&bodies).and_then(|whole| whole.moved(map))
             }
         };
-        Ok(Whole {
-            name,
+        Ok(Seated {
+            name: name.as_str(),
             solid: Arc::new(solid.map_err(|e| format!("{name}: {e}"))?),
         })
     }
@@ -390,77 +369,4 @@ impl Rebuilt {
 
 fn text(e: impl ToString) -> String {
     e.to_string()
-}
-
-/// Whether two parts share no material. An overlap less deep than [`TOUCH`] counts as contact
-///
-/// `down` is tried first, as it frees a part that rests on the other one
-fn is_apart(a: &Solid, b: &Solid, down: Direction) -> Result<bool, ShapeError> {
-    if a.gap_to(b)?.is_some() {
-        return Ok(true);
-    }
-    let steps = [-1.0, 0.0, 1.0];
-    let around = steps
-        .into_iter()
-        .flat_map(|x| steps.map(|y| (x, y)))
-        .flat_map(|(x, y)| steps.map(|z| v3(x, y, z)))
-        .filter(|way| way.len() > 0.0)
-        .map(V3::unit);
-    for way in std::iter::once(down.vector()).chain(around) {
-        let aside = b.moved(Affine::shift(way * TOUCH))?;
-        if a.gap_to(&aside)?.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// What a part first runs into on its straight way into its place, or a proof that it is nothing
-fn obstacle<'a>(
-    coming: &Whole<'_>,
-    there: &[Whole<'a>],
-    along: Direction,
-    distance: f64,
-) -> Result<Option<Blocked<'a>>, MotionError> {
-    let slide = PartMove::Slide { along, ratio: 1.0 };
-    let name = coming.name.as_str();
-    let mut first: Option<Blocked<'a>> = None;
-    let mut unproven: Option<(f64, MotionError)> = None;
-    for other in there {
-        let by = other.name.as_str();
-        let sweep = Motion::new(-distance, 0.0)?
-            .with_part(name, Arc::clone(&coming.solid), &[slide])?
-            .with_part(by, Arc::clone(&other.solid), &[])?;
-        let sink = match sweep.sinks(name, by, DEEP) {
-            Ok(None) => continue,
-            Ok(Some(sink)) => sink,
-            // another part may still block the way before the proof runs out
-            Err(error @ MotionError::Unproven { value, .. }) => {
-                if unproven.as_ref().is_none_or(|(at, _)| value < *at) {
-                    unproven = Some((value, error));
-                }
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        // the sink shows a little after the contact that begins it
-        let contact = sweep
-            .collisions()
-            .ok()
-            .and_then(|all| all.into_iter().next());
-        let hit = contact
-            .filter(|c| (0.0..=HEAD_ON).contains(&(sink.value - c.value)))
-            .unwrap_or(sink);
-        if first.as_ref().is_none_or(|known| -hit.value > known.before) {
-            first = Some(Blocked {
-                by: other.name,
-                before: -hit.value,
-                place: hit.place,
-            });
-        }
-    }
-    match unproven {
-        Some((value, error)) if first.as_ref().is_none_or(|hit| value < -hit.before) => Err(error),
-        _ => Ok(first),
-    }
 }
