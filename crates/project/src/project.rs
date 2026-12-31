@@ -415,36 +415,45 @@ impl Project {
                 FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
             }
         };
-        // Match the supplied ids before reconciling divergent histories. Claim
-        // every id match first so a name fallback cannot steal a renamed body.
-        let mut all = BTreeMap::new();
-        let mut by_name = Vec::new();
-        for ((part, body), own) in self.model.body_imports() {
-            let Some(solid) = solid_of(self.model(), part, body) else {
-                continue;
-            };
-            let now = self.model().body_id(part, body).and_then(|id| {
-                model
-                    .parts()
-                    .iter()
-                    .flat_map(|own| own.bodies().map(|body| (&own.name, &body.name)))
-                    .find(|(part, body)| model.body_id(part, body) == Some(id))
-            });
-            if let Some((part, body)) = now
-                && solid_of(&model, part, body).as_ref() == Some(&solid)
-            {
-                all.insert((part.clone(), body.clone()), own.clone());
+        let imported_paths = |model: &ParametricModel| {
+            let mut paths = BTreeMap::new();
+            for part in model.parts() {
+                for body in part.bodies() {
+                    if matches!(body.first.work, FirstWork::Imported(_))
+                        && let Some(id) = model.body_id(&part.name, &body.name)
+                    {
+                        paths.insert(id, (part.name.clone(), body.name.clone()));
+                    }
+                }
             }
-            // A new, equal copy may have taken the original body's number.
-            by_name.push((part, body, solid, own));
-        }
-        for (part, body, solid, own) in by_name {
-            if solid_of(&model, part, body) == Some(solid) {
-                all.entry((part.clone(), body.clone()))
-                    .or_insert_with(|| own.clone());
-            }
-        }
+            paths
+        };
+        let incoming = imported_paths(&model);
         model.reserve_ids_from(self.model());
+        let reconciled = imported_paths(&model);
+
+        // A held model can still carry the numbers from before a reorder.
+        // Give reconciled ids priority even when two solids are equal.
+        let mut all = BTreeMap::new();
+        for paths in [&reconciled, &incoming] {
+            for ((part, body), own) in self.model.body_imports() {
+                if let Some(id) = self.model().body_id(part, body)
+                    && let Some(path) = paths.get(&id)
+                    && let Some(solid) = solid_of(self.model(), part, body)
+                    && solid_of(&model, &path.0, &path.1) == Some(solid)
+                {
+                    all.entry(path.clone()).or_insert_with(|| own.clone());
+                }
+            }
+        }
+        // An equal copy may have taken the original body's incoming id.
+        for (path, own) in self.model.body_imports() {
+            if let Some(solid) = solid_of(self.model(), &path.0, &path.1)
+                && solid_of(&model, &path.0, &path.1) == Some(solid)
+            {
+                all.entry(path.clone()).or_insert_with(|| own.clone());
+            }
+        }
         all.extend(body_imports);
         Ok(Self {
             model: portable_by_body(model, all)?,

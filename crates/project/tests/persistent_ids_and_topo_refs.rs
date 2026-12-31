@@ -209,6 +209,28 @@ fn undo_reserves_the_id_of_the_discarded_hole() {
 }
 
 #[test]
+fn recreating_a_hole_under_the_same_name_in_one_replacement_loses_the_old_face() {
+    let plate = key("plate");
+    let own = project(bracket().with_feature(&plate, drill("extra")).unwrap());
+    let old = feature(&own, "extra");
+    let wall = face("extra").side(0, 1);
+    let built = solid(own.model(), "plate");
+    let saved = capture_face_ref(own.model(), &plate, &plate, &wall, Some(&built)).unwrap();
+
+    let edited = own
+        .model()
+        .without_feature(&plate, &key("extra"))
+        .and_then(|model| model.with_feature(&plate, drill_at("extra", 18.0)))
+        .unwrap();
+    let own = with_model(own, edited);
+    assert!(feature(&own, "extra") > old);
+    let found = resolve_face_ref(own.model(), &solid(own.model(), "plate"), &saved);
+    assert!(
+        matches!(found, TopoResolution::Lost { reason: LostReason::FeatureDeleted(id) } if id == old)
+    );
+}
+
+#[test]
 fn undo_and_edit_in_one_replacement_cannot_reuse_a_hole() {
     let plate = key("plate");
     let before = bracket();
@@ -677,8 +699,7 @@ fn starts_from(solid: Solid) -> ParametricModel {
     ParametricModel::new(key("design"), own).unwrap()
 }
 
-#[test]
-fn a_fresh_model_with_a_plate_before_bought_keeps_the_step_file() {
+fn plate_before_bought() -> (Project, ParametricModel, ImportedFile) {
     let (import, solid) = bought();
     let name = key("bought");
     let bought = starts_from(solid)
@@ -707,8 +728,25 @@ fn a_fresh_model_with_a_plate_before_bought_keeps_the_step_file() {
         metadata: BTreeMap::new(),
     })
     .unwrap();
+    (own, fresh, import)
+}
+
+#[test]
+fn a_fresh_model_with_a_plate_before_bought_keeps_the_step_file() {
+    let (own, fresh, import) = plate_before_bought();
+    let name = key("bought");
     let own = reopen(&with_model(own, fresh));
     assert_eq!(own.body_imports()[&(name.clone(), name)], import);
+}
+
+#[test]
+fn renaming_bought_on_the_held_model_after_a_reorder_keeps_its_step_file() {
+    let (own, fresh, import) = plate_before_bought();
+    let own = with_model(own, fresh.clone());
+    let shell = key("shell");
+    let renamed = fresh.with_part_renamed(&key("bought"), &shell).unwrap();
+    let own = with_model(own, renamed);
+    assert_eq!(own.body_imports()[&(shell.clone(), shell)], import);
 }
 
 #[test]

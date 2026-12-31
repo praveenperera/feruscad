@@ -176,12 +176,27 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
         self.known.get(name).map(|(id, _)| *id)
     }
 
-    /// Below the previous counter, only a live binding can keep its id. After
-    /// loading a snapshot we can still recognize it by its full path. A path
-    /// change requires a shared allocation, as carried by renamed and rebound.
+    pub(super) fn shares_any_lineage_with(&self, other: &Self) -> bool {
+        let live: BTreeSet<_> = self
+            .known
+            .values()
+            .map(|(_, lineage)| Lineage::as_ptr(lineage))
+            .collect();
+        other
+            .known
+            .values()
+            .any(|(_, lineage)| live.contains(&Lineage::as_ptr(lineage)))
+    }
+
+    /// Shared allocations claim their live ids first, regardless of number or path.
+    /// Below `previous.next`, unmatched items adopt an unclaimed live id at the
+    /// same path or get a fresh id. At or above `previous.next`, they keep their
+    /// number unless `allow_path_above_next` lets them adopt a live id by path.
+    /// Numbers freed at or above the counter can go to other new items.
     pub(super) fn reconcile(
         &mut self,
         previous: &Self,
+        allow_path_above_next: bool,
         item: fn(I) -> ItemId,
         changes: &mut BTreeMap<ItemId, ItemId>,
     ) where
@@ -218,15 +233,15 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
             }
         }
 
-        // A rebuilt or reopened model has new allocations. Match its paths
-        // even when the incoming number is above the previous counter.
         let mut conflicts = Vec::new();
         for (name, id) in unmatched {
-            if let Some(target) = previous.get(name)
+            let below_next = (*id).into() < previous.next;
+            if (below_next || allow_path_above_next)
+                && let Some(target) = previous.get(name)
                 && claimed.insert(target)
             {
                 adopt(id, target);
-            } else if (*id).into() < previous.next {
+            } else if below_next {
                 conflicts.push(id);
             }
         }
@@ -438,7 +453,7 @@ mod tests {
         let later = first.with(["a", "c"]);
         let mut incoming = restored(first.snapshot(), &["a", "b"]).unwrap();
         let mut changes = BTreeMap::new();
-        incoming.reconcile(&later, ItemId::Param, &mut changes);
+        incoming.reconcile(&later, true, ItemId::Param, &mut changes);
         assert_eq!(incoming.snapshot(), table([("a", 1), ("b", 4)], 5));
         assert_eq!(changes.len(), 1);
     }

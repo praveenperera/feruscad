@@ -106,6 +106,20 @@ impl Names {
 }
 
 impl Ids {
+    fn shares_any_lineage_with(&self, other: &Self) -> bool {
+        self.params.shares_any_lineage_with(&other.params)
+            || self.parts.shares_any_lineage_with(&other.parts)
+            || self.bodies.shares_any_lineage_with(&other.bodies)
+            || self.features.shares_any_lineage_with(&other.features)
+            || self.sketches.shares_any_lineage_with(&other.sketches)
+            || self.occurrences.shares_any_lineage_with(&other.occurrences)
+            || self.mates.shares_any_lineage_with(&other.mates)
+            || self
+                .requirements
+                .shares_any_lineage_with(&other.requirements)
+            || self.outputs.shares_any_lineage_with(&other.outputs)
+    }
+
     fn snapshot(&self) -> ModelIdsSnapshot {
         ModelIdsSnapshot {
             params: self.params.snapshot(),
@@ -142,23 +156,36 @@ impl ParametricModel {
     pub fn reserve_ids_from(&mut self, previous: &Self) {
         let ids = &mut self.ids;
         let old = &previous.ids;
+        // A surviving allocation anywhere distinguishes a derived model from
+        // a rebuild, even if every item in one table was replaced.
+        let disconnected = !ids.shares_any_lineage_with(old);
         let mut changes = BTreeMap::new();
         ids.params
-            .reconcile(&old.params, ItemId::Param, &mut changes);
-        ids.parts.reconcile(&old.parts, ItemId::Part, &mut changes);
+            .reconcile(&old.params, disconnected, ItemId::Param, &mut changes);
+        ids.parts
+            .reconcile(&old.parts, disconnected, ItemId::Part, &mut changes);
         ids.bodies
-            .reconcile(&old.bodies, ItemId::Body, &mut changes);
+            .reconcile(&old.bodies, disconnected, ItemId::Body, &mut changes);
         ids.features
-            .reconcile(&old.features, ItemId::Feature, &mut changes);
+            .reconcile(&old.features, disconnected, ItemId::Feature, &mut changes);
         ids.sketches
-            .reconcile(&old.sketches, ItemId::Sketch, &mut changes);
-        ids.occurrences
-            .reconcile(&old.occurrences, ItemId::Occurrence, &mut changes);
-        ids.mates.reconcile(&old.mates, ItemId::Mate, &mut changes);
-        ids.requirements
-            .reconcile(&old.requirements, ItemId::Requirement, &mut changes);
+            .reconcile(&old.sketches, disconnected, ItemId::Sketch, &mut changes);
+        ids.occurrences.reconcile(
+            &old.occurrences,
+            disconnected,
+            ItemId::Occurrence,
+            &mut changes,
+        );
+        ids.mates
+            .reconcile(&old.mates, disconnected, ItemId::Mate, &mut changes);
+        ids.requirements.reconcile(
+            &old.requirements,
+            disconnected,
+            ItemId::Requirement,
+            &mut changes,
+        );
         ids.outputs
-            .reconcile(&old.outputs, ItemId::Output, &mut changes);
+            .reconcile(&old.outputs, disconnected, ItemId::Output, &mut changes);
         for note in &mut self.noted {
             if let Some(&id) = changes.get(&note.of) {
                 note.of = id;
