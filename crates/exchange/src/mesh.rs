@@ -8,13 +8,14 @@ use feruscad_files::{
 };
 use feruscad_kernel::{Affine, Mesh, Painted, ShapeError, ShapeErrorKind, limit_now};
 
+use crate::select::Colors;
 use crate::{ExchangeError, Format, Inventory, Item, Model, Outcome, Refusal, Transfer};
 
 #[derive(Debug)]
 pub(super) struct Definition {
     pub solids: Vec<Painted>,
     pub places: Vec<Occurrence<String>>,
-    pub color_approximated: bool,
+    pub colors: Colors,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -329,7 +330,14 @@ pub(super) fn open(
         meshes.push(geometry.ok().map(|solids| Definition {
             solids,
             places,
-            color_approximated: gradients || transparent,
+            colors: if gradients || transparent {
+                Colors::Approximated
+            } else if format == Format::Threemf && non_plain {
+                // A resolved first corner can still leave other 3MF paints unknown.
+                Colors::Incomplete
+            } else {
+                Colors::Exact
+            },
         }));
     }
     Ok((inv, Model::Meshes(meshes)))

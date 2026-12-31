@@ -143,6 +143,46 @@ fn three_mf_reports_gradient_flattening_and_texture_loss_separately() {
 }
 
 #[test]
+fn three_mf_color_preservation_requires_resolved_corner_paints() {
+    use std::io::{Cursor, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    for (second, resolved) in [(999_999_999, false), (1, true)] {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r##"<model><resources>
+              <colorgroup id="2"><color color="#00FF00"/><color color="#00ff00FF"/></colorgroup>
+              <object id="1" pid="2" pindex="0"><mesh><vertices>
+                <vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/>
+                <vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/>
+              </vertices><triangles>
+                <triangle v1="0" v2="2" v3="1" pid="2" p1="0" p2="{second}"/>
+                <triangle v1="0" v2="1" v3="3"/>
+                <triangle v1="0" v2="3" v3="2"/>
+                <triangle v1="1" v2="2" v3="3"/>
+              </triangles></mesh></object>
+            </resources><build><item objectid="1"/></build></model>"##
+        )
+        .unwrap();
+        let session = open(&zip.finish().unwrap().into_inner());
+        for target in [Target::Threemf, Target::Glb] {
+            let (bytes, report) = convert(&session, Selection::Whole, target);
+            assert_eq!(
+                reported(&report, "mesh-1", "appearance", "unsupported"),
+                !resolved
+            );
+            assert_eq!(reported(&report, "mesh-1", "color", "preserved"), resolved);
+            assert!(!reported(&report, "mesh-1", "color", "approximated"));
+            let green = Some("#00FF00".parse().unwrap());
+            assert_eq!(output_meshes(&bytes, target)[0].colors(), &[green; 4]);
+        }
+    }
+}
+
+#[test]
 fn three_mf_reports_neutral_fill_only_for_partial_color() {
     let (bytes, report) = convert(&open(APPEARANCE), Selection::Whole, Target::Threemf);
     assert!(

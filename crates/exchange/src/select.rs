@@ -40,7 +40,7 @@ pub(crate) enum Geometry<'a> {
 pub(crate) enum Colors {
     Exact,
     Approximated,
-    /// Lost colors are already in the inventory
+    /// The inventory already reports missing or unresolved paint
     Incomplete,
     MissingFaces(NonZeroUsize),
 }
@@ -237,11 +237,7 @@ impl Session {
                     occurrences += positions.len();
                     parts.push(Part {
                         id: &item.id,
-                        colors: if mesh.color_approximated {
-                            Colors::Approximated
-                        } else {
-                            Colors::Exact
-                        },
+                        colors: mesh.colors,
                         shapes: &mesh.solids,
                         places: positions
                             .iter()
