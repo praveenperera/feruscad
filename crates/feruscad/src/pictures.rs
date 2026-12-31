@@ -334,30 +334,24 @@ impl Album<'_> {
 
 /// Why there is no picture of something
 fn refused(subject: impl Into<String>) -> impl FnOnce(SheetError) -> Fault {
-    let subject = subject.into();
-    move |e| {
-        if let SheetError::OverBudget(limit) = e {
-            let over = ShapeErrorKind::OverBudget(limit).into();
-            return Fault::of_shape("pictures", over).about(subject);
-        }
-        let code = match e {
-            SheetError::BadBed => FaultCode::OutOfRange,
-            SheetError::TooManyTriangles
-            | SheetError::TooManyViewerTriangles
-            | SheetError::TooLarge => FaultCode::TooLarge,
-            _ => FaultCode::BadOptions,
-        };
-        Fault::new(code, subject, format!("its picture cannot be drawn: {e}"))
-    }
+    not_shown("pictures", "its picture cannot be drawn", subject.into())
 }
 
 /// Why there is no interactive 3D viewer of something
 fn refused_viewer(subject: impl Into<String>) -> impl FnOnce(SheetError) -> Fault {
-    let subject = subject.into();
+    not_shown("viewer", "its viewer cannot be built", subject.into())
+}
+
+/// `step` is the work that failed, and `what` tells the user about it
+fn not_shown(
+    step: &'static str,
+    what: &'static str,
+    subject: String,
+) -> impl FnOnce(SheetError) -> Fault {
     move |e| {
         if let SheetError::OverBudget(limit) = e {
             let over = ShapeErrorKind::OverBudget(limit).into();
-            return Fault::of_shape("viewer", over).about(subject);
+            return Fault::of_shape(step, over).about(subject);
         }
         let code = match e {
             SheetError::BadBed => FaultCode::OutOfRange,
@@ -366,7 +360,7 @@ fn refused_viewer(subject: impl Into<String>) -> impl FnOnce(SheetError) -> Faul
             | SheetError::TooLarge => FaultCode::TooLarge,
             _ => FaultCode::BadOptions,
         };
-        Fault::new(code, subject, format!("its viewer cannot be built: {e}"))
+        Fault::new(code, subject, format!("{what}: {e}"))
     }
 }
 
