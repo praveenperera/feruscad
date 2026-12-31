@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eyre::{Result, WrapErr, bail};
+use eyre::{Report, Result, WrapErr, bail};
 use feruscad_kernel::trig::{sin, sin_cos};
 use feruscad_kernel::{
     Affine, Affine2, BarRadius, Budget, CornerCut, CornerJoin, Direction, DirectionRules, Drawing,
@@ -29,6 +29,17 @@ use crate::trimmed::Trimmed;
 mod curves;
 
 type Work = Box<dyn Fn() -> Result<()> + Sync>;
+
+/// Work whose outcome does not count, only that it ends without an error
+fn timed<T, E>(job: impl Fn() -> Result<T, E> + Sync + 'static) -> Result<Work>
+where
+    Report: From<E>,
+{
+    Ok(Box::new(move || {
+        job()?;
+        Ok(())
+    }))
+}
 
 /// Work that takes long
 pub struct Task {
@@ -140,20 +151,14 @@ const TASKS: &[Task] = &[
         name: "sort loops into a drawing",
         start: || {
             let loops = rows(10_000, 3.0, &disc()?)?;
-            Ok(Box::new(move || {
-                Drawing::from_loops(&loops, FillRule::EvenOdd)?;
-                Ok(())
-            }))
+            timed(move || Drawing::from_loops(&loops, FillRule::EvenOdd))
         },
     },
     Task {
         name: "fill circles that overlap",
         start: || {
             let loops = rows(6000, 1.5, &disc()?)?;
-            Ok(Box::new(move || {
-                Drawing::filled(&loops)?;
-                Ok(())
-            }))
+            timed(move || Drawing::filled(&loops))
         },
     },
     Task {
@@ -161,70 +166,49 @@ const TASKS: &[Task] = &[
         start: || {
             let a = squares(15_000)?;
             let b = a.moved(Affine2::shift(0.4, 0.3))?;
-            Ok(Box::new(move || {
-                a.cut(&b)?;
-                Ok(())
-            }))
+            timed(move || a.cut(&b))
         },
     },
     Task {
         name: "offset squares",
         start: || {
             let d = squares(5000)?;
-            Ok(Box::new(move || {
-                d.offset(1.2, CornerJoin::Round)?;
-                Ok(())
-            }))
+            timed(move || d.offset(1.2, CornerJoin::Round))
         },
     },
     Task {
         name: "offset a smooth ring",
         start: || {
             let d = waves()?;
-            Ok(Box::new(move || {
-                d.offset(-0.5, CornerJoin::Round)?;
-                Ok(())
-            }))
+            timed(move || d.offset(-0.5, CornerJoin::Round))
         },
     },
     Task {
         name: "make arcs of a smooth ring",
         start: || {
             let d = waves()?;
-            Ok(Box::new(move || {
-                d.as_arcs(2e-5, 1_000_000)?;
-                Ok(())
-            }))
+            timed(move || d.as_arcs(2e-5, 1_000_000))
         },
     },
     Task {
         name: "round corners of a drawing",
         start: || {
             let d = squares(5000)?;
-            Ok(Box::new(move || {
-                d.cut_corners(CornerCut::Round(0.2), |_| true)?;
-                Ok(())
-            }))
+            timed(move || d.cut_corners(CornerCut::Round(0.2), |_| true))
         },
     },
     Task {
         name: "find thin parts of a drawing",
         start: || {
             let d = squares(2000)?;
-            Ok(Box::new(move || {
-                d.thin_parts(0.9)?;
-                Ok(())
-            }))
+            timed(move || d.thin_parts(0.9))
         },
     },
     Task {
         name: "measure strokes of a coil",
         start: || {
             let d = Drawing::from_loops(&[coil(25)?], FillRule::EvenOdd)?;
-            Ok(Box::new(move || {
-                d.widths(Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || d.widths(Tolerance::STANDARD))
         },
     },
     Task {
@@ -233,10 +217,7 @@ const TASKS: &[Task] = &[
             let d = Drawing::filled(&[disc()?])?;
             let place = |i: i32| Affine2::shift(f64::from(i % 71) * 1.7, f64::from(i / 71) * 1.7);
             let places: Vec<Affine2> = (0..5000).map(place).collect();
-            Ok(Box::new(move || {
-                d.copies(&places)?;
-                Ok(())
-            }))
+            timed(move || d.copies(&places))
         },
     },
     Task {
@@ -246,40 +227,28 @@ const TASKS: &[Task] = &[
             let font = Font::parse(bytes.as_slice())?;
             let text = "The quick brown fox jumps over the lazy dog\n".repeat(100);
             let options = TextOptions::default();
-            Ok(Box::new(move || {
-                font.draw(&text, &options)?;
-                Ok(())
-            }))
+            timed(move || font.draw(&text, &options))
         },
     },
     Task {
         name: "extrude a wheel",
         start: || {
             let p = Profile::new(Loop::polygon(&zigzag(9800, 1.02))?)?;
-            Ok(Box::new(move || {
-                extrude(&p, 5.0, Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || extrude(&p, 5.0, Tolerance::STANDARD))
         },
     },
     Task {
         name: "extrude a coil",
         start: || {
             let p = Profile::new(coil(120)?)?;
-            Ok(Box::new(move || {
-                extrude(&p, 5.0, Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || extrude(&p, 5.0, Tolerance::STANDARD))
         },
     },
     Task {
         name: "check a plate with holes",
         start: || {
             let (outline, holes) = plate()?;
-            Ok(Box::new(move || {
-                Profile::with_holes(outline.clone(), holes.clone())?;
-                Ok(())
-            }))
+            timed(move || Profile::with_holes(outline.clone(), holes.clone()))
         },
     },
     Task {
@@ -287,10 +256,7 @@ const TASKS: &[Task] = &[
         start: || {
             let (outline, holes) = plate()?;
             let p = Profile::with_holes(outline, holes)?;
-            Ok(Box::new(move || {
-                extrude(&p, 5.0, Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || extrude(&p, 5.0, Tolerance::STANDARD))
         },
     },
     Task {
@@ -306,10 +272,7 @@ const TASKS: &[Task] = &[
             };
             let sections: Vec<Section> = (0..400).map(section).collect();
             let fine = Tolerance::new(0.01, 0.8)?;
-            Ok(Box::new(move || {
-                loft(&sections, fine)?;
-                Ok(())
-            }))
+            timed(move || loft(&sections, fine))
         },
     },
     Task {
@@ -318,30 +281,19 @@ const TASKS: &[Task] = &[
             let wheel = Loop::polygon(&zigzag(600, 1.02))?;
             let p = Profile::new(wheel.moved(Affine2::shift(150.0, 0.0))?)?;
             let fine = Tolerance::new(0.001, 0.2)?;
-            Ok(Box::new(move || {
-                revolve(&p, 360.0, fine)?;
-                Ok(())
-            }))
+            timed(move || revolve(&p, 360.0, fine))
         },
     },
     Task {
         name: "make a ball",
-        start: || {
-            Ok(Box::new(|| {
-                large_ball(2_000_000.0)?;
-                Ok(())
-            }))
-        },
+        start: || timed(|| large_ball(2_000_000.0)),
     },
     Task {
         name: "join two balls",
         start: || {
             let a = large_ball(1_000_000.0)?;
             let b = a.moved(Affine::shift(v3(13.0, 7.0, 5.0)))?;
-            Ok(Box::new(move || {
-                a.union(&b)?;
-                Ok(())
-            }))
+            timed(move || a.union(&b))
         },
     },
     // the cut goes through nearly every facet, so there is much to clean
@@ -350,10 +302,7 @@ const TASKS: &[Task] = &[
         start: || {
             let a = large_ball(100_000.0)?;
             let b = a.moved(Affine::shift(v3(0.03, 0.02, 0.01)))?;
-            Ok(Box::new(move || {
-                a.cut(&b)?;
-                Ok(())
-            }))
+            timed(move || a.cut(&b))
         },
     },
     Task {
@@ -361,10 +310,7 @@ const TASKS: &[Task] = &[
         start: || {
             let a = large_lattice(1_000_000.0)?;
             let b = a.moved(Affine::shift(v3(0.1, 0.17, 0.23)))?;
-            Ok(Box::new(move || {
-                a.cut(&b)?;
-                Ok(())
-            }))
+            timed(move || a.cut(&b))
         },
     },
     Task {
@@ -376,10 +322,7 @@ const TASKS: &[Task] = &[
                 ..RoundOptions::default()
             };
             let pit = cylinder(2.0, 30.0, options)?;
-            Ok(Box::new(move || {
-                a.cut(&pit)?;
-                Ok(())
-            }))
+            timed(move || a.cut(&pit))
         },
     },
     Task {
@@ -394,30 +337,21 @@ const TASKS: &[Task] = &[
                 cylinder(1.0, 10.0, options)
             };
             let rods: Vec<Solid> = (0..1500).map(rod).collect::<Result<_, _>>()?;
-            Ok(Box::new(move || {
-                Solid::join_all(&rods.iter().collect::<Vec<_>>())?;
-                Ok(())
-            }))
+            timed(move || Solid::join_all(&rods.iter().collect::<Vec<_>>()))
         },
     },
     Task {
         name: "turn a lattice",
         start: || {
             let s = lattice()?;
-            Ok(Box::new(move || {
-                s.moved(Affine::turn_x(33.0))?;
-                Ok(())
-            }))
+            timed(move || s.moved(Affine::turn_x(33.0)))
         },
     },
     Task {
         name: "close a mesh",
         start: || {
             let mesh = lattice()?.to_mesh();
-            Ok(Box::new(move || {
-                mesh.clone().to_solid()?;
-                Ok(())
-            }))
+            timed(move || mesh.clone().to_solid())
         },
     },
     Task {
@@ -425,10 +359,7 @@ const TASKS: &[Task] = &[
         start: || {
             let s = lattice()?;
             let on = Plane::named(PlaneName::Xy, 1.3)?;
-            Ok(Box::new(move || {
-                s.section(on)?;
-                Ok(())
-            }))
+            timed(move || s.section(on))
         },
     },
     Task {
@@ -436,30 +367,21 @@ const TASKS: &[Task] = &[
         start: || {
             let a = lattice()?;
             let b = large_ball(1_000_000.0)?.moved(Affine::shift(v3(150.0, 0.0, 0.0)))?;
-            Ok(Box::new(move || {
-                a.gap_to(&b)?;
-                Ok(())
-            }))
+            timed(move || a.gap_to(&b))
         },
     },
     Task {
         name: "part a lattice into bodies",
         start: || {
             let s = lattice()?;
-            Ok(Box::new(move || {
-                s.bodies()?;
-                Ok(())
-            }))
+            timed(move || s.bodies())
         },
     },
     Task {
         name: "look for crossings in a lattice",
         start: || {
             let s = lattice()?;
-            Ok(Box::new(move || {
-                s.self_crossing()?;
-                Ok(())
-            }))
+            timed(move || s.self_crossing())
         },
     },
     Task {
@@ -468,10 +390,7 @@ const TASKS: &[Task] = &[
             let (outline, holes) = plate()?;
             let p = Profile::with_holes(outline, holes)?;
             let s = extrude(&p, 5.0, Tolerance::STANDARD)?;
-            Ok(Box::new(move || {
-                s.topology()?;
-                Ok(())
-            }))
+            timed(move || s.topology().map(drop))
         },
     },
     Task {
@@ -479,30 +398,21 @@ const TASKS: &[Task] = &[
         start: || {
             let s = squares(5000)?.on(Plane::named(PlaneName::Xy, 0.0)?);
             let s = s.extrude(5.0, Tolerance::STANDARD)?;
-            Ok(Box::new(move || {
-                s.bodies()?;
-                Ok(())
-            }))
+            timed(move || s.bodies())
         },
     },
     Task {
         name: "find the thinnest wall of a lattice",
         start: || {
             let s = lattice()?;
-            Ok(Box::new(move || {
-                s.thinnest_wall(Taper::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || s.thinnest_wall(Taper::STANDARD))
         },
     },
     Task {
         name: "find the narrowest gap of a ball",
         start: || {
             let s = large_ball(1_000_000.0)?;
-            Ok(Box::new(move || {
-                s.narrowest_gap(Taper::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || s.narrowest_gap(Taper::STANDARD))
         },
     },
     Task {
@@ -515,20 +425,14 @@ const TASKS: &[Task] = &[
                 most_triangles: 1_000_000,
                 ..TextureOptions::new(TextureSpan::Around(1), 180.0)
             };
-            Ok(Box::new(move || {
-                s.raised_texture(&map, &on, options, Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || s.raised_texture(&map, &on, options, Tolerance::STANDARD))
         },
     },
     Task {
         name: "cut a grip",
         start: || {
             let (s, on) = post()?;
-            Ok(Box::new(move || {
-                s.gripped(&on, GripOptions::new(180.0), Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || s.gripped(&on, GripOptions::new(180.0), Tolerance::STANDARD))
         },
     },
     Task {
@@ -537,10 +441,7 @@ const TASKS: &[Task] = &[
             let s = squares(5000)?.on(Plane::named(PlaneName::Xy, 0.0)?);
             let s = s.extrude(5.0, Tolerance::STANDARD)?;
             let at = Plane::named(PlaneName::Xy, 2.0)?;
-            Ok(Box::new(move || {
-                s.stretched(at, 5.0)?;
-                Ok(())
-            }))
+            timed(move || s.stretched(at, 5.0))
         },
     },
     Task {
@@ -554,14 +455,13 @@ const TASKS: &[Task] = &[
                 .map(|r| (0..12).map(|c| at(r, c)).collect())
                 .collect();
             let fine = Tolerance::new(0.002, 20.0)?;
-            Ok(Box::new(move || {
+            timed(move || {
                 FreeSurface::through(&points, SurfaceOptions::default())?.with_thickness(
                     0.5,
                     WallSide::Back,
                     fine,
-                )?;
-                Ok(())
-            }))
+                )
+            })
         },
     },
     Task {
@@ -572,10 +472,7 @@ const TASKS: &[Task] = &[
                 bail!("a loft has outlines");
             };
             let fine = Tolerance::new(0.002, 20.0)?;
-            Ok(Box::new(move || {
-                plan.surface()?.filled(fine)?;
-                Ok(())
-            }))
+            timed(move || plan.surface()?.filled(fine))
         },
     },
     Task {
@@ -583,10 +480,7 @@ const TASKS: &[Task] = &[
         start: || {
             let body = Trimmed::Bumpy.body(3)?;
             let fine = Tolerance::new(0.00005, 1.0)?;
-            Ok(Box::new(move || {
-                body.to_solid(fine)?;
-                Ok(())
-            }))
+            timed(move || body.to_solid(fine))
         },
     },
     Task {
@@ -603,10 +497,9 @@ const TASKS: &[Task] = &[
             };
             let fine = Tolerance::new(0.0005, 5.0)?;
             let rim = Wire::ring_through(&rim)?;
-            Ok(Box::new(move || {
-                FreePatch::across(&rim, &options)?.with_thickness(1.0, WallSide::Back, fine)?;
-                Ok(())
-            }))
+            timed(move || {
+                FreePatch::across(&rim, &options)?.with_thickness(1.0, WallSide::Back, fine)
+            })
         },
     },
     Task {
@@ -620,15 +513,14 @@ const TASKS: &[Task] = &[
                 .flat_map(|i| (i + 1..500).map(move |k| (i, k)))
                 .filter(is_bar)
                 .collect();
-            Ok(Box::new(move || {
+            timed(move || {
                 frame(
                     &points,
                     &bars,
                     BarRadius::Even(1.0),
                     &FrameOptions::default(),
-                )?;
-                Ok(())
-            }))
+                )
+            })
         },
     },
     Task {
@@ -646,10 +538,7 @@ const TASKS: &[Task] = &[
         name: "compare all ways up of a ball",
         start: || {
             let s = large_ball(200_000.0)?;
-            Ok(Box::new(move || {
-                s.print_directions(&DirectionRules::default())?;
-                Ok(())
-            }))
+            timed(move || s.print_directions(&DirectionRules::default()))
         },
     },
     Task {
@@ -662,10 +551,7 @@ const TASKS: &[Task] = &[
                 least_lean: 0.0,
                 ..DirectionRules::default()
             };
-            Ok(Box::new(move || {
-                s.better_print_direction(&rules, |_, area, _| Ok(Some(area)))?;
-                Ok(())
-            }))
+            timed(move || s.better_print_direction(&rules, |_, area, _| Ok(Some(area))))
         },
     },
     Task {
@@ -673,20 +559,14 @@ const TASKS: &[Task] = &[
         start: || {
             let plate = drilled(2500)?;
             let read = Digits::Binary.of(&plate)?;
-            Ok(Box::new(move || {
-                read.find_surfaces(None)?;
-                Ok(())
-            }))
+            timed(move || read.find_surfaces(None))
         },
     },
     Task {
         name: "find the faces of a ball from a file",
         start: || {
             let read = Digits::Binary.of(&large_ball(100_000.0)?)?;
-            Ok(Box::new(move || {
-                read.topology()?;
-                Ok(())
-            }))
+            timed(move || read.topology().map(drop))
         },
     },
     Task {
@@ -696,30 +576,21 @@ const TASKS: &[Task] = &[
             let is_rim = |p: &V3| p.z > 4.9 && p.x > -2.0 && p.x < 20.0;
             let rims: Vec<V3> = s.points().iter().copied().filter(is_rim).collect();
             let edges = s.edges_at(&rims)?;
-            Ok(Box::new(move || {
-                s.fillet(&edges, 0.2, Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || s.fillet(&edges, 0.2, Tolerance::STANDARD))
         },
     },
     Task {
         name: "offset a plate with many holes",
         start: || {
             let s = drilled(25)?;
-            Ok(Box::new(move || {
-                s.offset(0.2, Tolerance::STANDARD)?;
-                Ok(())
-            }))
+            timed(move || s.offset(0.2, Tolerance::STANDARD))
         },
     },
     Task {
         name: "hollow a plate with many holes",
         start: || {
             let s = drilled(25)?;
-            Ok(Box::new(move || {
-                s.any_hollow(0.4, Tolerance::STANDARD, None)?;
-                Ok(())
-            }))
+            timed(move || s.any_hollow(0.4, Tolerance::STANDARD, None))
         },
     },
     Task {
@@ -754,10 +625,7 @@ const TASKS: &[Task] = &[
         name: "take triangles from a ball",
         start: || {
             let ball = large_ball(60_000.0)?;
-            Ok(Box::new(move || {
-                ball.with_fewer_triangles(0.05, &FewerOptions::default())?;
-                Ok(())
-            }))
+            timed(move || ball.with_fewer_triangles(0.05, &FewerOptions::default()))
         },
     },
     Task {
@@ -766,20 +634,14 @@ const TASKS: &[Task] = &[
             let ball = large_ball(300_000.0)?;
             let places: Vec<[V3; 3]> = ball.triangles().skip(1).map(|t| ball.triangle(t)).collect();
             let open = Mesh::from_places(&places)?;
-            Ok(Box::new(move || {
-                open.repair(&RepairOptions::default())?;
-                Ok(())
-            }))
+            timed(move || open.repair(&RepairOptions::default()))
         },
     },
     Task {
         name: "put a hull around a ball",
         start: || {
             let ball = large_ball(300_000.0)?;
-            Ok(Box::new(move || {
-                Solid::hull_of([&ball])?;
-                Ok(())
-            }))
+            timed(move || Solid::hull_of([&ball]))
         },
     },
 ];
