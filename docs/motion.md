@@ -335,7 +335,7 @@ Other controls help you inspect a mechanism:
 - The pill in the bottom left shows the overall width × depth × height in millimeters. It covers the parts that show, and in **Build Plate** those on that plate.
   Press it to draw the three sizes beside the part
 - The cube in the bottom right shows which way X, Y and Z run. Press a face or a corner to look from there, or drag the cube to turn the part. With the keyboard, move to a
-  face and press Enter. **Reset view** (or `R`) frames all parts from the default corner
+  face and press Enter. Hover over the cube to show the home button. **Reset view** (or `R`) frames all parts from the default corner
 - On a phone the tools are below the part. Where the page gives the part only a low frame, they are in the **Tools** menu in the top right
 - **Explode** moves the parts apart and opens a slider for how far. **Reassemble** beside the slider returns exploded parts to `0%` and rewinds any active motion or assembly track back to its assembled place
 - **Ghost** next to a part makes it a transparent shell with visible edges, so that you can see gears, slides and springs inside. **Only** hides all others
