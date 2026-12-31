@@ -769,6 +769,9 @@ A design also has to declare how its parts meet, and `check` measures that in th
 - `block.press(pin)?` is for press-fit parts. They overlap by the amount the printer needs, or by `overlap: 0.05mm`, with a
   tolerance of `within`, 0.02 mm by default. With `round_hole: true`, the overlap applies after the hole has printed undersized,
   so the model may have a gap there. The report gives the size of that gap
+- `line_to_line(slot, tab, around: Z)?` is for walls that are drawn in the same place, for a printer that needs [no gap at all](feedback.md#line-to-line-fits-with-no-gap).
+  They may be `within` 0.02 mm apart or that deep in each other. `round_hole`, `along` and `around` work as in `clearance`. It says nothing about how
+  tight the parts feel
 - `let motor = reference("motor", solid)?` is a part that is not printed. It goes into `parts:` and into every fit, and `motor.seats(bracket)?` checks
   that it touches what it stands on. See [reference-parts.md](reference-parts.md)
 - A print-in-place part, such as a hinge, has several bodies. `hinge.body_at((-20mm, 0mm, 2mm))?` returns the one that contains this point, and

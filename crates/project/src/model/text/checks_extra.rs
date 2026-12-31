@@ -53,6 +53,10 @@ pub(super) enum AssemblyText {
     Seats {
         between: [Name; 2],
     },
+    LineToLine {
+        between: [Name; 2],
+        within: FormulaText,
+    },
     Play {
         moving: Vec<Name>,
         obstacles: Vec<Name>,
@@ -304,6 +308,10 @@ impl AssemblyText {
                         within: FormulaText::of(within)?,
                     },
                     HeldFit::Seat => Self::Seats { between },
+                    HeldFit::LineToLine { within } => Self::LineToLine {
+                        between,
+                        within: FormulaText::of(within)?,
+                    },
                 }
             }
             AssemblyCheck::Play {
@@ -402,6 +410,12 @@ impl AssemblyText {
             Self::Seats { between } => AssemblyCheck::Held {
                 between: between.map(|own| own.0),
                 fit: HeldFit::Seat,
+            },
+            Self::LineToLine { between, within } => AssemblyCheck::Held {
+                between: between.map(|own| own.0),
+                fit: HeldFit::LineToLine {
+                    within: within.formula()?,
+                },
             },
             Self::Play {
                 moving,

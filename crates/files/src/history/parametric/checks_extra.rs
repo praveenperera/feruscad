@@ -49,8 +49,13 @@ pub enum HeldFit {
         within: Formula,
     },
     /// One part has the size of its seat in the other one, so that the two touch. At least one of them
-    /// is a reference, as printed parts of the same size do not go together
+    /// is a reference, which is a part that nobody prints
     Seat,
+    /// Walls of the two are drawn in the same place, with nothing between them. Both parts may print
+    LineToLine {
+        /// How far apart or how deep in each other the walls may be
+        within: Formula,
+    },
 }
 
 /// How far a part should be able to go
@@ -337,7 +342,7 @@ impl Check {
             }) if !between.iter().any(|name| model.is_reference(name)) => {
                 Err(ModelError::InvalidShape {
                     feature: by.clone(),
-                    why: "a seat needs a reference part, as printed parts of the same size do not go together",
+                    why: "a seat needs a reference part. Two parts that print meet line to line",
                 })
             }
             _ => Ok(()),
@@ -393,6 +398,10 @@ impl AssemblyCheck {
             Self::Held {
                 fit: HeldFit::Seat, ..
             } => "seat",
+            Self::Held {
+                fit: HeldFit::LineToLine { .. },
+                ..
+            } => "line-to-line fit",
             Self::Play { .. } => "play",
             Self::Joined { motion, .. } => motion.label(),
             Self::Procedure(_) => "assembly order",
@@ -514,6 +523,7 @@ impl AssemblyCheck {
                     Sized::positive("within", within),
                 ],
                 HeldFit::Seat => Vec::new(),
+                HeldFit::LineToLine { within } => vec![Sized::positive("within", within)],
             },
             Self::Play { way, limit, .. } => {
                 let mut all = way.sizes();
@@ -570,6 +580,7 @@ impl AssemblyCheck {
             Self::Held { fit, .. } => match fit {
                 HeldFit::Press { overlap, within } => vec![overlap, within],
                 HeldFit::Seat => Vec::new(),
+                HeldFit::LineToLine { within } => vec![within],
             },
             Self::Play { way, limit, .. } => {
                 let mut all = way.formulas_mut();

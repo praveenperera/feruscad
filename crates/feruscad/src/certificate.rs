@@ -29,7 +29,7 @@ use crate::point::Point3;
 use crate::print::Pose;
 use crate::printer::Printer;
 use crate::report::{Report, Subject};
-use crate::require::{FitRule, PartFit};
+use crate::require::{FitRule, Meets, PartFit};
 use crate::text::point_text;
 use crate::verify::{Refused, Verified};
 
@@ -261,7 +261,7 @@ pub enum UnsupportedReason {
     TooManyPieces,
     /// The gap is so close to its limit that rounding decides
     TooClose,
-    /// The parts press on each other, and a certificate has no claim for that
+    /// The parts press on each other or meet line to line, and a certificate has no claim for that
     Pressed,
     /// The fit is about one body of a part that prints in place, and files have no name for it
     BodyOfPart,
@@ -304,7 +304,7 @@ impl fmt::Display for UnsupportedReason {
             Self::TooClose => {
                 f.write_str("it is so close to its limit that rounding decides")
             }
-            Self::Pressed => f.write_str("a certificate has no claim for parts that press on each other"),
+            Self::Pressed => f.write_str("a certificate has no claim for parts that press on each other or meet line to line"),
             Self::BodyOfPart => {
                 f.write_str("it is about one body of a part, and a certificate knows whole parts only")
             }
@@ -547,7 +547,7 @@ fn certify(
 fn ways_off(claim: &Claim, fits: &[&PartFit]) -> Vec<V3> {
     let names = [claim.first(), claim.second()];
     let way = |fit: &&PartFit| {
-        let FitRule::Clearance { pull, .. } = fit.rule else {
+        let (FitRule::Clearance { pull, .. } | FitRule::OfClass { pull, .. }) = fit.rule else {
             return None;
         };
         let sides = fit.sides().map(|side| side.item().name());
@@ -580,11 +580,16 @@ fn outcome(claim: &Claim, found: Found) -> CertificateOutcome {
 /// Everything about the finished object that a design asks for: every two parts, each fit, and then
 /// the checks that no claim is for
 fn questions(set: &PieceSet, fits: &[&PartFit], printer: &Printer, report: &Report) -> Vec<Asked> {
-    let is_press =
-        |fit: &PartFit| matches!(fit.rule, FitRule::Press { .. } | FitRule::PressBy { .. });
+    let resolved = |fit: &PartFit| {
+        let bias = fit.bias(printer, set.finished());
+        fit.resolved(printer, bias).ok().flatten()
+    };
+    let may_share = |fit: &PartFit| {
+        fit.is_press() || resolved(fit).is_some_and(|own| own.meets != Meets::Apart)
+    };
     let pressed: Vec<[&PartItem; 2]> = fits
         .iter()
-        .filter(|fit| is_press(fit))
+        .filter(|fit| may_share(fit))
         .map(|fit| fit.sides().map(|side| side.item()))
         .collect();
     let mut out = Vec::new();
@@ -616,7 +621,8 @@ fn questions(set: &PieceSet, fits: &[&PartFit], printer: &Printer, report: &Repo
             let covered = fits.iter().any(|fit| {
                 let sides = fit.sides().map(|side| side.item());
                 (sides == [&a.item, &b.item] || sides == [&b.item, &a.item])
-                    && !matches!(fit.rule, FitRule::Clearance { pull, .. } if pull != Point3::ORIGIN)
+                    && !resolved(fit)
+                        .is_some_and(|own| own.meets == Meets::Apart && own.pull != Point3::ORIGIN)
             });
             if !covered {
                 out.push(Asked::Unsupported(Unsupported {
@@ -682,21 +688,20 @@ fn of_fit(fit: &PartFit, printer: &Printer, set: &PieceSet) -> Asked {
     }
     let [first, second] = names.clone();
     match fit.rule {
-        FitRule::Clearance { pull, .. } => {
-            let least = fit
-                .limits(printer, fit.bias(printer, set.finished()))
-                .and_then(|limits| {
-                    let least = limits.map_or(0.0, |limits| limits.least());
-                    Ok(Clearance::new(Length::mm(least))?)
-                });
-            match least {
+        FitRule::Clearance { .. } | FitRule::OfClass { .. } => {
+            let resolved = match fit.resolved(printer, fit.bias(printer, set.finished())) {
+                Ok(Some(own)) if own.meets == Meets::Apart => own,
+                Ok(_) => return unsupported(UnsupportedReason::Pressed),
+                Err(why) => return unsupported(UnsupportedReason::Stopped(why.reason.clone())),
+            };
+            match Clearance::new(Length::mm(resolved.limits.least())) {
                 Ok(min_gap) => Asked::Claim(Claim::Clearance {
                     first,
                     second,
-                    second_moved: pull,
+                    second_moved: resolved.pull,
                     min_gap,
                 }),
-                Err(why) => unsupported(UnsupportedReason::Stopped(why.reason.clone())),
+                Err(why) => unsupported(UnsupportedReason::Stopped(why.to_string())),
             }
         }
         FitRule::RestsOn(options) => Asked::Claim(Claim::Contact {
@@ -705,9 +710,10 @@ fn of_fit(fit: &PartFit, printer: &Printer, set: &PieceSet) -> Asked {
             // a part that rests is off by rounding, so it is not asked to touch any closer
             max_gap: Length::mm(options.within.in_mm().max(DEEPEST)),
         }),
-        FitRule::Press { .. } | FitRule::PressBy { .. } | FitRule::Seats => {
-            unsupported(UnsupportedReason::Pressed)
-        }
+        FitRule::LineToLine { .. }
+        | FitRule::Press { .. }
+        | FitRule::PressBy { .. }
+        | FitRule::Seats => unsupported(UnsupportedReason::Pressed),
     }
 }
 

@@ -461,7 +461,7 @@ pub fn call(name: &str, values: &[Value]) -> Made {
                     is_reference,
                 })))
             }
-            "clearance" | "fit_of" | "press" | "seats" | "rests_on" => {
+            "clearance" | "fit_of" | "press" | "line_to_line" | "seats" | "rests_on" => {
                 let ask = ask(name, values, 2)?;
                 Made::Hoped(Value::Thing(Rc::new(Thing::Fit(ask))))
             }

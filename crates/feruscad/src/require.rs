@@ -10,6 +10,7 @@ use feruscad_units::{Clearance, Density, Length, Mass, Positive, Typed, Volume};
 use crate::digest::{Digested, Digester};
 use crate::displacement::StillRule;
 use crate::fault::{Fault, FaultCode, InStep, Result};
+use crate::fit::{AskedFit, DesignedFit, DesignedGap};
 use crate::group::RigidGroup;
 use crate::hardware::{FastenerInstall, SpringInstall};
 use crate::item::PartItem;
@@ -132,8 +133,11 @@ impl Default for RestOptions {
 
 /// How two parts of the finished object meet
 ///
-/// Contact, clearance and press fit are separate, so a gap of zero is never a kind of clearance. A part
-/// that nobody prints can have a [seat](Self::seats) of its own size
+/// Contact, clearance, [line to line](Self::line_to_line) and press fit are separate, so a gap of zero
+/// is never a kind of clearance. A part that nobody prints can have a [seat](Self::seats) of its own size
+///
+/// A fit is about the walls as they are drawn. How the printed parts feel is another question, which
+/// [`feedback`](crate::feedback) keeps the trials for
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartFit {
     pub(crate) first: FitSide,
@@ -157,6 +161,21 @@ pub(crate) enum FitRule {
         gap: Gap,
         within: Clearance,
         pull: Point3,
+        in_round_hole: bool,
+        sides: Sides,
+    },
+    /// What a class needs on the printer, which decides whether the parts have a gap, meet line to line or
+    /// press
+    OfClass {
+        class: Fit,
+        within: Clearance,
+        pull: Point3,
+        in_round_hole: bool,
+        sides: Sides,
+    },
+    /// Walls in the same place, with nothing between them
+    LineToLine {
+        within: Clearance,
         in_round_hole: bool,
         sides: Sides,
     },
@@ -218,6 +237,30 @@ impl Digested for FitRule {
                     sides.digest_into(d);
                 }
             }
+            // the digest that it had while it was a kind of clearance. The printer is in the digest of a
+            // design too, and it decides between the two
+            Self::OfClass {
+                class,
+                within,
+                pull,
+                in_round_hole,
+                sides,
+            } => Self::Clearance {
+                gap: Gap::Fit(*class),
+                within: *within,
+                pull: *pull,
+                in_round_hole: *in_round_hole,
+                sides: *sides,
+            }
+            .digest_into(d),
+            Self::LineToLine {
+                within,
+                in_round_hole,
+                sides,
+            } => {
+                d.text("line to line");
+                d.all(&[&within.gap(), in_round_hole, sides]);
+            }
             // the digest that it had before it could be in a round hole or pulled
             Self::Press {
                 in_round_hole,
@@ -248,6 +291,38 @@ impl Digested for FitRule {
                 d.all(&[down, within]);
             }
             Self::Seats => d.text("seats"),
+        }
+    }
+}
+
+/// What a fit comes down to on one printer
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Resolved {
+    pub(crate) limits: GapLimits,
+    /// Moves the second part before the gap is measured. Walls that meet are measured in their place
+    pub(crate) pull: Point3,
+    pub(crate) meets: Meets,
+}
+
+/// What two parts may do in the place where they are measured
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Meets {
+    /// They keep a gap
+    Apart,
+    /// Their walls are in the same place, and may be in each other by what the measure may be off
+    LineToLine,
+    /// They overlap
+    Pressed,
+    /// One has the size of its seat in the other one
+    Seated,
+}
+
+impl Resolved {
+    /// How the walls have to be drawn
+    pub(crate) fn asked(&self) -> AskedFit {
+        AskedFit {
+            designed: self.limits.designed(),
+            gap: DesignedGap::per_side(self.limits.gap),
         }
     }
 }
@@ -295,6 +370,16 @@ impl GapLimits {
         if limits.least() > 0.0 {
             return Ok(limits);
         }
+        Err(limits.too_close(bias))
+    }
+
+    /// Why a gap cannot be told from none, with the part of it that is for the filament
+    fn too_close(&self, bias: f64) -> Fault {
+        let Self {
+            gap,
+            allowance,
+            within,
+        } = *self;
         let mm = |x: f64| Length::mm(tidy(x));
         let reason = if gap <= 0.0 && allowance < 0.0 && gap > allowance {
             "the hole allowance of the printer leaves nothing of the gap".into()
@@ -309,7 +394,18 @@ impl GapLimits {
         };
         let fault = Fault::new(FaultCode::NoGap, "clearance", reason);
         let minimum = (within - bias - allowance).max(0.0);
-        Err(fault.hint(format!("ask for more than {}", mm(minimum))))
+        fault.hint(format!("ask for more than {}", mm(minimum)))
+    }
+
+    /// How walls with this gap meet, where one that may be zero counts as zero
+    pub(crate) fn designed(&self) -> DesignedFit {
+        if self.least() > 0.0 {
+            DesignedFit::Clearance
+        } else if self.most() < 0.0 {
+            DesignedFit::Interference
+        } else {
+            DesignedFit::LineToLine
+        }
     }
 
     /// The least that may be measured, as a report rounds it
@@ -460,7 +556,9 @@ impl PartFit {
     /// The same, unless its gap is a length that is too small for any printer, or has to be closer
     /// on its sides than they can be measured
     fn leaves_room(self) -> Result<Self> {
-        if let FitRule::Clearance { within, sides, .. } = self.rule
+        if let FitRule::Clearance { within, sides, .. }
+        | FitRule::OfClass { within, sides, .. }
+        | FitRule::LineToLine { within, sides, .. } = self.rule
             && sides != Sides::Closest
             && within.gap().in_mm() < SLIDE_ERROR
         {
@@ -483,24 +581,82 @@ impl PartFit {
         Ok(self)
     }
 
-    /// The gap that it asks for on a printer, below zero for an overlap. None for parts that rest on
-    /// each other. The `bias` is what the filaments of both parts add to a class of fit
-    pub(crate) fn limits(&self, printer: &Printer, bias: Length) -> Result<Option<GapLimits>> {
+    /// What it asks for on a printer. None for parts that rest on each other. The `bias` is what the
+    /// filaments of both parts add to a class of fit
+    pub(crate) fn resolved(&self, printer: &Printer, bias: Length) -> Result<Option<Resolved>> {
         let allowance = |in_round_hole| match in_round_hole {
             true => printer.hole(Length::ZERO).in_mm() / 2.0,
             false => 0.0,
         };
-        match self.rule {
+        let in_place = |limits, meets| Resolved {
+            limits,
+            pull: Point3::ORIGIN,
+            meets,
+        };
+        Ok(Some(match self.rule {
             FitRule::Clearance {
                 gap,
+                within,
+                pull,
+                in_round_hole,
+                ..
+            } => {
+                let allowance = allowance(in_round_hole);
+                let within = within.gap().in_mm();
+                let limits = GapLimits::for_gap(printer, gap, bias, allowance, within)
+                    .map_err(|e| self.names(e))?;
+                Resolved {
+                    limits,
+                    pull,
+                    meets: Meets::Apart,
+                }
+            }
+            FitRule::OfClass {
+                class,
+                within,
+                pull,
+                in_round_hole,
+                sides,
+            } => {
+                let allowance = allowance(in_round_hole);
+                let limits = GapLimits {
+                    gap: printer.gap_with(class.into(), bias).in_mm() + allowance,
+                    allowance,
+                    within: within.gap().in_mm(),
+                };
+                match limits.designed() {
+                    DesignedFit::Clearance => Resolved {
+                        limits,
+                        pull,
+                        meets: Meets::Apart,
+                    },
+                    // a wide tolerance turns neither a real gap nor an overlap into walls that meet
+                    DesignedFit::LineToLine if tidy(limits.gap.abs()) > GAP_WITHIN => {
+                        return Err(self.names(limits.too_close(bias.in_mm())));
+                    }
+                    DesignedFit::LineToLine => in_place(limits, Meets::LineToLine),
+                    DesignedFit::Interference if sides != Sides::Closest => {
+                        let reason = format!(
+                            "a {class} fit overlaps by {} on this printer, and parts that press have no gap on their sides",
+                            Length::mm(tidy(-limits.gap))
+                        );
+                        return Err(self.names(Fault::new(FaultCode::NoGap, "fit", reason)));
+                    }
+                    DesignedFit::Interference => in_place(limits, Meets::Pressed),
+                }
+            }
+            FitRule::LineToLine {
                 within,
                 in_round_hole,
                 ..
             } => {
                 let allowance = allowance(in_round_hole);
-                GapLimits::for_gap(printer, gap, bias, allowance, within.gap().in_mm())
-                    .map(Some)
-                    .map_err(|e| self.names(e))
+                let limits = GapLimits {
+                    gap: allowance,
+                    allowance,
+                    within: within.gap().in_mm(),
+                };
+                in_place(limits, Meets::LineToLine)
             }
             FitRule::PressBy {
                 overlap,
@@ -508,27 +664,39 @@ impl PartFit {
                 in_round_hole,
             } => {
                 let allowance = allowance(in_round_hole);
-                Ok(Some(GapLimits {
+                let limits = GapLimits {
                     gap: allowance - overlap.get().in_mm(),
                     allowance,
                     within: within.gap().in_mm(),
-                }))
+                };
+                in_place(limits, Meets::Pressed)
             }
-            FitRule::Press { in_round_hole, .. } => {
+            FitRule::Press {
+                in_round_hole,
+                pull,
+            } => {
                 let allowance = allowance(in_round_hole);
-                Ok(Some(GapLimits {
+                let limits = GapLimits {
                     gap: printer.gap_with(Fit::Press.into(), bias).in_mm() + allowance,
                     allowance,
                     within: GAP_WITHIN,
-                }))
+                };
+                Resolved {
+                    limits,
+                    pull,
+                    meets: Meets::Pressed,
+                }
             }
-            FitRule::Seats => Ok(Some(GapLimits {
-                gap: 0.0,
-                allowance: 0.0,
-                within: GAP_WITHIN,
-            })),
-            FitRule::RestsOn(_) => Ok(None),
-        }
+            FitRule::Seats => {
+                let limits = GapLimits {
+                    gap: 0.0,
+                    allowance: 0.0,
+                    within: GAP_WITHIN,
+                };
+                in_place(limits, Meets::Seated)
+            }
+            FitRule::RestsOn(_) => return Ok(None),
+        }))
     }
 
     /// The fault with both parts in it
@@ -539,9 +707,17 @@ impl PartFit {
 
     /// What a class of fit asks for, such as one that is an input of a model
     ///
-    /// A press fit asks for [`PartFit::press`], and any other class for a clearance with the second
-    /// part `pulled` before the gap is measured. Parts that press sit tight in place, so it makes no
-    /// difference to them
+    /// [`Fit::Press`] asks for [`PartFit::press`]. For any other class the gap of the printer decides,
+    /// with the bias of the filaments and the allowance of a round hole:
+    ///
+    /// - Above the allowed error of 0.02 mm it is a [`clearance`](PartFit::clearance), with the second
+    ///   part `pulled` before the gap is measured
+    /// - Within the allowed error of zero it is [`line_to_line`](PartFit::line_to_line). Such a printer
+    ///   needs no gap for the class
+    /// - Below that the parts overlap as in a press fit
+    ///
+    /// Walls that meet or press are measured in their place, and `pulled` makes no difference to them.
+    /// A motion holds two parts together only for [`Fit::Press`]
     pub fn of_class(
         first: impl Into<PartItem>,
         second: impl Into<PartItem>,
@@ -552,9 +728,51 @@ impl PartFit {
         match class {
             Fit::Press => Self::press(first, second),
             Fit::Snug | Fit::Sliding | Fit::Loose => {
-                Self::clearance(first, second, class)?.pulled(pulled)
+                let rule = FitRule::OfClass {
+                    class,
+                    within: Clearance::new(Length::mm(GAP_WITHIN))?,
+                    pull: pulled.into(),
+                    in_round_hole: false,
+                    sides: Sides::Closest,
+                };
+                Self::between(first.into(), second.into(), rule)
             }
         }
+    }
+
+    /// Two walls that the design puts in the same place, with 0 mm between them: a pin as wide as its
+    /// hole, or a tab as wide as its slot. The parts stay where the finished object has them, so nothing
+    /// has to be `pulled` off its floor first
+    ///
+    /// The two have to come closer than 0.02 mm somewhere, or than what [`PartFit::within`] says, and
+    /// may nowhere be deeper than that in each other, which facets of round walls take up. A wider gap
+    /// fails, a deeper overlap fails, and what nobody can prove is not clear
+    ///
+    /// The closest place alone does not tell which walls meet. A pin with room around it that stands on
+    /// the floor of its hole meets that floor. [`PartFit::on_sides`] asks for the walls to the sides
+    ///
+    /// It is about the model and says nothing of how the printed parts feel. The same 0 mm can hold in
+    /// one size and rattle in another one, so look for [trials](crate::feedback::query_fit) of that size
+    ///
+    /// ```
+    /// use feruscad::{Direction, Part, PartFit, Point3, Sides, Solid, mm};
+    ///
+    /// # fn main() -> feruscad::Result<()> {
+    /// let block = |w, h, z| Solid::block(mm(w), mm(w), mm(h), Point3::new(mm(0.0), mm(0.0), mm(z)));
+    /// let cup = block(12.0, 10.0, 5.0)?.cut(&block(4.0, 10.0, 7.0)?)?;
+    /// let (cup, peg) = (Part::new("cup", &cup)?, Part::new("peg", &block(4.0, 12.0, 8.0)?)?);
+    /// // the peg stands on the floor of the cup, and all four walls meet it
+    /// PartFit::line_to_line(&cup, &peg)?.on_sides(Sides::Around(Direction::Z))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn line_to_line(first: impl Into<FitSide>, second: impl Into<FitSide>) -> Result<Self> {
+        let rule = FitRule::LineToLine {
+            within: Clearance::new(Length::mm(GAP_WITHIN))?,
+            in_round_hole: false,
+            sides: Sides::Closest,
+        };
+        Self::between(first.into(), second.into(), rule)
     }
 
     /// Parts that go together with force. They may overlap by what the printer needs, but nowhere
@@ -582,6 +800,41 @@ impl PartFit {
             pull: Point3::ORIGIN,
         };
         Self::between(first.into().into(), second.into().into(), rule)
+    }
+
+    /// The fit that checks walls drawn with a gap that somebody chose, such as one that
+    /// [trials](crate::feedback::query_fit) support. No printer changes it
+    ///
+    /// By [`DesignedGap::checked_as`] it is a [`clearance`](PartFit::clearance) of that much, two parts
+    /// that meet [`line_to_line`](PartFit::line_to_line), or a [`press_by`](PartFit::press_by) of that
+    /// overlap. A mate that stands on a floor has to be [`pulled`](PartFit::pulled) off it for a clearance
+    ///
+    /// ```
+    /// use feruscad::{DesignedGap, GapBasis, Part, PartFit, Point3, Solid, mm};
+    ///
+    /// # fn main() -> feruscad::Result<()> {
+    /// let block = |x: f64| {
+    ///     let center = Point3::new(mm(x), mm(0.0), mm(0.0));
+    ///     Solid::block(mm(10.0), mm(10.0), mm(10.0), center)
+    /// };
+    /// let (left, right) = (Part::new("left", &block(0.0)?)?, Part::new("right", &block(10.0)?)?);
+    /// let nothing = DesignedGap::new(0.0, GapBasis::PerSide)?;
+    /// assert_eq!(PartFit::of_gap(&left, &right, nothing)?, PartFit::line_to_line(&left, &right)?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn of_gap(
+        first: impl Into<PartItem>,
+        second: impl Into<PartItem>,
+        gap: DesignedGap,
+    ) -> Result<Self> {
+        let (first, second) = (first.into(), second.into());
+        let at_one_wall = Length::mm(gap.per_side_mm().abs());
+        match gap.checked_as() {
+            DesignedFit::Clearance => Self::clearance(first, second, Clearance::new(at_one_wall)?),
+            DesignedFit::LineToLine => Self::line_to_line(first, second),
+            DesignedFit::Interference => Self::press_by(first, second, at_one_wall),
+        }
     }
 
     /// The same with an overlap that no printer changes, such as one that a test print showed to hold
@@ -676,8 +929,8 @@ impl PartFit {
     /// They have to come closer than 0.02 mm somewhere, and may nowhere be deeper than that in each
     /// other. The facets of two round walls of one size are a little in each other, and without this that
     /// is an overlap already. Any deeper place still is one.
-    /// [`Design::new`](crate::Design::new) refuses it for two parts that both print, since printed parts of
-    /// the same size do not go together
+    /// [`Design::new`](crate::Design::new) refuses it for two parts that both print, which meet
+    /// [`line to line`](Self::line_to_line) instead
     ///
     /// It says nothing about force, so a motion does not take one of them along with the other
     ///
@@ -702,10 +955,10 @@ impl PartFit {
         if self.rule != FitRule::Seats || self.parts().into_iter().any(is_bought) {
             return Ok(());
         }
-        let reason = "both parts print, and printed parts of the same size do not go together";
+        let reason = "both parts print, and a seat is for a bought part";
         let fault = self.names(Fault::new(FaultCode::BadOptions, "seats", reason));
         Err(fault.hint(
-            "ask for a `clearance`, a `press` or `rests_on`, or make the bought one a `reference`",
+            "ask for `line_to_line`, a `clearance`, a `press` or `rests_on`, or make the bought one a `reference`",
         ))
     }
 
@@ -715,7 +968,17 @@ impl PartFit {
     /// enough to clear its seat and short enough to stay in the gap. A calibrated press fit
     /// can also measure interference after this displacement.
     pub fn pulled(mut self, by: impl Into<Point3>) -> Result<Self> {
-        let (FitRule::Clearance { pull, .. } | FitRule::Press { pull, .. }) = &mut self.rule else {
+        let (FitRule::Clearance { pull, .. }
+        | FitRule::OfClass { pull, .. }
+        | FitRule::Press { pull, .. }) = &mut self.rule
+        else {
+            if matches!(self.rule, FitRule::LineToLine { .. }) {
+                let reason = "walls that meet line to line are measured in their place";
+                let fault = Fault::new(FaultCode::BadOptions, "pulled", reason);
+                return Err(self.names(fault.hint(
+                    "leave out `pulled`, or ask for a `clearance` that is measured after a move",
+                )));
+            }
             return Err(self.only_for_clearance("pulled"));
         };
         *pull = by.into();
@@ -748,11 +1011,15 @@ impl PartFit {
     }
 
     /// The same, with another limit for how far the measured gap may be off, which has to be
-    /// smaller than the gap, or than the overlap that a press fit says. On a side it is 0.001 mm or
-    /// more, as closer is not measured there
+    /// smaller than the gap, or than the overlap that a press fit says. Walls that meet line to line may
+    /// be this far apart or this deep in each other. On a side it is 0.001 mm or more, as closer is not
+    /// measured there
     pub fn within(mut self, most: Clearance) -> Result<Self> {
         match &mut self.rule {
-            FitRule::Clearance { within, .. } | FitRule::PressBy { within, .. } => *within = most,
+            FitRule::Clearance { within, .. }
+            | FitRule::OfClass { within, .. }
+            | FitRule::LineToLine { within, .. }
+            | FitRule::PressBy { within, .. } => *within = most,
             FitRule::Press { .. } | FitRule::RestsOn(_) | FitRule::Seats => {
                 return Err(self.only_with_number("within"));
             }
@@ -770,13 +1037,16 @@ impl PartFit {
     pub fn in_round_hole(mut self) -> Result<Self> {
         match &mut self.rule {
             FitRule::Clearance { in_round_hole, .. }
+            | FitRule::OfClass { in_round_hole, .. }
+            | FitRule::LineToLine { in_round_hole, .. }
             | FitRule::Press { in_round_hole, .. }
             | FitRule::PressBy { in_round_hole, .. } => {
                 *in_round_hole = true;
                 Ok(self)
             }
             FitRule::RestsOn(_) | FitRule::Seats => {
-                let reason = "`in_round_hole` is only for a clearance or a press fit";
+                let reason =
+                    "`in_round_hole` is only for a clearance, a line-to-line fit or a press fit";
                 Err(self.names(Fault::new(FaultCode::BadOptions, "fit", reason)))
             }
         }
@@ -800,7 +1070,10 @@ impl PartFit {
     /// # }
     /// ```
     pub fn on_sides(mut self, measured: Sides) -> Result<Self> {
-        let FitRule::Clearance { sides, .. } = &mut self.rule else {
+        let (FitRule::Clearance { sides, .. }
+        | FitRule::OfClass { sides, .. }
+        | FitRule::LineToLine { sides, .. }) = &mut self.rule
+        else {
             let is_press = matches!(self.rule, FitRule::Press { .. } | FitRule::PressBy { .. });
             if is_press && measured != Sides::Closest {
                 let reason = "parts of a press fit have no gap on their sides";
@@ -812,6 +1085,23 @@ impl PartFit {
         self.leaves_room()
     }
 
+    /// The class whose gap the printer decides. None for a fit with a number of its own
+    pub fn class(&self) -> Option<Fit> {
+        match self.rule {
+            FitRule::Clearance {
+                gap: Gap::Fit(class),
+                ..
+            }
+            | FitRule::OfClass { class, .. } => Some(class),
+            FitRule::Press { .. } => Some(Fit::Press),
+            FitRule::Clearance { .. }
+            | FitRule::LineToLine { .. }
+            | FitRule::PressBy { .. }
+            | FitRule::RestsOn(_)
+            | FitRule::Seats => None,
+        }
+    }
+
     fn only_for_clearance(&self, what: &str) -> Fault {
         let reason = format!("`{what}` is only for a clearance");
         self.names(Fault::new(FaultCode::BadOptions, "fit", reason))
@@ -819,7 +1109,7 @@ impl PartFit {
 
     fn only_with_number(&self, what: &str) -> Fault {
         let reason = format!(
-            "`{what}` is only for a clearance, or for a press fit that says how far it overlaps"
+            "`{what}` is only for a clearance, a line-to-line fit, or a press fit that says how far it overlaps"
         );
         self.names(Fault::new(FaultCode::BadOptions, "fit", reason))
     }
@@ -829,15 +1119,24 @@ impl PartFit {
         matches!(self.rule, FitRule::Press { .. } | FitRule::PressBy { .. })
     }
 
-    /// Whether one sits in a seat of its own size
-    pub(crate) fn is_seat(&self) -> bool {
-        matches!(self.rule, FitRule::Seats)
+    /// How deep the two may be in each other as parts that only touch, in mm
+    pub(crate) fn touching_depth(&self) -> f64 {
+        match self.rule {
+            FitRule::Seats => GAP_WITHIN,
+            FitRule::LineToLine {
+                within,
+                in_round_hole: false,
+                ..
+            } => within.gap().in_mm(),
+            _ => 0.0,
+        }
     }
 
     /// What it asks for in a word
     pub(crate) fn kind(&self) -> &'static str {
         match self.rule {
-            FitRule::Clearance { .. } => "clearance",
+            FitRule::Clearance { .. } | FitRule::OfClass { .. } => "clearance",
+            FitRule::LineToLine { .. } => "line to line fit",
             FitRule::Press { .. } => "press fit",
             FitRule::PressBy { .. } => "chosen overlap",
             FitRule::RestsOn(_) => "contact",
@@ -850,6 +1149,8 @@ impl PartFit {
         match self.rule {
             FitRule::RestsOn(_) => Subject::RestsOn,
             FitRule::Clearance { .. }
+            | FitRule::OfClass { .. }
+            | FitRule::LineToLine { .. }
             | FitRule::Press { .. }
             | FitRule::PressBy { .. }
             | FitRule::Seats => Subject::Clearance,
@@ -865,10 +1166,10 @@ impl PartFit {
     pub(crate) fn detail_with_way(&self, way: Option<Direction>) -> Option<Detail> {
         let sides = [self.first.inside(), self.second.inside()];
         let (pull, way) = match self.rule {
-            FitRule::Clearance { pull, .. } | FitRule::Press { pull, .. } => {
-                ((pull != Point3::ORIGIN).then_some(pull), way)
-            }
-            FitRule::PressBy { .. } | FitRule::Seats => (None, way),
+            FitRule::Clearance { pull, .. }
+            | FitRule::OfClass { pull, .. }
+            | FitRule::Press { pull, .. } => ((pull != Point3::ORIGIN).then_some(pull), way),
+            FitRule::LineToLine { .. } | FitRule::PressBy { .. } | FitRule::Seats => (None, way),
             FitRule::RestsOn(options) => (
                 None,
                 way.or_else(|| (way_id(options.down.0) != "-z").then_some(options.down)),
@@ -882,8 +1183,12 @@ impl PartFit {
     pub(crate) fn question(&self, sides: &[FitSide; 2]) -> Question {
         let subject = self.subject();
         let (pull, down) = match self.rule {
-            FitRule::Clearance { pull, .. } | FitRule::Press { pull, .. } => (pull, None),
-            FitRule::PressBy { .. } | FitRule::Seats => (Point3::ORIGIN, None),
+            FitRule::Clearance { pull, .. }
+            | FitRule::OfClass { pull, .. }
+            | FitRule::Press { pull, .. } => (pull, None),
+            FitRule::LineToLine { .. } | FitRule::PressBy { .. } | FitRule::Seats => {
+                (Point3::ORIGIN, None)
+            }
             FitRule::RestsOn(options) => (Point3::ORIGIN, Some(options.down)),
         };
         let first = (sides[0].item().name(), sides[0].row());

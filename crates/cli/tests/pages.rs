@@ -458,10 +458,10 @@ fn start_knows_the_values_of_a_printer() {
     let folder = START.folder();
     for (fits, is_right) in [
         (
-            r#""press": -0.05, "snug": 0.03, "sliding": 0.03, "loose": 0.4"#,
+            r#""press": -0.05, "snug": 0, "sliding": 0, "loose": 0.4"#,
             true,
         ),
-        (r#""snug": 0.029"#, false),
+        (r#""snug": -0.01"#, false),
         (r#""snug": 0.15, "sliding": 0.1"#, false),
     ] {
         let profile =

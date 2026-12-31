@@ -55,7 +55,7 @@ pub const KNOWN: [(&str, &[&str]); 42] = [
 
 /// The calls of the product whose words say the order. The page names three of them and says "a few", so these are read from
 /// the list of the product
-pub const IN_ORDER: [&str; 39] = [
+pub const IN_ORDER: [&str; 40] = [
     "distance_to",
     "join",
     "cut",
@@ -74,6 +74,7 @@ pub const IN_ORDER: [&str; 39] = [
     "box_gap",
     "fit_of",
     "press",
+    "line_to_line",
     "seats",
     "rests_on",
     "tolerance_contributor",

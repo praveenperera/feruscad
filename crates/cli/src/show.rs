@@ -1494,6 +1494,9 @@ pub fn answer_fields(own: &Found) -> Vec<(&'static str, Json)> {
         ),
         ("assumptions", texts(&own.assumptions)),
     ];
+    if let Some(asked) = own.asked {
+        fields.push(("designed", report_value(asked.into())));
+    }
     if let Some(evidence) = &own.evidence {
         fields.push(("play_evidence", report_value(evidence.into())));
     }

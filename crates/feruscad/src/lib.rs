@@ -57,6 +57,7 @@ pub mod feedback;
 mod field;
 mod filament;
 mod finder;
+mod fit;
 mod font;
 mod frame;
 mod free;
@@ -184,6 +185,7 @@ pub use feruscad_units::{
 pub use field::{Blend, Sampling};
 pub use filament::{Color, Filament};
 pub use finder::{CornerFinder, EdgeFinder, FaceFinder, Order, corners, edges, faces};
+pub use fit::{AskedFit, DesignedFit, DesignedGap, GapBasis};
 pub use font::{Font, TextOptions, TextRoom};
 pub use frame::{Bar, FrameOptions};
 pub use free::{

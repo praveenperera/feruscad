@@ -7,12 +7,17 @@ use feruscad_kernel::{
 
 use super::super::{Outcome, about, mm, unclear};
 use super::bodies::Both;
-use super::{Wanted, cannot_compare, slid};
+use super::{Wanted, cannot_compare, no_overlap, slid};
 use crate::checks::file::Filed;
+use crate::checks::relation::Relation;
 use crate::printer::Printer;
 use crate::report::{Answer, Basis, Detail, Limits, Subject, Verdict};
 use crate::require::{FitRule, PartFit, Sides};
 use crate::text::{place_text, plain, point_text, settled, way_text};
+
+/// Parts that are this deep in each other may not slide along each other, in mm. The slide lets a skin of
+/// a little less than 0.02 mm pass as contact, and stops at once in a deeper one
+const SLIDES: f64 = 0.0198;
 
 impl Sides {
     /// The ways in which the gap is measured, besides the place where the parts are closest
@@ -39,7 +44,10 @@ pub(super) fn check(
 ) {
     let mut asked = Vec::new();
     for &fit in fits {
-        let FitRule::Clearance { sides, .. } = fit.rule else {
+        let (FitRule::Clearance { sides, .. }
+        | FitRule::OfClass { sides, .. }
+        | FitRule::LineToLine { sides, .. }) = fit.rule
+        else {
             continue;
         };
         if sides != Sides::Closest {
@@ -67,6 +75,24 @@ struct Asked<'a> {
     pulled: Solid,
     ways: Vec<Direction>,
     wanted: Wanted,
+    /// Why a slide that stops at once would tell nothing of the wall ahead, if so
+    stuck: Option<String>,
+}
+
+/// Why two parts that may be in each other stop each other whatever is ahead, if they do. Parts that only
+/// touch slide along that place, so the floor below a peg never counts as a wall beside it
+fn stuck(a: &Solid, b: &Solid) -> Result<Option<String>, ShapeError> {
+    let shared = match Relation::of(a, b)? {
+        Relation::Apart { .. } | Relation::Touch => return Ok(None),
+        Relation::Share(shared) => shared,
+        Relation::Unknown(e) => return Ok(Some(no_overlap(&e))),
+    };
+    Ok((!shared.is_thinner_than(SLIDES)?).then(|| {
+        format!(
+            "the two may be {} mm deep in each other already, and then a slide stops at once whether a wall is ahead or not. Leave them less deep, such as the first one off the floor that it stands on",
+            plain(SLIDES)
+        )
+    }))
 }
 
 impl<'a> Asked<'a> {
@@ -87,13 +113,20 @@ impl<'a> Asked<'a> {
             Wanted::of(filed, fit, printer).map_err(|fault| fails(fault.reason.clone()))?;
         let wanted = wanted.ok_or_else(|| fails("it asks for no gap".into()))?;
         let unlike = |e| Box::new(cannot_compare(Subject::SideGap, parts, e));
-        let [_, second] = both.solids();
+        let [first, second] = both.solids();
+        let pulled = second.moved(Affine::shift(wanted.pull)).map_err(unlike)?;
+        let stuck = if wanted.may_share() {
+            stuck(first, &pulled).map_err(unlike)?
+        } else {
+            None
+        };
         Ok(Self {
             fit,
-            pulled: second.moved(Affine::shift(wanted.pull)).map_err(unlike)?,
+            pulled,
             ways: sides.ways().map_err(unlike)?,
             both,
             wanted,
+            stuck,
         })
     }
 
@@ -111,6 +144,10 @@ impl<'a> Asked<'a> {
             along: way,
             ratio: 1.0,
         };
+        if let Some(why) = &self.stuck {
+            let text = format!("{towards}{pulled}, nothing is measured, as {why}");
+            return self.within_limits(way, unclear(Subject::SideGap, &parts, text));
+        }
         let [stands, _] = self.both.solids();
         // the proof covers the whole way, as a contact that is missed would make the gap look wider
         let play = match play_of(&self.pulled, &[(first.as_str(), stands)], going) {
@@ -123,10 +160,17 @@ impl<'a> Asked<'a> {
             }
             Err(e) => {
                 let why = match e {
-                    MotionError::Unproven { value, .. } => format!(
-                        "nothing is proven from {} mm on, as it stays too close to {first} for too long. Leave a wider gap between them",
-                        plain(settled(value))
-                    ),
+                    MotionError::Unproven { value, .. } => {
+                        let from = plain(settled(value));
+                        let why = format!(
+                            "nothing is proven from {from} mm on, as it stays too close to {first} for too long"
+                        );
+                        if self.wanted.may_share() {
+                            why
+                        } else {
+                            format!("{why}. Leave a wider gap between them")
+                        }
+                    }
                     _ => "it would leave the reach".into(),
                 };
                 let text = format!("{towards}{pulled}, {why}");
@@ -166,10 +210,13 @@ impl<'a> Asked<'a> {
     }
 
     fn within_limits(&self, way: Direction, answer: Answer) -> Answer {
-        let Wanted { least, most, .. } = self.wanted;
+        let Wanted {
+            least, most, asked, ..
+        } = self.wanted;
         Answer {
             detail: self.detail(way),
             limits: Some(Limits::Between(mm(least), mm(most))),
+            asked: Some(asked),
             ..answer
         }
     }

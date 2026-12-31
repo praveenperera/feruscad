@@ -273,9 +273,12 @@ fn optional<T: Digested>(d: &mut Digester, name: &str, setting: Option<&Setting<
 /// Comes first in the digest of a profile, with the number of the way that values are written into it
 const PROFILE_MARK: &str = "feruscad printer 1";
 
-/// The least gap for a part that goes in by hand, in mm. A check of a clearance allows 0.02 mm of
-/// error, and has to tell the gap from none
+/// The least gap that keeps two parts apart, in mm. A check of a clearance allows 0.02 mm of error,
+/// and has to tell the gap from none
 pub(crate) const LEAST_GAP: f64 = 0.03;
+
+/// The gap of a snug fit on a printer that nobody has measured, in mm
+const DEFAULT_SNUG: f64 = 0.1;
 
 /// What each value may be, in mm
 const BED_RANGE: RangeInclusive<f64> = 20.0..=5000.0;
@@ -293,9 +296,10 @@ const OVERHANG_RANGE: RangeInclusive<f64> = 15.0..=80.0;
 /// The nozzle that most printers come with, in mm
 pub(crate) const USUAL_NOZZLE: f64 = 0.4;
 
-/// Only parts that go together with force may overlap
+/// Only parts that go together with force may overlap. A printer that prints walls a little inside of
+/// where they are drawn can need no gap at all for the others
 fn gap_range(fit: Fit) -> RangeInclusive<f64> {
-    let least = if fit == Fit::Press { -0.5 } else { LEAST_GAP };
+    let least = if fit == Fit::Press { -0.5 } else { 0.0 };
     least..=2.0
 }
 
@@ -321,7 +325,7 @@ impl Printer {
         Self {
             name: None,
             bed: [assumed(256.0); 3],
-            gaps: [0.0, 0.1, 0.2, 0.3].map(assumed),
+            gaps: [0.0, DEFAULT_SNUG, 0.2, 0.3].map(assumed),
             hole: assumed(0.2),
             relief: assumed(0.15),
             layer: assumed(0.2),
@@ -738,12 +742,26 @@ impl Printer {
     ) -> (&'static str, Length, PrinterSource) {
         use crate::PrintEffect;
         let (name, setting) = match effect {
-            PrintEffect::Outline => ("fits_mm.snug", self.gaps[Fit::Snug as usize]),
+            PrintEffect::Outline => self.wall_spread(),
             PrintEffect::Layers => ("first_layer.height_mm", self.layer),
             PrintEffect::Hole => ("hole_allowance_mm", self.hole),
             PrintEffect::FirstLayer => ("first_layer.relief_mm", self.relief),
         };
         (name, setting.value, setting.source)
+    }
+
+    /// The tightest class whose gap says how far walls can be off. One without a gap holds by how walls
+    /// come out on average, and says nothing about how much they vary
+    fn wall_spread(&self) -> (&'static str, Setting) {
+        [
+            ("fits_mm.snug", Fit::Snug),
+            ("fits_mm.sliding", Fit::Sliding),
+            ("fits_mm.loose", Fit::Loose),
+        ]
+        .into_iter()
+        .map(|(name, fit)| (name, self.gaps[fit as usize]))
+        .find(|(_, gap)| gap.value.in_mm() >= LEAST_GAP)
+        .unwrap_or(("fits_mm.snug", assumed(DEFAULT_SNUG)))
     }
 
     /// Every setting in profile order, including defaults for omitted fields. Blocked areas come

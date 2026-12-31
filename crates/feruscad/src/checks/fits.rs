@@ -14,11 +14,12 @@ use super::file::Filed;
 use super::relation::Relation;
 use super::{Outcome, box_gap, inside, mm, unclear};
 use crate::fault::Result;
+use crate::fit::AskedFit;
 use crate::item::PartItem;
 use crate::name::Name;
 use crate::printer::{Fit, Gap, Printer};
 use crate::report::{Answer, Basis, Limits, Subject, Verdict};
-use crate::require::{FitRule, FitSide, PartFit, SLIDE_ERROR};
+use crate::require::{FitRule, FitSide, Meets, PartFit, SLIDE_ERROR};
 use crate::text::{plain, point_text, tidy};
 
 /// A gap that the design asked for, for a printer
@@ -30,11 +31,9 @@ pub(super) struct Wanted {
     /// The least and the most that may be measured, in mm
     least: f64,
     most: f64,
-    /// Whether the parts may be in each other, down to the least gap
-    is_press: bool,
-    /// Whether they are in each other by no more than what a measure may be off, as one has the size of
-    /// its seat
-    is_seat: bool,
+    /// What the two may do there. All but those that stay apart may be in each other, down to the least gap
+    meets: Meets,
+    asked: AskedFit,
     /// The class of the fit, unless the design asked for a number
     class: Option<Fit>,
     /// How much wider the class is for the filaments of both parts, in mm
@@ -51,51 +50,37 @@ impl Wanted {
         printer: &Printer,
     ) -> Result<Option<Self>> {
         let bias = fit.bias(printer, filed.iter().map(|f| f.piece));
-        let limits = fit.limits(printer, bias)?;
-        Ok(match (fit.rule, limits) {
-            (FitRule::Clearance { gap, pull, .. }, Some(limits)) => Some(Self {
-                gap: limits.gap,
-                allowance: limits.allowance,
-                least: limits.least(),
-                most: limits.most(),
-                is_press: false,
-                is_seat: false,
-                class: match gap {
-                    Gap::Fit(fit) => Some(fit),
-                    Gap::Exact(_) => None,
-                },
-                bias: bias.in_mm(),
-                pull: pull.into(),
-            }),
-            (FitRule::Press { pull, .. }, Some(limits)) => Some(Self {
-                class: Some(Fit::Press),
-                bias: bias.in_mm(),
-                pull: pull.into(),
-                ..Self::overlap(limits)
-            }),
-            (FitRule::PressBy { .. }, Some(limits)) => Some(Self::overlap(limits)),
-            (FitRule::Seats, Some(limits)) => Some(Self {
-                is_seat: true,
-                ..Self::overlap(limits)
-            }),
-            (
-                FitRule::Clearance { .. }
-                | FitRule::Press { .. }
-                | FitRule::PressBy { .. }
-                | FitRule::RestsOn(_)
-                | FitRule::Seats,
-                _,
-            ) => None,
-        })
+        let class = match fit.rule {
+            FitRule::Clearance {
+                gap: Gap::Fit(class),
+                ..
+            }
+            | FitRule::OfClass { class, .. } => Some(class),
+            FitRule::Press { .. } => Some(Fit::Press),
+            FitRule::Clearance {
+                gap: Gap::Exact(_), ..
+            }
+            | FitRule::LineToLine { .. }
+            | FitRule::PressBy { .. }
+            | FitRule::RestsOn(_)
+            | FitRule::Seats => None,
+        };
+        Ok(fit.resolved(printer, bias)?.map(|own| Self {
+            class,
+            bias: bias.in_mm(),
+            ..Self::from(own)
+        }))
     }
 
     /// The wanted gap and where it comes from
     fn told(&self) -> String {
-        if self.is_seat {
+        if self.meets == Meets::Seated {
             return "wanted a part in a seat of its size, so that the two touch".into();
         }
         let gap = self.gap - self.allowance;
-        let size = if gap < 0.0 {
+        let size = if self.meets == Meets::LineToLine && tidy(gap) == 0.0 {
+            "walls that meet line to line where the two are closest, with 0 mm between them".into()
+        } else if gap < 0.0 {
             format!("an overlap of {} mm", plain(-gap))
         } else {
             format!("{} mm", plain(gap))
@@ -137,6 +122,7 @@ impl Wanted {
         Answer {
             measured: Some(mm(gap)),
             limits: Some(Limits::Between(mm(self.least), mm(self.most))),
+            asked: Some(self.asked),
             ..outcome.answer(
                 Basis::Bounded,
                 Subject::Clearance,
@@ -151,6 +137,7 @@ impl Wanted {
         Answer {
             place: place.map(Into::into),
             limits: Some(Limits::Between(mm(self.least), mm(self.most))),
+            asked: Some(self.asked),
             ..unclear(
                 Subject::Clearance,
                 &parts,
@@ -178,7 +165,7 @@ impl Wanted {
         other: &Solid,
         relation: &Relation,
     ) -> std::result::Result<Answer, ShapeError> {
-        if self.is_press {
+        if self.may_share() {
             return self.judge_press(parts, a, other, &self.sunk(relation)?);
         }
         match relation {
@@ -208,7 +195,7 @@ impl Wanted {
             return Ok(self.answer(Outcome::Passed, parts, gap, ""));
         }
         // parts that should press and only touch are as wrong as those with a gap
-        if gap > 0.0 || self.is_press {
+        if gap > 0.0 || self.may_share() {
             // two parts can be closer in another place than the one that was meant
             let at = a.closest_points(other)?.first;
             let text = format!(". The parts are closest at {}", point_text(at));
@@ -217,7 +204,7 @@ impl Wanted {
                 ..self.answer(Outcome::Failed, parts, gap, &text)
             });
         }
-        let hint = ". They touch. If they should rest on each other, `pulled` measures the gap after a move, and `rests_on` asks whether they do";
+        let hint = ". They touch. If they should rest on each other, `pulled` measures the gap after a move, and `rests_on` asks whether they do. `line_to_line` is for walls that should meet";
         Ok(self.answer(Outcome::Failed, parts, gap, hint))
     }
 }
@@ -240,7 +227,6 @@ pub(super) fn check<'a>(
 ) -> Vec<MayOverlap> {
     let pressed: Vec<Press<'_>> = fits
         .clone()
-        .filter(|f| f.is_press() || f.rule == FitRule::Seats)
         .filter_map(|fit| {
             let wanted = Wanted::of(filed, fit, printer).ok()??;
             Some(Press { fit, wanted })
@@ -283,11 +269,15 @@ pub(super) fn check<'a>(
         let found = match Wanted::of(filed, fit, printer) {
             Ok(Some(wanted)) => {
                 let items = fit.sides().map(FitSide::item);
+                // the depth of whole parts says nothing about one body of them
+                let is_whole = fit.sides().iter().all(|side| side.inside().is_none());
                 let measured = sunk.iter().find(|(pair, limits, _)| {
                     same_pair(*pair, items) && *limits == wanted.depth_limits()
                 });
                 match measured {
-                    Some((_, _, depth)) if wanted.is_press && wanted.pull == ORIGIN => {
+                    Some((_, _, depth))
+                        if is_whole && wanted.may_share() && wanted.pull == ORIGIN =>
+                    {
                         wanted.judge_press(parts, a, b, depth)
                     }
                     _ => wanted.measure(parts, a, b),
@@ -316,7 +306,7 @@ fn cannot_compare(subject: Subject, parts: [&Name; 2], e: ShapeError) -> Answer 
     unclear(subject, &parts, text)
 }
 
-/// A press fit of a design
+/// A fit of a design whose parts may be in each other
 struct Press<'f> {
     fit: &'f PartFit,
     wanted: Wanted,
@@ -371,10 +361,17 @@ fn check_overlaps<'f>(
     answers.extend(faults);
     if is_good && filed.len() > 1 {
         let parts: Vec<&Name> = filed.iter().map(|f| &f.piece.name).collect();
-        let text = if pressed.iter().any(|p| p.wanted.is_seat) {
-            "no two parts share material in the finished object, except for pressed ones and what facets take up in a seat"
-        } else {
-            "no two parts share material in the finished object, except for pressed ones"
+        let has = |meets| pressed.iter().any(|p| p.wanted.meets == meets);
+        let text = match (has(Meets::Seated), has(Meets::LineToLine)) {
+            (_, true) => {
+                "no two parts share material in the finished object, except for pressed ones and what facets take up where walls meet"
+            }
+            (true, false) => {
+                "no two parts share material in the finished object, except for pressed ones and what facets take up in a seat"
+            }
+            (false, false) => {
+                "no two parts share material in the finished object, except for pressed ones"
+            }
         };
         answers.push(Answer {
             measured: Some(Volume::ZERO.into()),

@@ -77,8 +77,8 @@ fn a_broken_profile_is_refused_with_the_place_of_the_fault() {
             "the gap for sliding, 0.2 mm, is smaller than for snug, 0.25 mm. Give all four fits",
         ),
         (
-            r#""fits_mm": {"snug": 0}"#,
-            r#""fits_mm.snug" is 0, outside its range from 0.03 to 2 mm"#,
+            r#""fits_mm": {"snug": -0.01}"#,
+            r#""fits_mm.snug" is -0.01, outside its range from 0 to 2 mm"#,
         ),
         (
             r#""hole_allowance_mm": "0.2""#,
@@ -146,9 +146,9 @@ fn every_value_has_its_limits_and_takes_them() {
         ("bed_mm.depth", ["20", "5000"], ["19.9", "5000.1"]),
         ("bed_mm.height", ["20", "5000"], ["19.9", "5000.1"]),
         ("fits_mm.press", ["-0.5", "0.1"], ["-0.51", "2.1"]),
-        ("fits_mm.snug", ["0.03", "0.2"], ["0.029", "2.1"]),
-        ("fits_mm.sliding", ["0.1", "0.3"], ["0.029", "2.1"]),
-        ("fits_mm.loose", ["0.2", "2"], ["0.029", "2.01"]),
+        ("fits_mm.snug", ["0", "0.2"], ["-0.01", "2.1"]),
+        ("fits_mm.sliding", ["0.1", "0.3"], ["-0.01", "2.1"]),
+        ("fits_mm.loose", ["0.2", "2"], ["-0.01", "2.01"]),
         ("hole_allowance_mm", ["-1", "2"], ["-1.01", "2.01"]),
         ("first_layer.relief_mm", ["0", "1"], ["-0.01", "1.01"]),
         ("first_layer.height_mm", ["0.05", "1"], ["0.049", "1.01"]),

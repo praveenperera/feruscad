@@ -106,7 +106,7 @@ keeps it when it is moved or scaled. Where the bound is unknown, as after a stre
 
 | Effect | From the profile | What it does |
 | --- | --- | --- |
-| `.Outline` | half of `fits_mm.snug` | A wall is displaced by up to that amount, in the plane of the bed |
+| `.Outline` | half of `fits_mm.snug`, or of the next looser class if that is below 0.03 mm | A wall is displaced by up to that amount, in the plane of the bed |
 | `.Layers` | half of `first_layer.height_mm` | A height deviates by up to that amount, along the print direction |
 | `.Hole` | `hole_allowance_mm` | A hole prints narrower by up to that amount |
 | `.FirstLayer` | `first_layer.relief_mm` | The first layer is up to that much wider on each side, and the layers above are unaffected |

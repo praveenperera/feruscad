@@ -101,7 +101,7 @@ pub(super) fn register(all: &mut Registry) {
     );
     all.function(
         "clearance",
-        "a gap between two parts: a class, or a length above 0.02mm, as parts that touch would pass below. `pulled` moves the second part before the gap is measured. It is measured where the two are closest, and with `along: X` also on the way that the second part has to the left and right, or with `around: Z` on the four ways to the sides",
+        "a gap between two parts: a class, or a length above 0.02mm, as parts that touch would pass below. Walls drawn in the same place meet `line_to_line`. `pulled` moves the second part before the gap is measured. It is measured where the two are closest, and with `along: X` also on the way that the second part has to the left and right, or with `around: Z` on the four ways to the sides",
         [
             "first",
             "second",
@@ -130,7 +130,7 @@ pub(super) fn register(all: &mut Registry) {
     .in_order();
     all.function(
         "fit_of",
-        "what a class of fit asks for, for a class that is an input: `press` for `.Press`, and a clearance with the second part `pulled` before the gap is measured for any other",
+        "what a class of fit asks for, for a class that is an input: `press` for `.Press`, and a clearance with the second part `pulled` before the gap is measured for any other. On a printer that needs no gap for the class, the two meet `line_to_line` instead, and nothing is pulled. `feruscad fit query` says which gap gave a fit at one size",
         ["first", "second", "class", "!pulled"],
         |first: Item, second: Item, class: Fit, pulled: Point3| {
             let sort = match class {
@@ -161,8 +161,36 @@ pub(super) fn register(all: &mut Registry) {
     )
     .in_order();
     all.function(
+        "line_to_line",
+        "walls that meet line to line: two parts drawn with the same size, with 0 mm between them, for a printer that needs no gap. Both may print. They stay where the design puts them, and may be `within` 0.02mm apart or that deep in each other. It is measured where the two are closest, so a part that stands on the floor of its slot passes with any gap to the sides. Ask for the sides with `along: X`, or `around: Z` for four ways. It says nothing about how tight the parts feel. Print a `feruscad fit coupon`, log it with `feruscad fit record`, and `feruscad fit query` tells",
+        [
+            "first",
+            "second",
+            "!within",
+            "round_hole",
+            "!along",
+            "!around",
+        ],
+        |first: Side,
+         second: Side,
+         within: Option<Length>,
+         round_hole: Option<bool>,
+         along: Option<Direction>,
+         around: Option<Direction>| {
+            let fit = PartFit::line_to_line(&first.side, &second.side)?;
+            let fit = measured(fit, within, round_hole)?;
+            let fit = fit.on_sides(sides(along, around)?)?;
+            Ok(About::new(
+                fit,
+                Sort::LineToLine,
+                [&first.part, &second.part],
+            ))
+        },
+    )
+    .in_order();
+    all.function(
         "seats",
-        "two parts whose faces meet, where at least one is a `reference`, such as a motor on the face that it is screwed to. They may be 0.02mm apart or that deep in each other, and nothing more passes",
+        "two parts whose faces meet, where at least one is a `reference`, such as a motor on the face that it is screwed to. They may be 0.02mm apart or that deep in each other, and nothing more passes. Two parts that print meet `line_to_line`",
         ["first", "second"],
         |first: Item, second: Item| {
             let fit = PartFit::seats(&first.item, &second.item)?;

@@ -73,7 +73,7 @@ impl PlannedPrinter {
             || !(0.05..=1.).contains(&layer_height)
             || !(-1.0..=2.).contains(&hole_compensation)
             || !(-0.5..=2.).contains(&press)
-            || !(0.03..=2.).contains(&snug)
+            || !(0. ..=2.).contains(&snug)
             || !(press <= snug && snug <= sliding && sliding <= loose && loose <= 2.)
             || bed_room.is_some_and(|room| !(1.0..=10_000.).contains(&room))
         {

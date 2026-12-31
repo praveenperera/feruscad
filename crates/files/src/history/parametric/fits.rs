@@ -44,6 +44,16 @@ fn slid(travel: f64) -> f64 {
     tidy((travel / SLIDE_ERROR).round() * SLIDE_ERROR)
 }
 
+/// How far a gap may be off in mm, which is more than nothing
+pub(super) fn positive_error(within: f64) -> Result<f64, String> {
+    if within > 0.0 {
+        return Ok(within);
+    }
+    Err(format!(
+        "how far the gap may be off has to be more than 0 mm, and it is {within} mm"
+    ))
+}
+
 fn told(p: V3) -> String {
     format!("({}, {}, {}) mm", tidy(p.x), tidy(p.y), tidy(p.z))
 }
@@ -224,17 +234,23 @@ impl Rebuilt {
         pulled: Option<&[Formula; 3]>,
         calibrated: bool,
     ) -> Result<(), String> {
-        let (gap, within) = (self.length(gap)?, self.length(within)?);
-        if within <= 0.0 {
-            return Err(format!(
-                "how far the gap may be off has to be more than 0 mm, and it is {within} mm"
-            ));
-        }
+        let is_press = calibrated && self.model().is_press_gap(gap);
+        let (gap, within) = (self.length(gap)?, positive_error(self.length(within)?)?);
         let (least, most) = (tidy(gap - within), tidy(gap + within));
         if least <= 0.0 && !calibrated {
             return Err(format!(
                 "the gap of {gap} mm may be off by {within} mm, so parts that touch would pass"
             ));
+        }
+        // a printer that needs no gap for a class has walls that meet or press, which stay in their place
+        if least <= 0.0 && !is_press {
+            let between = [first.clone(), second.clone()];
+            return match self.walls_off(&between, gap, within)? {
+                None => Ok(()),
+                Some(is) => Err(format!(
+                    "{first} and {second} are {is}, expected a gap of {least} to {most} mm"
+                )),
+            };
         }
         let (a, b) = (self.whole(first)?.solid, self.whole(second)?.solid);
         let b = match pulled {

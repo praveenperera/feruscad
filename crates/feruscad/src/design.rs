@@ -111,7 +111,7 @@ impl Design {
                 .flat_map(Part::bodies)
                 .collect();
             let filaments = bodies.iter().map(Body::filament);
-            fit.limits(printer, printer.bias_for(filaments))?;
+            fit.resolved(printer, printer.bias_for(filaments))?;
         }
         for part in &parts {
             if let Stock::Printed(own) = part.stock() {

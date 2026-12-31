@@ -37,6 +37,7 @@ pub enum Sort {
     Press,
     RestsOn,
     Seats,
+    LineToLine,
     SlideClearance,
     TurnClearance,
     VolumeAtMost,

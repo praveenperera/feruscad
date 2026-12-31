@@ -192,6 +192,16 @@ fn starter_follows_calibration_and_selection_keeps_cross_part_loss() {
         ),
         [true]
     );
+    // walls that need no gap meet, and stay in their place
+    let mut profile = starter.printer().unwrap();
+    profile.snug = 0.;
+    profile.sliding = 0.;
+    let changed = starter.with_printer(profile).unwrap();
+    let without_gap = Printer::unmeasured()
+        .with_gap(Fit::Snug, mm(0.))
+        .and_then(|own| own.with_gap(Fit::Sliding, mm(0.)))
+        .unwrap();
+    assert_eq!(compare(&source, &changed, &[], without_gap), [true]);
     // A measured press fit has negative clearance and is checked in place.
     let mut profile = starter.printer().unwrap();
     profile.press = -0.1;

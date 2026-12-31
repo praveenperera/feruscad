@@ -4,6 +4,8 @@ use std::borrow::Cow;
 
 use serde::{Serialize, Serializer};
 
+use crate::fit::AskedFit;
+
 /// A nested report value with field order and exact counts preserved
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -35,6 +37,16 @@ fn object<S: Serializer>(
 impl<'a> ReportValue<'a> {
     pub(crate) fn text_or_null(text: Option<impl Into<Cow<'a, str>>>) -> Self {
         text.map_or(Self::Null, |s| Self::Text(s.into()))
+    }
+}
+
+impl From<AskedFit> for ReportValue<'_> {
+    fn from(own: AskedFit) -> Self {
+        Self::Object(vec![
+            ("relation", own.designed().as_str().into()),
+            ("per_side_mm", Self::Number(own.gap().per_side_mm())),
+            ("total_mm", Self::Number(own.gap().total_mm())),
+        ])
     }
 }
 

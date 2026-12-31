@@ -13,6 +13,7 @@ use feruscad_units::Quantity;
 use crate::answers::Answers;
 use crate::digest::Digest;
 use crate::displacement::PlayEvidence;
+use crate::fit::AskedFit;
 use crate::name::Name;
 use crate::place::{Axis, Direction};
 use crate::point::Point3;
@@ -612,6 +613,9 @@ pub struct Answer {
     pub measured: Option<Quantity>,
     /// What it has to be
     pub limits: Option<Limits>,
+    /// How the walls of a fit have to be drawn, with the gap on one side and in total. None for every
+    /// other subject, and for parts that rest on each other
+    pub asked: Option<AskedFit>,
     /// A place that shows it
     pub place: Option<Point3>,
     /// What it means and what may help, for a person to read
@@ -636,6 +640,7 @@ impl Answer {
             is_warning: false,
             measured: None,
             limits: None,
+            asked: None,
             place: None,
             text,
             assumptions: Vec::new(),
@@ -704,7 +709,11 @@ impl fmt::Display for Answer {
         if let Some(limits) = self.limits {
             write!(f, " ({limits})")?;
         }
-        write!(f, " {} [evidence: {}]", self.text, self.evidence().as_str())
+        write!(f, " {}", self.text)?;
+        if let Some(asked) = self.asked {
+            write!(f, " [designed: {asked}]")?;
+        }
+        write!(f, " [evidence: {}]", self.evidence().as_str())
     }
 }
 

@@ -261,7 +261,8 @@ impl ManufacturingTolerance {
     /// What the values of a printer say about an effect
     ///
     /// - `Outline`: half of `fits_mm.snug` either way. Two walls this far apart still hold by
-    ///   friction, so together they can take up that gap
+    ///   friction, so together they can take up that gap. Where that is below 0.03 mm, the next looser class
+    ///   with more takes its place, as no gap on average is not the same as no variation
     /// - `Layers`: half of `first_layer.height_mm` either way, as a slicer rounds to a whole layer
     /// - `Hole`: up to `hole_allowance_mm` smaller, on the diameter
     /// - `FirstLayer`: up to `first_layer.relief_mm` wider on each side

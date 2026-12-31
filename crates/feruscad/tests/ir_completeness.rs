@@ -451,6 +451,8 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         "enum FitRule",
         "
         Clearance { gap: Gap, within: Clearance, pull: Point3, in_round_hole: bool, sides: Sides },
+        OfClass { class: Fit, within: Clearance, pull: Point3, in_round_hole: bool, sides: Sides },
+        LineToLine { within: Clearance, in_round_hole: bool, sides: Sides },
         Press { in_round_hole: bool, pull: Point3 },
         PressBy { overlap: Positive<Length>, within: Clearance, in_round_hole: bool },
         RestsOn(RestOptions), Seats",

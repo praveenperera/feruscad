@@ -34,6 +34,12 @@ impl Shared {
         self.0.bounds()
     }
 
+    /// Whether it is proven that no ball of this width fits into it, corners included
+    pub(super) fn is_thinner_than(&self, wide: f64) -> Result<bool, ShapeError> {
+        let found = self.0.ball_over(wide / 2.0, PressedCorners::Count)?;
+        Ok(matches!(found, BallOver::Nowhere { .. }))
+    }
+
     /// How deep the two parts reach into each other there, against the least and the most that they
     /// should
     ///

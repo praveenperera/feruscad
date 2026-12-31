@@ -374,7 +374,7 @@ impl Node {
     fn pressed(&self) -> Pressed {
         match self.call() {
             "press" | "thread_fit" => Pressed::Yes,
-            "seats" | "rests_on" => Pressed::No,
+            "seats" | "rests_on" | "line_to_line" => Pressed::No,
             "fit_of" | "clearance" => match self.arg(2) {
                 Some(class) if class.call() == "Press" => Pressed::Yes,
                 Some(class)
@@ -842,6 +842,20 @@ impl Lower<'_> {
                 AssemblyCheck::Held {
                     between,
                     fit: HeldFit::Seat,
+                }
+            }
+            // in a round hole and on the sides the SDK measures another way
+            "line_to_line"
+                if item.arg(3).is_none_or(|own| own.truth() == Some(false)) && !item.extra(4) =>
+            {
+                AssemblyCheck::Held {
+                    between: [target(0)?, target(1)?],
+                    fit: HeldFit::LineToLine {
+                        within: match item.arg(2) {
+                            Some(own) => own.length()?,
+                            None => Formula::mm(GAP_WITHIN),
+                        },
+                    },
                 }
             }
             // without an overlap the printer decides, and in a round hole the SDK measures another way

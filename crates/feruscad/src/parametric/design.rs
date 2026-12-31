@@ -5,9 +5,9 @@ mod procedure;
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
-    Outcome, ParametricModel, PlannedDirection, PlannedMate, PlannedPart, PlannedRequirement,
-    PlannedTransform, Purpose, Transfer,
+    AssemblyCheck, Check, Formula, HeldFit, IntentKind, ItemId, Key, Limit, Measurement,
+    ModelParts, Occurrence, Origin, Outcome, ParametricModel, PlannedDirection,
+    PlannedMate, PlannedPart, PlannedRequirement, PlannedTransform, Purpose, Transfer,
 };
 use feruscad_kernel::Placement;
 
@@ -591,11 +591,22 @@ impl Draft {
                 FitRule::Clearance {
                     gap: Gap::Fit(class),
                     ..
-                },
+                }
+                | FitRule::OfClass { class, .. },
             ) => Some(self.sizes.printer_gap(class)?),
             _ => None,
         };
         let check = self.fit_check(fit, parts, calibrated.as_ref());
+        if let (Some(key), Ok(_), FitRule::Clearance { .. }) = (&calibrated, &check, fit.rule) {
+            // a calibrated fit meets line to line on a printer that needs no gap, and a clearance never does
+            let room = Check::Formula {
+                left: Formula::of(key) - Formula::mm(GAP_WITHIN),
+                limit: Limit::GreaterOrEqual,
+                right: Formula::mm(LEAST_ROOM),
+            };
+            let reason = format!("{reason} tells the gap from contact");
+            self.requires(&about, "_clearance_room", reason, room);
+        }
         if let (
             Some(key),
             Ok(Check::Clearance {
@@ -641,21 +652,42 @@ impl Draft {
                 in_round_hole: true,
                 ..
             }
+            | FitRule::OfClass {
+                in_round_hole: true,
+                ..
+            }
+            | FitRule::LineToLine {
+                in_round_hole: true,
+                ..
+            }
             | FitRule::Press {
                 in_round_hole: true,
                 ..
             } => return Err("in_round_hole needs the printer's hole allowance"),
+            FitRule::Clearance { sides, .. }
+            | FitRule::OfClass { sides, .. }
+            | FitRule::LineToLine { sides, .. }
+                if sides != Sides::Closest =>
+            {
+                return Err("on_sides requires directional measurements");
+            }
             FitRule::Clearance {
-                gap,
+                gap, within, pull, ..
+            } => (gap, tolerance(within.gap()), pull),
+            FitRule::OfClass {
+                class,
                 within,
                 pull,
-                sides,
                 ..
-            } => {
-                if sides != Sides::Closest {
-                    return Err("on_sides requires directional measurements");
+            } => (Gap::Fit(class), tolerance(within.gap()), pull),
+            FitRule::LineToLine { within, .. } => {
+                return Ok(AssemblyCheck::Held {
+                    between: [first, second],
+                    fit: HeldFit::LineToLine {
+                        within: tolerance(within.gap()),
+                    },
                 }
-                (gap, tolerance(within.gap()), pull)
+                .into());
             }
             FitRule::Press { pull, .. } => {
                 (Gap::Fit(crate::Fit::Press), Formula::mm(GAP_WITHIN), pull)
@@ -794,6 +826,9 @@ impl Draft {
         Ok(ParametricCapture::from_model(model))
     }
 }
+
+/// The least that a clearance has to be larger than its allowed error, as the SDK rounds it, in mm
+const LEAST_ROOM: f64 = 0.5e-6;
 
 type PlacedCheck = std::result::Result<Check, &'static str>;
 

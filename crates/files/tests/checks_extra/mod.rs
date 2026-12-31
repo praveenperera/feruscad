@@ -228,6 +228,14 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
             [("lift", 10.5), ("tall", 6.)],
         ),
         (
+            "met",
+            AssemblyCheck::Held {
+                between: pair("cover", "post"),
+                fit: HeldFit::LineToLine { within: mm(0.02) },
+            },
+            [("seam", 0.05), ("seam", 0.01)],
+        ),
+        (
             "pressed",
             AssemblyCheck::Held {
                 between: pair("plug", "lid"),
@@ -364,6 +372,7 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
 pub fn parts() -> ModelParts {
     let sizes = [
         ("lift", 10.),
+        ("seam", 0.),
         ("tall", 5.),
         ("overlap", 0.2),
         ("plug_height", 3.),
@@ -396,7 +405,7 @@ pub fn parts() -> ModelParts {
             slab("roof", 0., None, mm(2.), mm(30.)),
             slab("ledge", 0., None, mm(2.), mm(32.19)),
             slab("post", 40., Some(of("bore")), mm(20.), mm(0.)),
-            slab("cover", 40., Some(mm(1.7)), mm(4.), mm(20.)),
+            slab("cover", 40., Some(mm(1.7)), mm(4.), mm(20.) + of("seam")),
         ],
         occurrences: Vec::new(),
         mates: Vec::new(),

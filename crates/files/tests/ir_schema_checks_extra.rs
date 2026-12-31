@@ -108,12 +108,13 @@ fn an_edit_affects_all_checks_that_depend_on_it() {
     let placed_lid = [
         "seated", "pressed", "stopped", "roomy", "locked", "free", "glued", "swept",
     ];
-    let expected: [(&str, &[&str]); 13] = [
+    let expected: [(&str, &[&str]); 14] = [
         ("lift", &placed_lid),
         ("overlap", &["pressed", "glued", "swept"]),
         ("plug_height", &["pressed", "glued", "swept"]),
         ("room", &["swept"]),
-        ("bore", &["screwed", "spaced"]),
+        ("seam", &["met", "screwed"]),
+        ("bore", &["met", "screwed", "spaced"]),
         ("wall", &["screwed", "spaced"]),
         ("sink", &["whole"]),
         ("backlash", &["toothed", "paired", "running"]),

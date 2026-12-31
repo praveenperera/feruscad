@@ -5,7 +5,7 @@ use feruscad_kernel::{
 };
 use feruscad_units::Dimension;
 
-use super::super::fits::{GAP_WITHIN, TOUCH, tidy};
+use super::super::fits::{GAP_WITHIN, TOUCH, positive_error, tidy};
 use super::super::{
     Check, Formula, Key, ParametricModel, PlannedRequirement, Rebuilt, RebuiltPart, Travel,
 };
@@ -31,10 +31,6 @@ impl ParametricModel {
     /// that is selected now counts
     pub(in super::super) fn is_pressed(&self, a: &Key, b: &Key) -> bool {
         let p = self.parameters();
-        let is_press = |gap: &Key| match p.choice_rule(gap) {
-            Some((choice, _)) => p.selected(choice) == Some("Press"),
-            None => p.printer_rule(gap).and_then(|own| own.fit()) == Some("press"),
-        };
         let mut all = self.requirements();
         all.any(|(own, _)| match &own.check {
             Check::Clearance {
@@ -44,9 +40,18 @@ impl ParametricModel {
             } => {
                 p.is_fit_of(&own.name)
                     && ([a, b] == [c, d] || [a, b] == [d, c])
-                    && gap.parameters().iter().any(is_press)
+                    && self.is_press_gap(gap)
             }
             _ => false,
+        })
+    }
+
+    /// Whether a calibrated gap is the one of the press fits
+    pub(in super::super) fn is_press_gap(&self, gap: &Formula) -> bool {
+        let p = self.parameters();
+        gap.parameters().iter().any(|gap| match p.choice_rule(gap) {
+            Some((choice, _)) => p.selected(choice) == Some("Press"),
+            None => p.printer_rule(gap).and_then(|own| own.fit()) == Some("press"),
         })
     }
 
@@ -169,21 +174,12 @@ impl Rebuilt {
                 (-overlap, within)
             }
             HeldFit::Seat => (0., GAP_WITHIN),
+            HeldFit::LineToLine { within } => (0., positive_error(self.length(within)?)?),
+        };
+        let Some(is) = self.walls_off(between, gap, within)? else {
+            return Ok(());
         };
         let (least, most) = (tidy(gap - within), tidy(gap + within));
-        let (a, b) = (self.whole(first)?.solid, self.whole(second)?.solid);
-        let found = match Relation::of(&a, &b)? {
-            Relation::Apart(gap) => gap,
-            Relation::Share(shared) => tidy(-depth(&shared, tidy(-most), tidy(-least))?),
-        };
-        if (least..=most).contains(&found) {
-            return Ok(());
-        }
-        let is = if found < 0. {
-            format!("{} mm deep in each other", -found)
-        } else {
-            format!("{found} mm apart")
-        };
         Err(match fit {
             HeldFit::Press { .. } => format!(
                 "{first} and {second} are {is}, expected an overlap of {} to {} mm",
@@ -193,6 +189,32 @@ impl Rebuilt {
             HeldFit::Seat => {
                 format!("{first} and {second} are {is}, expected a part in a seat of its size")
             }
+            HeldFit::LineToLine { .. } => format!(
+                "{first} and {second} are {is}, expected walls that meet line to line within {within} mm"
+            ),
+        })
+    }
+
+    /// How two parts sit whose walls should be `gap` mm apart or, below zero, that deep in each other. None
+    /// if they are, and an error where nobody can tell
+    pub(in super::super) fn walls_off(
+        &self,
+        [first, second]: &[Key; 2],
+        gap: f64,
+        within: f64,
+    ) -> Result<Option<String>, String> {
+        let (least, most) = (tidy(gap - within), tidy(gap + within));
+        let (a, b) = (self.whole(first)?.solid, self.whole(second)?.solid);
+        let found = match Relation::of(&a, &b)? {
+            Relation::Apart(gap) => gap,
+            Relation::Share(shared) => tidy(-depth(&shared, tidy(-most), tidy(-least))?),
+        };
+        Ok(if (least..=most).contains(&found) {
+            None
+        } else if found < 0. {
+            Some(format!("{} mm deep in each other", -found))
+        } else {
+            Some(format!("{found} mm apart"))
         })
     }
 

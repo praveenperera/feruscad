@@ -84,7 +84,7 @@ impl Gap {
 
 fn clearance(length: Length) -> Result<Clearance> {
     Clearance::new(length).map_err(|error| {
-        Fault::from(error).about("clearance").hint("write a gap above 0.02mm, or a class such as `.Sliding`. Use `rests_on` for parts that touch, `press` for a tight fit, and `fit_of` where the class is an input")
+        Fault::from(error).about("clearance").hint("write a gap above 0.02mm, or a class such as `.Sliding`. Use `line_to_line` for walls drawn in the same place, `rests_on` for a part that lies on another, `press` for a tight fit, and `fit_of` where the class is an input")
     })
 }
 

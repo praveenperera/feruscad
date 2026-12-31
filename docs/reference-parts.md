@@ -70,14 +70,15 @@ so `parts.json` lists the allowed overlaps:
 "overlaps": [{ "parts": ["bracket", "motor"], "at_most_mm": 0.02 }]
 ```
 
-- Only a `seats` or a `press` between two parts adds a pair there. Any other two parts that share material fail in the files too
-- `at_most_mm` is the limit of the fit: 0.02 for a seat, and the overlap plus its `within` for a press. Where walls meet in a corner, two parts
+- Only a `seats`, a `line_to_line` or a `press` between two parts adds a pair there. Any other two parts that share material fail in the files too
+- `at_most_mm` is the limit of the fit: 0.02 for a seat, the `within` of a `line_to_line`, and the overlap plus its `within` for a press. Where walls meet in a corner, two parts
   overlap more deeply than at the walls, and the value is the depth that the fit check has proven for the corner
 - A pair with a deeper overlap in the files fails, and so does a list that names an unknown part, repeats a pair or omits a depth
 - A design without such a fit has no `overlaps` in its `parts.json`
 
-`seats` requires at least one reference. Two printed parts of the same size do not fit together, so use a `clearance` or a `press` to state
-the intended fit.
+`seats` requires at least one reference. Two printed parts that are drawn with the same size meet
+[`line_to_line`](feedback.md#line-to-line-fits-with-no-gap). Whether they go together depends on the printer, so try a
+[coupon](feedback.md#print-a-fit-coupon) first, or use a `clearance` or a `press`.
 
 | Relationship between the two parts | Use |
 | --- | --- |
@@ -86,6 +87,7 @@ the intended fit.
 | They have a gap | `bracket.clearance(motor, gap: .Sliding)?` |
 | They have a gap next to a seat | the same with `pulled: Z * 2mm`, which lifts the motor off first |
 | They are pressed together with force | `ring.press(bearing)?` |
+| Both print, and have the same size there | `block.line_to_line(tab)?` |
 
 ## From Rust
 

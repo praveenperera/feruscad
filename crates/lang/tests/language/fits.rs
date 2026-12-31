@@ -102,6 +102,44 @@ const HINGE: &str = "fn build() -> Result<Design> {
 }";
 
 #[test]
+fn walls_that_meet_line_to_line_are_measured_where_a_call_asks() {
+    let seated = BOX.replace("35.6mm", "36mm").replace("25.6mm", "26mm");
+    let good = |own: &[(String, bool, Option<f64>)]| -> Vec<bool> {
+        own.iter().map(|(_, is_good, _)| *is_good).collect()
+    };
+    let ask = "cup.line_to_line(lid, around: Z)?";
+    let met = answers(&seated, ask, "");
+    assert_eq!(told("clearance", &met)[0].2, Some(0.0));
+    assert_eq!(good(&told("side-gap", &met)), [true; 4]);
+    assert!(met.iter().all(|own| own.verdict.is_holds()), "{met:?}");
+
+    // a lid with a gap at its rim still lies on the walls, so only its sides can tell
+    let loose = answers(BOX, "line_to_line(cup, lid)?", "");
+    assert_eq!(good(&told("clearance", &loose)), [true]);
+    let loose = answers(BOX, ask, "");
+    assert_eq!(good(&told("side-gap", &loose)), [false; 4]);
+
+    let wide = "cup.line_to_line(lid, within: 0.05mm, around: Z)?";
+    let off = answers(&seated, wide, "off=0.04mm");
+    assert_eq!(good(&told("clearance", &off)), [true], "{off:?}");
+    let off = answers(&seated, "cup.line_to_line(lid)?", "off=0.04mm");
+    assert_eq!(good(&told("clearance", &off)), [false], "{off:?}");
+}
+
+#[test]
+fn a_line_to_line_fit_needs_some_error_and_takes_no_gap() {
+    let none = refusal(BOX, "cup.line_to_line(lid, within: 0mm)?");
+    assert!(none.contains("[not_positive]"), "{none}");
+    let gap = refusal(BOX, "cup.line_to_line(lid, gap: 0mm)?");
+    assert!(gap.contains("gap"), "{gap}");
+    // and a clearance still is one
+    let touching = refusal(BOX, "cup.clearance(lid, gap: 0.01mm)?");
+    assert!(touching.contains("[no_gap]"), "{touching}");
+    let nothing = refusal(BOX, "cup.clearance(lid, gap: 0mm)?");
+    assert!(nothing.contains("`line_to_line` for walls"), "{nothing}");
+}
+
+#[test]
 fn a_fit_takes_a_body_in_the_place_of_a_part() {
     for (gap, is_good) in [("0.3mm", true), ("0.4mm", false)] {
         let found = answers(HINGE, &format!("left.clearance(right, gap: {gap})?"), "");
@@ -222,7 +260,7 @@ fn a_press_fit_may_say_how_far_it_overlaps() {
         ),
         (
             "left.press(right, within: 0.01mm)?",
-            "`within` is only for a clearance, or for a press fit that says",
+            "`within` is only for a clearance, a line-to-line fit, or a press fit that says",
         ),
     ] {
         let text = refusal(PEG, fit);

@@ -155,3 +155,37 @@ The [calibration plate](printers.md#print-the-calibration-plate) finds the
 allowance by trying a rod instead of measuring, so the two can differ a
 little. These estimates leave the printer profile and recorded predictions
 unchanged.
+
+## Line-to-line fits with no gap
+
+On some printers parts are snug with 0 mm between their walls. Say so, instead of asking for a small
+gap that is not there:
+
+```fcad
+fn build() -> Result<Design> {
+    let plate = box(width: 30mm, depth: 30mm, height: 6mm, center: (0mm, 0mm, 3mm))?
+    let slot = box(width: 10mm, depth: 16mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let holder = part("holder", plate.cut(slot)?)?
+    let tab = part("tab", box(width: 10mm, depth: 16mm, height: 12mm, center: (0mm, 0mm, 6mm))?)?
+    design(parts: [holder, tab], fits: [line_to_line(holder, tab, around: Z)?])
+}
+```
+
+`line_to_line` passes if the walls are at most `within` apart or that deep in each other, which is 0.02 mm unless you
+say otherwise. If the kernel cannot tell how the walls lie, the check does not pass. The gap is taken where the two parts are
+closest, so a part that stands on the floor of its slot passes with any gap at its sides. Ask for the sides with
+`around: Z` or `along: X`.
+
+| Drawn as | Call | In the report |
+| --- | --- | --- |
+| A gap | `clearance` | `clearance (+)` |
+| No gap | `line_to_line`, or `seats` with a [`reference`](reference-parts.md#parts-that-touch) | `line-to-line (0)` |
+| An overlap | `press` | `interference (−)` |
+| What the profile has for a class | `fit_of`, or `clearance` with a class | One of the three |
+
+The report gives each gap per side and in total. It says **how the parts are drawn, and nothing about how
+they feel**: only a trial tells whether 0 mm slides or needs a hammer. `clearance` stays strict and refuses
+a length of 0.02 mm or less, as parts that touch would pass.
+
+If a coupon shows that a class needs no gap at the sizes that you print, write `"snug": { "value": 0, "source": "measured" }` into
+the profile. One number goes for every size there, so give a size with another gap a length of its own.

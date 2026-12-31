@@ -389,7 +389,7 @@ fn a_press_fit_in_a_round_hole_fails_when_the_model_has_the_overlap_of_the_print
     let seat = PartFit::rests_on(&pin, &part("seat", &round(9.0, 1.0))).unwrap();
     assert_says_fault(
         &seat.in_round_hole().unwrap_err(),
-        "`in_round_hole` is only for a clearance or a press fit",
+        "`in_round_hole` is only for a clearance, a line-to-line fit or a press fit",
     );
 }
 

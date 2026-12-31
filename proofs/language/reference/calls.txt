@@ -774,6 +774,7 @@ body_at(part: Part, inside: Point3) -> Result<FitSide>
 clearance(first: FitSide, second: FitSide, gap: Gap, pulled: Option<Point3>, within: Option<Length>, round_hole: Option<Bool>, along: Option<Direction>, around: Option<Direction>) -> Result<PartFit>
 fit_of(first: PartItem, second: PartItem, class: Fit, pulled: Point3) -> Result<PartFit>
 press(first: PartItem, second: PartItem, overlap: Option<Length>, within: Option<Length>, round_hole: Option<Bool>) -> Result<PartFit>
+line_to_line(first: FitSide, second: FitSide, within: Option<Length>, round_hole: Option<Bool>, along: Option<Direction>, around: Option<Direction>) -> Result<PartFit>
 seats(first: PartItem, second: PartItem) -> Result<PartFit>
 rests_on(upper: FitSide, lower: FitSide, down: Option<Direction>, within: Option<Length>) -> Result<PartFit>
 printer_tolerance(effect: PrintEffect) -> Tolerance

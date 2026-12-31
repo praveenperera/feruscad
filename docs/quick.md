@@ -101,7 +101,8 @@ fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
   until you have one
 - Model each part in its assembled position. `print:` rotates it into its print orientation
 - `fit_of` checks the clearance between the box and the lid. The closed lid rests on the box with no gap, so `pulled` lifts it by 1 mm
-  before measuring
+  before measuring. If the printer needs no gap, draw both with the same size and ask for
+  [`line_to_line`](feedback.md#line-to-line-fits-with-no-gap) instead
 
 Use a [type with a condition](language.md#types-with-a-condition) for a bound that several functions share.
 `type Wall = Length where value >= 0.8mm` lets a function take `wall: Wall`. Construct a value with `Wall(size)`, or declare
@@ -210,6 +211,7 @@ hole(printer: Printer, diameter: Length) -> Length
 gap(printer: Printer, fit: Fit) -> Length
 part(name: Text, solid: Solid, print: Option<Move>, ..
 clearance(first: FitSide, second: FitSide, gap: Gap, pulled: Option<Point3>, ..
+line_to_line(first: FitSide, second: FitSide, within: Option<Length>, ..
 rests_on(upper: FitSide, lower: FitSide, down: Option<Direction>, within: Option<Length>) -> Result<PartFit>
 mass_at_most(part: Part, limit: Mass, density: Density) -> Result<Requirement>
 assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>

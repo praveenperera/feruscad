@@ -224,6 +224,9 @@ struct RawAnswer<'a> {
     measured: Option<RawQuantity>,
     at_least: Option<RawQuantity>,
     at_most: Option<RawQuantity>,
+    /// How the walls of a fit have to be drawn
+    #[serde(skip_serializing_if = "Option::is_none")]
+    designed: Option<ReportValue<'a>>,
     /// In the coordinates that its text speaks of
     place_mm: Option<[f64; 3]>,
     text: &'a str,
@@ -541,6 +544,7 @@ fn answer(a: &Answer, is_excepted: bool) -> RawAnswer<'_> {
         measured: a.measured.map(Into::into),
         at_least: at_least.map(Into::into),
         at_most: at_most.map(Into::into),
+        designed: a.asked.map(ReportValue::from),
         place_mm: a.place.map(|p| [p.x, p.y, p.z].map(|x| tidy(x.in_mm()))),
         text: &a.text,
         assumptions: &a.assumptions,

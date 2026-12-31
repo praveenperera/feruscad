@@ -344,7 +344,7 @@ fn a_printer_keeps_its_gaps_in_order() {
     let fault = printer.clone().with_gap(Fit::Snug, mm(0.25)).unwrap_err();
     assert_eq!(fault.code, FaultCode::BadOptions);
     assert_eq!(
-        code(printer.clone().with_gap(Fit::Snug, mm(0.01))),
+        code(printer.clone().with_gap(Fit::Snug, mm(-0.01))),
         FaultCode::OutOfRange
     );
     let measured = printer.with_gap(Fit::Press, mm(-0.05)).unwrap();

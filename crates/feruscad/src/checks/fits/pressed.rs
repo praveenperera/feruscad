@@ -1,13 +1,14 @@
-//! Press fits, in which two parts share a skin that is as deep as the printer or the design wants
+//! Fits whose parts may share a skin: press fits, where it is as deep as the printer or the design wants,
+//! and walls that meet, where it is no deeper than what facets take up
 
-use feruscad_kernel::{Bounds, ORIGIN, ShapeError, Solid, V3};
+use feruscad_kernel::{Bounds, ShapeError, Solid, V3};
 
 use super::super::{Outcome, inside, mm, unclear};
 use super::Wanted;
 use crate::checks::relation::{Corner, Depth, Relation};
 use crate::name::Name;
 use crate::report::{Answer, Basis, Limits, Subject};
-use crate::require::GapLimits;
+use crate::require::{Meets, Resolved};
 use crate::text::{point_text, tidy};
 
 /// How deep two pressed parts are in each other
@@ -41,24 +42,15 @@ impl Wanted {
         tidy(-self.least).max(corner)
     }
 
-    pub(super) fn overlap(limits: GapLimits) -> Self {
-        Self {
-            gap: limits.gap,
-            allowance: limits.allowance,
-            least: limits.least(),
-            most: limits.most(),
-            is_press: true,
-            is_seat: false,
-            class: None,
-            bias: 0.0,
-            pull: ORIGIN,
-        }
+    /// Whether the fit is for parts that may be in each other
+    pub(super) fn may_share(&self) -> bool {
+        self.meets != Meets::Apart
     }
 
     /// Whether the two may share material in the model. A press fit in a hole that prints much
     /// smaller has a gap there
     pub(in crate::checks) fn may_overlap(&self) -> bool {
-        self.is_press && self.least < 0.0
+        self.may_share() && self.least < 0.0
     }
 
     /// The minimum and maximum depth of the press fit in mm
@@ -101,10 +93,10 @@ impl Wanted {
             Depth::Within { found, corner } => (found, corner.as_ref()),
         };
         let gap = tidy(-found);
-        let walls = if self.is_seat {
-            "the walls of the seat"
-        } else {
-            "pressed walls"
+        let walls = match self.meets {
+            Meets::Seated => "the walls of the seat",
+            Meets::LineToLine => "two of these walls",
+            Meets::Pressed | Meets::Apart => "pressed walls",
         };
         let more = corner.map_or(String::new(), |c| c.told(walls));
         if (self.least..=self.most).contains(&gap) {
@@ -131,10 +123,10 @@ pub(super) fn too_deep(sunk: &Sunk, wanted: &Wanted, parts: [&Name; 2]) -> Optio
     let most = tidy(-wanted.least);
     let limits = Some(Limits::AtMost(mm(most)));
     let unknown = |why: &str, place: Option<V3>| {
-        let who = if wanted.is_seat {
-            "A part in its seat"
-        } else {
-            "Pressed parts"
+        let who = match wanted.meets {
+            Meets::Seated => "A part in its seat",
+            Meets::LineToLine => "Parts whose walls meet line to line",
+            Meets::Pressed | Meets::Apart => "Pressed parts",
         };
         let text = format!("in the finished object, {why}. {who} may overlap by so much");
         Some(Answer {
@@ -152,10 +144,16 @@ pub(super) fn too_deep(sunk: &Sunk, wanted: &Wanted, parts: [&Name; 2]) -> Optio
             Depth::Unclear { place } => return unknown(&no_depth(*place), Some(*place)),
         },
     };
-    let text = if wanted.is_seat {
-        "deep in the finished object, more than a part in a seat of its size may be"
-    } else {
-        "deep in the finished object, more than these pressed parts may overlap"
+    let text = match wanted.meets {
+        Meets::Seated => {
+            "deep in the finished object, more than a part in a seat of its size may be"
+        }
+        Meets::LineToLine => {
+            "deep in the finished object, more than parts whose walls meet line to line may overlap"
+        }
+        Meets::Pressed | Meets::Apart => {
+            "deep in the finished object, more than these pressed parts may overlap"
+        }
     };
     Some(Answer {
         measured: Some(mm(deep)),
@@ -164,12 +162,34 @@ pub(super) fn too_deep(sunk: &Sunk, wanted: &Wanted, parts: [&Name; 2]) -> Optio
     })
 }
 
+impl From<Resolved> for Wanted {
+    fn from(own: Resolved) -> Self {
+        let Resolved {
+            limits,
+            pull,
+            meets,
+        } = own;
+        Self {
+            gap: limits.gap,
+            allowance: limits.allowance,
+            least: limits.least(),
+            most: limits.most(),
+            meets,
+            asked: own.asked(),
+            class: None,
+            bias: 0.0,
+            pull: pull.into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use feruscad_kernel::{BoxPosition, block, v3};
 
     use super::*;
     use crate::report::Verdict;
+    use crate::require::GapLimits;
 
     #[test]
     fn a_pulled_press_fit_measures_the_pulled_gap_not_touching_faces() {
@@ -190,14 +210,15 @@ mod tests {
         .unwrap();
         let wide_hole = block(v3(10.0, 5.0, 5.0), BoxPosition::Center(v3(4.5, 0.0, 0.0))).unwrap();
         let front = front_body.cut(&wide_hole).unwrap();
-        let wanted = Wanted {
-            pull: v3(4.0, 0.0, 0.0),
-            ..Wanted::overlap(GapLimits {
+        let wanted = Wanted::from(Resolved {
+            limits: GapLimits {
                 gap: 0.01,
                 allowance: 0.1,
                 within: 0.02,
-            })
-        };
+            },
+            pull: v3(4.0, 0.0, 0.0).into(),
+            meets: Meets::Pressed,
+        });
         let answer = wanted.measure(parts, &back, &front).unwrap();
         assert_eq!(answer.verdict, Verdict::Fails(Basis::Bounded));
         assert_eq!(answer.measured, Some(mm(0.5)));

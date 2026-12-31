@@ -199,7 +199,7 @@ for the rod are in front of them.
 | `loose` | The first slot where the key has room to move |
 | `hole_allowance_mm` | The tightest round hole that the rod passes through without force |
 
-Each value is the number at the slot or hole, divided by 100. Slot 15 is 0.15 mm. Only `press` may be less than 0.03 mm, and no value may
+Each value is the number at the slot or hole, divided by 100. Slot 15 is 0.15 mm. Only `press` may be below 0, and no value may
 be smaller than the one above it. [Printers](printers.md#print-the-calibration-plate) explains what the seven small feet are for.
 
 Write your results into a file `printer.json` next to your models, with the size of your bed. `feruscad init --list` lists printers with

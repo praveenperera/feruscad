@@ -298,10 +298,11 @@ impl Probe<'_> {
                     .cloned()
                     .collect();
                 let allow_touch = |[a, b]: [&Name; 2]| {
-                    let seat = fits.iter().any(|fit| {
-                        fit.is_seat() && (fit.parts() == [a, b] || fit.parts() == [b, a])
-                    });
-                    let mut deep: f64 = if seat { 0.02 } else { 0.0 };
+                    let mut deep = fits
+                        .iter()
+                        .filter(|fit| fit.parts() == [a, b] || fit.parts() == [b, a])
+                        .map(PartFit::touching_depth)
+                        .fold(0.0, f64::max);
                     for ([first, second], may) in motion.touching() {
                         let same = (first == a.as_str() && second == b.as_str())
                             || (first == b.as_str() && second == a.as_str());

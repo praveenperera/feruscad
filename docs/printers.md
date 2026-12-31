@@ -221,7 +221,8 @@ Insert the parts from the side with the numbers. The slots and holes are wider a
 
 Divide each number by 100, and write it into the profile as `{ "value": 0.15, "source": "measured" }`, because a plain number counts as an
 estimate. A slot with "15" is 0.15 mm wider than the key on each side, and a hole with "15" is 0.15 mm larger in diameter than
-the rod. `snug`, `sliding` and `loose` are at least 0.03 mm, because a gap check allows for 0.02 mm of facet error. If even the tightest slot is too
+the rod. `snug`, `sliding` and `loose` can be 0, where the parts
+need no gap. Walls then [meet line to line](feedback.md#line-to-line-fits-with-no-gap). If even the tightest slot is too
 loose, or the widest too tight, fix the printer first: over- or under-extrusion shifts every number.
 
 ## Good to know

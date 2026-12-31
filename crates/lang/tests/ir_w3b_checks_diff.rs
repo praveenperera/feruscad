@@ -368,9 +368,15 @@ fn fits_as_methods_and_as_functions() {
     let cases = [
         ("part", "block.rests_on(base)?", "rests on"),
         ("part", "rests_on(block, base)?", "rests on"),
-        // only one of two parts of the same size may print
+        // a seat is for a part that nobody prints, and walls that meet are for any two
         ("reference", "block.seats(base)?", "clearance"),
         ("reference", "seats(block, base)?", "clearance"),
+        ("part", "block.line_to_line(base)?", "clearance"),
+        (
+            "part",
+            "line_to_line(block, base, within: 0.05mm)?",
+            "clearance",
+        ),
     ];
     for (made, fit, what) in cases {
         check_design(
