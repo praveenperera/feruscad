@@ -652,9 +652,14 @@ The same feature writes F3D parts.
   above them (`NextFreeTag`). Fusion finds bodies by these tags. With a head that gave 1 whatever the tags were, some
   files with several bodies opened empty until Compute All
 - `verify/shape.rs` compares faces and edges by their surfaces and ends. No place of a face may be farther from the
-  other solid than the facets of that face, its neighbors and its partner explain. Neighbors on one spline surface may
-  be one face in the file (`Merge::SplineSeam`), and no other faces may merge. The readback of a Hole follows its
-  point, plane, tip and body, and that of a cut the curves of its region
+  other solid than the facets of that face, its neighbors and its partner explain. Where perpendicular cylinders
+  intersect at a shallow angle, small radial errors can move their common edge much farther along the walls.
+  When each axis lies outside the other cylinder, the reader can identify an open arc by its endpoints and
+  angular traversal. It checks every segment against both cylinder surfaces. A displaced face sample also
+  needs a path to the arc within both chord bounds and the difference between the solids must stay thin.
+  Neighbors on one spline surface may be one face in the file (`Merge::SplineSeam`), and no other faces may
+  merge. The readback of a Hole follows its point, plane, tip and body. The reader checks a cut against the
+  curves of its region
 - The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
   (CC BY 4.0) and measurements of their CC0 Fusion files. The audit in
   `fusion/writer/structure/held.tsv` and `plain.rs` retains 127 unexplained

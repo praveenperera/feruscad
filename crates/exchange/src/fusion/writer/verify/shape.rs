@@ -1,5 +1,7 @@
 //! Compare a solid with the one that the steps or the file give in its place
 
+mod crossing;
+
 use crate::brep::near;
 use feruscad_kernel::{SurfaceSpline, VertexId};
 
@@ -86,6 +88,12 @@ pub(in super::super) enum Likeness {
     /// Only the facets of curved faces lie elsewhere, which can leave or close a sliver where such
     /// a face touches another one
     Facets,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FaceCheck {
+    Direct,
+    MatchedBorders,
 }
 
 /// Several faces of the source that a file may give as fewer ones
@@ -313,7 +321,7 @@ impl<'a> Skin<'a> {
         // course of the edge counts and not its kind
         let reach = self.reach(own) + saved.reach(other) + EXACT;
         if strays(own, other) > reach || strays(other, own) > reach {
-            return false;
+            return self.same_crossing(own, saved, other, None);
         }
         self.meet(own.end_ids(), saved, other.end_ids())
     }
@@ -322,17 +330,20 @@ impl<'a> Skin<'a> {
         let (Some(from), Some(to)) = (from, to) else {
             return from.is_none() && to.is_none();
         };
-        let ends = from.map(|id| (self.topology.vertices()[id].at(), self.tips[id.row()]));
-        let [first, last] = to.map(|id| (saved.topology.vertices()[id].at(), saved.tips[id.row()]));
-        let meet = |(own, slack): (V3, f64), (other, more): (V3, f64)| {
-            near(own, other) || own.distance_to(other) <= slack + more
-        };
-        meet(ends[0], first) && meet(ends[1], last) || meet(ends[0], last) && meet(ends[1], first)
+        self.meet_in_order(from, saved, to) || self.meet_in_order(from, saved, [to[1], to[0]])
+    }
+
+    fn meet_in_order(&self, from: [VertexId; 2], saved: &Self, to: [VertexId; 2]) -> bool {
+        from.into_iter().zip(to).all(|(i, j)| {
+            let own = self.topology.vertices()[i].at();
+            let other = saved.topology.vertices()[j].at();
+            near(own, other) || own.distance_to(other) <= self.tips[i.row()] + saved.tips[j.row()]
+        })
     }
 
     /// Checks that no place of this solid lies off the other one by more than the facets there
     /// explain
-    fn check_places(&self, other: &Self) -> Result<()> {
+    fn check_places(&self, other: &Self, comparison: FaceCheck) -> Result<()> {
         let nearby = other.solid.nearby();
         for (face, slack) in self.topology.faces().iter().zip(&self.slack) {
             feruscad_kernel::check_budget()?;
@@ -345,9 +356,12 @@ impl<'a> Skin<'a> {
                 let middles = [(a, b), (b, c), (c, a)].map(|(p, q)| (p + q) * 0.5);
                 let center = (a + b + c) * (1.0 / 3.0);
                 for at in [a, b, c, center].into_iter().chain(middles) {
-                    let off = nearby.nearest(at).distance_to(at);
+                    let nearest = nearby.nearest(at);
+                    let off = nearest.distance_to(at);
                     ensure!(
-                        off <= allowed,
+                        off <= allowed
+                            || (comparison == FaceCheck::MatchedBorders
+                                && self.on_crossing(face, at, other, nearest)),
                         "a face changed by {off:.6} mm at {at:?}, where {allowed:.6} is allowed"
                     );
                 }
@@ -414,10 +428,11 @@ fn pairs<T, U>(own: Vec<T>, mut left: Vec<U>, equal: impl Fn(&T, &U) -> bool) ->
 /// Checks that a file holds exactly a solid of the source
 pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
     let [source, saved] = [Skin::of(source)?, Skin::of(saved)?];
-    check_same(&source, &saved)
+    check_borders(&source, &saved)?;
+    check_faces(&source, &saved, FaceCheck::Direct)
 }
 
-fn check_same(source: &Skin<'_>, saved: &Skin<'_>) -> Result<()> {
+fn check_borders(source: &Skin<'_>, saved: &Skin<'_>) -> Result<()> {
     ensure!(
         source.matches(saved)?,
         "face or edge mismatch ({} vs {} faces, {} vs {} edges)",
@@ -426,20 +441,27 @@ fn check_same(source: &Skin<'_>, saved: &Skin<'_>) -> Result<()> {
         source.topology.edges().len(),
         saved.topology.edges().len()
     );
-    source.check_places(saved)?;
-    saved.check_places(source)
+    Ok(())
+}
+
+fn check_faces(source: &Skin<'_>, saved: &Skin<'_>, comparison: FaceCheck) -> Result<()> {
+    source.check_places(saved, comparison)?;
+    saved.check_places(source, comparison)
 }
 
 pub(in super::super) fn likeness(source: &Solid, built: &Solid) -> Result<Likeness> {
     let [own, other] = [Skin::of(source)?, Skin::of(built)?];
-    let Err(unlike) = check_same(&own, &other) else {
-        return Ok(Likeness::Same);
+    let (unlike, comparison) = match check_borders(&own, &other) {
+        Err(why) => (why, FaceCheck::Direct),
+        Ok(()) => match check_faces(&own, &other, FaceCheck::Direct) {
+            Ok(()) => return Ok(Likeness::Same),
+            Err(why) => (why, FaceCheck::MatchedBorders),
+        },
     };
     let within = own.widest() + other.widest();
     let is_near = within > 0.0
         && source.euler() == built.euler()
-        && own.check_places(&other).is_ok()
-        && other.check_places(&own).is_ok();
+        && check_faces(&own, &other, comparison).is_ok();
     if !is_near {
         return Err(unlike);
     }
