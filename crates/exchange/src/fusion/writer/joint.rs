@@ -14,6 +14,11 @@ use crate::parametric::JointKind;
 
 pub(super) use fit::{Sides, fitted};
 
+/// The writer found no supported frame with Z along a component axis on each side.
+#[derive(Debug, thiserror::Error)]
+#[error("the writer found no supported axis-aligned frame for this {0} joint")]
+pub(super) struct NoCommonAxis(JointKind);
+
 /// An axis of a component or of a frame
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Along {
@@ -99,8 +104,6 @@ pub(super) enum Frame<S> {
 pub(super) enum Role {
     /// The angle of a frame, or the one between both frames, around z
     Turn,
-    /// The angle between both frames around x
-    Tilt,
     /// A length along an axis
     Shift(Along),
 }
@@ -109,7 +112,7 @@ impl Role {
     /// What it counts
     pub fn kind(self) -> Kind {
         match self {
-            Self::Turn | Self::Tilt => Kind::Angle,
+            Self::Turn => Kind::Angle,
             Self::Shift(_) => Kind::Length,
         }
     }
@@ -117,7 +120,6 @@ impl Role {
     fn word(self) -> &'static str {
         match self {
             Self::Turn => "angle",
-            Self::Tilt => "tilt",
             Self::Shift(Along::X) => "x",
             Self::Shift(Along::Y) => "y",
             Self::Shift(Along::Z) => "z",
@@ -162,8 +164,6 @@ pub(super) struct Joint<S> {
     pub freedom: Freedom,
     /// The frames of both sides, each in the space of its component
     pub frames: [Frame<S>; 2],
-    /// How far the first frame is turned around x of the second one before anything else, if it is
-    pub tilt: Option<S>,
     /// How far it is turned around z of the second one
     pub angle: S,
     /// How far it is along the axes of the second one
@@ -222,19 +222,17 @@ impl<S> Joint<S> {
     /// The same joint with its sizes in another form
     pub fn try_map<T>(&self, mut by: impl FnMut(Slot, &S) -> Result<T>) -> Result<Joint<T>> {
         let [first, second] = &self.frames;
-        let own = |role| Slot {
+        let turn = Slot {
             of: Of::Joint,
-            role,
+            role: Role::Turn,
         };
-        let tilt = self.tilt.as_ref();
         Ok(Joint {
             freedom: self.freedom,
             frames: [
                 first.try_map(Of::First, &mut by)?,
                 second.try_map(Of::Second, &mut by)?,
             ],
-            tilt: tilt.map(|size| by(own(Role::Tilt), size)).transpose()?,
-            angle: by(own(Role::Turn), &self.angle)?,
+            angle: by(turn, &self.angle)?,
             shift: shifted(Of::Joint, &self.shift, &mut by)?,
         })
     }
@@ -243,8 +241,7 @@ impl<S> Joint<S> {
     pub fn sizes(&self) -> impl Iterator<Item = (Slot, &S)> {
         let [first, second] = &self.frames;
         let lengths = AXES.into_iter().map(Role::Shift).zip(&self.shift);
-        let own = self.tilt.iter().map(|size| (Role::Tilt, size));
-        let own = own.chain([(Role::Turn, &self.angle)]).chain(lengths);
+        let own = std::iter::once((Role::Turn, &self.angle)).chain(lengths);
         let own = own.map(|(role, size)| {
             let of = Of::Joint;
             (Slot { of, role }, size)
@@ -321,9 +318,7 @@ impl Joint<f64> {
     pub fn stands(&self) -> Result<Stands> {
         let [first, second] = [self.frames[0].stands()?, self.frames[1].stands()?];
         let [x, y, z] = self.shift;
-        let between = Affine::turn_x(self.tilt.unwrap_or(0.0))
-            .then(Affine::turn_z(self.angle))
-            .then(Affine::shift(v3(x, y, z)));
+        let between = Affine::turn_z(self.angle).then(Affine::shift(v3(x, y, z)));
         Ok(Stands {
             frames: [first, second],
             first: first.inverse().then(Placement::new(between)?).then(second),

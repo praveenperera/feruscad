@@ -6,7 +6,7 @@ use eyre::{OptionExt, Result, WrapErr, ensure, eyre};
 use feruscad_files::parametric::{Key, Rebuilt};
 use feruscad_kernel::Placement;
 
-use super::super::joint::{Along, Joint, Role};
+use super::super::joint::{Along, Joint, NoCommonAxis, Role};
 use super::super::model::assembly::{Place, place};
 use super::super::recipe::{Recipe, Stated};
 use super::super::verify::likeness;
@@ -124,6 +124,14 @@ pub(super) fn standing(
             Some(by_itself(rebuilt, row, uses, shared, refusals)?)
         });
     }
+    let is_fixed = |own: &Option<Alone>| {
+        let own = own.as_ref();
+        own.is_some_and(|own| matches!(own.place, Place::Fixed(_)))
+    };
+    let stand_fixed: Vec<bool> = alone.iter().map(is_fixed).collect();
+    let links = mates::links(rebuilt, shared, follows).map_err(encoding)?;
+    let holds = mates::holds(rebuilt, shared, &links, &stand_fixed).map_err(encoding)?;
+    let dropped = dropped(rebuilt, &holds, refusals);
     if !rebuilt
         .placed()
         .iter()
@@ -135,15 +143,16 @@ pub(super) fn standing(
             relationships: AssemblyRelationships::default(),
         });
     }
-    let is_fixed = |own: &Option<Alone>| {
-        let own = own.as_ref();
-        own.is_some_and(|own| matches!(own.place, Place::Fixed(_)))
-    };
-    let stand_fixed: Vec<bool> = alone.iter().map(is_fixed).collect();
-    let links = mates::links(rebuilt, shared, follows).map_err(encoding)?;
-    let holds = mates::holds(rebuilt, shared, &links, &stand_fixed).map_err(encoding)?;
-    let dropped = dropped(rebuilt, &holds, refusals);
     all_of(rebuilt, uses, shared, (alone, holds, dropped))
+}
+
+/// Classify a frame failure before formatting its full context for the report.
+fn frame_reason(error: &eyre::Report, fallback: &'static str) -> &'static str {
+    if error.downcast_ref::<NoCommonAxis>().is_some() {
+        "joint_axis_not_recomputable"
+    } else {
+        fallback
+    }
 }
 
 /// Finds the place of an occurrence from the formulas of its part
@@ -192,7 +201,7 @@ fn by_itself(
                 "placement",
                 Origin::Authored,
                 Outcome::Unsupported,
-                "fixed_placement",
+                frame_reason(&error, "fixed_placement"),
             );
             refusals.add(&part.name, lost.detail(because.clone()));
             Alone {
@@ -219,24 +228,24 @@ fn dropped(rebuilt: &Rebuilt, holds: &Holds, refusals: &mut Refusals) -> Vec<Dro
     let placed = rebuilt.placed();
     let mut all = Vec::new();
     for own in rebuilt.model().mates() {
-        let mut lost = holds
+        let lost = holds
             .all
             .iter()
             .zip(placed)
-            .filter_map(|(hold, at)| match hold {
+            .find_map(|(hold, at)| match hold {
                 Some(mates::Hold::Lost { mates, because }) if mates.contains(&own.name) => {
-                    Some((at, because.clone()))
+                    Some((at, because))
                 }
                 _ => None,
             });
-        let found = lost.next().map(|(at, because)| (vec![at], because));
-        let mut idle = holds.idle.iter();
-        let found = found.or_else(|| {
-            let (_, ends) = idle.find(|idle| idle.0 == own.name)?;
+        let (occurrences, because, reason) = if let Some((at, why)) = lost {
+            let reason = frame_reason(why, "mate_not_written");
+            (vec![at], format!("{why:#}"), reason)
+        } else if let Some((_, ends)) = holds.idle.iter().find(|idle| idle.0 == own.name) {
             let because = "both occurrences stand still in the model".to_owned();
-            Some((ends.map(|end| &placed[end]).to_vec(), because))
-        });
-        let Some((occurrences, because)) = found else {
+            let ends = ends.map(|end| &placed[end]).to_vec();
+            (ends, because, "mate_not_written")
+        } else {
             continue;
         };
         let names: Vec<Key> = occurrences.iter().map(|own| own.name.clone()).collect();
@@ -248,7 +257,7 @@ fn dropped(rebuilt: &Rebuilt, holds: &Holds, refusals: &mut Refusals) -> Vec<Dro
             "mate",
             Origin::Authored,
             Outcome::Unsupported,
-            "mate_not_written",
+            reason,
         );
         refusals.add(
             part,
@@ -303,7 +312,10 @@ fn all_of(
                 (Hold::Mated(mated), status, holds.worlds[row])
             }
             (Some(mates::Hold::Lost { mates, because }), _) => {
-                let reason = FixedReason::MatesNotWritten { mates, because };
+                let reason = FixedReason::MatesNotWritten {
+                    mates,
+                    because: format!("{because:#}"),
+                };
                 let status = OccurrenceRelationship::FixedPlacement { reason };
                 (Hold::Grounded, status, own.place)
             }
@@ -378,7 +390,6 @@ fn driven_formulas(shared: &Recipe, joint: &Joint<Stated>) -> Vec<DrivenFormula>
         .map(|(slot, own)| DrivenFormula {
             size: match slot.role {
                 Role::Turn => JointSize::Angle,
-                Role::Tilt => JointSize::Tilt,
                 Role::Shift(Along::X) => JointSize::OffsetX,
                 Role::Shift(Along::Y) => JointSize::OffsetY,
                 Role::Shift(Along::Z) => JointSize::OffsetZ,

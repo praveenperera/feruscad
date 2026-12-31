@@ -702,31 +702,140 @@ fn parts_without_sizes_stand_still() {
     written("still", &now, 1, 0);
 }
 
-/// The frames of these parts have no axis along those of the design, so the joint tilts. The format
-/// library reads no such joint, not even from Fusion, and an import refuses the file
+/// Whole-model export must preserve the item and reason for the CLI.
+fn axis_refusal(now: &Rebuilt, item: &str, property: &str) -> String {
+    use feruscad_exchange::{
+        ExportScope, ParametricExportError, ParametricTarget, export_parametric_scope,
+    };
+
+    let error = export_parametric_scope(
+        now,
+        &ExportScope::WholeModel,
+        ParametricTarget::Fusion,
+        HistoryMode::Strict,
+    )
+    .unwrap_err();
+    let ParametricExportError::StrictHistoryRefused {
+        target: ParametricTarget::Fusion,
+        part,
+        reasons,
+    } = error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(&part, now.model().name());
+    let [reason] = reasons.as_slice() else {
+        panic!("{reasons:?}");
+    };
+    assert_eq!(reason.item, item);
+    assert_eq!(reason.property, property);
+    assert_eq!(reason.outcome, Outcome::Unsupported);
+    assert_eq!(reason.reason, "joint_axis_not_recomputable");
+    reason.consequence.clone().unwrap()
+}
+
+/// Fusion 2707.1.38 opened the old six-size joint at the right place, then lost
+/// the tilt on Compute All. Only an explicitly fixed placement can keep this pose.
 #[test]
-fn a_part_that_leans_two_ways_follows_its_height() {
+fn a_part_without_a_common_axis_cannot_claim_a_driven_joint() {
+    use feruscad_exchange::{FixedReason, OccurrenceRelationship};
+
+    let x = CardinalAxis::PosX;
+    let y = CardinalAxis::PosY;
+    let z = CardinalAxis::PosZ;
+    for (label, mut turns, tilt) in [
+        (
+            "leaning",
+            vec![turn(x, degrees(35.)), turn(y, degrees(-20.))],
+            None,
+        ),
+        (
+            "compound",
+            vec![
+                turn(z, degrees(40.)),
+                turn(y, degrees(35.)),
+                turn(x, degrees(20.)),
+            ],
+            None,
+        ),
+        (
+            "driven_tilt",
+            vec![turn(x, of("tilt")), turn(y, degrees(-20.))],
+            Some(35.),
+        ),
+    ] {
+        turns.push(shift(mm(4.), of("gap") / 2., of("gap")));
+        let place = PlannedTransform::Compose(turns);
+        let parts = vec![peg("low", None), peg("high", Some(place))];
+        let mut sizes = vec![("gap", mm(17.))];
+        if let Some(angle) = tilt {
+            sizes.push(("tilt", degrees(angle)));
+        }
+        let model = model(label, &sizes, parts);
+        let now = model.rebuild().unwrap();
+        let why = axis_refusal(&now, "high", "placement");
+        assert!(why.contains("axis-aligned frame"), "{why}");
+
+        let file = write_fusion_assembly(&now, HistoryMode::AllowFixed).unwrap();
+        assert_eq!(file.export.editability, CheckedIntermediateSolid);
+        let Some(OccurrenceRelationship::FixedPlacement {
+            reason: FixedReason::FormulasNotWritten { because },
+        }) = file.relationships.of("high")
+        else {
+            panic!("{:?}", file.relationships);
+        };
+        assert_eq!(because, &why);
+        assert!(file.export.transfers.iter().any(|own| {
+            own.item == "high"
+                && own.outcome == Outcome::Unsupported
+                && own.reason == "joint_axis_not_recomputable"
+        }));
+        let sample = format!("{label}_fixed");
+        save(&sample, &file, &now);
+        let places: Vec<_> = now.placed().iter().map(|own| own.place).collect();
+        let unchanged = |edit: Edit| {
+            let (name, value, _) = edit;
+            assert_same(&sample, &file.edited(name, value).unwrap(), &now, FACETS);
+            expect(&sample, &file, Some(edit), &now, (&places, FACETS));
+        };
+        let (_, joints) = motions::stored(&file);
+        assert_eq!(joints, 0);
+        if tilt.is_some() {
+            for angle in [0., -60.] {
+                let edited = model.with_parameter(&key("tilt"), degrees(angle)).unwrap();
+                axis_refusal(&edited.rebuild().unwrap(), "high", "placement");
+                unchanged(("tilt", angle, degrees));
+            }
+        }
+        for gap in [17., 30., 5.] {
+            unchanged(("gap", gap, mm));
+        }
+    }
+}
+
+/// A compound turn can still map one component axis to another. The fixed
+/// quarter turn maps X to -Z, so the Z turn stays editable even at zero.
+#[test]
+fn a_quarter_turn_and_an_editable_turn_use_component_axes() {
     let place = PlannedTransform::Compose(vec![
-        turn(CardinalAxis::PosX, degrees(35.)),
-        turn(CardinalAxis::PosY, degrees(-20.)),
+        turn(CardinalAxis::PosY, degrees(90.)),
+        turn(CardinalAxis::PosZ, of("tilt")),
         shift(mm(4.), of("gap") / 2., of("gap")),
     ]);
     let parts = vec![peg("low", None), peg("high", Some(place))];
-    let model = model("leaning", &[("gap", mm(17.))], parts);
-    let now = model.rebuild().unwrap();
-    let file = write_fusion_assembly(&now, HistoryMode::Strict).unwrap();
-    save("leaning", &file, &now);
-    assert_eq!(file.export.editability, EditableHistory);
-    let inputs = Inputs::new("leaning.f3d", &file.export.bytes);
-    let refused = Exchange::open(inputs, Limits::default()).err().unwrap();
-    assert!(
-        refused.to_string().contains("assembly.joint-unprojected"),
-        "{refused}"
-    );
-
-    for gap in [30., 5.] {
-        assert_follows("leaning", &model, &file, ("gap", gap, mm), FACETS);
+    let sizes = [("gap", mm(17.)), ("tilt", degrees(35.))];
+    let model = model("quarter_turn", &sizes, parts);
+    let file = written("quarter_turn", &model.rebuild().unwrap(), 1, 1);
+    for tilt in [0., -70., 120.] {
+        assert_follows(
+            "quarter_turn",
+            &model,
+            &file,
+            ("tilt", tilt, degrees),
+            FACETS,
+        );
     }
+    assert_follows("quarter_turn", &model, &file, ("gap", 5., mm), FACETS);
 }
 
 /// The axis of this part goes against the one that it turns around

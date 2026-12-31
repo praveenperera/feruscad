@@ -1,5 +1,6 @@
+use feruscad_kernel::V3;
+
 use super::*;
-use crate::fusion::writer::joint::Stands;
 
 const X: V3 = v3(1.0, 0.0, 0.0);
 const Y: V3 = v3(0.0, 1.0, 0.0);
@@ -63,10 +64,7 @@ fn frames_that_stand_like_their_components_name_no_axes() {
             joint.frames,
             [Frame::Plain, origin(Along::Z, false, 0.0, [1.0, 2.0, 3.0]),]
         );
-        assert_eq!(
-            (joint.tilt, joint.angle, joint.shift),
-            (None, 30.0, [0.0, 3.0, 17.0])
-        );
+        assert_eq!((joint.angle, joint.shift), (30.0, [0.0, 3.0, 17.0]));
     }
 }
 
@@ -101,7 +99,7 @@ fn a_held_joint_takes_the_axis_that_its_components_have() {
         let (recipe, joint) = apart(kind, askew(), 0.0);
         let joint = numbers(&recipe, &joint.unwrap());
         assert_eq!(joint.freedom, freedom);
-        assert_eq!((joint.tilt, joint.angle), (None, 0.0));
+        assert_eq!(joint.angle, 0.0);
         // z, x and y of the source
         assert_eq!(joint.shift, [17.0, 0.0, 3.0]);
         let turn = rounded(trig::atan2(-0.6, -0.8).to_degrees());
@@ -152,7 +150,7 @@ fn only_opposite_axes_turn_a_frame_over() {
 }
 
 #[test]
-fn a_rigid_joint_without_a_common_axis_tilts_and_follows_its_size() {
+fn a_rigid_joint_without_a_common_axis_is_refused() {
     let leaning = |degrees: f64| {
         let own = Affine::turn_x(degrees)
             .then(Affine::turn_z(25.0))
@@ -161,36 +159,7 @@ fn a_rigid_joint_without_a_common_axis_tilts_and_follows_its_size() {
         Placement::new(own).unwrap()
     };
     let frames = [leaning(20.0), leaning(-35.0)];
-    let (recipe, joint) = apart(JointKind::Rigid, frames, 40.0);
-    let joint = joint.unwrap();
-    let now = numbers(&recipe, &joint);
-    let tilt = now.tilt.unwrap();
-    assert!((1.0..179.0).contains(&tilt), "{tilt}");
-    assert_eq!((now.angle, now.shift), (0.0, [0.0; 3]));
-    let [Frame::Origin(first), Frame::Origin(second)] = &joint.frames else {
-        panic!("{joint:?}");
-    };
-    for (own, is_driven) in [(first, false), (second, true)] {
-        assert_eq!((own.up, own.is_flipped), (Along::Z, false));
-        assert!(own.turn.is_fixed());
-        let is_moved = own.shift.iter().any(|size| !size.is_fixed());
-        assert_eq!(is_moved, is_driven);
-    }
-
-    // the same way as the source for another gap
-    let edited = joint.try_map(|slot, own| {
-        let value = own.value(&|_| (23.0, Kind::Length))?.0;
-        assert_eq!(own.value(&|_| (23.0, Kind::Length))?.1, slot.role.kind());
-        Ok(value)
-    });
-    let Stands { first, .. } = edited.unwrap().stands().unwrap();
-    let wanted = Affine::turn_z(40.0).then(Affine::shift(v3(0.0, 3.0, 23.0)));
-    let wanted = frames[0]
-        .inverse()
-        .then(Placement::new(wanted).unwrap())
-        .then(frames[1]);
-    let [found, wanted] = [first, wanted].map(|own| own.map().columns());
-    for (found, wanted) in found.into_iter().zip(wanted) {
-        assert!((found - wanted).len() < 1e-6, "{found:?} and {wanted:?}");
-    }
+    let (_, joint) = apart(JointKind::Rigid, frames, 40.0);
+    let why = joint.unwrap_err();
+    assert!(why.downcast_ref::<NoCommonAxis>().is_some(), "{why}");
 }

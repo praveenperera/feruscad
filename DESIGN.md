@@ -670,19 +670,19 @@ The same feature writes F3D parts.
   a stored place. `writer/joint.rs` has only what a side can name: the origin of its component, or a step of its own
   (`JointOrigin`) right before the joint with the equations `OffsetX`, `OffsetY`, `OffsetZ` and `AngleZ`, the two axes
   of the component that its z and x lie on, and whether it is turned over. The offsets run along the axes of the frame
-- `joint/fit.rs` brings two frames into that form. Where the joint holds the turn, any axis of the frame can be its z.
-  A rigid joint without an axis along both components tilts by `alignAngleX`, and its second frame takes the offsets.
-  The format library reads no joint with these angles, not even from Fusion, so only our own reader checks them,
-  and an import of such a file is refused.
-  A joint that turns or slides around an axis which a component lacks is refused
+- `joint/fit.rs` needs a shared direction for z along a component axis on each side. The axes can have different
+  names and opposite signs. A rigid joint with a fixed rotation can use any such pair. A driven turn must keep its
+  axis through edits. For sliders the writer tries the axes of the supplied frames. If it finds no supported frame,
+  `Strict` reports `joint_axis_not_recomputable` with the other refusals. `AllowFixed` keeps the current pose without
+  the joint and reports the lost formulas or mates. Only the raw record reader accepts six joint sizes
 - Motions at the end of a part (`Work::Move`) stay in its sketches, so most parts of a mechanism stand still as
   occurrences while their sketches move. If a part cannot be written like that, the longest run of these motions that
   one joint can follow becomes the start of its place (`assembly/lift.rs`), and the part is tried again without them.
   A socket screw that turns around an axis by a named angle needs this, as no sketch of a hexagon can lean with an
   angle. The same goes for `SurfaceSolid::Moved` around a kernel recipe. The body has to be where the model has it
-- `HistoryMode::Strict` refuses a part without an editable history, a part that no occurrence places and a place that
-  mates compute. `AssemblyRefused` names all of them with all reasons. `AllowFixed` stores the body of such a part, or
-  the place as it is now, and reports it. If a body has no exact form either, it fails with the same error
+- `HistoryMode::Strict` refuses parts without editable history, parts without occurrences, and placement formulas
+  or mates that the writer cannot keep. `AssemblyRefused` groups all reasons by part. `AllowFixed` reports each
+  loss and can store a checked body or the current placement. It still fails if a body has no exact form
 - Transfers name the items of a component after its part, such as `plate/bore`. Parameters, choices, the printer and
   requirements belong to the whole model and are there once
 - The writer reads each file again. It checks the components, the order of the steps, the tables of steps, needs and
@@ -732,10 +732,10 @@ Combine, a body that several Combines changed, a Sweep that turns, or a stored f
 first. The tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
 kernel and compare it with a rebuild of the source.
 
-For an assembly, check first that the parts stay at their places after Compute All, that they follow an edit of an
-offset and an angle, that a frame which is turned over (`isZFlip`) and a joint that tilts (`alignAngleX`) stand as here,
-that a joint moves an occurrence that is neither grounded nor in a rigid
-group, and that pasted occurrences follow their component.
+For an assembly, run Compute All and check the poses against the expected rows before and after each edit.
+Check that an offset and an angle move the intended occurrence, including one outside a rigid group that is free
+to move. Verify the flipped frame (`isZFlip`) in `quarter_turn` and check that pasted occurrences follow their
+component. The fixed samples must keep their original poses after every edit, including after save and reopen.
 
 ## SOLIDWORKS parts and assemblies
 
