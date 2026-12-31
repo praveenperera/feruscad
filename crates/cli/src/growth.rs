@@ -13,7 +13,11 @@ const MEANING: &str = "no sliced print mass, which depends on walls, infill and 
 /// All printed parts together
 pub fn total_text(out: &mut String, design: &Design) {
     let own = design.solid_estimate();
-    let _ = writeln!(out, "printed parts: {own} ({}). It is {MEANING}", own.basis());
+    let _ = writeln!(
+        out,
+        "printed parts: {own} ({}). It is {MEANING}",
+        own.basis()
+    );
 }
 
 /// Grams of a full part, behind a name that nobody takes for the mass of a print

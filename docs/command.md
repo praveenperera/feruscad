@@ -1003,7 +1003,7 @@ whether a change is acceptable.
 
 - A change to a reference part changes the design digest. It adds no volume or mass to the print and does not appear in the list of resized pieces
 - Parts are the printed parts, identified by their names in the files. A split part counts each piece and each loose pin, so its volume differs
-  slightly from that of `all parts`. A renamed part shows up as one added and one removed
+  slightly from that of `printed parts`. A renamed part shows up as one added and one removed
 - A part is listed when a side of its bounding box changed by 0.1 mm or its volume by 1%. The box is measured in print orientation, and the
   footprint is its area on the bed
 - An unchanged design prints `no change`. If only something else differs, such as the position of a hole, the line says so

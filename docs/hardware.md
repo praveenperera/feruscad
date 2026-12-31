@@ -57,6 +57,8 @@ With the screw measured from the underside of the head at `seat`, 8 mm of thread
 For wood, the pilot diameter can range from **60% of the nominal screw diameter**
 up to **the nominal diameter minus one thread pitch**, inclusive. For M3 this is
 1.8–2.5 mm. For M4 it is 2.4–3.3 mm, so a 2.5 mm softwood pilot fits.
+`insert_step_threaded` expects the standard thread hole because narrower softwood pilots can pass
+`check_fastener` on its own yet exceed the assembly's thread overlap limit.
 For the M3 example, model a 2.5 mm pilot hole 12 mm deep in a 20 mm wooden panel. Use
 `check_fastener(s, at: seat, into: -Z, under: plate, last: panel, medium: .Wood)?`.
 The default minimum engagement is **twice the nominal diameter**, or 6 mm here.
