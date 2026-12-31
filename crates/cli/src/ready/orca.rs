@@ -19,6 +19,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use super::same::Part;
+use crate::presets::PRESETS;
 
 /// The version of OrcaSlicer in the image
 const VERSION: &str = "2.5.4";
@@ -51,11 +52,155 @@ pub struct Orca {
     image: String,
 }
 
+/// A baseline for estimating time. Some fast printers (such as the A1) move the bed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedClass {
+    Fast,
+    Standard,
+}
+
+impl SpeedClass {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Standard => "standard",
+        }
+    }
+
+    pub fn for_name(name: Option<&str>) -> Self {
+        // Preset profiles append the nozzle size after a comma.
+        let name = name.unwrap_or_default();
+        let model = name.split_once(',').map_or(name, |(model, _)| model).trim();
+        let fast = [
+            "bambu-p1s",
+            "bambu-x1c",
+            "bambu-h2d",
+            "bambu-a1",
+            "bambu-a1-mini",
+            "prusa-core-one",
+            "prusa-mk4",
+            "voron-2.4",
+        ];
+        let mk4_aliases = ["mk4", "mk4s", "prusa-mk4s", "Original Prusa MK4S"];
+        if mk4_aliases
+            .iter()
+            .any(|alias| model.eq_ignore_ascii_case(alias))
+            || PRESETS.iter().any(|p| {
+                fast.contains(&p.id)
+                    && (model.eq_ignore_ascii_case(p.name) || model.eq_ignore_ascii_case(p.id))
+            })
+        {
+            Self::Fast
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn profile(self) -> MotionProfile {
+        match self {
+            Self::Fast => MotionProfile {
+                outer: 150,
+                inner: 180,
+                infill: 200,
+                top: 100,
+                first: 40,
+                first_infill: 70,
+                travel: 300,
+                acceleration: 5000,
+                outer_acceleration: 3000,
+                support_interface_speed: 80,
+                top_surface_acceleration: 2000,
+                max_speed_z: 20,
+                max_accel_z: 500,
+                flow: 16,
+            },
+            Self::Standard => MotionProfile {
+                outer: 60,
+                inner: 80,
+                infill: 100,
+                top: 50,
+                first: 25,
+                first_infill: 40,
+                travel: 150,
+                acceleration: 1500,
+                outer_acceleration: 800,
+                support_interface_speed: 50,
+                top_surface_acceleration: 500,
+                max_speed_z: 12,
+                max_accel_z: 500,
+                flow: 10,
+            },
+        }
+    }
+}
+
+/// Speeds in mm/s, accelerations in mm/s² and PLA flow in mm³/s.
+struct MotionProfile {
+    outer: u16,
+    inner: u16,
+    infill: u16,
+    top: u16,
+    first: u16,
+    first_infill: u16,
+    travel: u16,
+    acceleration: u16,
+    outer_acceleration: u16,
+    support_interface_speed: u16,
+    top_surface_acceleration: u16,
+    max_speed_z: u16,
+    max_accel_z: u16,
+    flow: u16,
+}
+
+impl MotionProfile {
+    fn apply(&self, machine: &mut Value, process: &mut Value) {
+        // OrcaSlicer 2.5.4 stores even the process speeds as vectors, one string per extruder.
+        for (key, value) in [
+            ("outer_wall_speed", self.outer),
+            ("inner_wall_speed", self.inner),
+            ("sparse_infill_speed", self.infill),
+            ("internal_solid_infill_speed", self.inner),
+            ("top_surface_speed", self.top),
+            ("initial_layer_speed", self.first),
+            ("initial_layer_infill_speed", self.first_infill),
+            ("support_speed", self.top),
+            ("support_interface_speed", self.support_interface_speed),
+            ("travel_speed", self.travel),
+            ("default_acceleration", self.acceleration),
+            ("outer_wall_acceleration", self.outer_acceleration),
+            ("inner_wall_acceleration", self.acceleration),
+            ("top_surface_acceleration", self.top_surface_acceleration),
+            ("travel_acceleration", self.acceleration),
+            ("initial_layer_acceleration", 500),
+        ] {
+            process[key] = json!([value.to_string()]);
+        }
+        for (key, value) in [
+            ("machine_max_speed_x", self.travel),
+            ("machine_max_speed_y", self.travel),
+            ("machine_max_speed_z", self.max_speed_z),
+            ("machine_max_speed_e", 60),
+            ("machine_max_acceleration_x", self.acceleration),
+            ("machine_max_acceleration_y", self.acceleration),
+            ("machine_max_acceleration_z", self.max_accel_z),
+            ("machine_max_acceleration_e", 5000),
+            ("machine_max_acceleration_extruding", self.acceleration),
+            ("machine_max_acceleration_travel", self.acceleration),
+        ] {
+            machine[key] = json!([value.to_string()]);
+        }
+    }
+}
+
 /// How a file is sliced
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
     /// With so many walls and 15% infill, as most people print
-    Usual { walls: u8 },
+    Usual {
+        walls: u8,
+        speed: SpeedClass,
+        filaments: u32,
+    },
     /// Every place of a body gets a line, so what stays empty was left out. "Classic" walls and these widths are what most profiles
     /// for a nozzle of 0.4 mm use
     Solid { filaments: u32 },
@@ -74,7 +219,7 @@ pub struct Sliced {
 pub struct PlateTold {
     pub grams: f64,
     pub layers: u64,
-    /// With the slow speeds that OrcaSlicer takes without a profile of a printer
+    /// OrcaSlicer's estimate for the settings of this pass
     pub time: Duration,
     /// The volume of supports and rafts, in mm3
     pub support: f64,
@@ -155,17 +300,19 @@ impl Orca {
             .and_then(|own| fill.project(own))
             .map_err(failed)?;
         fs::write(given.join("parts.3mf"), parts).map_err(failed)?;
-        fs::write(given.join("machine.json"), machine.to_string()).map_err(failed)?;
-        fs::write(given.join("process.json"), fill.settings().to_string()).map_err(failed)?;
+        let (printer, process) = fill.settings(machine);
+        fs::write(given.join("machine.json"), printer.to_string()).map_err(failed)?;
+        fs::write(given.join("process.json"), process.to_string()).map_err(failed)?;
         let mut spools = Vec::new();
+        // A single shared spool would let Orca merge the filaments of a painted part.
         let filaments = match fill {
-            Fill::Usual { .. } => 0,
-            Fill::Solid { filaments } => filaments,
+            Fill::Usual { filaments, .. } | Fill::Solid { filaments } => filaments,
         };
         for slot in 1..=filaments {
             let name = format!("filament-{slot}.json");
             spools.push(format!("/in/{name}"));
-            fs::write(given.join(name), filament(slot).to_string()).map_err(failed)?;
+            let spool = fill.spool(slot);
+            fs::write(given.join(name), spool.to_string()).map_err(failed)?;
         }
         // a run that takes too long is ended by this name
         let name = format!("feruscad-{}-{}", std::process::id(), unique(folder));
@@ -221,9 +368,10 @@ impl Fill {
         }
     }
 
-    fn settings(self) -> Value {
+    fn settings(self, base: &Value) -> (Value, Value) {
+        let mut machine = base.clone();
         let (walls, infill) = match self {
-            Self::Usual { walls } => (walls, "15%"),
+            Self::Usual { walls, .. } => (walls, "15%"),
             Self::Solid { .. } => (2, "100%"),
         };
         let mut own = json!({
@@ -231,6 +379,9 @@ impl Fill {
             "compatible_printers": ["check printer"], "layer_height": "0.2", "wall_loops": walls.to_string(),
             "sparse_infill_density": infill, "skirt_loops": "0", "brim_type": "no_brim",
         });
+        if let Self::Usual { speed, .. } = self {
+            speed.profile().apply(&mut machine, &mut own);
+        }
         if let Self::Solid { .. } = self {
             for (key, value) in [
                 ("sparse_infill_pattern", "zig-zag"),
@@ -246,6 +397,15 @@ impl Fill {
                 own[key] = value.into();
             }
             own["initial_layer_line_width"] = SOLID_FIRST_WIDTH_MM.to_string().into();
+        }
+        (machine, own)
+    }
+
+    fn spool(self, slot: u32) -> Value {
+        let mut own = filament(slot);
+        if let Self::Usual { speed, .. } = self {
+            // Orca's default of 2 mm³/s caps even long straight lines at about 25 mm/s.
+            own["filament_max_volumetric_speed"] = json!([speed.profile().flow.to_string()]);
         }
         own
     }
@@ -551,9 +711,115 @@ mod tests {
 
     use feruscad::{Bed, BlockedArea, mm};
     use feruscad_check::{Point, Settings};
+    use serde_json::json;
 
     use super::super::cover::Placed;
-    use super::{Part, Ran, Sliced, Trouble, exclude_pad, machine};
+    use super::{Fill, Part, Ran, Sliced, SpeedClass, Trouble, exclude_pad, filament, machine};
+    use crate::presets::PRESETS;
+
+    #[test]
+    fn speed_class_recognizes_preset_names_and_ids() {
+        for preset in &PRESETS {
+            let expected = match preset.id {
+                "ender-3" | "prusa-mini" => SpeedClass::Standard,
+                _ => SpeedClass::Fast,
+            };
+            let printer = feruscad::Printer::parse(&preset.profile()).unwrap();
+            let class = SpeedClass::for_name(printer.name());
+            assert_eq!(class, expected, "{}", preset.id);
+            assert_eq!(SpeedClass::for_name(Some(preset.id)), expected);
+        }
+        for name in [
+            "mk4",
+            "MK4S",
+            "prusa-mk4s",
+            "Original Prusa MK4S, 0.4 mm nozzle",
+        ] {
+            assert_eq!(SpeedClass::for_name(Some(name)), SpeedClass::Fast);
+        }
+        for name in [None, Some("generic"), Some("Bambu Lab P1S clone")] {
+            assert_eq!(SpeedClass::for_name(name), SpeedClass::Standard);
+        }
+    }
+
+    #[test]
+    fn only_the_usual_pass_sets_motion_and_flow_limits() {
+        let bed = feruscad::Printer::unmeasured().bed();
+        let base = machine(bed, &[cutter()], &[]);
+        for (speed, outer, acceleration, flow, z, top_accel, interface) in [
+            (SpeedClass::Fast, "150", "5000", "16", "20", "2000", "80"),
+            (SpeedClass::Standard, "60", "1500", "10", "12", "500", "50"),
+        ] {
+            let usual = Fill::Usual {
+                walls: 3,
+                speed,
+                filaments: 2,
+            };
+            let (printer, process) = usual.settings(&base);
+            assert_eq!(printer["machine_max_speed_z"], json!([z]));
+            assert_eq!(printer["machine_max_acceleration_z"], json!(["500"]));
+            assert_eq!(process["top_surface_acceleration"], json!([top_accel]));
+            assert_eq!(process["support_interface_speed"], json!([interface]));
+            assert_eq!(printer["bed_exclude_area"], base["bed_exclude_area"]);
+            assert_eq!(process["wall_loops"], "3");
+            assert_eq!(process["sparse_infill_density"], "15%");
+            assert_eq!(process["outer_wall_speed"], json!([outer]));
+            assert_eq!(process["default_acceleration"], json!([acceleration]));
+            assert_eq!(printer["machine_max_acceleration_x"], json!([acceleration]));
+            for key in [
+                "outer_wall_speed",
+                "inner_wall_speed",
+                "sparse_infill_speed",
+                "internal_solid_infill_speed",
+                "top_surface_speed",
+                "initial_layer_speed",
+                "initial_layer_infill_speed",
+                "support_speed",
+                "travel_speed",
+                "default_acceleration",
+                "outer_wall_acceleration",
+                "inner_wall_acceleration",
+                "travel_acceleration",
+                "initial_layer_acceleration",
+            ] {
+                positive_limit(&process[key]);
+            }
+            for axis in ["x", "y", "z", "e"] {
+                positive_limit(&printer[format!("machine_max_speed_{axis}")]);
+                positive_limit(&printer[format!("machine_max_acceleration_{axis}")]);
+            }
+            positive_limit(&printer["machine_max_acceleration_extruding"]);
+            positive_limit(&printer["machine_max_acceleration_travel"]);
+            for slot in 1..=2 {
+                let spool = usual.spool(slot);
+                assert_eq!(spool["filament_max_volumetric_speed"], json!([flow]));
+            }
+        }
+
+        let solid = Fill::Solid { filaments: 2 };
+        let (printer, process) = solid.settings(&base);
+        assert_eq!(printer, base);
+        assert_eq!(solid.spool(2), filament(2));
+        assert_eq!(
+            process,
+            json!({
+                "type": "process", "name": "check", "from": "User", "instantiation": "true",
+                "version": "2.5.4.0", "compatible_printers": ["check printer"],
+                "layer_height": "0.2", "wall_loops": "2", "sparse_infill_density": "100%",
+                "skirt_loops": "0", "brim_type": "no_brim", "sparse_infill_pattern": "zig-zag",
+                "wall_generator": "classic", "detect_thin_wall": "0", "line_width": "0.42",
+                "outer_wall_line_width": "0.42", "inner_wall_line_width": "0.45",
+                "sparse_infill_line_width": "0.45", "internal_solid_infill_line_width": "0.42",
+                "top_surface_line_width": "0.42", "initial_layer_line_width": "0.5",
+            })
+        );
+    }
+
+    fn positive_limit(value: &serde_json::Value) {
+        let values = value.as_array().expect("a vector of limits");
+        assert_eq!(values.len(), 1);
+        assert!(values[0].as_str().unwrap().parse::<u16>().unwrap() > 0);
+    }
 
     fn ran(code: i32) -> Ran {
         Ran {

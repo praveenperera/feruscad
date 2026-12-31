@@ -72,6 +72,7 @@ fn without_docker_nothing_is_ready_and_nothing_is_written() {
     let ready = &answer["ready"];
     assert_eq!(ready["verdict"], "not_ready");
     assert_eq!(ready["slicer"]["state"], "not_done");
+    assert_eq!(ready["slicer"].get("speed_class"), Some(&Value::Null));
     assert_eq!(ready["slicer"]["plates"], Value::Array(Vec::new()));
 }
 
@@ -388,6 +389,33 @@ fn orca_slicer_clips_a_brim_at_one_exclusion_and_ready_checks_the_second() {
 
 #[test]
 #[ignore = "needs Docker, and downloads OrcaSlicer the first time"]
+fn a_fast_preset_shortens_the_estimate_for_the_same_plate() {
+    let model = r#"//! A wide plate with long straight lines
+fn build() -> Result<Design> {
+    let plate = box(width: 100mm, depth: 60mm, height: 4mm, center: (0mm, 0mm, 2mm))?
+    design(parts: [part("plate", plate)?])
+}
+"#;
+    let folder = Folder::new("ready-speeds", &[("plate.fcad", model)]);
+    let slice = |class: &str| {
+        let (exit, text) = folder.told(&["ready", "plate.fcad", "--no-ends", "--json"]);
+        assert_eq!(exit, 0, "{text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        let slicer = &answer["ready"]["slicer"];
+        assert_eq!(slicer["speed_class"], class);
+        let plate = &slicer["plates"][0];
+        assert_eq!(plate["layers"].as_f64(), Some(20.0));
+        plate["seconds"].as_f64().unwrap()
+    };
+    let standard = slice("standard");
+    let (exit, text) = folder.told(&["init", "--printer", "bambu-p1s", "--printer-only"]);
+    assert_eq!(exit, 0, "{text}");
+    let fast = slice("fast");
+    assert!(fast > 0.0 && fast * 1.3 < standard, "{fast} vs {standard}");
+}
+
+#[test]
+#[ignore = "needs Docker, and downloads OrcaSlicer the first time"]
 fn orca_slicer_judges_the_files_that_are_written() {
     let settled = TABLE.replace(
         "part(\"table\", post.join(top)?)",
@@ -410,6 +438,7 @@ fn orca_slicer_judges_the_files_that_are_written() {
         &[
             "ok   OrcaSlicer opens and slices it, with every part whole and in its place\n",
             " g of PLA in 20 layers, ",
+            "at approximate standard baseline speeds",
             "with 3 walls and 15% infill\n",
             "READY: open out/plate/plate.3mf in OrcaSlicer, ",
         ],
