@@ -1,6 +1,6 @@
 //! Makes the files of the reference by running the Blood programs, and measures them
 //!
-//! It takes a checkout of BloodCAD in Blood without changes. Nothing is taken over from an earlier run: a folder that has
+//! It takes a clean checkout of the reference engine. Nothing is taken over from an earlier run: a folder that has
 //! files already is refused, so that every file in a set was made by the commit that the set names
 
 mod cases;

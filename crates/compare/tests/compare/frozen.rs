@@ -430,13 +430,6 @@ fn a_set_that_leads_outside_or_is_no_set_is_refused() {
         Frozen::read(&path).map_err(|e| e.to_string())
     };
     assert!(read(&text).is_ok());
-    // both frozen Blood reference and FerusCAD reference format headers are accepted
-    let ferus_text = text.replacen(
-        "\"format\": \"bloodcad-reference\"",
-        "\"format\": \"feruscad-reference\"",
-        1,
-    );
-    assert!(read(&ferus_text).is_ok());
     let cases = [
         ("\"id\":\"plate\"", "\"id\":\"../plate\"", "no path inside"),
         ("\"id\":\"plate\"", "\"id\":\"/plate\"", "no path inside"),
@@ -447,14 +440,14 @@ fn a_set_that_leads_outside_or_is_no_set_is_refused() {
             "two of one name",
         ),
         (
-            "\"format\": \"bloodcad-reference\"",
+            "\"format\": \"feruscad-reference\"",
             "\"format\": \"other-reference\"",
-            "no bloodcad-reference or feruscad-reference of version 1",
+            "unknown variant `other-reference`",
         ),
         (
             "\"version\": 1",
             "\"version\": 2",
-            "no bloodcad-reference or feruscad-reference of version 1",
+            "expected reference version 1, got 2",
         ),
         ("\"solids\":1,", "", "missing field `solids`"),
         (
@@ -469,6 +462,30 @@ fn a_set_that_leads_outside_or_is_no_set_is_refused() {
         assert!(why.contains(want), "{to}: {why}");
     }
     assert!(Checksum::of(&own.path().join("no")).is_err());
+}
+
+#[test]
+fn old_reference_files_round_trip_to_the_current_format() {
+    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference");
+    let folder = tempfile::tempdir().unwrap();
+    for set in ["cases", "everyday", "examples", "kits", "ladder"] {
+        let name = format!("{set}.json");
+        let current = std::fs::read_to_string(reference.join(&name)).unwrap();
+        let old = current
+            .replacen("feruscad-reference", "bloodcad-reference", 1)
+            .replace(
+                "\"Application\":\"FerusCAD\"",
+                "\"Application\":\"BloodCAD\"",
+            );
+        assert!(old.contains("bloodcad-reference"));
+        if matches!(set, "cases" | "kits") {
+            assert!(old.contains("\"Application\":\"BloodCAD\""));
+        }
+        let path = folder.path().join(name);
+        write(&path, old).unwrap();
+        let migrated = Frozen::read(&path).unwrap().text().unwrap();
+        assert!(migrated == current, "{set} changed during migration");
+    }
 }
 
 #[test]

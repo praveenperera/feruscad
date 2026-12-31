@@ -20,8 +20,12 @@ use crate::project::Told;
 use crate::shape::{Inside, Measured};
 use crate::step::StepModel;
 
-const FORMAT: &str = "bloodcad-reference";
-const FERUS_FORMAT: &str = "feruscad-reference";
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum ReferenceFormat {
+    #[serde(rename = "feruscad-reference", alias = "bloodcad-reference")]
+    FerusCad,
+}
+
 const VERSION: u32 = 1;
 
 /// A set of some hundred parts takes less than two million bytes
@@ -35,7 +39,7 @@ const MIDDLES: usize = 32;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frozen {
-    format: String,
+    format: ReferenceFormat,
     version: u32,
     /// Its name, which is also the folder of its files
     pub set: Within,
@@ -49,7 +53,7 @@ pub struct Frozen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reference {
-    /// The commit of the BloodCAD repository
+    /// The commit that produced the reference files
     pub commit: String,
     /// The version of the Blood compiler
     pub compiler: String,
@@ -318,7 +322,7 @@ impl Frozen {
     pub fn new(set: Within, reference: Reference, mut cases: Vec<Case>) -> Self {
         cases.sort_by(|a, b| a.id.cmp(&b.id));
         Self {
-            format: FORMAT.to_owned(),
+            format: ReferenceFormat::FerusCad,
             version: VERSION,
             set,
             reference,
@@ -338,10 +342,10 @@ impl Frozen {
         }
         let text = read_to_string(path).map_err(FrozenError::io(path))?;
         let out: Self = serde_json::from_str(&text).map_err(|e| broken(e.to_string()))?;
-        let valid_format = out.format == FORMAT || out.format == FERUS_FORMAT;
-        if !valid_format || out.version != VERSION {
+        if out.version != VERSION {
             return Err(broken(format!(
-                "it is no {FORMAT} or {FERUS_FORMAT} of version {VERSION}"
+                "expected reference version {VERSION}, got {}",
+                out.version
             )));
         }
         let ids: BTreeSet<&Within> = out.cases.iter().map(|c| &c.id).collect();

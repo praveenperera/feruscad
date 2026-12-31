@@ -64,6 +64,7 @@ fn blood_reference_application_metadata_agrees_with_feruscad() {
     let two = folder(&[("kit.3mf", three_mf(&ferus, SETTINGS))]);
     let three = folder(&[("kit.3mf", three_mf(&other, SETTINGS))]);
     assert_eq!(wrong(&compared(one.path(), two.path(), &close())), []);
+    assert_eq!(wrong(&compared(two.path(), one.path(), &close())), []);
     assert_eq!(
         wrong(&compared(two.path(), three.path(), &close())),
         [What::Setting]

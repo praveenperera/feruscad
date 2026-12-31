@@ -88,7 +88,7 @@ enum What {
     },
     /// Makes the files of the reference again by running it, and compares them with the frozen results or writes new ones
     ///
-    /// It needs a checkout of BloodCAD in Blood without changes, Blood itself, and Node.js with the packages of verify/
+    /// It needs a clean checkout of the reference engine, Blood itself, and Node.js with the packages of verify/
     Make {
         /// The checkout
         #[arg(long)]

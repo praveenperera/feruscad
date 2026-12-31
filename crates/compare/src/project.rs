@@ -15,7 +15,8 @@ use crate::shape::{self, Measured};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Told {
-    /// What the file says about itself
+    /// Document metadata with the current application name
+    #[serde(deserialize_with = "read_metadata")]
     pub metadata: Settings,
     /// Its plates
     pub plates: Vec<ToldPlate>,
@@ -89,7 +90,7 @@ impl Told {
             bodies: i.bodies.par_iter().map(ToldBody::of).collect(),
         };
         Self {
-            metadata: project.metadata.clone(),
+            metadata: canonical_metadata(project.metadata.clone()),
             plates: project.plates.iter().map(plate).collect(),
             items: project.items.iter().map(item).collect(),
         }
@@ -141,7 +142,7 @@ pub(crate) fn told(
     asked: &Asked,
     surfaces: impl Fn([usize; 2], [usize; 2], Point) -> Vec<Finding>,
 ) -> Vec<Group> {
-    let mut whole = metadata_settings(&a.metadata, &b.metadata, asked.settings);
+    let mut whole = settings(&a.metadata, &b.metadata, asked.settings);
     let count = |t: &Told| Value::Count(t.plates.len() as u64);
     let plates = Finding::same(What::OnPlate, count(a), count(b), asked.settings);
     whole.push(plates.with_key("number of plates"));
@@ -287,15 +288,15 @@ fn middle(b: Bounds) -> Point {
     (b.low + b.high) * 0.5
 }
 
-/// Compares 3MF document metadata, treating the Blood reference `Application` tag `"BloodCAD"` as
-/// equivalent to `"FerusCAD"` when comparing a frozen Blood reference against FerusCAD exports
-fn metadata_settings(first: &Settings, second: &Settings, asked: Sameness) -> Vec<Finding> {
-    let is_renamed_app = first.get("Application").map(String::as_str) == Some("BloodCAD")
-        && second.get("Application").map(String::as_str) == Some("FerusCAD");
-    if !is_renamed_app {
-        return settings(first, second, asked);
+fn read_metadata<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Settings, D::Error> {
+    Settings::deserialize(reader).map(canonical_metadata)
+}
+
+fn canonical_metadata(mut metadata: Settings) -> Settings {
+    if let Some(app) = metadata.get_mut("Application")
+        && app == "BloodCAD"
+    {
+        "FerusCAD".clone_into(app);
     }
-    let mut normalized = first.clone();
-    normalized.insert("Application".to_owned(), "FerusCAD".to_owned());
-    settings(&normalized, second, asked)
+    metadata
 }

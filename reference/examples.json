@@ -1,5 +1,5 @@
 {
-"format": "bloodcad-reference",
+"format": "feruscad-reference",
 "version": 1,
 "set": "examples",
 "reference": {"commit":"5fae35a0e345fa7a3f7b1448d6b654bf2383965b","compiler":"blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)","node":null,"inputs":{}},
