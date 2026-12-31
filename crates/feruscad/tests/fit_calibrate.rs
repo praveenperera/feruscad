@@ -251,6 +251,47 @@ fn two_sizes_answer_for_one_between_them_only_where_both_agree() {
 }
 
 #[test]
+fn distinct_half_nanometer_steps_have_distinct_evidence() {
+    let total = DesignedGap::new(0.000001, GapBasis::Total).unwrap();
+    let side = per_side(0.000001);
+    assert_eq!(total.per_side_mm(), 0.0000005);
+    assert_eq!(side.total_mm(), 0.000002);
+    let log = log(&[run("plate", &[trial(4., 0.000001, Snug)])]);
+    let known = known(setup());
+    assert!(
+        observed_fit(&log, &known, PIN, size(4.), side)
+            .supported()
+            .is_some()
+    );
+    assert!(
+        observed_fit(&log, &known, PIN, size(4.), total)
+            .supported()
+            .is_none()
+    );
+}
+
+#[test]
+fn conflicts_precede_band_selection() {
+    let known = known(setup());
+    let first = run("one", &[trial(4., -0.06, WontFit), trial(4., 0., Snug)]);
+    let second = run("two", &[trial(4., -0.06, PressRequired)]);
+    let answer = query_fit(
+        &log(&[first, second]),
+        &known,
+        PIN,
+        size(4.),
+        DesiredFit::Snug,
+    );
+    assert_eq!(status(&answer), "conflicting");
+    let both = run(
+        "both",
+        &[trial(4., -0.06, WontFit), trial(8., -0.06, PressRequired)],
+    );
+    let answer = query_fit(&log(&[both]), &known, PIN, size(6.), DesiredFit::Snug);
+    assert_eq!(status(&answer), "uncertain");
+}
+
+#[test]
 fn trials_that_contradict_each_other_are_all_reported() {
     let known = known(setup());
     let ask = |runs: &[Value]| query_fit(&log(runs), &known, PIN, size(4.0), DesiredFit::Snug);

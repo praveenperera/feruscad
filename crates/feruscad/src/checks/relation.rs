@@ -45,11 +45,16 @@ impl Shared {
     ///
     /// What is found is a lower end. That it is no more than the most is proven on its own, and so is
     /// that it is less than the least
-    pub(super) fn depth(&self, least: f64, most: f64) -> Result<Depth, ShapeError> {
+    pub(super) fn depth(
+        &self,
+        least: f64,
+        most: f64,
+        corners: PressedCorners,
+    ) -> Result<Depth, ShapeError> {
         let wide = |ball: Option<InnerBall>| ball.map_or(0.0, |b| 2.0 * b.radius);
         // in a hole that prints much smaller, a press fit may have no overlap at all
         let most = most.max(0.0);
-        let over = |deep: f64| self.0.ball_over(deep / 2.0, PressedCorners::LeaveOut);
+        let over = |deep: f64| self.0.ball_over(deep / 2.0, corners);
         // this comes first, as only the proof can tell whether a ball lies in a corner
         let (elsewhere, corner) = match over(most)? {
             BallOver::Nowhere { most } => (most, None),

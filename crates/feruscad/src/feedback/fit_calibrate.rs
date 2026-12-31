@@ -21,9 +21,6 @@ pub const SIZE_TOLERANCE_MM: f64 = 0.05;
 /// Differences that come from arithmetic alone
 const ROUNDOFF_MM: f64 = 1e-9;
 
-/// Gaps are the same to a millionth of a millimeter on each side
-const GAPS_PER_MM: f64 = 1e6;
-
 /// The finest step that a coupon can print a number for, in hundredths of a millimeter
 const HUNDREDTHS: f64 = 100.0;
 
@@ -415,13 +412,13 @@ impl Held {
     fn supported(&self, sizes: SizeBasis, gaps: &[GapEvidence]) -> SupportedGap {
         let [tighter, looser] = self.neighbors(gaps);
         let evidence = gaps[self.first..=self.last].to_vec();
-        let mm = |own: &GapEvidence| own.gap.per_side_mm();
+        let nm = |own: &GapEvidence| key_of(own.gap);
         // beyond the last gap that somebody tried nothing is known, so that end counts as a neighbor
-        let low = tighter.as_ref().map_or_else(|| mm(&evidence[0]), mm);
+        let low = tighter.as_ref().map_or_else(|| nm(&evidence[0]), nm);
         let high = looser
             .as_ref()
-            .map_or_else(|| mm(&evidence[evidence.len() - 1]), mm);
-        let room = |own: &GapEvidence| key_of_mm((mm(own) - low).min(high - mm(own)));
+            .map_or_else(|| nm(&evidence[evidence.len() - 1]), nm);
+        let room = |own: &GapEvidence| (nm(own) - low).min(high - nm(own));
         let best = evidence
             .iter()
             .max_by_key(|own| (own.runs(), room(own), -key_of(own.gap).abs()));
@@ -509,6 +506,13 @@ fn answer(
             .collect();
         (!seen.is_empty()).then_some(seen)
     };
+    let band_of = |size: &SizeEvidence| {
+        if size.gaps.iter().any(|g| g.agreed().is_none()) {
+            Band::Conflicting
+        } else {
+            band_of(size)
+        }
+    };
     let Evidence { samples, counts } = Evidence::gather(log, setup, trials_of);
     let trials = samples.concat();
     let sizes = || trials.iter().map(|(_, own)| own.nominal_mm);
@@ -569,11 +573,13 @@ fn answer(
             sizes: vec![lower, upper],
             counts,
         },
-        [Band::Missing, Band::Missing] => FitAnswer::InsufficientEvidence {
-            sizes: vec![lower, upper],
-            counts,
-        },
-        [Band::Holds { .. }, Band::Holds { .. }] => match agreed(&lower, &upper, &band_of) {
+        [Band::Missing, Band::Missing] if !lower.disagrees_with(&upper) => {
+            FitAnswer::InsufficientEvidence {
+                sizes: vec![lower, upper],
+                counts,
+            }
+        }
+        [Band::Holds { .. }, Band::Holds { .. }] => match agreed(&lower, &upper, band_of) {
             Some((gaps, held)) => FitAnswer::Supported {
                 answer: (
                     SizeBasis::Between {
@@ -645,6 +651,16 @@ fn agreed(
 }
 
 impl SizeEvidence {
+    fn disagrees_with(&self, other: &Self) -> bool {
+        self.gaps.iter().any(|a| {
+            let key = key_of(a.gap);
+            other
+                .gaps
+                .binary_search_by_key(&key, |b| key_of(b.gap))
+                .is_ok_and(|i| a.agreed() != other.gaps[i].agreed())
+        })
+    }
+
     fn near(size: Size, trials: &[(DesignedGap, SeenTrial)]) -> Self {
         let mut gaps: BTreeMap<i64, GapEvidence> = BTreeMap::new();
         for (gap, trial) in trials
@@ -670,9 +686,5 @@ fn is_near(a: Size, b: Size) -> bool {
 
 /// Equal for gaps that are the same on each side, whatever their numbers count
 fn key_of(gap: DesignedGap) -> i64 {
-    key_of_mm(gap.per_side_mm())
-}
-
-fn key_of_mm(mm: f64) -> i64 {
-    (mm * GAPS_PER_MM).round() as i64
+    gap.total_nm()
 }

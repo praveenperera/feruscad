@@ -85,7 +85,24 @@ pub struct CouponManifest {
     pub depth_mm: Size,
     /// Openings from the smallest to the largest, for one size after the other, followed by the separate
     /// mates if present
+    #[serde(deserialize_with = "unique_targets")]
     pub targets: Vec<Target>,
+}
+
+fn unique_targets<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Vec<Target>, D::Error> {
+    let targets = Vec::<Target>::deserialize(input)?;
+    let mut names = std::collections::BTreeSet::new();
+    for target in &targets {
+        if !names.insert(target.feature.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "duplicate feature {}",
+                target.feature.as_str()
+            )));
+        }
+    }
+    Ok(targets)
 }
 
 /// One dimension to check after printing

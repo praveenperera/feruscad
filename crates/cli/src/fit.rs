@@ -70,14 +70,14 @@ fn log_at(path: &Path, json: bool) -> Result<Option<PrintLog>, Answer> {
             ));
         }
     };
-    parse_log(path, bytes, json).map(Some)
+    parse_log(path, &bytes, json).map(Some)
 }
 
-fn parse_log(path: &Path, bytes: Vec<u8>, json: bool) -> Result<PrintLog, Answer> {
-    let parsed = String::from_utf8(bytes)
+fn parse_log(path: &Path, bytes: &[u8], json: bool) -> Result<PrintLog, Answer> {
+    let parsed = std::str::from_utf8(bytes)
         .map_err(|_| "it is no text in UTF-8".to_owned())
         .and_then(|text| {
-            PrintLog::from_jsonl(&text)
+            PrintLog::from_jsonl(text)
                 .map_err(|fault| format!("{}: {}", fault.subject, fault.reason))
         });
     parsed.map_err(|why| {

@@ -41,7 +41,7 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         GapBasis::Total => own.total_mm,
     };
     let gap = DesignedGap::new(value, own.basis).map_err(de::Error::custom)?;
-    let is_same = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let is_same = |a: f64, b: f64| (a - b).abs() < 0.25e-6;
     if !is_same(gap.per_side_mm(), own.per_side_mm)
         || !is_same(gap.total_mm(), own.total_mm)
         || gap.designed() != own.designed

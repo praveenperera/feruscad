@@ -38,6 +38,32 @@ use super::{
 /// How many modules of its flanks a gear may lose to its feet, which is only rounding
 const UNDERCUT: f64 = 1e-9;
 
+/// Which walls to measure in addition to the closest pair.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum WallMeasure {
+    /// Only the closest pair.
+    #[default]
+    Closest,
+    /// Both directions along the axis.
+    Along(super::PlannedDirection),
+    /// Four directions perpendicular to the axis.
+    Around(super::PlannedDirection),
+}
+
+/// Object selected within a placed part.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum WallTarget {
+    /// The entire occurrence.
+    #[default]
+    Whole,
+    /// Body containing this point in assembly coordinates.
+    Body(Box<[Formula; 3]>),
+    /// One-based piece number.
+    Piece(usize),
+    /// One-based loose pin number.
+    Pin(usize),
+}
+
 /// How a part is held by another one that it shares its walls with
 #[derive(Clone, Debug, PartialEq)]
 pub enum HeldFit {
@@ -53,6 +79,12 @@ pub enum HeldFit {
     Seat,
     /// Walls of the two are drawn in the same place, with nothing between them. Both parts may print
     LineToLine {
+        /// Additional directions of measurement.
+        measure: WallMeasure,
+        /// Per-wall compensation derived from the printer's hole rule.
+        allowance: Option<Formula>,
+        /// Selection on each occurrence.
+        targets: [WallTarget; 2],
         /// How far apart or how deep in each other the walls may be
         within: Formula,
     },
@@ -419,6 +451,10 @@ impl AssemblyCheck {
     /// which may be about the same part many times
     pub(super) fn placed(&self) -> Vec<&Key> {
         match self {
+            Self::Held {
+                between,
+                fit: HeldFit::LineToLine { targets, .. },
+            } if targets[0] != targets[1] => once(between.iter()),
             Self::Held { between, .. } | Self::MeshClearance { between, .. } => {
                 between.iter().collect()
             }
@@ -523,7 +559,26 @@ impl AssemblyCheck {
                     Sized::positive("within", within),
                 ],
                 HeldFit::Seat => Vec::new(),
-                HeldFit::LineToLine { within } => vec![Sized::positive("within", within)],
+                HeldFit::LineToLine {
+                    within,
+                    measure,
+                    allowance,
+                    targets,
+                } => {
+                    let mut all = vec![Sized::positive("within", within)];
+                    if let Some(gap) = allowance {
+                        all.push(Sized::length("allowance", gap));
+                    }
+                    if let WallMeasure::Along(axis) | WallMeasure::Around(axis) = measure {
+                        all.extend(axis.sizes());
+                    }
+                    for target in targets {
+                        if let WallTarget::Body(at) = target {
+                            all.extend(at.iter().map(|v| Sized::length("inside", v)));
+                        }
+                    }
+                    all
+                }
             },
             Self::Play { way, limit, .. } => {
                 let mut all = way.sizes();
@@ -580,7 +635,24 @@ impl AssemblyCheck {
             Self::Held { fit, .. } => match fit {
                 HeldFit::Press { overlap, within } => vec![overlap, within],
                 HeldFit::Seat => Vec::new(),
-                HeldFit::LineToLine { within } => vec![within],
+                HeldFit::LineToLine {
+                    within,
+                    measure,
+                    allowance,
+                    targets,
+                } => {
+                    let mut all = vec![within];
+                    all.extend(allowance);
+                    if let WallMeasure::Along(axis) | WallMeasure::Around(axis) = measure {
+                        all.extend(axis.formulas_mut());
+                    }
+                    for target in targets {
+                        if let WallTarget::Body(at) = target {
+                            all.extend(at.iter_mut());
+                        }
+                    }
+                    all
+                }
             },
             Self::Play { way, limit, .. } => {
                 let mut all = way.formulas_mut();

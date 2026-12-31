@@ -242,7 +242,9 @@ pub(super) fn check<'a>(
         if !items.into_iter().all(is_there) {
             continue;
         }
-        let own = sunk.iter().find(|(pair, _, _)| same_pair(*pair, items));
+        let own = sunk.iter().find(|(pair, limits, _)| {
+            same_pair(*pair, items) && *limits == press.wanted.depth_limits()
+        });
         let parts = items.map(PartItem::name);
         let most = Length::mm(press.wanted.deepest(own.map(|(_, _, depth)| depth)));
         if let Some(overlap) = allowed
@@ -317,7 +319,11 @@ fn same_pair<T: Eq>(one: [&T; 2], [a, b]: [&T; 2]) -> bool {
 }
 
 /// A depth proof for the two items, made against these limits in mm
-type PairDepth<'a> = ([&'a PartItem; 2], [f64; 2], Sunk);
+type PairDepth<'a> = (
+    [&'a PartItem; 2],
+    ([f64; 2], feruscad_kernel::PressedCorners),
+    Sunk,
+);
 
 /// Requires that no two parts of the finished object share material. Gives how deep pressed ones are
 /// in each other, as their fits ask for the same and it takes the most time

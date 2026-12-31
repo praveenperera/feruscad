@@ -71,6 +71,99 @@ fn round_trip(model: &ParametricModel, edit: Option<(&str, f64)>) {
     }
 }
 
+#[test]
+fn seated_walls_follow_edits_after_reopening() {
+    use feruscad_files::parametric::Status;
+    let source = r#"let wide = 4mm
+fn build() -> Result<Design> {
+    let cup = part("cup", box(width: 12mm, depth: 12mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+        .cut(box(width: 4mm, depth: 4mm, height: 10mm, center: (0mm, 0mm, 7mm))?)?)?
+    let peg = part("peg", box(width: wide, depth: wide, height: 12mm, center: (0mm, 0mm, 8mm))?)?
+    design(parts: [cup, peg], fits: [line_to_line(cup, peg, around: Z)?])
+}"#;
+    let compensated = source.replace("around: Z", "round_hole: true");
+    let model = lowered("hole.fcad", &compensated);
+    let opened = open_project_bytes(&saved(model)).unwrap();
+    let model = opened.project.model();
+    let mut printer = model.printer().unwrap();
+    printer.hole_compensation = 0.;
+    assert!(
+        model
+            .rebuild()
+            .unwrap()
+            .model()
+            .requirements()
+            .any(|(_, s)| matches!(s, Status::Failed { .. }))
+    );
+    assert!(
+        model
+            .with_printer(printer)
+            .unwrap()
+            .rebuild()
+            .unwrap()
+            .model()
+            .requirements()
+            .any(|(_, s)| matches!(s, Status::Measured))
+    );
+    for axis in ["around: Z", "along: X"] {
+        let model = lowered("seat.fcad", &source.replace("around: Z", axis));
+        let opened = open_project_bytes(&saved(model)).unwrap();
+        assert!(opened.report.is_clean());
+        let model = opened.project.model();
+        let built = model.rebuild().unwrap();
+        assert!(
+            built
+                .model()
+                .requirements()
+                .any(|(_, s)| matches!(s, Status::Measured))
+        );
+        let changed = model
+            .with_parameter(&key("wide"), Formula::mm(3.6))
+            .unwrap();
+        let (edited, _) = changed.rebuild_from(&built).unwrap();
+        assert!(
+            edited
+                .model()
+                .requirements()
+                .any(|(_, s)| matches!(s,Status::Failed{reason,..} if reason.contains("side gap")))
+        );
+    }
+}
+
+#[test]
+fn numbered_and_body_selectors_survive_reopening() {
+    use feruscad_files::parametric::Status;
+    let source = r#"fn build() -> Result<Design> {
+    let whole = box(width: 100mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let beam = split("beam", whole, seams: [seam(plane(at: (0mm, 0mm, 0mm), facing: X)?, .Pins())?])?
+    let clip = part("clip", box(width: 10mm, depth: 10mm, height: 10mm, center: (25mm, 0mm, 15mm))?)?
+    design(parts: [beam, clip], fits: [FIT])
+}"#;
+    for (fit, holds) in [
+        (
+            "line_to_line(beam.piece(2)?, clip.body_at((25mm, 0mm, 15mm))?)?",
+            true,
+        ),
+        ("line_to_line(beam.piece(1)?, clip)?", false),
+        (
+            "line_to_line(beam.piece(1)?, beam.pin(1)?, within: 0.15mm)?",
+            true,
+        ),
+    ] {
+        let model = lowered("beam.fcad", &source.replace("FIT", fit));
+        let opened = open_project_bytes(&saved(model)).unwrap();
+        assert!(opened.report.is_clean());
+        let rebuilt = opened.project.model().rebuild().unwrap();
+        let checks = rebuilt.model().requirements().collect::<Vec<_>>();
+        assert!(!checks.is_empty());
+        assert_eq!(
+            checks.iter().all(|(_, s)| matches!(s, Status::Measured)),
+            holds,
+            "{fit}: {checks:?}"
+        );
+    }
+}
+
 macro_rules! model {
     ($path:literal, $edit:expr) => {
         round_trip(

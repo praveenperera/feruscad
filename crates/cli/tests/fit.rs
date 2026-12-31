@@ -215,11 +215,69 @@ fn a_print_of_a_coupon_goes_into_the_log_once() {
             .success()
     );
 
+    let lock = folder.0.join("fit-log.jsonl.lock");
+    let held = fs::OpenOptions::new().write(true).open(&lock).unwrap();
+    held.try_lock().unwrap();
+    held.unlock().unwrap();
+    let mut old = fs::File::open(&log).unwrap();
+    assert_eq!(record("p-2", &["4@0=snug"]).0, 0);
+    assert_eq!(std::io::read_to_string(&mut old).unwrap(), before);
+    let after = fs::read_to_string(&log).unwrap();
+    assert_eq!(after.lines().map(parsed).count(), 2);
+    held.try_lock().unwrap();
+    assert!(fs::File::open(&lock).unwrap().try_lock().is_err());
+    held.unlock().unwrap();
+
+    let manifest = folder.0.join("out/fit-coupon/coupon.json");
+    let original = fs::read_to_string(&manifest).unwrap();
+    let mut duplicate = parsed(&original);
+    let first = duplicate["targets"][0].clone();
+    duplicate["targets"].as_array_mut().unwrap().push(first);
+    fs::write(&manifest, duplicate.to_string()).unwrap();
+    let (exit, text) = record("p-3", &["4@0=snug"]);
+    assert_ne!(exit, 0);
+    assert_has(&text, &["duplicate feature"]);
+    assert_eq!(fs::read_to_string(&log).unwrap(), after);
+    fs::write(manifest, original).unwrap();
+
     // a line that somebody broke stays as it is, and nothing goes behind it
     fs::write(&log, "{\n").unwrap();
     let (exit, text) = record("p-2", &["4@0=snug"]);
     assert_ne!(exit, 0, "{text}");
     assert_eq!(fs::read_to_string(&log).unwrap(), "{\n");
+}
+
+#[test]
+fn signed_targets_and_coupon_suggestions_are_actionable() {
+    let folder = with_printer("fit-signed");
+    recorded(
+        &folder,
+        "plate",
+        "4",
+        "tab-in-slot",
+        &[("0.02", "snug"), ("-0.01", "press-required")],
+    );
+    let (_, text) = asked(&folder, "tab-in-slot", "4", &["--want", "snug"]);
+    assert_has(
+        &text,
+        &[
+            "gap: 0.02mm, within: 0.01mm, along: X",
+            "slot width direction",
+        ],
+    );
+    let (_, text) = asked(&folder, "tab-in-slot", "4", &["--want", "press"]);
+    assert_has(&text, &["overlap: 0.01mm, within: 0.005mm"]);
+    let (_, text) = asked(
+        &folder,
+        "tab-in-slot",
+        "4.125",
+        &["--want", "snug", "--profile", "printer.json", "--json"],
+    );
+    let json = parsed(&text);
+    let command = json["answers"][0]["next"].as_str().unwrap();
+    assert_has(command, &["--size 4.13 ", "--printer printer.json"]);
+    let (exit, text) = folder.told(&command.split_whitespace().skip(1).collect::<Vec<_>>());
+    assert_eq!(exit, 0, "{text}");
 }
 
 #[test]
@@ -231,7 +289,7 @@ fn a_size_that_somebody_tried_has_a_gap() {
         &text,
         &[
             "snug at 4 mm: draw 0 mm per side, 0 mm total, which is line-to-line (0)\n",
-            "the opening is 4 mm wide for a mate of 4 mm. In a model: `line_to_line(a, b)?`\n",
+            "the opening is 4 mm wide for a mate of 4 mm. In a model: `line_to_line(a, b, around: Z)?`\n",
             "next tighter: -0.05 mm per side, -0.1 mm total: wont-fit in p-1\n",
             "next looser: +0.05 mm per side, +0.1 mm total: sliding in p-1\n",
             "one print cannot show",
@@ -248,7 +306,7 @@ fn a_size_that_somebody_tried_has_a_gap() {
     assert_eq!(own["answer"]["recommended"]["per_side_mm"], 0.05);
     assert_eq!(
         own["draw"],
-        json!({"mate_mm": 10.0, "opening_mm": 10.1, "check": "clearance(a, b, gap: 0.05mm)?"})
+        json!({"mate_mm": 10.0, "opening_mm": 10.1, "check": "clearance(a, b, gap: 0.05mm, around: Z)?", "direction":"Set around to the hole axis (Z here). For seated clearance, use pulled to lift the pin off the floor."})
     );
     assert_eq!(told["chosen_gap"], Value::Null);
     assert_eq!(

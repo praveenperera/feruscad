@@ -110,6 +110,7 @@ fn a_sheet_that_somebody_changed_does_not_read_back() {
     assert_eq!(read(&sheet).unwrap(), made.manifest);
     for (place, value) in [
         ("/targets/0/designed_gap/per_side_mm", json!(-0.06)),
+        ("/targets/0/designed_gap/per_side_mm", json!(-0.0300005)),
         ("/targets/0/designed_gap/designed", json!("clearance")),
         ("/targets/0/designed_gap/basis", json!("both")),
         ("/targets/0/orientation", json!("Upright")),

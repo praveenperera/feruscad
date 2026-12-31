@@ -24,7 +24,7 @@ pub(super) const TOUCH: f64 = 0.001;
 pub(super) const GAP_WITHIN: f64 = 0.02;
 
 /// How exactly a slide is measured, in mm
-const SLIDE_ERROR: f64 = 0.001;
+pub(super) const SLIDE_ERROR: f64 = 0.001;
 
 /// How deep a part may go into one that it slides along, in mm. The facets of round faces that touch
 /// reach into each other by about half as much
@@ -40,7 +40,7 @@ pub(super) fn tidy(x: f64) -> f64 {
 }
 
 /// How far a part went. A contact is found just before it happens, and nothing should fail over that
-fn slid(travel: f64) -> f64 {
+pub(super) fn slid(travel: f64) -> f64 {
     tidy((travel / SLIDE_ERROR).round() * SLIDE_ERROR)
 }
 
@@ -242,16 +242,12 @@ impl Rebuilt {
                 "the gap of {gap} mm may be off by {within} mm, so parts that touch would pass"
             ));
         }
-        // a printer that needs no gap for a class has walls that meet or press, which stay in their place
-        if least <= 0.0 && !is_press {
-            let between = [first.clone(), second.clone()];
-            return match self.walls_off(&between, gap, within)? {
-                None => Ok(()),
-                Some(is) => Err(format!(
-                    "{first} and {second} are {is}, expected a gap of {least} to {most} mm"
-                )),
-            };
-        }
+        // Class controls coupling. Signed geometry controls the wall proof.
+        let pulled = if least <= 0. && (!is_press || most >= 0.) {
+            None
+        } else {
+            pulled
+        };
         let (a, b) = (self.whole(first)?.solid, self.whole(second)?.solid);
         let b = match pulled {
             None => b,
@@ -261,6 +257,18 @@ impl Rebuilt {
             }
         };
         let wanted = format!("expected a gap of {least} to {most} mm");
+        if least <= 0. {
+            use feruscad_kernel::PressedCorners;
+            let corners = if most < 0. {
+                PressedCorners::LeaveOut
+            } else {
+                PressedCorners::Count
+            };
+            return match Self::walls_off(&a, &b, gap, within, corners)? {
+                None => Ok(()),
+                Some(is) => Err(format!("{first} and {second} are {is}, {wanted}")),
+            };
+        }
         match a.meeting(&b).map_err(text)? {
             Meeting::Apart { gap } => {
                 let gap = tidy(gap);
@@ -271,26 +279,6 @@ impl Rebuilt {
                 Err(format!(
                     "{first} and {second} are {gap} mm apart at {at}, {wanted}"
                 ))
-            }
-            Meeting::Overlaps { .. } if calibrated && least < 0. => {
-                use feruscad_kernel::{BallOver, PressedCorners};
-                let shared = a.intersect(&b).map_err(text)?;
-                // Prove the upper depth bound, then witness the minimum interference.
-                let upper = shared
-                    .ball_over(-least / 2., PressedCorners::LeaveOut)
-                    .map_err(text)?;
-                if matches!(
-                    upper,
-                    BallOver::Nowhere { .. } | BallOver::OnlyInCorners { .. }
-                ) && (most >= 0.
-                    || shared
-                        .widest_ball_within(-least / 2.)
-                        .is_some_and(|ball| tidy(2. * ball.radius) >= -most))
-                {
-                    Ok(())
-                } else {
-                    Err(format!("{first} and {second} fail the press fit, {wanted}"))
-                }
             }
             Meeting::Overlaps { volume } => {
                 let volume = tidy(volume);

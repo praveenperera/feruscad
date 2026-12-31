@@ -1,7 +1,7 @@
 //! Fits whose parts may share a skin: press fits, where it is as deep as the printer or the design wants,
 //! and walls that meet, where it is no deeper than what facets take up
 
-use feruscad_kernel::{Bounds, ShapeError, Solid, V3};
+use feruscad_kernel::{Bounds, PressedCorners, ShapeError, Solid, V3};
 
 use super::super::{Outcome, inside, mm, unclear};
 use super::Wanted;
@@ -53,20 +53,30 @@ impl Wanted {
         self.may_share() && self.least < 0.0
     }
 
-    /// The minimum and maximum depth of the press fit in mm
-    pub(super) fn depth_limits(&self) -> [f64; 2] {
-        [tidy(-self.most), tidy(-self.least)]
+    /// Depth proofs can only be reused with identical bounds and corner rules.
+    pub(super) fn depth_limits(&self) -> ([f64; 2], PressedCorners) {
+        let corners = if self.meets == Meets::LineToLine {
+            PressedCorners::Count
+        } else {
+            PressedCorners::LeaveOut
+        };
+        ([tidy(-self.most), tidy(-self.least)], corners)
     }
 
     /// How deep pressed parts are in each other
     pub(super) fn sunk(&self, relation: &Relation) -> Result<Sunk, ShapeError> {
-        let [least, most] = self.depth_limits();
+        let ([least, most], corners) = self.depth_limits();
         Ok(match relation {
+            Relation::Apart { gap: 0.0 } | Relation::Touch
+                if corners == PressedCorners::Count && most < crate::checks::TOUCH =>
+            {
+                Sunk::Unknown("the separation probe is coarser than the allowed overlap".into())
+            }
             Relation::Apart { gap } => Sunk::Not { gap: *gap },
             Relation::Touch => Sunk::Not { gap: 0.0 },
             Relation::Share(shared) => Sunk::In {
                 space: shared.bounds(),
-                depth: shared.depth(least, most)?,
+                depth: shared.depth(least, most, corners)?,
             },
             Relation::Unknown(e) => Sunk::Unknown(super::no_overlap(e)),
         })
@@ -99,7 +109,7 @@ impl Wanted {
             Meets::Pressed | Meets::Apart => "pressed walls",
         };
         let more = corner.map_or(String::new(), |c| c.told(walls));
-        if (self.least..=self.most).contains(&gap) {
+        if !matches!(depth, Depth::Over { .. }) && (self.least..=self.most).contains(&gap) {
             return Ok(self.answer(Outcome::Passed, parts, gap, &more));
         }
         let text = format!(". They overlap {}{more}", inside(*space));

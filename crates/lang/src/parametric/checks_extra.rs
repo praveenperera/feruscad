@@ -10,7 +10,7 @@ use feruscad_files::parametric::{
     PlannedFeature, PlannedGrip, PlannedGripPattern, PlannedHandle, PlannedInstall, PlannedMesh,
     PlannedNozzle, PlannedPart, PlannedPrintedFace, PlannedProcedure, PlannedScrew,
     PlannedTransform, PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize,
-    ScrewThread, ScrewTool, SolidCompare, SolidMeasure, SolidTerm, StepOrigin, Travel, Work,
+    ScrewThread, ScrewTool, SolidCompare, SolidMeasure, SolidTerm, StepOrigin, Travel, WallMeasure, WallTarget, Work,
 };
 
 use super::choices::Clearance;
@@ -807,7 +807,7 @@ impl Lower<'_> {
 
     /// The requirements that an item of a design asks for beyond gaps, rests and motions
     pub(super) fn assembly_checks(
-        &self,
+        &mut self,
         item: &Node,
         captured: &BTreeMap<Site, Key>,
     ) -> Option<Vec<Check>> {
@@ -844,13 +844,46 @@ impl Lower<'_> {
                     fit: HeldFit::Seat,
                 }
             }
-            // in a round hole and on the sides the SDK measures another way
-            "line_to_line"
-                if item.arg(3).is_none_or(|own| own.truth() == Some(false)) && !item.extra(4) =>
-            {
+            "line_to_line" => {
+                let select = |slot| {
+                    let node = item.arg(slot)?;
+                    let target = match node.call() {
+                        "body_at" => WallTarget::Body(Box::new(node.arg(1)?.coords()?)),
+                        "piece" => WallTarget::Piece(node.arg(1)?.integer()?.try_into().ok()?),
+                        "pin" => WallTarget::Pin(node.arg(1)?.integer()?.try_into().ok()?),
+                        _ => return Some((target(slot)?, WallTarget::Whole)),
+                    };
+                    Some((self.target(node.arg(0)?, captured)?, target))
+                };
+                let (a, first) = select(0)?;
+                let (b, second) = select(1)?;
+                let measure = match (item.arg(4), item.arg(5)) {
+                    (Some(axis), None) => WallMeasure::Along(axis.direction()?),
+                    (None, Some(axis)) => WallMeasure::Around(axis.direction()?),
+                    (None, None) => WallMeasure::Closest,
+                    _ => return None,
+                };
+                if [&first, &second]
+                    .iter()
+                    .any(|s| matches!(s, WallTarget::Piece(_) | WallTarget::Pin(_)))
+                {
+                    self.derived(item.span, "joint_gap", Rule::Gap("snug"));
+                }
+                let allowance = match item.arg(3) {
+                    Some(flag) if flag.truth()? => {
+                        let reference = Formula::mm(2.);
+                        let hole =
+                            self.derived(item.span, "fit_hole", Rule::Hole(reference.clone()));
+                        Some((Formula::of(&hole) - reference) / 2.)
+                    }
+                    _ => None,
+                };
                 AssemblyCheck::Held {
-                    between: [target(0)?, target(1)?],
+                    between: [a, b],
                     fit: HeldFit::LineToLine {
+                        targets: [first, second],
+                        measure,
+                        allowance,
                         within: match item.arg(2) {
                             Some(own) => own.length()?,
                             None => Formula::mm(GAP_WITHIN),
@@ -865,13 +898,6 @@ impl Lower<'_> {
                     Some(own) => own.length()?,
                     None => Formula::mm(GAP_WITHIN),
                 };
-                if !is_literal(&within, |mm| mm >= GAP_WITHIN) {
-                    checks.push(Check::Formula {
-                        left: overlap.clone() - Formula::mm(GAP_WITHIN),
-                        limit: Limit::GreaterOrEqual,
-                        right: Formula::mm(ROUNDING),
-                    });
-                }
                 AssemblyCheck::Held {
                     between: [target(0)?, target(1)?],
                     fit: HeldFit::Press { overlap, within },

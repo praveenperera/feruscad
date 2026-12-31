@@ -5,12 +5,12 @@
 //! place, where each side of a seam is one cut with a tool that has all of its joints
 
 mod finish;
-mod outline;
+
 mod pins;
 mod prints;
 mod shaft;
 mod tails;
-mod touch;
+use feruscad_files::parametric::split::{CellId, Fence, Half, ON_PLANE, touch};
 
 #[cfg(test)]
 mod tests;
@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use feruscad_kernel::{
-    self as kernel, Affine, BoxPosition, Direction, Id, Plane, ShapeError, Table, V2, V3, block,
+    self as kernel, Affine, BoxPosition, Direction, Plane, ShapeError, Table, V2, V3, block,
     in_parallel, v3,
 };
 use feruscad_units::Length;
@@ -38,21 +38,9 @@ use pins::{Pin, PinTool};
 use tails::{Tail, TailTool};
 use touch::{Touch, rims};
 
-/// Points this close to a plane are on it. Cuts at an angle round their points
-const ON_PLANE: f64 = 1e-5;
-
 /// How much farther a tail or pin goes than the material that it joins, so that no two faces only
 /// touch
 const LAP: f64 = 1.0;
-
-/// The sides of a seam
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Half {
-    /// The normal of the plane points away from it
-    Behind,
-    /// The normal of the plane points into it
-    Front,
-}
 
 /// A piece before it is a part
 #[derive(Clone)]
@@ -60,20 +48,6 @@ struct Cell {
     /// Where it lies, for each seam so far
     halves: Vec<Half>,
     solid: Arc<kernel::Solid>,
-}
-
-/// The number of a piece, counting along the normal of the first seam, then of the second one, and
-/// so on
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct CellId(usize);
-
-impl Id for CellId {
-    fn new(row: usize) -> Self {
-        Self(row)
-    }
-    fn row(self) -> usize {
-        self.0
-    }
 }
 
 type Cells = Table<CellId, Cell>;
@@ -118,14 +92,6 @@ impl Joints {
             Self::Tails(tool, _) => tool.reach(),
         }
     }
-}
-
-/// A plane that a joint has to keep away from, with the joints that lie along it
-#[derive(Clone, Copy)]
-struct Fence {
-    at: V3,
-    normal: V3,
-    width: f64,
 }
 
 /// A seam in a frame of its own, where the plane is z = 0 and tails slide along y

@@ -7,14 +7,15 @@ use super::{CellId, Half, ON_PLANE, by_size};
 
 /// One connected face of a cell on the plane of a seam
 #[derive(Clone)]
-pub(super) struct Rim {
-    pub(super) cell: CellId,
+pub struct Rim {
+    /// Index of the piece.
+    pub cell: CellId,
     /// The outline first, and then the holes in it
     loops: Vec<Vec<V2>>,
 }
 
 /// The faces of a cell on the plane, in the frame of the seam
-pub(super) fn rims(cell: CellId, local: &Solid, half: Half) -> Vec<Rim> {
+pub fn rims(cell: CellId, local: &Solid, half: Half) -> Vec<Rim> {
     let (outer, holes): (Vec<Vec<V2>>, Vec<Vec<V2>>) = outlines(local, ON_PLANE, half)
         .iter()
         .map(|l| straight(l))
@@ -93,9 +94,11 @@ const BESIDE: f64 = 0.001;
 const SAME: f64 = 1e-4;
 
 /// Two cells that touch on the plane of a seam
-pub(super) struct Touch {
-    pub(super) front: Rim,
-    pub(super) back: Rim,
+pub struct Touch {
+    /// Front face.
+    pub front: Rim,
+    /// Back face.
+    pub back: Rim,
     /// The edges of the area that both have, with the material on the left. An edge of both is here
     /// once
     edges: Vec<[V2; 2]>,
@@ -103,7 +106,7 @@ pub(super) struct Touch {
 
 /// The widest circle in the area that touches its edge at a place
 #[derive(Clone, Copy)]
-pub(super) struct Circle {
+pub struct Circle {
     pub(super) edge: V2,
     pub(super) inward: V2,
     pub(super) radius: f64,
@@ -131,7 +134,7 @@ fn gap2_to(edges: &[[V2; 2]], p: V2, enough: f64) -> f64 {
 impl Touch {
     /// A plane that also runs along a face of the part cuts only one side of it. So the area is
     /// what both sides have
-    pub(super) fn of(front: &Rim, back: &Rim) -> Self {
+    pub fn of(front: &Rim, back: &Rim) -> Self {
         let mut out = Self {
             front: front.clone(),
             back: back.clone(),
@@ -170,21 +173,23 @@ impl Touch {
         out
     }
 
-    pub(super) fn edges(&self) -> &[[V2; 2]] {
+    /// Outline segments shared by the mating faces.
+    pub fn edges(&self) -> &[[V2; 2]] {
         &self.edges
     }
 
-    pub(super) fn holds(&self, p: V2) -> bool {
+    /// Whether both faces contain this point.
+    pub fn holds(&self, p: V2) -> bool {
         self.front.holds(p) && self.back.holds(p)
     }
 
     /// How far the nearest edge is
-    pub(super) fn edge_gap(&self, p: V2) -> f64 {
+    pub fn edge_gap(&self, p: V2) -> f64 {
         gap2_to(&self.edges, p, 0.0).sqrt()
     }
 
     /// The widest circles all along the edge
-    pub(super) fn circles(&self) -> Vec<Circle> {
+    pub fn circles(&self) -> Vec<Circle> {
         let mut out = Vec::new();
         let mut length = 0.0;
         for [a, b] in &self.edges {
@@ -229,7 +234,7 @@ impl Touch {
     }
 
     /// Where a line along y goes through both faces
-    pub(super) fn along(&self, x: f64) -> Vec<(f64, f64)> {
+    pub fn along(&self, x: f64) -> Vec<(f64, f64)> {
         let mut cuts: Vec<f64> = self
             .edges
             .iter()

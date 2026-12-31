@@ -150,12 +150,15 @@ impl Dimensions {
         }) {
             return Ok(key.clone());
         }
+        self.printer_rule(
+            &format!("gap_{}", fit.as_str()),
+            super::expr::PrinterRule::Gap(fit),
+        )
+    }
+
+    pub fn printer_rule(&mut self, prefix: &str, rule: super::expr::PrinterRule) -> Result<Key> {
         let key = (1..)
-            .map(|n| {
-                format!("gap_{}_{n}", fit.as_str())
-                    .parse()
-                    .expect("fit key")
-            })
+            .map(|n| format!("{prefix}_{n}").parse().expect("fit key"))
             .find(|key| {
                 self.calibration.selected(key).is_none()
                     && self.formulas.iter().all(|(own, _)| own != key)
@@ -165,7 +168,7 @@ impl Dimensions {
             &self.calibration,
             self.formulas.clone(),
             self.printer.as_ref(),
-            Some((key.clone(), super::expr::PrinterRule::Gap(fit))),
+            Some((key.clone(), rule)),
         )?;
         self.formulas = self.calibration.formulas().to_vec();
         Ok(key)

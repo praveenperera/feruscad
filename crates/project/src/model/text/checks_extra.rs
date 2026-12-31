@@ -5,7 +5,7 @@ use feruscad_files::parametric::{
     MeshMeasure, NozzleTest, PlannedDriver, PlannedGrip, PlannedGripPattern, PlannedHandle,
     PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace, PlannedProcedure, PlannedScrew,
     PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool,
-    SolidCompare, SolidMeasure, SolidTerm,
+    SolidCompare, SolidMeasure, SolidTerm, WallMeasure, WallTarget,
 };
 
 use super::gears::GearText;
@@ -44,6 +44,22 @@ words! {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum WallMeasureText {
+    Closest,
+    Along(DirectionText),
+    Around(DirectionText),
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TargetText {
+    Whole,
+    Body([FormulaText; 3]),
+    Piece(usize),
+    Pin(usize),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum AssemblyText {
     Press {
         between: [Name; 2],
@@ -54,6 +70,12 @@ pub(super) enum AssemblyText {
         between: [Name; 2],
     },
     LineToLine {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measure: Option<WallMeasureText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        targets: Option<Box<[TargetText; 2]>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowance: Option<FormulaText>,
         between: [Name; 2],
         within: FormulaText,
     },
@@ -308,7 +330,34 @@ impl AssemblyText {
                         within: FormulaText::of(within)?,
                     },
                     HeldFit::Seat => Self::Seats { between },
-                    HeldFit::LineToLine { within } => Self::LineToLine {
+                    HeldFit::LineToLine {
+                        within,
+                        measure,
+                        targets,
+                        allowance,
+                    } => Self::LineToLine {
+                        allowance: some(allowance)?,
+                        measure: match measure {
+                            WallMeasure::Closest => None,
+                            WallMeasure::Along(d) => {
+                                Some(WallMeasureText::Along(DirectionText::of(d)?))
+                            }
+                            WallMeasure::Around(d) => {
+                                Some(WallMeasureText::Around(DirectionText::of(d)?))
+                            }
+                        },
+                        targets: if targets == &[WallTarget::Whole, WallTarget::Whole] {
+                            None
+                        } else {
+                            Some(Box::new(pair(targets.each_ref(), |t| -> Written<_> {
+                                Ok(match t {
+                                    WallTarget::Whole => TargetText::Whole,
+                                    WallTarget::Body(p) => TargetText::Body(point_text(p)?),
+                                    WallTarget::Piece(n) => TargetText::Piece(*n),
+                                    WallTarget::Pin(n) => TargetText::Pin(*n),
+                                })
+                            })?))
+                        },
                         between,
                         within: FormulaText::of(within)?,
                     },
@@ -411,9 +460,32 @@ impl AssemblyText {
                 between: between.map(|own| own.0),
                 fit: HeldFit::Seat,
             },
-            Self::LineToLine { between, within } => AssemblyCheck::Held {
+            Self::LineToLine {
+                between,
+                within,
+                measure,
+                targets,
+                allowance,
+            } => AssemblyCheck::Held {
                 between: between.map(|own| own.0),
                 fit: HeldFit::LineToLine {
+                    allowance: read(allowance)?,
+                    measure: match measure.unwrap_or(WallMeasureText::Closest) {
+                        WallMeasureText::Closest => WallMeasure::Closest,
+                        WallMeasureText::Around(d) => WallMeasure::Around(d.direction()?),
+                        WallMeasureText::Along(d) => WallMeasure::Along(d.direction()?),
+                    },
+                    targets: match targets {
+                        None => Default::default(),
+                        Some(t) => pair(*t, |t| -> Read<_> {
+                            Ok(match t {
+                                TargetText::Whole => WallTarget::Whole,
+                                TargetText::Body(p) => WallTarget::Body(Box::new(point(p)?)),
+                                TargetText::Piece(n) => WallTarget::Piece(n),
+                                TargetText::Pin(n) => WallTarget::Pin(n),
+                            })
+                        })?,
+                    },
                     within: within.formula()?,
                 },
             },

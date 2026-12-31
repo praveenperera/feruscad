@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use feruscad_files::parametric::{
     AssemblyCheck, Check, Formula, HeldFit, IntentKind, ItemId, Key, Limit, Measurement,
     ModelParts, Occurrence, Origin, Outcome, ParametricModel, PlannedDirection,
-    PlannedMate, PlannedPart, PlannedRequirement, PlannedTransform, Purpose, Transfer,
+    PlannedMate, PlannedPart, PlannedRequirement, PlannedTransform, Purpose, Transfer, WallMeasure,
+    WallTarget,
 };
 use feruscad_kernel::Placement;
 
@@ -118,7 +119,10 @@ impl Design {
         let mut draft = Draft::new(scope);
         draft.sizes.printer = Some(printer.clone());
         for part in parts {
-            draft.part(part)?;
+            let selected = fits.iter().any(|fit| {
+                matches!(fit.rule, FitRule::LineToLine { .. }) && fit.parts().contains(&part.name())
+            });
+            draft.part(part, selected)?;
         }
         if let Some(mating) = mating {
             draft.mates(mating, parts)?;
@@ -305,7 +309,7 @@ impl Draft {
         self.lose(About::Requirement(name), IntentKind::Requirements, why);
     }
 
-    fn part(&mut self, part: &Part) -> Result<()> {
+    fn part(&mut self, part: &Part, selected: bool) -> Result<()> {
         let name = key_of(part.name())?;
         if self.parts.iter().any(|own| own.name == name) {
             return Err(Error::KeyCollision(name));
@@ -356,7 +360,17 @@ impl Draft {
         }
         let print = print_turn(part);
         let settings = super::mechanical::print_settings(part, &mut self.sizes);
-        for why in lost_making(part, print.is_some(), settings.as_ref()) {
+        let split = if selected
+            && let Stock::Printed(own) = part.stock()
+            && let Make::Split { seams, .. } = &own.make
+            && let [body] = &lowered[..]
+            && let Some(base) = body.part.single_body()
+        {
+            split_recipe(&name, base, seams, &mut self.sizes)?
+        } else {
+            None
+        };
+        for why in lost_making(part, print.is_some(), settings.as_ref(), split.is_some()) {
             let of = match &lowered[..] {
                 [only] => about(only),
                 _ => About::Occurrence(name.clone()),
@@ -388,6 +402,10 @@ impl Draft {
                 .unzip();
             (PlannedPart::new_bodies(name.clone(), planned)?, faces)
         };
+        let has_split = split.is_some();
+        if let Some(split) = split {
+            planned = split;
+        }
         planned.name = name.clone();
         planned.reference = part.is_reference();
         planned.print = print;
@@ -395,7 +413,7 @@ impl Draft {
         super::mechanical::manufacturing(&mut planned, part, &mut self.sizes)?;
         self.parts.push(planned);
         self.faces.insert(name.clone(), faces);
-        if let Some(unlike) = Unlike::of(part) {
+        if !has_split && let Some(unlike) = Unlike::of(part) {
             self.unlike.insert(name.clone(), unlike);
         }
         self.place(part, name);
@@ -596,7 +614,23 @@ impl Draft {
             ) => Some(self.sizes.printer_gap(class)?),
             _ => None,
         };
-        let check = self.fit_check(fit, parts, calibrated.as_ref());
+        let allowance = if matches!(
+            fit.rule,
+            FitRule::LineToLine {
+                in_round_hole: true,
+                ..
+            }
+        ) {
+            let reference = Formula::mm(2.);
+            let hole = self.sizes.printer_rule(
+                "fit_hole",
+                super::expr::PrinterRule::Hole(reference.clone()),
+            )?;
+            Some((Formula::of(&hole) - reference) / 2.)
+        } else {
+            None
+        };
+        let check = self.fit_check(fit, parts, calibrated.as_ref(), allowance);
         if let (Some(key), Ok(_), FitRule::Clearance { .. }) = (&calibrated, &check, fit.rule) {
             // a calibrated fit meets line to line on a printer that needs no gap, and a clearance never does
             let room = Check::Formula {
@@ -631,11 +665,17 @@ impl Draft {
         Ok(())
     }
 
-    fn fit_check(&self, fit: &PartFit, parts: &[Part], calibrated: Option<&Key>) -> PlacedCheck {
-        if fit
-            .sides()
-            .iter()
-            .any(|side| side.inside().is_some() || side.item().which() != crate::item::Which::Whole)
+    fn fit_check(
+        &self,
+        fit: &PartFit,
+        parts: &[Part],
+        calibrated: Option<&Key>,
+        allowance: Option<Formula>,
+    ) -> PlacedCheck {
+        if !matches!(fit.rule, FitRule::LineToLine { .. })
+            && fit.sides().iter().any(|side| {
+                side.inside().is_some() || side.item().which() != crate::item::Which::Whole
+            })
         {
             return Err("the fit names a body, piece or pin instead of a whole part");
         }
@@ -656,17 +696,11 @@ impl Draft {
                 in_round_hole: true,
                 ..
             }
-            | FitRule::LineToLine {
-                in_round_hole: true,
-                ..
-            }
             | FitRule::Press {
                 in_round_hole: true,
                 ..
             } => return Err("in_round_hole needs the printer's hole allowance"),
-            FitRule::Clearance { sides, .. }
-            | FitRule::OfClass { sides, .. }
-            | FitRule::LineToLine { sides, .. }
+            FitRule::Clearance { sides, .. } | FitRule::OfClass { sides, .. }
                 if sides != Sides::Closest =>
             {
                 return Err("on_sides requires directional measurements");
@@ -680,10 +714,29 @@ impl Draft {
                 pull,
                 ..
             } => (Gap::Fit(class), tolerance(within.gap()), pull),
-            FitRule::LineToLine { within, .. } => {
+            FitRule::LineToLine { within, sides, .. } => {
+                use crate::item::Which;
+                let targets = fit
+                    .sides()
+                    .map(|side| match (side.inside(), side.item().which()) {
+                        (Some(p), _) => WallTarget::Body(Box::new(
+                            [p.x, p.y, p.z].map(|v| Formula::mm(v.in_mm())),
+                        )),
+                        (_, Which::Whole) => WallTarget::Whole,
+                        (_, Which::Piece(n)) => WallTarget::Piece(n),
+                        (_, Which::Pin(n)) => WallTarget::Pin(n),
+                    });
+                let measure = match sides {
+                    Sides::Closest => WallMeasure::Closest,
+                    Sides::Around(d) => WallMeasure::Around(direction(d)),
+                    Sides::Along(d) => WallMeasure::Along(direction(d)),
+                };
                 return Ok(AssemblyCheck::Held {
                     between: [first, second],
                     fit: HeldFit::LineToLine {
+                        targets,
+                        measure,
+                        allowance,
                         within: tolerance(within.gap()),
                     },
                 }
@@ -891,17 +944,93 @@ fn print_turn(part: &Part) -> Option<PlannedTransform> {
     rigid::fixed(Placement::new(options.print.0).ok()?)
 }
 
+/// Preserve seam locations and joint sizes for numbered fit selectors.
+fn split_recipe(
+    name: &Key,
+    base: &feruscad_files::parametric::PlannedBody,
+    seams: &[crate::Seam],
+    sizes: &mut Dimensions,
+) -> Result<Option<PlannedPart>> {
+    use feruscad_files::parametric::{
+        CurvedSolid, FitClass, Operand, Picked, PlannedPlane, PlannedSeam, PlannedSeams,
+        PlannedSplit, SeamJoint, SurfaceSolid, Wave2EBody,
+    };
+    let mut list = Vec::new();
+    for seam in seams {
+        let joint = match seam.joint() {
+            crate::Joint::Flat => SeamJoint::Flat,
+            crate::Joint::Pins(p) => {
+                let Gap::Fit(class) = p.gap else {
+                    return Ok(None);
+                };
+                sizes.printer_gap(class)?;
+                let gap = match class {
+                    crate::Fit::Press => FitClass::Press,
+                    crate::Fit::Snug => FitClass::Snug,
+                    crate::Fit::Sliding => FitClass::Sliding,
+                    crate::Fit::Loose => FitClass::Loose,
+                };
+                SeamJoint::Pins {
+                    diameter: Formula::mm(p.diameter.in_mm()),
+                    depth: Formula::mm(p.depth.in_mm()),
+                    count: Formula::number(p.count as f64),
+                    wall: Formula::mm(p.wall.in_mm()),
+                    gap,
+                    upright_holes: p.upright_holes,
+                    fixed: p.fixed,
+                }
+            }
+            _ => return Ok(None),
+        };
+        let plane = seam.plane();
+        let at = plane.origin();
+        let plane = PlannedPlane::facing(
+            [at.x, at.y, at.z].map(|v| Formula::mm(v.in_mm())),
+            direction(plane.normal()),
+        )
+        .with_x(direction(Direction(plane.0.x())));
+        list.push(PlannedSeam {
+            plane,
+            joint: Picked::always(joint),
+        });
+    }
+    let Ok(split) = PlannedSplit::new(PlannedSeams::Listed(list)) else {
+        return Ok(None);
+    };
+    let whole = SurfaceSolid::Stock(Box::new(Operand::Construction(Box::new(base.clone()))));
+    let solid = SurfaceSolid::Curved(Box::new(CurvedSolid::Split {
+        whole: Box::new(whole),
+        split: Box::new(split),
+    }));
+    let label = (1..)
+        .map(|n| format!("split_{n}").parse::<Key>().expect("split label"))
+        .find(|name| base.first.name != *name && base.then.iter().all(|step| step.name != *name))
+        .expect("a free feature name");
+    let body = Wave2EBody {
+        name: label,
+        first: PlannedPart::surface_solid(Box::new(solid)),
+        then: vec![],
+    };
+    Ok(Some(PlannedPart::from_recipes(
+        name.clone(),
+        vec![(base.name.clone(), body)],
+    )?))
+}
+
 /// What a part has beside its bodies, its place and a turn for the bed that the model has
 fn lost_making(
     part: &Part,
     has_print: bool,
     settings: Option<&feruscad_files::parametric::PlannedPrintSettings>,
+    has_split: bool,
 ) -> Vec<String> {
     let mut lost = Vec::new();
     match part.stock() {
         Stock::Printed(own) => {
             if let Make::Split { prints, .. } = &own.make {
-                lost.push("it is whole in the model, without the seams that split it".into());
+                if !has_split {
+                    lost.push("it is whole in the model, without the seams that split it".into());
+                }
                 if !prints.is_empty() {
                     lost.push("the model does not turn its pieces for the bed".into());
                 }

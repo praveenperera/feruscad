@@ -8,7 +8,7 @@ use feruscad_kernel::REACH;
 use serde::{Deserialize, Serialize};
 
 use crate::fault::{Fault, FaultCode, Result};
-use crate::require::GAP_WITHIN;
+
 use crate::text::{plain, tidy};
 use crate::{Length, mm};
 
@@ -94,7 +94,7 @@ impl fmt::Display for GapBasis {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "GapText", into = "GapText")]
 pub struct DesignedGap {
-    value: f64,
+    total_nm: i64,
     basis: GapBasis,
 }
 
@@ -116,7 +116,7 @@ impl TryFrom<GapText> for DesignedGap {
 impl From<DesignedGap> for GapText {
     fn from(own: DesignedGap) -> Self {
         Self {
-            value_mm: own.value,
+            value_mm: own.value_mm(),
             basis: own.basis,
         }
     }
@@ -132,22 +132,32 @@ impl DesignedGap {
                 format!("{value_mm} mm is no gap between two parts"),
             ));
         }
-        Ok(Self {
-            value: tidy(value_mm),
+        Ok(Self::scaled(value_mm, basis))
+    }
+
+    fn scaled(value_mm: f64, basis: GapBasis) -> Self {
+        // A millionth of a millimeter is one nanometer. Keeping the total
+        // makes even odd nanometers exactly representable at each wall.
+        let nm = (value_mm * 1e6).round() as i64;
+        Self {
+            total_nm: match basis {
+                GapBasis::Total => nm,
+                GapBasis::PerSide => 2 * nm,
+            },
             basis,
-        })
+        }
     }
 
     pub(crate) fn per_side(value_mm: f64) -> Self {
-        Self {
-            value: tidy(value_mm),
-            basis: GapBasis::PerSide,
-        }
+        Self::scaled(value_mm, GapBasis::PerSide)
     }
 
     /// The number as it was given
     pub fn value_mm(self) -> f64 {
-        self.value
+        match self.basis {
+            GapBasis::PerSide => self.per_side_mm(),
+            GapBasis::Total => self.total_mm(),
+        }
     }
 
     /// What that number counts
@@ -157,18 +167,16 @@ impl DesignedGap {
 
     /// The gap at one wall
     pub fn per_side_mm(self) -> f64 {
-        match self.basis {
-            GapBasis::PerSide => self.value,
-            GapBasis::Total => tidy(self.value / 2.0),
-        }
+        self.total_nm as f64 / 2e6
     }
 
     /// The gap at both walls together
     pub fn total_mm(self) -> f64 {
-        match self.basis {
-            GapBasis::PerSide => tidy(self.value * 2.0),
-            GapBasis::Total => self.value,
-        }
+        self.total_nm as f64 / 1e6
+    }
+
+    pub(crate) fn total_nm(self) -> i64 {
+        self.total_nm
     }
 
     /// The size of the opening for a mate of this size
@@ -176,21 +184,16 @@ impl DesignedGap {
         mm(tidy(mate.in_mm() + self.total_mm()))
     }
 
-    /// Which kind of fit can check walls that are drawn with this gap. One of 0.02 mm or less cannot be
-    /// told from walls that meet, so that is line to line, also where the sign says otherwise
+    /// A chosen target keeps its sign even when it needs a tighter tolerance.
     pub fn checked_as(self) -> DesignedFit {
-        if self.per_side_mm().abs() <= GAP_WITHIN {
-            DesignedFit::LineToLine
-        } else {
-            self.designed()
-        }
+        self.designed()
     }
 
     /// How the walls meet, by the sign of the gap
     pub fn designed(self) -> DesignedFit {
-        if self.value > 0.0 {
+        if self.total_nm > 0 {
             DesignedFit::Clearance
-        } else if self.value < 0.0 {
+        } else if self.total_nm < 0 {
             DesignedFit::Interference
         } else {
             DesignedFit::LineToLine

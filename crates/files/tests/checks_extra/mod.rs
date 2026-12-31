@@ -231,7 +231,12 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
             "met",
             AssemblyCheck::Held {
                 between: pair("cover", "post"),
-                fit: HeldFit::LineToLine { within: mm(0.02) },
+                fit: HeldFit::LineToLine {
+                    within: mm(0.02),
+                    measure: Default::default(),
+                    targets: Default::default(),
+                    allowance: None,
+                },
             },
             [("seam", 0.05), ("seam", 0.01)],
         ),

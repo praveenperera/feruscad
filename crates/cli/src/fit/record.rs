@@ -1,7 +1,7 @@
 //! One more print in the log
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read as _, Write as _};
+use std::fs::OpenOptions;
+use std::io::{self, Write as _};
 use std::path::Path;
 
 use feruscad::feedback::{CouponManifest, FitTrial, Label, Outcome, PrintLog, PrintRun};
@@ -142,12 +142,15 @@ fn of_manifest(path: &Path, args: &RecordArgs) -> Result<Sheet, Answer> {
             json,
         )
     })?;
+    // Parsing the sheet guarantees a unique feature for each key.
+    let index: std::collections::BTreeMap<_, _> = manifest
+        .targets
+        .iter()
+        .map(|t| (t.feature.as_str(), t))
+        .collect();
     let mut trials = Vec::new();
     for tried in &args.trials {
-        let own = manifest
-            .targets
-            .iter()
-            .find(|own| own.feature == tried.feature);
+        let own = index.get(tried.feature.as_str());
         let Some(own) = own else {
             let openings = manifest
                 .targets
@@ -241,36 +244,35 @@ fn append(path: &Path, run: &PrintRun, json: bool) -> Result<usize, Answer> {
         let message = format!("{} cannot be written: {error}", path.display());
         failure(Code::UnwritableFile, &message, "name another --log", json)
     };
-    let mut file = OpenOptions::new()
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = OpenOptions::new()
         .read(true)
-        .append(true)
+        .write(true)
         .create(true)
-        .open(path)
+        .truncate(false)
+        .open(lock_path)
         .map_err(unwritable)?;
-    // another command that records at the same time waits here, so none of the two is lost
-    file.lock().map_err(unwritable)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(unwritable)?;
-    let before = bytes.len() as u64;
+    lock.lock().map_err(unwritable)?;
+    let bytes = match read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(unwritable(error)),
+    };
     let is_line_open = bytes.last().is_some_and(|own| *own != b'\n');
-    let log = parse_log(path, bytes, json)?
+    let log = parse_log(path, &bytes, json)?
         .with_run(run.clone())
         .map_err(|fault| doubled(&fault, json))?;
     let line = serde_json::to_string(run)
         .map_err(|error| failure(Code::Internal, &error.to_string(), "report it", json))?;
     let start = if is_line_open { "\n" } else { "" };
-    write_line(&mut file, &format!("{start}{line}\n"), before).map_err(unwritable)?;
+    let mut next = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
+        .map_err(unwritable)?;
+    next.write_all(&bytes).map_err(unwritable)?;
+    writeln!(next, "{start}{line}").map_err(unwritable)?;
+    next.as_file().sync_all().map_err(unwritable)?;
+    next.persist(path).map_err(|e| unwritable(e.error))?;
     Ok(log.runs().len())
-}
-
-fn write_line(file: &mut File, line: &str, before: u64) -> io::Result<()> {
-    let written = file
-        .write_all(line.as_bytes())
-        .and_then(|()| file.sync_all());
-    if written.is_err() {
-        file.set_len(before)?;
-    }
-    written
 }
 
 fn doubled(fault: &Fault, json: bool) -> Answer {

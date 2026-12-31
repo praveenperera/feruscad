@@ -72,9 +72,9 @@ fn verdicts(report: &Report, subject: Subject) -> Vec<bool> {
 fn a_chosen_gap_has_a_fit_that_checks_it() {
     for (gap, kind) in [
         (0.05, DesignedFit::Clearance),
-        (0.02, DesignedFit::LineToLine),
+        (0.02, DesignedFit::Clearance),
         (0.0, DesignedFit::LineToLine),
-        (-0.01, DesignedFit::LineToLine),
+        (-0.01, DesignedFit::Interference),
         (-0.05, DesignedFit::Interference),
     ] {
         let chosen = DesignedGap::new(gap, GapBasis::PerSide).unwrap();
@@ -88,6 +88,16 @@ fn a_chosen_gap_has_a_fit_that_checks_it() {
             assert_eq!(verdicts(&report, Subject::Clearance), [holds], "{report}");
         }
     }
+    let parts = beside(-0.015);
+    let chosen = DesignedGap::new(0.02, GapBasis::PerSide).unwrap();
+    let fit = PartFit::of_gap(&parts[0], &parts[1], chosen).unwrap();
+    assert_eq!(
+        verdicts(
+            &told(&Printer::unmeasured(), parts, fit),
+            Subject::Clearance
+        ),
+        [false]
+    );
     let both = DesignedGap::new(0.1, GapBasis::Total).unwrap();
     let parts = beside(0.05);
     let fit = PartFit::of_gap(&parts[0], &parts[1], both).unwrap();
@@ -95,6 +105,19 @@ fn a_chosen_gap_has_a_fit_that_checks_it() {
         fit,
         PartFit::clearance(&parts[0], &parts[1], gap_of(0.05)).unwrap()
     );
+}
+
+#[test]
+fn nominal_depth_counts_corners_and_respects_probe_resolution() {
+    let report = meets(in_pocket([-0.019; 2], 0.0));
+    assert_eq!(verdicts(&report, Subject::Clearance), [false], "{report}");
+    let parts = beside(-0.0005);
+    let fit = PartFit::line_to_line(&parts[0], &parts[1])
+        .unwrap()
+        .within(gap_of(0.0001))
+        .unwrap();
+    let report = told(&Printer::unmeasured(), parts, fit);
+    assert_eq!(verdicts(&report, Subject::Clearance), [false], "{report}");
 }
 
 #[test]
@@ -192,6 +215,21 @@ fn bought_parts_pieces_and_pins_meet_line_to_line_too() {
     )
     .unwrap();
     let fit = PartFit::line_to_line(&left, split.piece(1).unwrap()).unwrap();
+    let design = Design::new(
+        &Printer::unmeasured(),
+        vec![left.clone(), split.clone()],
+        vec![fit.clone()],
+        vec![],
+    )
+    .unwrap();
+    let model = design.to_parametric().unwrap().into_complete().unwrap();
+    let replay = model.rebuild().unwrap();
+    assert!(
+        replay
+            .model()
+            .requirements()
+            .any(|(_, s)| matches!(s, feruscad::Status::Measured))
+    );
     let report = told(&Printer::unmeasured(), [left, split], fit);
     let own = of(&report, Subject::Clearance);
     assert!(
@@ -253,6 +291,32 @@ fn a_clearance_still_refuses_what_contact_would_pass() {
 fn printer(fits: &str) -> Printer {
     let text = format!(r#"{{"format": "kit-printer", "version": 1, "fits_mm": {fits}}}"#);
     Printer::parse(&text).unwrap()
+}
+
+#[test]
+fn press_at_zero_has_the_same_nominal_verdict_on_replay() {
+    let parts = beside(0.);
+    let fit = PartFit::of_class(&parts[0], &parts[1], Fit::Press, at(2., 0., 0.)).unwrap();
+    let printer = Printer::unmeasured();
+    let design = Design::new(&printer, parts.to_vec(), vec![fit.clone()], vec![]).unwrap();
+    let report = told(&printer, parts, fit);
+    let answer = of(&report, Subject::Clearance)[0];
+    assert_eq!(answer.asked.unwrap().designed(), DesignedFit::LineToLine);
+    assert!(answer.verdict.is_holds(), "{report}");
+    let model = design.to_parametric().unwrap().into_complete().unwrap();
+    let replay = model.rebuild().unwrap();
+    assert!(
+        replay
+            .model()
+            .requirements()
+            .any(|(_, s)| matches!(s, feruscad::Status::Measured))
+    );
+    assert!(
+        replay
+            .model()
+            .requirements()
+            .all(|(_, s)| matches!(s, feruscad::Status::Measured))
+    );
 }
 
 #[test]

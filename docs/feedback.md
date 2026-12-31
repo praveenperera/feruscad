@@ -40,11 +40,11 @@ feruscad fit query --kind pin-in-hole --size 4 --want snug --profile printer.jso
 
 ```text
 snug at 4 mm: draw 0 mm per side, 0 mm total, which is line-to-line (0)
-  the opening is 4 mm wide for a mate of 4 mm. In a model: `line_to_line(a, b)?`
+  the opening is 4 mm wide for a mate of 4 mm. In a model: `line_to_line(a, b, around: Z)?`
 ```
 
-Then the hole is 4 mm wide, and `line_to_line(plate, pin)?` checks the drawing. With +0.05 mm per side the hole would be 4.1 mm wide, with
-`clearance(plate, pin, gap: 0.05mm)?`. Draw this width as it is, without `printer.hole(..)`, as the trials have all that the printer does to a hole
+Then the hole is 4 mm wide, and `line_to_line(plate, pin, around: Z)?` checks the drawing. With +0.05 mm per side the hole would be 4.1 mm wide, with
+`clearance(plate, pin, gap: 0.05mm, around: Z)?`. Draw this width as it is, without `printer.hole(..)`, as the trials have all that the printer does to a hole
 in them.
 
 **3. Keep a gap that somebody chose.** If the model or the user already has one, such as 0.1 mm per side, add `--at-gap 0.1 --per-side`. The
@@ -185,7 +185,10 @@ closest, so a part that stands on the floor of its slot passes with any gap at i
 
 The report gives each gap per side and in total. It says **how the parts are drawn, and nothing about how
 they feel**: only a trial tells whether 0 mm slides or needs a hammer. `clearance` stays strict and refuses
-a length of 0.02 mm or less, as parts that touch would pass.
+a length no larger than its tolerance, as parts that touch would pass. For a small signed target,
+set a tighter tolerance, for example `clearance(plate, pin, gap: 0.02mm, within: 0.01mm, around: Z)?`.
+Use the actual hole axis for `around` or the slot width direction for `along`. For a seated clearance,
+use `pulled` to lift the mate off the floor before measuring.
 
 If a coupon shows that a class needs no gap at the sizes that you print, write `"snug": { "value": 0, "source": "measured" }` into
 the profile. One number goes for every size there, so give a size with another gap a length of its own.

@@ -144,6 +144,13 @@ pub(super) fn build(
     })
 }
 
+impl Size {
+    /// Nearest positive size in whole hundredths, as engraved on a coupon.
+    pub fn coupon_mm(self) -> f64 {
+        (f64::from(self) * PER_MM).round().max(1.) / PER_MM
+    }
+}
+
 fn sorted_sizes(nominals: &[Length]) -> Result<Vec<Size>> {
     let mut sizes = Vec::with_capacity(nominals.len());
     for own in nominals {

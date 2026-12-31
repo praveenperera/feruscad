@@ -101,7 +101,7 @@ pub(super) fn register(all: &mut Registry) {
     );
     all.function(
         "clearance",
-        "a gap between two parts: a class, or a length above 0.02mm, as parts that touch would pass below. Walls drawn in the same place meet `line_to_line`. `pulled` moves the second part before the gap is measured. It is measured where the two are closest, and with `along: X` also on the way that the second part has to the left and right, or with `around: Z` on the four ways to the sides",
+        "a gap between two parts: a class, or a length larger than `within` (0.02mm by default), so parts that touch cannot pass. Walls drawn in the same place meet `line_to_line`. `pulled` moves the second part before the gap is measured. It is measured where the two are closest, and with `along: X` also on the way that the second part has to the left and right, or with `around: Z` on the four ways to the sides",
         [
             "first",
             "second",
@@ -120,7 +120,10 @@ pub(super) fn register(all: &mut Registry) {
          round_hole: Option<bool>,
          along: Option<Direction>,
          around: Option<Direction>| {
-            let fit = PartFit::clearance(&first.side, &second.side, gap.parse()?)?;
+            let fit = match within {
+                Some(w) => PartFit::clearance_within(&first.side, &second.side, gap.parse()?, clearance(w)?)?,
+                None => PartFit::clearance(&first.side, &second.side, gap.parse()?)?,
+            };
             let fit = pulled.map_or(Ok(fit.clone()), |by| fit.pulled(by))?;
             let fit = measured(fit, within, round_hole)?;
             let fit = fit.on_sides(sides(along, around)?)?;
@@ -144,16 +147,19 @@ pub(super) fn register(all: &mut Registry) {
     .in_order();
     all.function(
         "press",
-        "parts that go together with force. They overlap by what the printer needs, or by an `overlap` above 0.02mm that no printer changes, as parts that only touch would pass below",
+        "parts that go together with force. They overlap by what the printer needs, or by an `overlap` larger than `within` (0.02mm by default) that no printer changes",
         ["first", "second", "overlap", "!within", "round_hole"],
         |first: Item,
          second: Item,
          overlap: Option<Length>,
          within: Option<Length>,
          round_hole: Option<bool>| {
-            let fit = match overlap {
-                Some(overlap) => PartFit::press_by(&first.item, &second.item, overlap)?,
-                None => PartFit::press(&first.item, &second.item)?,
+            let fit = match (overlap, within) {
+                (Some(overlap), Some(w)) => PartFit::press_by_within(
+                    &first.item, &second.item, overlap, clearance(w)?,
+                )?,
+                (Some(overlap), None) => PartFit::press_by(&first.item, &second.item, overlap)?,
+                (None, _) => PartFit::press(&first.item, &second.item)?,
             };
             let fit = measured(fit, within, round_hole)?;
             Ok(About::new(fit, Sort::Press, [&first.part, &second.part]))

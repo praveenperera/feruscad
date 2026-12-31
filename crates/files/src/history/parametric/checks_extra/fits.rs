@@ -5,11 +5,11 @@ use feruscad_kernel::{
 };
 use feruscad_units::Dimension;
 
-use super::super::fits::{GAP_WITHIN, TOUCH, positive_error, tidy};
+use super::super::fits::{GAP_WITHIN, SLIDE_ERROR, TOUCH, positive_error, slid, tidy};
 use super::super::{
     Check, Formula, Key, ParametricModel, PlannedRequirement, Rebuilt, RebuiltPart, Travel,
 };
-use super::{HeldFit, PlayLimit, text};
+use super::{HeldFit, PlayLimit, WallMeasure, WallTarget, text};
 
 /// The densest known material has about 22.6 g/cm³, and the SDK refuses more than 100 g/cm³
 const MOST_DENSITY: f64 = 1e-7;
@@ -119,15 +119,10 @@ impl Relation {
     }
 }
 
-/// How deep parts are in each other that share this, in mm. The corners where pressed walls meet do not
-/// count, and more than `most` is a mistake
-fn depth(shared: &Solid, least: f64, most: f64) -> Result<f64, String> {
+/// Depth in mm under the selected corner policy.
+fn depth(shared: &Solid, least: f64, most: f64, corners: PressedCorners) -> Result<f64, String> {
     let wide = |ball: Option<k::InnerBall>| ball.map_or(0., |own| 2. * own.radius);
-    let over = |deep: f64| {
-        shared
-            .ball_over(deep / 2., PressedCorners::LeaveOut)
-            .map_err(text)
-    };
+    let over = |deep: f64| shared.ball_over(deep / 2., corners).map_err(text);
     let unclear = |at: k::V3| {
         format!(
             "nobody can tell how deep the two are in each other near ({}, {}, {}) mm",
@@ -174,9 +169,34 @@ impl Rebuilt {
                 (-overlap, within)
             }
             HeldFit::Seat => (0., GAP_WITHIN),
-            HeldFit::LineToLine { within } => (0., positive_error(self.length(within)?)?),
+            HeldFit::LineToLine {
+                within, allowance, ..
+            } => (
+                allowance
+                    .as_ref()
+                    .map(|gap| self.length(gap))
+                    .transpose()?
+                    .unwrap_or(0.),
+                positive_error(self.length(within)?)?,
+            ),
         };
-        let Some(is) = self.walls_off(between, gap, within)? else {
+        let (a, b, corners) = if let HeldFit::LineToLine { targets, .. } = fit {
+            (
+                self.wall(first, &targets[0])?,
+                self.wall(second, &targets[1])?,
+                PressedCorners::Count,
+            )
+        } else {
+            (
+                self.whole(first)?.solid,
+                self.whole(second)?.solid,
+                PressedCorners::LeaveOut,
+            )
+        };
+        let Some(is) = Self::walls_off(&a, &b, gap, within, corners)? else {
+            if let HeldFit::LineToLine { measure, .. } = fit {
+                self.side_gaps(measure, &a, &b, gap, within)?;
+            }
             return Ok(());
         };
         let (least, most) = (tidy(gap - within), tidy(gap + within));
@@ -198,16 +218,19 @@ impl Rebuilt {
     /// How two parts sit whose walls should be `gap` mm apart or, below zero, that deep in each other. None
     /// if they are, and an error where nobody can tell
     pub(in super::super) fn walls_off(
-        &self,
-        [first, second]: &[Key; 2],
+        a: &Solid,
+        b: &Solid,
         gap: f64,
         within: f64,
+        corners: PressedCorners,
     ) -> Result<Option<String>, String> {
         let (least, most) = (tidy(gap - within), tidy(gap + within));
-        let (a, b) = (self.whole(first)?.solid, self.whole(second)?.solid);
-        let found = match Relation::of(&a, &b)? {
+        let found = match Relation::of(a, b)? {
+            Relation::Apart(0.) if corners == PressedCorners::Count && -least < TOUCH => {
+                return Err("the separation probe is coarser than the allowed overlap".into());
+            }
             Relation::Apart(gap) => gap,
-            Relation::Share(shared) => tidy(-depth(&shared, tidy(-most), tidy(-least))?),
+            Relation::Share(shared) => tidy(-depth(&shared, tidy(-most), tidy(-least), corners)?),
         };
         Ok(if (least..=most).contains(&found) {
             None
@@ -216,6 +239,98 @@ impl Rebuilt {
         } else {
             Some(format!("{found} mm apart"))
         })
+    }
+
+    fn wall(&self, name: &Key, target: &WallTarget) -> Result<std::sync::Arc<Solid>, String> {
+        match target {
+            WallTarget::Whole => Ok(self.whole(name)?.solid),
+            WallTarget::Body(at) => {
+                let point = v3(
+                    self.length(&at[0])?,
+                    self.length(&at[1])?,
+                    self.length(&at[2])?,
+                );
+                let bodies = self.whole(name)?.solid.bodies().map_err(text)?;
+                let mut found = bodies.into_iter().filter(|s| s.contains(point));
+                match (found.next(), found.next()) {
+                    (Some(body), None) => Ok(body.into()),
+                    _ => Err(format!(
+                        "expected a single body at the selected point in {name}"
+                    )),
+                }
+            }
+            WallTarget::Piece(n) => self.numbered_wall(name, *n, false),
+            WallTarget::Pin(n) => self.numbered_wall(name, *n, true),
+        }
+    }
+
+    fn numbered_wall(
+        &self,
+        name: &Key,
+        n: usize,
+        pin: bool,
+    ) -> Result<std::sync::Arc<Solid>, String> {
+        let own = self
+            .placed()
+            .iter()
+            .find(|o| o.name == *name)
+            .ok_or_else(|| format!("missing occurrence {name}"))?;
+        let part = &self.parts()[own.part];
+        let split = self
+            .split(&part.name)
+            .map_err(text)?
+            .ok_or_else(|| format!("{name} has no split"))?;
+        let stock = part
+            .single_body()
+            .ok_or_else(|| format!("expected a single solid in {name}"))?;
+        let selected =
+            super::super::split::selected(&stock.solid, &split, self.model().printer(), n, pin)?;
+        Ok(selected.moved(own.place.map()).map_err(text)?.into())
+    }
+
+    fn side_gaps(
+        &self,
+        measure: &WallMeasure,
+        a: &Solid,
+        b: &Solid,
+        gap: f64,
+        within: f64,
+    ) -> Result<(), String> {
+        let axes = match measure {
+            WallMeasure::Closest => return Ok(()),
+            WallMeasure::Along(d) => vec![self.direction(d)?],
+            WallMeasure::Around(d) => {
+                let plane = k::Plane::facing(k::ORIGIN, self.direction(d)?).map_err(text)?;
+                vec![plane.x(), plane.y()]
+            }
+        };
+        if within < SLIDE_ERROR {
+            return Err("side gap tolerance is below the slide resolution".into());
+        }
+        if let Relation::Share(shared) = Relation::of(a, b)?
+            && !matches!(
+                shared
+                    .ball_over(0.0198 / 2., PressedCorners::Count)
+                    .map_err(text)?,
+                BallOver::Nowhere { .. }
+            )
+        {
+            return Err("overlap prevents a reliable side gap measurement".into());
+        }
+        for along in axes.into_iter().flat_map(|d| [d, d.reversed()]) {
+            let slide = k::PartMove::Slide { along, ratio: 1. };
+            let play = k::play_of(b, &[("wall", a)], slide).map_err(text)?;
+            let distance = slid(play.travel);
+            if play.stop.is_none() {
+                return Err("no opposing wall for side gap".into());
+            }
+            if !(tidy(gap - within)..=tidy(gap + within)).contains(&distance) {
+                return Err(format!(
+                    "side gap of {distance} mm outside {gap} ± {within} mm"
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn play(

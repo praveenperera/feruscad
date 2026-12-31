@@ -526,6 +526,16 @@ impl PartFit {
         second: impl Into<FitSide>,
         gap: impl Into<Gap>,
     ) -> Result<Self> {
+        Self::clearance_within(first, second, gap, Clearance::new(Length::mm(GAP_WITHIN))?)
+    }
+
+    /// Checks an explicit gap and tolerance together, including gaps below the default tolerance.
+    pub fn clearance_within(
+        first: impl Into<FitSide>,
+        second: impl Into<FitSide>,
+        gap: impl Into<Gap>,
+        within: Clearance,
+    ) -> Result<Self> {
         let (first, second, gap) = (first.into(), second.into(), gap.into());
         if gap == Gap::Fit(Fit::Press) {
             let subject = format!("{}, {}", first.item(), second.item());
@@ -538,7 +548,6 @@ impl PartFit {
                 "use `press` for a tight fit, `of_class` where the class is an input, or `rests_on` for a part that lies on another one",
             ));
         }
-        let within = Clearance::new(Length::mm(GAP_WITHIN))?;
         let fit = Self::between(
             first,
             second,
@@ -684,7 +693,11 @@ impl PartFit {
                 Resolved {
                     limits,
                     pull,
-                    meets: Meets::Pressed,
+                    meets: match limits.designed() {
+                        DesignedFit::LineToLine => Meets::LineToLine,
+                        DesignedFit::Interference => Meets::Pressed,
+                        DesignedFit::Clearance => Meets::Apart,
+                    },
                 }
             }
             FitRule::Seats => {
@@ -803,7 +816,9 @@ impl PartFit {
     }
 
     /// The fit that checks walls drawn with a gap that somebody chose, such as one that
-    /// [trials](crate::feedback::query_fit) support. No printer changes it
+    /// [trials](crate::feedback::query_fit) support. No printer changes it.
+    /// For a nonzero target of at most 0.02 mm per wall, the tolerance is
+    /// half the target magnitude so contact cannot satisfy the check.
     ///
     /// By [`DesignedGap::checked_as`] it is a [`clearance`](PartFit::clearance) of that much, two parts
     /// that meet [`line_to_line`](PartFit::line_to_line), or a [`press_by`](PartFit::press_by) of that
@@ -830,10 +845,21 @@ impl PartFit {
     ) -> Result<Self> {
         let (first, second) = (first.into(), second.into());
         let at_one_wall = Length::mm(gap.per_side_mm().abs());
+        let within = || {
+            Clearance::new(Length::mm(if at_one_wall.in_mm() <= GAP_WITHIN {
+                at_one_wall.in_mm() / 2.
+            } else {
+                GAP_WITHIN
+            }))
+        };
         match gap.checked_as() {
-            DesignedFit::Clearance => Self::clearance(first, second, Clearance::new(at_one_wall)?),
+            DesignedFit::Clearance => {
+                Self::clearance_within(first, second, Clearance::new(at_one_wall)?, within()?)
+            }
             DesignedFit::LineToLine => Self::line_to_line(first, second),
-            DesignedFit::Interference => Self::press_by(first, second, at_one_wall),
+            DesignedFit::Interference => {
+                Self::press_by_within(first, second, at_one_wall, within()?)
+            }
         }
     }
 
@@ -863,6 +889,22 @@ impl PartFit {
         overlap: Length,
     ) -> Result<Self> {
         let (first, second) = (first.into(), second.into());
+        Self::press_by_within(
+            first,
+            second,
+            overlap,
+            Clearance::new(Length::mm(GAP_WITHIN))?,
+        )
+    }
+
+    /// Checks an explicit interference and tolerance together.
+    pub fn press_by_within(
+        first: impl Into<PartItem>,
+        second: impl Into<PartItem>,
+        overlap: Length,
+        within: Clearance,
+    ) -> Result<Self> {
+        let (first, second) = (first.into(), second.into());
         let names = format!("{first}, {second}, overlap");
         let chosen = Positive::new(overlap).map_err(|e| Fault::from(e).about(names.clone()))?;
         if overlap.in_mm() > REACH {
@@ -871,7 +913,7 @@ impl PartFit {
         }
         let rule = FitRule::PressBy {
             overlap: chosen,
-            within: Clearance::new(Length::mm(GAP_WITHIN))?,
+            within,
             in_round_hole: false,
         };
         Self::between(first.into(), second.into(), rule)?.leaves_overlap()

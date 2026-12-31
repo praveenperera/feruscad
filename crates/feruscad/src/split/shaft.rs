@@ -250,22 +250,3 @@ fn stretches_along(walls: &[Wall], at: V2) -> Vec<(f64, f64)> {
     let (pairs, _) = cuts.as_chunks::<2>();
     pairs.iter().map(|&[from, to]| (from, to)).collect()
 }
-
-impl Wall {
-    /// Whether the triangle is in the way of a step from `p`
-    fn is_met(&self, p: V3, step: V3) -> bool {
-        let [a, b, c] = self.corners.map(|q| q - p);
-        let n = (b - a).cross(c - a);
-        let (here, ahead) = (a.dot(n), step.dot(n));
-        // a triangle that starts at `p` itself is the wall of the slot at its beginning
-        if ahead == 0.0 || here / ahead < 0.0 || here / ahead > 1.0 {
-            return false;
-        }
-        let turns = [
-            a.cross(b).dot(step),
-            b.cross(c).dot(step),
-            c.cross(a).dot(step),
-        ];
-        turns.iter().all(|&t| t >= 0.0) || turns.iter().all(|&t| t <= 0.0)
-    }
-}

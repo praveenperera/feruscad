@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::args::QueryArgs;
 use super::{gap_json, log_at, refused, signed, told, usual_log};
+use crate::list::shell_word;
 use crate::show::failure;
 use crate::{Answer, End};
 
@@ -33,6 +34,7 @@ pub fn query(args: &QueryArgs) -> Result<Answer, Answer> {
         None => PrintLog::try_from(Vec::new()).map_err(|fault| refused(&fault, json))?,
     };
     let asked = Asked {
+        profile: args.setup.profile.as_deref(),
         log: &log,
         setup: &setup,
         geometry: args.kind.geometry(args.orientation),
@@ -106,6 +108,7 @@ pub fn query(args: &QueryArgs) -> Result<Answer, Answer> {
 }
 
 struct Asked<'a> {
+    profile: Option<&'a std::path::Path>,
     log: &'a PrintLog,
     setup: &'a KnownSetup,
     geometry: FitGeometry,
@@ -163,12 +166,32 @@ fn around(gap: DesignedGap) -> Vec<DesignedGap> {
 }
 
 /// The call that checks a model with this gap, where `a` has the opening and `b` is the mate
-fn check_of(gap: DesignedGap) -> String {
-    let at_one_wall = gap.per_side_mm().abs();
+fn check_of(geometry: FitGeometry, gap: DesignedGap) -> String {
+    let size = gap.per_side_mm().abs();
+    let within = if size <= 0.02 && size > 0. {
+        format!(", within: {}mm", size / 2.)
+    } else {
+        String::new()
+    };
+    let sides = match geometry {
+        FitGeometry::TabInSlot(_) => "along: X",
+        _ => "around: Z",
+    };
     match gap.checked_as() {
-        DesignedFit::Clearance => format!("clearance(a, b, gap: {at_one_wall}mm)?"),
-        DesignedFit::LineToLine => "line_to_line(a, b)?".into(),
-        DesignedFit::Interference => format!("press(a, b, overlap: {at_one_wall}mm)?"),
+        DesignedFit::Clearance => format!("clearance(a, b, gap: {size}mm{within}, {sides})?"),
+        DesignedFit::LineToLine => format!("line_to_line(a, b, {sides})?"),
+        DesignedFit::Interference => format!("press(a, b, overlap: {size}mm{within})?"),
+    }
+}
+
+fn direction_hint(geometry: FitGeometry) -> &'static str {
+    match geometry {
+        FitGeometry::TabInSlot(_) => {
+            "Set along to the slot width direction (X here). For seated clearance, use pulled to lift the tab off the floor."
+        }
+        _ => {
+            "Set around to the hole axis (Z here). For seated clearance, use pulled to lift the pin off the floor."
+        }
     }
 }
 
@@ -193,7 +216,8 @@ impl Asked<'_> {
             said.json["draw"] = json!({
                 "mate_mm": self.nominal,
                 "opening_mm": own.opening(self.nominal).in_mm(),
-                "check": check_of(own.recommended),
+                "check": check_of(self.geometry,own.recommended),
+                "direction": direction_hint(self.geometry),
             });
         }
         said
@@ -275,6 +299,12 @@ impl Asked<'_> {
         }
         text.push_str(&left_out(answer.counts()));
         if let Some(next) = next {
+            let size = self.nominal.coupon_mm();
+            if size != f64::from(self.nominal) {
+                text.push_str(&format!(
+                    "  coupon size rounded to {size} mm for the engraved marks\n"
+                ));
+            }
             text.push_str(&format!("  to find out: {next}\n"));
         }
         Said {
@@ -288,11 +318,12 @@ impl Asked<'_> {
     fn gap_text(&self, own: &SupportedGap) -> String {
         let gap = own.recommended;
         let mut text = format!(
-            "draw {gap}, which is {}\n  the opening is {} mm wide for a mate of {} mm. In a model: `{}`\n  from {}{}\n",
+            "draw {gap}, which is {}\n  the opening is {} mm wide for a mate of {} mm. In a model: `{}`\n  {}\n  from {}{}\n",
             gap.designed(),
             own.opening(self.nominal).in_mm(),
             f64::from(self.nominal),
-            check_of(gap),
+            check_of(self.geometry, gap),
+            direction_hint(self.geometry),
             prints(own.runs()),
             basis_text(own.sizes)
         );
@@ -319,7 +350,7 @@ impl Asked<'_> {
 
     /// The command for a coupon of the size, with the steps that leave an opening
     fn coupon(&self, next: &[DesignedGap]) -> Option<String> {
-        let size = f64::from(self.nominal);
+        let size = self.nominal.coupon_mm();
         let steps: Vec<_> = next
             .iter()
             .filter(|own| size + own.total_mm() >= LEAST_OPENING)
@@ -334,9 +365,13 @@ impl Asked<'_> {
             feruscad::feedback::Orientation::Sideways => "sideways",
             feruscad::feedback::Orientation::Leaning(_) => return None,
         };
+        let printer = match self.profile {
+            Some(path) => format!(" --printer {}", shell_word(path.to_str()?)),
+            None => String::new(),
+        };
         (!steps.is_empty()).then(|| {
             format!(
-                "feruscad fit coupon --kind {} --size {size} --steps={} {basis} --orientation {lying}",
+                "feruscad fit coupon --kind {} --size {size} --steps={} {basis} --orientation {lying}{printer}",
                 self.geometry.as_str(),
                 steps.join(",")
             )

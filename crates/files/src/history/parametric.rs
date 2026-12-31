@@ -12,6 +12,8 @@
 
 mod assembly;
 mod checks_extra;
+#[doc(hidden)]
+pub mod split;
 pub use checks_extra::*;
 pub use shapes::advanced::{PlannedAdvancedOp, PlannedAdvancedShape, PlannedEdgeFilter};
 pub use shapes::wave2e::{freeform_topo, joinery, surface_detail};
