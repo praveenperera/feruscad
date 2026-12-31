@@ -13,7 +13,7 @@ use super::super::segment::Segment;
 use super::super::tables::{Needs, Table, Timeline};
 use super::base::{self, Tables};
 use super::graft;
-use super::joint::{NO_TILT, ROLES, TILTS};
+use super::joint::ROLES;
 use super::layout::Design;
 use super::records::{
     self, Into, OCCUPIED, OCCURRENCE, POSES, Pose, SIDE, motion, read_pose as pose,
@@ -228,6 +228,10 @@ impl Stored {
         let mut ordinals = BTreeSet::new();
         for record in design.all_of(JOINT) {
             let own = records::read_joint(&record.body)?;
+            ensure!(
+                own.sizes.tilts.is_none(),
+                "Fusion cannot reliably recompute joint frames from alignAngleX and alignAngleY"
+            );
             let relation = design.get(own.relation)?;
             let relation = motion::read(&design.type_of(relation).guid, &relation.body)?;
             ensure!(
@@ -279,25 +283,12 @@ impl Stored {
             };
             let name =
                 |owner, role| Ok::<_, eyre::Report>(size(design, owner, record.id, role)?.name);
-            let tilt = match own.sizes.tilts {
-                None => None,
-                Some([around_x, around_y]) => {
-                    let none = size(design, around_y, record.id, TILTS[1])?;
-                    ensure!(
-                        none.equation == NO_TILT && none.value == 0.0,
-                        "{} tilts a joint around another axis",
-                        none.name
-                    );
-                    Some(name(around_x, TILTS[0])?)
-                }
-            };
             let [x, y, z] = own.sizes.shift;
             let made = Joint {
                 with,
                 joint: Terms {
                     freedom: relation.freedom,
                     frames: [first.frame.clone(), second.frame.clone()],
-                    tilt,
                     angle: name(own.sizes.angle, ROLES[0])?,
                     shift: [name(x, ROLES[1])?, name(y, ROLES[2])?, name(z, ROLES[3])?],
                 },

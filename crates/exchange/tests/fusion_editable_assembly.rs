@@ -702,6 +702,38 @@ fn parts_without_sizes_stand_still() {
     written("still", &now, 1, 0);
 }
 
+/// Whole-model export must preserve the item and reason for the CLI.
+fn axis_refusal(now: &Rebuilt, item: &str, property: &str) -> String {
+    use feruscad_exchange::{
+        ExportScope, ParametricExportError, ParametricTarget, export_parametric_scope,
+    };
+
+    let error = export_parametric_scope(
+        now,
+        &ExportScope::WholeModel,
+        ParametricTarget::Fusion,
+        HistoryMode::Strict,
+    )
+    .unwrap_err();
+    let ParametricExportError::StrictHistoryRefused {
+        target: ParametricTarget::Fusion,
+        part,
+        reasons,
+    } = error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(&part, now.model().name());
+    let [reason] = reasons.as_slice() else {
+        panic!("{reasons:?}");
+    };
+    assert_eq!(reason.item, item);
+    assert_eq!(reason.property, property);
+    assert_eq!(reason.outcome, Outcome::Unsupported);
+    assert_eq!(reason.reason, "joint_axis_not_recomputable");
+    reason.consequence.clone().unwrap()
+}
+
 /// Fusion 2707.1.38 opened the old six-size joint at the right place, then lost
 /// the tilt on Compute All. Only an explicitly fixed placement can keep this pose.
 #[test]
@@ -741,14 +773,8 @@ fn a_part_without_a_common_axis_cannot_claim_a_driven_joint() {
         }
         let model = model(label, &sizes, parts);
         let now = model.rebuild().unwrap();
-        let error = write_fusion_assembly(&now, HistoryMode::Strict).unwrap_err();
-        let FusionExportError::Unsupported(why) = error else {
-            panic!("{label}: {error}");
-        };
-        assert!(
-            why.contains("high") && why.contains("component axis"),
-            "{why}"
-        );
+        let why = axis_refusal(&now, "high", "placement");
+        assert!(why.contains("axis-aligned frame"), "{why}");
 
         let file = write_fusion_assembly(&now, HistoryMode::AllowFixed).unwrap();
         assert_eq!(file.export.editability, CheckedIntermediateSolid);
@@ -759,24 +785,30 @@ fn a_part_without_a_common_axis_cannot_claim_a_driven_joint() {
             panic!("{:?}", file.relationships);
         };
         assert_eq!(because, &why);
-        assert!(file.export.transfers.iter().any(|own| own.item == "high"
-            && own.outcome == Outcome::Unsupported
-            && own.reason == "fixed_placement"));
-        save(&format!("{label}_fixed"), &file, &now);
+        assert!(file.export.transfers.iter().any(|own| {
+            own.item == "high"
+                && own.outcome == Outcome::Unsupported
+                && own.reason == "joint_axis_not_recomputable"
+        }));
+        let sample = format!("{label}_fixed");
+        save(&sample, &file, &now);
+        let places: Vec<_> = now.placed().iter().map(|own| own.place).collect();
+        let unchanged = |edit: Edit| {
+            let (name, value, _) = edit;
+            assert_same(&sample, &file.edited(name, value).unwrap(), &now, FACETS);
+            expect(&sample, &file, Some(edit), &now, (&places, FACETS));
+        };
         let (_, joints) = motions::stored(&file);
         assert_eq!(joints, 0);
         if tilt.is_some() {
             for angle in [0., -60.] {
                 let edited = model.with_parameter(&key("tilt"), degrees(angle)).unwrap();
-                assert!(matches!(
-                    write_fusion_assembly(&edited.rebuild().unwrap(), HistoryMode::Strict),
-                    Err(FusionExportError::Unsupported(_))
-                ));
-                assert_same(label, &file.edited("tilt", angle).unwrap(), &now, FACETS);
+                axis_refusal(&edited.rebuild().unwrap(), "high", "placement");
+                unchanged(("tilt", angle, degrees));
             }
         }
         for gap in [17., 30., 5.] {
-            assert_same(label, &file.edited("gap", gap).unwrap(), &now, FACETS);
+            unchanged(("gap", gap, mm));
         }
     }
 }

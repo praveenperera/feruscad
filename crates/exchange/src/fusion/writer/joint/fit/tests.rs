@@ -64,10 +64,7 @@ fn frames_that_stand_like_their_components_name_no_axes() {
             joint.frames,
             [Frame::Plain, origin(Along::Z, false, 0.0, [1.0, 2.0, 3.0]),]
         );
-        assert_eq!(
-            (joint.tilt, joint.angle, joint.shift),
-            (None, 30.0, [0.0, 3.0, 17.0])
-        );
+        assert_eq!((joint.angle, joint.shift), (30.0, [0.0, 3.0, 17.0]));
     }
 }
 
@@ -102,7 +99,7 @@ fn a_held_joint_takes_the_axis_that_its_components_have() {
         let (recipe, joint) = apart(kind, askew(), 0.0);
         let joint = numbers(&recipe, &joint.unwrap());
         assert_eq!(joint.freedom, freedom);
-        assert_eq!((joint.tilt, joint.angle), (None, 0.0));
+        assert_eq!(joint.angle, 0.0);
         // z, x and y of the source
         assert_eq!(joint.shift, [17.0, 0.0, 3.0]);
         let turn = rounded(trig::atan2(-0.6, -0.8).to_degrees());
@@ -165,20 +162,4 @@ fn a_rigid_joint_without_a_common_axis_is_refused() {
     let (_, joint) = apart(JointKind::Rigid, frames, 40.0);
     let why = joint.unwrap_err();
     assert!(why.downcast_ref::<NoCommonAxis>().is_some(), "{why}");
-}
-
-/// Without an axis input, the only rotations the origins supply are their Z
-/// turns and the optional flip. A cached tilt must never pass offline replay.
-#[test]
-fn replay_cannot_supply_a_missing_axis_from_alignment_sizes() {
-    let (recipe, joint) = apart(JointKind::Rigid, [Placement::STILL; 2], 0.0);
-    let mut joint = numbers(&recipe, &joint.unwrap());
-    joint.tilt = Some(18.0);
-    assert!(
-        joint
-            .stands()
-            .unwrap_err()
-            .to_string()
-            .contains("alignAngleX")
-    );
 }
