@@ -22,6 +22,7 @@ there is.
 | Limits and densities of a requirement are finite and above zero, or are refused | `Positive::new`, `MaterialDensity::new` | any numbers. That each requirement goes through them is said by its types |
 | A mass is a number and not below zero | `MaterialDensity::new` in `measure.rs`, the product of `Volume` and `Density` in `units/src/kinds.rs` | any density, any finite volume from zero up |
 | A box has room exactly when it reaches over no side of the bed and not above it | `over_the_edge` in `checks/layout.rs` | finite numbers, bed dimensions above zero and nonnegative margins. A box below the bed is not asked about |
+| A box lies beside a blocked area exactly when the two do not overlap | `into_the_area` in `checks/layout.rs` | finite numbers, and an area that is wider and deeper than zero. Heights are not asked about, since an area is blocked at every height |
 | Boxes with a gap between them share no point | `box_gap` in `checks.rs` | finite numbers |
 | The checker calls a surface clean only when every question passed, and faulty whenever something was found | `Report::verdict` in `check/src/report.rs` | all answers, with one fault of each kind |
 | A point is rounded to single precision once, or refused when it is too far away or not a number | `is_in_reach` in `print/mesh.rs`, `point_in_file` in `kernel/src/in_file.rs` | any numbers |

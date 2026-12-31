@@ -27,7 +27,8 @@ fn main() -> feruscad::Result<()> {
 }
 ```
 
-`feruscad export part.fcad --printer myprinter.json` uses the same file. **Without a profile, all values are defaults that were not measured on
+`feruscad export part.fcad --printer myprinter.json` uses the same file. Without `--printer`, a command takes the `printer.json` beside the
+model, or the nearest one in a folder above it, [up to the root of the Git repository](command.md#the-printer). **Without a profile, all values are defaults that were not measured on
 your printer.** Print the [calibration plate](#print-the-calibration-plate) first whenever a fit matters.
 
 | Fit | Use | Default gap |
@@ -80,7 +81,8 @@ and its source in `from`.
 | `voron-2.4` | 250 x 250 x 220, the smallest of its three sizes. For a larger one, edit the file |
 | `ender-3` | 220 x 220 x 250 |
 
-A preset uses the maker's bed dimensions and stock 0.4 mm nozzle. Its 0.2 mm first layer is a default. **It has no fits, no hole allowance and no first-layer
+A preset uses the maker's bed dimensions and stock 0.4 mm nozzle. `bambu-p1s` and `bambu-x1c` also have the
+[blocked area](#blocked-areas-of-the-bed) of 18 x 28 mm at the front left, where these printers cut the filament. Its 0.2 mm first layer is a default. **It has no fits, no hole allowance and no first-layer
 spread**, because these differ between two printers of the same model and have to be measured on yours. They keep the defaults above, and every
 report continues to list them. The plate below measures them, and `--printer` gives it the bed: `feruscad calibrate --printer printer.json`.
 
@@ -93,6 +95,7 @@ These fields are optional. Without them, a model gets the same checks and the sa
 | Value | Meaning | Range | Default |
 | --- | --- | --- | --- |
 | `bed_margin_mm` | The width that stays free along the edges of the bed: a number for all four, or `left`, `right`, `front` and `back` | from 0, with room left between them | 0 mm |
+| `bed_exclude_areas_mm` | Rectangles of the bed that [nothing may print on](#blocked-areas-of-the-bed) | up to 32, each on the bed, with room left beside them | none |
 | `nozzle_mm` | The nozzle diameter. The minimum wall that a check accepts scales with it, unless a part has its own | 0.1 to 2 mm | 0.4 mm |
 | `max_overhang_deg` | How far a face can lean outward before it needs a support, measured from vertical | 15 to 80 degrees | 50 degrees |
 | `max_bridge_mm` | The longest span that plastic can bridge between two supported ends | 0 to 200 mm | 20 mm |
@@ -122,6 +125,36 @@ These fields are optional. Without them, a model gets the same checks and the sa
   filament, and uses the larger gap between two filaments
 - The digest of a design includes each of these values that a profile specifies, and `report.json` has all of them, with `default` for the others
 
+## Blocked areas of the bed
+
+Some printers cannot print on a part of the bed that is not a whole edge, such as the corner where the printer cuts the filament. List such
+rectangles in `bed_exclude_areas_mm`:
+
+```json
+{
+  "format": "kit-printer",
+  "version": 1,
+  "bed_exclude_areas_mm": [
+    { "min_x": 0, "max_x": 18, "min_y": 0, "max_y": 28, "source": "manufacturer_spec" }
+  ]
+}
+```
+
+- **Coordinates.** Distances are in mm from the front left corner of the bed: `min_x` and `max_x` from the left edge, `min_y` and `max_y` from
+  the front edge. The bed margin does not move them. All four are required. `source` is optional and applies to the whole rectangle, with the
+  [same names](#where-each-value-comes-from) as other values. Without it, the rectangle counts as an estimate
+- **From OrcaSlicer.** Its "Excluded bed area" lists the corners of a polygon. The corners `0x0`, `18x0`, `18x28` and `0x28` are the rectangle
+  above
+- **Layout.** Parts are laid out beside the rectangles, with their brims and supports. A part may lie directly next to one
+- **Check.** The bed check fails for a part that reaches into a rectangle, for example because of its `spot`, and reports which one and how far
+  the part has to move. The check uses the box around the part, so a part whose cutout goes around the rectangle fails as well. A brim that
+  reaches into a rectangle is a warning
+- **What is refused.** A rectangle that is empty or extends past the bed, more than 32 of them, or rectangles and margins that leave no room
+
+`init` of an earlier version wrote no blocked area for `bambu-p1s` and `bambu-x1c`. Run `feruscad init --printer bambu-p1s --printer-only` again to
+add it: a file that you have not edited is replaced, and otherwise you copy the lines from above into yours. In Rust, use
+`printer.with_blocked_areas([BlockedArea::new([mm(0.0), mm(18.0)], [mm(0.0), mm(28.0)])?])`.
+
 ## Lay the plates out again
 
 An OrcaSlicer project identifies a part by its file and its index in the list of parts. When you export into a folder that already contains files,
@@ -130,10 +163,10 @@ An OrcaSlicer project identifies a part by its file and its index in the list of
 | `--layout` | In Rust `LayoutPolicy::` | Effect |
 | --- | --- | --- |
 | `preserve` | `Preserve` | Every part keeps its plate, its index in the list and, as long as there is room, its position. An export that cannot do so is refused and changes nothing. This is the default |
-| `repack` | `RepackKeepingIdentity` | All parts are packed again, within the current margins. Every part keeps its ID and its index in the list, and with them the settings that were assigned to it in the slicer |
+| `repack` | `RepackKeepingIdentity` | All parts are packed again, within the current margins and beside the blocked areas. Every part keeps its ID and its index in the list, and with them the settings that were assigned to it in the slicer |
 | `regenerate` | `Regenerate` | Everything is laid out as in a first export, and the files of removed parts are deleted. `--anew` is the same |
 
-Use `repack` after you change a margin, or after a part has outgrown its position:
+Use `repack` after you change a margin or a blocked area, or after a part has outgrown its position:
 
 ```sh
 feruscad export part.fcad --bed-margin 15 --layout repack

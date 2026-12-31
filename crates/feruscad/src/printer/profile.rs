@@ -6,9 +6,10 @@ use std::ops::RangeInclusive;
 use feruscad_units::{Angle, Length};
 
 use super::{
-    BED_RANGE, BIAS, BIAS_RANGE, BRIDGE_RANGE, BedEdges, BedMargin, Fit, HOLE_RANGE, LAYER_RANGE,
-    MARGIN, MARGIN_RANGE, Margin, Material, NOZZLE_RANGE, OVERHANG_RANGE, Printer, PrinterSource,
-    RELIEF_RANGE, Setting, gap_range, out_of_order,
+    BED_RANGE, BIAS, BIAS_RANGE, BLOCKED, BLOCKED_RANGE, BRIDGE_RANGE, BedEdges, BedMargin,
+    BlockedArea, Fit, HOLE_RANGE, LAYER_RANGE, MARGIN, MARGIN_RANGE, Margin, Material,
+    NOZZLE_RANGE, OVERHANG_RANGE, Printer, PrinterSource, RELIEF_RANGE, Setting, exclude,
+    gap_range, out_of_order,
 };
 use crate::fault::{Fault, FaultCode, Result};
 use crate::json::Json;
@@ -61,6 +62,17 @@ fn number(name: &str, value: &Json, range: RangeInclusive<f64>, unit: &str) -> R
     Ok(x + 0.0)
 }
 
+fn read_source(name: &str, value: &Json) -> Result<PrinterSource> {
+    match value.as_text() {
+        Some("default") => Ok(PrinterSource::Default),
+        Some("manufacturer_spec") => Ok(PrinterSource::ManufacturerSpec),
+        Some("estimate") => Ok(PrinterSource::Estimate),
+        Some("measured") => Ok(PrinterSource::Measured),
+        Some("measured_variation") => Ok(PrinterSource::MeasuredVariation),
+        _ => Err(refused(format!("{name:?} has an unknown source"))),
+    }
+}
+
 /// A bare number in an older profile carries no evidence of measurement
 fn setting<T>(
     name: &str,
@@ -79,14 +91,7 @@ fn setting<T>(
         match key.as_str() {
             "value" => quantity = Some(read(&item)?),
             "source" => {
-                source = Some(match item.as_text() {
-                    Some("default") => PrinterSource::Default,
-                    Some("manufacturer_spec") => PrinterSource::ManufacturerSpec,
-                    Some("estimate") => PrinterSource::Estimate,
-                    Some("measured") => PrinterSource::Measured,
-                    Some("measured_variation") => PrinterSource::MeasuredVariation,
-                    _ => return Err(refused(format!("{name:?} has an unknown source"))),
-                });
+                source = Some(read_source(name, &item)?);
             }
             _ => return Err(stray(&format!("{name}.{key}"))),
         }
@@ -130,6 +135,37 @@ fn margin(value: Json) -> Result<Margin> {
         value,
         sources: edges.map(|own| own.map(|s| s.source)),
     })
+}
+
+/// A list of rectangles, each with all four distances and one source for them
+fn blocked(value: Json) -> Result<Vec<Setting<BlockedArea>>> {
+    let Json::List(areas) = value else {
+        return Err(refused(format!("{BLOCKED:?} is not a list in brackets")));
+    };
+    let read = |(i, value)| blocked_area(&format!("{BLOCKED}.{i}"), value);
+    areas.into_iter().enumerate().map(read).collect()
+}
+
+fn blocked_area(name: &str, value: Json) -> Result<Setting<BlockedArea>> {
+    let mut sides = ["min_x", "max_x", "min_y", "max_y"].map(|side| (side, None));
+    let mut source = PrinterSource::Estimate;
+    for (field, value) in fields(&format!("{name:?}"), value)? {
+        let own = format!("{name}.{field}");
+        if field == "source" {
+            source = read_source(name, &value)?;
+            continue;
+        }
+        let side = sides.iter_mut().find(|(side, _)| *side == field);
+        let (_, by) = side.ok_or_else(|| stray(&own))?;
+        *by = Some(Length::mm(number(&own, &value, BLOCKED_RANGE, "mm")?));
+    }
+    let given = |(side, by): (&str, Option<Length>)| {
+        by.ok_or_else(|| refused(format!("{name:?} has no {side:?}")))
+    };
+    let [min_x, max_x, min_y, max_y] = sides.map(given);
+    let value = BlockedArea::new([min_x?, max_x?], [min_y?, max_y?])
+        .map_err(|e| refused(format!("{name:?}: {}", e.reason)))?;
+    Ok(Setting { value, source })
 }
 
 pub(super) fn read(text: &str) -> Result<Printer> {
@@ -186,6 +222,7 @@ pub(super) fn read(text: &str) -> Result<Printer> {
                 }
             }
             MARGIN => printer.margin = Some(margin(value)?),
+            BLOCKED => printer.blocked = blocked(value)?,
             "nozzle_mm" => {
                 printer.nozzle = Some(take(&key, value, NOZZLE_RANGE)?);
             }
@@ -229,12 +266,15 @@ pub(super) fn read(text: &str) -> Result<Printer> {
     if !has_version {
         return Err(refused("it has no \"version\": 1"));
     }
-    // the bed may come after its margin in the file, so both are known only here
-    let margin = printer.bed_margin();
-    margin
-        .check(printer.bed())
-        .map_err(|e| refused(e.reason.clone()))?;
-    Ok(printer)
+    // the bed may come after its margin and its blocked areas in the file, so all are known only here
+    printer.with_room().map_err(|e| {
+        let what = if e.subject == exclude::SUBJECT {
+            format!("{BLOCKED:?}: ")
+        } else {
+            String::new()
+        };
+        refused(format!("{what}{}", e.reason))
+    })
 }
 
 fn name(value: &Json) -> Result<String> {

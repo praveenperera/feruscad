@@ -15,7 +15,7 @@ use crate::part::{Berth, Brim, Supports};
 use crate::piece::Piece;
 use crate::print::MOST_PLATES;
 use crate::printer::PrintArea;
-use deck::Patch;
+use deck::{Floor, Patch};
 use pack::{Home, Packed, Parcel, WAYS};
 
 /// How far supports may reach beyond the part that they hold, in mm
@@ -77,8 +77,8 @@ pub(crate) struct Laid {
 /// No plate is empty, and the order on a plate is that of the files. It is the one of the pieces, unless
 /// a layout was packed again. Pieces keep
 /// 5 mm between them as far as their boxes tell, with the room for their brims and supports.
-/// They keep off the margins of the bed. A piece that is larger than the room inside of them has a
-/// plate for itself, and reaches over them or over the edge
+/// They keep off the margins and the blocked areas of the bed. A piece that has no room beside them
+/// has a plate for itself, and reaches into them or over the edge
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Plates(Vec<Vec<Laid>>);
 
@@ -92,25 +92,25 @@ impl Plates {
         if pieces.is_empty() {
             return Err(Fault::new(FaultCode::BadCount, "design", "it has no parts"));
         }
-        let room = Patch::from(area);
-        let parcels: Vec<Parcel> = pieces.iter().map(|p| Parcel::of(p, area.size())).collect();
+        let floor = Floor::from(area);
+        let parcels: Vec<Parcel> = pieces.iter().map(|p| Parcel::of(p, &floor)).collect();
         let kept = || {
             let mut ways = [true, false].into_iter();
-            ways.find_map(|still| pack_after(&before.homes(pieces, &parcels, still), room))
+            ways.find_map(|still| pack_after(&before.homes(pieces, &parcels, still), &floor))
         };
         let earlier = if before.is_empty() { None } else { kept() };
-        let packed = earlier.unwrap_or_else(|| pack_anew(&parcels, room));
+        let packed = earlier.unwrap_or_else(|| pack_anew(&parcels, &floor));
         Self::laid_out(&packed, pieces, &before.listing(pieces))
     }
 
     /// Spreads pieces over plates again and keeps the place of each one in the list of the files from
     /// `before`. What the design puts somewhere stays there, and every other one may go anywhere
-    pub(crate) fn repacked(pieces: &[Piece], area: PrintArea, before: &Order) -> Result<Self> {
-        let room = Patch::from(area);
+    pub(crate) fn repacked(pieces: &[Piece], area: PrintArea<'_>, before: &Order) -> Result<Self> {
+        let floor = Floor::from(area);
         let listing = before.by_rank(pieces);
         let parcels: Vec<Parcel> = listing
             .iter()
-            .map(|&i| Parcel::of(&pieces[i], area.size()))
+            .map(|&i| Parcel::of(&pieces[i], &floor))
             .collect();
         // a part without a plate of its own goes no farther back than those before it in the list
         let mut least = 1;
@@ -134,7 +134,7 @@ impl Plates {
         let is_listed = |p: &Packed| p.spots.is_sorted_by_key(|spot| spot.plate);
         let found = [free.collect::<Vec<_>>(), old.collect()]
             .iter()
-            .filter_map(|parcels| pack_with(parcels, room, is_listed))
+            .filter_map(|parcels| pack_with(parcels, &floor, is_listed))
             .min_by_key(|p| p.plates);
         let Some(mut packed) = found else {
             let reason = "no layout has room for all parts and keeps the place of each one in the list of the files, with the plates and spots that the design chooses";
@@ -187,29 +187,34 @@ impl Plates {
 }
 
 /// The layout that takes the fewest plates, after the one that crowds the fewest parts
-fn pack_anew(parcels: &[Parcel], room: Patch) -> Packed {
+fn pack_anew(parcels: &[Parcel], floor: &Floor) -> Packed {
     let [first, rest @ ..] = WAYS;
-    rest.iter().fold(first.pack(parcels, room), |best, way| {
-        let next = way.pack(parcels, room);
-        let rank = |p: &Packed| (p.crowded.len(), p.plates);
-        if rank(&next) < rank(&best) {
-            next
-        } else {
-            best
-        }
-    })
+    rest.iter()
+        .fold(first.pack(parcels, floor.clone()), |best, way| {
+            let next = way.pack(parcels, floor.clone());
+            let rank = |p: &Packed| (p.crowded.len(), p.plates);
+            if rank(&next) < rank(&best) {
+                next
+            } else {
+                best
+            }
+        })
 }
 
 /// The layout with the fewest plates. None when a part has no room, or a plate no part
-fn pack_after(parcels: &[Parcel], room: Patch) -> Option<Packed> {
-    pack_with(parcels, room, |_| true)
+fn pack_after(parcels: &[Parcel], floor: &Floor) -> Option<Packed> {
+    pack_with(parcels, floor, |_| true)
 }
 
 /// The same among the layouts that are good for something else too
-fn pack_with(parcels: &[Parcel], room: Patch, is_good: impl Fn(&Packed) -> bool) -> Option<Packed> {
+fn pack_with(
+    parcels: &[Parcel],
+    floor: &Floor,
+    is_good: impl Fn(&Packed) -> bool,
+) -> Option<Packed> {
     let mut best: Option<Packed> = None;
     for way in WAYS {
-        let next = way.pack(parcels, room);
+        let next = way.pack(parcels, floor.clone());
         let is_better = best.as_ref().is_none_or(|b| next.plates < b.plates);
         if next.crowded.is_empty() && !next.has_gap() && is_better && is_good(&next) {
             best = Some(next);
@@ -218,19 +223,10 @@ fn pack_with(parcels: &[Parcel], room: Patch, is_good: impl Fn(&Packed) -> bool)
     best
 }
 
-impl From<PrintArea> for Patch {
-    fn from(area: PrintArea) -> Self {
-        Self {
-            low: area.low(),
-            high: area.high(),
-        }
-    }
-}
-
 impl Parcel {
     /// The room for a piece as it lies on the bed, and after a quarter turn. Its supports and its
-    /// brim are in it, as far as there is room inside of the margins
-    fn of(piece: &Piece, room: V2) -> Self {
+    /// brim are in it, as far as there is room inside of the margins and beside the blocked areas
+    fn of(piece: &Piece, floor: &Floor) -> Self {
         let b = piece.lying.bounds();
         let turns = [
             (Turn::None, v2(b.low.x, b.low.y), v2(b.high.x, b.high.y)),
@@ -251,7 +247,6 @@ impl Parcel {
             Some(Supports::Off) | None => 0.0,
         };
         let around = brim.in_mm().max(supports);
-        let reach = |room: f64, size: f64| around.min(((room - size) / 2.0).max(0.0));
         Self {
             home: match piece.options.berth {
                 Berth::Anywhere => Home::Anywhere,
@@ -263,12 +258,7 @@ impl Parcel {
                 }),
             },
             shapes: turns.map(|(turn, low, high)| {
-                let size = high - low;
-                let more = if around == 0.0 {
-                    v2(0.0, 0.0)
-                } else {
-                    v2(reach(room.x, size.x), reach(room.y, size.y))
-                };
+                let more = floor.reach(high - low, around);
                 pack::Shape {
                     turn,
                     patch: Patch {

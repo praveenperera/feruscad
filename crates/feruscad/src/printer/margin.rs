@@ -5,7 +5,7 @@ use std::fmt;
 use feruscad_kernel::{V2, v2};
 use feruscad_units::Length;
 
-use super::Bed;
+use super::{Bed, BlockedArea, Patch, Setting, Taken};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::text::plain;
@@ -199,16 +199,44 @@ impl Digested for BedMargin {
     }
 }
 
-/// The bed with its margin, which the plates and the check of the bed both go by
+/// The bed with its margin and its blocked areas, which the plates and the check of the bed both go by
 ///
 /// The middle of the bed is at x = y = 0, and that of the room inside of the margins may be elsewhere
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PrintArea {
+pub(crate) struct PrintArea<'p> {
     pub(crate) bed: Bed,
     pub(crate) margin: BedMargin,
+    pub(crate) blocked: &'p [Setting<BlockedArea>],
 }
 
-impl PrintArea {
+impl PrintArea<'_> {
+    /// The room inside of the margins, blocked areas included
+    pub(crate) fn room(self) -> Patch {
+        Patch {
+            low: self.low(),
+            high: self.high(),
+        }
+    }
+
+    /// Each blocked area, as the profile has it and as the plates do
+    pub(crate) fn blocked(self) -> impl ExactSizeIterator<Item = (BlockedArea, Patch)> {
+        let bed = self.bed;
+        self.blocked.iter().map(move |s| (s.value, s.value.on(bed)))
+    }
+
+    /// The largest rectangles inside of the margins that no blocked area reaches into. They overlap
+    /// each other, and the only one of a bed without such areas is its whole room
+    pub(crate) fn free(self) -> Vec<Patch> {
+        let cut = |free: Vec<Patch>, (_, area): (_, Patch)| {
+            let taken = Taken {
+                from: area.low,
+                to: area.high,
+            };
+            taken.cut(&free)
+        };
+        self.blocked().fold(vec![self.room()], cut)
+    }
+
     /// The front left corner of the room for parts, in mm
     pub(crate) fn low(self) -> V2 {
         v2(
