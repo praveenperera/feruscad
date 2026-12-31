@@ -388,6 +388,31 @@ fn orca_slicer_clips_a_brim_at_one_exclusion_and_ready_checks_the_second() {
 
 #[test]
 #[ignore = "needs Docker, and downloads OrcaSlicer the first time"]
+fn a_fast_preset_shortens_the_estimate_for_the_same_plate() {
+    let model = r#"//! A wide plate with long straight lines
+fn build() -> Result<Design> {
+    let plate = box(width: 100mm, depth: 60mm, height: 4mm, center: (0mm, 0mm, 2mm))?
+    design(parts: [part("plate", plate)?])
+}
+"#;
+    let folder = Folder::new("ready-speeds", &[("plate.fcad", model)]);
+    let slice = || {
+        let (exit, text) = folder.told(&["ready", "plate.fcad", "--no-ends", "--json"]);
+        assert_eq!(exit, 0, "{text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        let plate = &answer["ready"]["slicer"]["plates"][0];
+        assert_eq!(plate["layers"].as_f64(), Some(20.0));
+        plate["seconds"].as_f64().unwrap()
+    };
+    let standard = slice();
+    let (exit, text) = folder.told(&["init", "--printer", "bambu-p1s", "--printer-only"]);
+    assert_eq!(exit, 0, "{text}");
+    let fast = slice();
+    assert!(fast > 0.0 && fast < standard, "{fast} vs {standard}");
+}
+
+#[test]
+#[ignore = "needs Docker, and downloads OrcaSlicer the first time"]
 fn orca_slicer_judges_the_files_that_are_written() {
     let settled = TABLE.replace(
         "part(\"table\", post.join(top)?)",
