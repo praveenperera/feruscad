@@ -19,10 +19,11 @@ mod tests;
 
 use self::corner::LeftOut;
 use self::patch::Patch;
-use crate::ball::{InnerBall, facet_gap2};
+use crate::ball::InnerBall;
 use crate::bounds::Bounds;
 use crate::budget::{Limit, step};
 use crate::bulge::across_line;
+use crate::field::facets::facet_gap2;
 use crate::gap::triangle_gap2;
 use crate::ids::{Id, PointId, Side, Table, Triangle};
 use crate::nearest::closest_on_triangle;

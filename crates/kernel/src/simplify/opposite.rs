@@ -183,7 +183,7 @@ impl<'a> OtherSide<'a> {
         while let Some(n) = work.pop() {
             step(1)?;
             let node = nodes[n as usize];
-            let turn = least_product(self.leanings[part as usize], self.leanings[n as usize]);
+            let turn = self.leanings[part as usize].least_product(self.leanings[n as usize]);
             if turn > SIDEWAYS {
                 continue;
             }
@@ -256,7 +256,7 @@ impl<'a> OtherSide<'a> {
                     let node = o.tree.nodes[n as usize];
                     // one look settles all the faces in a part of the surface that none of them
                     // look back from
-                    if least_dot(self.leanings[n as usize], normal) > OPPOSED
+                    if self.leanings[n as usize].least_dot(normal) > OPPOSED
                         && self.none_apart(around, node.bounds, reached)
                     {
                         continue;
@@ -323,7 +323,7 @@ impl<'a> OtherSide<'a> {
     fn push_node(&mut self, n: u32, t: Triangle, least: f64) {
         let o = self.o;
         let normal = o.normals[t];
-        if least_dot(self.leanings[n as usize], normal) > SIDEWAYS {
+        if self.leanings[n as usize].least_dot(normal) > SIDEWAYS {
             return;
         }
         let (own, around) = (o.triangles[t], o.tree.boxes[t.row()]);
@@ -510,21 +510,6 @@ impl BoxTree {
     }
 }
 
-/// The least product of a vector with all others in a box
-fn least_dot(b: Bounds, v: V3) -> f64 {
-    (b.low.x * v.x).min(b.high.x * v.x)
-        + (b.low.y * v.y).min(b.high.y * v.y)
-        + (b.low.z * v.z).min(b.high.z * v.z)
-}
-
-/// The least product of any vector in one box with any in another
-fn least_product(a: Bounds, b: Bounds) -> f64 {
-    let least = |p: f64, q: f64, x: f64, y: f64| (p * x).min(p * y).min(q * x).min(q * y);
-    least(a.low.x, a.high.x, b.low.x, b.high.x)
-        + least(a.low.y, a.high.y, b.low.y, b.high.y)
-        + least(a.low.z, a.high.z, b.low.z, b.high.z)
-}
-
 fn longest_way(t: [V3; 3]) -> V3 {
     [t[2] - t[1], t[0] - t[2]]
         .into_iter()
@@ -552,7 +537,7 @@ fn gap_along(a: [V3; 3], b: [V3; 3], way: V3) -> f64 {
 /// How far a box and a triangle are apart in one direction of length 1, or less than zero
 fn box_gap_along(b: Bounds, t: [V3; 3], way: V3) -> f64 {
     let [low, high] = span_along(t, way);
-    (least_dot(b, way) - high).max(low + least_dot(b, way * -1.0))
+    (b.least_dot(way) - high).max(low + b.least_dot(way * -1.0))
 }
 
 fn are_small(a: Bounds, b: Bounds, gap: f64) -> bool {

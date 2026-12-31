@@ -11,9 +11,9 @@ use std::f64::consts::PI;
 
 use super::JointTravel;
 use crate::affine::Affine;
-use crate::ball::facet_gap2;
 use crate::budget;
 use crate::error::ShapeError;
+use crate::field::facets::facet_gap2;
 use crate::motion::PartMove;
 use crate::placement::Placement;
 use crate::plane::{Axis, Direction};

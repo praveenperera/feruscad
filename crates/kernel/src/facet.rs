@@ -1,5 +1,7 @@
 //! A triangle on its own, and what two of them have to do with each other
 
+use std::ops::{Add, Mul, Sub};
+
 use crate::mesh::height_and_normal;
 use crate::tolerance::SPECK;
 use crate::vector::V3;
@@ -82,7 +84,10 @@ impl Facet {
 }
 
 /// The part of a flat, convex outline where a linear measure is not below zero
-pub(crate) fn part_above(outline: &[V3], measure: impl Fn(V3) -> f64) -> Vec<V3> {
+pub(crate) fn part_above<T>(outline: &[T], measure: impl Fn(T) -> f64) -> Vec<T>
+where
+    T: Copy + Add<Output = T> + Sub<Output = T> + Mul<f64, Output = T>,
+{
     let mut out = Vec::with_capacity(outline.len() + 1);
     for (i, &a) in outline.iter().enumerate() {
         let b = outline[(i + 1) % outline.len()];

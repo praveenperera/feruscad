@@ -11,7 +11,7 @@ use crate::edge::work::{ChainEnd, EdgeChain, EdgeWork, Turn};
 use crate::ids::Table;
 use crate::solid::Solid;
 use crate::surface::Surface;
-use crate::tolerance::{SPECK, Tolerance};
+use crate::tolerance::Tolerance;
 use crate::vector::V3;
 
 /// What all edges of a crossing tool have to know about each other
@@ -117,13 +117,21 @@ impl EdgeWork<'_> {
                 rings.push(rings[0].clone());
             }
             if rings.len() < 3 {
-                parts.push(closed_tube(&rings, surface)?);
+                parts.push(EdgeTool::closed_tube(&rings, surface, EdgeTool::cap)?);
                 continue;
             }
             // an edge that comes back to the same corner crosses itself there unless it is in two
             let half = rings.len() / 2;
-            parts.push(closed_tube(&rings[..=half], surface)?);
-            parts.push(closed_tube(&rings[half..], surface)?);
+            parts.push(EdgeTool::closed_tube(
+                &rings[..=half],
+                surface,
+                EdgeTool::cap,
+            )?);
+            parts.push(EdgeTool::closed_tube(
+                &rings[half..],
+                surface,
+                EdgeTool::cap,
+            )?);
         }
         let (mut lids, mut backs, mut solids) = (Vec::new(), Vec::new(), Vec::new());
         let pairs: Vec<[CornerEndId; 2]> = at_miters
@@ -366,7 +374,7 @@ impl Crossings<'_> {
         if end == End::Low {
             rings.reverse();
         }
-        closed_tube(&rings, surface)
+        EdgeTool::closed_tube(&rings, surface, EdgeTool::cap)
     }
 }
 
@@ -375,24 +383,6 @@ fn points_between(a: V3, b: V3) -> Vec<V3> {
     (0..=32)
         .map(|i| a + (b - a) * (f64::from(i) / 32.0))
         .collect()
-}
-
-/// A solid tube through rings of the same size, which share the points that are at the same place
-fn closed_tube(rings: &[Vec<V3>], surface: Surface) -> Result<EdgePart, Flaw> {
-    let mut t = EdgeTool::default();
-    let round = t.name(surface);
-    let mut last = Vec::new();
-    for points in rings {
-        let ring = t.ring_after(points, &last, SPECK);
-        if last.is_empty() {
-            t.cap(&ring, TubeEnd::Start, round);
-        } else {
-            t.tube(&last, &ring, round);
-        }
-        last = ring;
-    }
-    t.cap(&last, TubeEnd::Finish, round);
-    t.finished()
 }
 
 /// The points of a ring, where each one that is closer than `weld` to the same point of the ring

@@ -338,6 +338,30 @@ impl EdgeTool {
         self.hide(old);
     }
 
+    /// A solid tube through rings of the same size, with `cap` over both ends
+    ///
+    /// Rings share the points that are at the same place, and the back must not show
+    pub(super) fn closed_tube(
+        rings: &[Vec<V3>],
+        surface: Surface,
+        cap: impl Fn(&mut Self, &[PointId], TubeEnd, RoundId),
+    ) -> Result<EdgePart, Flaw> {
+        let mut t = Self::default();
+        let round = t.name(surface);
+        let mut last = Vec::new();
+        for points in rings {
+            let ring = t.ring_after(points, &last, SPECK);
+            if last.is_empty() {
+                cap(&mut t, &ring, TubeEnd::Start, round);
+            } else {
+                t.tube(&last, &ring, round);
+            }
+            last = ring;
+        }
+        cap(&mut t, &last, TubeEnd::Finish, round);
+        t.finished()
+    }
+
     /// Remembers all triangles from `old` on as ones that must not show
     fn hide(&mut self, old: usize) {
         for t in &self.soup.triangles[old..] {

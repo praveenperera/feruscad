@@ -68,7 +68,7 @@ impl Half {
     /// Whether one of the normals can turn against `normal` by at least `least`, the cosine of the
     /// angle between them
     fn faces(&self, normal: V3, least: f64) -> bool {
-        least_dot(self.normals, normal) <= -least + 1e-9
+        self.normals.least_dot(normal) <= -least + 1e-9
     }
 
     /// Adds the triangles that the floor may have a way to that is shorter than `most`
@@ -193,7 +193,7 @@ impl Looks<'_> {
                 steps -= 1;
                 let node = tree.nodes[i as usize];
                 if !node.bounds.touches(room)
-                    || least_product(side.turns[i as usize], normals) > least
+                    || side.turns[i as usize].least_product(normals) > least
                 {
                     continue;
                 }
@@ -202,7 +202,7 @@ impl Looks<'_> {
                         for &k in &tree.order[TreeKind::leaf(first, count)] {
                             let t = side.triangles[k as usize];
                             if tree.boxes[k as usize].touches(room)
-                                && least_dot(normals, units[t]) <= least
+                                && normals.least_dot(units[t]) <= least
                             {
                                 across.push(t);
                             }
@@ -218,17 +218,4 @@ impl Looks<'_> {
         across.sort_unstable();
         true
     }
-}
-
-/// The least product of any vector in a box with `v`
-fn least_dot(b: Bounds, v: V3) -> f64 {
-    least_product(b, Bounds::point(v))
-}
-
-/// The least product of any vector in one box with any in another
-fn least_product(a: Bounds, b: Bounds) -> f64 {
-    let least = |p: f64, q: f64, x: f64, y: f64| (p * x).min(p * y).min(q * x).min(q * y);
-    least(a.low.x, a.high.x, b.low.x, b.high.x)
-        + least(a.low.y, a.high.y, b.low.y, b.high.y)
-        + least(a.low.z, a.high.z, b.low.z, b.high.z)
 }

@@ -3,12 +3,13 @@
 use std::cmp::Ordering;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use crate::bulge::across_line;
 use crate::facet::Facet;
 use crate::ids::{Table, Triangle};
 use crate::solid::Solid;
 use crate::tolerance::SPECK;
 use crate::trig::{atan2, cos, sin};
-use crate::vector::{V3, v3};
+use crate::vector::V3;
 use crate::winding::Surrounding;
 
 /// Two triangles need planes this far from parallel to have a line in common, as the sine of the
@@ -168,20 +169,6 @@ impl AroundLine {
         (angle - self.enter.angle).rem_euclid(TAU)
             < (self.leave.angle - self.enter.angle).rem_euclid(TAU)
     }
-}
-
-/// Two directions square to `along` and to each other
-fn across_line(along: V3) -> (V3, V3) {
-    let (x, y, z) = (along.x.abs(), along.y.abs(), along.z.abs());
-    let off = if x <= y && x <= z {
-        v3(1.0, 0.0, 0.0)
-    } else if y <= z {
-        v3(0.0, 1.0, 0.0)
-    } else {
-        v3(0.0, 0.0, 1.0)
-    };
-    let right = along.cross(off).unit();
-    (right, along.cross(right))
 }
 
 /// The line that both triangles contain, borders included. `None` when it is too short to count
