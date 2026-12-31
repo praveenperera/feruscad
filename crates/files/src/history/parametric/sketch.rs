@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use super::formula::Parameters;
 use super::profiles2d::{Boundary, drawing_with_holes};
-use super::{Formula, FormulaError, Key, PlannedProfile2d};
+use super::{ConstraintStatus, Formula, FormulaError, Key, PlannedProfile2d};
 
 /// A condition between the points of a sketch
 #[derive(Clone, Debug, PartialEq)]
@@ -141,8 +141,7 @@ pub enum SketchPlanError {
 pub(super) struct SolvedPlan {
     pub(super) drawing: Drawing,
     pub(super) places: Vec<(Key, V2)>,
-    /// In how many ways its points can still move. The guesses decide about those
-    pub(super) freedom: usize,
+    pub(super) status: ConstraintStatus,
 }
 
 #[derive(Default)]
@@ -494,9 +493,6 @@ impl PlannedLoop {
 /// Why a sketch gives no drawing for the sizes of now
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum NoDrawing {
-    /// A solution was requested for a different set or order of points
-    #[error("the rebuilt points do not match the sketch")]
-    MismatchedPoints,
     /// A size without a value
     #[error(transparent)]
     Formula(#[from] FormulaError),
@@ -619,15 +615,18 @@ impl PlannedSketch {
     pub(super) fn solved(&self, parameters: &Parameters) -> Result<SolvedPlan, NoDrawing> {
         let mut places = BTreeMap::new();
         let mut freedom = 0;
+        let mut redundant = 0;
         for group in self.groups() {
-            freedom += group.solve(parameters, &mut places)?;
+            let status = group.solve(parameters, &mut places)?;
+            freedom += status.freedom();
+            redundant += status.redundant();
         }
         let drawing = drawing_with_holes(&self.outline, &self.holes, &places, parameters)?;
         let named = |own: &PlannedPoint| (own.name.clone(), places[&own.name]);
         Ok(SolvedPlan {
             drawing,
             places: self.points.iter().map(named).collect(),
-            freedom,
+            status: ConstraintStatus::from_counts(freedom, redundant),
         })
     }
 }
@@ -652,7 +651,7 @@ impl<'a> Group<'a> {
         &self,
         parameters: &Parameters,
         places: &mut BTreeMap<&'a Key, V2>,
-    ) -> Result<usize, NoDrawing> {
+    ) -> Result<ConstraintStatus, NoDrawing> {
         // primitive corners must not start collapsed, but a pin constraint
         // must leave the author's guess intact to select the same solution
         let mut fixed = BTreeMap::new();
@@ -677,30 +676,6 @@ impl<'a> Group<'a> {
         for (name, pin) in &pins {
             places.insert(*name, solved.place(*pin).map_err(refused)?);
         }
-        Ok(solved.freedom())
-    }
-}
-
-impl super::SketchState {
-    /// Recover the kernel solution and its status at the rebuilt positions, without iterating.
-    /// Supply the sketch and parameter values used for this rebuild.
-    pub fn solution(
-        &self,
-        plan: &PlannedSketch,
-        parameters: &Parameters,
-    ) -> Result<feruscad_kernel::Solved, NoDrawing> {
-        if !self
-            .places
-            .iter()
-            .map(|(name, _)| name)
-            .eq(plan.points().iter().map(|point| &point.name))
-        {
-            return Err(NoDrawing::MismatchedPoints);
-        }
-        let places = self.places.iter().map(|(name, place)| (name, *place));
-        let (sketch, _) = constrained(places, plan.rules().iter(), parameters)?;
-        sketch
-            .checked_solution()
-            .map_err(|e| NoDrawing::Rules(e.to_string()))
+        Ok(solved.status())
     }
 }

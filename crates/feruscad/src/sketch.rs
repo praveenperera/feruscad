@@ -138,7 +138,7 @@ impl From<SketchRule> for kernel::SketchRule {
 /// Points near the places where they are expected, with rules for where they really are
 ///
 /// ```
-/// use feruscad::{Loop, Point2, Sketch, SketchRule, mm};
+/// use feruscad::{ConstraintStatus, Loop, Point2, Sketch, SketchRule, mm};
 ///
 /// # fn main() -> feruscad::Result<()> {
 /// let at = |x, y| Point2::new(mm(x), mm(y));
@@ -150,7 +150,7 @@ impl From<SketchRule> for kernel::SketchRule {
 /// sketch.require(SketchRule::Distance(a, tip, mm(18.0)));
 /// sketch.require(SketchRule::Distance(b, tip, mm(24.0)));
 /// let solved = sketch.solve()?;
-/// assert_eq!(solved.freedom(), 0);
+/// assert_eq!(solved.status(), ConstraintStatus::FullyConstrained);
 /// let corners = [solved.place(a)?, solved.place(b)?, solved.place(tip)?];
 /// // sides of 18, 24 and 30 mm have a right angle between the first two
 /// assert!((Loop::polygon(&corners)?.area().in_mm2() - 216.0).abs() < 1e-6);
@@ -236,6 +236,11 @@ impl SolvedSketch {
     pub fn freedom(&self) -> usize {
         self.0.freedom()
     }
+
+    /// Local constraint status at the solved positions
+    pub fn status(&self) -> kernel::ConstraintStatus {
+        self.0.status()
+    }
 }
 
 impl Fault {
@@ -243,6 +248,7 @@ impl Fault {
         let fault = |code| Self::new(code, "sketch", e.to_string());
         match *e {
             SketchError::OutOfReach => fault(FaultCode::OutOfReach),
+            SketchError::NonPositiveRadius => fault(FaultCode::BadSize),
             SketchError::UnknownPin => fault(FaultCode::WrongSketch),
             SketchError::OverBudget(limit) => Self::of_shape("sketch", limit.into()),
             SketchError::Conflict { rule, .. } => Self::new(

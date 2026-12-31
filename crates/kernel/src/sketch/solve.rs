@@ -63,9 +63,9 @@ impl Conditions<'_> {
                 Condition::Midpoint(center, [a, b]) => {
                     for axis in 0..2 {
                         let row = &mut rows[first + axis];
-                        row[2 * a + axis] -= 0.5;
-                        row[2 * b + axis] -= 0.5;
-                        row[2 * center + axis] += 1.0;
+                        row[2 * a + axis] += 1.0;
+                        row[2 * b + axis] += 1.0;
+                        row[2 * center + axis] -= 2.0;
                     }
                 }
                 Condition::Distance([a, b], _) => {
@@ -74,32 +74,6 @@ impl Conditions<'_> {
                 Condition::EqualLength([a, b, c, d]) => {
                     leg(&mut rows[first], a, b, length_slope(at[b] - at[a]));
                     leg(&mut rows[first], c, d, length_slope(at[c] - at[d]));
-                }
-                Condition::Parallel([a, b, c, d]) | Condition::Perpendicular([a, b, c, d]) => {
-                    let (u, v) = (at[b] - at[a], at[d] - at[c]);
-                    let scale = super::segment_scale(u, v);
-                    let (du, dv) = if matches!(rule, Condition::Parallel(_)) {
-                        (v.left() * -1.0, u.left())
-                    } else {
-                        (v, u)
-                    };
-                    let correction = if scale > super::SPECK {
-                        u.dot(du) / (scale * scale)
-                    } else {
-                        0.0
-                    };
-                    leg(
-                        &mut rows[first],
-                        a,
-                        b,
-                        (du - u * correction) * (1.0 / scale),
-                    );
-                    leg(
-                        &mut rows[first],
-                        c,
-                        d,
-                        (dv - v * correction) * (1.0 / scale),
-                    );
                 }
                 Condition::Symmetric([a, b, c, d]) => {
                     let axis = at[d] - at[c];
@@ -122,23 +96,24 @@ impl Conditions<'_> {
                     let square = line.dot(line);
                     if square > 0.0 {
                         // the projected point moves with the ends in proportion to its share
-                        let mut normal = length_slope(line).left();
-                        if matches!(rule, Condition::Tangent(..))
-                            && line.cross(at[pin] - at[a]) < 0.0
-                        {
-                            normal = normal * -1.0;
-                        }
+                        let normal = length_slope(line).left();
                         let share = (at[pin] - at[a]).dot(line) / square;
                         leg(&mut rows[first], a, pin, normal);
                         leg(&mut rows[first], a, b, normal * -share);
                     }
                 }
-                Condition::Angle([a, b, c, d], _) => {
+                Condition::Parallel([a, b, c, d], _)
+                | Condition::Perpendicular([a, b, c, d], _)
+                | Condition::Angle([a, b, c, d], _) => {
+                    let scale = match *rule {
+                        Condition::Parallel(_, scale) | Condition::Perpendicular(_, scale) => scale,
+                        _ => 1.0,
+                    };
                     let (u, v) = (at[b] - at[a], at[d] - at[c]);
                     if has_angle(u, v) {
                         // the signed angle is the direction of v minus the direction of u
-                        leg(&mut rows[first], a, b, u.left() * (-1.0 / u.dot(u)));
-                        leg(&mut rows[first], c, d, v.left() * (1.0 / v.dot(v)));
+                        leg(&mut rows[first], a, b, u.left() * (-scale / u.dot(u)));
+                        leg(&mut rows[first], c, d, v.left() * (scale / v.dot(v)));
                     }
                 }
             }
@@ -380,6 +355,58 @@ mod tests {
                         (row[col] - numeric).abs() < 1e-6,
                         "{rule:?} column {col}: {} vs {numeric}",
                         row[col]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_equal_legs_keep_the_original_midpoint_weight() {
+        let legs = [0, 1, 0, 2];
+        let rules =
+            Condition::equations(&[Condition::EqualLength(legs), Condition::Angle(legs, 180.)]);
+        let conditions = Conditions(&rules);
+        let at = [v2(1., 2.), v2(-3., 0.), v2(7., 1.)];
+        assert_eq!(conditions.errors(&at), [2., -3.]);
+        assert_eq!(
+            conditions.slopes(&at).unwrap(),
+            [[-2., 0., 1., 0., 1., 0.], [0., -2., 0., 1., 0., 1.],]
+        );
+    }
+
+    #[test]
+    fn line_angle_derivatives_across_quarter_turns() {
+        use crate::{Sketch, SketchRule::*};
+        use std::f64::consts::PI;
+        for degrees in [0., 1., 37., 89., 90., 91., 179., 180.] {
+            let (sin, cos) = crate::trig::sin_cos_degrees(degrees);
+            let at = [v2(0., 0.), v2(4., 0.), v2(0., 0.), v2(7. * cos, 7. * sin)];
+            let mut sketch = Sketch::new();
+            let [a, b, c, d] = at.map(|p| sketch.pin(p));
+            for rule in [Parallel { a, b, c, d }, Perpendicular { a, b, c, d }] {
+                let checked = [rule.checked(&sketch.pins).unwrap()];
+                let conditions = Conditions(&checked);
+                let slopes = conditions.slopes(&at).unwrap();
+                for (col, &analytic) in slopes[0].iter().enumerate() {
+                    let sample = |step| {
+                        let mut points = at;
+                        points[col / 2] = points[col / 2]
+                            + if col % 2 == 0 {
+                                v2(step, 0.)
+                            } else {
+                                v2(0., step)
+                            };
+                        conditions.errors(&points)[0]
+                    };
+                    let h = 1e-5;
+                    // At the cut the two samples represent adjacent branches of the same angle.
+                    let period = 4. * PI;
+                    let delta = sample(h) - sample(-h);
+                    let numeric = (delta - period * (delta / period).round()) / (2. * h);
+                    assert!(
+                        (analytic - numeric).abs() < 1e-6,
+                        "{rule:?} {degrees}° column {col}: {analytic} vs {numeric}"
                     );
                 }
             }

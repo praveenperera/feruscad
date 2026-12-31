@@ -10,6 +10,18 @@ fn of(s: &str) -> Formula {
     Formula::of(&key(s))
 }
 
+fn pad(sketch: PlannedSketch) -> FirstFeature {
+    FirstFeature {
+        name: key("pad"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::xy(),
+            sketch,
+            height: Formula::mm(2.),
+            origin: StepOrigin::Authored,
+        },
+    }
+}
+
 fn bracket() -> ParametricModel {
     use PlannedRule::*;
     let points = [
@@ -100,15 +112,7 @@ fn bracket() -> ParametricModel {
     ];
     let outline = PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec());
     let sketch = PlannedSketch::new(points.to_vec(), rules, outline, vec![]).unwrap();
-    let first = FirstFeature {
-        name: key("pad"),
-        work: FirstWork::Pad {
-            on: PlannedPlane::xy(),
-            sketch,
-            height: Formula::mm(2.),
-            origin: StepOrigin::Authored,
-        },
-    };
+    let first = pad(sketch);
     let parameters = Parameters::new(
         [("width", 12.), ("offset", -8.), ("radius", 2.)]
             .map(|(k, v)| (key(k), Formula::mm(v)))
@@ -141,16 +145,7 @@ fn check(rebuilt: &Rebuilt, width: f64, depth: f64, radius: f64) {
     let body = rebuilt.parts()[0].single_body().unwrap();
     let state = &body.sketches[0];
     assert_eq!(state.freedom, 0);
-    let first = &rebuilt.model().parts()[0].single_body().unwrap().first;
-    let FirstWork::Pad { sketch, .. } = &first.work else {
-        panic!("missing pad")
-    };
-    let status = state
-        .solution(sketch, rebuilt.model().parameters())
-        .unwrap()
-        .status();
-    assert_eq!(status.freedom(), state.freedom);
-    assert_eq!(status.redundant(), 2);
+    assert_eq!(state.status(), ConstraintStatus::Redundant { redundant: 2 });
     let place = |name: &str| {
         state
             .places
@@ -227,4 +222,102 @@ fn renamed_drivers_and_invalid_dimensions() {
             Err(ModelError::InvalidSize { .. })
         ));
     }
+}
+
+#[test]
+fn rotated_lines_and_displaced_construction_points_rebuild_together() {
+    use PlannedRule::*;
+    let points = [
+        ("a", 0., 0.),
+        ("b", 10., 0.),
+        ("up", 10., 0.),
+        ("left", 0., 10.),
+        ("mirror", 8., 15.),
+        ("center", -7., 12.),
+        ("free", 3., 5.),
+    ]
+    .map(|(name, x, y)| PlannedPoint {
+        name: key(name),
+        near: v2(x, y),
+    });
+    let fix = |name, x| At {
+        point: key(name),
+        x: Formula::mm(x),
+        y: Formula::mm(0.),
+    };
+    let length = |name| Distance {
+        a: key("a"),
+        b: key(name),
+        length: Formula::mm(10.),
+    };
+    let rules = vec![
+        fix("a", 0.),
+        fix("b", 10.),
+        length("up"),
+        length("left"),
+        Perpendicular {
+            a: key("a"),
+            b: key("up"),
+            c: key("a"),
+            d: key("b"),
+        },
+        Parallel {
+            a: key("a"),
+            b: key("left"),
+            c: key("a"),
+            d: key("b"),
+        },
+        Symmetric {
+            a: key("up"),
+            b: key("mirror"),
+            axis_a: key("a"),
+            axis_b: key("b"),
+        },
+        DistanceX {
+            a: key("a"),
+            b: key("center"),
+            offset: Formula::mm(4.),
+        },
+        TangentLineCircle {
+            a: key("a"),
+            b: key("b"),
+            center: key("center"),
+            radius: Formula::mm(2.),
+        },
+        Horizontal {
+            a: key("a"),
+            b: key("b"),
+        },
+    ];
+    let outline = PlannedLoop::Polygon(["a", "b", "up"].map(key).to_vec());
+    let sketch = PlannedSketch::new(points.to_vec(), rules, outline, vec![]).unwrap();
+    let model = ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parts: vec![PlannedPart::single(key("triangle"), pad(sketch), vec![])],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rebuilt = model.rebuild().unwrap();
+    let body = rebuilt.parts()[0].single_body().unwrap();
+    let state = &body.sketches[0];
+    assert_eq!(
+        state.status(),
+        ConstraintStatus::UnderConstrainedRedundant {
+            dof: 2,
+            redundant: 1
+        }
+    );
+    assert_eq!(state.freedom, 2);
+    for (name, expected) in [
+        ("up", v2(0., 10.)),
+        ("left", v2(-10., 0.)),
+        ("mirror", v2(0., -10.)),
+        ("center", v2(4., 2.)),
+    ] {
+        let (_, place) = state.places.iter().find(|(k, _)| k == &key(name)).unwrap();
+        assert!(place.distance_to(expected) < 1e-8, "{name} at {place:?}");
+    }
+    assert!((body.solid.volume() - 10. * 10.).abs() < 1e-6);
 }

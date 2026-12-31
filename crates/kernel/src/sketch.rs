@@ -84,7 +84,8 @@ pub enum SketchRule {
     /// The point lies on the circle of positive radius around `center`
     #[expect(missing_docs, reason = "the variant explains its fields")]
     PointOnCircle { pin: Pin, center: Pin, radius: f64 },
-    /// The line through `a,b` touches the circle of positive radius around `center`
+    /// The line through `a,b` touches the circle of positive radius around `center`.
+    /// The center keeps its initial side of the directed line, defaulting to the left on the line.
     #[expect(missing_docs, reason = "the variant explains its fields")]
     TangentLineCircle {
         a: Pin,
@@ -99,6 +100,8 @@ pub enum SketchRule {
 pub enum SketchError {
     /// A number that is not finite or lies beyond [`REACH`](crate::REACH)
     OutOfReach,
+    /// A circle requires a strictly positive radius
+    NonPositiveRadius,
     /// A rule names a point of another sketch
     UnknownPin,
     /// No position near the starting guess meets all rules
@@ -124,6 +127,7 @@ impl fmt::Display for SketchError {
             Self::OutOfReach => {
                 f.write_str("a number is not finite or lies farther than 1 km from the origin")
             }
+            Self::NonPositiveRadius => f.write_str("a circle radius must be positive"),
             Self::UnknownPin => f.write_str("a rule names a point of another sketch"),
             Self::Conflict { rule, off } => {
                 let unit = match rule {
@@ -179,20 +183,21 @@ pub enum ConstraintStatus {
     },
     /// All coordinates are fixed with some dependent equations
     Redundant {
-        /// Number of dependent equations
+        /// Local Jacobian rank deficiency, including dependent and locally singular (zero) rows
         redundant: usize,
     },
     /// Some motion remains despite dependent equations
     UnderConstrainedRedundant {
         /// Number of free directions
         dof: usize,
-        /// Number of dependent equations
+        /// Local Jacobian rank deficiency, including dependent and locally singular (zero) rows
         redundant: usize,
     },
 }
 
 impl ConstraintStatus {
-    fn from_counts(dof: usize, redundant: usize) -> Self {
+    /// Classify the total free directions and dependent rows of independent groups.
+    pub fn from_counts(dof: usize, redundant: usize) -> Self {
         match (dof, redundant) {
             (0, 0) => Self::FullyConstrained,
             (dof, 0) => Self::UnderConstrained { dof },
@@ -347,8 +352,8 @@ enum Condition {
     At(usize, V2),
     DistanceX([usize; 2], f64),
     DistanceY([usize; 2], f64),
-    Parallel([usize; 4]),
-    Perpendicular([usize; 4]),
+    Parallel([usize; 4], f64),
+    Perpendicular([usize; 4], f64),
     Symmetric([usize; 4]),
     Tangent(usize, [usize; 2], f64),
     Midpoint(usize, [usize; 2]),
@@ -363,10 +368,10 @@ impl SketchRule {
         let row = |pin| pins.row_of(pin);
         let value = |x: f64| is_in_reach(x).then_some(x).ok_or(SketchError::OutOfReach);
         let positive = |radius: f64| {
-            if radius > 0.0 {
-                value(radius)
+            if radius <= 0.0 {
+                Err(SketchError::NonPositiveRadius)
             } else {
-                Err(SketchError::OutOfReach)
+                value(radius)
             }
         };
         Ok(match self {
@@ -384,11 +389,16 @@ impl SketchRule {
             Self::DistanceY { a, b, offset } => {
                 Condition::DistanceY([row(a)?, row(b)?], value(offset)?)
             }
-            Self::Parallel { a, b, c, d } => {
-                Condition::Parallel([row(a)?, row(b)?, row(c)?, row(d)?])
-            }
-            Self::Perpendicular { a, b, c, d } => {
-                Condition::Perpendicular([row(a)?, row(b)?, row(c)?, row(d)?])
+            Self::Parallel { a, b, c, d } | Self::Perpendicular { a, b, c, d } => {
+                let legs = [row(a)?, row(b)?, row(c)?, row(d)?];
+                let [a, b, c, d] = legs.map(|i| pins.places[i]);
+                // A fixed scale keeps the angular derivatives perpendicular to the legs.
+                let scale = (b - a).len().min((d - c).len()).max(SPECK);
+                if matches!(self, Self::Parallel { .. }) {
+                    Condition::Parallel(legs, scale)
+                } else {
+                    Condition::Perpendicular(legs, scale)
+                }
             }
             Self::Midpoint { pin, a, b } => Condition::Midpoint(row(pin)?, [row(a)?, row(b)?]),
             Self::Symmetric {
@@ -407,7 +417,17 @@ impl SketchRule {
                 b,
                 center,
                 radius,
-            } => Condition::Tangent(row(center)?, [row(a)?, row(b)?], positive(radius)?),
+            } => {
+                let (a, b, center) = (row(a)?, row(b)?, row(center)?);
+                let radius = positive(radius)?;
+                let line = pins.places[b] - pins.places[a];
+                let signed_radius = if line.cross(pins.places[center] - pins.places[a]) < 0.0 {
+                    -radius
+                } else {
+                    radius
+                };
+                Condition::Tangent(center, [a, b], signed_radius)
+            }
             Self::Distance { a, b, length } => {
                 Condition::Distance([row(a)?, row(b)?], value(length)?)
             }
@@ -456,14 +476,23 @@ impl Condition {
             Self::At(pin, place) => (at[pin].x - place.x, Some(at[pin].y - place.y)),
             Self::DistanceX([a, b], offset) => (way(a, b).x - offset, None),
             Self::DistanceY([a, b], offset) => (way(a, b).y - offset, None),
-            Self::Parallel([a, b, c, d]) | Self::Perpendicular([a, b, c, d]) => {
+            Self::Parallel([a, b, c, d], scale) | Self::Perpendicular([a, b, c, d], scale) => {
                 let (u, v) = (way(a, b), way(c, d));
-                let product = if matches!(self, Self::Parallel(_)) {
-                    u.cross(v)
+                let target = if matches!(self, Self::Parallel(..)) {
+                    u
                 } else {
-                    u.dot(v)
+                    u.left()
                 };
-                (product / segment_scale(u, v), None)
+                let (sin, cos) = (target.cross(v), target.dot(v));
+                // Pick the representative in (-π/2, π/2] for unoriented lines.
+                let angle = if !has_angle(u, v) {
+                    PI / 2.0
+                } else if cos < 0.0 || (cos == 0.0 && sin < 0.0) {
+                    atan2(-sin, -cos)
+                } else {
+                    atan2(sin, cos)
+                };
+                (scale * angle, None)
             }
             Self::Symmetric([a, b, c, d]) => {
                 let unit = solve::length_slope(way(c, d));
@@ -471,7 +500,7 @@ impl Condition {
                 (unit.cross(mid), Some(unit.dot(way(a, b))))
             }
             Self::Midpoint(center, [a, b]) => {
-                let delta = (way(a, center) + way(b, center)) * 0.5;
+                let delta = way(center, a) + way(center, b);
                 (delta.x, Some(delta.y))
             }
             Self::Distance([a, b], length) => (way(a, b).len() - length, None),
@@ -485,7 +514,7 @@ impl Condition {
                     0.0
                 };
                 if let Self::Tangent(_, _, radius) = *self {
-                    (left.abs() - radius, None)
+                    (left - radius, None)
                 } else {
                     (left, None)
                 }
@@ -511,14 +540,13 @@ impl Condition {
     fn off(&self, at: &[V2]) -> f64 {
         let collapsed = |a: usize, b: usize| (at[b] - at[a]).len() < SPECK;
         match *self {
-            Self::OnLine(_, [a, b])
-            | Self::Tangent(_, [a, b], _)
-            | Self::Symmetric([_, _, a, b])
-                if collapsed(a, b) =>
-            {
+            Self::Tangent(_, [a, b], radius) if (at[b] - at[a]).len() <= SPECK => {
+                return radius.abs().max(SPECK);
+            }
+            Self::OnLine(_, [a, b]) | Self::Symmetric([_, _, a, b]) if collapsed(a, b) => {
                 return SPECK;
             }
-            Self::Parallel([a, b, c, d]) | Self::Perpendicular([a, b, c, d])
+            Self::Parallel([a, b, c, d], _) | Self::Perpendicular([a, b, c, d], _)
                 if collapsed(a, b) || collapsed(c, d) =>
             {
                 return SPECK;
@@ -526,18 +554,18 @@ impl Condition {
             Self::Angle([a, b, c, d], _) if collapsed(a, b) || collapsed(c, d) => return PI,
             _ => {}
         }
-        self.errors(at).map(f64::abs).fold(0.0, larger)
+        let off = self.errors(at).map(f64::abs).fold(0.0, larger);
+        if matches!(self, Self::Midpoint(..)) {
+            off * 0.5
+        } else {
+            off
+        }
     }
 }
 
 /// Short legs can guide a step before they reach the final minimum length
 fn has_angle(u: V2, v: V2) -> bool {
     u.len() > SPECK / 10.0 && v.len() > SPECK / 10.0
-}
-
-/// Converts cross and dot products to lengths without preferring either segment
-fn segment_scale(u: V2, v: V2) -> f64 {
-    (u.dot(u) + v.dot(v)).sqrt().max(SPECK)
 }
 
 #[cfg(test)]
