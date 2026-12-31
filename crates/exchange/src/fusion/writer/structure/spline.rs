@@ -352,6 +352,7 @@ struct Weighted<'a> {
 }
 
 /// Where each curve is at a parameter, and how fast it goes on there
+#[derive(Clone)]
 struct Passed {
     t: f64,
     curves: Vec<[Vector3; 2]>,
@@ -366,17 +367,9 @@ impl Weighted<'_> {
             if ends[0] >= ends[1] {
                 continue;
             }
-            let mut own = self.followed(span, ends)?;
-            if let Some(before) = passed.last() {
-                let next = own.remove(0);
-                let mut rates = before.curves.iter().zip(&next.curves);
-                ensure!(
-                    rates.all(|([_, a], [_, b])| (*a - *b).norm() <= BEND * a.norm().max(b.norm())),
-                    Unsupported(
-                        "a free-form surface with weights bends sharply, use STEP for this part"
-                            .into()
-                    )
-                );
+            let mut own = self.followed(span, ends, passed.last())?;
+            if !passed.is_empty() {
+                own.remove(0);
             }
             passed.append(&mut own);
         }
@@ -401,10 +394,29 @@ impl Weighted<'_> {
     }
 
     /// Places on a span that are close enough together for curves of degree 3 between them
-    fn followed(&self, span: usize, [from, to]: [f64; 2]) -> Result<Vec<Passed>> {
+    fn followed(
+        &self,
+        span: usize,
+        [from, to]: [f64; 2],
+        previous: Option<&Passed>,
+    ) -> Result<Vec<Passed>> {
+        let mut start = self.at(span, from);
+        if let Some(before) = previous {
+            let mut rates = before.curves.iter().zip(&start.curves);
+            ensure!(
+                rates.all(|([_, a], [_, b])| (*a - *b).norm() <= BEND * a.norm().max(b.norm())),
+                Unsupported(
+                    "a free-form surface with weights bends sharply, use STEP for this part".into()
+                )
+            );
+            // The shared knot emits the preceding endpoint and derivative.
+            // Certify that same cubic, including the first interval of this span.
+            start.clone_from(before);
+        }
         for parts in SPLITS {
             let share = |part: usize| (to - from).mul_add(part as f64 / parts as f64, from);
             let passed = (0..=parts).map(|part| match part {
+                0 => start.clone(),
                 _ if part == parts => self.at(span, to),
                 _ => self.at(span, share(part)),
             });
@@ -780,6 +792,24 @@ pub fn share(entities: &mut [Entity]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_small_tangent_jump_requires_refining_the_next_span() -> Result<()> {
+        let curve = Weighted {
+            degree: 1,
+            knots: &[0., 0., 1., 2., 2.],
+            weights: &[1.; 3],
+            rows: &[vec![[0.; 3], [10., 0., 0.], [20., 9e-7, 0.]]],
+        };
+        let before = curve.at(1, 1.);
+        assert!(curve.off(2, &[before.clone(), curve.at(2, 2.)]) > EVEN);
+        let (knots, rows) = curve.even()?;
+        let end = knots[6];
+        assert!(end > 1. && end < 2.);
+        assert_eq!(rows[0][3][1], 0.);
+        assert!(curve.off(2, &[before, curve.at(2, end)]) <= EVEN);
+        Ok(())
+    }
+
     #[test]
     fn a_weighted_quarter_cylinder_is_unweighted_within_one_millionth_mm() -> Result<()> {
         let weight = std::f64::consts::FRAC_1_SQRT_2;

@@ -580,6 +580,35 @@ mod tests {
     }
 
     #[test]
+    fn two_arcs_with_missing_sections_cannot_replace_a_closed_border() {
+        use super::{Chain, Skin};
+        let cylinder = post(5., 10.);
+        let slab = block(v3(6., 12., 12.), BoxPosition::Center(v3(0., 0., 5.))).unwrap();
+        let clipped = cylinder.intersect(&slab).unwrap();
+        let full = Skin::of(&cylinder).unwrap();
+        let cut = Skin::of(&clipped).unwrap();
+        let rim = full
+            .borders()
+            .find(|edge| edge.end_ids().is_none())
+            .unwrap();
+        // Both arcs follow the original rim on the same surfaces. Even if
+        // presented as a closed chain they leave gaps on either side.
+        let parts: Vec<_> = cut
+            .borders()
+            .filter(|edge| cut.same_sides(edge, &full, rim))
+            .collect();
+        assert_eq!(parts.len(), 2);
+        assert!(
+            parts
+                .iter()
+                .all(|edge| super::strays(edge, rim) < super::EXACT)
+        );
+        let broken = Chain { parts, ends: None };
+        assert!(!cut.same_chain(&broken, &full, rim));
+        assert!(same(&clipped, &cylinder).is_err());
+    }
+
+    #[test]
     fn faces_of_analytic_surfaces_never_merge() {
         let block = block(v3(10., 10., 10.), BoxPosition::Center(v3(0., 0., 5.))).unwrap();
         let post = post(4., 10.);

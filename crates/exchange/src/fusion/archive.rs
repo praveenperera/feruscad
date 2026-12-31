@@ -26,7 +26,7 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// The defaults with another bound on what the members unpack to, which can be higher
+    /// The defaults with a custom total expanded size limit, capped at 256 MiB.
     pub fn expanding(expanded_bytes: usize) -> Self {
         let expanded = expanded_bytes.min(256 << 20) as u64;
         Self {

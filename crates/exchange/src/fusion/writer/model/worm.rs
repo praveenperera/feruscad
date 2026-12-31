@@ -14,6 +14,7 @@ use feruscad_files::parametric::{
 use feruscad_kernel::Solid;
 use feruscad_kernel::trig::{atan, cos, hypot, pow, sin, tan};
 
+use super::super::Unsupported;
 use super::super::build::{CHORD, FOOT, PRESSURE};
 use super::super::formula::{Formula as Expr, Function, Kind};
 use super::super::recipe::{Along, Part, Rule, SizeId, Sketch, Source};
@@ -110,8 +111,10 @@ impl<'a> Reader<'a> {
             SurfaceSolid::Worm {
                 member: WormMember::Wheel,
                 ..
-            } => bail!("the wheel of a worm is unsupported"),
-            _ => bail!("the surfaces of the body are unsupported"),
+            } => bail!(Unsupported("the wheel of a worm is unsupported".into())),
+            _ => bail!(Unsupported(
+                "the surfaces of the body are unsupported".into()
+            )),
         })
     }
 
@@ -147,6 +150,7 @@ impl<'a> Reader<'a> {
             .rebuild()
             .wrap_err_with(|| format!("{name} alone makes no body"))?;
         let Some((plan, built)) = rebuilt.extrusions(&name) else {
+            // The isolated plan above always contains exactly one body.
             bail!("{name} is no single body");
         };
         let plan = with_through_drills(&plan, &source).into_owned();
@@ -249,7 +253,9 @@ impl Flank {
     fn arcs(&self) -> Result<usize> {
         let found = (LEAST_ARCS..=MOST_ARCS).find(|&arcs| self.error(arcs) < ARC_ERROR);
         let Some(arcs) = found else {
-            bail!("{MOST_ARCS} arcs do not follow the flank of the worm within {ARC_ERROR} mm");
+            bail!(Unsupported(format!(
+                "{MOST_ARCS} arcs do not follow the flank of the worm within {ARC_ERROR} mm"
+            )));
         };
         Ok(arcs)
     }
@@ -276,24 +282,33 @@ impl Translation<'_> {
             let now = self.value(of)?;
             ensure!(
                 now > 0.0,
-                "the {name} of the worm is {now} mm and has to be above 0"
+                Unsupported(format!(
+                    "the {name} of the worm is {now} mm and has to be above 0"
+                ))
             );
         }
         let [module, diameter, backlash] =
             [own.module, own.diameter, own.backlash].map(|of| self.value(of));
         let (module, radius, backlash) = (module?, diameter? / 2.0, backlash?);
-        ensure!(backlash >= 0.0, "the backlash of the worm is below 0");
+        ensure!(
+            backlash >= 0.0,
+            Unsupported("the backlash of the worm is below 0".into())
+        );
         let (outer, inner) = (radius + module, FOOT.mul_add(-module, radius));
         ensure!(
             inner > 0.0,
-            "the core of the worm vanishes, as its root is {:.3} mm deep and it rolls at {radius:.3} mm",
-            FOOT * module
+            Unsupported(format!(
+                "the core of the worm vanishes, as its root is {:.3} mm deep and it rolls at {radius:.3} mm",
+                FOOT * module
+            ))
         );
         let steep = tan(PRESSURE.to_radians()) * 2.0 * radius / module;
         let base = radius / hypot(steep, 1.0);
         ensure!(
             inner > base,
-            "the core of the worm is thinner than the circle of {base:.3} mm where its flanks start"
+            Unsupported(format!(
+                "the core of the worm is thinner than the circle of {base:.3} mm where its flanks start"
+            ))
         );
         let roll = |radius: f64| (pow(radius / base, 2.0) - 1.0).sqrt();
         let flank = Flank {
@@ -302,8 +317,14 @@ impl Translation<'_> {
             ends: [roll(outer), roll(inner)],
         };
         let [[crest, _], [root, _]] = [flank.spot(0.0), flank.spot(1.0)];
-        ensure!(crest > 0.0, "the thread of the worm has no crest");
-        ensure!(root < PI, "the worm has no space between its threads");
+        ensure!(
+            crest > 0.0,
+            Unsupported("the thread of the worm has no crest".into())
+        );
+        ensure!(
+            root < PI,
+            Unsupported("the worm has no space between its threads".into())
+        );
         Ok(flank)
     }
 
@@ -322,7 +343,9 @@ impl Translation<'_> {
         .with_x(PlannedDirection::Cardinal(CardinalAxis::PosX));
         let found = self.placed_on(&on, beside, |laid| laid.axes.is_up)?;
         let Some((laid, frame)) = found else {
-            bail!("a rotation that follows parameters tilts the worm");
+            bail!(Unsupported(
+                "a rotation that follows parameters tilts the worm".into()
+            ));
         };
 
         let [module, diameter, length] = [own.module, own.diameter, own.length];
@@ -409,7 +432,7 @@ impl Translation<'_> {
             let point = sketch.point(x + right.mm(&self.recipe)?, y + up.mm(&self.recipe)?);
             for (own, along, axis) in [(right, Along::X, "x"), (up, Along::Y, "y")] {
                 let Some(own) = own.formula() else {
-                    bail!("a point of the worm stays on its axis");
+                    bail!(Unsupported("a point of the worm stays on its axis".into()));
                 };
                 let own = Expr::Size(beside) + own.clone();
                 let own = self.generated(own, &format!("{name}_{label}_{axis}"))?;
