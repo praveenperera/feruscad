@@ -40,37 +40,38 @@ fn up() -> PlannedTransform {
     PlannedTransform::Translate([Formula::mm(0.0), Formula::mm(0.0), Formula::of(&key("gap"))])
 }
 
-fn stacked(motions: Vec<PlannedTransform>) -> Result<FusionAssembly> {
-    let disc = |name: &str, place| {
-        let sketch = PlannedSketch::new(
-            vec![PlannedPoint {
-                name: key("m"),
-                near: v2(0.0, 0.0),
-            }],
-            vec![PlannedRule::At {
-                point: key("m"),
-                x: Formula::mm(0.0),
-                y: Formula::mm(0.0),
-            }],
-            PlannedLoop::Circle {
-                center: key("m"),
-                radius: Formula::of(&key("wide")) / 2.0,
-            },
-            vec![],
-        );
-        let first = FirstFeature {
-            name: key("disc"),
-            work: FirstWork::Pad {
-                on: PlannedPlane::xy(),
-                sketch: sketch?,
-                height: Formula::mm(if name == "low" { 4.0 } else { 6.0 }),
-                origin: StepOrigin::Authored,
-            },
-        };
-        let mut own = PlannedPart::single(key(name), first, vec![]);
-        own.place = place;
-        Ok::<_, eyre::Report>(own)
+fn disc(name: &str, height: f64, place: Option<PlannedTransform>) -> Result<PlannedPart> {
+    let sketch = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: key("m"),
+            near: v2(0.0, 0.0),
+        }],
+        vec![PlannedRule::At {
+            point: key("m"),
+            x: Formula::mm(0.0),
+            y: Formula::mm(0.0),
+        }],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: Formula::of(&key("wide")) / 2.0,
+        },
+        vec![],
+    );
+    let first = FirstFeature {
+        name: key("disc"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::xy(),
+            sketch: sketch?,
+            height: Formula::mm(height),
+            origin: StepOrigin::Authored,
+        },
     };
+    let mut own = PlannedPart::single(key(name), first, vec![]);
+    own.place = place;
+    Ok(own)
+}
+
+fn stacked(motions: Vec<PlannedTransform>) -> Result<FusionAssembly> {
     let sizes = vec![
         (key("wide"), Formula::mm(30.0)),
         (key("gap"), Formula::mm(17.0)),
@@ -79,8 +80,8 @@ fn stacked(motions: Vec<PlannedTransform>) -> Result<FusionAssembly> {
     let own = ModelParts {
         parameters: Parameters::new(sizes)?,
         parts: vec![
-            disc("low", None)?,
-            disc("high", Some(PlannedTransform::Compose(motions)))?,
+            disc("low", 4.0, None)?,
+            disc("high", 6.0, Some(PlannedTransform::Compose(motions)))?,
         ],
         ..Default::default()
     };
@@ -127,6 +128,60 @@ fn size(design: &Segment, is_owned: bool, equation: &str) -> Result<(u64, Parame
     let mut all = parameter::all(design)?.into_iter();
     let found = all.find(|(_, own)| own.owner.is_some() == is_owned && own.equation == equation);
     found.ok_or_eyre("no such size")
+}
+
+#[test]
+fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
+    let parts = ModelParts {
+        parameters: Parameters::new(vec![
+            (key("wide"), Formula::mm(30.0)),
+            (key("low_disc_radius"), Formula::mm(30.0)),
+            (key("gap"), Formula::mm(17.0)),
+        ])?,
+        parts: vec![disc("low", 4.0, None)?, disc("high", 4.0, Some(up()))?],
+        ..Default::default()
+    };
+    let model = ParametricModel::new(key("pair"), parts)?;
+    let of = write_fusion_assembly(&model.rebuild()?, HistoryMode::Strict)?;
+    of.check(&of.export.bytes)?;
+    let [disc] = of.components.as_slice() else {
+        eyre::bail!("the discs do not share a component");
+    };
+    let recipe = disc.recipe.as_ref().ok_or_eyre("no disc recipe")?;
+    let radius = recipe.find("disc_radius").ok_or_eyre("no radius")?;
+    assert_eq!(recipe.equation(radius), "wide / 2");
+    let name = disc.name_of(recipe.named(radius).name());
+    assert_eq!(name, "low_disc_radius_2");
+
+    for equation in ["15 mm", "low_disc_radius / 2"] {
+        let why = format!("{name} is computed as {equation} instead of wide / 2");
+        assert_noticed(&of, &why, |design| {
+            let (id, mut own) = size(design, false, "wide / 2")?;
+            assert_eq!(own.name, name);
+            own.equation = equation.into();
+            design.get_mut(id)?.body = own.encode()?;
+
+            let stored = Stored::read(design)?;
+            let sizes = super::Sizes::read(&stored.sizes, &Default::default())?;
+            sizes.check(&stored.sizes)?;
+            disc.check_sizes(recipe, &sizes)
+        })?;
+    }
+
+    for (wide, wanted) in [(30.0, 15.0), (38.0, 19.0)] {
+        let pair = of.edited("wide", wide)?;
+        assert_eq!(pair.len(), 2);
+        for own in pair {
+            let points = own.solid.points().iter();
+            let radius = points.map(|p| v2(p.x, p.y).len()).fold(0.0, f64::max);
+            ensure!(
+                (radius - wanted).abs() < 1e-9,
+                "{} has radius {radius}",
+                own.name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The raw reader can describe six sizes, but replay requires a recomputable frame.

@@ -113,6 +113,7 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
     for own in &of.components {
         if let Some(recipe) = &own.recipe {
             own.check_sizes(recipe, &sizes)?;
+            sizes.check_component(own, recipe)?;
         }
     }
 

@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use eyre::{OptionExt, Result, bail, ensure};
 
 use super::super::formula::{Extreme, Formula, Function, Kind, Sign};
-use super::super::recipe::{Recipe, SizeId};
+use super::super::recipe::{NamedSize, Recipe, SizeId};
+use super::super::structure::assembly::with_names;
 use super::super::structure::parameter::Parameter;
-use super::CM;
+use super::{CM, Component};
 
 /// How far a value in a file may be from the one that its equation gives
 const SPECK: f64 = 1e-9;
@@ -80,11 +81,39 @@ impl Sizes {
         Ok(())
     }
 
-    /// The value of a size in mm, degrees or ones
-    pub fn value(&self, name: &str) -> Result<f64> {
+    fn named(&self, name: &str) -> Result<&NamedSize> {
         let id = self.ids.get(&name.to_ascii_lowercase());
         let id = id.ok_or_eyre(format!("the file has no size {name}"))?;
-        Ok(self.recipe.named(*id).value())
+        Ok(self.recipe.named(*id))
+    }
+
+    /// The value of a size in mm, degrees or ones
+    pub fn value(&self, name: &str) -> Result<f64> {
+        Ok(self.named(name)?.value())
+    }
+
+    /// Compares the original recipe and the file in the same space of size IDs.
+    /// A step may have its own alias for a shared size. The recipe still names the shared
+    /// definition. Local sizes and their references use the final names from the join.
+    pub fn check_component(&self, component: &Component, recipe: &Recipe) -> Result<()> {
+        for (id, size) in recipe.sizes() {
+            let name = component.name_of(size.name());
+            let found = self.named(name)?;
+            ensure!(
+                found.kind() == size.kind(),
+                "{name} counts {:?} instead of {:?}",
+                found.kind(),
+                size.kind()
+            );
+            let wanted = with_names(&recipe.equation(id), &component.renamed);
+            let formula = Parser::new(&wanted, &self.ids).formula()?;
+            ensure!(
+                found.formula() == &formula,
+                "{name} is computed as {} instead of {wanted}",
+                self.equation(name)?
+            );
+        }
+        Ok(())
     }
 
     /// How the file computes a size

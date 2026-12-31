@@ -36,6 +36,7 @@ use records::{Around, Occurrence, Placing, Use};
 use renumber::Shift;
 
 pub use records::{Pose, STILL};
+pub(in super::super) use sizes::with_names;
 
 /// A part of an assembly as the design of its own that the single-part writer made
 #[derive(Clone, Debug)]
