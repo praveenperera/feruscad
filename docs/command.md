@@ -229,8 +229,8 @@ select a different body with `--select`. A whole assembly must be complete.
 A conflicting local placement or an unknown geometry or placement warning stops import.
 
 The Fusion reader limits archives to 4,096 entries and expanded
-structural data to 8 MiB per member and 32 MiB in total, including
-embedded documents. STEP export reports
+structural data to 128 MiB by default (capped at 256 MiB, with a
+separate budget for embedded documents). STEP export reports
 when it uses facets or fits a smooth patch. A smooth patch can differ
 from the source by up to 0.025 mm.
 

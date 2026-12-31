@@ -661,11 +661,11 @@ fn fusion_archive_limits_and_omitted_meshes_are_explicit() {
     assert_eq!(report["code"], "invalid_input");
     assert_ne!(report["source"]["format"], "f3z");
     for (name, members) in [
-        ("large.f3d", vec![("large.smbh", vec![0; (8 << 20) + 1])]),
+        ("large.f3d", vec![("large.smbh", vec![0; (128 << 20) + 1])]),
         (
             "total.f3d",
             ["1.smb", "2.smb", "3.smb", "4.smb", "5.smb"]
-                .map(|name| (name, vec![0; 7 << 20]))
+                .map(|name| (name, vec![0; 26 << 20]))
                 .to_vec(),
         ),
     ] {
