@@ -59,6 +59,7 @@ struct RawReport<'a> {
     answers: Vec<RawAnswer<'a>>,
     /// The answers that somebody went on without
     exceptions: &'a [String],
+    procedure_coverage: &'a crate::ProcedureCoverage,
     notes: Vec<RawNote<'a>>,
 }
 
@@ -343,6 +344,7 @@ fn written(
             .map(|a| answer(a, report.is_excepted(a)))
             .collect(),
         exceptions: &report.exceptions,
+        procedure_coverage: &report.procedure_coverage,
         notes: report.notes.iter().map(note).collect(),
     };
     let text = pretty(&raw)

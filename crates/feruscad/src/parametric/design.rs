@@ -1,11 +1,13 @@
 //! A solid or a whole design as one model
 
+mod procedure;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
     Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
-    Outcome, ParametricModel, PlannedDirection, PlannedInsertStep, PlannedMate, PlannedPart,
-    PlannedRequirement, PlannedTransform, Purpose, Transfer,
+    Outcome, ParametricModel, PlannedDirection, PlannedMate, PlannedPart, PlannedRequirement,
+    PlannedTransform, Purpose, Transfer,
 };
 use feruscad_kernel::Placement;
 
@@ -67,7 +69,7 @@ impl Design {
     ///
     /// Choices retain their lookup tables and calibrated printer gaps. At the solved places
     /// the model checks closest clearances, calibrated fits (including pulls), contact,
-    /// straight insertions and two-part clearance sweeps along a straight slide from rest.
+    /// ordered insertions, driver access, removal and two-part clearance sweeps along a straight slide from rest.
     /// Print orientation, supports, brim policy, piece count, plate and spot, overhang,
     /// contact, reach and body gap limits and explicit relief go with the part. Other motions,
     /// filaments and unsupported print options stay outside the model.
@@ -387,6 +389,7 @@ impl Draft {
             (PlannedPart::new_bodies(name.clone(), planned)?, faces)
         };
         planned.name = name.clone();
+        planned.reference = part.is_reference();
         planned.print = print;
         planned.print_settings = settings;
         super::mechanical::manufacturing(&mut planned, part, &mut self.sizes)?;
@@ -565,26 +568,6 @@ impl Draft {
         Ok(only.name.clone())
     }
 
-    fn order(&self, order: &AssemblyOrder, fits: &[PartFit]) -> PlacedCheck {
-        if let Some(why) = order.unsupported_check(fits) {
-            return Err(why);
-        }
-        let base = order
-            .base()
-            .iter()
-            .map(|name| self.placed(name))
-            .collect::<std::result::Result<_, _>>()?;
-        let mut steps = Vec::new();
-        for step in order.steps() {
-            steps.push(PlannedInsertStep {
-                part: self.placed(step.part_name())?,
-                approach: direction(step.approach_direction()),
-                distance: Formula::mm(step.distance().in_mm()),
-            });
-        }
-        Ok(Check::AssemblyOrder { base, steps })
-    }
-
     fn fit(&mut self, fit: &PartFit, parts: &[Part]) -> Result<()> {
         let [first, second] = fit.sides().map(|side| side.item().name());
         let kind = fit.kind();
@@ -676,7 +659,24 @@ impl Draft {
                     within: tolerance(options.within),
                 });
             }
-            FitRule::PressBy { .. } => return Err("chosen press fits require a penetration check"),
+            FitRule::PressBy {
+                overlap,
+                within,
+                in_round_hole: false,
+            } => {
+                use feruscad_files::parametric::{AssemblyCheck, HeldFit};
+                return Ok(AssemblyCheck::Held {
+                    between: [first, second],
+                    fit: HeldFit::Press {
+                        overlap: Formula::fixed(overlap.get()),
+                        within: tolerance(within.gap()),
+                    },
+                }
+                .into());
+            }
+            FitRule::PressBy { .. } => {
+                return Err("in_round_hole needs the printer's hole allowance");
+            }
             FitRule::Seats => return Err("seats require contact on multiple sides"),
         };
         let gap = if let Some(key) = calibrated {
@@ -872,7 +872,6 @@ fn lost_making(
             lost.extend(options.map(|name| format!("the model has no option `{name}`")));
         }
         Stock::Reference(own) => {
-            lost.push("the model does not know that nobody prints it".into());
             if own.has_own_color() {
                 lost.push("the model has no color for it".into());
             }

@@ -9,7 +9,9 @@ mod fastener;
 mod fits;
 mod look;
 mod nozzle;
+mod procedure;
 mod solids;
+pub use procedure::{Insertion, PlannedDriver, PlannedHandle, PlannedProcedure, ProcedureStep};
 
 pub use fastener::{
     PlannedInstall, PlannedScrew, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread,
@@ -213,6 +215,8 @@ impl MeshMeasure {
 /// Something that a finished assembly has to keep to
 #[derive(Clone, Debug, PartialEq)]
 pub enum AssemblyCheck {
+    /// An order with tool access or removal checked from outside.
+    Procedure(Box<PlannedProcedure>),
     /// Two parts share their walls
     Held {
         /// Both parts
@@ -388,6 +392,7 @@ impl AssemblyCheck {
             } => "seat",
             Self::Play { .. } => "play",
             Self::Joined { motion, .. } => motion.label(),
+            Self::Procedure(_) => "assembly order",
             Self::Fastener(_) => "screw",
             Self::ClearanceAll { .. } => "clearance between all parts",
             Self::MassAtMost { .. } => "mass",
@@ -409,6 +414,7 @@ impl AssemblyCheck {
                 moving, obstacles, ..
             } => moving.iter().chain(obstacles).collect(),
             Self::Joined { motion, .. } => motion.placed(),
+            Self::Procedure(own) => own.placed(),
             Self::Fastener(own) => own.stack.iter().chain(&own.around).collect(),
             Self::ClearanceAll { members, .. } => members.iter().collect(),
             Self::MassAtMost { part, .. } => vec![part],
@@ -461,6 +467,7 @@ impl AssemblyCheck {
                 }
                 Ok(())
             }
+            Self::Procedure(own) => own.check(by),
             Self::Fastener(own) => own.check(by),
             Self::ClearanceAll { members, .. } if members.is_empty() => {
                 bad("a clearance needs parts that keep it")
@@ -511,6 +518,7 @@ impl AssemblyCheck {
                 all
             }
             Self::Joined { motion, .. } => motion.sizes(),
+            Self::Procedure(own) => own.sizes(),
             Self::Fastener(own) => own.sizes(),
             Self::ClearanceAll { least, tools, .. } => {
                 let mut all = vec![Sized::length("least", least)];
@@ -566,6 +574,7 @@ impl AssemblyCheck {
                 all
             }
             Self::Joined { motion, .. } => motion.formulas_mut(),
+            Self::Procedure(own) => own.formulas_mut(),
             Self::Fastener(own) => own.formulas_mut(),
             Self::ClearanceAll { least, tools, .. } => {
                 let mut all = vec![least];
@@ -597,6 +606,7 @@ impl AssemblyCheck {
 
     fn tools(&self) -> Vec<&PlannedBody> {
         match self {
+            Self::Procedure(own) => own.tools(),
             Self::ClearanceAll { tools, .. } => tools.iter().collect(),
             Self::Solids(all) => all.iter().flat_map(SolidCompare::tools).collect(),
             Self::Nozzle { test, .. } => test.tools(),
@@ -618,6 +628,7 @@ impl Rebuilt {
                 limit,
             } => self.play(moving, obstacles, pressed, way, limit),
             AssemblyCheck::Joined { motion, pressed } => self.motion_with_joined(motion, pressed),
+            AssemblyCheck::Procedure(own) => own.judge(self),
             AssemblyCheck::Fastener(own) => self.fastener(own),
             AssemblyCheck::ClearanceAll {
                 members,

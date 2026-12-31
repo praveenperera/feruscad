@@ -6,7 +6,7 @@ use feruscad::{
 };
 
 use super::{Describe, Member, way};
-use crate::asks::{About, Sort};
+use crate::asks::{About, Asked, Sort};
 use crate::host::{List, Opaque, Registry, Value};
 
 /// A motion with the parts of a design that are in it, as a run follows each requirement by the parts that it is about
@@ -58,8 +58,9 @@ pub enum PlayLimit {
 /// A step of an assembly order with its part
 #[derive(Clone)]
 pub struct InsertStep {
-    step: feruscad::InsertStep,
-    part: Part,
+    pub(super) step: feruscad::InsertStep,
+    pub(super) part: Part,
+    pub(super) thread: Option<(Part, feruscad::PartFit)>,
 }
 
 impl From<TurnMove> for Follow {
@@ -454,7 +455,38 @@ fn orders(all: &mut Registry) {
         ["part", "approach_direction", "distance"],
         |part: Part, approach_direction: Direction, distance: Length| {
             let step = feruscad::InsertStep::new(&part, approach_direction, distance)?;
-            Ok(InsertStep { step, part })
+            Ok(InsertStep { step, part, thread: None })
+        },
+    );
+    all.function(
+        "with_handle",
+        "sweep a handle in screw coordinates through a signed turn, including approach and withdrawal",
+        ["step", "solid", "!turn"],
+        |mut step: InsertStep, solid: Solid, turn: Angle| {
+            step.step = step.step.with_handle(&solid, turn)?;
+            Ok(step)
+        },
+    );
+    all.function(
+        "thread_fit",
+        "the fit of a threaded insertion in the tapped part, for the design's fits",
+        ["step"],
+        |step: InsertStep| {
+            let (owner, fit) = step
+                .thread
+                .ok_or_else(|| options(&step.part, "thread_fit needs insert_step_threaded"))?;
+            Ok(About::new(fit, Sort::Press, [&owner, &step.part]))
+        },
+    );
+    all.function(
+        "with_removal",
+        "require every inserted part to come out in this service order with the remaining parts in place",
+        ["assembly", "!order"],
+        |assembly: Asked<Requirement>, order: List<Part>| {
+            let insertion = assembly.ask.order().filter(|o| o.removal().is_none()).ok_or_else(||
+                Fault::new(FaultCode::BadOptions, "with_removal", "expected an assembly_order without a removal order"))?;
+            let both = insertion.clone().with_removal(&order.0.iter().collect::<Vec<_>>())?;
+            Ok(assembly.with_removal(both))
         },
     );
     all.function(

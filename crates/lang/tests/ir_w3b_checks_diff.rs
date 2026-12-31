@@ -85,7 +85,9 @@ fn fault(check: &Check, reason: &str) -> Fault {
                 AssemblyCheck::MassAtMost { part, .. } => on("mass", std::slice::from_ref(part)),
                 AssemblyCheck::Nozzle { .. } => Fault::Unprintable,
                 AssemblyCheck::ClearanceAll { .. } => Fault::Crowded,
-                AssemblyCheck::Solids(_) | AssemblyCheck::Mesh { .. } => refused(),
+                AssemblyCheck::Procedure(_)
+                | AssemblyCheck::Solids(_)
+                | AssemblyCheck::Mesh { .. } => refused(),
             },
         },
         _ => refused(),

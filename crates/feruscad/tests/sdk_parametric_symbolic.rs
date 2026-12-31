@@ -617,7 +617,6 @@ fn whatever_the_model_cannot_hold_is_named() {
     use IntentKind::{Features, Mates, Requirements};
     let wanted = [
         (body("turned"), Requirements, "no filament"),
-        (body("stop"), Requirements, "nobody prints it"),
         (body("stop"), Requirements, "no color"),
         (ItemId::Model, Features, "part ball: "),
         (

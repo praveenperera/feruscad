@@ -602,6 +602,7 @@ impl Lower<'_> {
                     None => Formula::fixed(feruscad::RestOptions::default().within),
                 },
             }),
+            "with_removal" => self.procedure(item, captured),
             "assembly_order" if !item.extra(2) => {
                 let base = item
                     .arg(0)?
@@ -612,7 +613,7 @@ impl Lower<'_> {
                 let mut steps = Vec::new();
                 for step in item.arg(1)?.items()? {
                     if step.call() != "insert_step" || step.extra(3) {
-                        return None;
+                        return self.procedure(item, captured);
                     }
                     steps.push(PlannedInsertStep {
                         part: target(step.arg(0)?)?,

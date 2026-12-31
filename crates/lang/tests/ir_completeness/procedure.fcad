@@ -1,0 +1,27 @@
+//! Two screws, a distant obstruction and a stop in the handle arc
+/// Diameter of the round driver
+input driver: Length = 4mm in 3mm..=12mm
+/// Signed turn of the handle
+input swing: Angle = -90deg in -120deg..=120deg
+/// Handle reach
+input reach: Length = 15mm in 4mm..=16mm
+
+fn build() -> Result<Design> {
+    let stock = box(width: 48mm, depth: 30mm, height: 10mm, center: (-6mm, 0mm, -5mm))?
+    let tapped = cylinder(radius: 1.25mm, height: 14mm, at: (0mm, 0mm, -12mm))?
+    let bore = cylinder(radius: 1.9mm, height: 14mm, at: (-18mm, 0mm, -12mm))?
+    let plate = part("plate", stock.cut(tapped)?.cut(bore)?)?
+    let post = reference("post", box(width: 4mm, depth: 4mm, height: 8mm, center: (-8mm, -8mm, 10mm))?)?
+    let stop = reference("stop", box(width: 3mm, depth: 5mm, height: 2mm, center: (5.5mm, 0mm, 74mm))?)?
+    let screw_type = screw(.SocketHeadCap, .M3, 12mm)?
+    let bolt = reference("bolt", screw_type.solid()?)?
+    let pin = reference("pin", screw_type.solid()?.moved(screw_type.place(at: (-18mm, 0mm, 0mm), into: -Z)?)?)?
+    let key_bar = box(width: reach, depth: 2mm, height: 2mm, center: (-reach / 2, 0mm, 10mm))?
+    let drive = insert_step_threaded(bolt, screw_type, 1mm, at: (0mm, 0mm, 0mm), into: -Z, under: plate, last: plate, medium: .Plastic, tool: .Round(driver), access: 8mm)?
+    let tighten = drive.with_handle(key_bar, turn: swing)?
+    let slide = insert_step_driven(pin, screw_type, 1mm, at: (-18mm, 0mm, 0mm), into: -Z, under: plate, last: plate, medium: .Metal)?
+    let block = insert_step(stop, -Z, 1mm)?
+    let order = assembly_order(base: [plate, post], steps: [block, tighten, slide])?
+        .with_removal(order: [pin, stop, bolt])?
+    design(parts: [plate, post, stop, bolt, pin], fits: [drive.thread_fit()?], requirements: [order])
+}

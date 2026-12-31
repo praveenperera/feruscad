@@ -95,6 +95,16 @@ pub struct Verified {
 }
 
 impl Verified {
+    /// Certify separate motion claims and record the counts in this report.
+    pub fn certify_motion(
+        &mut self,
+        options: crate::motion_certificate::Options,
+    ) -> Vec<crate::MotionCertification> {
+        self.report
+            .procedure_coverage
+            .certify(&self.design, options)
+    }
+
     /// The design
     pub fn design(&self) -> &Design {
         &self.design
@@ -127,6 +137,16 @@ pub struct Refused {
 }
 
 impl Refused {
+    /// Certify separate motion claims and record the counts in this report.
+    pub fn certify_motion(
+        &mut self,
+        options: crate::motion_certificate::Options,
+    ) -> Vec<crate::MotionCertification> {
+        self.report
+            .procedure_coverage
+            .certify(&self.design, options)
+    }
+
     /// Everything that would print, as [`Verified::pieces`] lists it. A part that cannot be laid on
     /// the bed or cut is missing, and an answer says why
     pub fn pieces(&self) -> &[PrintedPiece] {
@@ -286,6 +306,7 @@ impl Design {
         // the last note stands right above the digest and the counts, where a reader looks first
         notes.extend(self.insertion_note());
         let report = Report {
+            procedure_coverage: crate::ProcedureCoverage::of(self),
             answers: Answers::gather(answers),
             exceptions: exceptions.ids().to_vec(),
             notes,

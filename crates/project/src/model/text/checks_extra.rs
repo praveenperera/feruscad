@@ -1,10 +1,11 @@
 //! Checks of finished assemblies in JSON
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Formula, GripRunOut, HeldFit, MeshMeasure, NozzleTest, PlannedGrip,
-    PlannedGripPattern, PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace,
-    PlannedScrew, PlayLimit, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool,
-    SolidCompare, SolidMeasure, SolidTerm,
+    AssemblyCheck, BoxAxis, Formula, GripRunOut, HeldFit, Insertion, MeshMeasure, NozzleTest,
+    PlannedDriver, PlannedGrip, PlannedGripPattern, PlannedHandle, PlannedInstall, PlannedMesh,
+    PlannedNozzle, PlannedPrintedFace, PlannedProcedure, PlannedScrew, PlayLimit, ProcedureStep,
+    ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool, SolidCompare,
+    SolidMeasure, SolidTerm,
 };
 
 use super::gears::GearText;
@@ -63,6 +64,12 @@ pub(super) enum AssemblyText {
     Joined {
         motion: Box<MotionText>,
         pressed: Vec<[Name; 2]>,
+    },
+    Procedure {
+        base: Vec<Name>,
+        steps: Vec<ProcedureStepText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removal: Option<Vec<Name>>,
     },
     Fastener(Box<InstallText>),
     ClearanceAll {
@@ -318,6 +325,14 @@ impl AssemblyText {
                 motion: Box::new(MotionText::of(motion)?),
                 pressed: names_of_pairs(pressed),
             },
+            AssemblyCheck::Procedure(own) => Self::Procedure {
+                base: own.base.iter().map(Name::from).collect(),
+                steps: each(&own.steps, ProcedureStepText::of)?,
+                removal: own
+                    .removal
+                    .as_ref()
+                    .map(|names| names.iter().map(Name::from).collect()),
+            },
             AssemblyCheck::Fastener(own) => Self::Fastener(Box::new(InstallText::of(own)?)),
             AssemblyCheck::ClearanceAll {
                 members,
@@ -407,6 +422,15 @@ impl AssemblyText {
                 motion: Box::new(motion.check()?),
                 pressed: pairs_of_keys(pressed),
             },
+            Self::Procedure {
+                base,
+                steps,
+                removal,
+            } => AssemblyCheck::Procedure(Box::new(PlannedProcedure {
+                base: base.into_iter().map(|name| name.0).collect(),
+                steps: each(steps, ProcedureStepText::step)?,
+                removal: removal.map(|names| names.into_iter().map(|name| name.0).collect()),
+            })),
             Self::Fastener(own) => AssemblyCheck::Fastener(Box::new(own.install()?)),
             Self::ClearanceAll {
                 members,
@@ -753,6 +777,81 @@ impl GripText {
             length: self.length.formula()?,
             low: end(self.low)?,
             high: end(self.high)?,
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProcedureStepText {
+    part: Name,
+    distance: FormulaText,
+    insertion: InsertionText,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum InsertionText {
+    Slide(DirectionText),
+    Driven {
+        install: Box<InstallText>,
+        threaded: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handle: Option<Box<HandleText>>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandleText {
+    shape: BodyText,
+    turn: FormulaText,
+}
+
+impl ProcedureStepText {
+    fn of(step: &ProcedureStep) -> Written<Self> {
+        Ok(Self {
+            part: (&step.part).into(),
+            distance: FormulaText::of(&step.distance)?,
+            insertion: match &step.insertion {
+                Insertion::Slide(way) => InsertionText::Slide(DirectionText::of(way)?),
+                Insertion::Driven(driver) => InsertionText::Driven {
+                    install: Box::new(InstallText::of(&driver.install)?),
+                    threaded: driver.threaded,
+                    handle: match &driver.handle {
+                        Some(h) => Some(Box::new(HandleText {
+                            shape: tool_text(&h.shape)?,
+                            turn: FormulaText::of(&h.turn)?,
+                        })),
+                        None => None,
+                    },
+                },
+            },
+        })
+    }
+
+    fn step(self) -> Read<ProcedureStep> {
+        Ok(ProcedureStep {
+            part: self.part.0,
+            distance: self.distance.formula()?,
+            insertion: match self.insertion {
+                InsertionText::Slide(way) => Insertion::Slide(way.direction()?),
+                InsertionText::Driven {
+                    install,
+                    threaded,
+                    handle,
+                } => Insertion::Driven(Box::new(PlannedDriver {
+                    install: install.install()?,
+                    threaded,
+                    handle: match handle {
+                        Some(h) => Some(PlannedHandle {
+                            shape: tool(h.shape)?,
+                            turn: h.turn.formula()?,
+                        }),
+                        None => None,
+                    },
+                })),
+            },
         })
     }
 }

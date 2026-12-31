@@ -50,7 +50,8 @@ impl ScrewSize {
         row(self, [2., 2.5, 3., 4., 5., 6., 8., 10.])
     }
 
-    fn pitch(self) -> f64 {
+    /// Coarse thread pitch in millimeters.
+    pub fn pitch(self) -> f64 {
         row(self, [0.4, 0.45, 0.5, 0.7, 0.8, 1., 1.25, 1.5])
     }
 }
@@ -514,5 +515,64 @@ impl Screw {
             top
         };
         [foot + LIFT, top + self.access]
+    }
+}
+
+impl Screw {
+    /// The modeled smooth shank and head. Compare these with the actual placed
+    /// part on every rebuild, before granting any thread allowance.
+    pub(super) fn solid(
+        &self,
+        plan: &PlannedScrew,
+    ) -> Result<feruscad_kernel::Solid, feruscad_kernel::ShapeError> {
+        use feruscad_kernel::{
+            Axis, Drawing, Loop, Path, Plane, PlaneName, Profile, Tolerance, v2,
+        };
+        let hex = |from, to| {
+            let face = Plane::named(PlaneName::Xy, from)?;
+            Drawing::from(Profile::new(Loop::regular(self.flats, 6)?)?)
+                .on(face)
+                .extrude(to - from, Tolerance::STANDARD)
+        };
+        let (r, w, h) = (self.diameter / 2., self.head / 2., self.height);
+        let mut path = Path::start(v2(0., -self.length))?;
+        path.line_to(v2(r, -self.length))?;
+        let depth = match plan.kind {
+            ScrewKind::SocketHeadCap => {
+                path.line_to(v2(r, 0.))?
+                    .line_to(v2(w, 0.))?
+                    .line_to(v2(w, h))?
+                    .line_to(v2(0., h))?;
+                row(plan.size, [1., 1.1, 1.3, 2., 2.5, 3., 4., 5.])
+            }
+            ScrewKind::Countersunk => {
+                path.line_to(v2(r, r - w))?
+                    .line_to(v2(w, 0.))?
+                    .line_to(v2(0., 0.))?;
+                row(plan.size, [0.75, 1., 1.1, 1.4, 1.75, 2.2, 2.9, 3.5])
+            }
+            ScrewKind::ButtonHead => {
+                let ball = (w * w + h * h) / (2. * h);
+                let mid = w / 2.;
+                let rise = (ball * ball - mid * mid).sqrt() - (ball - h);
+                path.line_to(v2(r, 0.))?
+                    .line_to(v2(w, 0.))?
+                    .arc_through(v2(mid, rise), v2(0., h))?;
+                row(plan.size, [1.04, 1.04, 1.04, 1.3, 1.56, 2.08, 2.6, 3.12])
+            }
+            ScrewKind::HexBolt => {
+                path.line_to(v2(r, h / 2.))?.line_to(v2(0., h / 2.))?;
+                0.
+            }
+        };
+        let face = Plane::named(PlaneName::Xz, 0.)?;
+        let rod = Drawing::from(Profile::new(path.close()?)?)
+            .on(face)
+            .revolve(Axis::default(), 360., Tolerance::STANDARD)?;
+        if self.is_bolt {
+            return hex(0., h)?.union(&rod);
+        }
+        let top = self.head_top();
+        rod.cut(&hex(top - depth, top + 1.)?)
     }
 }

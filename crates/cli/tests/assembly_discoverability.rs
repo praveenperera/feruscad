@@ -285,3 +285,80 @@ fn plain_words_lead_to_the_order_and_to_the_snap_recipe() {
         assert_has(&text, &["feruscad guide snap clip"]);
     }
 }
+
+#[test]
+fn bracket_under_a_fixed_lip_reports_scope_independently_of_the_verdict() {
+    let bracket = |travel: Option<u32>| {
+        let rule = travel.map_or(String::new(), |distance| format!(", requirements: [assembly_order(base: [_housing], steps: [insert_step(_block, -Z, {distance}mm)?])?]"));
+        model("_housing, _block, _wall", &rule)
+            .replace(r#""housing""#, r#""lip""#)
+            .replace(r#""block""#, r#""bracket""#)
+    };
+    let folder = Folder::new(
+        "bracket-coverage",
+        &[
+            ("none.fcad", &bracket(None)),
+            ("short.fcad", &bracket(Some(1))),
+            ("full.fcad", &bracket(Some(50))),
+        ],
+    );
+    for (file, exit, ordered, short) in [
+        ("none.fcad", 0, false, false),
+        ("short.fcad", 0, true, true),
+        ("full.fcad", 1, true, false),
+    ] {
+        let (code, output) = folder.told(&["check", file, "--certify-motion", "--json"]);
+        assert_eq!(code, exit, "{output}");
+        let json: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(json["motion_certificates"], serde_json::json!([]));
+        let scope = &json["report"]["procedure_coverage"];
+        assert_eq!(
+            scope,
+            &serde_json::json!({
+                "has_assembly_order": ordered,
+                "ordered_parts": if ordered {vec!["bracket"]} else {vec![]},
+                "base_parts": if ordered {vec!["lip"]} else {vec![]},
+                "unlisted_parts": if ordered {vec!["wall"]} else {vec!["lip","bracket","wall"]},
+                "short_stroke_steps": if short {vec!["bracket"]} else {vec![]},
+                "has_removal_order":false,
+                "motion_certificates_requested":0,
+                "motion_certificates_verified":0,
+            })
+        );
+    }
+    let (_, text) = folder.told(&["check", "full.fcad", "--certify-motion"]);
+    assert_has(
+        &text,
+        &[
+            "fixed reference obstacle lip",
+            "another approach direction",
+            "0 requested, 0 verified",
+        ],
+    );
+    assert!(!text.contains("Put bracket in before lip"));
+}
+
+#[test]
+fn ordered_drivers_refuse_manual_exclusions() {
+    let model = include_str!("../../lang/tests/ir_completeness/procedure.fcad");
+    for (i, call) in ["insert_step_driven", "insert_step_threaded"]
+        .iter()
+        .enumerate()
+    {
+        let bad = model
+            .lines()
+            .map(|line| {
+                if line.contains(call) {
+                    line.replace("medium:", "without: [stop], medium:")
+                } else {
+                    line.into()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let folder = Folder::new(&format!("order-exclusions-{i}"), &[("wrong.fcad", &bad)]);
+        let (exit, text) = folder.told(&["check", "wrong.fcad"]);
+        assert_ne!(exit, 0);
+        assert_has(&text, &["without", call]);
+    }
+}

@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Check, Drive, Formula, GripRunOut, HeldFit, IntentKind, Key, Limit,
-    Measurement, MeshMeasure, MotionCheck, MotionStock, MotionTest, NozzleTest, Parameters,
-    PlannedBody, PlannedDirection, PlannedFeature, PlannedGrip, PlannedGripPattern, PlannedInstall,
-    PlannedMesh, PlannedNozzle, PlannedPart, PlannedPrintedFace, PlannedScrew, PlannedTransform,
-    PlayLimit, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool, SolidCompare,
-    SolidMeasure, SolidTerm, StepOrigin, Travel, Work,
+    AssemblyCheck, BoxAxis, Check, Drive, Formula, GripRunOut, HeldFit, Insertion, IntentKind, Key,
+    Limit, Measurement, MeshMeasure, MotionCheck, MotionStock, MotionTest, NozzleTest, Parameters,
+    PlannedBody, PlannedDirection, PlannedDriver, PlannedFeature, PlannedGrip, PlannedGripPattern,
+    PlannedHandle, PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPart, PlannedPrintedFace,
+    PlannedProcedure, PlannedScrew, PlannedTransform, PlayLimit, ProcedureStep, ScrewHold,
+    ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool, SolidCompare, SolidMeasure,
+    SolidTerm, StepOrigin, Travel, Work,
 };
 
 use super::choices::Clearance;
@@ -361,10 +362,18 @@ impl Node {
         Some(AssemblyCheck::Nozzle { nozzle, test }.into())
     }
 
+    fn threaded_step(&self) -> Option<&Node> {
+        let mut step = self.arg(0)?;
+        if step.call() == "with_handle" {
+            step = step.arg(0)?;
+        }
+        (step.call() == "insert_step_threaded").then_some(step)
+    }
+
     /// Whether this fit holds its two parts together. Anything that nobody knows may do that
     fn pressed(&self) -> Pressed {
         match self.call() {
-            "press" => Pressed::Yes,
+            "press" | "thread_fit" => Pressed::Yes,
             "seats" | "rests_on" => Pressed::No,
             "fit_of" | "clearance" => match self.arg(2) {
                 Some(class) if class.call() == "Press" => Pressed::Yes,
@@ -704,6 +713,102 @@ impl Lower<'_> {
         })
     }
 
+    pub(super) fn procedure(&self, item: &Node, captured: &BTreeMap<Site, Key>) -> Option<Check> {
+        if !self.has_every_part() {
+            return None;
+        }
+        let target = |node| self.target(node, captured);
+        let names = |list: &Node| {
+            list.items()?
+                .iter()
+                .map(|p| self.target(p, captured))
+                .collect::<Option<Vec<_>>>()
+        };
+        let (order, removal) = match item.call() {
+            "assembly_order" => (item, None),
+            "with_removal" if !item.extra(2) => (item.arg(0)?, Some(names(item.arg(1)?)?)),
+            _ => return None,
+        };
+        if order.call() != "assembly_order" || order.extra(2) {
+            return None;
+        }
+        let base = names(order.arg(0)?)?;
+        let mut steps = Vec::new();
+        for node in order.arg(1)?.items()? {
+            let (step, handle) = if node.call() == "with_handle" && !node.extra(3) {
+                (
+                    node.arg(0)?,
+                    Some(PlannedHandle {
+                        shape: freeform_topo::nested(node.arg(1)?.body(key("handle"))?)?,
+                        turn: node.arg(2)?.scalar()?,
+                    }),
+                )
+            } else {
+                (node.as_ref(), None)
+            };
+            let part = target(step.arg(0)?)?;
+            let distance = step.arg(2)?.length()?;
+            let insertion = match step.call() {
+                "insert_step" if handle.is_none() && !step.extra(3) => {
+                    Insertion::Slide(step.arg(1)?.direction()?)
+                }
+                "insert_step_driven" | "insert_step_threaded" if !step.extra(11) => {
+                    let screw = step.arg(1)?.planned_screw()?;
+                    let mut stack = vec![target(step.arg(5)?)?];
+                    if let Some(through) = step.arg(8) {
+                        stack.extend(names(through)?);
+                    }
+                    let last = target(step.arg(6)?)?;
+                    if stack != [last.clone()] {
+                        stack.push(last);
+                    }
+                    if is_repeated(&stack) {
+                        return None;
+                    }
+                    let install = PlannedInstall {
+                        at: step.arg(3)?.coords::<3>()?.map(folded),
+                        into: step.arg(4)?.direction()?,
+                        stack,
+                        around: Vec::new(),
+                        hold: step.arg(7)?.screw_hold(screw.size)?,
+                        rules: ScrewRules {
+                            tool: match step.arg(9) {
+                                Some(tool) => Some(tool.screw_tool()?),
+                                None => None,
+                            },
+                            access: match step.arg(10) {
+                                Some(access) => Some(access.length()?),
+                                None => None,
+                            },
+                            ..Default::default()
+                        },
+                        screw,
+                    };
+                    // Only the actual fit in design(fits: ...) grants a thread allowance.
+                    Insertion::Driven(Box::new(PlannedDriver {
+                        install,
+                        handle,
+                        threaded: false,
+                    }))
+                }
+                _ => return None,
+            };
+            steps.push(ProcedureStep {
+                part,
+                distance,
+                insertion,
+            });
+        }
+        Some(
+            AssemblyCheck::Procedure(Box::new(PlannedProcedure {
+                base,
+                steps,
+                removal,
+            }))
+            .into(),
+        )
+    }
+
     /// The requirements that an item of a design asks for beyond gaps, rests and motions
     pub(super) fn assembly_checks(
         &self,
@@ -721,6 +826,17 @@ impl Lower<'_> {
         };
         let mut checks = Vec::new();
         let own = match item.call() {
+            "thread_fit" if !item.extra(1) => {
+                let step = item.threaded_step()?;
+                let size = step.arg(1)?.planned_screw()?.size;
+                AssemblyCheck::Held {
+                    between: self.fit_targets(item, captured)?,
+                    fit: HeldFit::Press {
+                        overlap: Formula::mm(size.pitch() / 2.),
+                        within: Formula::mm(GAP_WITHIN),
+                    },
+                }
+            }
             "seats" if !item.extra(2) => {
                 let between = [target(0)?, target(1)?];
                 // the SDK refuses a design with a seat between two parts that print
@@ -1177,6 +1293,13 @@ impl Lower<'_> {
     }
 
     fn fit_targets(&self, fit: &Node, captured: &BTreeMap<Site, Key>) -> Option<[Key; 2]> {
+        if fit.call() == "thread_fit" {
+            let step = fit.threaded_step()?;
+            return Some([
+                self.target(step.arg(6)?, captured)?,
+                self.target(step.arg(0)?, captured)?,
+            ]);
+        }
         Some([
             self.target(fit.arg(0)?, captured)?,
             self.target(fit.arg(1)?, captured)?,
@@ -1227,6 +1350,7 @@ fn can_hold(motion: &MotionCheck) -> bool {
         MotionCheck::GearGap { .. } => false,
         MotionCheck::Assembly(own) => match own.as_ref() {
             AssemblyCheck::Play { obstacles, .. } => !obstacles.is_empty(),
+            AssemblyCheck::Procedure(_) => true,
             AssemblyCheck::Joined { motion, .. } => can_hold(motion),
             _ => false,
         },
@@ -1277,6 +1401,18 @@ fn press(motion: &mut MotionCheck, pair: &[Key; 2]) -> bool {
             }
         }
         MotionCheck::Assembly(own) => {
+            if let AssemblyCheck::Procedure(order) = own.as_mut() {
+                for step in &mut order.steps {
+                    if let Insertion::Driven(driver) = &mut step.insertion
+                        && let Some(owner) = driver.install.stack.last()
+                        && is_same(pair, &[owner.clone(), step.part.clone()])
+                    {
+                        driver.threaded = true;
+                        return true;
+                    }
+                }
+                return false;
+            }
             let (pressed, new) = match own.as_mut() {
                 AssemblyCheck::Play {
                     moving,

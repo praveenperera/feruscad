@@ -178,6 +178,19 @@ fn plain_questions_about_assembly_lead_to_its_checks() {
         ("tool access", tool),
         ("screwdriver", tool),
         ("screwdriver room", tool),
+        ("screwdriver access", tool),
+        (
+            "insert part",
+            "motion.md#insert-a-part-from-above-or-at-an-angle",
+        ),
+        (
+            "remove screw",
+            "motion.md#service-order-and-how-to-remove-a-screw",
+        ),
+        (
+            "service order",
+            "motion.md#service-order-and-how-to-remove-a-screw",
+        ),
         ("can a screwdriver reach the screw", tool),
     ] {
         let told = asked(&guide, query);

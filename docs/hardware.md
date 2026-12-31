@@ -51,7 +51,21 @@ countersunk head, whose `length` includes the head. `place` moves the solids the
 
 ### Tool access and room for a screwdriver
 
-`check_fastener` also proves that a tool reaches the head of the screw, in the answer `tool-access:..`:
+For screwdriver access during assembly, put the modeled screw in an
+[`assembly_order`](motion.md#the-order-of-assembly). For example, use
+`insert_step_driven(bolt, screw_type, 25mm, at: seat, into: -Z, under: plate, last: plate, medium: .Metal, tool: .Round(4mm))?`.
+The tool approaches from outside even if `access` is shorter than the distance to a
+blocking part. The order supplies every obstacle. A driven step rejects `without`.
+
+For a tapped hole use `insert_step_threaded` with the same arguments. Include
+`drive.thread_fit()?` in `fits` for the overlap of the thread crests. Only the
+threaded length may engage the last part. For a nut or insert use
+`insert_step_driven`. Add `drive.with_handle(bar, turn: -90deg)?` to check a
+handle in screw coordinates through approach, signed swing and withdrawal.
+Positive angles turn counterclockwise looking down on the head.
+
+Keep `check_fastener` for seating, engagement, wall thickness and a separate check
+of the specified tool envelope. Its `tool-access:..` answer uses the following rules.
 
 - All parts of the design count as obstacles for the tool, with the reference parts around it. `without: [cover]` excludes one that is installed later,
   and also the screw itself if the design has it as a part

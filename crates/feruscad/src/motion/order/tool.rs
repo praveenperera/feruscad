@@ -36,6 +36,18 @@ impl PartialEq for Handle {
 }
 
 impl InsertStep {
+    pub(crate) fn installation(&self) -> Option<&FastenerInstall> {
+        self.tool.as_ref().map(|t| &t.install)
+    }
+
+    pub(crate) fn handle(&self) -> Option<(&Solid, Angle)> {
+        self.tool
+            .as_ref()?
+            .handle
+            .as_ref()
+            .map(|h| (&h.shape, h.turn))
+    }
+
     /// A driven screw and the fit for its thread in the last part of the stack
     ///
     /// Use for the standard thread hole made by [crate::Fastener::hole] with a grip.

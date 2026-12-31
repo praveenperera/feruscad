@@ -515,6 +515,58 @@ fn standard_springs(all: &mut Registry) {
 }
 
 fn checks(all: &mut Registry) {
+    for (name, threaded, description) in [
+        (
+            "insert_step_driven",
+            false,
+            "insert a modeled screw and bring its tool from outside, past exactly the parts already installed",
+        ),
+        (
+            "insert_step_threaded",
+            true,
+            "drive a screw into a standard thread hole. Include step.thread_fit()? in the design's fits",
+        ),
+    ] {
+        all.function(
+            name,
+            description,
+            [
+                "part", "screw", "distance", "!at", "!into", "!under", "!last", "!medium",
+                "!through", "!tool", "!access",
+            ],
+            move |part: Part,
+                  screw: Fastener,
+                  distance: Length,
+                  at: Point3,
+                  into: Direction,
+                  under: Part,
+                  last: Part,
+                  medium: Medium,
+                  through: Option<List<Part>>,
+                  tool: Option<DriveTool>,
+                  access: Option<Length>| {
+                let through = through.map_or(Vec::new(), |own| own.0);
+                let rules = FastenerRules::default();
+                let install = FastenerInstall::new(screw, at, into, &under, &last, medium)?
+                    .through(&through.iter().collect::<Vec<_>>())?
+                    .with_rules(FastenerRules {
+                        tool,
+                        access: access.unwrap_or(rules.access),
+                        ..rules
+                    })?;
+                let (step, thread) = if threaded {
+                    let (step, fit) = feruscad::InsertStep::threaded(&part, install, distance)?;
+                    (step, Some((last, fit)))
+                } else {
+                    (
+                        feruscad::InsertStep::driven(&part, install, distance)?,
+                        None,
+                    )
+                };
+                Ok(super::motion::InsertStep { step, part, thread })
+            },
+        );
+    }
     all.case::<Medium, _, _>("Plastic", "a hole in printed plastic", [], || {
         Medium::Plastic
     });

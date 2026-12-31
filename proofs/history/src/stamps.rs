@@ -24,6 +24,7 @@ pub const FILES: &[&str] = &[
     "history/parametric/checks_extra/fits.rs",
     "history/parametric/checks_extra/look.rs",
     "history/parametric/checks_extra/nozzle.rs",
+    "history/parametric/checks_extra/procedure.rs",
     "history/parametric/checks_extra/solids.rs",
     "history/parametric/choices.rs",
     "history/parametric/curves_split.rs",
