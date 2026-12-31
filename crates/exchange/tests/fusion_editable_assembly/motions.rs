@@ -1,9 +1,6 @@
 //! Parts that end with motions, sizes that share a name, and what a whole model loses
 
-use feruscad_files::parametric::{
-    Check, Limit, Operand, PlannedPrintSettings, PlannedProfile2d, PlannedRequirement, Purpose,
-    SurfaceSolid,
-};
+use feruscad_files::parametric::{Operand, PlannedPrintSettings, PlannedProfile2d, SurfaceSolid};
 
 use super::*;
 use feruscad_exchange::{
@@ -365,7 +362,11 @@ fn a_motion_around_a_kernel_recipe_is_its_place() {
     let sizes = [("tilt", degrees(25.)), ("far", mm(12.))];
     let model = model("kernel", &sizes, vec![own]);
     let now = model.rebuild().unwrap();
-    assert!(write_fusion(&now, &key("peg"), HistoryMode::Strict).is_err());
+    let alone = write_fusion(&now, &key("peg"), HistoryMode::Strict);
+    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = alone else {
+        panic!("a kernel recipe has no steps, and strict mode took {alone:?}");
+    };
+    assert!(!reasons.is_empty());
     let file = written("kernel", &now, 1, 1);
     for edit in [("tilt", 70., degrees as fn(f64) -> _), ("far", -4., mm)] {
         assert_bodies_follow("kernel", &model, &file, edit);

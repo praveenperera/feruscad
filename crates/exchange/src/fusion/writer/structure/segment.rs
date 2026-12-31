@@ -83,6 +83,44 @@ impl Record {
 /// How long a record header is
 pub const HEADER: usize = 11;
 
+/// The newest migrator of a module that a file has been through
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Migrator {
+    module: String,
+    number: u32,
+}
+
+/// The table at the end of a `MetaStream.dat`
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Migrators(Vec<Migrator>);
+
+impl Migrators {
+    fn read(r: &mut Reader) -> Result<Self> {
+        ensure!(r.u32()? == 0, "the table of migrators has another form");
+        let own = (0..r.count(8)?).map(|_| {
+            Ok(Migrator {
+                module: r.ascii()?,
+                number: r.u32()?,
+            })
+        });
+        let own = own.collect::<Result<_>>()?;
+        ensure!(
+            r.left() == 0,
+            "{} bytes follow the table of migrators",
+            r.left()
+        );
+        Ok(Self(own))
+    }
+
+    fn write(&self, out: &mut Writer) -> Result<()> {
+        out.u32(0).count(self.0.len())?;
+        for own in &self.0 {
+            out.ascii(&own.module)?.u32(own.number);
+        }
+        Ok(())
+    }
+}
+
 /// A stream of records with its types
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -94,8 +132,7 @@ pub struct Segment {
     named: Vec<u64>,
     /// The next free number
     next: u64,
-    /// What follows the next free number
-    tail: Vec<u8>,
+    migrators: Migrators,
     /// The records in their stored order
     records: Vec<Record>,
     /// Bytes after the last record
@@ -139,7 +176,7 @@ impl Segment {
         let primary = index(&mut r)?;
         let secondary: BTreeMap<_, _> = index(&mut r)?.into_iter().collect();
         let next = r.u64()?;
-        let tail = r.rest().to_vec();
+        let migrators = Migrators::read(&mut r)?;
 
         let mut owner = BTreeMap::new();
         for (row, ids) in listed.iter().enumerate() {
@@ -194,7 +231,7 @@ impl Segment {
             types,
             named,
             next,
-            tail,
+            migrators,
             records,
             rest,
             listed,
@@ -246,20 +283,28 @@ impl Segment {
                 meta.u64(id).u64(at);
             }
         }
-        meta.u64(self.next).raw(&self.tail);
+        meta.u64(self.next);
+        self.migrators.write(&mut meta)?;
         Ok((meta.0, bulk))
     }
 
     /// The segment of an archive whose folder has a name such as `Design`
     pub fn of(package: &Package, folder: &str) -> Result<(String, Self)> {
+        Self::find(package, folder)?.ok_or_eyre(format!("no segment {folder}"))
+    }
+
+    /// The segment like [`Self::of`], or nothing when the archive has none
+    pub fn find(package: &Package, folder: &str) -> Result<Option<(String, Self)>> {
         let metas = package.find(folder, "/MetaStream.dat");
-        let [meta] = metas.as_slice() else {
-            bail!("{} segments {folder}", metas.len());
+        let meta = match metas.as_slice() {
+            [] => return Ok(None),
+            [one] => *one,
+            all => bail!("{} segments {folder}", all.len()),
         };
         let path = meta.trim_end_matches("MetaStream.dat").to_owned();
         let bulk = package.get(&format!("{path}BulkStream.dat"))?;
         let segment = Self::read(package.get(meta)?, bulk).wrap_err_with(|| path.clone())?;
-        Ok((path, segment))
+        Ok(Some((path, segment)))
     }
 
     /// Puts the segment back into its archive
@@ -269,17 +314,23 @@ impl Segment {
         package.set(&format!("{path}BulkStream.dat"), bulk)
     }
 
-    /// Populates Fusion's `persistedMaxMigratorNumbers` map when the generated MetaStream tail
-    /// has zero migrator entries (`[0; 8]`), avoiding `SegmentBinaryMetaStreamer` load alerts
-    pub fn ensure_migrators(&mut self, migrators: &[(&str, u32)]) -> Result<()> {
-        if self.tail == [0; 8] && !migrators.is_empty() {
-            let mut tail = Writer::default();
-            tail.u32(0).count(migrators.len())?;
-            for &(module, number) in migrators {
-                tail.ascii(module)?.u32(number);
-            }
-            self.tail = tail.0;
-        }
+    /// States the newest migrators of the program that writes the segment. Fails when it states
+    /// others already
+    ///
+    /// Fusion 2707.1.38 opens a segment without them too, and logs an alert for each one that is
+    /// missing
+    pub fn state_migrators(&mut self, migrators: &[(&str, u32)]) -> Result<()> {
+        let own = migrators.iter().map(|&(module, number)| Migrator {
+            module: module.to_owned(),
+            number,
+        });
+        let wanted = Migrators(own.collect());
+        ensure!(
+            self.migrators.0.is_empty() || self.migrators == wanted,
+            "the segment has other migrators: {:?}",
+            self.migrators.0
+        );
+        self.migrators = wanted;
         Ok(())
     }
 
@@ -494,4 +545,45 @@ fn end_of_last(bulk: &[u8], from: usize, id: u64) -> Option<usize> {
         is_header.then(|| u64::from(u32::from_le_bytes([own[7], own[8], own[9], own[10]])))
     };
     places.find(|&at| number(at).is_some_and(|other| other < id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(head: u32, rows: &[(&str, u32)], tail: &[u8]) -> Result<Vec<u8>> {
+        let mut out = Writer::default();
+        out.u32(head).count(rows.len())?;
+        for (module, number) in rows {
+            out.ascii(module)?.u32(*number);
+        }
+        out.raw(tail);
+        Ok(out.0)
+    }
+
+    #[test]
+    fn migrators_are_read_whole_or_not_at_all() -> Result<()> {
+        let rows = [("Application", 9), ("VolField", 7)];
+        let bytes = table(0, &rows, &[])?;
+        let read = Migrators::read(&mut Reader::new(&bytes))?;
+        let found: Vec<_> = read
+            .0
+            .iter()
+            .map(|own| (&own.module[..], own.number))
+            .collect();
+        assert_eq!(found, rows);
+        let mut again = Writer::default();
+        read.write(&mut again)?;
+        assert_eq!(again.0, bytes);
+
+        for (bytes, words) in [
+            (table(1, &rows, &[])?, "another form"),
+            (table(0, &rows, &[0; 3])?, "3 bytes follow"),
+            (bytes[..bytes.len() - 1].to_vec(), ""),
+        ] {
+            let error = Migrators::read(&mut Reader::new(&bytes)).unwrap_err();
+            assert!(error.to_string().contains(words), "{error}");
+        }
+        Ok(())
+    }
 }

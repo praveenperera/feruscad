@@ -3,12 +3,13 @@
 mod archive;
 mod assembly;
 mod history;
+mod loss;
 mod writer;
 pub(super) use archive::detect;
 pub use history::*;
 pub use writer::{
-    FusionAssembly, FusionEditability, FusionExport, FusionExportError, FusionOccurrence,
-    RefusedPart, write_fusion, write_fusion_assembly, write_fusion_fixed,
+    FusionAssembly, FusionEditability, FusionExport, FusionExportError, FusionFault,
+    FusionOccurrence, RefusedPart, write_fusion, write_fusion_assembly, write_fusion_fixed,
 };
 
 use crate::{
@@ -18,113 +19,8 @@ use crate::{
 use cadmpeg_codec_f3d::F3dCodec;
 use cadmpeg_ir::{Codec, index::ModelIndex, tessellation::Tessellation, topology::BodyKind};
 use eyre::{OptionExt, Result, ensure};
+use loss::Loss;
 use std::{collections::HashMap, io::Cursor};
-
-#[derive(Debug, PartialEq, Eq)]
-enum Loss {
-    MissingBody,
-    MissingMember,
-    MissingPlacement,
-    Notice,
-}
-
-impl Loss {
-    fn is_omitted_history(code: &str) -> bool {
-        [
-            "appearance.",
-            "constraint.",
-            "design.sketch-",
-            "dimension.",
-            "feature.",
-            "history.",
-            "material.",
-            "parameter.",
-            "sketch.",
-            "timeline.",
-            "work-plane.",
-        ]
-        .iter()
-        .any(|prefix| code.starts_with(prefix))
-    }
-
-    fn is_harmless_operation_table(code: &str, message: &str) -> bool {
-        code == "assembly.operation-table-pose-native"
-            && message.ends_with(
-                "operation table(s) have no unique admitted direct occurrence frame; they stay native",
-            )
-    }
-
-    // A direct NURBS carrier has a solved surface but no generating
-    // operation. Keep the decoder's notice. Other untyped records still
-    // refuse import, including mixed lists of missing record kinds.
-    fn is_spline_history(code: &str, message: &str) -> bool {
-        if code != "geometry.solved-record-untyped" {
-            return false;
-        }
-        let Some((total, surfaces)) = message.trim_end_matches('.').split_once(
-            " solved-record application/refinement record(s) were not transferred: cached-procedural-surface-untyped="
-        ) else { return false };
-        total == surfaces && total.parse::<usize>().is_ok()
-    }
-
-    fn from_code(code: &str) -> Self {
-        match code {
-            "xref.member-missing" | "xref.member-undecoded" | "assembly.components-external" => {
-                Self::MissingMember
-            }
-            "geometry.brep-blob-undecoded"
-            | "design.body-binding-unresolved"
-            | "mesh.container-undecoded"
-            | "mesh.inline-undecoded"
-            | "mesh.container-missing"
-            | "mesh.body-unjoined"
-            | "mesh.container-unjoined"
-            | "mesh.record-unjoined" => Self::MissingBody,
-            // allow only known display, supported spline carrier and resolved placement notices
-            "assembly.joint-activation-assumed"
-            | "assembly.joint-motion-record-assumed"
-            | "assembly.local-occurrence-current-pose"
-            | "assembly.local-occurrence-envelope-superseded"
-            | "assembly.local-occurrence-path-pose"
-            | "assembly.local-occurrence-path-pose-superseded"
-            | "assembly.occurrence-visibility-native"
-            | "assembly.operation-table-pose"
-            | "assembly.operation-table-pose-superseded"
-            | "assembly.saved-free-edge-body-unowned"
-            | "design.body-physical-material-unresolved"
-            | "design.bodyless-carrier"
-            | "design.history-only-body-omitted"
-            | "design.mesh-only-untransferred"
-            | "geometry.nurbs-curve-carrier"
-            | "geometry.nurbs-surface-carrier"
-            | "mesh.attribute-not-transferred"
-            | "mesh.body-bytes-uninterpreted"
-            | "mesh.body-words-native"
-            | "mesh.collection-words-native"
-            | "mesh.component-flag-uninterpreted"
-            | "mesh.face-groups-assumed"
-            | "mesh.guid-bytes-uninterpreted"
-            | "mesh.inline-current-assumed"
-            | "mesh.inline-frame-assumed"
-            | "mesh.operation-records-native"
-            | "mesh.owner-bytes-uninterpreted"
-            | "mesh.scope-prefix-uninterpreted"
-            | "mesh.texture-unresolved"
-            | "mesh.vertex-precision-reduced"
-            | "mesh.wrapper-bytes-uninterpreted"
-            | "source.unindexed-records-retained"
-            | "xref.contained-pose"
-            | "xref.owned-pose"
-            | "xref.placement-current-pose"
-            | "xref.placement-superseded"
-            | "xref.placement-metadata-native" => Self::Notice,
-            // these losses affect inspection but do not invalidate a saved solid
-            code if Self::is_omitted_history(code) => Self::Notice,
-            // unknown geometry, placement, assembly, xref or container diagnostics stop import
-            _ => Self::MissingPlacement,
-        }
-    }
-}
 
 pub(super) fn tolerance() -> feruscad_kernel::Tolerance {
     feruscad_kernel::Tolerance::new(0.001, 3.).expect("fixed Fusion tolerance")
@@ -197,14 +93,15 @@ pub(super) fn open(
 }
 
 fn inspect(bytes: &[u8], expanded_bytes: usize, inv: &mut Inventory) -> Result<ExactAssembly> {
-    let archive::Structural { data, meshes } = archive::structural(bytes, expanded_bytes)?;
+    let limits = archive::Limits::expanding(expanded_bytes);
+    let archive::Structural { data, meshes } = archive::structural(bytes, limits)?;
     for mesh in &meshes {
         omit_mesh(inv, mesh, "Fusion .paramesh container omitted");
     }
     let decoded = F3dCodec
         .decode(
             &mut Cursor::new(data),
-            &archive::options_within(expanded_bytes),
+            &limits.options(),
         )
         .map_err(|error| {
             if meshes.is_empty() {
@@ -230,32 +127,30 @@ fn inspect(bytes: &[u8], expanded_bytes: usize, inv: &mut Inventory) -> Result<E
     }
     let mut refused = Vec::new();
     let mut missing_member = false;
+    let found = loss::Found {
+        has_listed_meshes: !meshes.is_empty(),
+        has_solved_splines: ir.geometry.surfaces.iter().any(|surface| {
+            matches!(
+                surface.geometry.solved(),
+                Some(cadmpeg_ir::geometry::SolvedSurfaceGeometry::Nurbs(_))
+            )
+        }),
+    };
     for loss in &decoded.report().losses {
         let code = loss.code.local_code();
-        if Loss::is_harmless_operation_table(code, &loss.message)
-            || (code == "mesh.container-missing" && !meshes.is_empty())
-        {
+        let own = Loss::of(loss, found);
+        if own == Loss::Harmless {
             continue;
         }
         inv.transfers.push(
             Transfer::imported("document", "decoder", Outcome::Unsupported, "fusion_loss")
                 .detail(format!("{code}: {}", loss.message)),
         );
-        if Loss::is_spline_history(code, &loss.message)
-            && ir.geometry.surfaces.iter().any(|s| {
-                matches!(
-                    s.geometry.solved(),
-                    Some(cadmpeg_ir::geometry::SolvedSurfaceGeometry::Nurbs(_))
-                )
-            })
-        {
-            continue;
-        }
-        match Loss::from_code(code) {
+        match own {
             Loss::MissingBody => inv.definitions.unknown += 1,
             Loss::MissingMember => missing_member = true,
-            Loss::MissingPlacement => inv.occurrences.unknown += 1,
-            Loss::Notice => continue,
+            Loss::MissingPlacement | Loss::Unknown => inv.occurrences.unknown += 1,
+            Loss::Notice | Loss::Harmless => continue,
         }
         refused.push(format!("{code}: {}", loss.message));
     }
@@ -460,7 +355,7 @@ fn omit_inline(inv: &mut Inventory, mesh: &Tessellation) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Format, Inventory, Loss, active, assembly};
+    use super::{Format, Inventory, active, assembly};
     use cadmpeg_ir::{
         examples::unit_cube,
         math::Point3,
@@ -576,74 +471,5 @@ mod tests {
                 .contains("no active solid (2 rolled-back timeline steps)")
         );
         assert_eq!(inv.transfers[0].reason, "rolled_back_steps");
-    }
-
-    #[test]
-    fn spline_notice_excludes_unresolved_geometry() {
-        let code = "geometry.solved-record-untyped";
-        let message = "2 solved-record application/refinement record(s) were not transferred: cached-procedural-surface-untyped=2";
-        assert!(Loss::is_spline_history(code, message));
-        assert!(!Loss::is_spline_history(
-            code,
-            &format!("{message}, other=1")
-        ));
-        assert!(!Loss::is_spline_history(code, &message.replace("=2", "=1")));
-    }
-
-    #[test]
-    fn resolved_poses_are_distinct_from_dropped_occurrences() {
-        for code in [
-            "xref.placement-current-pose",
-            "xref.placement-superseded",
-            "assembly.occurrence-visibility-native",
-            "xref.contained-pose",
-            "xref.owned-pose",
-            "feature.thread-detail-native",
-            "feature.profile-region-hole-inferred",
-            "history.future-step-omitted",
-            "appearance.body-opacity-native",
-            "design.sketch-derivation-source-assumed",
-            "sketch.unhandled-constraint",
-            "work-plane.offset-native",
-            "geometry.nurbs-surface-carrier",
-        ] {
-            assert_eq!(Loss::from_code(code), Loss::Notice, "{code}");
-        }
-        for code in [
-            "assembly.local-occurrence-unplaced",
-            "assembly.local-occurrence-current-pose-ambiguous",
-            "assembly.local-occurrence-path-pose-disagrees",
-            "assembly.local-occurrence-path-pose-unresolved",
-            "assembly.operation-table-pose-disagrees",
-            "assembly.operation-table-pose-native",
-            "geometry.unknown-surface",
-            "topology.unknown-shell",
-            "design.unknown-reference",
-            "mesh.unknown-error",
-            "unknown.diagnostic",
-            "assembly.component-insert-order-unknown",
-            "xref.placement-identity-assumed",
-        ] {
-            assert_eq!(Loss::from_code(code), Loss::MissingPlacement, "{code}");
-        }
-        for code in [
-            "xref.member-missing",
-            "xref.member-undecoded",
-            "assembly.components-external",
-        ] {
-            assert_eq!(Loss::from_code(code), Loss::MissingMember, "{code}");
-        }
-        assert!(Loss::is_harmless_operation_table(
-            "assembly.operation-table-pose-native",
-            "2 operation table(s) have no unique admitted direct occurrence frame; they stay native",
-        ));
-        assert!(!Loss::is_harmless_operation_table(
-            "assembly.operation-table-pose-native",
-            "occurrence 1: the component-path record of its containing chain states another pose than its operation table and takes precedence",
-        ));
-        assert_eq!(
-            Loss::from_code("geometry.brep-blob-undecoded"),
-            Loss::MissingBody
-        );
     }
 }

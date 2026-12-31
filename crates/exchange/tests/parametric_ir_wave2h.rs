@@ -223,6 +223,6 @@ fn fusion_refuses_unresolved_slivers() {
     .unwrap();
     assert!(matches!(
         export_parametric(&built, &key("part"), feruscad_exchange::ParametricTarget::Fusion, HistoryMode::AllowFixed),
-        Err(ParametricExportError::Fusion(feruscad_exchange::FusionExportError::Encoding(why))) if why.contains("missing exact face")
+        Err(ParametricExportError::Fusion(feruscad_exchange::FusionExportError::Unsupported(why))) if why.contains("missing exact face")
     ));
 }

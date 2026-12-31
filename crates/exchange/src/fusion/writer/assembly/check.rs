@@ -14,7 +14,8 @@ use feruscad_kernel::Placement;
 
 use super::equation::Sizes;
 use super::stand::{Hold, Occurrence};
-use super::{FusionAssembly, SPECK, distance, joined, place_of, rest};
+use super::{FusionAssembly, SPECK, distance, place_of};
+use crate::fusion::writer::joint::{Along, Freedom, Stands};
 use crate::fusion::writer::structure::assembly::stored::{self, Stored, With};
 use crate::fusion::writer::structure::names;
 use crate::fusion::writer::structure::package::Package;
@@ -22,7 +23,6 @@ use crate::fusion::writer::structure::segment::Segment;
 use crate::fusion::writer::verify::{likeness, streams};
 use crate::fusion::{self, assembly::Assembly};
 use crate::geometry;
-use crate::parametric::JointKind;
 
 /// What the occurrences of the file get as their places with these sizes, by their records
 ///
@@ -37,7 +37,7 @@ pub(super) fn places(stored: &Stored, sizes: &Sizes) -> Result<BTreeMap<u64, Pla
             let place = match &own.joint {
                 None => place_of(&own.at)?,
                 Some(joint) => {
-                    let first = between(joint, sizes)?;
+                    let first = stands(joint, sizes)?.first;
                     match joint.with {
                         With::Design => first,
                         With::Occurrence {
@@ -62,11 +62,9 @@ pub(super) fn places(stored: &Stored, sizes: &Sizes) -> Result<BTreeMap<u64, Pla
     Ok(places)
 }
 
-/// Where a joint has its first side in the space of the second one
-fn between(joint: &stored::Joint, sizes: &Sizes) -> Result<Placement> {
-    let [seat, base] = &joint.frames;
-    let [angle, x, y, z] = joint.sizes.each_ref().map(|name| sizes.value(name));
-    joined([place_of(seat)?, place_of(base)?], angle?, [x?, y?, z?])
+/// Where a joint has its sides, from its sizes alone
+fn stands(joint: &stored::Joint, sizes: &Sizes) -> Result<Stands> {
+    joint.joint.try_map(|_, name| sizes.value(name))?.stands()
 }
 
 pub(super) fn archive(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
@@ -193,7 +191,7 @@ fn occurrence(
         let off = distance(at, own.world);
         ensure!(off <= SPECK, "{} {what} {off} mm away", own.name);
     }
-    let (joint, (wanted, kind)) = match (&found.joint, own.hold.joint()) {
+    let (joint, wanted) = match (&found.joint, own.hold.joint()) {
         (None, None) => return Ok(()),
         (Some(joint), Some(wanted)) => (joint, wanted),
         _ => bail!("{} is held in another way", own.name),
@@ -206,15 +204,14 @@ fn occurrence(
         Hold::Grounded | Hold::Put | Hold::Driven(_) => With::Design,
     };
     ensure!(joint.with == with, "{} is held to something else", own.name);
+    let (form, wanted_form) = (joint.joint.form()?, wanted.form()?);
     ensure!(
-        joint.kind == kind,
-        "{} has a {} joint and not a {kind} one",
-        own.name,
-        joint.kind
+        form == wanted_form,
+        "{} has the joint {form:?} and not {wanted_form:?}",
+        own.name
     );
-    let frames = [wanted.seat, wanted.base];
-    let rests = [rest(frames, between(joint, sizes)?), wanted.base];
-    for (found, wanted) in joint.rests.iter().zip(rests) {
+    let now = stands(joint, sizes)?;
+    for (found, wanted) in joint.rests.iter().zip(now.rests()) {
         let off = distance(place_of(found)?, wanted);
         ensure!(
             off <= SPECK,
@@ -222,12 +219,11 @@ fn occurrence(
             own.name
         );
     }
-    for (frame, wanted) in joint.frames.iter().zip(frames) {
+    for (frame, wanted) in joint.frames.iter().zip(now.frames) {
         let off = distance(place_of(frame)?, wanted);
         ensure!(off <= SPECK, "a frame of {} is {off} mm away", own.name);
     }
-    let [x, y, z] = &wanted.shift;
-    for (name, wanted) in joint.sizes.iter().zip([&wanted.angle, x, y, z]) {
+    for ((_, name), (_, wanted)) in joint.joint.sizes().zip(wanted.sizes()) {
         let words = of.shared.words(wanted.formula());
         let equation = sizes.equation(name)?;
         ensure!(
@@ -324,8 +320,10 @@ fn decoded(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Checks that the reader finds the same motions as the joints were made for, all along or around the
-/// third axis of their frames
+/// Checks that the reader finds the same motions as the joints were made for
+///
+/// It reads no joint with angles around x and y, not even from Fusion itself, and only [`records`]
+/// checks these
 fn motions(of: &FusionAssembly, ir: &CadIr) -> Result<()> {
     let mut found = Vec::new();
     for own in &ir.design.features {
@@ -336,16 +334,19 @@ fn motions(of: &FusionAssembly, ir: &CadIr) -> Result<()> {
             bail!("a joint is read as {:?}", joint.kind);
         };
         found.push(match motion {
-            JointMotion::Rigid => JointKind::Rigid,
-            JointMotion::Revolute { axis: FrameAxis::Z } => JointKind::Revolute,
-            JointMotion::Slider { axis: FrameAxis::Z } => JointKind::Slider,
-            JointMotion::Cylindrical { axis: FrameAxis::Z } => JointKind::Cylindrical,
-            JointMotion::Planar { axis: FrameAxis::Z } => JointKind::Planar,
+            JointMotion::Rigid => Freedom::Rigid,
+            JointMotion::Revolute { axis: FrameAxis::Z } => Freedom::Revolute,
+            JointMotion::Slider { axis: FrameAxis::X } => Freedom::Slider(Along::X),
+            JointMotion::Slider { axis: FrameAxis::Y } => Freedom::Slider(Along::Y),
+            JointMotion::Slider { axis: FrameAxis::Z } => Freedom::Slider(Along::Z),
+            JointMotion::Cylindrical { axis: FrameAxis::Z } => Freedom::Cylindrical,
+            JointMotion::Planar { axis: FrameAxis::Z } => Freedom::Planar,
             other => bail!("a joint is read as {other:?}"),
         });
     }
     let joints = of.occurrences.iter().filter_map(|own| own.hold.joint());
-    let mut wanted: Vec<_> = joints.map(|(_, kind)| kind).collect();
+    let read = joints.filter(|own| own.tilt.is_none());
+    let mut wanted: Vec<_> = read.map(|own| own.freedom).collect();
     found.sort_unstable();
     wanted.sort_unstable();
     ensure!(

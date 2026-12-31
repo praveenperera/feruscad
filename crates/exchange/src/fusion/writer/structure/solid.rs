@@ -8,8 +8,13 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
+use feruscad_kernel::trig::atan2;
 
-use super::kernel::{BODY_TAG, COEDGE_EDGE, Entity, Head, Stream, TextWidth, Token, name, values};
+use super::super::tolerance::SPECK_CM;
+use super::kernel::{
+    BODY_TAG, COEDGE_EDGE, Entity, Head, NextFreeTag, Revision, Stream, TextWidth, Token, name,
+    values,
+};
 use super::spline::Smooth;
 
 /// The state of a file before its first step
@@ -129,7 +134,18 @@ pub enum Surface {
         is_hollow: bool,
     },
     /// Round with a radius that grows along the axis
-    Cone,
+    Cone {
+        /// A place on its axis
+        at: [f64; 3],
+        /// The direction of the axis in which the radius grows
+        axis: [f64; 3],
+        /// Its radius at that place
+        radius: f64,
+        /// The angle between the axis and the side, from 0 to 90
+        degrees: f64,
+        /// Whether the material is around it
+        is_hollow: bool,
+    },
     /// A part of a ball
     Sphere {
         /// Its middle
@@ -139,16 +155,24 @@ pub enum Surface {
         /// Whether the material is around it
         is_hollow: bool,
     },
-    /// A part of a ring. Its rims and corners tell it apart
-    Torus,
+    /// A part of a ring
+    Torus {
+        /// Its middle
+        at: [f64; 3],
+        /// The direction of the axis
+        axis: [f64; 3],
+        /// The radius of the circle in the middle of the tube
+        ring: f64,
+        /// The radius of the tube
+        tube: f64,
+        /// Whether the material is around it
+        is_hollow: bool,
+    },
     /// A smooth patch between its corners
     Spline,
     /// Anything else, by the name of its kind
     Other(String),
 }
-
-/// What counts as nothing, in cm
-const SPECK: f64 = 1e-7;
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -163,7 +187,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 fn is_near(a: [f64; 3], b: [f64; 3]) -> bool {
-    a.iter().zip(b).all(|(a, b)| (a - b).abs() < SPECK)
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < SPECK_CM)
 }
 
 /// An edge by the faces around it
@@ -243,9 +267,10 @@ impl Solid {
         let mut stream = stream.clone();
         stream.link_edges_to_uses()?;
         stream.entities.truncate(stream.active());
-        let whole = Self {
+        let mut whole = Self {
             entities: stream.entities,
         };
+        whole.drop_ball_seams()?;
         let bodies: Vec<_> = whole.all("body").collect();
         ensure!(!bodies.is_empty(), "the stream has no body");
         bodies.into_iter().map(|body| whole.part(body)).collect()
@@ -254,15 +279,56 @@ impl Solid {
     /// The only body of a stream, without the names and links that it has
     pub fn bare(stream: &Stream) -> Result<Self> {
         match Self::named(stream)?.as_slice() {
-            [one] => one.without_names()?.with_smooth_faces(),
+            [one] => one
+                .without_names()?
+                .with_smooth_faces(stream.head.revision()),
             all => bail!("one body is expected, and {} are there", all.len()),
         }
     }
 
+    /// Takes the loops of whole balls away, and says whether there were any
+    ///
+    /// Fusion 2707.1.38 stores a whole ball without a loop. With a seam in its place, the body opens
+    /// with another volume
+    fn drop_ball_seams(&mut self) -> Result<bool> {
+        let seamed = self.seamed_balls()?;
+        for &face in &seamed {
+            *value_mut(&mut self.entities[face], FACE_LOOP)? = Token::Ref(-1);
+        }
+        Ok(!seamed.is_empty())
+    }
+
+    /// The faces of whole balls that have a loop
+    fn seamed_balls(&self) -> Result<Vec<usize>> {
+        let mut seamed = Vec::new();
+        for face in self.all("face").collect::<Vec<_>>() {
+            if !matches!(self.surface(face)?, Surface::Sphere { .. }) {
+                continue;
+            }
+            // a seam runs over the face and back, and a rim belongs to another face too
+            let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
+            for coedge in self.coedges(face)?.into_iter().flat_map(|(_, all)| all) {
+                *uses.entry(self.follow(coedge, COEDGE_EDGE)?).or_default() += 1;
+            }
+            if !uses.is_empty() && uses.values().all(|&count| count == 2) {
+                seamed.push(face);
+            }
+        }
+        Ok(seamed)
+    }
+
     /// Everything that a body leads to, behind the head of the kernel
     fn part(&self, body: usize) -> Result<Self> {
+        self.reached_from(vec![body])
+    }
+
+    fn reached_from(&self, left: Vec<usize>) -> Result<Self> {
+        self.only(&self.reached(left)?)
+    }
+
+    /// The head of the kernel and everything that these entities lead to
+    fn reached(&self, mut left: Vec<usize>) -> Result<BTreeSet<usize>> {
         let mut found = BTreeSet::from([0]);
-        let mut left = vec![body];
         while let Some(next) = left.pop() {
             if !found.insert(next) {
                 continue;
@@ -273,11 +339,16 @@ impl Solid {
                 }
             }
         }
+        Ok(found)
+    }
+
+    /// The entities with these numbers, which only lead to each other
+    fn only(&self, kept: &BTreeSet<usize>) -> Result<Self> {
         let place = |old: usize| {
-            let new = found.iter().position(|&id| id == old);
+            let new = kept.iter().position(|&id| id == old);
             new.ok_or_eyre("a loose reference")
         };
-        let entities = found.iter().map(|&id| moved(&self.entities[id], place));
+        let entities = kept.iter().map(|&id| moved(&self.entities[id], place));
         Ok(Self {
             entities: entities.collect::<Result<_>>()?,
         })
@@ -302,13 +373,13 @@ impl Solid {
     }
 
     /// Stores each smooth face the way that Fusion opens it
-    fn with_smooth_faces(mut self) -> Result<Self> {
+    fn with_smooth_faces(mut self, revision: Revision) -> Result<Self> {
         // faces that lie on the same surface share it
         let mut smooth = BTreeMap::new();
         for face in self.all("face").collect::<Vec<_>>() {
             let place = self.follow(face, FACE_SURFACE)?;
             if let Entry::Vacant(free) = smooth.entry(place)
-                && let Some(surface) = Smooth::read(&self.entities[place])?
+                && let Some(surface) = Smooth::read(&self.entities[place], revision)?
             {
                 free.insert(surface);
             }
@@ -388,10 +459,18 @@ impl Solid {
         Ok(all)
     }
 
-    /// The uses of edges around a face, loop by loop
+    /// The uses of edges around a face, loop by loop. Only a whole ball has none
     fn coedges(&self, face: usize) -> Result<Vec<(usize, Vec<usize>)>> {
         let mut loops = Vec::new();
-        for ring in self.chain(self.follow(face, FACE_LOOP)?)? {
+        let Some(first) = to(&self.entities[face], FACE_LOOP)? else {
+            let surface = self.surface(face)?;
+            ensure!(
+                matches!(surface, Surface::Sphere { .. }),
+                "face {face} has no loop on {surface:?}"
+            );
+            return Ok(loops);
+        };
+        for ring in self.chain(first)? {
             let first = self.follow(ring, LOOP_COEDGE)?;
             let mut all = vec![first];
             loop {
@@ -451,13 +530,51 @@ impl Solid {
                 radius: radius.abs(),
                 is_hollow: is_turned != (*radius < 0.0),
             },
-            ("cone-surface", _) => Surface::Cone,
+            (
+                "cone-surface",
+                [
+                    Token::Place(at),
+                    Token::Way(axis),
+                    Token::Way(_),
+                    Token::Real(1.0),
+                    _,
+                    _,
+                    Token::Real(sine),
+                    Token::Real(cosine),
+                    Token::Real(radius @ 0.0..),
+                    ..,
+                ],
+            ) => {
+                let grows = (sine * cosine).signum();
+                Surface::Cone {
+                    at: *at,
+                    axis: axis.map(|x| grows * x),
+                    radius: *radius,
+                    degrees: atan2(sine.abs(), cosine.abs()).to_degrees(),
+                    is_hollow: is_turned != (*cosine < 0.0),
+                }
+            }
             ("sphere-surface", [Token::Place(at), Token::Real(radius), ..]) => Surface::Sphere {
                 at: *at,
                 radius: radius.abs(),
                 is_hollow: is_turned != (*radius < 0.0),
             },
-            ("torus-surface", _) => Surface::Torus,
+            (
+                "torus-surface",
+                [
+                    Token::Place(at),
+                    Token::Way(axis),
+                    Token::Real(ring @ 0.0..),
+                    Token::Real(tube),
+                    ..,
+                ],
+            ) => Surface::Torus {
+                at: *at,
+                axis: *axis,
+                ring: *ring,
+                tube: tube.abs(),
+                is_hollow: is_turned != (*tube < 0.0),
+            },
             ("spline-surface", _) => Surface::Spline,
             _ => Surface::Other(kind),
         })
@@ -608,7 +725,7 @@ impl Solid {
             let mut is_level = true;
             for at in EDGE_VERTICES {
                 let place = self.place(self.follow(edge, at)?)?;
-                is_level &= (place[2] - height).abs() < SPECK;
+                is_level &= (place[2] - height).abs() < SPECK_CM;
             }
             if !is_level {
                 continue;
@@ -981,6 +1098,60 @@ impl Solid {
     }
 }
 
+/// Stores the whole balls of a stream without their seams, the way that Fusion does
+pub fn open_balls(stream: &mut Stream) -> Result<()> {
+    let end = stream.active();
+    let mut whole = Solid {
+        entities: stream.entities[..end].to_vec(),
+    };
+    if !whole.drop_ball_seams()? {
+        return Ok(());
+    }
+    let kept = whole.reached(whole.all("body").collect())?;
+    for entity in &mut stream.entities[end..] {
+        if name(entity) == "delta_state" {
+            *entity = without_gone(entity, &kept)?;
+        }
+    }
+    stream.entities.splice(..end, whole.only(&kept)?.entities);
+    Ok(())
+}
+
+/// A state of a history that adds nothing but entities which are still there. Each change is a mark,
+/// the entity before it and the one after it
+fn without_gone(state: &[Token], kept: &BTreeSet<usize>) -> Result<Entity> {
+    let mut left = state;
+    let mut own = Vec::with_capacity(state.len());
+    while let Some((first, rest)) = left.split_first() {
+        let [
+            Token::Int(1),
+            Token::Ref(before),
+            Token::Ref(after),
+            rest @ ..,
+        ] = left
+        else {
+            own.push(first.clone());
+            left = rest;
+            continue;
+        };
+        ensure!(*before < 0, "a history with a whole ball changes an entity");
+        let after = usize::try_from(*after)?;
+        if let Some(place) = kept.iter().position(|&id| id == after) {
+            own.extend([Token::Int(1), Token::Ref(-1), reference(Some(place))?]);
+        }
+        left = rest;
+    }
+    Ok(own)
+}
+
+/// Whether a whole ball of the solids has a seam. Fails when a face without a loop is no ball
+pub fn has_ball_seam(stream: &Stream) -> Result<bool> {
+    let whole = Solid {
+        entities: stream.entities[..stream.active()].to_vec(),
+    };
+    Ok(!whole.seamed_balls()?.is_empty())
+}
+
 /// The bodies after a step as one list of entities: the head, all bodies, and the parts of each
 struct Joined {
     entities: Vec<Entity>,
@@ -1149,7 +1320,9 @@ pub fn history(head: &Head, states: &[Vec<Solid>]) -> Result<Stream> {
         entities.push(moved(newest, number)?);
     }
     let states = solids.len();
-    entities.push(preamble(states)?);
+    let revisions = slots.iter().flat_map(|slot| &slot.revisions);
+    let free = NextFreeTag::above(revisions.map(|(_, entity)| entity))?;
+    entities.push(preamble(states, free)?);
     // the last state comes first, then the one before all steps, then the others
     let order = std::iter::once(states)
         .chain(std::iter::once(0))
@@ -1229,7 +1402,7 @@ fn ending<const N: usize>(first: [&str; N], last: &str) -> Entity {
         .collect()
 }
 
-fn preamble(states: usize) -> Result<Entity> {
+fn preamble(states: usize, free: NextFreeTag) -> Result<Entity> {
     let newest = FIRST_STATE + i64::try_from(states)?;
     let mut entity = ending(["Begin", "of", "ASM", "History"], "Data");
     entity.extend([
@@ -1237,8 +1410,7 @@ fn preamble(states: usize) -> Result<Entity> {
         Token::Int(newest),
         Token::Int(newest),
         Token::Int(0),
-        // the next free tag, which `Stream::write` raises above those of the bodies
-        Token::Int(0),
+        free.token(),
         Token::Ref(-1),
         Token::Ref(0),
         Token::Ref(1),

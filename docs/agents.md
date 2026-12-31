@@ -80,7 +80,7 @@ feruscad look ledge.fcad --view iso --cut x=0
 feruscad export ledge.fcad --step ledge.step --step-schema ap242 --fcstd ledge.FCStd --json
 ```
 
-- **Part selection:** `--fcstd` exports the whole design by default. Pass `--cad-part NAME` to export one part in its own coordinates; `--ipt`, `--sldprt`, and `--f3d` require `--cad-part` whenever a design has multiple parts.
+- **Part selection:** `--fcstd` and `--f3d` export the whole design by default, and `--f3d` turns mates into joints. Pass `--cad-part NAME` to export one part in its own coordinates; `--ipt` and `--sldprt` require `--cad-part` whenever a design has multiple parts.
 - **History policy:** default `--cad-history allow-fixed` preserves editable parameters, sketches, and features where supported, and falls back to numeric features/fixed surfaces in `--fcstd` or a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` when every curved face is supported, recording losses in `transfers`. If a part has unsupported curved faces, `--ipt`, `--sldprt`, and `--f3d` stop the export with exit code 2 without writing slicer or CAD files (omit those flags and use `--step` or `--fcstd`). Pass `--cad-history strict` to fail before touching any file if editable history cannot be preserved.
 - **Inspect JSON editability:** check `export.fcstd_history.editability` (`editable_history`, `numeric_features`, `numeric_and_fixed`, `fixed_solid`) and `export.cad[].editability` (`editable_history`, `checked_intermediate_solid`, `fixed_solid`), plus `transfers`. All checks run offline (`native_verified: false`).
 

@@ -157,7 +157,7 @@ fn stock() -> FirstFeature {
     pad(
         "stock",
         rectangle(of("width"), of("depth"), 0., 0.),
-        of("thick"),
+        of("thick").positive_length(),
     )
 }
 
@@ -170,6 +170,33 @@ fn with_parameters(
     then: Vec<PlannedFeature>,
     extra: Vec<(Key, Formula)>,
 ) -> ParametricModel {
+    with_limits(first, then, extra, vec![])
+}
+
+/// The same with comparisons that every edit has to pass
+fn with_limits(
+    first: FirstFeature,
+    then: Vec<PlannedFeature>,
+    extra: Vec<(Key, Formula)>,
+    limits: Vec<(Formula, Limit, Formula)>,
+) -> ParametricModel {
+    let clearance = PlannedRequirement {
+        name: key("clearance"),
+        purpose: Purpose::Functional,
+        reason: "corner clearance".into(),
+        check: Check::Formula {
+            left: of("fillet"),
+            limit: Limit::AtMost,
+            right: Formula::mm(3.5),
+        },
+    };
+    let limits = limits.into_iter().enumerate();
+    let limits = limits.map(|(place, (left, limit, right))| PlannedRequirement {
+        name: key(&format!("limit_{place}")),
+        purpose: Purpose::Functional,
+        reason: "the range of an input".into(),
+        check: Check::Formula { left, limit, right },
+    });
     let mut parameters = vec![
         (key("width"), Formula::mm(60.)),
         (key("half"), of("width") / 2.),
@@ -184,16 +211,7 @@ fn with_parameters(
         ModelParts {
             parameters: Parameters::new(parameters).unwrap(),
             parts: vec![PlannedPart::single(key("plate"), first, then)],
-            requirements: vec![PlannedRequirement {
-                name: key("clearance"),
-                purpose: Purpose::Functional,
-                reason: "corner clearance".into(),
-                check: Check::Formula {
-                    left: of("fillet"),
-                    limit: Limit::AtMost,
-                    right: Formula::mm(3.5),
-                },
-            }],
+            requirements: [clearance].into_iter().chain(limits).collect(),
             ..Default::default()
         },
     )
@@ -901,8 +919,8 @@ fn case_collision_identifies_both_names() {
 }
 
 #[test]
-fn unsigned_dimensions_report_the_current_side_of_zero() {
-    for (offset, side) in [(5., "positive"), (-5., "negative")] {
+fn a_place_of_either_sign_needs_no_guess() {
+    for offset in [5., -5., 0.] {
         let base = pad(
             "stock",
             rectangle(of("width"), of("depth"), -30., -20.),
@@ -917,20 +935,8 @@ fn unsigned_dimensions_report_the_current_side_of_zero() {
             .rebuild()
             .unwrap();
         let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
-        let mut sides = out
-            .transfers
-            .iter()
-            .filter(|t| t.reason == "signed_distance_side");
-        let assumption = sides.next().unwrap();
-        assert_eq!(assumption.origin, Origin::Inferred);
-        assert_eq!(assumption.item, "bore_m_x");
-        assert!(
-            assumption
-                .consequence
-                .as_deref()
-                .is_some_and(|s| s.contains(side) && s.contains("zero"))
-        );
-        assert!(sides.next().is_none());
+        assert_eq!(out.editability, EditableHistory);
+        assert!(!out.transfers.iter().any(|t| t.reason.contains("side")));
         assert!(!body(&out).contains(v3(offset, 5., 5.)));
     }
 }
@@ -1210,7 +1216,7 @@ fn nested_cuts_keep_editable_history() {
 }
 
 #[test]
-fn non_constant_angles_report_assumed_side_of_zero() {
+fn an_angle_is_written_only_when_the_source_keeps_its_side() {
     let at = |p: &str, x: f64, y: f64| PlannedRule::At {
         point: key(p),
         x: Formula::mm(x),
@@ -1245,23 +1251,37 @@ fn non_constant_angles_report_assumed_side_of_zero() {
         vec![],
     )
     .unwrap();
-    for (deg, expected_range) in [(20., "0 and 180"), (-20., "-180 and 0")] {
-        let built = with_parameters(
-            stock(),
-            vec![pocket("bore", polar.clone(), Depth::Through)],
-            vec![(key("theta"), Formula::degrees(deg))],
-        )
-        .rebuild()
-        .unwrap();
-        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
-        assert_eq!(out.editability, EditableHistory);
-        assert!(out.transfers.iter().any(|t| {
-            t.reason == "signed_angle_side"
-                && t.origin == Origin::Inferred
-                && t.consequence
-                    .as_deref()
-                    .is_some_and(|s| s.contains(expected_range))
-        }));
+    for (deg, low, high) in [(20., 5., 175.), (-20., -175., -5.)] {
+        let write = |limits| {
+            let bore = pocket("bore", polar.clone(), Depth::Through);
+            let theta = vec![(key("theta"), Formula::degrees(deg))];
+            let built = with_limits(stock(), vec![bore], theta, limits);
+            let built = built.rebuild().unwrap();
+            write_fusion(&built, &key("plate"), HistoryMode::Strict)
+        };
+        let kept = write(vec![
+            (of("theta"), Limit::GreaterOrEqual, Formula::degrees(low)),
+            (of("theta"), Limit::LessOrEqual, Formula::degrees(high)),
+        ]);
+        let kept = kept.unwrap();
+        assert_eq!(kept.editability, EditableHistory);
+        let at = v3(
+            30. + 12. * feruscad_trig::cos(deg.to_radians()),
+            20. + 12. * feruscad_trig::sin(deg.to_radians()),
+            5.,
+        );
+        assert!(!body(&kept).contains(at));
+
+        let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = write(vec![]) else {
+            panic!("nothing keeps the angle on one side of 0");
+        };
+        let why = "keeps the angle theta between two lines on one side of 0";
+        assert!(
+            reasons
+                .iter()
+                .any(|t| t.consequence.as_deref().is_some_and(|s| s.contains(why))),
+            "{reasons:?}"
+        );
     }
 }
 

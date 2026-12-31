@@ -10,6 +10,7 @@ use feruscad_kernel::GearKind;
 use feruscad_kernel::trig::{atan2, hypot, sin_cos};
 
 use super::super::super::formula::{Extreme, Formula as Expr, Function, Kind};
+use super::super::super::range::Range;
 use super::super::super::solve::middle_of;
 use super::super::{SPECK, Translation};
 
@@ -171,11 +172,11 @@ impl Wheel {
         let [sin, cos, tan] =
             [Function::Sin, Function::Cos, Function::Tan].map(|own| around.clone().through(own));
         let u = cutter.u.clone() + cutter.round.clone() * sin;
-        let v = cutter.v.clone() - cutter.round.clone() * cos;
+        let v = cutter.v.clone() - cutter.round.clone() * cos.clone();
         let across = v.clone().negated() * tan;
         Ok(Mark {
             turned: (across.clone() - u) / self.pitch.clone(),
-            up: self.pitch.clone() + v,
+            up: self.root.clone() + cutter.round.clone() * (number(1.0)? - cos),
             across,
         })
     }
@@ -247,6 +248,10 @@ impl Translation<'_> {
         ]
         .map(|(own, part)| self.noted(pressure.clone().through(own), &label(part)));
         let (sin, cos, tan) = (sin?, cos?, tan?);
+        let why = "the pressure angle is below 90 degrees";
+        for own in [cos.clone(), one()? - sin.clone()] {
+            self.holds(&own, Range::ABOVE_ZERO, name, why)?;
+        }
         let half_gap = self.noted(number(PI)? / teeth.clone(), &label("half_gap"))?;
         let pitch = teeth.clone() * module.clone() / number(2.0)?;
         let pitch = self.noted(pitch, &label("pitch_radius"))?;
@@ -268,6 +273,9 @@ impl Translation<'_> {
         };
         let half_tooth = self.noted(half_tooth, &label("half_tooth"))?;
         let half_base = half_tooth.clone() + tan.clone() - radians(pressure.clone())?;
+        let foot = self.noted(foot, &label("root_radius"))?;
+        let why = "the feet of the teeth lie outside of the axis";
+        self.holds(&foot, Range::ABOVE_ZERO, name, why)?;
         Ok(Wheel {
             kind,
             teeth,
@@ -280,7 +288,7 @@ impl Translation<'_> {
             pitch,
             base,
             tip: self.noted(tip, &label("tip_radius"))?,
-            root: self.noted(foot, &label("root_radius"))?,
+            root: foot,
             half_tooth,
             half_base: self.noted(half_base, &label("half_base"))?,
             backlash,
@@ -396,6 +404,8 @@ impl Translation<'_> {
             self.length_now(&flat)? > SPECK,
             "the space between the teeth closes at the root"
         );
+        let why = "the space between the teeth stays open at the root";
+        self.holds(&flat, Range::ABOVE_ZERO, name, why)?;
         let gap = wheel.backlash.clone() * cos.clone();
         let end = pitch.clone() * squared(sin);
         let flank = depth.clone() - wheel.clearance.clone() * wheel.module.clone();
@@ -477,6 +487,8 @@ impl Translation<'_> {
             let label = |part: &str| format!("{name}_undercut_{part}_{round}");
             let [sin, cos, tan] = [Function::Sin, Function::Cos, Function::Tan]
                 .map(|own| around.clone().through(own));
+            let why = "an undercut foot meets the involute before the tip of the rack ends";
+            self.holds(&cos, Range::ABOVE_ZERO, name, why)?;
             let Mark { across, up, turned } = wheel.mark(cutter, &around)?;
             let across = self.noted(across, &label("across"))?;
             let up = self.noted(up, &label("up"))?;
@@ -538,6 +550,9 @@ impl Translation<'_> {
         let gap = wheel.backlash.clone() * wheel.cos.clone();
         let long = wheel.base.clone() * wheel.roll_at(&needed)? + gap;
         let long = self.noted(long, &label("flank_length"))?;
+        let why = "the flank of a ring is shorter than the radius at its feet";
+        let left = wheel.root.clone() - long.clone();
+        self.holds(&left, Range::ABOVE_ZERO, name, why)?;
         let beyond = squared(&wheel.root) - squared(&wheel.base) - squared(&long);
         let widest = beyond / (number(2.0)? * (wheel.root.clone() - long));
         let is_open = self.length_now(&widest)? > SPECK;
@@ -567,6 +582,8 @@ impl Translation<'_> {
             wheel.root.clone() - radius.clone(),
             &label("corner_middle_radius"),
         )?;
+        let why = "the corners of a ring lie outside of the axis";
+        self.holds(&middle, Range::ABOVE_ZERO, name, why)?;
         let string = wheel.base.clone() * wheel.roll_at(&middle)? + radius.clone();
         let end = self.noted(string / wheel.base.clone(), &label("flank_end"))?;
         self.involutes(&mut sides, name, wheel, [&start, &end])?;
@@ -586,6 +603,7 @@ impl Translation<'_> {
         let beside = radius * lean.through(Function::Sin);
         let along = self.noted(along, &label("corner_along"))?;
         let beside = self.noted(beside, &label("corner_beside"))?;
+        self.holds(&along, Range::ABOVE_ZERO, name, why)?;
         let ratio = beside / along.clone();
         let halfway = Spot {
             radius: along * root(one + squared(&ratio)),
@@ -629,7 +647,11 @@ impl Translation<'_> {
             let off = self.noted(corner(&radius)?, &label("turn"))?;
             let middle = wheel.root.clone() - radius.clone();
             let middle = self.noted(middle, &label("middle"))?;
+            let why = "the corners of a ring lie outside of the axis";
+            self.holds(&middle, Range::ABOVE_ZERO, name, why)?;
             let slope = wheel.roll_at(&middle)? / middle - number(1.0)? / wheel.base.clone();
+            let why = "a larger corner of a ring always ends in another place";
+            self.holds(&slope, Range::NOT_ZERO, name, why)?;
             radius = self.noted(radius - off / slope, &label("radius"))?;
         }
         let found = self.length_now(&radius)?;

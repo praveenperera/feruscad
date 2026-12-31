@@ -9,7 +9,7 @@ use super::super::bytes::{Reader, Writer};
 use super::super::package::Package;
 use super::super::segment::{Segment, Type};
 use super::base::Host;
-use super::records::Into;
+use super::records::{Into, across};
 use super::texts::Renamed;
 
 /// The table that finds all aspects by the key of their record
@@ -75,11 +75,6 @@ pub struct Catalog {
 
 fn key(id: u64) -> String {
     format!("1_{id}")
-}
-
-/// A reference into another segment
-fn across(out: &mut Writer, id: u64, into: Into) -> &mut Writer {
-    out.u8(1).u64(id).raw(&[0, 1]).u32(into as u32)
 }
 
 /// Changes a list of references that starts at a place

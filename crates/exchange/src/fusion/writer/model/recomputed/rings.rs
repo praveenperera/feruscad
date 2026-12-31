@@ -8,6 +8,14 @@ fn assert_same(label: &str, model: &ParametricModel, name: &str, values: &[f64])
 }
 
 fn disc(sizes: Vec<(&str, Formula)>, then: Vec<PlannedFeature>) -> ParametricModel {
+    limited_disc(sizes, then, vec![])
+}
+
+fn limited_disc(
+    sizes: Vec<(&str, Formula)>,
+    then: Vec<PlannedFeature>,
+    limits: Vec<(Formula, Limit, Formula)>,
+) -> ParametricModel {
     let first = FirstFeature {
         name: key("stock"),
         work: FirstWork::Pad {
@@ -17,7 +25,7 @@ fn disc(sizes: Vec<(&str, Formula)>, then: Vec<PlannedFeature>) -> ParametricMod
             origin: StepOrigin::Authored,
         },
     };
-    part(first, then, sizes)
+    limited((first, then), sizes, limits)
 }
 
 fn ball(x: Formula, up: Formula) -> Operand {
@@ -65,7 +73,8 @@ fn balls_on_a_ring_follow_a_computed_count() {
     let first = Formula::degrees(20.);
     let steps = [first, even(of("many"))];
     let cut = ring(PatternOp::Cut(ball(of("aside"), up())), of("many"), steps);
-    let model = disc(sizes, vec![cut]);
+    let limits = vec![(of("gap"), Limit::Greater, mm(0.))];
+    let model = limited_disc(sizes, vec![cut], limits);
     assert_same("count", &model, "gap", &[12., 8., 10.]);
     assert_same("level", &model, "rise", &[1., -1.]);
     assert_same("thick", &model, "thick", &[3.]);
@@ -114,7 +123,12 @@ fn balls_join_over_part_of_a_turn_to_either_side() {
         let shift = [of("away"), mm(1.), of("away")];
         let moved = step("moved", Work::Move(PlannedTransform::Translate(shift)));
         let steps = vec![ring(op, of("many"), [start, of("by")]), moved];
-        let model = disc(sizes, steps);
+        let limits = vec![
+            (of("by"), Limit::LessOrEqual, Formula::degrees(50.)),
+            (of("by"), Limit::GreaterOrEqual, Formula::degrees(-50.)),
+            (of("many"), Limit::LessOrEqual, Formula::number(7.)),
+        ];
+        let model = limited_disc(sizes, steps, limits);
         assert_same(label, &model, "by", &[by, by / 2.]);
         assert_same(label, &model, "many", &[1., 7.]);
         assert_same(label, &model, "away", &[3., -3.]);

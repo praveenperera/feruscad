@@ -4,11 +4,12 @@
 //! Each function writes one kind of record in the form that cleared reference files have
 
 pub mod motion;
+pub mod side;
 
-use eyre::{OptionExt, Result, ensure};
+use eyre::{OptionExt, Result, bail, ensure};
 
 use super::super::bytes::{Reader, Writer};
-use super::super::item::{self, Beside, Clock};
+use super::super::item::{Beside, Clock};
 use super::super::segment::{Segment, Type};
 
 /// A place in cm as rows of a matrix, whose last row is always the same
@@ -26,7 +27,7 @@ pub const STILL: Pose = [
 pub const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
 
 /// The segment of a file that a reference leads into
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Into {
     /// The design
     Design = 0,
@@ -82,6 +83,8 @@ rows! {
     SIDE = "02E8AA49-08B8-439C-A8C7-221BE20143D8", "A2052F46-21B4-4AAA-9AF1-C371F0AB6CAB", 2, "Fusion";
     /// The frame of one side of a joint
     FRAME = "7B6C3C2D-4096-4E6D-B225-699E8C2D9355", "2CA5A1CD-C99B-4C9B-91AF-57989148E841", 14, "Fusion";
+    /// The frame of a side as people see it in the component
+    JOINT_ORIGIN = "5A17222C-CC0A-46A6-A9D6-08134C55BB44", "1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40", 3, "Component";
     /// The settings of such a frame
     FRAME_SETTINGS = "0F38E3C4-2E39-470B-A4FD-D3187224FB9F", "455A5D29-4748-424C-896E-65F49BEE1F85", 0, "Fusion";
 }
@@ -100,6 +103,36 @@ const ANCESTORS: &[Row] = &[
         "98542EB9-A4F2-4137-A808-DBB5B3CD6159",
         0,
         "EntityTracking",
+    ),
+    (
+        "834C9DEF-4C39-4587-A08D-A5BD1267B7B4",
+        "CB844AB6-240D-4fc9-9C9F-3679DC896D6F",
+        2,
+        "DataModel",
+    ),
+    (
+        "A7AEA631-985B-4DD1-8CE2-DE2C-14B54081",
+        "834C9DEF-4C39-4587-A08D-A5BD1267B7B4",
+        0,
+        "CommonData",
+    ),
+    (
+        "F405DA34-6952-47F3-9C43-ABE392459FFF",
+        "A7AEA631-985B-4DD1-8CE2-DE2C-14B54081",
+        2,
+        "Geometry",
+    ),
+    (
+        "8E9D588C-28EF-43C4-B9A6-AA5430A68D4B",
+        "F405DA34-6952-47F3-9C43-ABE392459FFF",
+        2,
+        "Geometry",
+    ),
+    (
+        "1E5F6CE7-7544-4DE1-8C7B-6BACF6DC8E40",
+        "8E9D588C-28EF-43C4-B9A6-AA5430A68D4B",
+        5,
+        "Geometry",
     ),
     (
         "1DD16F52-2005-43DE-937E-070C5CAB03E3",
@@ -247,7 +280,16 @@ pub fn put(segment: &mut Segment, id: u64, guid: &str, draft: Draft) -> Result<(
 
 /// A reference into another segment
 pub fn across(out: &mut Writer, id: u64, into: Into) -> &mut Writer {
-    out.u8(1).u64(id).raw(&[0, 1]).u32(into as u32).u8(0)
+    out.u8(1).u64(id).raw(&[0, 1]).u32(into as u32)
+}
+
+/// Reads what [`across`] writes
+pub fn read_across(r: &mut Reader, into: Into) -> Result<u64> {
+    ensure!(r.u8()? == 1, "a reference to another segment is null");
+    let id = r.u64()?;
+    ensure!(r.take(2)? == [0, 1], "{id} is in the same segment");
+    ensure!(r.u32()? == into as u32, "{id} is in another segment");
+    Ok(id)
 }
 
 /// A place, which a flag replaces when it is no motion
@@ -369,7 +411,9 @@ pub fn occurrence(of: &Occurrence) -> Result<Draft> {
         .u8(0)
         .u32(of.number);
     pose(out, &of.first).utf16(of.carrier)?.utf16(of.identity)?;
-    across(out, of.instance, Into::Act).reference(of.aggregate);
+    across(out, of.instance, Into::Act)
+        .u8(0)
+        .reference(of.aggregate);
     pose(out, &of.now).zeros(9).reference(of.space);
     Ok(draft)
 }
@@ -565,7 +609,7 @@ pub fn poses(
         out.reference(id);
     }
     out.u32(0);
-    path(out, number, links)?;
+    Way { number, links }.write(out)?;
     out.u32(match after.len() {
         0 => NO_STATE,
         count => u32::try_from(count - 1)?,
@@ -578,101 +622,94 @@ pub fn poses(
     Ok(draft)
 }
 
-/// The way to an occurrence by its number in the table of components, or to the design
-fn path(out: &mut Writer, number: Option<u32>, [catalog, aggregate]: [u64; 2]) -> Result<()> {
-    out.u8(3).count(number.iter().len())?;
-    if let Some(number) = number {
-        out.u32(number);
-    }
-    across(out, catalog, Into::Act).reference(aggregate);
-    Ok(())
+/// A table of places as its record states it
+#[derive(Clone, Debug, PartialEq)]
+pub struct Poses {
+    /// What computes a place
+    pub uses: Vec<u64>,
+    /// The occurrence, or the design
+    pub way: Way,
+    /// The steps that moved it, with the place after each
+    pub after: Vec<(u64, Pose)>,
 }
 
-/// The records and values of one side of a joint
-#[derive(Clone, Copy, Debug)]
-pub struct Side {
-    /// The scope of the side
-    pub scope: u64,
-    /// Its frame
-    pub frame: u64,
-    /// The settings of the frame
-    pub settings: u64,
-    /// The point that the frame stands on
-    pub point: u64,
-    /// The input that names this point
-    pub place: u64,
-}
-
-/// One side of a joint. The side of the design names its joint
-pub fn side(
-    around: &Around,
-    of: Side,
-    (identity, number): (&str, u32),
-    made: u64,
-    joint: Option<u64>,
-    beside: Beside,
-) -> Result<Draft> {
-    let mut draft = Draft::blank(12);
-    draft
-        .values
-        .reference(of.frame)
-        .utf16(identity)?
-        .zeros(3)
-        .u32(3)
-        .reference(of.frame)
-        .reference(of.point)
-        .reference(of.place)
-        .u32(NO_STATE)
-        .utf16("JointOrigin")?
-        .u32(number)
-        .zeros(QUIET)
-        .reference(made)
-        .u8(0)
-        .u32(NO_STATE);
-    let out = draft.cost(around, beside);
-    match joint {
-        Some(id) => out.reference(id),
-        None => out.null(),
+/// Reads what [`poses`] writes
+pub fn read_poses(body: &[u8]) -> Result<Poses> {
+    let mut r = Reader::at(body, 14);
+    let uses = (0..r.count(11)?).map(|_| r.reference()?.ok_or_eyre("a use has no record"));
+    let uses = uses.collect::<Result<_>>()?;
+    ensure!(r.u32()? == 0, "a table of places has another form");
+    let way = Way::read(&mut r)?;
+    let current = r.u32()?;
+    let after = (0..r.count(14)?).map(|_| {
+        ensure!(r.take(2)? == [1, 0], "a place has another form");
+        let step = r.reference()?.ok_or_eyre("a place has no step")?;
+        Ok((step, read_pose(&mut r)?))
+    });
+    let after: Vec<_> = after.collect::<Result<_>>()?;
+    let last = match after.len() {
+        0 => NO_STATE,
+        count => u32::try_from(count - 1)?,
     };
-    out.u8(0);
-    Ok(draft.owned_by(around.owned))
+    ensure!(current == last, "a table does not stand at its last place");
+    ensure!(r.left() == 0, "a table of places goes on after its places");
+    Ok(Poses { uses, way, after })
 }
 
-/// The frame of one side of a joint, in the version that the frames of sketches have
-pub fn frame(around: &Around, of: Side, at: &Pose, wrapper: u64, beside: Beside) -> Draft {
-    let mut draft = Draft::blank(44);
-    let out = &mut draft.values;
-    out.u8(1).reference(of.settings).zeros(8);
-    pose(out, at)
-        .zeros(35)
-        .u32(20)
-        .zeros(5)
-        .u32(1)
-        .reference(of.point)
-        .zeros(2)
-        .u32(1)
-        .reference(wrapper)
-        .u32(0)
-        .u32(4)
-        .zeros(10);
-    draft.within(of.scope, around, beside)
+/// The way to an occurrence, or to the design
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Way {
+    /// The number of the occurrence in the table of components
+    pub number: Option<u32>,
+    /// The root in the table of components and in the design
+    pub links: [u64; 2],
 }
 
-/// The settings of a frame that nobody changed
-pub fn frame_settings(frame: u64) -> Draft {
-    let mut draft = Draft::blank(15);
-    draft.inner = Some(draft.values.0.len());
-    draft.values.zeros(8).reference(frame);
-    draft
+impl Way {
+    fn write(&self, out: &mut Writer) -> Result<()> {
+        out.u8(3).count(self.number.iter().len())?;
+        if let Some(number) = self.number {
+            out.u32(number);
+        }
+        let [catalog, aggregate] = self.links;
+        across(out, catalog, Into::Act).reference(aggregate);
+        Ok(())
+    }
+
+    fn read(r: &mut Reader) -> Result<Self> {
+        ensure!(r.u8()? == 3, "the way to an occurrence has another form");
+        let number = match r.u32()? {
+            0 => None,
+            1 => Some(r.u32()?),
+            count => bail!("the way to an occurrence has {count} steps"),
+        };
+        let catalog = read_across(r, Into::Act)?;
+        let aggregate = r.reference()?;
+        let aggregate = aggregate.ok_or_eyre("the way to an occurrence starts nowhere")?;
+        Ok(Self {
+            number,
+            links: [catalog, aggregate],
+        })
+    }
 }
 
-/// Where a point of a component was when it was picked
-pub fn point_track(pointer: u64) -> item::Draft {
-    let mut draft = item::Draft::default();
-    draft.values.zeros(10 + 3 * 8);
-    // no motion follows
-    draft.values.u8(1).reference(pointer);
-    draft
+/// The owners of the sizes of a joint
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sizes {
+    /// The angles around x and y. Joints of older files have none
+    pub tilts: Option<[u64; 2]>,
+    /// The angle around z
+    pub angle: u64,
+    /// The offsets along x, y and z
+    pub shift: [u64; 3],
+}
+
+impl Sizes {
+    /// All owners as a joint lists them
+    pub fn in_order(&self) -> Vec<u64> {
+        let tilts = self.tilts.into_iter().flatten();
+        tilts.chain([self.angle]).chain(self.shift).collect()
+    }
 }
 
 /// The values of a joint and the records that it names
@@ -684,8 +721,8 @@ pub struct Joint<'a> {
     pub frames: [Pose; 2],
     /// The identities of the sides and of the joint
     pub identities: [&'a str; 3],
-    /// The owners of its angle and its offsets along x, y and z
-    pub sizes: [u64; 4],
+    /// The owners of its sizes
+    pub sizes: Sizes,
     /// The operands of the sides
     pub operands: [u64; 2],
     /// The relation that it keeps
@@ -706,18 +743,23 @@ pub fn joint(around: &Around, of: &Joint, beside: Beside) -> Result<Draft> {
         out.reference(*side).zeros(6);
         pose(out, frame).utf16(identity)?;
     }
-    let [angle, x, y, z] = of.sizes;
-    out.u32(0).reference(angle).zeros(2);
+    let [x, y, z] = of.sizes.shift;
+    out.u32(0).reference(of.sizes.angle);
+    match of.sizes.tilts {
+        Some([around_x, around_y]) => out.reference(around_x).reference(around_y),
+        None => out.null().null(),
+    };
     out.reference(z).reference(x).reference(y).zeros(2);
     out.u32(0).count(of.operands.len())?;
     for id in of.operands {
         out.reference(id);
     }
+    let sizes = of.sizes.in_order();
     out.reference(of.relation)
         .utf16(of.identities[2])?
         .zeros(3)
-        .count(of.sizes.len())?;
-    for id in of.sizes {
+        .count(sizes.len())?;
+    for id in sizes {
         out.reference(id);
     }
     out.u32(NO_STATE)
@@ -730,3 +772,57 @@ pub fn joint(around: &Around, of: &Joint, beside: Beside) -> Result<Draft> {
     draft.cost(around, beside).zeros(2);
     Ok(draft.owned_by(around.owned))
 }
+
+/// A joint as its record states it
+#[derive(Clone, Debug)]
+pub struct JointRead {
+    /// The scopes of its sides
+    pub sides: [u64; 2],
+    /// The frames of the sides, each in the space of its component
+    pub frames: [Pose; 2],
+    /// The owners of its sizes
+    pub sizes: Sizes,
+    /// The relation that it keeps
+    pub relation: u64,
+}
+
+/// Reads what [`joint`] writes, up to the relation
+pub fn read_joint(body: &[u8]) -> Result<JointRead> {
+    let mut r = Reader::at(body, 22);
+    let mut side = || {
+        let scope = r.reference()?.ok_or_eyre("a joint has no side")?;
+        ensure!(r.take(6)? == [0; 6], "a side of a joint is turned over");
+        let frame = read_pose(&mut r)?;
+        r.utf16()?;
+        Ok::<_, eyre::Report>((scope, frame))
+    };
+    let (first, second) = (side()?, side()?);
+    let size = |r: &mut Reader| r.reference()?.ok_or_eyre("a joint has no size");
+    // the angle around z comes first, and the offset along z before the other two
+    r.u32()?;
+    let angle = size(&mut r)?;
+    let tilts = match [r.reference()?, r.reference()?] {
+        [Some(x), Some(y)] => Some([x, y]),
+        [None, None] => None,
+        _ => bail!("a joint only has one of its angles around x and y"),
+    };
+    let [z, x, y] = [size(&mut r)?, size(&mut r)?, size(&mut r)?];
+    r.take(2 + 4)?;
+    for _ in 0..r.count(1)? {
+        r.reference()?;
+    }
+    let relation = r.reference()?.ok_or_eyre("a joint keeps no relation")?;
+    Ok(JointRead {
+        sides: [first.0, second.0],
+        frames: [first.1, second.1],
+        sizes: Sizes {
+            tilts,
+            angle,
+            shift: [x, y, z],
+        },
+        relation,
+    })
+}
+
+#[cfg(test)]
+mod tests;

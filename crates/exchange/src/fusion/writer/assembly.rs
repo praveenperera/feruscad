@@ -18,16 +18,15 @@ use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::{HistoryMode, Key, ParametricModel, PlannedPart, Rebuilt};
 use feruscad_kernel::{Affine, Placement, Solid, v3};
 
-use super::formula::Kind;
-use super::model::assembly::{Shared, joined, parameters, place};
-use super::recipe::Recipe;
+use super::model::assembly::{Shared, parameters, place};
+use super::recipe::{Recipe, SizeId};
 use super::structure::assembly::stored::Stored;
 use super::structure::assembly::{self as structure, Held, Made, Pose, Stand, With, assemble};
 use super::structure::package::Package;
 use super::structure::segment::Segment;
 use super::{
-    Error, FusionEditability, FusionExport, RefusedPart, encoding, evidence, renamed_parameter,
-    write, write_part,
+    Error, FusionEditability, FusionExport, RefusedPart, encoding, evidence, readback,
+    renamed_parameter, write, write_part,
 };
 use crate::parametric::AssemblyRelationships;
 use crate::{Origin, Outcome, Transfer};
@@ -221,7 +220,7 @@ pub fn write_fusion_assembly(
     let mut standing = standing(rebuilt, &uses, &follows, &mut shared, &mut refusals)?;
     refusals.check()?;
     if parts.written.is_empty() {
-        return Err(Error::Encoding("the model has no part".into()));
+        return Err(Error::InvalidInput("the model has no part".into()));
     }
 
     let mut levels = Vec::with_capacity(parts.written.len());
@@ -548,11 +547,8 @@ fn joined_file(
 
 /// The joint in the units of the file
 fn held(shared: &Recipe, hold: &Hold) -> Result<Held> {
-    let (joint, kind) = hold.joint().ok_or_eyre("nothing holds an occurrence")?;
-    let [x, y, z] = joint
-        .shift
-        .each_ref()
-        .map(|own| write::stated(shared, own, Kind::Length));
+    let joint = hold.joint().ok_or_eyre("nothing holds an occurrence")?;
+    let now = joint.now()?;
     Ok(Held {
         with: match hold {
             Hold::Mated(mated) => With::Occurrence {
@@ -561,17 +557,10 @@ fn held(shared: &Recipe, hold: &Hold) -> Result<Held> {
             },
             Hold::Grounded | Hold::Put | Hold::Driven(_) => With::Design,
         },
-        kind,
-        frames: [joint.seat, joint.base].map(pose_of),
-        rest: pose_of(rest([joint.seat, joint.base], joint.now()?)),
-        sizes: [write::stated(shared, &joint.angle, Kind::Angle), x, y, z],
+        joint: joint.try_map(|slot, own| Ok(write::stated(shared, own, slot.role.kind())))?,
+        frames: now.frames.map(pose_of),
+        rests: now.rests().map(pose_of),
     })
-}
-
-/// Where the first side of a joint meets the second frame, in its own space, when it stands at a
-/// place in the space of the second side
-fn rest([_, base]: [Placement; 2], first: Placement) -> Placement {
-    base.then(first.inverse())
 }
 
 /// A place in the form of the file, which counts in cm
@@ -634,7 +623,7 @@ impl FusionAssembly {
     /// Verify an archive like the one that was written: its components, occurrences, places, bodies,
     /// sizes and what computes them
     pub fn check(&self, bytes: &[u8]) -> Result<(), Error> {
-        check::archive(self, bytes).map_err(|error| Error::Readback(format!("{error:#}")))
+        check::archive(self, bytes).map_err(readback)
     }
 
     /// Compute the assembly again after an edit of one parameter of the model, in mm, degrees or
@@ -643,13 +632,14 @@ impl FusionAssembly {
     /// This follows the equations and joints that the archive has and builds each component again
     /// from its steps, as Fusion is expected to do after the same edit. It is no run of Fusion
     pub fn edited(&self, parameter: &str, value: f64) -> Result<Vec<FusionOccurrence>, Error> {
-        self.replay(parameter, value)
-            .map_err(|error| Error::Readback(format!("{error:#}")))
+        let id = self
+            .shared
+            .parameter(parameter)
+            .ok_or_else(|| Error::InvalidInput(format!("the file has no parameter {parameter}")))?;
+        self.replay(id, value).map_err(readback)
     }
 
-    fn replay(&self, parameter: &str, value: f64) -> Result<Vec<FusionOccurrence>> {
-        let id = self.shared.parameter(parameter);
-        let id = id.ok_or_eyre(format!("the file has no parameter {parameter}"))?;
+    fn replay(&self, id: SizeId, value: f64) -> Result<Vec<FusionOccurrence>> {
         let name = self.shared.named(id).name();
         let package = Package::read(&self.export.bytes)?;
         let stored = Stored::read(&Segment::of(&package, "Design")?.1)?;

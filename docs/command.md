@@ -793,9 +793,9 @@ feruscad export models/starter.fcad --cad-part base --ipt base.ipt --cad-history
 feruscad export models/ladder/marble-track.fcad --cad-part pin --fcstd pin.FCStd --cad-history strict
 ```
 
-FreeCAD gets the full design by default. Use `--cad-part PART` to write only that part in its own
-coordinates to all requested CAD files. For a design with several parts, Inventor, SOLIDWORKS and
-Fusion require this selection. If a selection is missing or unknown, the command lists the available
+FreeCAD and Fusion get the full design by default. Use `--cad-part PART` to write only that part in its
+own coordinates to all requested CAD files. For a design with several parts, Inventor and SOLIDWORKS
+require this selection. If a selection is missing or unknown, the command lists the available
 parts and stops. The print files still include the full design. Use `--cad-part` and `--cad-history`
 with at least one of the four CAD options.
 

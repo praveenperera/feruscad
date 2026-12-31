@@ -5,6 +5,7 @@ mod gears;
 mod outlines;
 mod rings;
 mod rounds;
+mod signs;
 mod threads;
 
 use super::super::build::states;
@@ -12,10 +13,10 @@ use super::super::formula::{Formula as Equation, Kind};
 use super::super::recipe::{Recipe, Stated, Step};
 use super::{Translated, translate, with_through_drills};
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts,
-    Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead, PlannedFeature,
-    PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch,
-    PlannedTransform, StepOrigin, Support, Work,
+    Boolean, CardinalAxis, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
+    ModelParts, Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead,
+    PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement,
+    PlannedRule, PlannedSketch, PlannedTransform, Purpose, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Solid, Tolerance, v2};
 
@@ -162,14 +163,15 @@ fn grown(
 fn written(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
     let (cuts, built) = rebuilt.extrusions(&key("part")).unwrap();
-    let plan = with_through_drills(&cuts, model.parts()[0].single_body().unwrap());
-    let Translated { recipe, .. } = translate(model, &plan, &built, 0).unwrap();
+    let source = model.parts()[0].single_body().unwrap();
+    let plan = with_through_drills(&cuts, source);
+    let Translated { recipe, .. } = translate(model, source, &plan, &built, 0).unwrap();
     recipe
 }
 
 /// The recipe with another value for one size, and all others computed again
 fn changed(recipe: &Recipe, name: &str, value: f64) -> Recipe {
-    let mut now = Recipe::default();
+    let mut now = Recipe::replay();
     let mut is_known = false;
     for (id, size) in recipe.sizes() {
         let formula = if size.name() == name {
@@ -519,12 +521,31 @@ fn part(
     then: Vec<PlannedFeature>,
     sizes: Vec<(&str, Formula)>,
 ) -> ParametricModel {
+    limited((first, then), sizes, vec![])
+}
+
+/// A part whose source refuses sizes that break one of some comparisons
+fn limited(
+    (first, then): (FirstFeature, Vec<PlannedFeature>),
+    sizes: Vec<(&str, Formula)>,
+    limits: Vec<(Formula, Limit, Formula)>,
+) -> ParametricModel {
+    let requirements = limits
+        .into_iter()
+        .enumerate()
+        .map(|(i, (left, limit, right))| PlannedRequirement {
+            name: key(&format!("limit_{i}")),
+            purpose: Purpose::Functional,
+            reason: "the range of an input".into(),
+            check: Check::Formula { left, limit, right },
+        });
     let sizes = sizes.into_iter().map(|(name, own)| (key(name), own));
     ParametricModel::new(
         key("design"),
         ModelParts {
             parameters: Parameters::new(sizes.collect()).unwrap(),
             parts: vec![PlannedPart::single(key("part"), first, then)],
+            requirements: requirements.collect(),
             ..Default::default()
         },
     )

@@ -9,6 +9,7 @@ use eyre::{Result, bail, ensure};
 
 use super::held::Block;
 use super::kernel::Head;
+use super::plane;
 use super::segment::{HEADER, Record, Segment};
 
 /// The program that kernel streams name as their writer
@@ -215,12 +216,21 @@ pub fn fields(layout: &str) -> Result<Vec<Field>> {
             form(25, Text("crv_tag_id_idx")),
             form(43, Text("IntrinsicMetaTypeuint64")),
             form(70, Running),
+            form(78, Count),
             // 0 in 84 of 91 sets without sketches, so something else is counted here
             form(82, Count),
             odd(86, Byte(1)),
             odd(87, Byte(1)),
+            form(100, Same(78)),
         ]),
-        "record_11" => of(&[odd(41, Byte(1)), odd(42, Byte(1))]),
+        "record_11" => of(&[
+            form(21, Count),
+            // 0 in all lists without planes
+            form(29, Count),
+            odd(41, Byte(1)),
+            odd(42, Byte(1)),
+            form(55, Same(21)),
+        ]),
         "flagged_aggregate_link_42" => of(&[odd(25, Byte(1))]),
         "flagged_aggregate_link_46" => of(&[odd(29, Byte(1))]),
         "record_34" => of(&[odd(40, Byte(1)), odd(41, Byte(1)), odd(42, Single(1.0))]),
@@ -367,33 +377,46 @@ pub fn bytes(block: &Block) -> Result<Vec<(usize, Option<u8>)>> {
 /// every name, length and mark in its place. A record with more or fewer entries has another form,
 /// and its values stand elsewhere
 pub fn has_form(block: &Block, record: &Record) -> Result<bool> {
-    let is_whole = !block.types.is_empty() && !block.layout.ends_with("_prefix");
-    if is_whole && record.body.len() + HEADER != block.size {
+    let (size, least) = (record.body.len() + HEADER, block.place(record, block.size));
+    let is_whole = !block.layout.ends_with("_prefix");
+    if size < least || is_whole && size != least {
         return Ok(false);
     }
     let fields = fields(block.layout)?;
-    let form = fields.iter().filter(|field| field.why == Why::Form);
-    Ok(form.into_iter().all(|field| {
-        let found = record.body.get(block.place(record, field.at) - HEADER..);
-        field
-            .value
-            .bytes()
-            .is_none_or(|bytes| found.is_some_and(|f| f.starts_with(&bytes)))
+    let mut form = fields.iter().filter(|field| field.why == Why::Form);
+    let found = |at: usize, size: usize| {
+        let start = block.place(record, at) - HEADER;
+        record.body.get(start..start.checked_add(size)?)
+    };
+    Ok(form.all(|field| {
+        let size = field.value.size();
+        let own = found(field.at, size);
+        let wanted = field.value.bytes();
+        let other = field.value.source().and_then(|at| found(at, size));
+        own.is_some()
+            && wanted.is_none_or(|bytes| own == Some(&bytes))
+            && (field.value.source().is_none() || own == other)
     }))
 }
 
 /// Writes all fixed bytes of the records of a segment from the table, and says how many there are
 pub fn rewrite(segment: &mut Segment, folder: &str) -> Result<usize> {
     let mut written = 0;
+    plane::check_steps(segment)?;
     for block in Block::all()?.iter().filter(|b| b.segment == folder) {
         let bytes = bytes(block)?;
         let copies = copies(block)?;
         let replaced = replaced(block)?;
         let ids: Vec<_> = block.records(segment).iter().map(|r| r.id).collect();
         for id in ids {
-            if !has_form(block, segment.get(id)?)? {
-                continue;
-            }
+            let record = segment.get(id)?;
+            ensure!(
+                has_form(block, record)?,
+                "record {id} of type {} has {} bytes and another form than {}",
+                segment.type_of(record).guid,
+                record.body.len() + HEADER,
+                block.layout
+            );
             let record = segment.get_mut(id)?;
             for &(at, value) in &bytes {
                 let place = block.place(record, at) - HEADER;
@@ -415,13 +438,46 @@ pub fn rewrite(segment: &mut Segment, folder: &str) -> Result<usize> {
     Ok(written)
 }
 
-/// Names this program as the writer of a kernel stream while preserving the ASM kernel version
-/// string (`texts[1]`) expected by Fusion's ASM restore path
-pub fn sign(head: &mut Head) {
-    head.texts[0] = format!("{} {}", PROGRAM[0], PROGRAM[1]);
-    if !head.texts[1].starts_with("ASM ") {
-        head.texts[1] = "ASM 231.6.3.65535 OSX".to_owned();
+/// The version of the kernel that a stream was saved for, such as `ASM 231.6.3.65535 OSX`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KernelVersion {
+    major: u32,
+    minor: u32,
+}
+
+impl KernelVersion {
+    /// Reads the text of a stream. Fusion takes the version from it before it reads the records
+    fn parse(text: &str) -> Option<Self> {
+        let (version, system) = text.strip_prefix("ASM ")?.split_once(' ')?;
+        let mut numbers = version.split('.').map(str::parse::<u32>);
+        let [major, minor] = [numbers.next()?.ok()?, numbers.next()?.ok()?];
+        let rest = [numbers.next()?, numbers.next()?];
+        let is_whole = rest.iter().all(Result::is_ok) && numbers.next().is_none();
+        (is_whole && !system.is_empty()).then_some(Self { major, minor })
     }
+
+    /// Whether a stream of a save format is of this version, where 23100 is 231.0
+    fn saves_as(self, format: u32) -> bool {
+        self.major == format / 100
+    }
+}
+
+/// Names this program as the writer of a kernel stream, and leaves the version of the kernel, which
+/// has to fit the save format
+pub fn sign(head: &mut Head) -> Result<()> {
+    let text = &head.texts[1];
+    let Some(version) = KernelVersion::parse(text) else {
+        bail!("{text:?} names no version of the kernel");
+    };
+    ensure!(
+        version.saves_as(head.version),
+        "a stream of {}.{} has the save format {}",
+        version.major,
+        version.minor,
+        head.version
+    );
+    head.texts[0] = format!("{} {}", PROGRAM[0], PROGRAM[1]);
+    Ok(())
 }
 
 #[cfg(test)]

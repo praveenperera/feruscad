@@ -383,7 +383,8 @@ fn pinned(
         ("level", mm(4.)),
         ("angle", Formula::degrees(0.)),
     ];
-    part(slab([mm(0.), mm(0.)], mm(0.)), steps, sizes)
+    let limits = vec![(of("start"), Limit::Less, of("end"))];
+    limited((slab([mm(0.), mm(0.)], mm(0.)), steps), sizes, limits)
 }
 
 #[test]

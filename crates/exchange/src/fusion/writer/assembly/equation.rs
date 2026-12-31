@@ -23,7 +23,7 @@ impl Sizes {
     /// Computes all sizes, with another value in mm, degrees or ones for some of them
     pub fn read(all: &[Parameter], edits: &BTreeMap<String, f64>) -> Result<Self> {
         let mut sizes = Self {
-            recipe: Recipe::default(),
+            recipe: Recipe::replay(),
             ids: BTreeMap::new(),
             equations: BTreeMap::new(),
         };
@@ -268,7 +268,7 @@ mod tests {
 
     /// Reads a formula of `wide` = 7 mm and `many` = 3 and gives its value
     fn value(text: &str) -> Result<f64> {
-        let mut recipe = Recipe::default();
+        let mut recipe = Recipe::replay();
         let wide = recipe.add_size("wide", Formula::amount(7.0, Kind::Length)?)?;
         let many = recipe.add_size("many", Formula::amount(3.0, Kind::Number)?)?;
         let ids = BTreeMap::from([("wide".to_owned(), wide), ("many".to_owned(), many)]);

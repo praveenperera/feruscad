@@ -11,11 +11,13 @@ use feruscad_kernel::{
 };
 
 use super::super::formula::{Formula as Expr, Kind, Sign};
+use super::super::joint::{Joint, Sides, Stands, fitted};
 use super::super::recipe::{Recipe, Stated};
-use super::Translation;
 use super::grow::{Drawn, Motion};
 use super::outline::{loops, plain};
 use super::place::{Laid, is_same_turn, turn_of};
+use super::{Translation, contract};
+use crate::parametric::JointKind;
 
 pub(in super::super) use super::place::{
     Driven, Frame, LEANS, Shift, Spin, Way, along, plus, turned,
@@ -26,43 +28,14 @@ pub(in super::super) use super::place::{
 pub(in super::super) enum Place {
     /// No size moves it
     Fixed(Placement),
-    /// Sizes move it
-    Driven(Box<Joint>),
+    /// Sizes move it. The part is the first side and the assembly the second one
+    Driven(Box<Joint<Stated>>),
 }
 
-/// A frame of the assembly that a frame of the part follows at three lengths and an angle
-#[derive(Clone, Debug)]
-pub(in super::super) struct Joint {
-    /// The frame of the assembly, which no size changes
-    pub base: Placement,
-    /// The frame of the part, which has the axis of the turn as its z
-    pub seat: Placement,
-    /// How far the part turns around z of the base
-    pub angle: Stated,
-    /// How far the part goes along the axes of the base
-    pub shift: [Stated; 3],
-}
-
-/// Where a part is whose frame `seat` follows the frame `base` at an angle in degrees and three
-/// lengths in mm
-pub(in super::super) fn joined(
-    [seat, base]: [Placement; 2],
-    degrees: f64,
-    [x, y, z]: [f64; 3],
-) -> Result<Placement> {
-    let own = Affine::turn_z(degrees).then(Affine::shift(v3(x, y, z)));
-    Ok(seat.inverse().then(Placement::new(own)?).then(base))
-}
-
-impl Joint {
-    /// Where the part is for an angle in degrees and three lengths in mm
-    pub fn at(&self, degrees: f64, shift: [f64; 3]) -> Result<Placement> {
-        joined([self.seat, self.base], degrees, shift)
-    }
-
-    /// Where the part is now
-    pub fn now(&self) -> Result<Placement> {
-        self.at(self.angle.value(), self.shift.each_ref().map(Stated::value))
+impl Joint<Stated> {
+    /// Where its sides are now
+    pub fn now(&self) -> Result<Stands> {
+        self.try_map(|_, own| Ok(own.value()))?.stands()
     }
 }
 
@@ -71,7 +44,7 @@ impl Place {
     pub fn now(&self) -> Result<Placement> {
         match self {
             Self::Fixed(place) => Ok(*place),
-            Self::Driven(joint) => joint.now(),
+            Self::Driven(joint) => Ok(joint.now()?.first),
         }
     }
 }
@@ -89,7 +62,7 @@ pub(in super::super) struct Shared {
 
 /// All parameters of a model that the file can compute
 pub(in super::super) fn parameters(model: &ParametricModel) -> Result<Shared> {
-    let mut work = Translation::new(model)?;
+    let mut work = Translation::new(model, contract::required(model))?;
     let mut omitted = Vec::new();
     for (name, _) in model.parameters().formulas() {
         let own = feruscad_files::parametric::Formula::of(name);
@@ -103,15 +76,14 @@ pub(in super::super) fn parameters(model: &ParametricModel) -> Result<Shared> {
     })
 }
 
-/// The size of an angle and of three lengths of a joint. It adds the sizes that they need to the
-/// recipe
-pub(in super::super) fn stated(
+/// The joint of two frames as a file can state it. It adds the sizes that it needs to the recipe
+pub(in super::super) fn jointed(
     model: &ParametricModel,
     recipe: &mut Recipe,
     name: &Key,
-    (angle, shift): (Expr, Way),
-) -> Result<(Stated, [Stated; 3])> {
-    within(model, recipe, |work| work.joint_sizes(name, angle, shift))
+    sides: &Sides,
+) -> Result<Joint<Stated>> {
+    within(model, recipe, |work| work.jointed(name, sides))
 }
 
 /// A length of the source as a formula
@@ -138,7 +110,7 @@ fn within<'a, T>(
     recipe: &mut Recipe,
     by: impl FnOnce(&mut Translation<'a>) -> Result<T>,
 ) -> Result<T> {
-    let mut work = Translation::new(model)?;
+    let mut work = Translation::new(model, contract::required(model))?;
     work.recipe = recipe.clone();
     let made = by(&mut work)?;
     *recipe = work.recipe;
@@ -214,29 +186,23 @@ impl<'a> Translation<'a> {
         };
         let angle = turned_ahead(angle, ahead)?;
         let shift = turned(&shift, base.inverse())?;
-        let (angle, shift) = self.joint_sizes(name, angle, shift)?;
-        Ok(Place::Driven(Box::new(Joint {
-            base,
-            seat,
+        let sides = Sides {
+            kind: JointKind::Rigid,
+            frames: [seat, base],
             angle,
             shift,
-        })))
+        };
+        let joint = self
+            .jointed(name, &sides)
+            .wrap_err_with(|| format!("the place of {name}"))?;
+        Ok(Place::Driven(Box::new(joint)))
     }
 
-    fn joint_sizes(
-        &mut self,
-        name: &Key,
-        angle: Expr,
-        [x, y, z]: Way,
-    ) -> Result<(Stated, [Stated; 3])> {
-        let mut length = |own: Shift, axis: &str| {
-            let own = own.formula().cloned();
-            let own = own.map_or_else(|| Expr::amount(0.0, Kind::Length), Ok)?;
-            self.stated(own, Kind::Length, &format!("{name}_{axis}"))
-        };
-        let shift = [length(x, "x")?, length(y, "y")?, length(z, "z")?];
-        let angle = self.stated(angle, Kind::Angle, &format!("{name}_angle"))?;
-        Ok((angle, shift))
+    fn jointed(&mut self, name: &Key, sides: &Sides) -> Result<Joint<Stated>> {
+        fitted(sides, &self.recipe)?.try_map(|slot, own| {
+            let part = format!("{name}_{}", slot.word());
+            self.stated(own.clone(), slot.role.kind(), &part)
+        })
     }
 }
 

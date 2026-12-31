@@ -10,7 +10,7 @@ use super::equation::amount;
 
 /// The recipe with another value for one size, and all others computed again
 pub(super) fn changed(recipe: &Recipe, name: &str, value: f64) -> Result<Recipe> {
-    let mut now = Recipe::default();
+    let mut now = Recipe::replay();
     for (id, size) in recipe.sizes() {
         let formula = if size.name() == name {
             amount(value, size.kind())?

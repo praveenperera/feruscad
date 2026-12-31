@@ -278,13 +278,17 @@ fn arcs_along_one_circle_make_one_wall() {
 fn paths_follow_their_places() {
     for (label, on) in planes() {
         for is_clockwise in [false, true] {
-            let model = part(
-                pad(
-                    on.clone(),
-                    around(&[], wavy(is_clockwise), vec![]),
-                    of("thick"),
-                ),
-                vec![],
+            let wave = pad(
+                on.clone(),
+                around(&[], wavy(is_clockwise), vec![]),
+                of("thick"),
+            );
+            let limits = vec![
+                (of("dent"), Limit::Greater, mm(0.)),
+                (of("high"), Limit::Greater, mm(0.)),
+            ];
+            let model = limited(
+                (wave, vec![]),
                 vec![
                     ("away", mm(0.)),
                     ("far", mm(20.)),
@@ -292,6 +296,7 @@ fn paths_follow_their_places() {
                     ("dent", mm(3.)),
                     ("thick", mm(4.)),
                 ],
+                limits,
             );
             let label = format!("{label}, clockwise: {is_clockwise}");
             assert_same(&label, &model, "away", &[0., 7., -7.]);
@@ -310,10 +315,13 @@ fn a_path_closes_itself_with_a_line() {
         segments: vec![arc([mm(0.), of("high")], mm(8.), mm(0.))],
         closed: true,
     });
-    let model = part(
-        pad(PlannedPlane::xy(), around(&[], half_disc, vec![]), mm(4.)),
-        vec![spun(CardinalAxis::PosZ, of("angle"))],
+    let model = limited(
+        (
+            pad(PlannedPlane::xy(), around(&[], half_disc, vec![]), mm(4.)),
+            vec![spun(CardinalAxis::PosZ, of("angle"))],
+        ),
         vec![("high", mm(5.)), ("angle", Formula::degrees(0.))],
+        vec![(of("high"), Limit::Greater, mm(0.))],
     );
     assert_same("segment", &model, "high", &[5., 8., 12.]);
     assert_same("segment", &model, "angle", &[25., -140.]);
@@ -327,10 +335,10 @@ fn slots_follow_their_ends() {
             to: [mm(14.), of("lift")],
             width: of("wide"),
         });
-        let model = part(
-            pad(on, around(&[], slot, vec![]), mm(4.)),
-            vec![],
+        let model = limited(
+            (pad(on, around(&[], slot, vec![]), mm(4.)), vec![]),
             vec![("left", mm(0.)), ("lift", mm(0.)), ("wide", mm(6.))],
+            vec![(of("left"), Limit::Less, mm(14.))],
         );
         assert_same(label, &model, "left", &[0., -5., 5.]);
         assert_same(label, &model, "lift", &[8., -8.]);

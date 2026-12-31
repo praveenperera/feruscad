@@ -2,14 +2,16 @@
 
 use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::{
-    FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters, ParametricModel,
-    PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch,
-    PlannedTransform, StepOrigin,
+    CardinalAxis, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
+    ParametricModel, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule,
+    PlannedSketch, PlannedTransform, StepOrigin,
 };
-use feruscad_kernel::v2;
+use feruscad_kernel::{trig, v2, v3};
 
+use super::super::joint::{Along, Frame};
+use super::super::structure::assembly::layout::{Design, New, set};
+use super::super::structure::assembly::records::{FRAME, JOINT_ORIGIN, SIDE};
 use super::super::structure::assembly::stored::{JOINT, Stored, timeline_record};
-use super::super::structure::bytes::Writer;
 use super::super::structure::package::Package;
 use super::super::structure::parameter::{self, Parameter};
 use super::super::structure::segment::Segment;
@@ -20,8 +22,25 @@ fn key(name: &str) -> Key {
     name.parse().unwrap()
 }
 
-/// A disc on the ground and another one that floats above it and is turned
+/// A disc on the ground and another one that floats above it
 fn discs() -> Result<FusionAssembly> {
+    stacked(vec![up()])
+}
+
+/// The same discs, but the upper one leans around x of the design
+fn leaning_discs() -> Result<FusionAssembly> {
+    let lean = PlannedTransform::RotateAxis {
+        axis: CardinalAxis::PosX,
+        angle: Formula::of(&key("lean")),
+    };
+    stacked(vec![lean, up()])
+}
+
+fn up() -> PlannedTransform {
+    PlannedTransform::Translate([Formula::mm(0.0), Formula::mm(0.0), Formula::of(&key("gap"))])
+}
+
+fn stacked(motions: Vec<PlannedTransform>) -> Result<FusionAssembly> {
     let disc = |name: &str, place| {
         let sketch = PlannedSketch::new(
             vec![PlannedPoint {
@@ -52,15 +71,17 @@ fn discs() -> Result<FusionAssembly> {
         own.place = place;
         Ok::<_, eyre::Report>(own)
     };
-    let up =
-        PlannedTransform::Translate([Formula::mm(0.0), Formula::mm(0.0), Formula::of(&key("gap"))]);
     let sizes = vec![
         (key("wide"), Formula::mm(30.0)),
         (key("gap"), Formula::mm(17.0)),
+        (key("lean"), Formula::degrees(20.0)),
     ];
     let own = ModelParts {
         parameters: Parameters::new(sizes)?,
-        parts: vec![disc("low", None)?, disc("high", Some(up))?],
+        parts: vec![
+            disc("low", None)?,
+            disc("high", Some(PlannedTransform::Compose(motions)))?,
+        ],
         ..Default::default()
     };
     let model = ParametricModel::new(key("discs"), own)?;
@@ -128,27 +149,27 @@ fn each_fault_is_noticed() -> Result<()> {
         *flag = 0;
         Ok(())
     })?;
-    assert_noticed(&of, "high is held", |design| {
-        let joint = design.all_of(JOINT).first().ok_or_eyre("no joint")?.id;
-        let body = &design.get(joint)?.body;
-        // the flag after the reference of a side says that its frame is the origin
-        let at = 22 + 11 + 6;
-        ensure!(body[at] == 1, "the frame of the disc is not its origin");
-        let mut frame = Writer::default();
-        for value in [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 0.0, -1.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]
-        .concat()
-        {
-            frame.f64(value);
-        }
-        let mut body = body.clone();
-        body.splice(at..=at, [vec![0], frame.0].concat());
-        design.get_mut(joint)?.replace(body)
-    })?;
+    assert_noticed(
+        &of,
+        "a joint has a frame elsewhere than its side",
+        |design| {
+            let joint = design.all_of(JOINT).first().ok_or_eyre("no joint")?.id;
+            let body = &design.get(joint)?.body;
+            // the flag after the reference of a side says that its frame is the origin
+            let at = 22 + 11 + 6;
+            ensure!(body[at] == 1, "the frame of the disc is not its origin");
+            let frame = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0_f64],
+            ];
+            let frame = frame.into_iter().flatten().flat_map(f64::to_le_bytes);
+            let mut body = body.clone();
+            body.splice(at..=at, std::iter::once(0).chain(frame));
+            design.get_mut(joint)?.replace(body)
+        },
+    )?;
 
     assert_noticed(&of, "its equation 17 mm gives", |design| {
         let (id, _) = size(design, false, "17 mm")?;
@@ -172,6 +193,17 @@ fn each_fault_is_noticed() -> Result<()> {
         design.get_mut(id)?.body = own.encode()?;
         Ok(())
     })?;
+    assert_noticed(&of, "2 records of kind sketches-root", |design| {
+        let records = Design::of(design)?;
+        let own = design.get(records.only("sketches-root")?)?;
+        let (kind, body) = (design.type_of(own).clone(), own.body.clone());
+        let other = design.reserve();
+        design.add(other, &kind, body, None)
+    })?;
+    assert_noticed(&of, "the design lists the sketches", |design| {
+        let own = Design::of(design)?.only("sketches-root")?;
+        set(design, own, &[("list", New::List(&[]))])
+    })?;
     assert_noticed(&of, "the timeline is", |design| {
         let id = timeline_record(design)?;
         let mut steps = Timeline::read(design.get(id)?)?;
@@ -179,6 +211,187 @@ fn each_fault_is_noticed() -> Result<()> {
         design.get_mut(id)?.body = steps.encode()?;
         Ok(())
     })?;
+    Ok(())
+}
+
+/// Fusion computes the frame of a side from its sizes and the axes that it names, so each of them
+/// counts and not only the place that the file repeats
+#[test]
+fn each_fault_of_a_frame_is_noticed() -> Result<()> {
+    let of = leaning_discs()?;
+    ensure!(
+        refusal(&of, |_| Ok(())).is_err(),
+        "an untouched archive fails"
+    );
+
+    for (role, equation, value) in [("OffsetY", "1 mm", 0.1), ("AngleZ", "90 deg", 1.5)] {
+        assert_noticed(&of, "gives", |design| {
+            let (id, mut own) = with_role(design, role)?;
+            own.equation = equation.into();
+            own.value = value * 2.0;
+            design.get_mut(id)?.body = own.encode()?;
+            Ok(())
+        })?;
+    }
+    assert_noticed(&of, "high is held", |design| {
+        let (id, mut own) = with_role(design, "OffsetY")?;
+        own.equation = "1 mm".into();
+        own.value = 0.1;
+        design.get_mut(id)?.body = own.encode()?;
+        Ok(())
+    })?;
+    assert_noticed(&of, "and not OffsetX", |design| {
+        let (id, mut own) = with_role(design, "OffsetX")?;
+        own.role = "OffsetY".into();
+        design.get_mut(id)?.body = own.encode()?;
+        Ok(())
+    })?;
+    assert_noticed(
+        &of,
+        "a side lists other records than its frame uses",
+        |design| {
+            let (id, inputs) = frame_with_axes(design)?;
+            // z and x follow the point, each as a reference of 11 bytes
+            let body = &mut design.get_mut(id)?.body;
+            body[inputs + 11..inputs + 33].rotate_left(11);
+            Ok(())
+        },
+    )?;
+    assert_noticed(&of, "high is held", |design| {
+        let (id, _) = frame_with_axes(design)?;
+        let flag = &mut design.get_mut(id)?.body[44 + 1 + 11 + 7];
+        ensure!(*flag == 0, "the frame is turned over");
+        *flag = 1;
+        Ok(())
+    })?;
+    assert_noticed(&of, "a component shows a frame elsewhere", |design| {
+        let shown = design.all_of(JOINT_ORIGIN).first().map(|own| own.id);
+        let body = &mut design.get_mut(shown.ok_or_eyre("no frame is shown")?)?.body;
+        // the end of the first row of its place, which follows its identity
+        let at = 9 + 1 + 4 + (4 + 13) + (4 + 23) + 8 + 1 + 1 + 3 * 8;
+        ensure!(body[at..at + 8] == 0.0_f64.to_le_bytes());
+        body[at..at + 8].copy_from_slice(&0.1_f64.to_le_bytes());
+        Ok(())
+    })?;
+    assert_noticed(&of, "do not come right before it", |design| {
+        let id = timeline_record(design)?;
+        let mut steps = Timeline::read(design.get(id)?)?;
+        let last = steps.items().len();
+        steps.items()[last - 3..].rotate_right(1);
+        design.get_mut(id)?.body = steps.encode()?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// The first frame that comes from a point and two axes, and where its inputs start
+fn frame_with_axes(design: &Segment) -> Result<(u64, usize)> {
+    let inputs = |body: &[u8]| {
+        body.windows(4 + 3 * 11).position(|own| {
+            own.starts_with(&3_u32.to_le_bytes())
+                && own[4..].iter().step_by(11).all(|flag| *flag == 1)
+        })
+    };
+    let frames = design.all_of(FRAME).into_iter();
+    let mut found = frames.filter_map(|own| Some((own.id, inputs(&own.body)? + 4)));
+    found.next().ok_or_eyre("no frame has axes")
+}
+
+/// The first size of a frame that is for something
+fn with_role(design: &Segment, role: &str) -> Result<(u64, Parameter)> {
+    let mut all = parameter::all(design)?.into_iter();
+    let found = all.find(|(_, own)| own.role == role);
+    found.ok_or_eyre("no such size")
+}
+
+/// Fusion 2707.1.38 logs an alert at each save of a design that has one of them per component
+#[test]
+fn a_design_has_one_root_of_sketches_and_a_step_for_each_frame() -> Result<()> {
+    for (of, frames) in [(discs()?, 0), (leaning_discs()?, 2)] {
+        let package = Package::read(&of.export.bytes)?;
+        let design = Segment::of(&package, "Design")?.1;
+        let records = Design::of(&design)?;
+        let root = records.only("sketches-root")?;
+        let sketches = records.read(root)?.links("list")?;
+        // both components have a sketch, and the design has none
+        ensure!(sketches.len() == 2, "{sketches:?}");
+        for own in sketches {
+            ensure!(records.name(own)? == "sketch-container");
+        }
+
+        let steps = Stored::read(&design)?.steps;
+        let mut timeline = Timeline::read(design.get(timeline_record(&design)?)?)?;
+        ensure!(timeline.items().len() == steps.len() + frames);
+        ensure!(design.all_of(JOINT_ORIGIN).len() == frames);
+        ensure!(design.all_of(SIDE).len() == 2);
+    }
+    Ok(())
+}
+
+/// A frame of the leaning disc names the axis that it turns around, and its joint the sizes
+#[test]
+fn a_leaning_part_turns_around_the_axis_of_its_frames() -> Result<()> {
+    let of = leaning_discs()?;
+    let package = Package::read(&of.export.bytes)?;
+    let stored = Stored::read(&Segment::of(&package, "Design")?.1)?;
+    let joint = stored.occurrences[&of.occurrences[1].record].joint.as_ref();
+    let joint = &joint.ok_or_eyre("the disc has no joint")?.joint;
+    for frame in &joint.frames {
+        let Frame::Origin(own) = frame else {
+            eyre::bail!("a frame names no axis");
+        };
+        ensure!(own.up == Along::X && !own.is_flipped, "{own:?}");
+    }
+    let equation = |name: &str| {
+        let own = stored.sizes.iter().find(|own| own.name == name);
+        own.map(|own| own.equation.clone())
+    };
+    ensure!(equation(&joint.angle).as_deref() == Some("lean"));
+    let shift = joint.shift.each_ref().map(|own| equation(own));
+    let shift = shift.each_ref().map(|own| own.as_deref());
+    ensure!(
+        shift == [Some("0 mm"), Some("gap"), Some("0 mm")],
+        "{shift:?}"
+    );
+
+    for lean in [20.0, -75.0, 160.0] {
+        let found = of.edited("lean", lean)?;
+        let [x, _, up, at] = found[1].place.map().columns();
+        let (sin, cos) = (trig::sin(lean.to_radians()), trig::cos(lean.to_radians()));
+        let off = [
+            x - v3(1.0, 0.0, 0.0),
+            up - v3(0.0, -sin, cos),
+            at - v3(0.0, 0.0, 17.0),
+        ];
+        ensure!(off.iter().all(|own| own.len() < 1e-9), "{off:?} for {lean}");
+    }
+    Ok(())
+}
+
+#[test]
+fn frames_turn_over_and_joints_tilt_where_no_axis_fits() -> Result<()> {
+    let turn = |axis, angle| PlannedTransform::RotateAxis { axis, angle };
+    let joint = |motions| {
+        let of = stacked(motions)?;
+        let package = Package::read(&of.export.bytes)?;
+        let mut stored = Stored::read(&Segment::of(&package, "Design")?.1)?;
+        let high = stored.occurrences.remove(&of.occurrences[1].record);
+        let joint = high.and_then(|own| own.joint);
+        Ok::<_, eyre::Report>(joint.ok_or_eyre("the disc has no joint")?.joint)
+    };
+    let over = turn(CardinalAxis::PosX, Formula::degrees(180.0));
+    let spin = turn(CardinalAxis::PosZ, Formula::of(&key("lean")));
+    let own = joint(vec![over, spin, up()])?;
+    let is_flipped = own.frames.each_ref().map(|frame| match frame {
+        Frame::Plain => false,
+        Frame::Origin(own) => own.is_flipped,
+    });
+    ensure!(is_flipped == [true, false] && own.tilt.is_none(), "{own:?}");
+
+    let lean = turn(CardinalAxis::PosX, Formula::degrees(35.0));
+    let aside = turn(CardinalAxis::PosY, Formula::degrees(20.0));
+    let own = joint(vec![lean, aside, up()])?;
+    ensure!(own.tilt.is_some(), "{own:?}");
     Ok(())
 }
 

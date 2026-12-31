@@ -12,9 +12,7 @@ use feruscad_kernel::{
 };
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
-
-/// What counts as nothing between two sizes, in mm
-const SPECK: f64 = 1e-6;
+use super::tolerance::SPECK;
 
 /// How far a corner may be off a face, in mm. A round face is drawn with facets, which its true
 /// places can lie beside
@@ -592,6 +590,8 @@ pub struct Corner {
     away: [[f64; 2]; 2],
     /// How long the shorter line is
     room: f64,
+    /// Whether the material takes up less than half of the turn around the corner
+    is_outward: bool,
     /// The levels of the start and end of the body
     ends: [f64; 2],
 }
@@ -628,8 +628,14 @@ impl Corner {
             at,
             away,
             room,
+            is_outward: bend * region.turn > 0.0,
             ends: recipe.levels(body)?,
         })
+    }
+
+    /// Whether the material takes up less than half of the turn around the corner
+    pub fn is_outward(&self) -> bool {
+        self.is_outward
     }
 
     /// The edge over the corner, from its start to its end

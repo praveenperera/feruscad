@@ -483,7 +483,7 @@ fn partial_revolve_around_a_diagonal_axis() {
 }
 
 #[test]
-fn path_arc_after_a_moved_line_records_arc_bend_side() {
+fn a_path_arc_is_written_only_when_the_source_keeps_its_bend() {
     let make = |slide: Formula| {
         let path = PlannedProfile2d::Path {
             start: [mm(0.), mm(0.)],
@@ -508,10 +508,25 @@ fn path_arc_after_a_moved_line_records_arc_bend_side() {
     };
 
     let fixed = model(&[], make(mm(20.)), vec![]);
-    let fixed_part = reopen("fixed_arc_path", &fixed);
-    assert_eq!(fixed_part.inferred("arc_bend_side"), 0);
+    reopen("fixed_arc_path", &fixed);
 
-    let moved = model(&[("slide", mm(0.))], make(mm(20.) + of("slide")), vec![]);
-    let moved_part = reopen("moved_arc_path", &moved);
-    assert_eq!(moved_part.inferred("arc_bend_side"), 1);
+    let slide = || make(mm(20.) + of("slide"));
+    let moved = model(&[("slide", mm(0.))], slide(), vec![]);
+    let built = moved.rebuild().unwrap();
+    let refused = write_fusion(&built, &key("part"), HistoryMode::Strict).unwrap_err();
+    let FusionExportError::StrictHistoryRefused { reasons, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    let why = "on one side of its chord";
+    assert!(
+        reasons
+            .iter()
+            .any(|own| own.consequence.as_deref().is_some_and(|s| s.contains(why))),
+        "{reasons:?}"
+    );
+
+    // the arc is flat once its start is 28 mm out
+    let limits = [(of("slide"), Limit::LessOrEqual, mm(5.))];
+    let kept = limited(&[("slide", mm(0.))], &limits, slide(), vec![]);
+    reopen("moved_arc_path", &kept);
 }

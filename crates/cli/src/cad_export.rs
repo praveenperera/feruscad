@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use feruscad::{Body, Design, Fault, FaultCode, InputValue, Part, Verified, WrittenFcstd};
 use feruscad_exchange::{
-    Exchange, ExportScope, Inputs, InventorExportError, Limits, Origin, Outcome,
+    Exchange, ExportScope, FusionExportError, Inputs, InventorExportError, Limits, Origin, Outcome,
     ParametricEditability, ParametricExportError, ParametricTarget, Policy, Refusal,
     RelationshipCounts, Selection, Target, Transfer, export_parametric, export_parametric_scope,
     write_fusion_fixed, write_solidworks_fixed,
@@ -919,6 +919,11 @@ fn unsupported(
 ) -> Option<Vec<Transfer>> {
     match error {
         ParametricExportError::StrictHistoryRefused { reasons, .. } => Some(reasons.clone()),
+        ParametricExportError::Fusion(FusionExportError::Unsupported(why)) => Some(history_loss(
+            key.as_str(),
+            "unsupported_by_fusion",
+            why.clone(),
+        )),
         // this writer has one error for a solid that it cannot hold and for its own faults. Only
         // strict mode names what it refuses
         ParametricExportError::Inventor(InventorExportError::Solid(_)) => {
@@ -1003,7 +1008,9 @@ mod tests {
 
     #[test]
     fn faults_of_a_writer_are_not_taken_for_refusals() {
-        use feruscad_exchange::{FusionExportError, ParametricExportError, ParametricTarget};
+        use feruscad_exchange::{
+            FusionExportError, FusionFault, ParametricExportError, ParametricTarget,
+        };
 
         let source = Source::new(
             "block.fcad",
@@ -1023,11 +1030,17 @@ fn build() -> Result<Design> {
             Some(reasons.iter().map(|own| own.reason).collect::<Vec<_>>())
         };
         for fault in [
-            FusionExportError::Encoding("a record".into()),
-            FusionExportError::Readback("a face".into()),
+            FusionFault::Encoding("a record".into()).into(),
+            FusionFault::Readback("a face".into()).into(),
+            FusionExportError::InvalidInput("a name".into()),
         ] {
             assert_eq!(refused(ParametricExportError::Fusion(fault)), None);
         }
+        let absent = FusionExportError::Unsupported("a surface".into());
+        assert_eq!(
+            refused(ParametricExportError::Fusion(absent)),
+            Some(vec!["unsupported_by_fusion"])
+        );
         let refusal = ParametricExportError::StrictHistoryRefused {
             target,
             part: key.clone(),

@@ -1,0 +1,319 @@
+//! Sizes that go through 0, and steps on faces that share a height
+//!
+//! In native runs Fusion 2707.1.38 mirrored a distance that had been exactly 0 and kept the old shape
+//! when an arc changed its side, without an error in both cases
+
+use super::*;
+use crate::{FusionExport, FusionExportError};
+use feruscad_files::parametric::{PlannedProfile2d, PlannedSegment2d};
+use feruscad_kernel::{FaceName, v3};
+
+fn block() -> FirstFeature {
+    FirstFeature {
+        name: key("stock"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::xy(),
+            sketch: square(60.),
+            height: mm(10.),
+            origin: StepOrigin::Authored,
+        },
+    }
+}
+
+fn post_at([x, y]: [Formula; 2], radius: Formula) -> PlannedSketch {
+    let m = || key("m");
+    let near = v2(0., 0.);
+    PlannedSketch::new(
+        vec![PlannedPoint { name: m(), near }],
+        vec![PlannedRule::At { point: m(), x, y }],
+        PlannedLoop::Circle {
+            center: m(),
+            radius,
+        },
+        vec![],
+    )
+    .unwrap()
+}
+
+fn bored(at: Formula) -> Vec<PlannedFeature> {
+    let sketch = post_at([at, mm(7.)], mm(4.));
+    vec![pocket(
+        PlannedPlane::xy_offset(mm(10.)),
+        sketch,
+        Depth::Through,
+    )]
+}
+
+fn strict(model: &ParametricModel) -> Result<FusionExport, FusionExportError> {
+    let rebuilt = model.rebuild().unwrap();
+    crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict)
+}
+
+fn refusal(model: &ParametricModel) -> String {
+    match strict(model) {
+        Err(FusionExportError::StrictHistoryRefused { reasons, .. }) => format!("{reasons:?}"),
+        other => panic!("expected a refusal and not {other:?}"),
+    }
+}
+
+/// How many points the sketch with the hole has. A helping point carries both sides of 0
+fn points_of_last_sketch(model: &ParametricModel) -> usize {
+    let recipe = written(model);
+    let sketches = recipe.steps().filter_map(|step| match step {
+        Step::Sketch(id) => Some(*id),
+        _ => None,
+    });
+    recipe.sketch_of(sketches.last().unwrap()).points().count()
+}
+
+#[test]
+fn a_hole_goes_through_zero_and_back() {
+    for (label, at, a) in [
+        ("difference", of("a") - of("b"), 15.),
+        ("negated", -(of("a") - of("b")), 15.),
+        ("negated from below", -(of("a") - of("b")), 5.),
+    ] {
+        let sizes = vec![("a", mm(a)), ("b", mm(10.))];
+        let model = part(block(), bored(at), sizes);
+        assert_eq!(points_of_last_sketch(&model), 2, "{label}");
+        assert_same(label, &model, "a", &[15., 10., 5., 10., 15.]);
+    }
+}
+
+#[test]
+fn only_a_declared_side_becomes_a_plain_dimension() {
+    let bounded = |limit, right| {
+        limited(
+            (block(), bored(of("a") - of("b"))),
+            vec![("a", mm(15.)), ("b", mm(10.))],
+            vec![(of("a") - of("b"), limit, right)],
+        )
+    };
+    let proven = bounded(Limit::GreaterOrEqual, mm(1.));
+    assert_eq!(points_of_last_sketch(&proven), 1);
+    assert_same("proven", &proven, "a", &[11., 25.]);
+    // 0 itself is allowed, where the dimension loses its side
+    let touching = bounded(Limit::GreaterOrEqual, mm(0.));
+    assert_eq!(points_of_last_sketch(&touching), 2);
+    // a large value now proves nothing
+    let far = part(block(), bored(of("far")), vec![("far", mm(20.))]);
+    assert_eq!(points_of_last_sketch(&far), 2);
+}
+
+#[test]
+fn a_plane_goes_through_the_ground() {
+    let tool = |away: Formula| {
+        let work = Work::Boolean {
+            op: Boolean::Join,
+            tool: Operand::Prism {
+                on: PlannedPlane::xy_offset(away),
+                sketch: square(20.),
+                height: mm(30.),
+            },
+        };
+        vec![step("tower", work)]
+    };
+    let sizes = || vec![("a", mm(5.)), ("b", mm(0.))];
+    let model = part(block(), tool(of("a") - of("b")), sizes());
+    assert_same("plane", &model, "a", &[5., 0., -5.]);
+    let model = part(block(), tool(-(of("a") - of("b"))), sizes());
+    assert_same("negated plane", &model, "a", &[5., 0., -5.]);
+}
+
+/// A bore at the end of a line of 12 mm that turns by an angle around a fixed point
+fn polar() -> PlannedSketch {
+    let point = |name: &str, x: f64, y: f64| PlannedPoint {
+        name: key(name),
+        near: v2(x, y),
+    };
+    let at = |name: &str, x: f64, y: f64| PlannedRule::At {
+        point: key(name),
+        x: mm(x),
+        y: mm(y),
+    };
+    PlannedSketch::new(
+        vec![point("o", 1., 2.), point("x", 11., 2.), point("m", 12., 5.)],
+        vec![
+            at("o", 1., 2.),
+            at("x", 11., 2.),
+            PlannedRule::Distance {
+                a: key("o"),
+                b: key("m"),
+                length: mm(12.),
+            },
+            PlannedRule::Angle {
+                a: key("o"),
+                b: key("x"),
+                c: key("o"),
+                d: key("m"),
+                angle: of("theta"),
+            },
+        ],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: mm(3.),
+        },
+        vec![],
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_angle_needs_a_declared_side() {
+    let bored = || {
+        vec![pocket(
+            PlannedPlane::xy_offset(mm(10.)),
+            polar(),
+            Depth::Through,
+        )]
+    };
+    let theta = |degrees| vec![("theta", Formula::degrees(degrees))];
+    let why = refusal(&part(block(), bored(), theta(20.)));
+    assert!(why.contains("theta") || why.contains("angle"), "{why}");
+
+    for (now, low, high) in [(20., 1., 179.), (-20., -179., -1.)] {
+        let model = limited(
+            (block(), bored()),
+            theta(now),
+            vec![
+                (of("theta"), Limit::GreaterOrEqual, Formula::degrees(low)),
+                (of("theta"), Limit::LessOrEqual, Formula::degrees(high)),
+            ],
+        );
+        assert_same("angle", &model, "theta", &[low, 0.5 * (low + high), high]);
+    }
+}
+
+/// A plate of 20 mm by 10 mm whose upper side bends by some mm
+fn arched(limits: Vec<(Formula, Limit, Formula)>) -> ParametricModel {
+    let line = |x: f64, y: f64| PlannedSegment2d::LineTo { x: mm(x), y: mm(y) };
+    let outline = PlannedLoop::Profile2d(Box::new(PlannedProfile2d::Path {
+        start: [mm(0.), mm(0.)],
+        segments: vec![
+            line(20., 0.),
+            line(20., 10.),
+            PlannedSegment2d::ArcTo {
+                through: [mm(10.), mm(10.) + of("a") - of("b")],
+                x: mm(0.),
+                y: mm(10.),
+            },
+            line(0., 0.),
+        ],
+        closed: true,
+    }));
+    let first = FirstFeature {
+        name: key("stock"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::xy(),
+            sketch: PlannedSketch::new(vec![], vec![], outline, vec![]).unwrap(),
+            height: mm(4.),
+            origin: StepOrigin::Authored,
+        },
+    };
+    limited((first, vec![]), vec![("a", mm(5.)), ("b", mm(2.))], limits)
+}
+
+#[test]
+fn an_arc_needs_a_declared_side() {
+    let why = refusal(&arched(vec![]));
+    assert!(
+        why.contains("on one side of its chord"),
+        "the bend can go through 0: {why}"
+    );
+    let bend = of("a") - of("b");
+    let kept = arched(vec![(bend, Limit::GreaterOrEqual, mm(1.))]);
+    assert_near("arc", &kept, ("a", &[3., 5., 7.]), 4e-3);
+}
+
+fn boss(name: &str, x: f64, height: &str) -> PlannedFeature {
+    let work = Work::Pad {
+        on: Support::Face(FaceName::feature("stock").end()),
+        sketch: post_at([mm(x), mm(0.)], mm(8.)),
+        height: of(height).positive_length(),
+    };
+    step(name, work)
+}
+
+#[test]
+fn a_step_follows_its_own_boss_and_not_one_of_the_same_height() {
+    let cup = |name: &str, x: f64| {
+        let work = Work::Pocket {
+            on: Support::Face(FaceName::feature(name).end()),
+            sketch: post_at([mm(x), mm(0.)], mm(4.)),
+            depth: Depth::Blind(mm(3.)),
+        };
+        step(&format!("cup_{name}"), work)
+    };
+    for order in [["left", "right"], ["right", "left"]] {
+        let place = |name: &str| if name == "left" { -15. } else { 15. };
+        let size = |name: &str| if name == "left" { "h1" } else { "h2" };
+        let mut steps: Vec<_> = order
+            .iter()
+            .map(|name| boss(name, place(name), size(name)))
+            .collect();
+        steps.extend(order.iter().map(|name| cup(name, place(name))));
+        let model = part(block(), steps, vec![("h1", mm(10.)), ("h2", mm(10.))]);
+        for (size, moved, still) in [("h1", -15., 15.), ("h2", 15., -15.)] {
+            assert_near("bosses", &model, (size, &[10., 15., 6.]), 4e-3);
+            let [_, file] = after(&model, size, 15.);
+            // the floors of the cups are at 10 + 15 - 3 and 10 + 10 - 3
+            assert!(file.contains(v3(moved, 0., 21.9)), "{size}");
+            assert!(!file.contains(v3(moved, 0., 22.1)), "{size}");
+            assert!(file.contains(v3(still, 0., 16.9)), "{size}");
+            assert!(!file.contains(v3(still, 0., 17.1)), "{size}");
+        }
+    }
+}
+
+#[test]
+fn a_divisor_needs_a_range_without_zero() {
+    let model = |limits| {
+        let at = of("a") * (mm(10.) / (of("a") - of("b")));
+        let sizes = vec![("a", mm(12.)), ("b", mm(2.))];
+        limited((block(), bored(at)), sizes, limits)
+    };
+    let why = refusal(&model(vec![]));
+    assert!(why.contains("divides by"), "{why}");
+    let apart = (of("a") - of("b"), Limit::GreaterOrEqual, mm(5.));
+    assert_same("divisor", &model(vec![apart]), "a", &[7., 12., 20.]);
+}
+
+#[test]
+fn a_root_needs_a_range_without_negative_values() {
+    let model = |limits| {
+        let at = (of("a") * of("a") - mm(6.) * mm(6.)).sqrt();
+        limited((block(), bored(at)), vec![("a", mm(10.))], limits)
+    };
+    let why = refusal(&model(vec![]));
+    assert!(why.contains("root"), "{why}");
+    let wide = (of("a"), Limit::GreaterOrEqual, mm(6.));
+    assert_same("root", &model(vec![wide]), "a", &[6., 10., 14.]);
+}
+
+#[test]
+fn limits_that_fusion_cannot_enforce_are_reported() {
+    let (first, then) = (block(), bored(mm(3.) * of("count")));
+    let model = ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: Parameters::new(vec![(key("count"), Formula::number(3.))])
+                .unwrap()
+                .with_integer(&key("count"), 1..=5)
+                .unwrap(),
+            parts: vec![PlannedPart::single(key("part"), first, then)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let file = strict(&model).unwrap();
+    let mut limits = file.transfers.iter();
+    let limit = limits
+        .find(|own| own.reason == "integer_limits")
+        .expect("the limits are reported");
+    assert_eq!(limit.item, "count");
+    assert_eq!(limit.outcome, crate::Outcome::Unsupported);
+    let why = limit.consequence.as_deref().unwrap();
+    assert!(why.contains('1') && why.contains('5'), "{why}");
+    assert_eq!(points_of_last_sketch(&model), 1);
+    assert_same("count", &model, "count", &[1., 5.]);
+}

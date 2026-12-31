@@ -6,9 +6,9 @@ use super::super::kernel::Stream;
 use super::super::names;
 use super::super::package::{Member, Package};
 use super::super::parameter::Parameter;
-use super::super::segment::Segment;
+use super::super::segment::{Segment, Type};
 use super::super::tables::{FIRST_IDENTITY, Identities, Need, Needs, Ordered, Timeline};
-use super::base::{Host, is_solid};
+use super::base::{Host, is_solid, lengthen};
 use super::layout::{Design, New, Place, set};
 use super::renumber::{Shift, moved};
 use super::sizes::{self, Joined};
@@ -113,16 +113,7 @@ impl Part {
                     Place::Design | Place::Root => continue,
                     Place::Assembly => bail!("a part has the {} {id}", part.name(id)?),
                 }
-                let mut new = moved(&part, id, by)?;
-                self.renamed.apply(&mut new.body)?;
-                let inner = self.design.inner(part.record(id)?)?;
-                let second = inner.zip(new.second);
-                ensure!(
-                    inner.is_some() == new.second.is_some(),
-                    "record {id} lost its second header"
-                );
-                root.segment
-                    .add_last(by.record(id), kind, new.body, second)?;
+                self.put(root, (&part, id), kind, by)?;
             }
         }
 
@@ -147,8 +138,45 @@ impl Part {
             });
         }
 
+        self.put_sketches(root, &part, by)?;
         let solids = part.read(self.host.solids)?.links("list")?;
         Ok(solids.into_iter().map(|id| by.record(id)).collect())
+    }
+
+    /// Puts a record of the part into the design
+    fn put(
+        &self,
+        root: &mut Root,
+        (part, id): (&Design, u64),
+        kind: &Type,
+        by: Shift,
+    ) -> Result<()> {
+        let mut new = moved(part, id, by)?;
+        self.renamed.apply(&mut new.body)?;
+        let inner = self.design.inner(part.record(id)?)?;
+        let second = inner.zip(new.second);
+        ensure!(
+            inner.is_some() == new.second.is_some(),
+            "record {id} lost its second header"
+        );
+        root.segment.add_last(by.record(id), kind, new.body, second)
+    }
+
+    /// Puts the sketches of the part into the list of the design. The first part with sketches
+    /// brings the list along if the design has none
+    fn put_sketches(&self, root: &mut Root, part: &Design, by: Shift) -> Result<()> {
+        let Some(own) = self.host.sketches else {
+            return Ok(());
+        };
+        let Some(all) = root.host.sketches else {
+            let kind = self.design.type_of(part.record(own)?);
+            self.put(root, (part, own), kind, by)?;
+            root.host.sketches = Some(by.record(own));
+            return Ok(());
+        };
+        let sketches = part.read(own)?.links("list")?;
+        let sketches: Vec<u64> = sketches.into_iter().map(|id| by.record(id)).collect();
+        lengthen(&mut root.segment, all, &sketches)
     }
 
     /// Puts the sizes of the part into the list of the design

@@ -246,6 +246,14 @@ pub enum Formula {
     One(Extreme, Box<Self>, Box<Self>),
 }
 
+/// Adds a number of times a term to the ones counted so far
+fn add_term(term: Formula, by: f64, all: &mut Vec<(Formula, f64)>) {
+    match all.iter_mut().find(|(own, _)| *own == term) {
+        Some((_, own)) => *own += by,
+        None => all.push((term, by)),
+    }
+}
+
 impl Add for Formula {
     type Output = Self;
 
@@ -358,6 +366,11 @@ impl Formula {
         Ok((value, kind))
     }
 
+    /// The value now, whatever it counts, such as the area of a product of two lengths
+    pub(crate) fn amount_now(&self, of: &impl Fn(SizeId) -> (f64, Kind)) -> Result<f64> {
+        Ok(self.quantity(of)?.value)
+    }
+
     fn quantity(&self, of: &impl Fn(SizeId) -> (f64, Kind)) -> Result<Quantity> {
         let of_kind = |value, kind| Quantity {
             value,
@@ -463,6 +476,14 @@ impl Formula {
         Ok(is_same.then_some(factor))
     }
 
+    /// The size that this is a fixed number of times, if it is just that
+    pub fn times_a_size(&self) -> Result<Option<(SizeId, f64)>> {
+        Ok(match self.terms()?.as_slice() {
+            [(Self::Size(id), times)] => Some((*id, *times)),
+            _ => None,
+        })
+    }
+
     /// Whether each of these is a fixed number of times one of them, or nothing, whatever the sizes are
     pub fn are_multiples(all: Vec<Self>) -> Result<bool> {
         let mut lead = None;
@@ -493,6 +514,10 @@ impl Formula {
     }
 
     fn count(&self, by: f64, all: &mut Vec<(Self, f64)>) -> Result<()> {
+        if let Some((own, kind)) = self.constant() {
+            add_term(Self::amount(1.0, kind)?, by * own, all);
+            return Ok(());
+        }
         let (term, by) = match self {
             Self::Negative(part) => return part.count(-by, all),
             Self::Both(a, sign @ (Sign::Plus | Sign::Minus), b) => {
@@ -500,69 +525,120 @@ impl Formula {
                 let by = if *sign == Sign::Plus { by } else { -by };
                 return b.count(by, all);
             }
-            Self::Both(a, Sign::Times, b) => match (a.number(), b.number()) {
-                (Some(times), _) => return b.count(by * times, all),
-                (_, Some(times)) => return a.count(by * times, all),
+            Self::Both(a, Sign::Times, b) => match (a.constant(), b.constant()) {
+                (Some(times), _) => return b.count_scaled(times, by, all),
+                (_, Some(times)) => return a.count_scaled(times, by, all),
                 _ => (self.clone(), by),
             },
-            Self::Both(a, Sign::Over, b) => match b.number() {
-                Some(parts) if parts != 0.0 => return a.count(by / parts, all),
+            Self::Both(a, Sign::Over, b) => match b.constant() {
+                Some((parts, Kind::Number)) if parts != 0.0 => return a.count(by / parts, all),
                 _ => (self.clone(), by),
             },
-            Self::Amount(own) => (Self::amount(1.0, own.kind)?, by * own.number),
             _ => (self.clone(), by),
         };
-        match all.iter_mut().find(|(own, _)| *own == term) {
-            Some((_, own)) => *own += by,
-            None => all.push((term, by)),
+        add_term(term, by, all);
+        Ok(())
+    }
+
+    /// Counts the terms of its product with a fixed amount, each one as a number of times the unit
+    /// of the amount, so that products of either order cancel out
+    fn count_scaled(
+        &self,
+        (times, kind): (f64, Kind),
+        by: f64,
+        all: &mut Vec<(Self, f64)>,
+    ) -> Result<()> {
+        if kind == Kind::Number {
+            return self.count(by * times, all);
+        }
+        let [unit, one] = [Self::amount(1.0, kind)?, Self::amount(1.0, Kind::Number)?];
+        for (term, own) in self.terms()? {
+            let product = match term == one {
+                true => unit.clone(),
+                false => unit.clone().both(Sign::Times, term),
+            };
+            add_term(product, by * times * own, all);
         }
         Ok(())
     }
 
-    /// Its value if it is a plain number that no size changes
-    fn number(&self) -> Option<f64> {
+    /// Its value if no size changes it and it is not an area
+    fn constant(&self) -> Option<(f64, Kind)> {
         if !self.is_fixed() {
             return None;
         }
         let none = |_| unreachable!("a fixed formula names no size");
-        match self.value(&none) {
-            Ok((own, Kind::Number)) => Some(own),
-            _ => None,
-        }
+        self.value(&none).ok()
     }
 
-    /// Bounds of its value while each size stays within its own bounds
-    pub fn range(&self, of: &impl Fn(SizeId) -> Range) -> Range {
-        match self {
+    /// Bounds of its value while each size stays within its own bounds. Facts about other formulas
+    /// also bound each part that is a fixed number of times one of them
+    pub fn range(&self, of: &impl Fn(SizeId) -> Range, facts: &[(Self, Range)]) -> Range {
+        let own = match self {
             Self::Amount(own) => Range::point(own.number),
             Self::Size(id) => of(*id),
-            Self::Negative(part) => -part.range(of),
-            Self::Of(function, part) => part.range(of).through(*function),
-            Self::One(which, a, b) => a.range(of).or(*which, b.range(of)),
+            Self::Negative(part) => -part.range(of, facts),
+            Self::Of(function, part) => part.range(of, facts).through(*function),
+            Self::One(which, a, b) => a.range(of, facts).or(*which, b.range(of, facts)),
+            Self::Both(a, Sign::Times, b) if a == b => a.range(of, facts).squared(),
             Self::Both(a, sign, b) => {
-                let (a, b) = (a.range(of), b.range(of));
+                let (a, b) = (a.range(of, facts), b.range(of, facts));
                 match sign {
-                    Sign::Plus => a + b,
-                    Sign::Minus => a - b,
+                    Sign::Plus => self.summed(a + b, of, facts),
+                    Sign::Minus => self.summed(a - b, of, facts),
                     Sign::Times => a * b,
                     Sign::Over => a / b,
                 }
             }
+        };
+        if facts.is_empty() || matches!(self, Self::Amount(_) | Self::Size(_)) {
+            return own;
         }
+        let sizes = self.sizes();
+        let facts = facts.iter().filter(|(fact, _)| fact.sizes() == sizes);
+        facts.fold(own, |own, (fact, range)| match self.multiple_of(fact) {
+            Ok(Some(times)) if times != 0.0 => own.and(*range * Range::point(times)),
+            _ => own,
+        })
     }
 
-    /// Whether a function of an angle decides about its sign, so that an edit can turn it around
-    pub fn is_turning(&self) -> bool {
-        match self {
-            Self::Amount(_) | Self::Size(_) => false,
-            Self::Negative(part) => part.is_turning(),
-            Self::Of(function, part) => {
-                matches!(function, Function::Sin | Function::Cos | Function::Tan)
-                    && !part.is_fixed()
-                    || part.is_turning()
+    /// Bounds of a sum, also after the parts that cancel out are gone
+    fn summed(&self, own: Range, of: &impl Fn(SizeId) -> Range, facts: &[(Self, Range)]) -> Range {
+        let Ok(terms) = self.terms() else {
+            return own;
+        };
+        let terms = terms.iter();
+        let each = terms.map(|(term, times)| term.range(of, facts) * Range::point(*times));
+        own.and(each.fold(Range::point(0.0), |all, term| all + term))
+    }
+
+    /// Fails unless every divisor stays away from 0 and every root is taken of something that is not
+    /// below 0, for all values that the bounds allow
+    ///
+    /// Fusion 2707.1.38 stops without a word at both, and every size after them keeps its old value
+    pub fn check_domain(
+        &self,
+        range: &impl Fn(&Self) -> Range,
+        words: &impl Fn(&Self) -> String,
+    ) -> Result<()> {
+        for part in std::iter::once(self).chain(self.parts()) {
+            match part {
+                Self::Both(_, Sign::Over, by) => ensure!(
+                    range(by).is_never_zero(),
+                    "{} divides by {}, which nothing in the source keeps away from 0, and Fusion keeps old sizes without a word when it is 0",
+                    words(part),
+                    words(by)
+                ),
+                Self::Of(Function::Sqrt, of) => ensure!(
+                    range(of).is_never_below_zero(),
+                    "{} takes the root of {}, which nothing in the source keeps from going below 0, and Fusion keeps old sizes without a word then",
+                    words(part),
+                    words(of)
+                ),
+                _ => {}
             }
-            Self::Both(a, _, b) | Self::One(_, a, b) => a.is_turning() || b.is_turning(),
         }
+        Ok(())
     }
 
     /// The sizes that it names, each once

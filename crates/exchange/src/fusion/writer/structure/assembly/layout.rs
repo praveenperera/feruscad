@@ -162,12 +162,26 @@ impl<'a> Design<'a> {
 
     /// The only record of a kind
     pub fn only(&self, name: &str) -> Result<u64> {
+        self.only_of(self.all_named(name)?, name)
+    }
+
+    /// The only record of a kind that a design can lack
+    pub fn only_if_any(&self, name: &str) -> Result<Option<u64>> {
+        let all = self.all_named(name)?;
+        if all.is_empty() {
+            return Ok(None);
+        }
+        self.only_of(all, name).map(Some)
+    }
+
+    /// All records of a kind
+    pub fn all_named(&self, name: &str) -> Result<Vec<u64>> {
         let mut kinds = self.layouts.kinds.iter();
         let kind = kinds.find(|(_, kind)| self.layouts.of(**kind).name == name);
         let (&(guid, _), _) = kind.ok_or_eyre(format!("there is no kind {name}"))?;
         let all = self.records.values();
         let own = all.filter(|record| self.segment.type_of(record).guid == guid);
-        self.only_of(own.map(|record| record.id), name)
+        Ok(own.map(|record| record.id).collect())
     }
 
     /// Reads a record by its layout
