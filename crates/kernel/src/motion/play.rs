@@ -292,7 +292,9 @@ impl Push<'_> {
             let ball = self.sunk_after(value, 0.0, ENOUGH)?;
             Ok(ball.map_or(0.0, |b| b.radius))
         };
-        if deep <= next {
+        // a look between the two may find the part a little way into what stops it
+        let is_soon = (deep - first) * self.speed(place).len() < 2.0 * DEEP;
+        if deep <= next || is_soon {
             // it goes on sinking in from the first contact on, and that is known exactly
             let start = radius_after(first)?;
             let halfway = radius_after((first + deep) / 2.0)?;

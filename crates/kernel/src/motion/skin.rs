@@ -8,10 +8,10 @@
 use std::f64::consts::PI;
 
 use super::search::Facets;
+use super::touch::square_to;
 use crate::ball::{NearSurface, facet_gap2};
 use crate::bounds::Bounds;
 use crate::ids::{PointId, Table, Triangle};
-use crate::slide::touch::square_to;
 use crate::solid::Solid;
 use crate::tree::BoxTree;
 use crate::trig::{atan2, sin_cos};

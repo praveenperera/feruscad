@@ -10,8 +10,8 @@ use super::super::leg::{Frame, Leg, Link};
 use super::super::ring::Turning;
 use super::super::search::{self, Goal, NO_TOUCH, Search, TOUCH};
 use super::*;
+use crate::motion::touch::Touch;
 use crate::primitive::cone;
-use crate::slide::touch::Touch;
 use crate::vector::V3;
 
 #[expect(
