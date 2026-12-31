@@ -79,6 +79,7 @@ pub fn export_inventor_assembly(
     let mut parts = Vec::with_capacity(used.len());
     for part in &used {
         let part = rebuilt.parts()[*part].name.clone();
+        crate::relationships::check_part_name(&part).map_err(encoding)?;
         let export = export_inventor(rebuilt, &part, mode);
         let mut export = export.map_err(|source| Error::Part {
             part: part.clone(),
@@ -111,6 +112,7 @@ pub fn export_inventor_assembly(
             Err(why) => refused.push(why),
         }
     }
+    crate::relationships::retain_anchored(rebuilt, &mut mates, |m| m.planned, &mut refused);
     if mode == HistoryMode::Strict && !refused.is_empty() {
         return Err(Error::StrictRelationshipsRefused(refused));
     }
@@ -123,7 +125,7 @@ pub fn export_inventor_assembly(
             .fit
             .size()
             .map(|ParameterId(at)| text(&sizes.own.list()[at].equation, &sizes.own));
-        Ok(mate.functioning(constraint.name.to_owned(), expression))
+        Ok(mate.functioning(constraint.name.to_owned(), expression, false))
     });
     let names: Vec<_> = rebuilt
         .placed()
@@ -187,6 +189,10 @@ pub fn export_inventor_assembly(
         }
         .detail(text)
     };
+    for mate in account.mates().filter_map(|item| item.mate()) {
+        transfers.push(gap(mate.mate.as_str(), "constraint_face", "no_persistent_face_key",
+            "Inventor constraints store numeric face geometry without a persistent face key and may not follow topology-changing part edits"));
+    }
     transfers.push(gap(
         "document",
         "segments",

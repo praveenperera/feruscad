@@ -9,6 +9,15 @@ mod native;
 #[cfg(any(feature = "inventor", feature = "solidworks"))]
 pub use native::*;
 
+/// What holds a fixed occurrence in the native document
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// A native flag
+    Grounded,
+    /// Only the saved transform, so a user can drag it
+    TransformOnly,
+}
+
 /// A solver record in the saved document, checked offline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeJoint {
@@ -22,6 +31,16 @@ pub struct NativeJoint {
     pub is_driven: bool,
 }
 
+/// Whether the authoring model could be inspected for lost relationships.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RelationshipStatus {
+    /// All authored relationships could be accounted for.
+    #[default]
+    Known,
+    /// Capture failed, so even the number of losses is unknown.
+    Unknown,
+}
+
 /// Common view of FreeCAD, SOLIDWORKS and Inventor assembly evidence.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssemblyReport {
@@ -31,6 +50,10 @@ pub struct AssemblyReport {
     pub driven_placements: Vec<Key>,
     /// Labels of occurrences with only a saved position or a fixed flag
     pub fixed_placements: Vec<String>,
+    /// How each stationary or grounded occurrence is held
+    pub anchors: std::collections::BTreeMap<String, Anchor>,
+    /// Coverage of the loss list
+    pub relationship_status: RelationshipStatus,
     /// Each dropped mate or placement expression with its reason
     pub unsupported_relationships: Vec<RelationshipLoss>,
 }
@@ -48,8 +71,13 @@ impl AssemblyReport {
             .iter()
             .filter(|p| model.parts()[p.part].has_driven_placement())
             .map(|p| RelationshipSource::Placement(p.name.clone()));
+        let held = model
+            .occurrences()
+            .iter()
+            .filter(|p| p.is_held)
+            .map(|p| RelationshipSource::Held(p.name.clone()));
         self.unsupported_relationships
-            .extend(mates.chain(places).map(|of| RelationshipLoss {
+            .extend(mates.chain(places).chain(held).map(|of| RelationshipLoss {
                 of,
                 why: "numeric geometry retains only the saved position".into(),
             }));
@@ -65,6 +93,11 @@ impl From<&FcstdAssemblyReport> for AssemblyReport {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            anchors: own
+                .fixed_placements
+                .iter()
+                .map(|p| (p.to_string(), Anchor::TransformOnly))
+                .collect(),
             unsupported_relationships: own.unsupported_relationships.clone(),
             ..Self::default()
         };
@@ -72,6 +105,9 @@ impl From<&FcstdAssemblyReport> for AssemblyReport {
             let (name, kind) = match &record.kind {
                 FcstdRelationshipKind::Joint { mate, joint } => (mate, joint.label()),
                 FcstdRelationshipKind::Grounded { occurrence } => {
+                    report
+                        .anchors
+                        .insert(occurrence.to_string(), Anchor::Grounded);
                     if record.is_driven {
                         report.driven_placements.push(occurrence.clone());
                     }

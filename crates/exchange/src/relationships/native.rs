@@ -4,7 +4,7 @@
 //! unsupported, and an occurrence is either driven by functioning mates or fixed, so a saved
 //! transform never counts as a working relationship
 
-use super::{AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource};
+use super::{Anchor, AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource};
 use crate::{Origin, Outcome, Transfer};
 use feruscad_files::parametric::{
     Formula, Key, OccurrenceFace, PlannedMate, PlannedMateRule, Rebuilt,
@@ -60,6 +60,8 @@ pub enum ValueLink {
     Constant,
     /// A native equation that reads assembly parameters
     Formula {
+        /// Whether the equation lacks a verified dimension handle
+        unverified: bool,
         /// The native right side
         expression: String,
         /// The model parameters it reads directly
@@ -141,15 +143,6 @@ pub enum FixedReason {
     LostRelationships(Vec<Key>),
 }
 
-/// What holds a fixed occurrence in the native document
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Anchor {
-    /// A native flag
-    Grounded,
-    /// Only the saved transform, so a user can drag it
-    TransformOnly,
-}
-
 /// An occurrence with a saved transform and no live mate that places it
 #[derive(Clone, Debug, PartialEq)]
 pub struct FixedPlacement {
@@ -176,6 +169,10 @@ pub enum UnsupportedReason {
     Formula,
     /// The native part has no single persistent name for a face
     Face,
+    /// No surviving path to a held occurrence
+    Unanchored,
+    /// No native hold flag
+    Held,
     /// The component transform has no native placement expression
     Placement,
 }
@@ -187,30 +184,58 @@ impl UnsupportedReason {
             Self::Value => "mate_value",
             Self::Formula => "mate_formula",
             Self::Face => "mate_face_name",
+            Self::Unanchored => "unanchored_mate",
+            Self::Held => "hold_unsupported",
             Self::Placement => "placement_formula",
         }
     }
 }
 
-/// A mate or placement expression that the native document lacks
+/// A mate, hold or placement expression that the native document lacks
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsupportedRelationship {
-    /// The model mate, or occurrence for a lost placement formula
-    pub mate: Key,
+    /// The original relationship
+    pub source: RelationshipSource,
     /// The property that keeps it out
     pub reason: UnsupportedReason,
     /// What was found
     pub detail: String,
 }
 
-impl UnsupportedRelationship {
-    /// Identify the affected relationship even when a mate and a part share a name.
-    pub fn source(&self) -> RelationshipSource {
-        match self.reason {
-            UnsupportedReason::Placement => RelationshipSource::Placement(self.mate.clone()),
-            _ => RelationshipSource::Mate(self.mate.clone()),
+/// Reject device names even on hosts that can create these files.
+pub(crate) fn check_part_name(name: &Key) -> eyre::Result<()> {
+    let stem = name.as_str().to_ascii_uppercase();
+    eyre::ensure!(
+        !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            && !matches!(
+                stem.as_bytes(),
+                [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+            ),
+        "rename part {name}, a reserved Windows device name"
+    );
+    Ok(())
+}
+
+/// A disconnected group has no reference for its saved position.
+pub(crate) fn retain_anchored<T>(
+    rebuilt: &Rebuilt,
+    mates: &mut Vec<T>,
+    planned: impl Fn(&T) -> &PlannedMate,
+    refused: &mut Vec<UnsupportedRelationship>,
+) {
+    let reached = rebuilt.reached_from_holds(mates.iter().map(|m| &planned(m).name));
+    mates.retain(|item| {
+        let mate = planned(item);
+        if reached.contains(&mate.stays.of) {
+            return true;
         }
-    }
+        refused.push(refuse(
+            mate,
+            UnsupportedReason::Unanchored,
+            "no surviving mate path to a held occurrence",
+        ));
+        false
+    });
 }
 
 /// Both commercial writers store a transform without a placement equation.
@@ -220,7 +245,7 @@ pub(crate) fn placement_losses(rebuilt: &Rebuilt) -> Vec<UnsupportedRelationship
         .iter()
         .filter(|p| rebuilt.model().parts()[p.part].has_driven_placement())
         .map(|p| UnsupportedRelationship {
-            mate: p.name.clone(),
+            source: RelationshipSource::Placement(p.name.clone()),
             reason: UnsupportedReason::Placement,
             detail: "the saved component transform loses its placement formula".into(),
         })
@@ -229,7 +254,7 @@ pub(crate) fn placement_losses(rebuilt: &Rebuilt) -> Vec<UnsupportedRelationship
 
 impl fmt::Display for UnsupportedRelationship {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.mate, self.detail)
+        write!(f, "{}: {}", self.source, self.detail)
     }
 }
 
@@ -282,6 +307,7 @@ impl Candidate<'_> {
         &self,
         native_name: String,
         expression: Option<String>,
+        unverified: bool,
     ) -> FunctioningRelationship {
         let mate = NativeMate {
             mate: self.planned.name.clone(),
@@ -295,6 +321,7 @@ impl Candidate<'_> {
             link: match (expression, self.formula()) {
                 (Some(expression), Some(formula)) if !formula.is_fixed() => ValueLink::Formula {
                     expression,
+                    unverified,
                     parameters: formula.parameters(),
                 },
                 _ => ValueLink::Constant,
@@ -315,7 +342,7 @@ fn refuse(
     detail: impl fmt::Display,
 ) -> UnsupportedRelationship {
     UnsupportedRelationship {
-        mate: mate.name.clone(),
+        source: RelationshipSource::Mate(mate.name.clone()),
         reason,
         detail: detail.to_string(),
     }
@@ -418,8 +445,10 @@ impl RelationshipAccount {
         let model = rebuilt.model();
         let lost: BTreeSet<_> = unsupported
             .iter()
-            .filter(|own| own.reason != UnsupportedReason::Placement)
-            .map(|own| own.mate.clone())
+            .filter_map(|own| match &own.source {
+                RelationshipSource::Mate(name) => Some(name.clone()),
+                _ => None,
+            })
             .collect();
         let mut fixed = Vec::new();
         let mut driven = Vec::new();
@@ -477,7 +506,7 @@ impl RelationshipAccount {
         &self.fixed
     }
 
-    /// The mates and placement formulas that the document lacks
+    /// The mates, holds and placement formulas that the document lacks
     pub fn unsupported(&self) -> &[UnsupportedRelationship] {
         &self.unsupported
     }
@@ -525,7 +554,10 @@ impl RelationshipAccount {
         });
         let fixed = self.fixed.iter().map(|own| {
             let (outcome, reason) = match own.reason {
-                FixedReason::Held => (Outcome::Translated, "held_occurrence"),
+                FixedReason::Held if own.anchor == Anchor::Grounded => {
+                    (Outcome::Translated, "held_occurrence")
+                }
+                FixedReason::Held => (Outcome::Invalidated, "fixed_transform"),
                 FixedReason::NoRelationship => (Outcome::Translated, "fixed_transform"),
                 FixedReason::LostRelationships(_) => (Outcome::Invalidated, "fixed_transform"),
             };
@@ -542,13 +574,12 @@ impl RelationshipAccount {
             }
         });
         let unsupported = self.unsupported.iter().map(|own| {
-            let property = if own.reason == UnsupportedReason::Placement {
-                "placement_formula"
-            } else {
-                "mate"
+            let (name, property) = match &own.source {
+                RelationshipSource::Held(name) => (name, "held"),
+                RelationshipSource::Placement(name) => (name, "placement_formula"),
+                RelationshipSource::Mate(name) => (name, "mate"),
             };
-            item(&own.mate, property, Outcome::Unsupported, own.reason.code())
-                .detail(own.detail.clone())
+            item(name, property, Outcome::Unsupported, own.reason.code()).detail(own.detail.clone())
         });
         functioning.chain(fixed).chain(unsupported).collect()
     }
@@ -661,10 +692,18 @@ impl From<&RelationshipAccount> for AssemblyReport {
                 kind,
                 is_driven: matches!(
                     item.value().map(|v| &v.link),
-                    Some(ValueLink::Formula { .. })
+                    Some(ValueLink::Formula {
+                        unverified: false,
+                        ..
+                    })
                 ),
             });
         }
+        report.anchors = account
+            .fixed()
+            .iter()
+            .map(|p| (p.occurrence.to_string(), p.anchor))
+            .collect();
         report.fixed_placements = account
             .fixed()
             .iter()
@@ -674,7 +713,7 @@ impl From<&RelationshipAccount> for AssemblyReport {
             .unsupported()
             .iter()
             .map(|lost| RelationshipLoss {
-                of: lost.source(),
+                of: lost.source.clone(),
                 why: lost.detail.clone(),
             })
             .collect();
@@ -1015,7 +1054,7 @@ pub enum AssemblyExportError<E: std::error::Error + 'static> {
         /// Why
         source: E,
     },
-    /// The user requires every mate and placement expression to stay live
+    /// The user requires every mate, hold and placement expression to stay live
     #[error("the assembly can't keep {}", list(.0))]
     StrictRelationshipsRefused(Vec<UnsupportedRelationship>),
     /// A name or a record has no known encoding
@@ -1029,4 +1068,18 @@ pub enum AssemblyExportError<E: std::error::Error + 'static> {
 fn list(refused: &[UnsupportedRelationship]) -> String {
     let refused: Vec<_> = refused.iter().map(ToString::to_string).collect();
     refused.join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_part_name;
+    #[test]
+    fn windows_device_names_are_reserved() {
+        for name in ["con", "PrN", "AuX", "nul", "COM1", "com9", "lpt1", "LpT9"] {
+            assert!(check_part_name(&name.parse().unwrap()).is_err());
+        }
+        for name in ["console", "com0", "lpt10"] {
+            assert!(check_part_name(&name.parse().unwrap()).is_ok());
+        }
+    }
 }

@@ -41,7 +41,7 @@ strict export refuses a gear, and the fallback writes a fixed solid and lists wh
 
 Use `--cad-history strict` to stop if any part would lose editable construction.
 Use `--cad-part NAME` to export one part in its own coordinates. Without this option
-the document includes the whole design. See the [command guide](command.md#editable-freecad-documents-and-cad-parts).
+the document includes the whole design. See the [command guide](command.md#editable-cad-documents-and-assemblies).
 
 ## Assemblies and joints
 

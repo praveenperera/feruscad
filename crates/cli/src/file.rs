@@ -209,6 +209,8 @@ impl Destinations {
 
 /// A file at its resolved location
 pub enum Destination {
+    /// An implicit assembly dependency must never replace another file.
+    Sibling(PathBuf),
     Existing(PathBuf),
     New(PathBuf),
 }
@@ -225,6 +227,11 @@ impl Destination {
                     .file
                     .set_permissions(file.metadata()?.permissions())?;
                 staged
+            }
+            Self::Sibling(target) => {
+                let mut file = Staged::new(target.clone())?;
+                file.create_only = true;
+                file
             }
             Self::New(target) => Staged::new(target.clone())?,
         };
@@ -246,6 +253,7 @@ pub fn create(path: &Path, text: &str) -> io::Result<()> {
 /// A file beside the one it is going to replace. It goes away unless it takes that place
 #[must_use = "the file goes away unless committed"]
 pub struct Staged {
+    create_only: bool,
     target: PathBuf,
     path: PathBuf,
     file: File,
@@ -257,7 +265,12 @@ impl Staged {
         name.push(format!(".{}.tmp", process::id()));
         let path = target.with_file_name(name);
         let file = File::create_new(&path)?;
-        Ok(Self { target, path, file })
+        Ok(Self {
+            target,
+            path,
+            file,
+            create_only: false,
+        })
     }
 
     fn write(&self, contents: &[u8]) -> io::Result<()> {
@@ -267,6 +280,10 @@ impl Staged {
 
     /// Moves the complete file into place
     pub fn commit(self) -> io::Result<()> {
+        if self.create_only {
+            // Publish atomically without clobbering a file created since reservation.
+            return fs::hard_link(&self.path, &self.target);
+        }
         fs::rename(&self.path, &self.target)
     }
 }

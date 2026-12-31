@@ -7,7 +7,7 @@ use clap::{Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum, valu
 use feruscad::{BedMargin, LayoutPolicy, Length, StepSchema};
 use feruscad_lang::Limits;
 
-use crate::cad_export::{CadFormat, CadOutput};
+use crate::cad_export::{AssemblyFormat, CadFormat, CadOutput};
 use crate::model::StepWanted;
 
 /// Checked models for a 3D printer, from text files that end in .fcad
@@ -611,12 +611,12 @@ pub struct CadArgs {
     /// Write a SOLIDWORKS part (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::Sldprt.output(s))]
     pub sldprt: Option<CadOutput>,
-    /// Write an Inventor assembly and its adjacent .ipt files
-    #[arg(long, value_name = "FILE", conflicts_with = "cad_part", value_parser = |s: &str| CadFormat::Ipt.with_extension(s, "iam"))]
-    pub iam: Option<CadOutput>,
-    /// Write a SOLIDWORKS assembly and its adjacent .SLDPRT files
-    #[arg(long, value_name = "FILE", conflicts_with = "cad_part", value_parser = |s: &str| CadFormat::Sldprt.with_extension(s, "sldasm"))]
-    pub sldasm: Option<CadOutput>,
+    /// Write an Inventor assembly and its adjacent .ipt files. Use a fresh directory. Existing sibling parts stop export
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["cad_part", "ipt", "sldprt", "f3d"], value_parser = |s: &str| AssemblyFormat::Iam.output(s))]
+    pub iam: Option<CadOutput<AssemblyFormat>>,
+    /// Write a SOLIDWORKS assembly and its adjacent .SLDPRT files. Use a fresh directory. Existing sibling parts stop export
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["cad_part", "ipt", "sldprt", "f3d"], value_parser = |s: &str| AssemblyFormat::Sldasm.output(s))]
+    pub sldasm: Option<CadOutput<AssemblyFormat>>,
     /// Write an Autodesk Fusion archive (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::F3d.output(s))]
     pub f3d: Option<CadOutput>,

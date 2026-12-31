@@ -83,7 +83,7 @@ feruscad export examples/starter.fcad --cad-part base --ipt base.ipt --sldprt ba
 
 A `Bool` input that selects sizes keeps editable history for either value. If it selects different solids or part lists, editable history covers the value of the export, which is its default or what `--set` gives it. The export lists that input in `transfers` with the property `choices` and the outcome `fixed`.
 
-Every editable export rebuilds the captured history with your active input values and verifies that the rebuilt solid matches the verified part in bounds, volume, center of mass, and symmetric difference. All checks run offline (`native_verified: false`). Inspect `export.fcstd_history.editability` or `export.cad[].editability` (`editable_history`, `checked_intermediate_solid`, `numeric_features`, `numeric_and_fixed`, `fixed_solid`) and `transfers` in `--json` output. See [freecad.md](freecad.md) and [command.md](command.md#editable-freecad-documents-and-cad-parts).
+Every editable export rebuilds the captured history with your active input values and verifies that the rebuilt solid matches the verified part in bounds, volume, center of mass, and symmetric difference. All checks run offline (`native_verified: false`). Inspect `export.fcstd_history.editability` or `export.cad[].editability` (`editable_history`, `checked_intermediate_solid`, `numeric_features`, `numeric_and_fixed`, `fixed_solid`) and `transfers` in `--json` output. See [freecad.md](freecad.md) and [command.md](command.md#editable-cad-documents-and-assemblies).
 
 ## Use the local CLI
 

@@ -50,7 +50,8 @@ fn encoding(error: eyre::Report) -> Error {
 ///
 /// A component transform is numeric. A placement formula is a reported loss in AllowFixed
 /// and is refused in Strict mode.
-/// Strict mode also refuses a part that loses history and a mate without a native record. AllowFixed
+/// Strict mode also refuses a held component (no fix flag), a part that loses history
+/// and a mate without a native record. AllowFixed
 /// leaves such a mate out, keeps the saved place of its component and reports both
 ///
 /// Coincident and distance mates need flat faces, a concentric mate needs round ones, and a distance
@@ -70,6 +71,7 @@ pub fn export_solidworks_assembly(
             continue;
         }
         let part = &rebuilt.parts()[placed.part].name;
+        crate::relationships::check_part_name(part).map_err(encoding)?;
         let made = super::write_part(rebuilt, part, mode).map_err(|source| Error::Part {
             part: part.clone(),
             source,
@@ -89,6 +91,14 @@ pub fn export_solidworks_assembly(
             Err(why) => refused.push(why),
         }
     }
+    crate::relationships::retain_anchored(rebuilt, &mut mates, |m| m.0.planned, &mut refused);
+    refused.extend(model.occurrences().iter().filter(|p| p.is_held).map(|p| {
+        UnsupportedRelationship {
+            source: crate::RelationshipSource::Held(p.name.clone()),
+            reason: UnsupportedReason::Held,
+            detail: "SOLIDWORKS stores only the transform without a component fix flag".into(),
+        }
+    }));
     if mode == HistoryMode::Strict && !refused.is_empty() {
         return Err(Error::StrictRelationshipsRefused(refused));
     }
@@ -102,7 +112,7 @@ pub fn export_solidworks_assembly(
             let mut equations = relations.equations().iter();
             equations.find(|(own, _)| *own == name)
         });
-        Ok(own.functioning(native, equation.map(|(_, formula)| formula.text())))
+        Ok(own.functioning(native, equation.map(|(_, formula)| formula.text()), true))
     });
     let names: Vec<_> = copies.iter().map(|copy| copy.name.clone()).collect();
     let account = RelationshipAccount::new(

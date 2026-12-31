@@ -766,7 +766,7 @@ If the design reads a STEP file with a body that FerusCAD cannot read, `--step`,
 `export.bought` has the names and reasons.
 
 `--glb FILE.glb` writes the assembled object as binary glTF 2.0, for a web page, a phone or a renderer. It has every part in its assembled position
-with its name and filament color, including the [reference parts](reference-parts.md). One export can combine `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--iam`, `--sldasm`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate`.
+with its name and filament color, including the [reference parts](reference-parts.md). One export can combine `--step`, `--fcstd`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` with either part or assembly outputs.
 They all use one build, so choose a `--variant` if there are several. The folders for these files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
 one wrote into the output folder, or to an input of the design: the model, its sizes, its printer or a file that it reads. The
@@ -802,9 +802,10 @@ with a CAD output option.
 
 Use `--iam pair.iam` or `--sldasm pair.sldasm` for a whole assembly. Each
 option writes **all referenced part files beside the assembly**, using the
-model keys and the extensions `.ipt` or `.SLDPRT`. Existing files at those
-paths can be replaced. Keep the files together. These options conflict with
-`--cad-part` and require a verified rebuild with one single-body occurrence
+model keys and the extensions `.ipt` or `.SLDPRT`. Use a fresh directory.
+The assembly file can be replaced, but any existing sibling part stops export.
+Keep the files together. These options conflict with
+`--cad-part`, `--ipt`, `--sldprt` and `--f3d` and require a verified rebuild with one single-body occurrence
 per part. They can be combined with `--fcstd pair.FCStd`.
 
 In JSON, read `export.fcstd_history.assembly` for FreeCAD or the `assembly`
@@ -813,10 +814,23 @@ object of the matching `export.cad` entry for Inventor or SOLIDWORKS.
 names, types and formula status. FreeCAD ground joints have their own
 records. `driven_placements` lists parts moved by a solver or expression.
 `fixed_placements` lists saved positions, including Inventor grounding
-flags. `unsupported_relationships` identifies missing mates and placement
-formulas and gives the reason for each loss. Strict export refuses these
-losses. The default keeps the other records. Offline readback cannot
-establish native application behavior. Each part has its own transfer report.
+flags. `anchors` distinguishes `grounded` from `transform_only`.
+`unsupported_relationships` lists missing mates, placement formulas and holds.
+If FreeCAD falls back to numeric geometry after model capture fails,
+`relationship_status` is `unknown` and the loss list is `null`.
+
+Strict Inventor and SOLIDWORKS exports refuse every parameter-driven placement
+formula, even when mates fully determine the part. Both store numeric component
+transforms. FreeCAD can keep placement expressions on grounded or unmated
+parts. For a moving mated part it accepts a redundant starting formula only
+when the part has zero degrees of freedom and all its mates survive as joints.
+SOLIDWORKS also refuses held occurrences in strict mode. Allow-fixed keeps
+their transforms and reports the missing holds.
+
+Read `native_validation` and `native_checks` on each commercial assembly entry
+for the limits of offline checks. SOLIDWORKS equations lack a verified dimension
+handle, so their mates do not claim `is_driven`. Inventor constraints store
+numeric geometry without a persistent face key and may lose track of edited faces.
 
 The command rebuilds the history with the selected sizes and checks that the rebuilt solid matches the
 verified part in bounds, volume, center of mass and symmetric difference. Omitted filaments, print turns,

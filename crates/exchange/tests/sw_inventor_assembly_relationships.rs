@@ -5,8 +5,8 @@ use cfb::CompoundFile;
 use feruscad_exchange::{
     Anchor, AssemblyExport, AssemblyExportError, Exchange, FixedReason, FunctioningRelationship,
     Input, Inputs, Limits, Outcome, Policy, ReadAssembly, ReadRule, RelationshipAccount,
-    RelationshipError, Selection, Sense, Target, Transfer, UnsupportedReason, ValueLink,
-    export_inventor_assembly, export_solidworks_assembly, read_inventor_assembly,
+    RelationshipError, RelationshipSource, Selection, Sense, Target, Transfer, UnsupportedReason,
+    ValueLink, export_inventor_assembly, export_solidworks_assembly, read_inventor_assembly,
     read_solidworks_assembly,
 };
 use feruscad_files::{
@@ -308,7 +308,7 @@ impl Written {
     }
 }
 
-type Refused = Vec<(String, UnsupportedReason)>;
+type Refused = Vec<(RelationshipSource, UnsupportedReason)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cad {
@@ -322,7 +322,7 @@ fn refused<E: std::error::Error>(why: AssemblyExportError<E>) -> Refused {
     match why {
         AssemblyExportError::StrictRelationshipsRefused(refused) => refused
             .into_iter()
-            .map(|own| (own.mate.to_string(), own.reason))
+            .map(|own| (own.source, own.reason))
             .collect(),
         why => panic!("{why}"),
     }
@@ -350,8 +350,25 @@ impl Cad {
         Ok(out)
     }
 
-    fn strict(self, own: ModelParts) -> Written {
-        self.export(&rebuilt(own), HistoryMode::Strict).unwrap()
+    fn with_held(self, mut losses: Refused) -> Refused {
+        if self == Cad::Solidworks {
+            losses.push((
+                RelationshipSource::Held(key("ground")),
+                UnsupportedReason::Held,
+            ));
+        }
+        losses
+    }
+
+    fn supported_mode(self) -> HistoryMode {
+        match self {
+            Cad::Solidworks => HistoryMode::AllowFixed,
+            Cad::Inventor => HistoryMode::Strict,
+        }
+    }
+
+    fn write(self, own: ModelParts) -> Written {
+        self.export(&rebuilt(own), self.supported_mode()).unwrap()
     }
 
     fn read(
@@ -464,7 +481,7 @@ fn same_geometry(out: &Written, rebuilt: &Rebuilt) {
 fn two_parts_keep_every_mate_and_formula() {
     for cad in BOTH {
         let rebuilt = rebuilt(two_parts());
-        let out = cad.export(&rebuilt, HistoryMode::Strict).unwrap();
+        let out = cad.export(&rebuilt, cad.supported_mode()).unwrap();
         assert_eq!(out.parts.len(), 2);
         assert!(out.checks > 0 && !out.status.is_empty());
 
@@ -507,7 +524,33 @@ fn two_parts_keep_every_mate_and_formula() {
             [("lever", vec!["pivot", "lift", "swing"], vec![], Some(0))]
         );
         assert_eq!(fixed(&out.account).len(), 1);
-        assert!(out.account.unsupported().is_empty());
+        let losses: Refused = out
+            .account
+            .unsupported()
+            .iter()
+            .map(|loss| (loss.source.clone(), loss.reason))
+            .collect();
+        assert_eq!(losses, cad.with_held(vec![]));
+        if cad == Cad::Solidworks {
+            assert_eq!(
+                cad.export(&rebuilt, HistoryMode::Strict).err(),
+                Some(losses)
+            );
+            assert_eq!(out.outcome("ground", "held").0, Outcome::Unsupported);
+        } else {
+            assert_eq!(
+                out.outcome("lift", "constraint_face").1,
+                "no_persistent_face_key"
+            );
+        }
+        let mut numeric = feruscad_exchange::AssemblyReport::default();
+        numeric.record_numeric_fallback(&rebuilt);
+        assert!(
+            numeric
+                .unsupported_relationships
+                .iter()
+                .any(|loss| loss.of == RelationshipSource::Held(key("ground")))
+        );
         same_geometry(&out, &rebuilt);
     }
 }
@@ -516,7 +559,7 @@ fn two_parts_keep_every_mate_and_formula() {
 fn three_parts_separate_driven_places_from_fixed_ones() {
     for cad in BOTH {
         let rebuilt = rebuilt(three_parts());
-        let out = cad.export(&rebuilt, HistoryMode::Strict).unwrap();
+        let out = cad.export(&rebuilt, cad.supported_mode()).unwrap();
         assert_eq!(out.parts.len(), 3, "two copies of the arm share one file");
         let read = cad.reopened(&out);
         assert_eq!(out.account.check(&read), Ok(()));
@@ -568,10 +611,18 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
         }
         let rebuilt = rebuilt(own);
         let lost = ["swing", "on_arm", "reach"];
-        let wanted = lost.map(|name| (name.to_owned(), UnsupportedReason::Value));
+        let wanted = cad.with_held(
+            lost.map(|name| {
+                (
+                    RelationshipSource::Mate(key(name)),
+                    UnsupportedReason::Value,
+                )
+            })
+            .to_vec(),
+        );
         assert_eq!(
             cad.export(&rebuilt, HistoryMode::Strict).err(),
-            Some(wanted.to_vec())
+            Some(wanted.clone())
         );
 
         let out = cad.export(&rebuilt, HistoryMode::AllowFixed).unwrap();
@@ -580,13 +631,15 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
         let names: BTreeSet<_> = read.mates.iter().map(|own| own.name.as_str()).collect();
         assert_eq!(names, BTreeSet::from(["pivot", "lift"]));
         let unsupported = out.account.unsupported().iter();
-        let unsupported: Vec<_> = unsupported.map(|own| own.mate.as_str()).collect();
-        assert_eq!(unsupported, lost);
+        let unsupported: Vec<_> = unsupported
+            .map(|own| (own.source.clone(), own.reason))
+            .collect();
+        assert_eq!(unsupported, wanted);
         let report = feruscad_exchange::AssemblyReport::from(&out.account);
         assert_eq!(report.functioning_joints.len(), 2);
         assert_eq!(report.driven_placements, [key("lever")]);
         assert_eq!(report.fixed_placements, ["ground", "cover", "spare"]);
-        assert_eq!(report.unsupported_relationships.len(), lost.len());
+        assert_eq!(report.unsupported_relationships.len(), wanted.len());
         for name in lost {
             assert_eq!(out.outcome(name, "mate").0, Outcome::Unsupported);
         }
@@ -608,6 +661,24 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
 }
 
 #[test]
+fn losing_the_only_path_to_ground_disables_the_rest_of_the_chain() {
+    let mut own = three_parts();
+    own.mates
+        .retain(|m| m.name == key("swing") || m.name == key("on_arm"));
+    own.mates[0].rule = PlannedMateRule::Angle(Formula::degrees(190.));
+    let rebuilt = rebuilt(own);
+    for cad in BOTH {
+        let out = cad.export(&rebuilt, HistoryMode::AllowFixed).unwrap();
+        assert!(driven(&out.account).is_empty());
+        assert_eq!(out.account.fixed().len(), 4);
+        assert!(out.account.unsupported().iter().any(|loss| loss.source
+            == RelationshipSource::Mate(key("on_arm"))
+            && loss.reason == UnsupportedReason::Unanchored));
+        assert!(cad.reopened(&out).mates.is_empty());
+    }
+}
+
+#[test]
 fn a_lost_placement_expression_does_not_drop_the_mates_on_the_same_part() {
     let mut own = two_parts();
     own.parts[0].place = Some(feruscad_files::parametric::PlannedTransform::Translate([
@@ -619,14 +690,20 @@ fn a_lost_placement_expression_does_not_drop_the_mates_on_the_same_part() {
     for cad in BOTH {
         assert_eq!(
             cad.export(&rebuilt, HistoryMode::Strict).err(),
-            Some(vec![("ground".to_owned(), UnsupportedReason::Placement)])
+            Some(cad.with_held(vec![(
+                RelationshipSource::Placement(key("ground")),
+                UnsupportedReason::Placement
+            )]))
         );
         let out = cad.export(&rebuilt, HistoryMode::AllowFixed).unwrap();
         let report = feruscad_exchange::AssemblyReport::from(&out.account);
         assert_eq!(report.functioning_joints.len(), 3);
         assert_eq!(report.driven_placements, [key("lever")]);
         assert_eq!(report.fixed_placements, ["ground"]);
-        assert_eq!(report.unsupported_relationships.len(), 1);
+        assert_eq!(
+            report.unsupported_relationships.len(),
+            1 + usize::from(cad == Cad::Solidworks)
+        );
         assert_eq!(
             report.unsupported_relationships[0].of,
             feruscad_exchange::RelationshipSource::Placement(key("ground"))
@@ -647,7 +724,10 @@ fn a_gap_behind_the_face_is_live_in_inventor_only() {
     let refused = Cad::Solidworks.export(&rebuilt, HistoryMode::Strict).err();
     assert_eq!(
         refused,
-        Some(vec![("lift".into(), UnsupportedReason::Value)])
+        Some(Cad::Solidworks.with_held(vec![(
+            RelationshipSource::Mate(key("lift")),
+            UnsupportedReason::Value
+        )]))
     );
     let out = Cad::Inventor.export(&rebuilt, HistoryMode::Strict).unwrap();
     let (lift, ..) = rule(&Cad::Inventor.reopened(&out), "lift");
@@ -660,7 +740,7 @@ fn an_edit_moves_parts_and_mates_together() {
     for cad in BOTH {
         let before = model(three_parts());
         let first = cad
-            .export(&before.rebuild().unwrap(), HistoryMode::Strict)
+            .export(&before.rebuild().unwrap(), cad.supported_mode())
             .unwrap();
         let edits = [
             ("width", mm(80.)),
@@ -671,7 +751,7 @@ fn an_edit_moves_parts_and_mates_together() {
             own.with_parameter(&key(name), formula).unwrap()
         });
         let after = after.rebuild().unwrap();
-        let second = cad.export(&after, HistoryMode::Strict).unwrap();
+        let second = cad.export(&after, cad.supported_mode()).unwrap();
         let (old, new) = (cad.reopened(&first), cad.reopened(&second));
 
         let values = |read: &ReadAssembly| {
@@ -716,7 +796,7 @@ fn an_edit_moves_parts_and_mates_together() {
 #[test]
 fn the_same_model_gives_the_same_files() {
     for cad in BOTH {
-        let [a, b] = [three_parts(), three_parts()].map(|own| cad.strict(own));
+        let [a, b] = [three_parts(), three_parts()].map(|own| cad.write(own));
         assert_eq!((a.bytes, a.parts), (b.bytes, b.parts));
     }
 }
@@ -724,10 +804,10 @@ fn the_same_model_gives_the_same_files() {
 #[test]
 fn a_mate_that_is_gone_or_changed_fails_the_check() {
     for cad in BOTH {
-        let whole = cad.strict(two_parts());
+        let whole = cad.write(two_parts());
         let mut less = two_parts();
         less.mates.pop();
-        let less = cad.strict(less);
+        let less = cad.write(less);
         let missing = RelationshipError::Count {
             expected: 3,
             found: 2,
@@ -737,7 +817,7 @@ fn a_mate_that_is_gone_or_changed_fails_the_check() {
         let change = |change: &dyn Fn(&mut ModelParts), what| {
             let mut own = two_parts();
             change(&mut own);
-            let other = cad.reopened(&cad.strict(own));
+            let other = cad.reopened(&cad.write(own));
             let failed = RelationshipError::Changed("lift".into(), what);
             assert_eq!(whole.account.check(&other), Err(failed), "{cad:?}");
         };
@@ -749,7 +829,7 @@ fn a_mate_that_is_gone_or_changed_fails_the_check() {
         let renamed = |own: &mut ModelParts| own.mates[1].name = key("other");
         let mut own = two_parts();
         renamed(&mut own);
-        let other = cad.reopened(&cad.strict(own));
+        let other = cad.reopened(&cad.write(own));
         let failed = RelationshipError::Missing("lift".into());
         assert_eq!(whole.account.check(&other), Err(failed));
     }
@@ -811,7 +891,7 @@ fn damaged_mate_records_never_read_as_mates() {
     for cad in BOTH {
         let mut own = two_parts();
         own.mates[1].rule = PlannedMateRule::Distance(of("gap") + mm(2.25));
-        let out = cad.strict(own);
+        let out = cad.write(own);
         let path = cad.mates_stream();
         let untouched = tampered(cad, &out.bytes, path, |_| {});
         assert_eq!(
@@ -854,7 +934,7 @@ fn damaged_mate_records_never_read_as_mates() {
 #[test]
 fn every_part_has_to_be_the_one_that_was_placed() {
     for cad in BOTH {
-        let out = cad.strict(two_parts());
+        let out = cad.write(two_parts());
         assert!(cad.read(&out.bytes, &out.parts[..1]).is_err());
         let mut swapped = out.parts.clone();
         let base = swapped[0].1.clone();
@@ -870,7 +950,7 @@ fn every_part_has_to_be_the_one_that_was_placed() {
 #[test]
 fn a_changed_byte_never_reads_as_another_assembly() {
     for cad in BOTH {
-        let out = cad.strict(two_parts());
+        let out = cad.write(two_parts());
         let path = cad.mates_stream();
         let mut len = 0;
         tampered(cad, &out.bytes, path, |bytes| len = bytes.len());

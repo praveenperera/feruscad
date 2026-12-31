@@ -30,11 +30,51 @@ pub enum CadFormat {
     F3d,
 }
 
+#[derive(Clone, Copy)]
+pub enum AssemblyFormat {
+    Iam,
+    Sldasm,
+}
+
+impl AssemblyFormat {
+    fn part(self) -> CadFormat {
+        match self {
+            Self::Iam => CadFormat::Ipt,
+            Self::Sldasm => CadFormat::Sldprt,
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Iam => "iam",
+            Self::Sldasm => "sldasm",
+        }
+    }
+
+    pub fn output(self, text: &str) -> Result<CadOutput<Self>, String> {
+        Ok(CadOutput {
+            format: self,
+            path: cad_path(text, self.extension(), self.part().application())?,
+        })
+    }
+}
+
 #[derive(Clone)]
-pub struct CadOutput {
-    pub format: CadFormat,
-    pub path: PathBuf,
-    pub extension: &'static str,
+pub struct CadOutput<F = CadFormat> {
+    format: F,
+    path: PathBuf,
+}
+
+fn cad_path(text: &str, ext: &str, application: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        Ok(path)
+    } else {
+        Err(format!("a {application} file ends in .{ext}"))
+    }
 }
 
 impl CadFormat {
@@ -63,23 +103,10 @@ impl CadFormat {
     }
 
     pub fn output(self, text: &str) -> Result<CadOutput, String> {
-        self.with_extension(text, self.extension())
-    }
-
-    pub fn with_extension(self, text: &str, ext: &'static str) -> Result<CadOutput, String> {
-        let path = PathBuf::from(text);
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-        {
-            Ok(CadOutput {
-                format: self,
-                path,
-                extension: ext,
-            })
-        } else {
-            Err(format!("a {} file ends in .{ext}", self.application()))
-        }
+        Ok(CadOutput {
+            format: self,
+            path: cad_path(text, self.extension(), self.application())?,
+        })
     }
 }
 
@@ -146,10 +173,14 @@ impl<'a> CadRequest<'a> {
             Err(losses) => {
                 let document = WrittenFcstd::write(&assembly)?;
                 let mut report = AssemblyReport::from(document.assembly());
-                if self.part.is_none()
-                    && let Ok(rebuilt) = captured
-                {
-                    report.record_numeric_fallback(&rebuilt);
+                if self.part.is_none() {
+                    match captured {
+                        Ok(rebuilt) => report.record_numeric_fallback(&rebuilt),
+                        Err(_) => {
+                            report.relationship_status =
+                                feruscad_exchange::RelationshipStatus::Unknown
+                        }
+                    }
                 }
                 Ok(FreeCadFile::Numeric {
                     document,
@@ -220,9 +251,9 @@ impl<'a> CadRequest<'a> {
 
 pub struct CadExportWanted<'a> {
     request: CadRequest<'a>,
-    pub first: &'a CadOutput,
+    pub first_extension: &'static str,
     parts: Vec<&'a CadOutput>,
-    assemblies: Vec<&'a CadOutput>,
+    assemblies: Vec<&'a CadOutput<AssemblyFormat>>,
 }
 
 impl<'a> CadExportWanted<'a> {
@@ -232,13 +263,20 @@ impl<'a> CadExportWanted<'a> {
             .flatten()
             .collect();
         let assemblies: Vec<_> = [&args.iam, &args.sldasm].into_iter().flatten().collect();
-        let first = *parts.first().or_else(|| assemblies.first())?;
+        let first_extension = parts
+            .first()
+            .map(|p| p.format.extension())
+            .or_else(|| assemblies.first().map(|a| a.format.extension()))?;
         Some(Self {
             request,
-            first,
+            first_extension,
             parts,
             assemblies,
         })
+    }
+
+    pub fn includes_assemblies(&self) -> bool {
+        !self.assemblies.is_empty()
     }
 
     pub fn files(&self, verified: &Verified) -> Result<Vec<(PathBuf, CadFile)>, ExportFailure> {
@@ -255,7 +293,7 @@ impl<'a> CadExportWanted<'a> {
             let mode = self.request.mode;
             for output in &self.assemblies {
                 let failed = |why: String| {
-                    let detail = format!("{} assembly: {why}", output.format.application());
+                    let detail = format!("{} assembly: {why}", output.format.part().application());
                     if mode == HistoryMode::Strict {
                         ExportFailure::cad_history_refused(
                             detail,
@@ -266,17 +304,16 @@ impl<'a> CadExportWanted<'a> {
                     }
                 };
                 match output.format {
-                    CadFormat::Ipt => {
+                    AssemblyFormat::Iam => {
                         let export = export_inventor_assembly(&model, mode)
                             .map_err(|e| failed(e.to_string()))?;
                         output.add_assembly(&mut files, export, &notes);
                     }
-                    CadFormat::Sldprt => {
+                    AssemblyFormat::Sldasm => {
                         let export = export_solidworks_assembly(&model, mode)
                             .map_err(|e| failed(e.to_string()))?;
                         output.add_assembly(&mut files, export, &notes);
                     }
-                    CadFormat::F3d => unreachable!("only --iam and --sldasm request an assembly"),
                 }
             }
         }
@@ -329,7 +366,7 @@ impl CadRequest<'_> {
     }
 }
 
-impl CadOutput {
+impl CadOutput<AssemblyFormat> {
     fn add_assembly<P: Into<ParametricExport>>(
         &self,
         files: &mut Vec<(PathBuf, CadFile)>,
@@ -340,9 +377,13 @@ impl CadOutput {
         files.push((
             self.path.clone(),
             CadFile {
-                format: self.extension,
-                application: self.format.application(),
-                document: CadDocument::Assembly((&export.relationships).into()),
+                format: self.format.extension(),
+                application: self.format.part().application(),
+                document: CadDocument::Assembly {
+                    report: (&export.relationships).into(),
+                    native_validation: export.native_validation,
+                    native_checks: export.native_checks,
+                },
                 bytes: export.bytes,
                 transfers: export.transfers,
             },
@@ -353,7 +394,7 @@ impl CadOutput {
             files.push((
                 path,
                 CadFile::part(
-                    self.format,
+                    self.format.part(),
                     part.part.to_string(),
                     file.bytes,
                     Editability::Parametric(file.editability),
@@ -796,7 +837,11 @@ pub enum CadDocument {
         name: String,
         editability: Editability,
     },
-    Assembly(AssemblyReport),
+    Assembly {
+        report: AssemblyReport,
+        native_validation: &'static str,
+        native_checks: &'static [&'static str],
+    },
 }
 
 impl CadFile {

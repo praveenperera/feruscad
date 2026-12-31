@@ -207,24 +207,10 @@ impl Relating<'_> {
                 }
             }
         }
-        let held = model.occurrences().iter().enumerate();
-        let mut reached: HashSet<usize> = (held.filter(|(_, own)| own.is_held))
-            .map(|(row, _)| row)
-            .collect();
-        loop {
-            let before = reached.len();
-            for PlannedJoint { sides, .. } in &joints {
-                if sides.iter().any(|own| reached.contains(&own.row)) {
-                    reached.extend(sides.iter().map(|own| own.row));
-                }
-            }
-            if reached.len() == before {
-                break;
-            }
-        }
+        let reached = self.built.reached_from_holds(joints.iter().map(|j| j.mate));
         let (kept, loose): (Vec<_>, Vec<_>) = joints
             .into_iter()
-            .partition(|own| reached.contains(&own.sides[0].row));
+            .partition(|own| reached.contains(&self.built.placed()[own.sides[0].row].name));
         for own in loose {
             let why = "no other joint leads from it to a grounded part, and FreeCAD ignores it";
             self.lose(FcstdRelationshipSource::Mate(own.mate.clone()), why, lost)?;
@@ -316,6 +302,7 @@ impl Relating<'_> {
         lost: &mut Vec<FcstdUnsupportedRelationship>,
     ) -> Result<Vec<Hold>, OutputError> {
         let model = self.built.model();
+        let kept: HashSet<_> = joints.iter().map(|joint| joint.mate).collect();
         let mut holds = Vec::with_capacity(self.built.placed().len());
         for (row, placed) in self.built.placed().iter().enumerate() {
             let part = &model.parts()[placed.part];
@@ -330,11 +317,20 @@ impl Relating<'_> {
             let is_joined = (joints.iter()).any(|own| own.sides.iter().any(|side| side.row == row));
             let is_held = !model.mates().is_empty() && occurrence.is_some_and(|own| own.is_held);
             let is_moved = !is_held && model.mates().iter().any(is_mated);
+            // Freedom was measured with the original mates, before any losses.
+            let missing = || {
+                model
+                    .mates()
+                    .iter()
+                    .any(|m| is_mated(m) && !kept.contains(&m.name))
+            };
             let hold = match motion {
-                // a part without any freedom goes where its joints want it, from wherever it starts
-                Some(_) if is_moved && !(is_joined && placed.freedom == 0) => {
-                    let why = "its mates leave it free to move, and FreeCAD does not start again \
-                               from the place that a parameter gives";
+                Some(_) if is_moved && (placed.freedom != 0 || missing()) => {
+                    let why = if placed.freedom == 0 {
+                        "a determining mate was lost, so the starting placement formula cannot be discarded as redundant"
+                    } else {
+                        "its mates leave it free to move, and FreeCAD does not start again from the place that a parameter gives"
+                    };
                     let of = FcstdRelationshipSource::Placement(placed.name.clone());
                     self.lose(of, why, lost)?;
                     None

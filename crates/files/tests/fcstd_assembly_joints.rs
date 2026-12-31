@@ -687,6 +687,53 @@ fn a_joint_that_no_longer_reaches_a_grounded_part_does_not_count() {
 }
 
 #[test]
+fn a_lost_determining_joint_also_loses_the_start_formula() {
+    let mut parts = parts();
+    // At the nominal width the right edge is vertical, but an edit turns it.
+    let corners = [
+        ("a", mm(0.), 0.),
+        ("b", of("width") / 3., 0.),
+        ("c", mm(20.), 20.),
+        ("d", mm(0.), 20.),
+    ];
+    let sketch = PlannedSketch::new(
+        corners
+            .iter()
+            .map(|(name, _, _)| PlannedPoint {
+                name: key(name),
+                near: v2(0., 0.),
+            })
+            .collect(),
+        corners
+            .into_iter()
+            .map(|(name, x, y)| PlannedRule::Coordinates {
+                point: key(name),
+                x,
+                y: mm(y),
+            })
+            .collect(),
+        PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
+        vec![],
+    )
+    .unwrap();
+    parts.parts[2] = part("lid", "cover", sketch, mm(4.));
+    parts.parts[2].place = Some(PlannedTransform::Translate([of("gap"), mm(0.), mm(0.)]));
+    let model = model(parts);
+    assert_eq!(model.rebuild().unwrap().placed()[2].freedom, 0);
+    let written = written(&model, HistoryMode::AllowFixed).unwrap();
+    let report = report(&written);
+    assert_eq!(joints(report).len(), 5);
+    for loss in [
+        FcstdRelationshipSource::Mate(key("lid_right")),
+        FcstdRelationshipSource::Placement(key("lid")),
+    ] {
+        assert!(report.why_unsupported(&loss).is_some(), "{report:?}");
+    }
+    let id = ItemId::Occurrence(model.occurrence_id(&key("lid")).unwrap());
+    assert_eq!(outcome(&written, id, IntentKind::Places), Outcome::Fixed);
+}
+
+#[test]
 fn a_free_part_with_a_driven_start_is_no_functioning_place() {
     let mut parts = parts();
     parts.parts[3].place = Some(PlannedTransform::Translate([of("width"), mm(0.), mm(0.)]));

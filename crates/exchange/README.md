@@ -22,7 +22,16 @@ or `read_inventor_assembly` for offline readback.
 Use `AssemblyReport::from(&export.relationships)` or
 `AssemblyReport::from(&fcstd.assembly)` for the common account of native
 joints, driven placements, fixed placements and losses. Strict mode refuses
-a dropped mate or placement formula. Allow-fixed mode lists each loss.
+a dropped mate. Allow-fixed mode lists each loss.
+
+Strict Inventor and SOLIDWORKS exports refuse every parameter-driven placement
+formula, even when mates fully determine the part. Both store numeric component
+transforms. FreeCAD can keep placement expressions on grounded or unmated
+parts. For a moving mated part it accepts a redundant starting formula only
+when the part has zero degrees of freedom and all its mates survive as joints.
+SOLIDWORKS also refuses held occurrences in strict mode. Allow-fixed keeps
+their transforms and reports the missing holds.
+
 The commercial exports list the remaining Windows checks in `native_checks`.
 
 ## Exporting a parametric part

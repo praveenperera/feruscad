@@ -1674,6 +1674,13 @@ fn build() -> Result<Design> {
     design(parts: [plate, pin])
 }"#;
     let folder = Folder::new("cad-freecad-driver", &[("model.fcad", model)]);
+    let whole = export(&folder, &["--fcstd", "whole.FCStd"]);
+    let assembly = &whole["export"]["fcstd_history"]["assembly"];
+    assert_eq!(assembly["relationship_status"], "unknown");
+    assert!(assembly["unsupported_relationships"].is_null());
+    let (exit, text) = folder.told(&["export", "model.fcad", "--fcstd", "whole.FCStd"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["lost relationships unknown"]);
     let text = strict_refusal(&folder, "--fcstd", "pin.FCStd", "size_of_pin()");
     assert_has(
         &text,
@@ -1773,9 +1780,18 @@ fn build() -> Result<Design> {
         "pair.iam",
         "--sldasm",
         "pair.SLDASM",
+    ];
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--sldasm",
+        "pair.SLDASM",
         "--cad-history",
         "strict",
-    ];
+    ]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["cad_history_refused", "held base"]);
+    assert!(!folder.0.join("pair.SLDASM").exists());
     let report = export(&folder, &flags);
     let output = &report["export"];
     let freecad = &output["fcstd_history"]["assembly"];
@@ -1784,6 +1800,7 @@ fn build() -> Result<Design> {
     assert_eq!(joints[0]["kind"], "GroundedJoint");
     assert_eq!(joints[1]["kind"], "Distance");
     assert_eq!(joints[1]["is_driven"], true);
+    assert_eq!(freecad["anchors"][0]["kind"], "grounded");
     assert_eq!(freecad["fixed_placements"], serde_json::json!([]));
     assert_eq!(freecad["driven_placements"], serde_json::json!(["lid"]));
     let cad = output["cad"].as_array().unwrap();
@@ -1799,10 +1816,26 @@ fn build() -> Result<Design> {
         assert_eq!(joints.len(), 1);
         assert_eq!(joints[0]["name"], "mate_1");
         assert_eq!(joints[0]["kind"], "Distance");
-        assert_eq!(joints[0]["is_driven"], true);
+        assert_eq!(joints[0]["is_driven"], format == "iam");
+        assert!(
+            entry["native_validation"]
+                .as_str()
+                .unwrap()
+                .contains("0 native")
+        );
+        assert!(!entry["native_checks"].as_array().unwrap().is_empty());
         assert_eq!(account["driven_placements"], freecad["driven_placements"]);
         assert_eq!(account["fixed_placements"], serde_json::json!(["base"]));
-        assert_eq!(account["unsupported_relationships"], serde_json::json!([]));
+        let lost = account["unsupported_relationships"].as_array().unwrap();
+        if format == "iam" {
+            assert_eq!(account["anchors"][0]["kind"], "grounded");
+            assert!(lost.is_empty());
+        } else {
+            assert_eq!(account["anchors"][0]["kind"], "transform_only");
+            assert_eq!(lost.len(), 1);
+            assert_eq!(lost[0]["kind"], "held");
+            assert_eq!(lost[0]["name"], "base");
+        }
         let bytes = fs::read(folder.0.join(path)).unwrap();
         let parts = ["base", "lid"].map(|part| {
             let name = format!("{part}.{suffix}");
@@ -1821,15 +1854,45 @@ fn build() -> Result<Design> {
         assert_eq!(read.mates.len(), 1);
         assert_eq!(read.components.len(), 2);
     }
+    let folder = Folder::new("cad-assembly-text", &[("model.fcad", source)]);
     let args = [&["export", "model.fcad"][..], &flags].concat();
     let (exit, text) = folder.told(&args);
     assert_eq!(exit, 0, "{text}");
     assert_has(
         &text,
-        &["native GroundedJoint base", "fixed placement base"],
+        &[
+            "native GroundedJoint base",
+            "fixed placement base",
+            "base: grounded",
+            "base: transform only",
+            "dropped held base",
+            "no dimension handle",
+            "no persistent face key",
+        ],
     );
     assert_eq!(text.matches("driven placement lid").count(), 3, "{text}");
     assert_eq!(text.matches("native Distance mate_1").count(), 3, "{text}");
+}
+
+#[test]
+fn assembly_parts_are_create_only_and_part_flags_conflict() {
+    let folder = Folder::new("cad-assembly-siblings", &[("model.fcad", PLATE)]);
+    for (flag, path, part, sibling) in [
+        ("--iam", "assembly.iam", "--ipt", "plate.ipt"),
+        ("--sldasm", "assembly.sldasm", "--sldprt", "plate.SLDPRT"),
+    ] {
+        let conflict = folder.run(&["export", "model.fcad", flag, path, part, sibling]);
+        let text = String::from_utf8(conflict.stderr).unwrap();
+        assert_eq!(conflict.status.code(), Some(2), "{text}");
+        assert_has(&text, &[flag, part, "cannot be used with"]);
+        assert!(!text.contains("select one part"));
+        fs::write(folder.0.join(sibling), "mine").unwrap();
+        let (exit, text) = folder.told(&["export", "model.fcad", flag, path]);
+        assert_ne!(exit, 0, "{text}");
+        assert_has(&text, &[sibling, "already exists", "fresh directory"]);
+        assert_eq!(fs::read(folder.0.join(sibling)).unwrap(), b"mine");
+        assert!(!folder.0.join(path).exists());
+    }
 }
 
 #[test]

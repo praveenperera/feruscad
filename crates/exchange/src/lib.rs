@@ -66,15 +66,17 @@ pub use parametric::{
     ParametricEditability, ParametricExport, ParametricExportError, ParametricTarget,
 };
 pub use plan::{Artifact, Plan, Progress, export_parametric};
+pub use relationships::{
+    Anchor, AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource, RelationshipStatus,
+};
 /// Editable assemblies for SOLIDWORKS and Inventor with their live mates kept apart from fixed places
 #[cfg(any(feature = "inventor", feature = "solidworks"))]
 pub use relationships::{
-    Anchor, AssemblyExport, AssemblyExportError, AssemblyPart, DrivenPlacement, DrivenValue,
+    AssemblyExport, AssemblyExportError, AssemblyPart, DrivenPlacement, DrivenValue,
     FixedPlacement, FixedReason, FunctioningRelationship, NativeMate, ReadAssembly, ReadComponent,
     ReadGeometry, ReadMate, ReadRule, ReadSide, RelationshipAccount, RelationshipError, Sense,
     UnsupportedReason, UnsupportedRelationship, ValueLink,
 };
-pub use relationships::{AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
 pub use select::{Selected, Selection};
 #[cfg(feature = "solidworks")]

@@ -31,7 +31,7 @@ use crate::model::{
 use crate::printer::Chosen;
 use crate::values::Values;
 use crate::{Answer, End};
-use feruscad_exchange::{AssemblyReport, RelationshipSource};
+use feruscad_exchange::{Anchor, AssemblyReport, RelationshipSource, RelationshipStatus};
 
 /// Keep the report representation when including it with serialized SDK measurements
 pub fn from_report(json: Json) -> serde_json::Value {
@@ -573,14 +573,20 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
                     cad.application
                 );
             }
-            CadDocument::Assembly(report) => {
+            CadDocument::Assembly {
+                report,
+                native_validation,
+                native_checks,
+            } => {
                 let _ = writeln!(
                     out,
-                    "wrote {} ({} assembly), 0 native {} runs",
+                    "wrote {} ({} assembly), {native_validation}",
                     file.path.display(),
-                    cad.format,
-                    cad.application
+                    cad.format
                 );
+                for check in *native_checks {
+                    let _ = writeln!(out, "  unverified in {}: {check}", cad.application);
+                }
                 assembly_text(out, report);
             }
         }
@@ -938,7 +944,18 @@ fn cad_json(file: &Sidecar<CadFile>) -> Json {
             fields.push(("part", name.clone().into()));
             fields.push(("editability", editability.as_str().into()));
         }
-        CadDocument::Assembly(report) => fields.push(("assembly", assembly_json(report))),
+        CadDocument::Assembly {
+            report,
+            native_validation,
+            native_checks,
+        } => {
+            fields.push(("assembly", assembly_json(report)));
+            fields.push(("native_validation", (*native_validation).into()));
+            fields.push((
+                "native_checks",
+                Json::List(native_checks.iter().map(|s| (*s).into()).collect()),
+            ));
+        }
     }
     fields.push(("transfers", transfers_json(&cad.transfers)));
     fields.push(("native_verified", Json::Bool(false)));
@@ -961,6 +978,7 @@ fn assembly_json(report: &AssemblyReport) -> Json {
     let fixed = report.fixed_placements.iter().cloned().map(Json::Text);
     let lost = report.unsupported_relationships.iter().map(|loss| {
         let (kind, name) = match &loss.of {
+            RelationshipSource::Held(name) => ("held", name),
             RelationshipSource::Mate(name) => ("mate", name),
             RelationshipSource::Placement(name) => ("placement", name),
         };
@@ -974,7 +992,43 @@ fn assembly_json(report: &AssemblyReport) -> Json {
         ("functioning_joints", Json::List(joints.collect())),
         ("driven_placements", Json::List(driven.collect())),
         ("fixed_placements", Json::List(fixed.collect())),
-        ("unsupported_relationships", Json::List(lost.collect())),
+        (
+            "anchors",
+            Json::List(
+                report
+                    .anchors
+                    .iter()
+                    .map(|(name, anchor)| {
+                        Json::Object(vec![
+                            ("name", name.clone().into()),
+                            (
+                                "kind",
+                                match anchor {
+                                    Anchor::Grounded => "grounded",
+                                    Anchor::TransformOnly => "transform_only",
+                                }
+                                .into(),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "relationship_status",
+            match report.relationship_status {
+                RelationshipStatus::Known => "known",
+                RelationshipStatus::Unknown => "unknown",
+            }
+            .into(),
+        ),
+        (
+            "unsupported_relationships",
+            match report.relationship_status {
+                RelationshipStatus::Known => Json::List(lost.collect()),
+                RelationshipStatus::Unknown => Json::Null,
+            },
+        ),
     ])
 }
 
@@ -996,6 +1050,19 @@ fn assembly_text(out: &mut String, report: &AssemblyReport) {
     }
     for name in &report.fixed_placements {
         let _ = writeln!(out, "  fixed placement {name}");
+    }
+    for (name, anchor) in &report.anchors {
+        let kind = match anchor {
+            Anchor::Grounded => "grounded",
+            Anchor::TransformOnly => "transform only, unanchored",
+        };
+        let _ = writeln!(out, "  {name}: {kind}");
+    }
+    if report.relationship_status == RelationshipStatus::Unknown {
+        let _ = writeln!(
+            out,
+            "  lost relationships unknown because model capture failed"
+        );
     }
     for loss in &report.unsupported_relationships {
         let _ = writeln!(out, "  dropped {} ({})", loss.of, one_line(&loss.why));

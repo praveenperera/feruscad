@@ -24,7 +24,7 @@ use feruscad_lang::{
 use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, Side};
 use crate::blame::{AtDefault, Blame, Tried, blame, is_blamable};
 use crate::bought::Bought;
-use crate::cad_export::{CadExportWanted, CadFile, CadRequest, FreeCadFile};
+use crate::cad_export::{CadDocument, CadExportWanted, CadFile, CadRequest, FreeCadFile};
 use crate::calibrate::PLATE;
 use crate::certificate::Certified;
 use crate::crash::will_write;
@@ -530,8 +530,23 @@ impl ReadyFiles {
         let mut cad = Vec::new();
         if let Some(wanted) = &wanted.cad {
             for (path, contents) in wanted.files(verified)? {
+                let mut target = reserve(contents.application, &path)?;
+                if wanted.includes_assemblies()
+                    && matches!(contents.document, CadDocument::Part { .. })
+                {
+                    target = match target {
+                        Destination::New(file) => Destination::Sibling(file),
+                        _ => return Err(Fault::new(
+                            FaultCode::File,
+                            path.display().to_string(),
+                            "assembly sibling already exists",
+                        )
+                        .hint("choose a fresh directory for the assembly or move the existing part")
+                        .into()),
+                    };
+                }
                 cad.push(Sidecar {
-                    target: reserve(contents.application, &path)?,
+                    target,
                     path,
                     contents,
                 });
@@ -1455,7 +1470,7 @@ pub fn export_of(
     let request = CadRequest::of(&args.cad, &session.source);
     let cad = CadExportWanted::of(&args.cad, request);
     if let Some(cad) = &cad {
-        session.only_one(&format!("--{}", cad.first.extension), json)?;
+        session.only_one(&format!("--{}", cad.first_extension), json)?;
     }
     if args.history.is_some() {
         session.only_one("--history", json)?;
