@@ -110,17 +110,23 @@ fn preset_profiles_and_provenance() -> Result<()> {
 
 #[test]
 fn key_height_includes_the_outside_of_the_bend() -> Result<()> {
-    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M10, mm(20.0))?;
-    assert_eq!(screw.head().across_flats, mm(8.0));
-    for (engaged, height, radius) in [
-        (EngagedArm::Short, 44.0, 108.0),
-        (EngagedArm::Long, 108.0, 44.0),
+    for (size, flats, short, long) in [
+        (MetricSize::M2, 1.5, 15.5, 46.5),
+        (MetricSize::M3, 2.5, 20.5, 58.5),
+        (MetricSize::M10, 8.0, 44.0, 108.0),
     ] {
-        let key = ToolEnvelope::hex_l_key(screw, engaged)?;
-        let bounds = key.solid().bounds();
-        assert_eq!(bounds.low().z, Length::ZERO);
-        assert!((bounds.high().z - mm(height)).abs() < mm(1e-8));
-        assert_eq!(key.sweep_radius(), Some(mm(radius)));
+        let screw = Fastener::new(FastenerKind::SocketHeadCap, size, mm(20.0))?;
+        assert_eq!(screw.head().across_flats, mm(flats));
+        for (engaged, height, radius) in [
+            (EngagedArm::Short, short, long),
+            (EngagedArm::Long, long, short),
+        ] {
+            let key = ToolEnvelope::hex_l_key(screw, engaged)?;
+            let bounds = key.solid().bounds();
+            assert_eq!(bounds.low().z, Length::ZERO);
+            assert!((bounds.high().z - mm(height)).abs() < mm(1e-8));
+            assert_eq!(key.sweep_radius(), Some(mm(radius)));
+        }
     }
     Ok(())
 }
@@ -511,15 +517,15 @@ fn touching_obstacles_have_separate_ordered_proofs() -> Result<()> {
     assert!(path.verify(&part, &[obstacles[0]; 2], gap).is_err());
     assert!(matches!(
         path.certify_clearance(&part, &[], gap, Options::default()),
-        PathOutcome::Unsupported { obstacle, .. } if obstacle.is_empty()
+        PathOutcome::Unsupported { obstacle: None, .. }
     ));
     assert!(matches!(
         path.certify_clearance(&part, &[obstacles[1]; 2], gap, Options::default()),
-        PathOutcome::Unsupported { obstacle, .. } if obstacle == "right"
+        PathOutcome::Unsupported { obstacle: Some(obstacle), .. } if obstacle == "right"
     ));
     assert!(matches!(
         path.certify_clearance(&part, &obstacles, mm(-1.0), Options::default()),
-        PathOutcome::Unsupported { obstacle, .. } if obstacle == "left"
+        PathOutcome::Unsupported { obstacle: Some(obstacle), .. } if obstacle == "left"
     ));
     let stop = part.moved(at(6., 0., 0.))?;
     assert!(matches!(

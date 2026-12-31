@@ -215,20 +215,33 @@ impl PlannedProcedure {
         {
             return Err(bad("remove each inserted part once"));
         }
+        let placed = self.placed();
         for step in &self.steps {
-            if let Insertion::Driven(driver) = &step.insertion {
-                let install = &driver.install;
-                install.standalone().check(by)?;
-                if install
-                    .stack
-                    .iter()
-                    .enumerate()
-                    .any(|(i, p)| install.stack[..i].contains(p))
-                {
-                    return Err(bad("the stack repeats a part"));
+            match &step.insertion {
+                Insertion::Slide { pressed, .. } => {
+                    for (i, name) in pressed.iter().enumerate() {
+                        if name == &step.part || !placed.contains(&name) {
+                            return Err(bad("a press fit needs another part of the order"));
+                        }
+                        if pressed[..i].contains(name) {
+                            return Err(bad("a step repeats a press fit"));
+                        }
+                    }
                 }
-                if let Some(handle) = &driver.handle {
-                    check_tool(&handle.shape, by)?;
+                Insertion::Driven(driver) => {
+                    let install = &driver.install;
+                    install.standalone().check(by)?;
+                    if install
+                        .stack
+                        .iter()
+                        .enumerate()
+                        .any(|(i, p)| install.stack[..i].contains(p))
+                    {
+                        return Err(bad("the stack repeats a part"));
+                    }
+                    if let Some(handle) = &driver.handle {
+                        check_tool(&handle.shape, by)?;
+                    }
                 }
             }
         }
@@ -351,16 +364,22 @@ impl ProcedureStep {
         if removing && let Some(d) = &drive {
             d.access(built, part, &mut there)?;
         }
+        let mut unproven = None;
         for other in &there {
-            let sweep = |shape: Arc<Solid>, depth| {
+            let mut sweep = |shape: Arc<Solid>, depth| {
                 let a = part.name.as_str();
                 let b = other.name.as_str();
                 let motion = Motion::new(from, to)
                     .and_then(|m| m.with_part(a, shape, &[PartMove::Slide { along, ratio: 1. }]))
                     .and_then(|m| m.with_part(b, Arc::clone(&other.solid), &[]))
                     .map_err(text)?;
-                if motion.sinks(a, b, depth).map_err(text)?.is_some() {
-                    return Err(format!("it meets {b}"));
+                match motion.sinks(a, b, depth) {
+                    Ok(Some(_)) => return Err(format!("it meets {b}")),
+                    Ok(None) => {}
+                    Err(e @ k::MotionError::Unproven { .. }) => {
+                        unproven.get_or_insert(e);
+                    }
+                    Err(e) => return Err(text(e)),
                 }
                 Ok(())
             };
@@ -391,6 +410,9 @@ impl ProcedureStep {
             } else {
                 sweep(Arc::clone(&part.solid), DEEP)?;
             }
+        }
+        if let Some(e) = unproven {
+            return Err(text(e));
         }
         if !removing && let Some(d) = &drive {
             d.access(built, part, &mut there)?;
@@ -456,17 +478,26 @@ impl<'a> Driver<'a> {
         let back = self.axis.direction;
         let sweep = |phase, solid: Solid, motion, end, obstacles: &[&Whole<'_>]| {
             let solid = Arc::new(solid);
+            let mut unresolved = None;
             for p in obstacles {
-                Motion::new(0., end)
+                let result = Motion::new(0., end)
                     .and_then(|m| m.with_part("tool envelope", Arc::clone(&solid), &[motion]))
                     .and_then(|m| m.with_part(p.name.as_str(), Arc::clone(&p.solid), &[]))
-                    .and_then(|m| m.check_gap(0.))
-                    .map_err(|e| match e {
-                        k::MotionError::Collision(_) | k::MotionError::TooClose(_) => {
-                            format!("{} blocks the {phase}: {e}", p.name)
-                        }
-                        _ => format!("clearance for the {phase} past {} is unproven: {e}", p.name),
-                    })?;
+                    .and_then(|m| m.check_gap(0.));
+                match result {
+                    Ok(()) => {}
+                    Err(e @ (k::MotionError::Collision(_) | k::MotionError::TooClose(_))) => {
+                        return Err(format!("{} blocks the {phase}: {e}", p.name));
+                    }
+                    Err(e) => {
+                        unresolved.get_or_insert((p.name, e));
+                    }
+                }
+            }
+            if let Some((name, e)) = unresolved {
+                return Err(format!(
+                    "clearance for the {phase} past {name} is unproven: {e}"
+                ));
             }
             Ok::<_, String>(())
         };
@@ -517,5 +548,38 @@ impl<'a> Driver<'a> {
             there.pop();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parametric::CardinalAxis;
+
+    #[test]
+    fn a_slide_can_press_against_each_other_part_only_once() {
+        let key = |name: &str| name.parse::<Key>().unwrap();
+        let order = |pressed| PlannedProcedure {
+            base: vec![key("ring")],
+            steps: vec![ProcedureStep {
+                part: key("pin"),
+                distance: Formula::mm(10.),
+                insertion: Insertion::Slide {
+                    way: PlannedDirection::Cardinal(CardinalAxis::NegZ),
+                    pressed,
+                },
+            }],
+            removal: None,
+        };
+        let by = key("order");
+        order(vec![key("ring")]).check(&by).unwrap();
+        for pressed in [
+            vec![key("unknown")],
+            vec![key("pin")],
+            vec![key("ring"), key("ring")],
+        ] {
+            assert!(matches!(order(pressed).check(&by),
+                Err(ModelError::InvalidShape { feature, .. }) if feature == by));
+        }
     }
 }

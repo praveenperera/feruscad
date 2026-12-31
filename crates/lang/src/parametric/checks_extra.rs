@@ -1190,9 +1190,11 @@ impl Lower<'_> {
     fn hold(&mut self, pair: &[Key; 2], span: Span) {
         let mut is_lost = false;
         for requirement in &mut self.parts.requirements {
-            if let Check::Motion(motion) = &mut requirement.check
-                && press(motion, pair).is_err()
-            {
+            let lost = match &mut requirement.check {
+                Check::Motion(motion) => press(motion, pair).is_err(),
+                check => insertion_depends_on_fit(check, Some(pair)),
+            };
+            if lost {
                 requirement.check = Check::Outside;
                 is_lost = true;
             }
@@ -1245,12 +1247,12 @@ impl Lower<'_> {
     fn lose_held(&mut self, pair: Option<&[Key; 2]>, slides: bool, span: Span) {
         let mut is_lost = false;
         for requirement in &mut self.parts.requirements {
-            let Check::Motion(motion) = &requirement.check else {
-                continue;
-            };
-            let depends = match pair {
-                Some(pair) => press(&mut motion.clone(), pair).unwrap_or(true),
-                None => can_hold(motion),
+            let depends = match &requirement.check {
+                Check::Motion(motion) => match pair {
+                    Some(pair) => press(&mut motion.clone(), pair).unwrap_or(true),
+                    None => can_hold(motion),
+                },
+                check => insertion_depends_on_fit(check, pair),
             };
             if depends {
                 requirement.check = Check::Outside;
@@ -1304,6 +1306,16 @@ impl Lower<'_> {
             self.target(fit.arg(1)?, captured)?,
         ])
     }
+}
+
+fn insertion_depends_on_fit(check: &Check, pair: Option<&[Key; 2]>) -> bool {
+    let Check::AssemblyOrder { base, steps } = check else {
+        return false;
+    };
+    pair.is_none_or(|pair| {
+        let inserted = |part: &Key| steps.iter().any(|step| &step.part == part);
+        pair.iter().any(inserted) && pair.iter().all(|p| base.contains(p) || inserted(p))
+    })
 }
 
 fn is_repeated<'a>(names: impl IntoIterator<Item = &'a Key>) -> bool {

@@ -21,6 +21,17 @@ accepted by `feruscad::motion_certificate::verify(&certificate)` proves the gap 
 claim. To read a CLI proof into `motion_certificate::Certificate`, deserialize the `certificate`
 field of a certified entry using `serde_json` with its `float_roundtrip` feature.
 
+## Paths in Rust
+
+`PathChain::certify_clearance` checks the whole path against each named obstacle
+separately. Stationary obstacles may touch one another. `PathOutcome::Holds`
+contains a `PathCertificate` with one proof per obstacle. To check a saved JSON
+certificate, deserialize it with `float_roundtrip` enabled and call
+`path.replay(&moving, &obstacles, gap, &certificate)` with the same starting solid,
+obstacles in the same order and the same gap. Replay checks that each proof
+matches the requested geometry and path. This covers the specified path alone.
+An assembly order still needs its own checks.
+
 ## Replay and scope
 
 Run `feruscad-check motion proof.json` on an individual certificate, including the

@@ -182,6 +182,13 @@ pub fn harnesses() -> Vec<&'static str> {
 
 const MODELS: &[(&str, Change)] = &[
     (
+        "declaration_preserved",
+        Change {
+            right: "| .independentParts, _ => .declared",
+            wrong: "| .independentParts, _ => .unchecked",
+        },
+    ),
+    (
         "verdict_lost",
         Change {
             right: "| .invalidated => .invalidated",
@@ -315,13 +322,7 @@ fn broken(source: &str, text: &str, name: &str) -> bool {
     })
 }
 
-pub fn run(root: &Path) -> Result<()> {
-    let copy = tempdir()?;
-    let dir = copy.path();
-    for file in ["History.lean", "lean-toolchain"] {
-        fs::copy(home().join("lean").join(file), dir.join(file))?;
-    }
-    let source = fs::read_to_string(dir.join("History.lean"))?;
+fn check_coverage(source: &str) -> Result<()> {
     for name in source
         .lines()
         .filter_map(|l| l.strip_prefix("theorem ")?.split_whitespace().next())
@@ -331,6 +332,17 @@ pub fn run(root: &Path) -> Result<()> {
             "no fault for {name}"
         );
     }
+    Ok(())
+}
+
+pub fn run(root: &Path) -> Result<()> {
+    let copy = tempdir()?;
+    let dir = copy.path();
+    for file in ["History.lean", "lean-toolchain"] {
+        fs::copy(home().join("lean").join(file), dir.join(file))?;
+    }
+    let source = fs::read_to_string(dir.join("History.lean"))?;
+    check_coverage(&source)?;
     let mut missed = Vec::new();
     for (theorem, change) in MODELS {
         let path = dir.join("History.lean");
@@ -384,6 +396,7 @@ fn fault_targets_are_unique() -> Result<()> {
         );
     }
     let model = fs::read_to_string(home().join("lean/History.lean"))?;
+    check_coverage(&model)?;
     for (theorem, change) in MODELS {
         assert_eq!(model.matches(change.right).count(), 1, "{theorem}");
     }

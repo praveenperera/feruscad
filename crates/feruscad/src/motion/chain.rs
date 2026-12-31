@@ -107,8 +107,8 @@ pub enum PathOutcome {
     },
     /// Invalid input or unsupported claim.
     Unsupported {
-        /// Stationary solid involved, or an empty string for an empty list.
-        obstacle: String,
+        /// Stationary solid involved, or None for an empty list.
+        obstacle: Option<String>,
         /// Why the claim could not be checked.
         reason: proof::Unsupported,
     },
@@ -318,11 +318,7 @@ impl PathChain {
     ) -> PathOutcome {
         if let Err(error) = validate_obstacles(obstacles) {
             return PathOutcome::Unsupported {
-                obstacle: if obstacles.is_empty() {
-                    String::new()
-                } else {
-                    error.subject.clone()
-                },
+                obstacle: (!obstacles.is_empty()).then(|| error.subject.clone()),
                 reason: proof::Unsupported::Input,
             };
         }
@@ -338,7 +334,7 @@ impl PathChain {
                 }
                 Outcome::Unsupported(reason) => {
                     return PathOutcome::Unsupported {
-                        obstacle: obstacle.0.into(),
+                        obstacle: Some(obstacle.0.into()),
                         reason,
                     };
                 }

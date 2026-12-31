@@ -123,8 +123,8 @@ pub(super) struct InstallText {
     at: [FormulaText; 3],
     into: DirectionText,
     stack: Vec<Name>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    around: Vec<Name>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    around: Option<Vec<Name>>,
     hold: HoldText,
     #[serde(default, skip_serializing_if = "RulesText::is_usual")]
     rules: RulesText,
@@ -516,7 +516,7 @@ impl InstallText {
             at: point_text(at)?,
             into: DirectionText::of(into)?,
             stack: names(stack),
-            around: names(around),
+            around: Some(names(around)),
             hold: match hold {
                 ScrewHold::Plastic => HoldText::Plastic,
                 ScrewHold::Metal => HoldText::Metal,
@@ -533,6 +533,7 @@ impl InstallText {
 
     fn of_driver(install: &DriverInstall) -> Written<Self> {
         let mut text = Self::of(&install.standalone())?;
+        text.around = None;
         match install.engagement {
             Engagement::Plastic => text.hold = HoldText::ThreadedPlastic,
             Engagement::Metal => text.hold = HoldText::ThreadedMetal,
@@ -541,54 +542,41 @@ impl InstallText {
         Ok(text)
     }
 
-    // Older projects stored the allowance separately from the hold.
-    fn driver(mut self, legacy: Option<bool>) -> Read<DriverInstall> {
-        let direct = match self.hold {
-            HoldText::ThreadedPlastic => Some(HoldText::Plastic),
-            HoldText::ThreadedMetal => Some(HoldText::Metal),
-            _ => None,
-        };
-        let threaded = direct.is_some() || legacy == Some(true);
-        if let Some(hold) = direct {
-            if legacy.is_some() {
-                return Err(ModelReadError::Text(
-                    "two thread allowances for one driver".into(),
-                ));
-            }
-            self.hold = hold;
-        }
-        let PlannedInstall {
-            screw,
-            at,
-            into,
-            stack,
-            around,
-            hold,
-            rules,
-        } = self.install()?;
-        if !around.is_empty() {
-            return Err(ModelReadError::Text(
-                "the order alone supplies obstacles".into(),
-            ));
-        }
-        let mut engagement = Engagement::Clear(hold);
-        if threaded {
-            engagement
-                .engage()
-                .map_err(|why| ModelReadError::Text(why.into()))?;
-        }
-        Ok(DriverInstall {
+    fn install(mut self) -> Read<PlannedInstall> {
+        let around = self.around.take().ok_or_else(|| {
+            ModelReadError::Text("a standalone fastener requires an around list".into())
+        })?;
+        let DriverInstall {
             screw,
             at,
             into,
             stack,
             engagement,
             rules,
+        } = self.driver()?;
+        let Engagement::Clear(hold) = engagement else {
+            return Err(ModelReadError::Text(
+                "thread engagement requires a driven step".into(),
+            ));
+        };
+        Ok(PlannedInstall {
+            screw,
+            at,
+            into,
+            stack,
+            around: keys(around),
+            hold,
+            rules,
         })
     }
 
-    fn install(self) -> Read<PlannedInstall> {
-        Ok(PlannedInstall {
+    fn driver(self) -> Read<DriverInstall> {
+        if self.around.is_some() {
+            return Err(ModelReadError::Text(
+                "the order alone supplies obstacles".into(),
+            ));
+        }
+        Ok(DriverInstall {
             screw: PlannedScrew {
                 kind: self.kind.into(),
                 size: self.size.into(),
@@ -602,21 +590,17 @@ impl InstallText {
             at: point(self.at)?,
             into: self.into.direction()?,
             stack: keys(self.stack),
-            around: keys(self.around),
-            hold: match self.hold {
-                HoldText::ThreadedPlastic | HoldText::ThreadedMetal => {
-                    return Err(ModelReadError::Text(
-                        "thread engagement requires a driven step".into(),
-                    ));
-                }
-                HoldText::Plastic => ScrewHold::Plastic,
-                HoldText::Metal => ScrewHold::Metal,
-                HoldText::Insert { grip } => ScrewHold::Insert {
+            engagement: match self.hold {
+                HoldText::ThreadedPlastic => Engagement::Plastic,
+                HoldText::ThreadedMetal => Engagement::Metal,
+                HoldText::Plastic => Engagement::Clear(ScrewHold::Plastic),
+                HoldText::Metal => Engagement::Clear(ScrewHold::Metal),
+                HoldText::Insert { grip } => Engagement::Clear(ScrewHold::Insert {
                     grip: grip.formula()?,
-                },
-                HoldText::Nut { grip } => ScrewHold::Nut {
+                }),
+                HoldText::Nut { grip } => Engagement::Clear(ScrewHold::Nut {
                     grip: grip.formula()?,
-                },
+                }),
             },
             rules: self.rules.rules()?,
         })
@@ -864,8 +848,6 @@ enum InsertionText {
     Driven {
         install: Box<InstallText>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        threaded: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         handle: Option<Box<HandleText>>,
     },
 }
@@ -892,7 +874,6 @@ impl ProcedureStepText {
                 },
                 Insertion::Driven(driver) => InsertionText::Driven {
                     install: Box::new(InstallText::of_driver(&driver.install)?),
-                    threaded: None,
                     handle: match &driver.handle {
                         Some(h) => Some(Box::new(HandleText {
                             shape: tool_text(&h.shape)?,
@@ -918,21 +899,61 @@ impl ProcedureStepText {
                     way: way.direction()?,
                     pressed: keys(pressed),
                 },
-                InsertionText::Driven {
-                    install,
-                    threaded,
-                    handle,
-                } => Insertion::Driven(Box::new(PlannedDriver {
-                    install: install.driver(threaded)?,
-                    handle: match handle {
-                        Some(h) => Some(PlannedHandle {
-                            shape: tool(h.shape)?,
-                            turn: h.turn.formula()?,
-                        }),
-                        None => None,
-                    },
-                })),
+                InsertionText::Driven { install, handle } => {
+                    Insertion::Driven(Box::new(PlannedDriver {
+                        install: install.driver()?,
+                        handle: match handle {
+                            Some(h) => Some(PlannedHandle {
+                                shape: tool(h.shape)?,
+                                turn: h.turn.formula()?,
+                            }),
+                            None => None,
+                        },
+                    }))
+                }
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feruscad_files::parametric::CardinalAxis;
+
+    #[test]
+    fn only_a_standalone_fastener_supplies_its_own_obstacles() {
+        let install = PlannedInstall {
+            screw: PlannedScrew {
+                kind: ScrewKind::SocketHeadCap,
+                size: ScrewSize::M3,
+                length: Formula::mm(12.),
+                thread: ScrewThread::Usual,
+            },
+            at: std::array::from_fn(|_| Formula::mm(0.)),
+            into: PlannedDirection::Cardinal(CardinalAxis::NegZ),
+            stack: vec!["plate".parse().unwrap()],
+            around: Vec::new(),
+            hold: ScrewHold::Plastic,
+            rules: ScrewRules::default(),
+        };
+        let mut json = serde_json::to_value(InstallText::of(&install).unwrap()).unwrap();
+        let parse = |value| serde_json::from_value::<InstallText>(value).unwrap();
+        assert_eq!(parse(json.clone()).install().unwrap(), install);
+        assert_eq!(
+            json.as_object_mut().unwrap().remove("around"),
+            Some(serde_json::json!([]))
+        );
+        assert!(
+            matches!(parse(json.clone()).install(), Err(ModelReadError::Text(why)) if why.contains("around"))
+        );
+        assert_eq!(parse(json.clone()).driver().unwrap().standalone(), install);
+        let legacy = serde_json::json!({"driven": {"install": json, "threaded": true}});
+        assert!(
+            serde_json::from_value::<InsertionText>(legacy)
+                .unwrap_err()
+                .to_string()
+                .contains("threaded")
+        );
     }
 }

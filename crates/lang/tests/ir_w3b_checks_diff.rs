@@ -958,22 +958,38 @@ fn build() -> Result<Design> {
     }
 }
 
+#[test]
+fn a_plain_order_cannot_replay_an_insertion_with_a_press_fit() {
+    let source = design(&pressed(
+        "",
+        "design(parts: [ring, pin], fits: [press(ring, pin, overlap: 0.2mm)?],
+            requirements: [assembly_order(base: [ring], steps: [insert_step(pin, -Z, tall)?])?])",
+    ));
+    assert!(
+        told_losses(&source)
+            .iter()
+            .any(|loss| loss.contains("press("))
+    );
+    assert!(matches!(kept_checks(&source)[..], [.., Check::Outside]));
+}
+
 /// Stops go another way where the parts go as one, and nobody knows whether they do
 #[test]
 fn checks_that_an_unknown_press_fit_could_change_are_told() {
     let slide = "motion(0mm, tall)?.with_fixed(ring)?.with_moving(pin, [pushed_slide(Z)])?.keeps_clear(0.2mm)?";
     let stop = "pin.stops_at(1mm, along: Z)?";
+    let order = "assembly_order(base: [ring], steps: [insert_step(pin, -Z, tall)?])?";
     let sources = [
         (
             "/// How the pin sits\ninput class: Fit = .Press",
             "[fit_of(ring, pin, class, pulled: (0mm, 0mm, 0mm))?]",
-            vec![stop],
+            vec![stop, order],
         ),
         // nobody reads this list before the build
         (
             "/// How tight the pin is\ninput force: Length = 1mm in 0mm..=2mm",
             "if force > 0mm { [press(ring, pin, overlap: 0.2mm)?] } else { [pin.rests_on(ring)?] }",
-            vec![slide, stop],
+            vec![slide, stop, order],
         ),
     ];
     for (input, fits, requirements) in sources {

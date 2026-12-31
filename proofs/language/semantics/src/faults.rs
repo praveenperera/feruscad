@@ -251,6 +251,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_proof_fault_has_one_target() -> Result<()> {
+        let lean = home().join("lean");
+        for fault in PROOFS {
+            let source = fs::read_to_string(lean.join(fault.file))?;
+            assert_eq!(source.matches(fault.right).count(), 1, "{}", fault.name);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn copies_workspace_inputs_only() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let from = fixture.path().join("source");

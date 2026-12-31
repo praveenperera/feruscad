@@ -136,6 +136,25 @@ must reach the screw past everything still installed. The part then slides back 
 its insertion line. A driven step or a removal order requires all parts in the design,
 including fixed references, and extends each stroke to start or end outside their span.
 
+When you save a plain insertion order with a press fit involving an inserted part,
+the parametric model records the order as an outside check. Recheck it from the
+original design after an edit. Orders with driven steps or a removal sequence
+retain the press fits for replay.
+
+### Check a tool path in Rust
+
+Use `ToolEnvelope` to reserve space for a driver, L-key or socket. For an M3
+socket-head cap screw, `ToolEnvelope::hex_l_key(screw, EngagedArm::Short)` reserves
+20.5 mm from the tip to the outside of the bend and a 58.5 mm sweep radius.
+Choosing `EngagedArm::Long` swaps those dimensions. The envelope leaves room for
+the full turn. Check hand clearance separately.
+
+Place the solid at its starting pose and pass it to `PathChain::verify` with the
+named obstacles and required gap. Each `PathLeg` slides or turns from the preceding
+endpoint using a direction or axis fixed in world coordinates. A failed check
+identifies the first affected leg, counting from zero. You can also
+[save and replay the clearance proofs](motion-certificates.md#paths-in-rust).
+
 ### Procedure coverage
 
 `feruscad check model.fcad --json` records scope in `report.procedure_coverage`.

@@ -94,5 +94,5 @@ every file under `history` and refuses one without a stamp.
 After comparing a change with the models, use `cargo run -- stamps --write` to record it. A stamp only detects change.
 
 `faults` first requires the unchanged proofs to pass. It then makes [one change](src/faults.rs) at a time in a
-temporary copy. Each of the 16 named Lean theorems must fail at its proof, and each of the 15 Kani harnesses
+temporary copy. Each of the 17 named Lean theorems must fail at its proof, and each of the 15 Kani harnesses
 must fail at the intended assertion. A missing tool or a failed Rust build cannot count as detection.
