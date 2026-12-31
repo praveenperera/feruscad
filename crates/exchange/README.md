@@ -23,7 +23,9 @@ writes AP242. The optional features enable `Fusion`, `Inventor` and
 `HistoryMode::Strict` requires editable construction. A refusal includes
 the affected items and reasons. `HistoryMode::AllowFixed` permits a checked
 fixed base with editable later features, or a fixed B-Rep of the rebuilt
-part. STEP always requires this mode. Inspect `editability` and `transfers`
+part. STEP always requires this mode. In Fusion, only a design that the
+writer does not support becomes fixed. Wrong input, a failed readback and
+an internal defect are errors in both modes. Inspect `editability` and `transfers`
 on the result for lost dependencies, omitted print instructions and checks
 that need to be repeated. A writer that cannot represent or verify the
 boundary returns an error without publishing bytes.
@@ -56,6 +58,25 @@ editable where the same finish selected by a query cannot. Inspect the
 operation and profile reasons alongside the feature names, including
 nested tools and secondary sections. Print settings are local intent and
 are reported separately from construction history.
+
+### Rules for commercial CAD adapters
+
+[DESIGN.md](https://github.com/praveenperera/feruscad/blob/master/DESIGN.md#rules-for-commercial-cad-adapters)
+has the full text. In short:
+
+- No constants that fit one sample, no byte patches that silently do nothing,
+  no exceptions in checks, and no fixed geometry that is reported as editable
+- What only a format needs stays inside of its adapter, with native evidence
+  and a regression test. It stops at any input of another form
+- What is general belongs to the shared IR or the exchange layer. Support is
+  claimed after tests of unrelated designs, edits of their parameters, and a
+  native save and reopen on the exact commit that lands
+
+A Fusion design needs declared bounds where the format cannot follow a sign.
+An offset such as `a - b` works on both sides of 0 without any. The bend of
+an arc and a divisor need a proof, such as the limits of an input in
+`1mm..=4mm` or the requirement `Check::Formula` for `a - b >= 1 mm`, and
+are refused without one.
 
 ## Pipeline
 

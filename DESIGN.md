@@ -576,16 +576,27 @@ The same feature writes F3D parts.
   the normal of a sketch turns its points with `sin` and `cos`. One that tilts the sketch redraws the body on a plane
   that stays fixed: a round body as a Revolve, and a rectangle with sides along the axis of the rotation as an
   extrusion along that axis. All other outlines that tilt with a parameter are refused
-- A position has a sign, and a dimension of a sketch does not. A place that is 0 now, that follows an angle, or that
-  edits of its sizes by up to a quarter each can take to 0 or past it, is measured from a helping point. That lies on
-  the negative side by the size of the offset and 1 mm more, so its dimension stays above 0 and the place can go to
-  both sides. `range.rs` finds the bounds of the place for all such edits together, so a zero between two sizes that
-  are both far from it counts too, as in `abs(width - 11 mm) - 0.5 mm`
+- A position has a sign, and a dimension of a sketch does not. A plain dimension is only written if the design itself
+  proves on which side of 0 the place stays. The proof comes from what the model declares: limits of
+  inputs, positive lengths, requirements that compare formulas, and sizes that a rebuild refuses at 0 or below
+  (`model/declared.rs`). `range.rs` finds the bounds of a formula from them with interval arithmetic, and
+  `formula.rs` multiplies it out first, so a size that is there twice does not widen them. The value of now is never
+  a proof. Without one, the place is measured from a helping point on the negative side, by the size of the offset
+  and 1 mm more, so its dimension stays above 0 and the place can go to both sides. An angle is measured from a
+  helping line in the same way. The bend of an arc has no such form, so its side needs a proof, and the writer
+  refuses it otherwise
 - `named.rs` gives each parameter its name in the file. A source name that is a constant, function, operator or
   unit of Fusion, such as `floor`, gets the ending `_value`, or `_value_2` if that is taken. The definition, all
   formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer reports it
-- A formula with a divisor below 1e-9 is refused, also when a test edits a size. Fusion gives no error at such a
-  division, and every size after it keeps its old value
+- A formula of the source whose divisor could reach 0 within the declared bounds is refused, not only one that is 0
+  now. Fusion gives no error at such a division, and every size after it keeps its old value. The limits
+  of an input, or a requirement (`Check::Formula`) such as `width - gap >= 1 mm`, are enough of a bound. Where the writer itself divides, as in the form of a gear, a missing
+  proof is a `divisor_not_zero` transfer
+- Fusion cannot keep a parameter between limits. Each integer parameter with limits that the file uses has an
+  `integer_limits` transfer that names both, as the number of copies in Fusion can leave them
+- A face that a later step names is found by that name. Blocks, slanted bars, turned bodies and patterns name their
+  level faces as the source does (`model/grow.rs`). A name that no step made is refused, also where some other face is
+  at the same height
 - `sin`, `cos`, `tan`, `atan`, `sqrt`, `abs`, `min` and `max` are written as functions of Fusion. The argument of `sqrt`
   is divided by its unit first, as in `sqrt(a / (1 mm * 1 mm)) * 1 mm`
 - A later pad, a datum prism, a pocket that enters at an angle or a construction chain becomes a body of its
@@ -606,7 +617,9 @@ The same feature writes F3D parts.
   change which point is outermost. A through
   cut in a turned body whose sketch does not is refused
 - The readback of a Combine compares the target and the tool one by one, in the records and as the decoder of
-  cadmpeg resolves them. The readback of an extrusion also checks that it follows the normal of its sketch
+  cadmpeg resolves them. The readback of an extrusion also checks that it follows the normal of its sketch, and
+  that it uses the loop of its own sketch and changes its own body. That of a hole checks its sketch, point,
+  direction, target, diameter and tip in both places
 - Rows keep separate features and their position formulas, including negative spacing.
   The writer checks cut outlines and crossing overlaps before writing the step
   records, while allowing strictly nested cuts such as counterbores and stepped
@@ -618,7 +631,9 @@ The same feature writes F3D parts.
 - `HistoryMode::Strict` requires `EditableHistory`. With `AllowFixed`, a checked
   intermediate block at the origin can become a constant pad with later steps
   on unique supports (`CheckedIntermediateSolid`). Otherwise the writer stores
-  the exact final bodies (`CheckedFixedSolid`). Transfers record lost dependencies,
+  the exact final bodies (`CheckedFixedSolid`). It does so only if the design has something that the writer does not
+  support. A wrong input, a failed readback or a defect of the writer (`FusionEncodingError`) is always an error, and
+  never a fixed file. Transfers record lost dependencies,
   inferred rules, sketch freedom, replay refusals and invalidated checks
 - `write_fusion_fixed` stores the exact bodies at the requested placement.
   Both writers check the saved geometry. History readback checks the timeline,
@@ -628,8 +643,11 @@ The same feature writes F3D parts.
   Each body has a tag of its own in the history, and the head of the history gives the next free tag, which has to be
   above them. Fusion finds bodies by these tags. With a head that gave 1 whatever the tags were, some files with
   several bodies opened empty until Compute All
-  If a mesh corner differs from an analytic intersection, the writer checks
-  the saved edges against the exact STEP trims
+- `verify/likeness.rs` compares the solids themselves. Both need the same number of faces on each surface and the same
+  edges between them. No place of either boundary may be farther from the other one than the facets there allow, and
+  a corner has to lie on all surfaces that meet in it. There is no allowance for the volume of the whole part. Only
+  teeth and threads are drawn in another way than in the source. For them `Merge` lists which kinds of surfaces may
+  take each other's place, within 0.03 mm
 - The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
   (CC BY 4.0) and measurements of their CC0 Fusion files. The audit in
   `fusion/writer/structure/held.tsv` and `plain.rs` retains 127 unexplained
@@ -671,6 +689,29 @@ The same feature writes F3D parts.
   same for other bytes
 - `FusionAssembly::edited` changes a parameter in the equations of the archive, computes the joints from them and
   builds the components again from their recipes. The tests compare each occurrence with a rebuild of the source
+
+### Rules for commercial CAD adapters
+
+These hold for Fusion, and for each writer or reader of a commercial format that comes after it.
+
+- **No shortcuts that look like support.** An adapter has no constant that fits one sample, no patch of bytes that
+  does nothing when it finds something else, no exception that lets a check pass, and no fixed or baked geometry that
+  is reported as editable. A guess from the value of now, such as the side of a distance, is a shortcut too. It needs
+  a proof from the declared bounds, a form that works on both sides, or a refusal
+- **Needs of a format stay in its adapter.** Something that only the format asks for lives inside of the module of the
+  format. It names the evidence, which is a native file or a documented record, and has a regression test. If the
+  input has another form than the one in evidence, it is an error that says what was found. A missing part and a
+  malformed one are different cases. The same goes for a workaround for a library: it says what the library lacks, and
+  stops once the library writes something else
+- **What is general is shared.** Behavior that another format could need goes into the shared IR or the exchange
+  layer, as the [top architectural requirement](#top-architectural-requirement--complete-shared-ir) says
+- **An error keeps its kind.** Unsupported, wrong input and internal are different kinds. Only the first one may lead
+  to a fixed export, and only if the caller allows that. Losses are typed, and an unknown one stops an import
+- **Checks compare what matters.** Readback follows the links of the file and compares each input of a step. Each
+  check has a test in which it fails. Tolerances are local, and what may differ is a list of named cases
+- **A claim of support needs three things** on the exact commit that lands: designs that have nothing to do with the
+  one that asked for the change, edits of their parameters across 0 and past other limits, and an open, recompute,
+  save and reopen in the native program. Without the last one, the documents say that it has not been run
 
 **0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion remain unverified. No reference shows
 `sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven sketch, a finish or a cut after a
