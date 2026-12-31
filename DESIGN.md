@@ -589,8 +589,9 @@ The same feature writes F3D parts.
 - A position has a sign, and a dimension of a sketch does not. `range.rs` finds the bounds of a formula from those of
   its parameters. Only a literal is a point. A parameter has the bounds that its declared input range, a requirement
   or the source itself gives it (`model/contract.rs`), and its value now proves nothing. `Recipe::sided` gives a
-  formula with its proven side, and only that becomes a plain dimension. Any other place is measured from a helping
-  point. That lies on the negative side by the size of the offset and 1 mm more, so its dimension stays above 0 and
+  formula with its proven side. A coordinate needs a helping point if its sign is unknown or if its initial
+  distance is too small for the solver to distinguish the endpoints. The point lies on the negative side by
+  the size of the offset and 1 mm more, so its dimension stays above 0 and
   the place can go to both sides. Fusion has no such construction for an angle between lines, the bend of an arc or
   the direction of a slot, so these are refused without a proof. The `source_limits` transfer names each bound of the
   source that an equation relies on, and `integer_limits` those of whole numbers. Fusion enforces neither

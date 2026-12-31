@@ -505,12 +505,18 @@ impl<'a> Translation<'a> {
         way: &Expr,
         name: &str,
     ) -> Result<()> {
-        let Some(own) = self.recipe.sided(way) else {
-            return self.signed_distance(sketch, ends, along, way, name);
-        };
-        let size = self.generated(own.into_size(), name)?;
-        sketch.rules([Rule::Distance(ends[0], ends[1], along, size)]);
-        Ok(())
+        if let Some(own) = self.recipe.sided(way)
+            && self
+                .recipe
+                .stated(own.size().clone(), Kind::Length)?
+                .value()
+                > SPECK
+        {
+            let size = self.generated(own.into_size(), name)?;
+            sketch.rules([Rule::Distance(ends[0], ends[1], along, size)]);
+            return Ok(());
+        }
+        self.signed_distance(sketch, ends, along, way, name)
     }
 
     /// A distance that can go to both sides of a point

@@ -317,3 +317,16 @@ fn limits_that_fusion_cannot_enforce_are_reported() {
     assert_eq!(points_of_last_sketch(&model), 1);
     assert_same("count", &model, "count", &[1., 5.]);
 }
+
+#[test]
+fn a_tiny_positive_coordinate_keeps_its_equation() {
+    let model = limited(
+        (slab([of("offset"), mm(2.)], mm(0.)), vec![]),
+        vec![("offset", mm(1e-12))],
+        vec![(of("offset"), Limit::Greater, mm(0.))],
+    );
+    let file =
+        crate::write_fusion(&model.rebuild().unwrap(), &key("part"), HistoryMode::Strict).unwrap();
+    assert_eq!(file.editability, crate::FusionEditability::EditableHistory);
+    assert_same("coordinate", &model, "offset", &[2., 7.]);
+}
