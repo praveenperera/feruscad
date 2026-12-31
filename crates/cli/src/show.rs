@@ -1431,8 +1431,7 @@ pub fn pieces_json(pieces: &[PrintedPiece]) -> Json {
 fn parts_json(design: &feruscad::Design) -> Json {
     let parts = design.parts().iter().map(|part| {
         let bodies = part.bodies();
-        let estimate = SolidEstimate::from_bodies(&bodies);
-        let bodies = bodies.iter().map(|body| {
+        let body_fields = bodies.iter().map(|body| {
             let solid: &Solid = body.solid();
             let bounds = solid.bounds();
             let mut told = vec![
@@ -1460,9 +1459,11 @@ fn parts_json(design: &feruscad::Design) -> Json {
         let mut told = vec![
             ("name", part.name().as_str().into()),
             ("role", part.role().as_str().into()),
-            ("bodies", Json::List(bodies.collect())),
-            mass_field(&estimate),
+            ("bodies", Json::List(body_fields.collect())),
         ];
+        if !part.is_reference() {
+            told.push(mass_field(&SolidEstimate::from_bodies(&bodies)));
+        }
         told.extend(fill_fields(part.walls(), part.infill()));
         Json::Object(told)
     });

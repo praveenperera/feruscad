@@ -419,7 +419,7 @@ fn write_parts_text(out: &mut String, design: &Design) {
     let estimate = design.solid_estimate();
     let _ = writeln!(
         out,
-        "all parts: {estimate} ({}). It is no sliced print mass, which depends on walls, infill and supports",
+        "printed parts: {estimate} ({}). It is no sliced print mass, which depends on walls, infill and supports",
         estimate.basis()
     );
 }
