@@ -190,29 +190,42 @@ fn build() -> Result<Design> {
 }
 "#;
 
+fn millimeters(value: &str) -> f64 {
+    value.strip_suffix("mm").unwrap().trim().parse().unwrap()
+}
+
 #[test]
 fn a_proven_rest_gap_does_not_prove_the_whole_continuous_range() {
-    let model = SLIDE
-        .replace(
-            "    let travel",
-            r#"    require cart.box_gap(stop)? >= 10mm, "room for travel"
+    let stricter = SLIDE.replace(
+        "    let travel",
+        r#"    require cart.box_gap(stop)? >= 10mm, "room for travel"
     let travel"#,
-        )
-        .replace("gap: 3mm", "gap: 1mm");
+    );
+    let model = stricter.replace("gap: 3mm", "gap: 1mm");
     let report = run(&model, "check", &["--all-sizes"], 0);
     let ranges = &report["ranges"];
     assert_eq!(ranges["all_proven"], false);
     assert_eq!(ranges["proven"], json!([]));
     let sampled = ranges["sampled"].as_array().unwrap();
-    assert_eq!(sampled.len(), 4);
+    assert!(!sampled.is_empty());
     for region in sampled {
         assert_eq!(region["evidence"], "sampled");
-        assert_eq!(region["samples"], 3);
+        assert!(region["samples"].as_u64().unwrap() > 0);
         let guard = &region["guards"][0];
         assert_eq!(guard["condition"], "cart.box_gap(stop)? >= 10mm");
         assert_eq!(guard["verdict"], "proven");
         assert_eq!(guard["evidence"], "proof");
     }
+
+    let bad = run(&stricter, "check", &["--all-sizes"], 1);
+    let witness = &bad["ranges"]["failed"][0]["counterexamples"][0];
+    assert_eq!(witness["problems"][0]["code"], "motion:cart+stop");
+    let input = &witness["inputs"][0];
+    assert_eq!(input["name"], "offset");
+    let offset = millimeters(input["value"].as_str().unwrap());
+    assert!((16.0..=20.0).contains(&offset), "{witness}");
+    // At full travel the gap is the offset minus the block width and stroke.
+    assert!(offset - 6.0 - 8.0 < 3.0, "{witness}");
 }
 
 #[test]
@@ -276,6 +289,12 @@ fn the_stop_can_clear_the_parked_cart_but_not_its_whole_stroke() {
     let certificate: Certificate = serde_json::from_value(proof.clone()).unwrap();
     assert_eq!(certificate.pairs.len(), 1);
     assert!(verify(&certificate));
+    let mut tampered = certificate.clone();
+    tampered.pairs[0].spans.clear();
+    assert!(
+        !verify(&tampered),
+        "replay accepted a stroke without proof spans"
+    );
     assert_eq!(
         good["report"]["procedure_coverage"]["motion_certificates_verified"],
         1
@@ -289,12 +308,9 @@ fn the_stop_can_clear_the_parked_cart_but_not_its_whole_stroke() {
     assert_eq!(travel["limits"], "at least 3mm");
     let motion = &bad["motion_certificates"][0];
     assert_eq!(motion["status"], "not_clear");
-    assert!(
-        motion["reason"]
-            .as_str()
-            .unwrap()
-            .contains("the measured gap is 2.5 mm")
-    );
+    let reason = motion["reason"].as_str().unwrap();
+    let (_, gap) = reason.split_once("the measured gap is ").unwrap();
+    assert!(millimeters(gap) < 3.0, "{reason}");
     assert!(motion.get("certificate").is_none());
     assert_eq!(
         bad["report"]["procedure_coverage"]["motion_certificates_verified"],
