@@ -146,6 +146,137 @@ fn model(name: &str, sizes: &[(&str, Formula)], parts: Vec<PlannedPart>) -> Para
     model_with(name, sizes, parts, vec![])
 }
 
+#[test]
+fn nested_instances_and_couplings_have_scoped_export_losses() {
+    use feruscad_exchange::{Origin, ParametricTarget, export_parametric};
+    use feruscad_files::parametric::{
+        AssemblyPlan, CouplingRule, NestedOccurrence, OccurrenceTarget, PlannedCoupling,
+        PlannedPlacement, Subassembly,
+    };
+    let label = key("plate");
+    let first = pad("pad", rectangle(mm(10.), mm(6.), [10., 6.]), mm(3.));
+    let definition = part("plate", first, vec![], None);
+    let place = |x| Placement::shift(v3(x, 0., 0.)).unwrap();
+    let instance = |name, x| NestedOccurrence {
+        name: key(name),
+        target: OccurrenceTarget::Part(label.clone()),
+        place: PlannedPlacement::Static(place(x)),
+    };
+    let lock = |name| PlannedCoupling {
+        name: key(name),
+        rule: CouplingRule::RigidGroup {
+            members: vec!["left".parse().unwrap(), "right".parse().unwrap()],
+        },
+    };
+    let module = Subassembly {
+        name: key("module"),
+        occurrences: vec![instance("left", 0.), instance("right", 20.)],
+        mates: vec![],
+        couplings: vec![lock("local_lock")],
+    };
+    let plan = AssemblyPlan {
+        subassemblies: vec![module],
+        occurrences: vec![NestedOccurrence {
+            name: key("pair"),
+            target: OccurrenceTarget::Subassembly(key("module")),
+            place: PlannedPlacement::Static(place(100.)),
+        }],
+        couplings: vec![],
+    };
+    let flat = |name, x| Occurrence {
+        name: key(name),
+        part: label.clone(),
+        place: place(x),
+        is_held: true,
+    };
+    let make = |occurrences| {
+        ParametricModel::new(
+            key("test_pair"),
+            ModelParts {
+                parts: vec![definition.clone()],
+                occurrences,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let pair = make(vec![flat("left", 0.), flat("right", 20.)]);
+    let control = write_fusion_assembly(&pair.rebuild().unwrap(), HistoryMode::Strict).unwrap();
+    assert_eq!(control.export.editability, EditableHistory);
+    for model in [make(vec![]), pair.clone()] {
+        let built = model
+            .with_assembly(plan.clone())
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let single = export_parametric(
+            &built,
+            &label,
+            ParametricTarget::Step,
+            HistoryMode::AllowFixed,
+        )
+        .unwrap();
+        assert!(!single.bytes.is_empty());
+        for mode in [HistoryMode::Strict, HistoryMode::AllowFixed] {
+            let Err(FusionExportError::AssemblyRefused(refused)) =
+                write_fusion_assembly(&built, mode)
+            else {
+                panic!("nested placements must not disappear")
+            };
+            assert_eq!(refused.len(), 1);
+            for ledger in [&single.transfers, &refused[0].reasons] {
+                for (item, property) in [
+                    ("pair", "occurrence"),
+                    ("module", "subassembly"),
+                    ("module/left", "occurrence"),
+                    ("module/right", "occurrence"),
+                    ("module/local_lock", "coupling"),
+                ] {
+                    assert_eq!(
+                        ledger
+                            .iter()
+                            .filter(|t| t.item == item
+                                && t.property == property
+                                && t.origin == Origin::Authored
+                                && t.outcome == Outcome::Unsupported)
+                            .count(),
+                        1,
+                        "{ledger:?}"
+                    );
+                }
+            }
+        }
+    }
+    let coupled = pair
+        .with_assembly(AssemblyPlan {
+            couplings: vec![lock("pin")],
+            ..Default::default()
+        })
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let Err(FusionExportError::AssemblyRefused(refused)) =
+        write_fusion_assembly(&coupled, HistoryMode::Strict)
+    else {
+        panic!("the coupling is unsupported")
+    };
+    assert_eq!(refused[0].reasons[0].reason, "coupling_unsupported");
+    let stored = write_fusion_assembly(&coupled, HistoryMode::AllowFixed).unwrap();
+    stored.check(&stored.export.bytes).unwrap();
+    assert_eq!(stored.export.editability, CheckedIntermediateSolid);
+    assert_eq!(
+        stored
+            .export
+            .transfers
+            .iter()
+            .filter(|t| t.property == "coupling"
+                && t.item == "pin"
+                && t.outcome == Outcome::Unsupported)
+            .count(),
+        1
+    );
+}
+
 /// The same with checks that every edit has to pass
 fn model_with(
     name: &str,

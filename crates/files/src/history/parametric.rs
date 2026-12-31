@@ -22,6 +22,7 @@ mod feature;
 mod fits;
 mod formula;
 mod frame;
+mod identity;
 mod intent;
 mod key;
 mod mechanical;
@@ -35,8 +36,10 @@ pub use shapes::solid_op::{
 mod output;
 mod profiles2d;
 mod rebuild;
+mod rename;
 mod shapes;
 mod sketch;
+mod topo_ref;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,11 +49,12 @@ use thiserror::Error;
 
 use super::ids::Numbered;
 pub use super::ids::{
-    BodyId, FeatureId, ItemId, MateId, OccurrenceId, OutputId, ParamId, RequirementId, SketchId,
+    BodyId, FeatureId, IdTableError, ItemId, MateId, NumberedSnapshot, OccurrenceId, OutputId,
+    ParamId, PartId, RequirementId, SketchId,
 };
 pub use super::origin::{IntentKind, Origin, Outcome, Transfer};
 
-pub use assembly::{Occurrence, OccurrenceFace, PlannedMate, PlannedMateRule};
+pub use assembly::*;
 pub use feature::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
     PlannedDrillHead, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
@@ -62,6 +66,7 @@ pub use formula::text_inputs::{
 };
 pub use formula::{Edit, Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
 pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane, PlannedTransform};
+pub use identity::ModelIdsSnapshot;
 pub use intent::{
     Check, Checker, Limit, Measurement, PlannedInsertStep, PlannedRequirement, Purpose, Status,
 };
@@ -76,17 +81,26 @@ pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenO
 pub use profiles2d::{PlannedCornerJoin, PlannedProfile2d, PlannedSegment2d, ProfileBoolOp};
 pub use rebuild::pattern::{MAX_PATTERN_INSTANCES, PatternLayout, PatternOp, PlannedPattern};
 pub use rebuild::{
-    PlacedPart, RebuildError, RebuildReport, Rebuilt, RebuiltBody, RebuiltPart, SketchState,
+    PlacedPart, RebuildError, RebuildReport, Rebuilt, RebuiltBody, RebuiltPart, ResolvedAssembly,
+    ResolvedOccurrence, SketchState,
 };
 pub use shapes::{PlannedPath3D, PlannedSection, PlannedShape, PlannedShapeOp};
 pub(crate) use sketch::Sized;
 pub use sketch::{
     NoDrawing, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch, SketchPlanError,
 };
+pub use topo_ref::{
+    CurveKind, EdgeFingerprint, EdgeRef, EdgeResolution, FaceFingerprint, FaceRef, FaceResolution,
+    FaceSource, LostReason, SurfaceKind, TopoRefError, TopoResolution, capture_edge_piece,
+    capture_edge_ref, capture_face_piece, capture_face_ref, resolve_edge_ref, resolve_face_ref,
+};
 
 /// Why something is no parametric model
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum ModelError {
+    /// Invalid assembly graph or mechanical relation.
+    #[error(transparent)]
+    Assembly(#[from] SubassemblyError),
     /// A mechanical size or printing instruction outside its domain.
     #[error("{label} of {of} has invalid value {value}")]
     InvalidSize {
@@ -198,6 +212,9 @@ pub enum ModelError {
     /// A note about a thing that is not in the model
     #[error("there is no {0}")]
     NoItem(ItemId),
+    /// Stored ids that are not those of the model
+    #[error(transparent)]
+    Ids(#[from] IdTableError),
 }
 
 /// What a model consists of, before anybody looked whether it fits together
@@ -227,6 +244,7 @@ pub struct ModelParts {
 pub struct ParametricModel {
     name: Key,
     own: ModelParts,
+    assembly: AssemblyPlan,
     ids: Ids,
     /// One for each requirement
     status: Vec<Status>,
@@ -238,6 +256,7 @@ pub struct ParametricModel {
 #[derive(Clone, Debug, Default)]
 struct Ids {
     params: Numbered<Key, ParamId>,
+    parts: Numbered<Key, PartId>,
     /// By `(part, body)`
     bodies: Numbered<(Key, Key), BodyId>,
     /// By `(part, body, step)`
@@ -513,48 +532,17 @@ impl ModelParts {
 impl Ids {
     /// The ids after a change. What was there before keeps its own
     fn with(&self, own: &ModelParts) -> Self {
-        let mut body_keys = Vec::new();
-        let mut members = Vec::new();
-        for part in &own.parts {
-            for body in part.bodies() {
-                body_keys.push((part.name.clone(), body.name.clone()));
-                for m in body.members() {
-                    members.push((
-                        (part.name.clone(), body.name.clone(), m.name.clone()),
-                        m.sketch.is_some(),
-                    ));
-                }
-            }
-            for (name, body) in part.recipes() {
-                body_keys.push((part.name.clone(), name.clone()));
-                let steps = std::iter::once(&body.name).chain(body.then.iter().map(|(key, _)| key));
-                let steps = steps.map(|step| (part.name.clone(), name.clone(), step.clone()));
-                members.extend(steps.map(|id| (id, false)));
-            }
-        }
-        let steps = members.iter().map(|(id, _)| id.clone());
-        let sketched = members
-            .iter()
-            .filter(|(_, drawn)| *drawn)
-            .map(|(id, _)| id.clone());
-        let named = own.parameters.formulas().iter();
+        let names = identity::Names::of(own);
         Self {
-            params: self.params.with(named.map(|own| own.0.clone())),
-            bodies: self.bodies.with(body_keys),
-            features: self.features.with(steps),
-            sketches: self.sketches.with(sketched),
-            occurrences: self
-                .occurrences
-                .with(own.occurrences.iter().map(|own| own.name.clone())),
-            mates: self
-                .mates
-                .with(own.mates.iter().map(|own| own.name.clone())),
-            requirements: self
-                .requirements
-                .with(own.requirements.iter().map(|own| own.name.clone())),
-            outputs: self
-                .outputs
-                .with(own.outputs.iter().map(|own| own.name.clone())),
+            params: self.params.with(names.params),
+            parts: self.parts.with(names.parts),
+            bodies: self.bodies.with(names.bodies),
+            features: self.features.with(names.features),
+            sketches: self.sketches.with(names.sketches),
+            occurrences: self.occurrences.with(names.occurrences),
+            mates: self.mates.with(names.mates),
+            requirements: self.requirements.with(names.requirements),
+            outputs: self.outputs.with(names.outputs),
         }
     }
 
@@ -564,6 +552,7 @@ impl Ids {
             ItemId::Param(own) => self.params.has(own),
             ItemId::Sketch(own) => self.sketches.has(own),
             ItemId::Feature(own) => self.features.has(own),
+            ItemId::Part(own) => self.parts.has(own),
             ItemId::Body(own) => self.bodies.has(own),
             ItemId::Occurrence(own) => self.occurrences.has(own),
             ItemId::Mate(own) => self.mates.has(own),
@@ -605,6 +594,7 @@ impl ParametricModel {
             .collect();
         Ok(Self {
             name,
+            assembly: AssemblyPlan::default(),
             ids: Ids::default().with(&own),
             own,
             status,
@@ -722,6 +712,7 @@ impl ParametricModel {
             ItemId::Param(own) => named(ids.params.name_of(own)),
             ItemId::Sketch(own) => stepped(ids.sketches.name_of(own)),
             ItemId::Feature(own) => stepped(ids.features.name_of(own)),
+            ItemId::Part(own) => named(ids.parts.name_of(own)),
             ItemId::Body(own) => body_named(ids.bodies.name_of(own)),
             ItemId::Occurrence(own) => named(ids.occurrences.name_of(own)),
             ItemId::Mate(own) => named(ids.mates.name_of(own)),
@@ -762,6 +753,7 @@ impl ParametricModel {
     /// The model after a change, which has no verdict of the model before it
     fn changed(&self, own: ModelParts, change: &str) -> Result<Self, ModelError> {
         own.check()?;
+        self.assembly.check(&own)?;
         let known: BTreeMap<&Key, &Status> = self
             .requirements()
             .map(|(own, status)| (&own.name, status))
@@ -783,6 +775,7 @@ impl ParametricModel {
         Ok(Self {
             name: self.name.clone(),
             status,
+            assembly: self.assembly.clone(),
             noted: noted.cloned().collect(),
             own,
             ids,
@@ -841,16 +834,16 @@ impl ParametricModel {
         let mut own = self.own.clone();
         let parameters = own.parameters.renamed(from, to);
         own.parameters = parameters.map_err(|why| formula_error(from.as_str(), why))?;
-        for formula in own.formulas_mut() {
-            *formula = formula.renamed(from, to);
-        }
-        let known = Self {
+        let mut known = Self {
             ids: Ids {
                 params: self.ids.params.clone().renamed(from, to.clone()),
                 ..self.ids.clone()
             },
             ..self.clone()
         };
+        for formula in own.formulas_mut().chain(known.assembly.formulas_mut()) {
+            *formula = formula.renamed(from, to);
+        }
         known.changed(own, &format!("{from} renamed to {to}"))
     }
 
@@ -1116,8 +1109,12 @@ impl ParametricModel {
             let part = part_of(name).unwrap_or(name);
             placed_parts.contains(part) || displaced.contains(name) || is_reshaped(part)
         };
+        let assembly_changed = self.assembly.driven_by(&parameters, |part| {
+            placed_parts.contains(part) || is_reshaped(part)
+        });
         let requirements = own.requirements.iter().filter(|own| {
-            !own.check.parameters().is_disjoint(&parameters)
+            (assembly_changed && matches!(own.check, Check::Outside))
+                || !own.check.parameters().is_disjoint(&parameters)
                 || own.check.geometry().is_some_and(|(part, faces)| {
                     if faces.is_empty() {
                         is_reshaped(part)

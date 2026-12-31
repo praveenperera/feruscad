@@ -1,5 +1,10 @@
 //! Parts at their places, and the mates that hold them there
 
+mod couplings;
+mod nested;
+pub use couplings::*;
+pub use nested::*;
+
 use feruscad_kernel::{FaceName, Placement};
 use feruscad_units::Dimension;
 

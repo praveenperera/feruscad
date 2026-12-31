@@ -42,7 +42,7 @@ the Lean model and Rust agree.
 | --- | --- |
 | Invalidation and claims | The lookup in `changed`, `Status::initial`, `after`, `is_open`, `answered_by` and `with_claim`. One known requirement or a fresh name, every status kind, all ten check kinds, both answers. A declaration has no dependencies or checker. Empty reasons and names for checkers |
 | Cycles and closure | `solve` on a two-name chain with or without a back edge. Evaluation of an available term succeeds. `driven_by` on all eight subsets of three forward edges, with rows in reverse order |
-| Downstream effects | `affected_by` on a chain of three parameters, one body with stock and a later step, two occurrences and one mate. Stock, step, mate and check inputs vary independently. `driven` accumulates step inputs. `geometry` and `placed` select a face, a whole part or the pair for clearance, support, insertion or motion. `displaced_by` follows the mate with one endpoint held and the other optionally free. Small tables and bit sets replace trees. No nested tools, recipe bodies or placement formulas |
+| Downstream effects | `affected_by` on a chain of three parameters, one body with stock and a later step, two occurrences and one mate. Stock, step, mate and check inputs vary independently. The eight alternatives cover a face, a whole part, clearance, support, motion, independent parts, an outside check and assembly order. Independent parts have no dependency. An outside check follows driven assembly inputs or a changed part in a nested instance. Two flags stand in for these assembly dependencies. `displaced_by` follows the mate with one endpoint held and the other optionally free. Small tables and bit sets replace trees. No recursive expansion, nested tools, recipe bodies or placement formulas |
 | Origin and loss | `StepOrigin` conversion and `FirstFeature::origin` for inferred pads, imported solids, authored shapes and mechanical solids. `Told::say` with a present ID, either origin, all five loss outcomes and any byte for the ID and kind. Check the record and `Outcome::is_loss` |
 | Formulas | The binary arm of `FormulaExpr::worked` including `Minimum` and `Maximum` in both operand orders with the real units crate, on 6 and 2 of each base dimension or no dimension. Both signed zeros as divisors, and the negative remainder of 0.3 − 0.1 − 0.2. The limit checks use `Worked::new`, `slack_of` and `is_allowed`. Both largest terms can be any finite nonnegative binary64 values for dimensionless values, mass, length and angle. The six exact comparisons use any finite binary64 operands |
 | Counts | `Parameters::integer` on a dimensionless result equal to any signed 16-bit integer divided by two, with bounds 1 through 256. The oracle uses integer arithmetic |
@@ -51,9 +51,9 @@ the Lean model and Rust agree.
 
 ## 3. What stays open
 
-- The public edits change or rename a parameter, select a label of a choice, replace a text, a font or a drawing, add or remove a later
+- The public edits change or rename a parameter, rename a part, body, feature or occurrence, select a label of a choice, replace a text, a font or a drawing, add or remove a later
   feature, or add a named output. Another label can also bring in another definition of a part. There are no separate edits for sketches,
-  occurrences, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict.
+  mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict.
   Only `Measured` closes a check. A declaration needs no check. An outside answer can give `Claimed` or `Failed` for an outside check.
 - The dependency model assumes the input edges. It does not prove that every geometry reference was
   collected, that the assembly solver moves exactly the reported occurrences, or that recursion fits the stack.
@@ -73,8 +73,11 @@ the Lean model and Rust agree.
 - Slack uses the largest term, even after cancellation. Lengths and angles have an absolute allowance of 1e-6 mm
   or degrees as well. Literal 0 g fails a 0.5 g minimum, but subtracting one million tonnes from itself gets
   enough slack to pass that minimum. The rule cannot distinguish all real violations from rounding.
-- The ID counter uses ordinary `u32` addition. At exhaustion it can panic or wrap. The proof needs enough unused
+- The ID counter is a nonzero `u32` that panics at exhaustion. The proof needs enough unused
   numbers and an injective conversion from numbers to IDs. IDs are local to one kind and model.
+- The proofs do not cover how IDs are stored and restored, how a new name reaches every face, mate and check, or how a
+  reference finds its face again. The tests in `crates/files/tests/persistent_ids_and_topo_refs.rs` and
+  `crates/project/tests/persistent_ids_and_topo_refs.rs` check those.
 
 ## 4. Checks against the code and deliberate mistakes
 

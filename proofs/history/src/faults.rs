@@ -151,8 +151,8 @@ const CODE: &[Rust] = &[
         file: "history/ids.rs",
         harness: "fresh_ids",
         change: Change {
-            right: "next += 1",
-            wrong: "next += 0",
+            right: ".checked_add(1)",
+            wrong: ".checked_add(0)",
         },
         assertion: "reused an id",
     },

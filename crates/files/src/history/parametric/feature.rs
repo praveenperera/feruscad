@@ -416,6 +416,10 @@ impl PlannedPart {
         self.recipes.iter().map(|(name, recipe)| (name, recipe))
     }
 
+    pub(super) fn recipes_mut(&mut self) -> impl Iterator<Item = (&mut Key, &mut SolidRecipe)> {
+        self.recipes.iter_mut().map(|(k, b)| (k, b))
+    }
+
     /// Construct a part from independently replayable kernel recipes.
     pub fn from_recipes(
         name: Key,

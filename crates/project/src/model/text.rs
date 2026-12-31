@@ -1,10 +1,12 @@
 //! A parametric model in JSON, and the way back to one that is checked
 
 mod advanced;
+mod assembly;
 mod checks_extra;
 mod drawing;
 mod gears;
 mod heights;
+mod ids;
 mod mechanical;
 mod motion;
 mod profiles2d;
@@ -14,6 +16,8 @@ mod sketch_constraints;
 mod solids;
 mod text_inputs;
 
+use assembly::{CouplingText, DefinitionText, NestedText};
+use ids::IdsText;
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
 use sketch_constraints::RuleText;
@@ -21,12 +25,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
-    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelParts, Occurrence,
-    OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PatternLayout, PatternOp,
-    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
-    PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPattern,
-    PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, PlannedTransform,
-    PrinterDerived, Support, Work,
+    AssemblyPlan, Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelError,
+    ModelParts, Occurrence, OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel,
+    PatternLayout, PatternOp, PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature,
+    PlannedInsertStep, PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart,
+    PlannedPattern, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch,
+    PlannedTransform, PrinterDerived, Support, Work,
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
@@ -60,9 +64,26 @@ pub(super) struct ModelText {
     parameters: Vec<ParameterText>,
     parts: Vec<PartText>,
     occurrences: Vec<OccurrenceText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subassemblies: Vec<DefinitionText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    nested_occurrences: Vec<NestedText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    couplings: Vec<CouplingText>,
     mates: Vec<MateText>,
     requirements: Vec<RequirementText>,
     outputs: Vec<OutputText>,
+    #[serde(
+        default,
+        deserialize_with = "present_ids",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ids: Option<IdsText>,
+}
+
+// Only an absent field denotes a legacy model. A present value must be a full table.
+fn present_ids<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<IdsText>, D::Error> {
+    IdsText::deserialize(input).map(Some)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -886,10 +907,14 @@ impl ModelText {
             })?,
             occurrences: model.occurrences().iter().map(OccurrenceText::of).collect(),
             mates: each(model.mates(), MateText::of)?,
+            subassemblies: each(model.subassemblies(), DefinitionText::of)?,
+            nested_occurrences: each(model.nested_occurrences(), NestedText::of)?,
+            couplings: each(model.couplings(), CouplingText::of)?,
             requirements: each(model.requirements(), |(own, _)| {
                 RequirementText::of(own, model.parameters())
             })?,
             outputs: model.outputs().iter().map(OutputText::of).collect(),
+            ids: Some(IdsText::of(model)),
         })
     }
 
@@ -1006,7 +1031,18 @@ impl ModelText {
             requirements,
             outputs: self.outputs.into_iter().map(OutputText::output).collect(),
         };
-        let model = ParametricModel::new(self.name.0, parts)?;
+        let model = match self.ids {
+            Some(ids) => {
+                let ids = ids.snapshot().map_err(ModelError::from)?;
+                ParametricModel::from_parts_with_ids(self.name.0, parts, ids)?
+            }
+            None => ParametricModel::new(self.name.0, parts)?,
+        };
+        let model = model.with_assembly(AssemblyPlan {
+            subassemblies: each(self.subassemblies, DefinitionText::definition)?,
+            occurrences: each(self.nested_occurrences, NestedText::occurrence)?,
+            couplings: each(self.couplings, CouplingText::coupling)?,
+        })?;
         model.check_pattern_counts()?;
         Ok(model)
     }
@@ -1597,6 +1633,20 @@ impl LoopText {
     }
 }
 
+fn read_placement(name: &Key, values: [Number; 12]) -> Read<Placement> {
+    let [xx, xy, xz, yx, yy, yz, zx, zy, zz, x, y, z] = values.map(|own| own.0);
+    let map = Affine {
+        x: v3(xx, xy, xz),
+        y: v3(yx, yy, yz),
+        z: v3(zx, zy, zz),
+        origin: v3(x, y, z),
+    };
+    Placement::new(map).map_err(|why| ModelReadError::Place {
+        occurrence: name.clone(),
+        why,
+    })
+}
+
 impl OccurrenceText {
     fn of(own: &Occurrence) -> Self {
         Self {
@@ -1608,17 +1658,7 @@ impl OccurrenceText {
     }
 
     fn occurrence(self) -> Read<Occurrence> {
-        let [xx, xy, xz, yx, yy, yz, zx, zy, zz, x, y, z] = self.place.map(|own| own.0);
-        let map = Affine {
-            x: v3(xx, xy, xz),
-            y: v3(yx, yy, yz),
-            z: v3(zx, zy, zz),
-            origin: v3(x, y, z),
-        };
-        let place = Placement::new(map).map_err(|why| ModelReadError::Place {
-            occurrence: self.name.0.clone(),
-            why,
-        })?;
+        let place = read_placement(&self.name.0, self.place)?;
         Ok(Occurrence {
             name: self.name.0,
             part: self.part.0,

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use feruscad_files::parametric::{
-    IntentKind, ItemId, Key, Origin, Outcome, ParametricModel, Transfer,
+    IntentKind, ItemId, Key, Origin, Outcome, ParametricModel, PlannedBody, Transfer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +14,7 @@ use crate::model::words::{IntentWord, OriginWord, OutcomeWord};
 
 /// A thing in a model by its name, which means the same thing after the model was read again
 ///
-/// The number in an [`ItemId`] belongs to one model in memory, and a model that is read again counts
-/// anew
+/// An archive stores the ids of its model, and still names things here, so that a person can read it
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ItemName {
     /// All of the model
@@ -40,7 +39,9 @@ pub enum ItemName {
         /// The step
         step: Key,
     },
-    /// A single-body part
+    /// A part, whatever bodies it has
+    Component(Key),
+    /// The body of a single-body part that has the name of the part
     Part(Key),
     /// A named body inside a part
     Body {
@@ -84,6 +85,7 @@ impl fmt::Display for ItemName {
                 body: Some(body),
                 step,
             } => write!(f, "{step} of {body} in {part}"),
+            Self::Component(own) => write!(f, "all of part {own}"),
             Self::Part(own) => write!(f, "part {own}"),
             Self::Body { part, body } => write!(f, "body {body} of {part}"),
             Self::Occurrence(own) => write!(f, "occurrence {own}"),
@@ -106,6 +108,7 @@ impl ItemName {
             Self::Feature { part, body, step } => model
                 .feature_id(part, body.as_ref().unwrap_or(part), step)
                 .map(ItemId::Feature),
+            Self::Component(own) => model.part_id(own).map(ItemId::Part),
             Self::Part(own) => model.body_id(own, own).map(ItemId::Body),
             Self::Body { part, body } => model.body_id(part, body).map(ItemId::Body),
             Self::Occurrence(own) => model.occurrence_id(own).map(ItemId::Occurrence),
@@ -152,19 +155,30 @@ impl Items {
         let parameters = model.parameters().formulas().iter();
         names.extend(parameters.map(|own| ItemName::Parameter(own.0.clone())));
         for own in model.parts() {
+            names.push(ItemName::Component(own.name.clone()));
             let multi = own.is_multi_body();
-            for body in own.bodies() {
-                let body_opt = (multi || body.name != own.name).then(|| body.name.clone());
+            let steps = |body: &PlannedBody| -> Vec<Key> {
+                let members = body.members().into_iter();
+                members.map(|own| own.name.clone()).collect()
+            };
+            let bodies = own.bodies().map(|own| (&own.name, steps(own)));
+            let recipes = own.recipes().map(|(name, own)| {
+                let then = own.then.iter().map(|(step, _)| step);
+                let steps = std::iter::once(&own.name).chain(then);
+                (name, steps.cloned().collect())
+            });
+            for (body, steps) in bodies.chain(recipes) {
+                let body_opt = (multi || *body != own.name).then(|| body.clone());
                 if body_opt.is_none() {
                     names.push(ItemName::Part(own.name.clone()));
                 } else {
                     names.push(ItemName::Body {
                         part: own.name.clone(),
-                        body: body.name.clone(),
+                        body: body.clone(),
                     });
                 }
-                for member in body.members() {
-                    let (part, step) = (own.name.clone(), member.name.clone());
+                for step in steps {
+                    let part = own.name.clone();
                     names.push(ItemName::Sketch {
                         part: part.clone(),
                         body: body_opt.clone(),
@@ -176,24 +190,6 @@ impl Items {
                         step,
                     });
                 }
-            }
-            for (body, recipe) in own.recipes() {
-                let part = own.name.clone();
-                let body_opt = (*body != part).then(|| body.clone());
-                names.push(match body_opt.clone() {
-                    None => ItemName::Part(part.clone()),
-                    Some(body) => ItemName::Body {
-                        part: part.clone(),
-                        body,
-                    },
-                });
-                let steps = std::iter::once(&recipe.name);
-                let steps = steps.chain(recipe.then.iter().map(|(step, _)| step));
-                names.extend(steps.map(|step| ItemName::Feature {
-                    part: part.clone(),
-                    body: body_opt.clone(),
-                    step: step.clone(),
-                }));
             }
         }
         let occurrences = model.occurrences().iter().map(|own| own.name.clone());
@@ -260,6 +256,7 @@ enum ItemText {
         body: Option<Name>,
         step: Name,
     },
+    Component(Name),
     Part(Name),
     Body {
         part: Name,
@@ -288,6 +285,7 @@ impl From<&Loss> for LossText {
                     body: body.as_ref().map(Name::from),
                     step: step.into(),
                 },
+                ItemName::Component(own) => ItemText::Component(own.into()),
                 ItemName::Part(own) => ItemText::Part(own.into()),
                 ItemName::Body { part, body } => ItemText::Body {
                     part: part.into(),
@@ -322,6 +320,7 @@ impl From<LossText> for Loss {
                     body: body.map(|b| b.0),
                     step: step.0,
                 },
+                ItemText::Component(own) => ItemName::Component(own.0),
                 ItemText::Part(own) => ItemName::Part(own.0),
                 ItemText::Body { part, body } => ItemName::Body {
                     part: part.0,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use feruscad::Design;
 use feruscad_exchange::{DroppedMate, Origin, Outcome, Transfer};
 use feruscad_files::parametric::{
-    FirstFeature, FirstWork, Key, ModelError, ModelParts, Occurrence, OccurrenceFace,
+    AssemblyPlan, FirstFeature, FirstWork, Key, ModelError, ModelParts, Occurrence, OccurrenceFace,
     ParametricModel, PlannedMate, PlannedPart, Rebuilt,
 };
 use feruscad_files::{FcstdModel, FcstdPart};
@@ -91,6 +91,7 @@ struct Draft<'a> {
     name: Key,
     verified: &'a [FcstdPart<'a>],
     own: ModelParts,
+    assembly: AssemblyPlan,
     /// The parts that are verified solids now
     fixed: BTreeSet<Key>,
     /// The occurrences that lost what places them, and stand where the verified ones are
@@ -118,6 +119,7 @@ impl<'a> Draft<'a> {
             name: key(name)?,
             verified: &verified.parts,
             own: own.unwrap_or_default(),
+            assembly: captured.map(|m| m.assembly().clone()).unwrap_or_default(),
             fixed: BTreeSet::new(),
             held: BTreeSet::new(),
             losses: Vec::new(),
@@ -363,12 +365,15 @@ impl<'a> Draft<'a> {
 
     /// The draft as a model, without the requirements on faces that are gone
     fn model(&mut self) -> Result<ParametricModel, ModelError> {
+        let restore = |parts| {
+            ParametricModel::new(self.name.clone(), parts)?.with_assembly(self.assembly.clone())
+        };
         let asked = std::mem::take(&mut self.own.requirements);
-        ParametricModel::new(self.name.clone(), self.own.clone())?;
+        restore(self.own.clone())?;
         for own in asked {
             let mut parts = self.own.clone();
             parts.requirements = vec![own.clone()];
-            match ParametricModel::new(self.name.clone(), parts) {
+            match restore(parts) {
                 Ok(_) => self.own.requirements.push(own),
                 Err(why) => self.losses.push(Transfer {
                     item: own.name.to_string(),
@@ -381,7 +386,7 @@ impl<'a> Draft<'a> {
                 }),
             }
         }
-        ParametricModel::new(self.name.clone(), self.own.clone())
+        restore(self.own.clone())
     }
 
     /// The verified parts that the model has with another shape or elsewhere
@@ -460,4 +465,74 @@ fn apart(a: Placement, b: Placement) -> f64 {
     ];
     let apart = ends.map(|at| a.point(at).distance_to(b.point(at)));
     apart.into_iter().fold(0.0, f64::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feruscad_files::parametric::{
+        Formula, NestedOccurrence, OccurrenceTarget, PlannedPlacement, PlannedShape,
+    };
+    use feruscad_files::{FcstdBody, FcstdPaint};
+
+    #[test]
+    fn fixed_component_retry_preserves_nested_placements() {
+        let name = key("cap").unwrap();
+        let first = FirstFeature {
+            name: key("ball").unwrap(),
+            work: FirstWork::Shape(PlannedShape::Sphere {
+                center: [0.; 3].map(Formula::mm),
+                radius: Formula::mm(2.),
+            }),
+        };
+        let placed = Placement::shift(v3(17., 0., 0.)).unwrap();
+        let captured = ParametricModel::new(
+            key("kit").unwrap(),
+            ModelParts {
+                parts: vec![PlannedPart::single(name.clone(), first, vec![])],
+                occurrences: vec![standing(&name, Placement::STILL)],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .with_assembly(AssemblyPlan {
+            occurrences: vec![NestedOccurrence {
+                name: key("spare").unwrap(),
+                target: OccurrenceTarget::Part(name.clone()),
+                place: PlannedPlacement::Static(placed),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        let built = captured.rebuild().unwrap();
+        let body = built.parts()[0].single_body().unwrap();
+        let verified = FcstdModel {
+            name: "kit".parse().unwrap(),
+            parts: vec![FcstdPart {
+                name: "cap".parse().unwrap(),
+                place: Placement::STILL,
+                bodies: vec![FcstdBody {
+                    name: "cap".parse().unwrap(),
+                    solid: &body.solid,
+                    history: &body.history,
+                    paint: FcstdPaint::Plain,
+                }],
+            }],
+        };
+        let mut draft = Draft::new("kit", Some(&captured), &verified).unwrap();
+        let lost = history_loss("cap", "geometry_mismatch", "fixed component".into());
+        draft.fix_part(&verified.parts[0], lost).unwrap();
+        let fixed = draft.settle().unwrap();
+        assert_eq!(fixed.model().assembly(), captured.assembly());
+        assert!(
+            draft
+                .losses
+                .iter()
+                .any(|loss| loss.reason == "geometry_mismatch")
+        );
+        let resolved = fixed.resolved_assembly().unwrap();
+        assert_eq!(resolved.occurrences.len(), 2);
+        assert_eq!(resolved.occurrences[1].path.to_string(), "spare");
+        assert_eq!(resolved.occurrences[1].world, placed);
+    }
 }

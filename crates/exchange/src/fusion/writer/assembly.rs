@@ -143,6 +143,14 @@ pub fn write_fusion_assembly(
 ) -> Result<FusionAssembly, Error> {
     let model = rebuilt.model();
     let mut refusals = Refusals::new(mode);
+    crate::parametric::assembly_plan_losses(model, &mut refusals.transfers);
+    let keeps_plan = refusals.transfers.is_empty();
+    if !keeps_plan && (mode == HistoryMode::Strict || !model.nested_occurrences().is_empty()) {
+        return Err(Error::AssemblyRefused(vec![RefusedPart {
+            part: model.name().clone(),
+            reasons: refusals.transfers,
+        }]));
+    }
     let Shared {
         recipe: mut shared,
         omitted,
@@ -252,7 +260,7 @@ pub fn write_fusion_assembly(
     }
     model_losses(model, &mut refusals.transfers);
 
-    let is_kept = standing.is_kept();
+    let is_kept = keeps_plan && standing.is_kept();
     let editability = if is_kept
         && levels
             .iter()

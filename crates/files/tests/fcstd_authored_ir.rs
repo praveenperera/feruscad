@@ -88,6 +88,10 @@ fn triangle() -> PlannedSketch {
 }
 
 fn model(bodies: Vec<PlannedBody>) -> ParametricModel {
+    model_of(PlannedPart::new_bodies(key("part"), bodies).unwrap())
+}
+
+fn model_of(part: PlannedPart) -> ParametricModel {
     let mut values = [
         ("width", 24.),
         ("height", 16.),
@@ -104,7 +108,7 @@ fn model(bodies: Vec<PlannedBody>) -> ParametricModel {
         key("test"),
         ModelParts {
             parameters: Parameters::new(values).unwrap(),
-            parts: vec![PlannedPart::new_bodies(key("part"), bodies).unwrap()],
+            parts: vec![part],
             occurrences: vec![Occurrence {
                 name: key("copy"),
                 part: key("part"),
@@ -123,6 +127,31 @@ fn model(bodies: Vec<PlannedBody>) -> ParametricModel {
 
 fn strict(built: &Rebuilt) -> Result<WrittenOutput, OutputError> {
     built.write_with_history(&key("cad"), HistoryMode::Strict)
+}
+
+#[test]
+fn strict_freecad_reports_split_seams_on_an_editable_pad() {
+    let part = PlannedPart::new_bodies(key("part"), vec![body("stock", rounded())]).unwrap();
+    let split = PlannedSplit::new(PlannedSeams::Listed(vec![PlannedSeam {
+        plane: PlannedPlane::xy_offset(Formula::mm(3.)),
+        joint: Picked::always(SeamJoint::Flat),
+    }]))
+    .unwrap();
+    for (part, expected) in [(part.clone(), 0), (part.with_split(split), 1)] {
+        let model = model_of(part);
+        let built = model.rebuild().unwrap();
+        let file = strict(&built).unwrap();
+        xml(&file.bytes);
+        let id = ItemId::Part(model.part_id(&key("part")).unwrap());
+        let lost = file.transfers.iter().filter(|t| {
+            t.what == IntentKind::Requirements
+                && t.of == id
+                && t.origin == Origin::Authored
+                && t.outcome == Outcome::Unsupported
+                && t.why.contains("split seams of part")
+        });
+        assert_eq!(lost.count(), expected);
+    }
 }
 
 fn xml(bytes: &[u8]) -> String {

@@ -10,7 +10,7 @@ pub(super) mod pattern;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use feruscad_kernel::{
     Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, ConstraintStatus, Direction,
@@ -22,6 +22,10 @@ use feruscad_kernel::{
 use feruscad_units::Dimension;
 use thiserror::Error;
 
+use super::assembly::{
+    CouplingError, CouplingRule, EvaluatedCoupling, Expansion, NestedOccurrence, Occurrence,
+    OccurrencePath, OccurrenceTarget, PlannedCoupling, Subassembly, SubassemblyError,
+};
 use super::feature::{
     Boolean, Depth, EdgeName, FirstWork, Operand, PlannedDrillHead, Support, Work,
 };
@@ -34,6 +38,9 @@ use super::{
     PlannedMateRule, PlannedPart, PlannedSketch,
 };
 use crate::history::{Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, corners_of};
+
+/// Allow residuals from both solved poses, in mm for translation and unitless for rotation.
+const RIGID_TOLERANCE: f64 = 1e-5;
 
 /// How far a tool goes out of the part that it cuts through, in mm, so that no skin stays
 const BEYOND: f64 = 1.0;
@@ -53,6 +60,9 @@ const ROUNDED: f64 = 1e-12;
 /// Why a model cannot be built with its sizes of now. Nothing of it is there then
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum RebuildError {
+    /// A nested placement or mechanical relation could not be resolved.
+    #[error(transparent)]
+    Assembly(#[from] SubassemblyError),
     /// The kernel rejected a mechanical construction.
     #[error("{of}: {why}")]
     Mechanical {
@@ -329,7 +339,224 @@ pub struct PlacedPart {
 pub struct Rebuilt {
     model: ParametricModel,
     parts: Vec<RebuiltPart>,
-    placed: Vec<PlacedPart>,
+    placed: Placements,
+}
+
+#[derive(Debug)]
+struct Placements {
+    flat: Vec<PlacedPart>,
+    resolved: OnceLock<Result<ResolvedAssembly, RebuildError>>,
+}
+
+impl Placements {
+    fn new(flat: Vec<PlacedPart>) -> Self {
+        Self {
+            flat,
+            resolved: OnceLock::new(),
+        }
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, PlacedPart> {
+        self.flat.iter()
+    }
+}
+
+impl Clone for Placements {
+    fn clone(&self) -> Self {
+        // Incremental rebuilds may reuse flat poses across different assembly plans.
+        Self::new(self.flat.clone())
+    }
+}
+
+/// A leaf instance after solving its local mates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedOccurrence {
+    /// Fully qualified instance name.
+    pub path: OccurrencePath,
+    /// Part definition.
+    pub part: Key,
+    /// Pose in the root frame.
+    pub world: Placement,
+    /// Solved pose in the immediate parent frame.
+    pub local: Placement,
+    /// Degrees of freedom in the local solve.
+    pub freedom: usize,
+}
+
+/// Resolved leaves and instantiated mechanical rules.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResolvedAssembly {
+    /// Leaves in traversal order.
+    pub occurrences: Vec<ResolvedOccurrence>,
+    /// Each local rule appears once per instance.
+    pub couplings: Vec<EvaluatedCoupling>,
+}
+
+struct Resolver<'a> {
+    built: &'a Rebuilt,
+    rows: BTreeMap<&'a Key, usize>,
+    frames: Vec<Placement>,
+    defs: BTreeMap<&'a Key, &'a Subassembly>,
+    poses: BTreeMap<OccurrencePath, (Placement, Placement)>,
+    result: ResolvedAssembly,
+    budget: Expansion,
+}
+
+impl Rebuilt {
+    /// Resolve against this build's parts, including after incremental reuse.
+    pub fn resolved_assembly(&self) -> Result<&ResolvedAssembly, RebuildError> {
+        self.placed
+            .resolved
+            .get_or_init(|| self.resolve_assembly())
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Flat and nested part instances in world coordinates.
+    pub fn resolved_occurrences(&self) -> Result<&[ResolvedOccurrence], RebuildError> {
+        Ok(&self.resolved_assembly()?.occurrences)
+    }
+
+    /// Root and local mechanical relations with evaluated coordinates.
+    pub fn evaluated_couplings(&self) -> Result<&[EvaluatedCoupling], RebuildError> {
+        Ok(&self.resolved_assembly()?.couplings)
+    }
+
+    fn resolve_assembly(&self) -> Result<ResolvedAssembly, RebuildError> {
+        let model = self.model();
+        let mut resolver = Resolver {
+            built: self,
+            rows: self
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (&p.name, i))
+                .collect(),
+            frames: model.part_frames()?,
+            defs: model.subassemblies().iter().map(|d| (&d.name, d)).collect(),
+            poses: BTreeMap::new(),
+            result: ResolvedAssembly::default(),
+            budget: Expansion::default(),
+        };
+        if !model.occurrences().is_empty() || model.nested_occurrences().is_empty() {
+            resolver.budget.add(self.placed().len())?;
+            for (index, placed) in self.placed.iter().enumerate() {
+                let start = model
+                    .occurrences()
+                    .get(index)
+                    .map_or(placed.place, |o| resolver.frames[placed.part].then(o.place));
+                resolver.leaf(&[], Placement::STILL, start, placed);
+            }
+        }
+        resolver.scope(
+            &[],
+            Placement::STILL,
+            model.nested_occurrences(),
+            &[],
+            model.couplings(),
+        )?;
+        Ok(resolver.result)
+    }
+}
+
+impl Resolver<'_> {
+    fn leaf(&mut self, prefix: &[Key], parent: Placement, start: Placement, placed: &PlacedPart) {
+        let path = OccurrencePath::child(prefix, &placed.name);
+        let world = placed.place.then(parent);
+        self.poses.insert(path.clone(), (start.then(parent), world));
+        self.result.occurrences.push(ResolvedOccurrence {
+            path,
+            part: self.built.parts[placed.part].name.clone(),
+            world,
+            local: placed.place,
+            freedom: placed.freedom,
+        });
+    }
+
+    fn scope(
+        &mut self,
+        prefix: &[Key],
+        parent: Placement,
+        children: &[NestedOccurrence],
+        mates: &[PlannedMate],
+        rules: &[PlannedCoupling],
+    ) -> Result<(), RebuildError> {
+        self.budget.add(children.len())?;
+        self.budget.add(mates.len())?;
+        self.budget.add(rules.len())?;
+        let model = self.built.model();
+        let mut parts = Vec::new();
+        let mut ordered = Vec::with_capacity(children.len());
+        for child in children {
+            let place = child.place.resolve(model.parameters(), &child.name)?;
+            let row = parts.len();
+            if let Some(part) = child.target.part() {
+                parts.push(Occurrence {
+                    name: child.name.clone(),
+                    part: part.clone(),
+                    place,
+                    is_held: !matches!(child.target, OccurrenceTarget::MovingPart(_)),
+                });
+            }
+            ordered.push((child, place, row));
+        }
+        let solved =
+            model.solve_occurrences(&self.built.parts, &self.rows, &self.frames, &parts, mates)?;
+        for (child, place, row) in ordered {
+            match &child.target {
+                OccurrenceTarget::Part(_) | OccurrenceTarget::MovingPart(_) => {
+                    let placed = &solved[row];
+                    self.leaf(prefix, parent, self.frames[placed.part].then(place), placed);
+                }
+                OccurrenceTarget::Subassembly(key) => {
+                    let def = self.defs[key];
+                    let world = place.then(parent);
+                    let path = OccurrencePath::child(prefix, &child.name);
+                    self.poses.insert(path.clone(), (world, world));
+                    self.scope(
+                        path.keys(),
+                        world,
+                        &def.occurrences,
+                        &def.mates,
+                        &def.couplings,
+                    )?;
+                }
+            }
+        }
+        for rule in rules {
+            let evaluated = rule
+                .evaluate(model.parameters(), prefix)
+                .map_err(SubassemblyError::from)?;
+            if let CouplingRule::RigidGroup { members } = &evaluated.rule {
+                let (base, solved) = self.poses[&members[0]];
+                for member in &members[1..] {
+                    let (before, after) = self.poses[member];
+                    let expected = before.then(base.inverse()).numbers();
+                    let actual = after.then(solved.inverse()).numbers();
+                    if !same_rigid_pose(expected, actual) {
+                        return Err(SubassemblyError::Coupling(CouplingError::NotRigid(
+                            evaluated.path,
+                        ))
+                        .into());
+                    }
+                }
+            }
+            self.result.couplings.push(evaluated);
+        }
+        Ok(())
+    }
+}
+
+fn same_rigid_pose(expected: [f64; 12], actual: [f64; 12]) -> bool {
+    let (axes, translation) = expected.split_at(9);
+    let (solved_axes, solved_translation) = actual.split_at(9);
+    axes.iter()
+        .zip(solved_axes)
+        .all(|(a, b)| (a - b).abs() <= RIGID_TOLERANCE)
+        && translation
+            .iter()
+            .zip(solved_translation)
+            .all(|(a, b)| (a - b).abs() <= RIGID_TOLERANCE + ROUNDED * a.abs().max(b.abs()))
 }
 
 /// What a pocket leaves and what it takes away
@@ -1032,11 +1259,7 @@ impl ParametricModel {
             .map(|own| own.built(parameters))
             .collect::<Result<Vec<_>, _>>()?;
         let placed = self.placed(&parts)?;
-        let mut built = Rebuilt {
-            model: self.clone(),
-            parts,
-            placed,
-        };
+        let mut built = self.finish_assembly(parts, placed)?;
         for row in 0..built.model.own.requirements.len() {
             if let Some(status) = built.verdict(row) {
                 built.model.status[row] = status;
@@ -1045,14 +1268,47 @@ impl ParametricModel {
         Ok(built)
     }
 
-    fn placed(&self, parts: &[RebuiltPart]) -> Result<Vec<PlacedPart>, RebuildError> {
+    fn finish_assembly(
+        &self,
+        parts: Vec<RebuiltPart>,
+        placed: Placements,
+    ) -> Result<Rebuilt, RebuildError> {
+        let built = Rebuilt {
+            model: self.clone(),
+            parts,
+            placed,
+        };
+        if !self.nested_occurrences().is_empty() || !self.couplings().is_empty() {
+            built.resolved_assembly()?;
+        }
+        Ok(built)
+    }
+
+    fn placed(&self, parts: &[RebuiltPart]) -> Result<Placements, RebuildError> {
         let rows: BTreeMap<&Key, usize> = parts
             .iter()
             .enumerate()
             .map(|(row, own)| (&own.name, row))
             .collect();
-        let frames = self
-            .parts()
+        let frames = self.part_frames()?;
+        let occurrences = self.occurrences();
+        if occurrences.is_empty() {
+            let once = |(part, own): (usize, &RebuiltPart)| PlacedPart {
+                name: own.name.clone(),
+                part,
+                place: frames[part],
+                freedom: 0,
+            };
+            return Ok(Placements::new(
+                parts.iter().enumerate().map(once).collect(),
+            ));
+        }
+        self.solve_occurrences(parts, &rows, &frames, occurrences, self.mates())
+            .map(Placements::new)
+    }
+
+    fn part_frames(&self) -> Result<Vec<Placement>, RebuildError> {
+        self.parts()
             .iter()
             .map(|part| {
                 part.place
@@ -1068,17 +1324,16 @@ impl ParametricModel {
                         .frame(e)
                     })
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        let occurrences = self.occurrences();
-        if occurrences.is_empty() {
-            let once = |(part, own): (usize, &RebuiltPart)| PlacedPart {
-                name: own.name.clone(),
-                part,
-                place: frames[part],
-                freedom: 0,
-            };
-            return Ok(parts.iter().enumerate().map(once).collect());
-        }
+            .collect()
+    }
+    fn solve_occurrences(
+        &self,
+        parts: &[RebuiltPart],
+        rows: &BTreeMap<&Key, usize>,
+        frames: &[Placement],
+        occurrences: &[Occurrence],
+        rules: &[PlannedMate],
+    ) -> Result<Vec<PlacedPart>, RebuildError> {
         let mut placed: Vec<PlacedPart> = occurrences
             .iter()
             .map(|own| PlacedPart {
@@ -1088,7 +1343,7 @@ impl ParametricModel {
                 freedom: 0,
             })
             .collect();
-        if self.mates().is_empty() {
+        if rules.is_empty() {
             return Ok(placed);
         }
         let tree = |e: AssemblyError| RebuildError::Unsolved(e.to_string());
@@ -1106,7 +1361,7 @@ impl ParametricModel {
                 mates = mates.fix(&node(row)).map_err(|e| unsolved(&e))?;
             }
         }
-        for mate in self.mates() {
+        for mate in rules {
             let refused = |why: String| RebuildError::Mate {
                 of: mate.name.clone(),
                 why,
@@ -1385,9 +1640,9 @@ impl Rebuilt {
         self.parts.iter().find(|own| own.name == *name)
     }
 
-    /// Every part at its final place
+    /// Legacy flat placements. Use [Self::resolved_occurrences] for the assembly tree.
     pub fn placed(&self) -> &[PlacedPart] {
-        &self.placed
+        &self.placed.flat
     }
 
     /// Where an occurrence went
@@ -1600,6 +1855,19 @@ pub(super) fn is_allowed(own: f64, limit: Limit, most: f64, slack: f64) -> bool 
 mod capture_tests {
     use super::{Formula, Key, Limit, Parameters, is_allowed};
     use crate::parametric::Edit;
+
+    #[test]
+    fn rigid_group_rounding_scales_only_with_translation() {
+        use feruscad_kernel::{Affine, Placement, v3};
+        let at = |x| Placement::shift(v3(x, 0., 0.)).unwrap();
+        let agrees = |a: Placement, b: Placement| super::same_rigid_pose(a.numbers(), b.numbers());
+        let far = at(900_000.);
+        assert!(agrees(far, at(900_000. + 1.05e-5)));
+        assert!(!agrees(at(0.), at(1.05e-5)));
+        assert!(!agrees(far, at(900_000. + 0.001)));
+        let turn = Placement::new(Affine::turn_z(1.05e-5_f64.to_degrees())).unwrap();
+        assert!(!agrees(far, turn.then(far)));
+    }
 
     #[test]
     fn scalar_guards_do_not_borrow_manufacturing_slack() {

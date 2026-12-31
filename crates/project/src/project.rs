@@ -402,10 +402,11 @@ impl Project {
 
     /// The project with a replacement model and per-body STEP imports keyed by `(part, body)`
     ///
-    /// Unchanged imported bodies keep their previous STEP files unless replaced in `body_imports`
+    /// Unchanged imported bodies keep their previous STEP files unless replaced in `body_imports`,
+    /// also under another name
     pub fn with_model_body_imports(
         self,
-        model: ParametricModel,
+        mut model: ParametricModel,
         body_imports: BTreeMap<(Key, Key), ImportedFile>,
     ) -> Result<Self, ProjectError> {
         let solid_of = |model: &ParametricModel, part: &Key, body_name: &Key| {
@@ -414,15 +415,43 @@ impl Project {
             all.find(|(body, ..)| *body == body_name)
                 .map(|(.., solid)| solid.clone())
         };
-        let known = self.model.body_imports().iter();
-        // a file that gave the solid before says nothing about another one
-        let mut all: BTreeMap<(Key, Key), ImportedFile> = known
-            .filter(|((part, body), _)| {
-                !body_imports.contains_key(&(part.clone(), body.clone()))
-                    && solid_of(&model, part, body) == solid_of(self.model(), part, body)
-            })
-            .map(|(key, own)| (key.clone(), own.clone()))
-            .collect();
+        let imported_paths = |model: &ParametricModel| {
+            let mut paths = BTreeMap::new();
+            for part in model.parts() {
+                for (body, ..) in part.imported_solids() {
+                    if let Some(id) = model.body_id(&part.name, body) {
+                        paths.insert(id, (part.name.clone(), body.clone()));
+                    }
+                }
+            }
+            paths
+        };
+        let incoming = imported_paths(&model);
+        model.reserve_ids_from(self.model());
+        let reconciled = imported_paths(&model);
+
+        // A held model can still carry the numbers from before a reorder.
+        // Give reconciled ids priority even when two solids are equal.
+        let mut all = BTreeMap::new();
+        for paths in [&reconciled, &incoming] {
+            for ((part, body), own) in self.model.body_imports() {
+                if let Some(id) = self.model().body_id(part, body)
+                    && let Some(path) = paths.get(&id)
+                    && let Some(solid) = solid_of(self.model(), part, body)
+                    && solid_of(&model, &path.0, &path.1) == Some(solid)
+                {
+                    all.entry(path.clone()).or_insert_with(|| own.clone());
+                }
+            }
+        }
+        // An equal copy may have taken the original body's incoming id.
+        for (path, own) in self.model.body_imports() {
+            if let Some(solid) = solid_of(self.model(), &path.0, &path.1)
+                && solid_of(&model, &path.0, &path.1) == Some(solid)
+            {
+                all.entry(path.clone()).or_insert_with(|| own.clone());
+            }
+        }
         all.extend(body_imports);
         Ok(Self {
             model: portable_by_body(model, all)?,

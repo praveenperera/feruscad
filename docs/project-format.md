@@ -93,7 +93,7 @@ A role has to match its folder. The other roles are `ledger`, `verifications`, `
 ## The model
 
 `model.json` has all of a `ParametricModel` except its verdicts: `parameters`, `parts` with their steps, `occurrences`, `mates`,
-`requirements` and `outputs`. A formula is a list in postfix order, so `width / 2` is
+`requirements`, `outputs`, their `ids` and optional assembly fields. A formula is a list in postfix order, so `width / 2` is
 
 ```json
 [{ "parameter": "width" }, { "value": { "amount": 2.0 } }, "over"]
@@ -167,6 +167,21 @@ that changes only its orientation and position for printing. Both use `translate
 length formulas, `rotate_axis` with a signed cardinal axis and angle formula, or `compose`
 with a list of transforms applied in order.
 
+### Nested assemblies
+
+Empty `subassemblies`, `nested_occurrences` and `couplings` lists are omitted. Each definition in
+`subassemblies` has a name, local occurrences and optional mates and couplings. A root instance in
+`nested_occurrences` or a child in a definition targets a part or another definition. Its placement
+is static or uses translation formulas and an optional cardinal-axis rotation. Only immediate part
+children named by local mates may set `is_held` to false. Root instances and subassembly instances
+always keep their authored pose.
+
+A coupling names occurrences relative to its scope with slash-separated paths such as
+`drive/stage/pinion`. Rules include gear ratios, rack and pinion, screws, rigid groups and
+linear or angular motion limits. Cycles are refused. A path can enter at most 32 definitions.
+Expansion permits 65,536 items in total, counting occurrences (including subassembly instances),
+local mates and couplings. Every use of a definition counts its contents again.
+
 ### Requirements between parts
 
 Three checks of a requirement compare whole parts at their final positions, with all of their bodies:
@@ -185,7 +200,8 @@ Three checks of a requirement compare whole parts at their final positions, with
 - `assembly_order` starts with the parts in `base`. Each step moves its part in a straight line
   along `approach` over `distance` to its final position, past the parts that are already there
 
-The names are those of the occurrences. In a model without any, they are the names of the parts. An
+Checks use flat occurrence names. With no occurrences they use part names. A rebuild refuses
+placed checks when there are only nested occurrences. An
 unknown name, or one that a check lists twice, is refused, as is an order without a base or without
 steps. A meaningless value, such as a negative `within`, fails the requirement when the
 model is rebuilt.
@@ -209,8 +225,41 @@ nesting.
 Before a project accepts a model, the model is written, read back and compared with the original. One that does not survive the round trip unchanged is
 refused with `NotPortable`, and never saved with something missing.
 
-The number in an ID such as `param-2` belongs to one model in memory. An opened model is numbered again, so the archive refers to everything by
-name.
+### IDs
+
+Every parameter, part, body, step (`features`), sketch, flat occurrence, flat mate, requirement and output has an ID such as `param-2`. It stays through every
+change and every new name. Nested instances use `OccurrencePath` addresses. Definitions, nested
+instances, local mates and couplings have no persistent IDs. `ids` has a table for each of the nine kinds:
+
+```json
+{
+  "ids": {
+    "parameters": { "next": 3, "entries": [["thick", 2], ["width", 1]] },
+    "parts": { "next": 2, "entries": [["plate", 1]] },
+    "bodies": { "next": 2, "entries": [[["plate", "plate"], 1]] },
+    "features": { "next": 4, "entries": [[["plate", "plate", "base"], 1], [["plate", "plate", "hole"], 3]] },
+    "sketches": { "next": 3, "entries": [[["plate", "plate", "base"], 1], [["plate", "plate", "hole"], 2]] },
+    "occurrences": { "next": 1, "entries": [] },
+    "mates": { "next": 1, "entries": [] },
+    "requirements": { "next": 1, "entries": [] },
+    "outputs": { "next": 1, "entries": [] }
+  }
+}
+```
+
+A body is a pair of part and body, and a step or its sketch a triple of part, body and step. `next` is the ID of the next new thing of that
+kind. It never goes back, so the ID of something that is gone never means something else. In the example, step 2 is gone.
+
+An ID has to be at least 1 and below `next`, which is at most 2147483648. A project with another one, with one ID or one name twice in a table,
+or with an ID for something that is not in the model is refused. Something without an ID gets the next new one.
+
+An archive from before IDs were stored has no `ids`. It still opens, and its things are numbered in the order in which they are in the file.
+Saving it as it is does not change `model.json`, because its verdicts and finished files are bound to the digest of that file. The first change to
+the model stores the IDs. Everything else in an archive, such as the ledger, refers to things by name.
+
+A reference to a face or an edge, `FaceRef` or `EdgeRef` of `feruscad_files::parametric`, holds IDs and not names, and can be stored as JSON, for
+example in a note of the project. Grid copies store their zero-based row and column in
+`source.grid`. Older references with only a copy number cannot identify a grid cell reliably and resolve as lost.
 
 ## Imported solids
 
@@ -243,7 +292,7 @@ For a single-body part whose body matches the part name, `of` uses `{"part": "<p
 `{"sketch": {"part": "<part>", "step": "<step>"}}` and
 `{"feature": {"part": "<part>", "step": "<step>"}}`. For a multi-body part or a body whose name
 differs from its part, `of` uses `{"body": {"part": "<part>", "body": "<body_name>"}}` and includes
-`"body": "<body_name>"` on `sketch` and `feature` entries.
+`"body": "<body_name>"` on `sketch` and `feature` entries. `{"component": "<part>"}` is the part itself, whatever bodies it has.
 
 ## When a verdict counts
 

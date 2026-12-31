@@ -228,6 +228,45 @@ fn left_out(model: &ParametricModel, part: &PlannedPart, items: &mut Vec<Transfe
     {
         items.push(omitted(name, property, "local_definition_only"));
     }
+    assembly_plan_losses(model, items);
+}
+
+pub(crate) fn assembly_plan_losses(model: &ParametricModel, items: &mut Vec<Transfer>) {
+    let plan = model.assembly();
+    for instance in &plan.occurrences {
+        items.push(omitted(
+            &instance.name,
+            "occurrence",
+            "nested_occurrence_unsupported",
+        ));
+    }
+    for coupling in &plan.couplings {
+        items.push(omitted(&coupling.name, "coupling", "coupling_unsupported"));
+    }
+    for definition in &plan.subassemblies {
+        items.push(omitted(
+            &definition.name,
+            "subassembly",
+            "subassembly_unsupported",
+        ));
+        let scoped = |key: &Key, property, reason| Transfer {
+            item: format!("{}/{key}", definition.name),
+            ..omitted(key, property, reason)
+        };
+        for instance in &definition.occurrences {
+            items.push(scoped(
+                &instance.name,
+                "occurrence",
+                "nested_occurrence_unsupported",
+            ));
+        }
+        for mate in &definition.mates {
+            items.push(scoped(&mate.name, "mate", "local_mate_unsupported"));
+        }
+        for coupling in &definition.couplings {
+            items.push(scoped(&coupling.name, "coupling", "coupling_unsupported"));
+        }
+    }
 }
 
 /// How one part is printed, which no CAD file keeps

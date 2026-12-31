@@ -324,7 +324,17 @@ mod assembly {
         mates: [Mate; 1],
         requirements: [Requirement; 1],
     }
+    struct Assembly {
+        inputs: BTreeSet,
+        nested: bool,
+    }
+    impl Assembly {
+        fn driven_by(&self, parameters: &BTreeSet, changed: impl Fn(&Key) -> bool) -> bool {
+            !self.inputs.is_disjoint(parameters) || (self.nested && changed(&3))
+        }
+    }
     struct ParametricModel {
+        assembly: Assembly,
         own: Parts,
     }
     #[derive(Default)]
@@ -415,6 +425,7 @@ mod assembly {
                 limit: bound,
             }),
             5 => Check::IndependentParts,
+            6 => Check::Outside,
             _ => Check::AssemblyOrder {
                 base: [7],
                 steps: [Insert {
@@ -423,7 +434,12 @@ mod assembly {
                 }],
             },
         };
+        let (driven, nested): (bool, bool) = kani::any();
         let model = ParametricModel {
+            assembly: Assembly {
+                inputs: BTreeSet(direct(driven)),
+                nested,
+            },
             own: Parts {
                 parameters,
                 parts: [part],
@@ -452,12 +468,12 @@ mod assembly {
             [None; 2]
         };
         let mates = if size || tool || gap { 1 << 8 } else { 0 };
-        let checks =
-            if kind != 5 && (size || (kind != 0 && tool) || (kind >= 2 && gap && !held) || limit) {
-                1 << 9
-            } else {
-                0
-            };
+        let affected = match kind {
+            5 => false,
+            6 => driven || (nested && (size || tool)),
+            _ => size || (kind != 0 && tool) || (kind >= 2 && gap && !held) || limit,
+        };
+        let checks = if affected { 1 << 9 } else { 0 };
         assert!(
             found.parameters.0 == 7
                 && found.features.0 == steps

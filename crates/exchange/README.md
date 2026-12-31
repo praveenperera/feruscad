@@ -14,6 +14,12 @@ Portable, offline inspection and conversion of CAD solids, meshes, and 2D drawin
 
 ## Exporting a parametric part
 
+Part exports list omitted subassemblies, occurrences, local mates and mechanical
+couplings individually. Local names include their definition, such as
+`drive/pinion`. Whole-model Fusion export refuses nested instances because it
+cannot verify their placements. For flat models, strict mode refuses couplings.
+`AllowFixed` can retain the checked placements and reports each omitted coupling.
+
 Call `export_parametric(&rebuilt, &part_key, target, mode)` after
 `ParametricModel::rebuild()`. The part key selects a definition in local
 coordinates. Rebuild again after editing a parameter. `ParametricTarget::Step`

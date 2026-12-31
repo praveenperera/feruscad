@@ -874,6 +874,7 @@ pub(crate) fn editable(
     scope: ConstructionScope,
 ) -> Result<FcstdFile, OutputError> {
     let model = built.model();
+    model.require_flat_assembly()?;
     let mut planner = Planner::default();
     variables(&mut planner.objects, built)?;
     let mut definitions = HashMap::with_capacity(built.parts().len());
@@ -967,6 +968,9 @@ pub(crate) fn write(
     built: &Rebuilt,
     mode: HistoryMode,
 ) -> Result<(Vec<u8>, PartReports), OutputError> {
+    if mode == HistoryMode::Strict {
+        built.model().require_flat_assembly()?;
+    }
     write_archive(built, mode, false)
 }
 
