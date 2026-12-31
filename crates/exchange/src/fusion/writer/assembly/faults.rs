@@ -129,6 +129,36 @@ fn size(design: &Segment, is_owned: bool, equation: &str) -> Result<(u64, Parame
     found.ok_or_eyre("no such size")
 }
 
+/// The raw reader can describe six sizes, but replay requires a recomputable frame.
+#[test]
+fn extra_alignment_sizes_are_refused_on_readback() -> Result<()> {
+    use super::super::structure::assembly::records::read_joint;
+    use super::super::structure::bytes::Writer;
+
+    let of = discs()?;
+    let package = Package::read(&of.export.bytes)?;
+    let mut design = Segment::of(&package, "Design")?.1;
+    let id = design.all_of(JOINT)[0].id;
+    let record = design.get_mut(id)?;
+    let mut body = record.body.clone();
+    let sizes = read_joint(&body)?.sizes;
+    // Replace the two null references after the angle with two size references.
+    let mut old = Writer::default();
+    old.reference(sizes.angle).null().null();
+    let mut new = Writer::default();
+    let [x, y, _] = sizes.shift;
+    new.reference(sizes.angle).reference(x).reference(y);
+    let mut windows = body.windows(old.0.len());
+    let at = windows.position(|bytes| bytes == old.0.as_slice());
+    let at = at.ok_or_eyre("no joint angle")?;
+    body.splice(at..at + old.0.len(), new.0);
+    assert_eq!(read_joint(&body)?.sizes.tilts, Some([x, y]));
+    record.replace(body)?;
+    let why = Stored::read(&design).unwrap_err();
+    ensure!(why.to_string().contains("alignAngleX"), "{why}");
+    Ok(())
+}
+
 #[test]
 fn each_fault_is_noticed() -> Result<()> {
     let of = discs()?;

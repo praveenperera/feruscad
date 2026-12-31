@@ -60,8 +60,6 @@ impl fmt::Display for JointKind {
 pub enum JointSize {
     /// The angle around z of the frame
     Angle,
-    /// The angle around x of the frame
-    Tilt,
     /// The offset along x of the frame
     OffsetX,
     /// The offset along y of the frame
@@ -75,7 +73,6 @@ impl JointSize {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Angle => "angle",
-            Self::Tilt => "tilt",
             Self::OffsetX => "offset x",
             Self::OffsetY => "offset y",
             Self::OffsetZ => "offset z",

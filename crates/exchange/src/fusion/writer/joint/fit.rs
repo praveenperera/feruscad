@@ -66,7 +66,6 @@ struct Laid {
 
 /// The joint that a file can state
 pub(in super::super) fn fitted(sides: &Sides, recipe: &Recipe) -> Result<Joint<Formula>> {
-    // The joint turns about Z, so both origins must be able to name that axis.
     // Fusion 2707.1.38 discarded the extra alignAngleX on Compute All when
     // both origins took their direction from the component's Z.
     let joint = laid(sides, recipe)?
@@ -95,6 +94,8 @@ fn laid(sides: &Sides, recipe: &Recipe) -> Result<Option<Laid>> {
     let mut square = Vec::with_capacity(2);
     if sides.is_square() {
         square.push(sides.clone());
+        // Sliders only try the supplied frame axes. Other directions
+        // perpendicular to the slide may also work.
         if sides.kind == JointKind::Rigid {
             square.push(parallel(sides, recipe)?);
         }
@@ -212,7 +213,6 @@ impl Laid {
         Ok(Joint {
             freedom,
             frames: [first?, second?],
-            tilt: None,
             angle,
             shift: lengths(shift)?,
         })

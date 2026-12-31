@@ -68,11 +68,17 @@ The two axes can have different names. A fixed rigid rotation can use any such p
 turn must keep its axis through edits. The writer uses the component origin, X/Y direction
 references where needed, the origin's `AngleZ` and flip, and the joint's `alignAngle` and three offsets.
 
+For sliders the writer tries the supplied frame axes. An askew V-groove may admit another
+frame with Z perpendicular to the slide direction that the writer does not try. Native verification
+of `quarter_turn` is pending, including the flip between differently named component axes.
+
 Fusion 2707.1.38 opened a rigid placement with two point-only origins and six joint sizes at the
 stored pose. Compute All kept the origin but lost the tilt encoded by `alignAngleX` with zero
-`alignAngleY`. Strict export returns `FusionExportError::Unsupported` when no pair of component
-axes fits. `AllowFixed` keeps the current pose without this joint and reports the lost formulas
-or mates. An authored fixed placement needs no joint and can have any orientation.
+`alignAngleY`. When the writer finds no supported axis-aligned frame, strict assembly export
+includes `joint_axis_not_recomputable` in `FusionExportError::AssemblyRefused`. Whole-model
+export reports these items through `ParametricExportError::StrictHistoryRefused`. `AllowFixed`
+keeps the current pose without this joint and reports the lost formulas or mates. An authored
+fixed placement needs no joint and can have any orientation.
 
 `relationships` on the result counts occurrences with a joint, those that stand at a fixed place and mates that were dropped or not captured. It is
 separate from the editability of the parts: a file can have editable parts at fixed places.
@@ -82,7 +88,7 @@ separate from the editability of the parts: a file can have editable parts at fi
 | `FusionExportError` | Meaning | `AllowFixed` |
 | --- | --- | --- |
 | `StrictHistoryRefused`, `AssemblyRefused` | Strict mode asks for a step or place that the file cannot keep | Not returned for a part with a checked fixed body |
-| `Unsupported` | The writer lacks a shape or a recomputable joint frame | May store a checked simpler body or a fixed placement. Returned if no body has an exact form |
+| `Unsupported` | The writer cannot represent a shape | May store a checked simpler body. Returned if no body has an exact form |
 | `InvalidInput` | The caller names a part or parameter that is not there | Returned |
 | `Internal` | The steps give another solid, or the file does not read back | Always returned, as a fixed body would hide a fault |
 

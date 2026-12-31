@@ -321,9 +321,6 @@ fn decoded(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
 }
 
 /// Checks that the reader finds the same motions as the joints were made for
-///
-/// It reads no joint with angles around x and y, not even from Fusion itself, and only [`records`]
-/// checks these
 fn motions(of: &FusionAssembly, ir: &CadIr) -> Result<()> {
     let mut found = Vec::new();
     for own in &ir.design.features {
@@ -345,8 +342,7 @@ fn motions(of: &FusionAssembly, ir: &CadIr) -> Result<()> {
         });
     }
     let joints = of.occurrences.iter().filter_map(|own| own.hold.joint());
-    let read = joints.filter(|own| own.tilt.is_none());
-    let mut wanted: Vec<_> = read.map(|own| own.freedom).collect();
+    let mut wanted: Vec<_> = joints.map(|own| own.freedom).collect();
     found.sort_unstable();
     wanted.sort_unstable();
     ensure!(

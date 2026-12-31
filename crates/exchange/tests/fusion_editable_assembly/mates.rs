@@ -323,12 +323,9 @@ fn a_joint_keeps_a_frame_that_is_along_no_axis() {
     }
 }
 
-/// Without the bore and top mates, the block is free to turn about the
-/// oblique front normal. Relabelling the axes would change that freedom.
-#[test]
-fn a_planar_mate_requires_a_recomputable_normal() {
+fn oblique() -> ModelParts {
     let from = askew_block_and_plate();
-    let own = ModelParts {
+    ModelParts {
         parameters: from.parameters().clone(),
         parts: from.parts().to_vec(),
         occurrences: from.occurrences().to_vec(),
@@ -339,23 +336,65 @@ fn a_planar_mate_requires_a_recomputable_normal() {
             .cloned()
             .collect(),
         ..Default::default()
-    };
-    let now = ParametricModel::new(key("oblique"), own)
+    }
+}
+
+/// Without the bore and top mates, the block is free to turn about the
+/// oblique front normal. Relabelling the axes would change that freedom.
+#[test]
+fn a_planar_mate_requires_a_recomputable_normal() {
+    let now = ParametricModel::new(key("oblique"), oblique())
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let why = axis_refusal(&now, "block/flush_front", "mate");
+    assert!(why.contains("planar joint"), "{why}");
+    let file = write_fusion_assembly(&now, HistoryMode::AllowFixed).unwrap();
+    assert_eq!(counts(&file), [1, 0, 0, 1, 1]);
+    let dropped = &file.relationships.dropped_mates[0];
+    assert!(why.ends_with(&dropped.because), "{why}");
+    assert!(file.export.transfers.iter().any(|own| {
+        own.item == "flush_front"
+            && own.outcome == Outcome::Unsupported
+            && own.reason == "joint_axis_not_recomputable"
+    }));
+    assert_eq!(stored(&file).1, 0);
+}
+
+#[test]
+fn strict_mode_reports_the_imported_part_leaning_place_and_oblique_mate_together() {
+    let mut own = oblique();
+    let place = PlannedTransform::Compose(vec![
+        turn(CardinalAxis::PosX, degrees(35.)),
+        turn(CardinalAxis::PosY, degrees(-20.)),
+        shift(mm(4.), of("gap") / 2., of("gap")),
+    ]);
+    own.parts.extend([hardware(), peg("high", Some(place))]);
+    for name in ["hardware", "high"] {
+        own.occurrences.push(stand(name, Placement::STILL, true));
+    }
+    let now = ParametricModel::new(key("mixed"), own)
         .unwrap()
         .rebuild()
         .unwrap();
     let error = write_fusion_assembly(&now, HistoryMode::Strict).unwrap_err();
-    let FusionExportError::Unsupported(why) = error else {
-        panic!("{error}");
+    let FusionExportError::AssemblyRefused(parts) = error else {
+        panic!("{error:?}");
     };
-    assert!(
-        why.contains("block") && why.contains("planar joint"),
-        "{why}"
-    );
-    let file = write_fusion_assembly(&now, HistoryMode::AllowFixed).unwrap();
-    assert_eq!(counts(&file), [1, 0, 0, 1, 1]);
-    assert_eq!(file.relationships.dropped_mates[0].because, why);
-    assert_eq!(stored(&file).1, 0);
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    let reasons = |name: &str| {
+        let part = parts.iter().find(|own| own.part == key(name)).unwrap();
+        &part.reasons
+    };
+    assert!(reasons("hardware").iter().any(|own| own.item == "bought"));
+    for (part, item) in [("high", "high"), ("block", "flush_front")] {
+        let [reason] = reasons(part).as_slice() else {
+            panic!("{parts:?}");
+        };
+        assert_eq!(reason.item, item);
+        assert_eq!(reason.outcome, Outcome::Unsupported);
+        assert_eq!(reason.reason, "joint_axis_not_recomputable");
+    }
 }
 
 /// A lever on the bore of a base, at an angle that `swing` drives
