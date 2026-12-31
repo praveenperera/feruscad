@@ -264,6 +264,38 @@ fn bought_parts_pieces_and_pins_meet_line_to_line_too() {
 }
 
 #[test]
+fn pin_fit_with_filament_bias_stays_unchecked_on_replay() {
+    let printer = Printer::unmeasured()
+        .with_material_clearance_bias(feruscad::Material::Petg, mm(0.05))
+        .unwrap();
+    let petg = Filament::new(1, "PETG", Color::rgb(1, 2, 3)).unwrap();
+    let plane = Plane::facing(Point3::ORIGIN, Direction::X).unwrap();
+    let seam = Seam::new(plane, Joint::Pins(Default::default())).unwrap();
+    let stock = block([100., 20., 10.], at(0., 0., 5.));
+    let beam = Part::split("beam", &stock, vec![seam])
+        .unwrap()
+        .with_filament(&petg)
+        .unwrap();
+    let fit = PartFit::line_to_line(beam.piece(1).unwrap(), beam.pin(1).unwrap())
+        .unwrap()
+        .within(gap_of(0.12))
+        .unwrap();
+    let design = Design::new(&printer, vec![beam], vec![fit], vec![]).unwrap();
+    let partial = design.to_parametric().unwrap().into_complete().unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|loss| loss.why.contains("filament data"))
+    );
+    let built = partial.into_partial_model().rebuild().unwrap();
+    assert_eq!(
+        built.model().requirements().next().unwrap().1,
+        &feruscad::Status::Unchecked
+    );
+}
+
+#[test]
 fn pin_fits_follow_press_and_upright_hole_calibration() {
     let pins = feruscad::Pins {
         gap: Fit::Press.into(),

@@ -362,7 +362,9 @@ Anything wrong in a call or a file exits with 2 and changes no log. With `--json
 `printer_profile`, `profile_digest` and the `next` command. `fit record` prints `log`, `runs`, `id`, `trials` and `unrecorded`. `fit query` prints
 `log`, `kind`, `orientation`, `nominal_mm`, `setup`, `chosen_gap`, `answers` and `other_setup`, and `ok` is `true` if any of the `answers` is supported. With both `--want` and
 `--at-gap`, `chosen_gap` has the gap as it was given with a `verdict`, and `ok` is `true` only for `gives_desired_fit`. Each answer has its `status`,
-the `want` or the `at_gap` that it is about, its `counts` of prints, and the trials behind it. A supported `want` has `draw`, with `mate_mm`, `opening_mm` and the call that checks it as `check`. One without support has the coupon that would tell in `next`. Fits inside the trials are spelled as in the log, such as `PressRequired`.
+the `want` or the `at_gap` that it is about, its `counts` of prints, and the trials behind it. A supported `want` has `draw`, with `mate_mm` and `opening_mm`.
+It also gives the model call in `check` and a `direction` hint unless the positive clearance is below 0.000001 mm per side.
+One without support has the coupon that would tell in `next`. Fits inside the trials are spelled as in the log, such as `PressRequired`.
 
 `check` and `ready` point to these commands in a `note` if a fit takes its gap from the profile and nobody measured that gap, or if a `fit-log.jsonl` lies
 beside the profile or in a folder above it. The JSON has it as `fit_note`, also for `export`. The note changes no count and no exit code.

@@ -155,6 +155,29 @@ fn numbered_and_body_selectors_survive_reopening() {
             .all(|(_, s)| !matches!(s, Status::Failed { .. }))
     );
 
+    let fit = "line_to_line(beam.piece(1)?, beam.pin(1)?, within: 0.12mm)";
+    let petg = source.replace("FIT", &format!("{fit}?")).replace(
+        "seams: [",
+        r#"filament: filament(1, "PETG", rgb(1, 2, 3))?, seams: ["#,
+    );
+    let Capture::Partial(partial) = lower(&Source::new("petg.fcad", petg), key("model")).unwrap()
+    else {
+        panic!("the joint gap depends on the filament");
+    };
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|loss| loss.why.contains(fit)),
+        "{:?}",
+        partial.omissions()
+    );
+    let rebuilt = partial.into_partial_model().rebuild().unwrap();
+    assert_eq!(
+        rebuilt.model().requirements().next().unwrap().1,
+        &Status::Unchecked
+    );
+
     for (fit, holds) in [
         (
             "line_to_line(beam.piece(2)?, clip.body_at((25mm, 0mm, 15mm))?)?",
@@ -180,7 +203,12 @@ fn numbered_and_body_selectors_survive_reopening() {
             let (edited, report) = changed.rebuild_from(&rebuilt).unwrap();
             assert!(!report.rechecked_requirements.is_empty());
             let full = changed.rebuild().unwrap();
-            assert!(edited.model().requirements().eq(full.model().requirements()));
+            assert!(
+                edited
+                    .model()
+                    .requirements()
+                    .eq(full.model().requirements())
+            );
             assert!(
                 edited
                     .model()

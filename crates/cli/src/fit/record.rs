@@ -2,7 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use feruscad::feedback::{CouponManifest, FitTrial, Label, Outcome, PrintLog, PrintRun};
 use feruscad::{DesignedGap, Fault};
@@ -237,6 +237,20 @@ fn unknown(feature: &Label, names: &[&str], json: bool) -> Answer {
     misused(&message, &hint, json)
 }
 
+fn log_target(path: &Path) -> io::Result<PathBuf> {
+    let mut target = path.to_owned();
+    while target.is_symlink() {
+        match target.canonicalize() {
+            Ok(existing) => return Ok(existing),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                target = target.with_file_name(target.read_link()?);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(target)
+}
+
 /// Adds a print at the end of a log, which stays as it was unless the whole line gets there. The number
 /// of prints that it has then
 fn append(path: &Path, run: &PrintRun, json: bool) -> Result<usize, Answer> {
@@ -245,13 +259,8 @@ fn append(path: &Path, run: &PrintRun, json: bool) -> Result<usize, Answer> {
         failure(Code::UnwritableFile, &message, "name another --log", json)
     };
     // Lock and replace the same file even when callers use different aliases.
-    let resolved;
-    let path = if path.is_symlink() {
-        resolved = path.canonicalize().map_err(unwritable)?;
-        resolved.as_path()
-    } else {
-        path
-    };
+    let resolved = log_target(path).map_err(unwritable)?;
+    let path = resolved.as_path();
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
     let lock = OpenOptions::new()
@@ -293,9 +302,7 @@ fn append(path: &Path, run: &PrintRun, json: bool) -> Result<usize, Answer> {
     next.as_file().sync_all().map_err(unwritable)?;
     next.persist(path).map_err(|e| unwritable(e.error))?;
     #[cfg(unix)]
-    std::fs::File::open(parent)
-        .and_then(|dir| dir.sync_all())
-        .map_err(unwritable)?;
+    let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
     Ok(log.runs().len())
 }
 

@@ -63,6 +63,24 @@ fn recorded(folder: &Folder, id: &str, size: &str, kind: &str, trials: &[(&str, 
 
 #[cfg(unix)]
 #[test]
+fn recording_creates_a_missing_log_behind_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let folder = with_printer("fit-log-new-link");
+    let link = folder.0.join("fit-log.jsonl");
+    let logs = folder.0.join("logs");
+    fs::create_dir(&logs).unwrap();
+    symlink("logs/current", &link).unwrap();
+    symlink("trials.jsonl", logs.join("current")).unwrap();
+    recorded(&folder, "p-1", "4", "pin-in-hole", &[("0", "snug")]);
+    assert!(link.is_symlink());
+    assert!(logs.join("current").is_symlink());
+    let log = fs::read_to_string(logs.join("trials.jsonl")).unwrap();
+    assert_eq!(parsed(&log)["id"], "p-1");
+}
+
+#[cfg(unix)]
+#[test]
 fn recording_preserves_the_log_link_and_target_permissions() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -296,6 +314,49 @@ fn signed_targets_and_coupon_suggestions_are_actionable() {
     assert_has(command, &["--size 4.13 ", "--printer printer.json"]);
     let (exit, text) = folder.told(&command.split_whitespace().skip(1).collect::<Vec<_>>());
     assert_eq!(exit, 0, "{text}");
+}
+
+#[test]
+fn a_clearance_below_resolution_has_dimensions_without_a_check() {
+    let folder = with_printer("fit-tiny-gap");
+    let record = [
+        "fit",
+        "record",
+        "--kind",
+        "pin-in-hole",
+        "--size",
+        "4",
+        "--total",
+        "--feature",
+        "hole=0.000001",
+        "--trial",
+        "hole=snug",
+        "--id",
+        "p-1",
+        "--date",
+        "2026-12-20",
+        "--outcome",
+        "worked",
+        "--model",
+        "plate",
+        "--revision",
+        "a1",
+    ];
+    let (exit, text) = folder.told(&[&record[..], &SETUP].concat());
+    assert_eq!(exit, 0, "{text}");
+    let (exit, text) = asked(&folder, "pin-in-hole", "4", &["--want", "snug", "--json"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_eq!(
+        parsed(&text)["answers"][0]["draw"],
+        json!({"mate_mm":4.0, "opening_mm":4.000001})
+    );
+    let (exit, text) = asked(&folder, "pin-in-hole", "4", &["--want", "snug"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(
+        text.contains("below the clearance check resolution"),
+        "{text}"
+    );
+    assert!(!text.contains("In a model"), "{text}");
 }
 
 #[test]

@@ -111,7 +111,8 @@ feruscad fit record --kind pin-in-hole --size 6 --per-side --feature latch=0.05 
 ```
 
 The log is the nearest `fit-log.jsonl`, from the folder of the command up to the root of the
-Git repository, or a new one beside `printer.json`. `--log` names another file. Each print is one line, and a
+Git repository, or a new one beside `printer.json`. `--log` names another file. If the log is a symbolic link,
+the first record creates its target in the existing folder. Each print is one line, and a
 command only ever adds one. It refuses a known `--id`, an unknown opening, an
 opening that is named twice, and a log with a broken line, and leaves the file as it was.
 
@@ -119,7 +120,8 @@ opening that is named twice, and a log with a broken line, and leaves the file a
 
 `feruscad fit query` answers for one kind, orientation, size and setup. `--want` names the fit, and
 without it the answer covers all four. A supported answer has the gap per side and in total, the width of the
-opening, and the call that checks it in a model.
+opening, and the call that checks it in a model. For a positive clearance below 0.000001 mm per side,
+the command gives the dimensions alone because the check cannot resolve the gap.
 
 `--at-gap 0 --per-side` asks the other way around: which fit that gap gave. Together with `--want` it is a gap that you
 chose. It stays, and `chosen_gap` in the JSON has a `verdict`: `gives_desired_fit`, `gives_another_fit` or `unknown`.
@@ -175,6 +177,9 @@ fn build() -> Result<Design> {
 say otherwise. If the kernel cannot tell how the walls lie, the check does not pass. The gap is taken where the two parts are
 closest, so a part that stands on the floor of its slot passes with any gap at its sides. Ask for the sides with
 `around: Z` or `along: X`.
+
+When a split part has a filament, its pin gaps can depend on the material. A saved parametric
+model leaves these piece and pin checks unchecked. Run the original design to measure them.
 
 | Drawn as | Call | In the report |
 | --- | --- | --- |

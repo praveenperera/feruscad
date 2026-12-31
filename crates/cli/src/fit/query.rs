@@ -166,8 +166,11 @@ fn around(gap: DesignedGap) -> Vec<DesignedGap> {
 }
 
 /// The call that checks a model with this gap, where `a` has the opening and `b` is the mate
-fn check_of(geometry: FitGeometry, gap: DesignedGap) -> String {
+fn check_of(geometry: FitGeometry, gap: DesignedGap) -> Option<String> {
     let size = gap.per_side_mm().abs();
+    if gap.checked_as() == DesignedFit::Clearance && size < 0.000001 {
+        return None;
+    }
     // A side measurement resolves 0.001 mm. If that much tolerance would
     // include contact, recommend only the closest-distance check.
     let directional = size >= 0.001001;
@@ -185,31 +188,14 @@ fn check_of(geometry: FitGeometry, gap: DesignedGap) -> String {
         FitGeometry::TabInSlot(_) => "along: X",
         _ => "around: Z",
     };
-    match gap.checked_as() {
-        DesignedFit::Clearance if size < 0.000001 => {
-            "gap below the clearance check resolution".into()
-        }
+    Some(match gap.checked_as() {
         DesignedFit::Clearance if !directional => {
             format!("clearance(a, b, gap: {size}mm{within})?")
         }
         DesignedFit::Clearance => format!("clearance(a, b, gap: {size}mm{within}, {sides})?"),
         DesignedFit::LineToLine => format!("line_to_line(a, b, {sides})?"),
         DesignedFit::Interference => format!("press(a, b, overlap: {size}mm{within})?"),
-    }
-}
-
-#[test]
-fn small_clearances_respect_the_side_measurement_resolution() {
-    let geometry = FitGeometry::PinInHole(feruscad::feedback::Orientation::Upright);
-    let call = |mm| check_of(geometry, DesignedGap::new(mm, GapBasis::PerSide).unwrap());
-    assert_eq!(
-        call(0.0015),
-        "clearance(a, b, gap: 0.0015mm, within: 0.001mm, around: Z)?"
-    );
-    assert_eq!(
-        call(0.001),
-        "clearance(a, b, gap: 0.001mm, within: 0.0005mm)?"
-    );
+    })
 }
 
 fn direction_hint(geometry: FitGeometry) -> &'static str {
@@ -239,14 +225,22 @@ impl Asked<'_> {
         let title = format!("{want} at {} mm", f64::from(self.nominal));
         let next = answer.next_trials(want);
         let asked = ("want", want.as_str().into());
-        let mut said = self.said(answer, &title, asked, &next, |own| self.gap_text(own));
+        let check = answer
+            .supported()
+            .and_then(|own| check_of(self.geometry, own.recommended));
+        let mut said = self.said(answer, &title, asked, &next, |own| {
+            self.gap_text(own, check.as_deref())
+        });
         if let Some(own) = answer.supported() {
-            said.json["draw"] = json!({
+            let mut draw = json!({
                 "mate_mm": self.nominal,
                 "opening_mm": own.opening(self.nominal).in_mm(),
-                "check": check_of(self.geometry,own.recommended),
-                "direction": direction_hint(self.geometry),
             });
+            if let Some(call) = check {
+                draw["check"] = call.into();
+                draw["direction"] = direction_hint(self.geometry).into();
+            }
+            said.json["draw"] = draw;
         }
         said
     }
@@ -343,15 +337,17 @@ impl Asked<'_> {
         }
     }
 
-    fn gap_text(&self, own: &SupportedGap) -> String {
+    fn gap_text(&self, own: &SupportedGap, check: Option<&str>) -> String {
         let gap = own.recommended;
+        let advice = match check {
+            Some(call) => format!("In a model: `{call}`\n  {}", direction_hint(self.geometry)),
+            None => "The gap is below the clearance check resolution.".into(),
+        };
         let mut text = format!(
-            "draw {gap}, which is {}\n  the opening is {} mm wide for a mate of {} mm. In a model: `{}`\n  {}\n  from {}{}\n",
+            "draw {gap}, which is {}\n  the opening is {} mm wide for a mate of {} mm. {advice}\n  from {}{}\n",
             gap.designed(),
             own.opening(self.nominal).in_mm(),
             f64::from(self.nominal),
-            check_of(self.geometry, gap),
-            direction_hint(self.geometry),
             prints(own.runs()),
             basis_text(own.sizes)
         );
@@ -516,4 +512,27 @@ fn left_out(counts: RunCounts) -> String {
 
 fn prints(count: usize) -> String {
     format!("{count} {}", if count == 1 { "print" } else { "prints" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_clearances_respect_the_side_measurement_resolution() {
+        let geometry = FitGeometry::PinInHole(feruscad::feedback::Orientation::Upright);
+        let call = |mm| check_of(geometry, DesignedGap::new(mm, GapBasis::PerSide).unwrap());
+        assert_eq!(
+            call(0.0015).as_deref(),
+            Some("clearance(a, b, gap: 0.0015mm, within: 0.001mm, around: Z)?")
+        );
+        assert_eq!(
+            call(0.001).as_deref(),
+            Some("clearance(a, b, gap: 0.001mm, within: 0.0005mm)?")
+        );
+        assert_eq!(
+            call(0.000001).as_deref(),
+            Some("clearance(a, b, gap: 0.000001mm, within: 0.0000005mm)?")
+        );
+    }
 }

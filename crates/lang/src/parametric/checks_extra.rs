@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Check, Drive, DriverInstall, Engagement, FitClass, Formula, GripRunOut, HeldFit,
-    Insertion, IntentKind, Key, Limit, Measurement, MeshMeasure, MotionCheck, MotionStock,
+    AssemblyCheck, BoxAxis, Check, Drive, DriverInstall, Engagement, FitClass, Formula, GripRunOut,
+    HeldFit, Insertion, IntentKind, Key, Limit, Measurement, MeshMeasure, MotionCheck, MotionStock,
     MotionTest, NozzleTest, Parameters, PlannedBody, PlannedDirection, PlannedDriver,
     PlannedFeature, PlannedGrip, PlannedGripPattern, PlannedHandle, PlannedInstall, PlannedMesh,
     PlannedNozzle, PlannedPart, PlannedPrintedFace, PlannedProcedure, PlannedScrew,
     PlannedTransform, PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize,
-    ScrewThread, ScrewTool, SolidCompare, SolidMeasure, SolidTerm, StepOrigin, Travel, WallMeasure, WallTarget, Work,
+    ScrewThread, ScrewTool, SolidCompare, SolidMeasure, SolidTerm, StepOrigin, Travel, WallMeasure,
+    WallTarget, Work,
 };
 
 use super::choices::Clearance;
@@ -846,12 +847,17 @@ impl Lower<'_> {
                         "body_at" => WallTarget::Body(Box::new(node.arg(1)?.coords()?)),
                         "piece" => WallTarget::Piece(node.arg(1)?.integer()?.try_into().ok()?),
                         "pin" => WallTarget::Pin(node.arg(1)?.integer()?.try_into().ok()?),
-                        _ => return Some((target(slot)?, WallTarget::Whole)),
+                        _ => return Some((target(slot)?, WallTarget::Whole, false)),
                     };
-                    Some((self.target(node.arg(0)?, captured)?, target))
+                    let part = node.arg(0)?;
+                    Some((
+                        self.target(part, captured)?,
+                        target,
+                        part.has_split_filament(),
+                    ))
                 };
-                let (a, first) = select(0)?;
-                let (b, second) = select(1)?;
+                let (a, first, first_filament) = select(0)?;
+                let (b, second, second_filament) = select(1)?;
                 let measure = match (item.arg(4), item.arg(5)) {
                     (Some(axis), None) => WallMeasure::Along(axis.direction()?),
                     (None, Some(axis)) => WallMeasure::Around(axis.direction()?),
@@ -872,6 +878,9 @@ impl Lower<'_> {
                         _ if split.is_some() => return None,
                         _ => {}
                     }
+                }
+                if !pin_fits.is_empty() && (first_filament || second_filament) {
+                    return None;
                 }
                 let round = match item.arg(3) {
                     Some(flag) => flag.truth()?,

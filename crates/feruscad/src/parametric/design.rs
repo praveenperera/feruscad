@@ -6,9 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
     AssemblyCheck, Check, FitClass, Formula, HeldFit, IntentKind, ItemId, Key, Limit, Measurement,
-    ModelParts, Occurrence, Origin, Outcome, ParametricModel, PlannedDirection,
-    PlannedMate, PlannedPart, PlannedRequirement, PlannedTransform, Purpose, Transfer, WallMeasure,
-    WallTarget,
+    ModelParts, Occurrence, Origin, Outcome, ParametricModel, PlannedDirection, PlannedMate,
+    PlannedPart, PlannedRequirement, PlannedTransform, Purpose, Transfer, WallMeasure, WallTarget,
 };
 use feruscad_kernel::Placement;
 
@@ -727,9 +726,25 @@ impl Draft {
             return Err("the fit names a body, piece or pin instead of a whole part");
         }
         let [first, second] = fit.sides().map(|side| {
-            self.placed_target(side.part(), side.item().which() != crate::item::Which::Whole)
+            self.placed_target(
+                side.part(),
+                side.item().which() != crate::item::Which::Whole,
+            )
         });
         let (first, second) = (first?, second?);
+        if fit
+            .sides()
+            .into_iter()
+            .filter(|side| {
+                calibrated.is_some()
+                    || (!joint_gaps.is_empty() && side.item().which() != crate::item::Which::Whole)
+            })
+            .filter_map(|side| parts.iter().find(|part| part.name() == side.part()))
+            .flat_map(Part::bodies)
+            .any(|body| body.filament().is_some())
+        {
+            return Err("the model lacks the filament data that determines how parts fit");
+        }
         let d = fit.dimensions.as_deref();
         let tolerance = |value: crate::Length| {
             d.and_then(|d| d.within.as_ref())
@@ -823,14 +838,6 @@ impl Draft {
             FitRule::Seats => return Err("seats require contact on multiple sides"),
         };
         let gap = if let Some(key) = calibrated {
-            if parts
-                .iter()
-                .filter(|p| fit.parts().contains(&p.name()))
-                .flat_map(Part::bodies)
-                .any(|b| b.filament().is_some())
-            {
-                return Err("the model lacks the filament data that determines how parts fit");
-            }
             Formula::of(key)
         } else if let Some(dim) = d.and_then(|d| d.gap.as_ref()) {
             exact(dim)

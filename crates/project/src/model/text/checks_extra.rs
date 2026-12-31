@@ -1,11 +1,12 @@
 //! Checks of finished assemblies in JSON
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, DriverInstall, Engagement, FitClass, Formula, GripRunOut, HeldFit, Insertion,
-    MeshMeasure, NozzleTest, PlannedDriver, PlannedGrip, PlannedGripPattern, PlannedHandle,
-    PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace, PlannedProcedure, PlannedScrew,
-    PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool,
-    SolidCompare, SolidMeasure, SolidTerm, WallMeasure, WallTarget,
+    AssemblyCheck, BoxAxis, DriverInstall, Engagement, FitClass, Formula, GripRunOut, HeldFit,
+    Insertion, MeshMeasure, NozzleTest, PlannedDriver, PlannedGrip, PlannedGripPattern,
+    PlannedHandle, PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace,
+    PlannedProcedure, PlannedScrew, PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules,
+    ScrewSize, ScrewThread, ScrewTool, SolidCompare, SolidMeasure, SolidTerm, WallMeasure,
+    WallTarget,
 };
 
 use super::gears::GearText;

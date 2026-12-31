@@ -553,6 +553,11 @@ impl Node {
             .filter(|reach| reach.call() == "chosen")
     }
 
+    pub(super) fn has_split_filament(&self) -> bool {
+        const FILAMENT: usize = 17;
+        self.call() == "split_part" && self.arg(FILAMENT + SPLIT_SHIFT).is_some()
+    }
+
     /// The call of an ordinary part with the same settings, except those that the split has
     pub(super) fn split_settings(&self) -> Option<Node> {
         let Kind::Call("split_part", args) = &self.kind else {
