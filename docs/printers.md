@@ -147,6 +147,7 @@ rectangles in `bed_exclude_areas_mm`:
   above
 - **Layout.** A part may lie directly next to a rectangle. When two layouts use the same number of plates and crowd the same number of parts,
   automatic layout prefers the one that keeps more brims and support margins intact. It may turn a part a quarter turn to do so
+- **Before a print.** For `feruscad ready` with one blocked area, leave a small gap. OrcaSlicer rejects a part that touches the edge, even without a brim.
 - **Check.** The bed check fails for a part that reaches into a rectangle, for example because of its `spot`, and reports which one and how far
   the part has to move. The check uses the box around the part, so a part whose cutout goes around the rectangle fails as well. A brim that
   reaches into a rectangle is a warning. [`ready`](command.md#before-a-print) checks where the slicer actually puts the brim
