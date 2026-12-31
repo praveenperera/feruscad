@@ -1,0 +1,165 @@
+Fusion core hardening, fail-closed codecs and durable guidance
+==============================================================
+
+Branch: cloud/fusion-core-hardening, on origin/feat/fusion-s7b-integrated (7e6e4ca6a)
+
+RESULT
+
+All ten items are done. feruscad-exchange passes all of its tests. One test of the CLI crate now
+fails because of item 7, and its file belongs to the other lane (see "ONE TEST TO CHANGE").
+No native Fusion has opened any of these files. Everything below was checked offline.
+
+
+ONE TEST TO CHANGE (crates/cli, not edited here)
+
+crates/cli/tests/cad_parametric_cli.rs, inputs_set_together_are_solved_together
+
+It exports `8mm * (1mm / divisor)` with `input divisor: Length = 0mm in 0mm..=4mm` and expects an
+editable Fusion file. The declared range has 0 in it, so item 7 asks the writer to refuse this:
+
+  base: height: a formula divides by divisor, and no bound of the design keeps that from 0
+
+Suggested change, which keeps the point of the test (0 fails unless both inputs are set together):
+
+  -    let height = if thin { 8mm * (1mm / divisor) } else { 5mm }
+  +    let height = if thin { divisor * 2.0 } else { 5mm }
+
+I ran this model by hand with the built CLI. With both inputs set, FCStd and F3D are both
+editable_history. With only thin=true the model still fails, as the test needs. A range such as
+`1mm..=4mm` also satisfies the writer.
+
+
+WHAT CHANGED
+
+1. Next free tag (structure/kernel.rs, structure/solid.rs)
+   - NextFreeTag can only be made above every BodyTag of its history, earlier states included
+   - Every .smbh stream is checked on write and on readback, fixed bodies included
+
+2. Signs (range.rs, model/declared.rs, model.rs, recipe.rs, model/outline.rs, model/pattern.rs)
+   - The checks for "near 0 now" and "within 25%" are gone. A plain dimension needs a proof from
+     declared bounds: input limits, Check::Formula requirements, positive lengths, and sizes that a
+     rebuild refuses at 0 or below. The value of now is never used
+   - Without a proof, places, planes and angles get the signed datum form. The bend of an arc and
+     the direction of a slanted plane have no such form and are refused in Strict
+   - Tests export with a - b at +5, 0 and -5, require the same equations and constraints for all
+     three, and edit each one to the other two values: place, plane offset and angle. The arc is
+     refused without a bound and followed with one
+   - The edits change the recipe and build it again with our kernel. They do not run Fusion
+
+3. Faces by name (model/grow.rs, tilted.rs, turned.rs)
+   - Levels of blocks, slanted bars, turned bodies and patterns carry the names of the source
+   - The lookup by height is deleted, and an unknown face is refused
+   - Test: two bosses, both 10 mm high. h1 at 15 mm moves only the step on the first boss
+
+4. Holes (readback.rs, readback/bindings.rs, verify/faults.rs)
+   - Sketch, point, direction, target body, diameter and tip are checked, once in the raw records and
+     once as the decoder resolves them. Profiles are checked for their sketch, loop and changed body
+   - Fault tests: other place, point, carrier sketch, tip or extent, and other pocket loop
+
+5. Fail closed
+   - kernel.rs, forms.rs: every ASM record has to match a known form, cones, spheres and tori
+     included. Splines take the save format from the header of their stream
+   - plain.rs, held.rs: an unknown layout is an error. A stream without an ASM kernel is an error
+   - segment.rs: the table of migrations is parsed. A broken ACT segment is no longer a missing one
+   - write.rs `finished` is the only finalizer, for parts with steps and for fixed bodies
+   - assets.rs: material and lights, see UPSTREAM LIMITS
+   - Edge order follows from the topology around both ends. Fillets and chamfers are tested on
+     every corner of a triangle, a slanted quadrilateral, a hexagon and an L, acute and obtuse
+   - Reader and writer share one set of archive limits. Callers raise it through
+     Limits::expanded_bytes. The writer refuses to pack what its own readback would not take
+   - losses.rs uses an enum. named.rs compares the axis, radius and angle of cones and tori
+   - structure/measure.rs holds the one tolerance and the Length and Angle conversions
+   - The host of an assembly comes from `write::sizes_alone`, which existed already. The library
+     cannot write a design without a body, so a disk is written and assembly.rs leaves it out. A
+     helper that writes no body at all is not possible with this library, so none was added
+
+6. Verifier (verify/likeness.rs)
+   - The STEP detour, the skipped face counts on splines and the volume allowance are gone
+   - Both solids need the same faces per kind of surface and the same edges. No sampled place may
+     be farther from the other solid than the facets there allow
+   - Only teeth and threads may be drawn in another way, by a fixed list (Merge) within 0.03 mm
+
+7. Divisors and integer limits (formula.rs, model.rs, writer.rs)
+   - A divisor of the source that can reach 0 within its bounds is refused
+   - Integer parameters with limits give an `integer_limits` transfer. The name `driven_rounds` is
+     nowhere in the repository, so the limits in the shared IR are what is reported
+   - Where the writer divides by itself, as in gears, a missing proof is a `divisor_not_zero`
+     transfer and not a refusal
+   - Strict always needs real steps
+
+8. Errors (writer.rs)
+   - FusionEncodingError is Unsupported, InvalidInput or Internal. AllowFixed stores a fixed body
+     only for Unsupported. A failed readback is always an error
+
+9. Import losses (fusion.rs)
+   - Each tolerated decoder code is listed with its category. New or serious codes, work limits and
+     framing errors stop the import. One exception is under UPSTREAM LIMITS
+
+10. Rules for commercial CAD adapters: DESIGN.md has the section, the README of the crate a short
+    form
+
+
+UPSTREAM LIMITS (cadmpeg 0.7.17)
+
+- No fields for the material or the lights. It writes constants. structure/assets.rs reads each
+  record up to the exact field, replaces only the expected token and fails on any other
+- Neutral expressions do not cover our syntax. It separates the values of min and max with a comma
+  where Fusion has a semicolon, adds parentheses, and names only user parameters. The writer hands
+  it the text in Fusion's own words with typed references
+- The next free tag is always 0 and the table of migrations always empty. Both are set, and anything
+  else that is found there is an error
+- Some planes, cones, spheres, tori, lines and ellipses come in a short form that Fusion calls
+  corrupt. forms.rs completes each known one and refuses the others
+- `assembly.operation-table-pose-native` has the same code and severity for a harmless table and for
+  one that disagrees with a place. Only the wording tells them apart, so this single code is matched
+  by its exact text, and any other text stops the import. A code of its own is needed upstream
+- F3dLossCode is private there, so the table uses the public namespaced codes
+
+
+WHAT TO KNOW WHEN MERGING
+
+- Some designs that exported before are refused in Strict until they declare a bound: divisors that
+  can reach 0, and arcs whose bend can change its side
+- FusionEncodingError is reachable through Error::Encoding, but lib.rs is not on this lane's list, so
+  it is not re-exported by name
+- Placements in an assembly (model/assembly.rs, the other lane) do not refuse such a divisor yet
+- An extrusion whose distance has no proven sign stays editable with a `signed_extrusion` transfer
+- Requirements with a tolerance count with a slack of 1e-6. No test compares this with the
+  tolerance that a rebuild uses
+
+
+CHECKS
+
+- cargo fmt --all -- --check: clean
+- cargo clippy -p feruscad-exchange --all-targets --all-features -- -D warnings: clean. The finding
+  in crates/files/src/fcstd/read.rs:471 did not show up here
+- cargo test -p feruscad-exchange --all-features: 532 passed, 0 failed, 3 ignored. The test binaries
+  were run side by side, and the doc tests separately (there are none)
+- git diff --check origin/feat/fusion-s7b-integrated..HEAD: clean
+- cargo test -p feruscad-cli: cad_export passed, exchange 22 passed, cad_parametric_cli 9 passed and
+  1 failed (above). The other CLI suites were not run
+- The three ignored tests were ignored before. One reads a corpus of Fusion files that is not here
+  (cleared_fusion_corpus). Item 9 is stricter, so run it with FUSION_CORPUS_DIR and FUSION_MANIFEST
+  and expect that its counts may change
+
+
+NATIVE FUSION CASES TO RUN
+
+For each: open, Compute All, edit, save, close, reopen, and compare the bodies with a rebuild here.
+
+ 1. Hole at x = a - b with b = 20 mm: set a to 25, 20 and 15 mm. Export it from all three
+ 2. Sketch plane at a - b above the ground: the same three edits
+ 3. Hole on a line at the angle a - b: +5, 0 and -5 degrees
+ 4. Arc whose bend has a bound that keeps it positive: edit it within the bound
+ 5. Pad with the height a - b that crosses 0 (signed_extrusion): note which way Fusion extrudes
+ 6. Two bosses with h1 = h2 = 10 mm and a step on each: h1 to 15 mm. Only the first step may move
+ 7. Plain drill and pocket with equal circles in two sketches: move one, and only its cut may move
+ 8. Fillets and chamfers on all corners of a triangle, a hexagon and an L: edit the radius
+ 9. Part of several bodies, editable and fixed: the bodies are there without Compute All. Add a body,
+    save and reopen (next free tag)
+10. Cone, sphere and torus bodies, editable and fixed: open without a repair message, save, reopen
+11. External, internal and planetary gears and a threaded rod: edit module, teeth, turns and pitch
+12. Circular pattern with a count of 2..=8: set it to 12. Fusion takes it, as integer_limits says
+13. Bar along X with a pin on each end, tilted by a parameter: edit the angle and the length
+14. An equation with min, max, sqrt, sin and cos: edit each input
+15. Material, appearance and lights of a new file: Fusion shows its defaults without a warning
