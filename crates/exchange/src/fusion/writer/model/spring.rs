@@ -102,25 +102,45 @@ mod tests {
     use super::*;
     use feruscad_kernel::{SpringRise, Tolerance, compression_spring};
     #[test]
-    fn coil_replay_matches_volume_before_and_after_a_pitch_edit() -> Result<()> {
-        let mut spec = CompressionSpec {
-            wire: SpringWire::Round(1.2),
-            coil: 11.,
-            turns: 4.5,
-            shape: SpringShape::Even,
-            hand: Hand::Right,
-            rise: SpringRise::Pitch(3.),
-            ends: SpringEnds::OpenGround,
-            tolerance: Tolerance::STANDARD,
-        };
-        let source = compression_spring(&spec)?;
-        let (recipe, _) = spring(&spec, source.pitch(), source.solid()?)?;
-        for pitch in [3., 4.] {
-            spec.rise = SpringRise::Pitch(pitch);
-            let wanted = compression_spring(&spec)?.solid()?;
-            let made = replay::solid(&replay::changed(&recipe, "pitch", pitch)?)?;
-            assert!((wanted.volume() - made.volume()).abs() < 1e-6);
-            super::super::super::verify::likeness(&wanted, &made)?;
+    fn coil_replay_tracks_each_driver_for_both_end_conditions() -> Result<()> {
+        for ends in [SpringEnds::Open, SpringEnds::OpenGround] {
+            let spec = CompressionSpec {
+                wire: SpringWire::Round(1.2),
+                coil: 11.,
+                turns: 4.5,
+                shape: SpringShape::Even,
+                hand: Hand::Right,
+                rise: SpringRise::Pitch(3.),
+                ends,
+                tolerance: Tolerance::STANDARD,
+            };
+            let source = compression_spring(&spec)?;
+            let (recipe, _) = spring(&spec, source.pitch(), source.solid()?)?;
+            for (name, value, edited) in [
+                (
+                    "pitch",
+                    4.,
+                    CompressionSpec {
+                        rise: SpringRise::Pitch(4.),
+                        ..spec
+                    },
+                ),
+                (
+                    "wire_diameter",
+                    1.4,
+                    CompressionSpec {
+                        wire: SpringWire::Round(1.4),
+                        ..spec
+                    },
+                ),
+                ("coil_diameter", 12., CompressionSpec { coil: 12., ..spec }),
+                ("turns", 5., CompressionSpec { turns: 5., ..spec }),
+            ] {
+                let wanted = compression_spring(&edited)?.solid()?;
+                let made = replay::solid(&replay::changed(&recipe, name, value)?)?;
+                assert!((wanted.volume() - made.volume()).abs() < 1e-6);
+                super::super::super::verify::likeness(&wanted, &made)?;
+            }
         }
         Ok(())
     }

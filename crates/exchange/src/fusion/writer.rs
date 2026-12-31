@@ -28,7 +28,7 @@ use feruscad_files::{
     RoundFaces,
     parametric::{
         HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, PlannedPart, Rebuilt,
-        RebuiltBody,
+        RebuiltBody, SurfaceSolid,
     },
 };
 use feruscad_kernel::{Placement, Solid};
@@ -257,6 +257,27 @@ pub fn write_fusion_spring(
         let (written, body) = write::write(&recipe, &[milestone])?;
         let mut items = Vec::new();
         resolved(&recipe, &mut items);
+        for (reason, detail) in [
+            (
+                "coil_limits",
+                "Fusion Coil parameter bounds do not prevent edits that bring coils into contact (pitch <= wire_diameter) or compress the spring below its solid height.",
+            ),
+            (
+                "coil_native_validation",
+                "Native Coil recomputation for Open and OpenGround is pending live Autodesk Fusion validation. Check wire-section orientation, volume, height and end faces after pitch, wire diameter, coil diameter and turns edits. Offline replay cannot establish Fusion's internal Coil cross-section convention.",
+            ),
+        ] {
+            items.push(
+                evidence(
+                    "spring",
+                    "coil",
+                    Origin::Inferred,
+                    Outcome::Translated,
+                    reason,
+                )
+                .detail(detail),
+            );
+        }
         finish(written, &[body], Some(&recipe), EditableHistory, items).map_err(Failure::Fault)
     };
     match attempt() {
@@ -525,6 +546,14 @@ struct Surfaces<'a> {
 }
 
 impl Surfaces<'_> {
+    fn translate(
+        &self,
+        source: &SurfaceSolid,
+        solid: &Solid,
+    ) -> Result<model::Translated, Failure> {
+        model::translate_surface(self.model, self.name, source, solid).map_err(Failure::of_records)
+    }
+
     fn history(
         &self,
         translated: model::Translated,
@@ -664,8 +693,7 @@ fn write_part(
                 planned,
                 name: &body.name,
             };
-            let translated = model::translate_surface(model, &body.name, source, &built.solid);
-            let result = match translated {
+            let result = match surface.translate(source, &built.solid) {
                 Ok(made) => {
                     if mode == HistoryMode::Strict {
                         let reasons: Vec<_> = made
@@ -683,7 +711,7 @@ fn write_part(
                     }
                     surface.history(made)
                 }
-                Err(error) => Err(Failure::Refused(error)),
+                Err(failure) => Err(failure),
             };
             match result {
                 Ok(out) => return Ok(out),
@@ -1366,6 +1394,39 @@ mod tests {
         ] {
             assert_eq!(count(vendor), 0, "{vendor}");
         }
+    }
+
+    #[test]
+    fn only_a_worm_refusal_permits_fallback() {
+        use feruscad_files::parametric::WormMember;
+        let model = ball(9.);
+        let rebuilt = model.rebuild().unwrap();
+        let solid = &rebuilt.parts()[0].single_body().unwrap().solid;
+        let classify = |member| {
+            let source = SurfaceSolid::Worm {
+                member,
+                teeth: Formula::number(20.),
+                module: Formula::of(&key("missing")),
+                backlash: Formula::mm(0.),
+                diameter: Formula::mm(12.),
+                length: Formula::mm(18.),
+                thickness: Formula::mm(5.),
+            };
+            Surfaces {
+                model: &model,
+                planned: model.part(&key("ball")).unwrap(),
+                name: &key("thread"),
+            }
+            .translate(&source, solid)
+            .err()
+            .expect("inconsistent source")
+        };
+        assert!(
+            matches!(classify(WormMember::Wheel), Failure::Refused(why) if why.downcast_ref::<Unsupported>().is_some())
+        );
+        assert!(
+            matches!(classify(WormMember::MeshedWorm), Failure::Fault(Error::Internal(FusionFault::Encoding(why))) if why.contains("missing"))
+        );
     }
 
     #[test]

@@ -69,8 +69,12 @@ the base circle and leave both a crest and a gap.
 The shared mechanical spring has closed-ground ends. Strict export refuses the missing dead
 turns with `closed_spring_dead_turns`. Use `write_fusion_spring` with a kernel `CompressionSpec`
 for an explicitly open or open-ground cylindrical spring with right-handed round wire.
-Fusion drives diameter, wire size, turns and pitch. The writer checks the reconstructed
-body and the decoded file offline.
+Strict export remains available for testing. Native Coil recomputation for both `Open` and
+`OpenGround` is **pending live Autodesk Fusion validation** before merging to `master`.
+Check wire-section orientation, volume, height and end faces after editing pitch, wire
+diameter, coil diameter and turns. Offline replay cannot establish Fusion’s internal
+Coil cross-section convention. Fusion’s parameter bounds do not prevent edits that
+bring coils into contact or compress the spring below its solid height.
 
 The reader defaults to 128 MiB of expanded data and caps the requested budget at 256 MiB.
 The writer checks both the expanded data and the finished ZIP against the default limits.
