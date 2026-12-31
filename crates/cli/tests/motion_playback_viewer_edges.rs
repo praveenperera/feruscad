@@ -1,9 +1,11 @@
 //! Continuous travel, keeper clearance and ordered assembly in a viewer preview.
+//! The interactive preview test needs Node on PATH, with no extra packages.
 
 #[path = "shared/folder.rs"]
 mod folder;
 
 use std::fs;
+use std::process::Command;
 
 use folder::{Folder, assert_has};
 use serde_json::{Value, json};
@@ -18,6 +20,8 @@ input finish: Length = 40mm in 0mm..=40mm
 input underside: Length = 7mm in 4mm..=12mm
 /// Displacement within the keeper clearance
 input lift: Length = 0mm in 0mm..=2mm
+/// Maximum allowed play under the keeper
+input max_lift: Length = 2mm in 1mm..=2mm
 /// Fit the keeper last
 input keeper_last: Bool = true
 
@@ -35,7 +39,7 @@ fn build() -> Result<Design> {
             assembly_order(base: [bridge], steps)?,
             run.keeps_clear(0.2mm)?,
             part_play(sled, along: X, at_least: finish - start)?,
-            part_play(sled, along: Z, at_most: 2mm)?,
+            part_play(sled, along: Z, at_most: max_lift)?,
         ],
     )
 }
@@ -79,11 +83,11 @@ fn measured_mm(answer: &Value) -> f64 {
         .unwrap()
 }
 
-fn bridge_collision(result: &Value) {
+fn bridge_contact(result: &Value, range: &str) -> f64 {
     let hit = answer(result, MOTION, "fails");
     assert_eq!(hit["measured"], "0mm");
     let text = hit["text"].as_str().unwrap();
-    let contact = text.strip_prefix("from 0mm to 40mm, ").expect(text);
+    let contact = text.strip_prefix(range).expect(text);
     let (parts, pose) = contact
         .split_once(" meet when the drive is at ")
         .expect(text);
@@ -92,9 +96,13 @@ fn bridge_collision(result: &Value) {
         "{text}"
     );
     let (at, _) = pose.split_once("mm").expect(text);
-    let at: f64 = at.parse().unwrap();
+    at.parse().unwrap()
+}
+
+fn bridge_collision(result: &Value) {
+    let at = bridge_contact(result, "from 0mm to 40mm, ");
     // The bridge begins at x = 18 and the sled extends 4 mm ahead of its center.
-    assert!((13.9..14.1).contains(&at), "{text}");
+    assert!((13.9..14.1).contains(&at), "{at}");
     let stop = answer(result, TRAVEL, "fails");
     assert_eq!(stop["limits"], "at least 40mm");
     assert_has(stop["text"].as_str().unwrap(), &["meets bridge"]);
@@ -129,6 +137,12 @@ fn keeper_limits_lift_but_leaves_the_whole_stroke_clear() {
     assert_eq!(play["limits"], "at most 2mm");
     assert_eq!(play["measured"], "2mm");
     assert_has(play["text"].as_str().unwrap(), &["meets keeper"]);
+
+    let strict = check(&folder, &["max_lift=1mm"], 1);
+    let excess = answer(&strict, PLAY, "fails");
+    assert_eq!(excess["limits"], "at most 1mm");
+    assert_eq!(excess["measured"], play["measured"]);
+    assert_has(excess["text"].as_str().unwrap(), &["meets keeper"]);
 }
 
 #[test]
@@ -138,6 +152,11 @@ fn a_low_bridge_blocks_only_the_middle_of_the_stroke() {
         let result = check(&folder, &["underside=5mm", end], 0);
         answer(&result, MOTION, "holds");
     }
+    // Same length as both clear windows, but every pose intersects the bridge.
+    let middle = check(&folder, &["underside=5mm", "start=15mm", "finish=20mm"], 1);
+    let at = bridge_contact(&middle, "from 15mm to 20mm, ");
+    assert!((15.0..=20.0).contains(&at), "{at}");
+    answer(&middle, TRAVEL, "holds");
     bridge_collision(&check(&folder, &["underside=5mm"], 1));
     let clear = check(&folder, &["underside=9mm"], 0);
     answer(&clear, MOTION, "holds");
@@ -201,7 +220,7 @@ fn scene(page: &str) -> Value {
 }
 
 #[test]
-fn preview_maps_the_keeper_and_sled_to_their_scene_indices() {
+fn preview_controls_move_the_sled_and_ghost_the_keeper() {
     let folder = mechanism("keeper-scene");
     let page = preview(&folder, "view", &[]);
     let out = folder.0.join("view");
@@ -245,22 +264,145 @@ fn preview_maps_the_keeper_and_sled_to_their_scene_indices() {
              "movers":[{"parts":[1], "moves":[{"slide":{"along":[1.0,0.0,0.0], "ratio":1.0}}]}]}
         ])
     );
-    assert_has(
-        &page,
-        &[
-            "id=\"btnPlay\"",
-            "id=\"trackSelect\"",
-            "id=\"explodeRange\"",
-            "id=\"btnHardware\"",
-            "step.toward",
-            "step.distance",
-            "up: \"z\"",
-            "up=y",
-            "\"Ghost\"",
-            "X-ray: see through",
-        ],
+    let output = Command::new("node")
+        .args(["-e", VIEWER_TEST])
+        .stdin(fs::File::open(out.join("viewer.html")).unwrap())
+        .output()
+        .expect("Node is required to exercise the exported viewer");
+    assert!(
+        output.status.success(),
+        "viewer controls: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
     );
 }
+
+// Run the exported script unchanged. Only the browser APIs are stubs. Drive animation
+// frames by hand so the poses do not depend on wall time or a working GPU.
+const VIEWER_TEST: &str = r##"
+const assert = require("assert").strict;
+const page = require("fs").readFileSync(0, "utf8");
+const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+const {parts} = JSON.parse(script.match(/var DATA = (.*);/)[1]);
+
+// Record the mesh pass (the one with uAlpha), ignoring grid, shadows and edges.
+const uniforms = ["uModel", "uView", "uAlpha"];
+let models, view, alpha;
+const noop = () => {};
+const gl = new Proxy({
+    ACTIVE_UNIFORMS: 1,
+    getShaderParameter: () => true,
+    getProgramParameter: (_, key) => key === gl.ACTIVE_UNIFORMS ? uniforms.length : true,
+    getActiveUniform: (_, i) => ({name: uniforms[i]}),
+    getUniformLocation: (_, name) => name,
+    useProgram() { alpha = undefined; },
+    uniform1f(name, value) { if (name === "uAlpha") alpha = value; },
+    uniformMatrix4fv(name, transpose, matrix) {
+        if (name === "uView") view = matrix;
+        if (name === "uModel" && alpha !== undefined) {
+            models.push({xyz: Array.from(matrix.slice(12, 15)), alpha});
+        }
+    }
+}, {get: (obj, key) => obj[key] ?? noop});
+
+function element(nodeName) {
+    const events = {};
+    return {
+        nodeName, children: [], clientWidth: 800, clientHeight: 600,
+        get options() { return this.children; },
+        set textContent(value) { this.children = []; this.text = value; },
+        get textContent() { return this.text; },
+        offsetTop: 0, offsetHeight: 0, offsetWidth: 0,
+        style: {setProperty: noop}, classList: {toggle: noop, contains: noop, add: noop},
+        parentElement: {insertBefore: noop},
+        insertBefore(child) { this.firstChild = child; return child; },
+        appendChild(child) { this.children.push(child); },
+        getAttribute: noop, setAttribute: noop, scrollIntoView: noop,
+        querySelectorAll: () => [], getContext: () => gl,
+        addEventListener(type, fn) { events[type] = fn; },
+        fire(type = "click") {
+            assert.ok(events[type], (this.title || nodeName) + " missing " + type);
+            events[type]({stopPropagation: noop});
+        }
+    };
+}
+const ui = {};
+for (const [, id] of page.matchAll(/ id="([^"]+)"/g)) ui[id] = element(id);
+const document = {
+    getElementById: id => ui[id], addEventListener: noop,
+    createElement: element, createElementNS: (_, name) => element(name)
+};
+const window = {...element("window"), matchMedia: query => ({
+    matches: query.includes("prefers-reduced-motion"), addEventListener: noop
+})};
+let frame;
+const location = {hash: "#view=front"};
+require("vm").runInNewContext(script, {
+    document, window, location, setTimeout: noop, clearTimeout: noop,
+    atob: s => Buffer.from(s, "base64").toString("latin1"),
+    requestAnimationFrame(fn) { frame = fn; }
+});
+
+function draw(ms, count = 3) {
+    models = [];
+    frame(ms);
+    assert.equal(models.length, count);
+}
+function offset(i, expected) {
+    expected.forEach((value, axis) => {
+        const delta = models[i].xyz[axis] - parts[i].assembledMat[12 + axis];
+        assert.ok(Math.abs(delta - value) < 0.0001,
+            parts[i].name + " axis " + axis + ": expected " + value + ", got " + delta);
+    });
+}
+
+draw(0);
+assert.equal(view[9], 1); // front view, world Z points up
+location.hash = "#view=front&up=y";
+window.fire("hashchange");
+draw(0);
+assert.equal(view[5], 1); // world Y now points up
+
+ui.btnMotion.fire();
+draw(0);
+offset(1, [0, 0, 30]);
+ui.playRange.value = "500";
+ui.playRange.fire("input");
+draw(0);
+offset(1, [0, 0, 0]); // first insertion complete
+offset(2, [0, 0, 20]);
+
+ui.trackSelect.value = "1";
+ui.trackSelect.fire("change");
+ui.btnPlay.fire();
+draw(100);
+offset(1, [1, 0, 0]); // 100 ms into a four-second stroke
+offset(2, [0, 0, 0]);
+ui.btnPlay.fire();
+assert.equal(ui.btnPlay.textContent, "Play");
+
+ui.btnAssemble.fire();
+ui.btnExplode.fire();
+draw(200);
+offset(2, parts[2].explode.map(x => x * 0.6));
+ui.explodeRange.value = "25";
+ui.explodeRange.fire("input");
+draw(300);
+offset(2, parts[2].explode.map(x => x / 4));
+
+ui.btnHardware.fire();
+draw(400, 2);
+// Ghost must also bring the hidden reference back into view.
+const buttons = ui.legendList.children.flatMap(row => row.children);
+const ghost = buttons.find(button => button.title === "X-ray: see through keeper");
+assert.equal(ghost.textContent, "Ghost");
+ghost.fire();
+draw(500);
+assert.ok(models[2].alpha > 0 && models[2].alpha < 1);
+assert.equal(models[1].alpha, 1);
+offset(2, parts[2].explode.map(x => x / 4));
+assert.match(JSON.parse(window.fcadViewer.view()).link, /ghost=keeper/);
+"##;
 
 #[test]
 fn repeated_previews_preserve_scene_and_mesh_bytes() {
