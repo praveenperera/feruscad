@@ -1,11 +1,13 @@
 //! Evidence from physical prints, with one identity per run
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::num::NonZeroU16;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Fault, FaultCode, Length, Positive, Result, mm};
+use crate::{DesignedGap, Fault, FaultCode, Length, Positive, Result, mm};
 
 /// A nonblank identifier or description, without surrounding whitespace
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -247,6 +249,83 @@ pub enum CheckKind {
     ThreadFit(Orientation),
     /// Dimension along the build direction, which leaves no choice of orientation
     Height,
+    /// How a printed pin goes into a round printed hole. The orientation is that of the hole
+    PinInHole(Orientation),
+    /// How a printed tab goes into a printed slot. The orientation is that of the slot
+    TabInSlot(Orientation),
+}
+
+impl CheckKind {
+    /// How the feature stood on the bed. None for a height, which leaves no choice
+    pub fn orientation(self) -> Option<Orientation> {
+        match self {
+            Self::HoleDiameter(own)
+            | Self::OuterWidth(own)
+            | Self::ClearanceGap(own)
+            | Self::SlotWidth(own)
+            | Self::ThreadFit(own)
+            | Self::PinInHole(own)
+            | Self::TabInSlot(own) => Some(own),
+            Self::Height => None,
+        }
+    }
+}
+
+/// What goes into what in a fit trial. No two of them share their evidence
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "CheckKind", into = "CheckKind")]
+pub enum FitGeometry {
+    /// A printed pin in a round printed hole, by how the hole stood on the bed
+    PinInHole(Orientation),
+    /// A printed tab in a printed slot, by how the slot stood on the bed
+    TabInSlot(Orientation),
+    /// A bought pin of the nominal size in a round printed hole. A log has it as `HoleDiameter`
+    HoleGauge(Orientation),
+}
+
+impl FitGeometry {
+    /// The name in commands
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PinInHole(_) => "pin-in-hole",
+            Self::TabInSlot(_) => "tab-in-slot",
+            Self::HoleGauge(_) => "hole-gauge",
+        }
+    }
+
+    /// How the opening stood on the bed
+    pub fn orientation(self) -> Orientation {
+        match self {
+            Self::PinInHole(own) | Self::TabInSlot(own) | Self::HoleGauge(own) => own,
+        }
+    }
+}
+
+impl From<FitGeometry> for CheckKind {
+    fn from(own: FitGeometry) -> Self {
+        match own {
+            FitGeometry::PinInHole(own) => Self::PinInHole(own),
+            FitGeometry::TabInSlot(own) => Self::TabInSlot(own),
+            FitGeometry::HoleGauge(own) => Self::HoleDiameter(own),
+        }
+    }
+}
+
+impl TryFrom<CheckKind> for FitGeometry {
+    type Error = Fault;
+
+    fn try_from(kind: CheckKind) -> Result<Self> {
+        match kind {
+            CheckKind::PinInHole(own) => Ok(Self::PinInHole(own)),
+            CheckKind::TabInSlot(own) => Ok(Self::TabInSlot(own)),
+            CheckKind::HoleDiameter(own) => Ok(Self::HoleGauge(own)),
+            _ => Err(Fault::new(
+                FaultCode::BadOptions,
+                "fit trial",
+                "it is about PinInHole, TabInSlot or HoleDiameter",
+            )),
+        }
+    }
 }
 
 /// Result of trying the mating part
@@ -264,6 +343,107 @@ pub enum FitResult {
     TooTight,
     /// Too much room
     TooLoose,
+}
+
+/// How two printed parts went together in the hand, from the tightest to the loosest
+///
+/// Only a trial tells it. How the walls are drawn is a [`DesignedFit`](crate::DesignedFit), and the same
+/// drawn gap can end up anywhere in this list on another printer, or at another size
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ObservedFit {
+    /// They do not go together, also with force
+    #[serde(alias = "TooTight")]
+    WontFit,
+    /// They go together with force only
+    #[serde(alias = "Pressed")]
+    PressRequired,
+    /// They go together by hand, and hold
+    Snug,
+    /// They move freely, without play
+    Sliding,
+    /// They move with play
+    #[serde(alias = "TooLoose")]
+    Loose,
+}
+
+impl ObservedFit {
+    /// All of them, from the tightest to the loosest
+    pub const ALL: [Self; 5] = [
+        Self::WontFit,
+        Self::PressRequired,
+        Self::Snug,
+        Self::Sliding,
+        Self::Loose,
+    ];
+
+    /// The name in commands and tables
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WontFit => "wont-fit",
+            Self::PressRequired => "press-required",
+            Self::Snug => "snug",
+            Self::Sliding => "sliding",
+            Self::Loose => "loose",
+        }
+    }
+}
+
+impl fmt::Display for ObservedFit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ObservedFit {
+    type Err = Fault;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|own| own.as_str() == text).ok_or_else(|| {
+            Fault::new(
+                FaultCode::BadOptions,
+                "observed fit",
+                format!(
+                    "{text:?} is none of {}",
+                    Self::ALL.map(Self::as_str).join(", ")
+                ),
+            )
+        })
+    }
+}
+
+impl From<FitResult> for ObservedFit {
+    fn from(own: FitResult) -> Self {
+        match own {
+            FitResult::TooTight => Self::WontFit,
+            FitResult::Pressed => Self::PressRequired,
+            FitResult::Snug => Self::Snug,
+            FitResult::Sliding => Self::Sliding,
+            FitResult::Loose | FitResult::TooLoose => Self::Loose,
+        }
+    }
+}
+
+/// One try of a mate in one opening, with how both were drawn
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FitTrial {
+    /// Name on the coupon manifest, or on the model
+    pub feature: Label,
+    /// What goes into what, and how the opening stood on the bed
+    pub kind: FitGeometry,
+    /// Drawn size of the mate, such as the diameter of the pin or the width of the tab
+    pub nominal_mm: Size,
+    /// Drawn room between the mate and the opening
+    pub designed_gap: DesignedGap,
+    /// How the two went together
+    pub observed_fit: ObservedFit,
+    /// How deep the mate goes into the opening, if recorded
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engagement_mm: Option<Size>,
+    /// Caliper reading of the opening, if somebody took one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_mm: Option<Reading>,
 }
 
 /// What was expected of a dimension before the print
@@ -405,6 +585,35 @@ pub struct PrintRun {
     pub outcome: Outcome,
     /// Only dimensions actually measured
     pub checks: Vec<MeasuredCheck>,
+    /// Mates that somebody tried. A log from before there were any has none
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trials: Vec<FitTrial>,
+}
+
+impl PrintRun {
+    fn check_trials(&self) -> Result<()> {
+        let mut features = BTreeSet::new();
+        for trial in &self.trials {
+            let bad = |code, reason| {
+                let name = format!("{}, trial of {}", self.id.as_str(), trial.feature.as_str());
+                Err(Fault::new(code, name, reason))
+            };
+            if !features.insert(&trial.feature) {
+                return bad(FaultCode::BadName, "the run has this feature twice");
+            }
+            if Size::try_from(
+                trial
+                    .designed_gap
+                    .opening(trial.nominal_mm.length())
+                    .in_mm(),
+            )
+            .is_err()
+            {
+                return bad(FaultCode::OutOfRange, "the gap leaves no opening");
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A JSON array of distinct runs, also readable one run per line
@@ -425,6 +634,7 @@ impl TryFrom<Vec<PrintRun>> for PrintLog {
                     "duplicate print run",
                 ));
             }
+            run.check_trials()?;
         }
         Ok(Self(runs))
     }
@@ -449,6 +659,13 @@ impl PrintLog {
                 })
             })
             .collect::<Result<Vec<PrintRun>>>()?;
+        runs.try_into()
+    }
+
+    /// The same log with one more run at the end, which needs an ID of its own
+    pub fn with_run(self, run: PrintRun) -> Result<Self> {
+        let mut runs = self.0;
+        runs.push(run);
         runs.try_into()
     }
 

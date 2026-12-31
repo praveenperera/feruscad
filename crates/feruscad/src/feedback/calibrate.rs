@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde::Serialize;
+
 use crate::{Fault, FaultCode, Result};
 
 use super::record::SetupMatch;
@@ -24,7 +26,7 @@ const ROUNDOFF_MM: f64 = 1e-9;
 const LEAST_RUNS: usize = 3;
 
 /// How the prints of one setup count towards a calibration
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RunCounts {
     /// Prints in the fit that worked
     pub worked: usize,
@@ -62,13 +64,21 @@ pub enum CalibrationStatus {
 }
 
 /// The nominal sizes that somebody printed and measured, from the smallest to the largest
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct MeasuredRange {
+    #[serde(rename = "min_nominal_mm")]
     min: Size,
+    #[serde(rename = "max_nominal_mm")]
     max: Size,
 }
 
 impl MeasuredRange {
+    /// From the smallest to the largest of these sizes
+    pub(super) fn over(sizes: impl IntoIterator<Item = Size>) -> Option<Self> {
+        let each = sizes.into_iter().map(|own| Self { min: own, max: own });
+        each.reduce(Self::joined)
+    }
+
     /// Smallest nominal size with a reading
     pub fn min_nominal_mm(&self) -> Size {
         self.min
@@ -166,9 +176,118 @@ pub struct MeasuredSummary {
     models: usize,
     revisions: usize,
     fit: Fit,
+    variation: Box<SizeVariation>,
+}
+
+/// The readings of one nominal size, with equal weight per print
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizeBias {
+    /// Size as drawn
+    pub nominal_mm: Size,
+    /// Prints with a reading of it
+    pub runs: usize,
+    /// Mean actual minus nominal in mm
+    pub bias_mm: f64,
+    /// The least that a print came out off by, in mm
+    pub least_mm: f64,
+    /// The most that a print came out off by, in mm
+    pub most_mm: f64,
+}
+
+impl SizeBias {
+    /// Whether all prints of one are further off than those of the other, by more than calipers round
+    fn is_apart_from(&self, other: &Self) -> bool {
+        let room = (self.least_mm - other.most_mm).max(other.least_mm - self.most_mm);
+        room > CALIPER_RESOLUTION_MM + ROUNDOFF_MM
+    }
+}
+
+/// Whether one bias goes for every size of a calibration
+///
+/// A calibration takes one mean over all of its sizes. Where small features come out differently from
+/// large ones, that mean is right for none of them
+#[derive(Clone, Debug, PartialEq)]
+pub enum SizeVariation {
+    /// Only one nominal size was measured, so nothing shows whether others differ
+    OneSize(SizeBias),
+    /// The prints of all sizes are off by amounts that overlap
+    NotSeen(Vec<SizeBias>),
+    /// Two sizes are off by different amounts, and one of them has a single print. It may be that print
+    Unclear(Vec<SizeBias>),
+    /// Every print of one size is off by more than every print of another one, with two or more of each
+    Differs(Vec<SizeBias>),
+}
+
+impl SizeVariation {
+    fn of(samples: &[Sample<'_>]) -> Option<Self> {
+        let mut sizes: Vec<Size> = samples
+            .iter()
+            .flat_map(|s| s.checks.iter().map(|c| c.nominal_mm))
+            .collect();
+        sizes.sort_by(|a, b| f64::from(*a).total_cmp(&f64::from(*b)));
+        sizes.dedup_by(|a, b| is_same_size(*a, *b));
+        let all: Vec<_> = sizes
+            .into_iter()
+            .filter_map(|size| SizeBias::of(samples, size))
+            .collect();
+        let apart = || {
+            all.iter()
+                .enumerate()
+                .flat_map(|(i, a)| all[i + 1..].iter().map(move |b| (a, b)))
+                .filter(|(a, b)| a.is_apart_from(b))
+        };
+        Some(match all.as_slice() {
+            [] => return None,
+            [one] => Self::OneSize(*one),
+            _ if apart().any(|(a, b)| a.runs >= 2 && b.runs >= 2) => Self::Differs(all),
+            _ if apart().next().is_some() => Self::Unclear(all),
+            _ => Self::NotSeen(all),
+        })
+    }
+
+    /// Every measured size, from the smallest to the largest
+    pub fn sizes(&self) -> &[SizeBias] {
+        match self {
+            Self::OneSize(one) => std::slice::from_ref(one),
+            Self::NotSeen(all) | Self::Unclear(all) | Self::Differs(all) => all,
+        }
+    }
+}
+
+impl SizeBias {
+    fn of(samples: &[Sample<'_>], size: Size) -> Option<Self> {
+        let means: Vec<f64> = samples
+            .iter()
+            .filter_map(|s| {
+                let own = s.checks.iter();
+                let off: Vec<_> = own
+                    .filter(|c| is_same_size(c.nominal_mm, size))
+                    .map(|c| residual(c))
+                    .collect();
+                (!off.is_empty()).then(|| off.iter().sum::<f64>() / off.len() as f64)
+            })
+            .collect();
+        (!means.is_empty()).then(|| Self {
+            nominal_mm: size,
+            runs: means.len(),
+            bias_mm: means.iter().sum::<f64>() / means.len() as f64,
+            least_mm: means.iter().copied().fold(f64::INFINITY, f64::min),
+            most_mm: means.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        })
+    }
+}
+
+fn is_same_size(a: Size, b: Size) -> bool {
+    (f64::from(a) - f64::from(b)).abs() <= ROUNDOFF_MM
 }
 
 impl MeasuredSummary {
+    /// Whether the bias differs between the nominal sizes. If it does, ask for a calibration of the size
+    /// that you need, from prints of that size
+    pub fn size_variation(&self) -> &SizeVariation {
+        &self.variation
+    }
+
     /// Printing conditions for which the measurements apply
     pub fn setup(&self) -> &KnownSetup {
         &self.setup
@@ -337,13 +456,7 @@ struct Sample<'a> {
 impl<'a> Sample<'a> {
     fn new(run: &'a PrintRun, kind: CheckKind) -> Option<Self> {
         let checks: Vec<_> = run.checks.iter().filter(|c| c.kind == kind).collect();
-        let range = checks
-            .iter()
-            .map(|c| MeasuredRange {
-                min: c.nominal_mm,
-                max: c.nominal_mm,
-            })
-            .reduce(MeasuredRange::joined)?;
+        let range = MeasuredRange::over(checks.iter().map(|c| c.nominal_mm))?;
         let mean = checks.iter().map(|c| residual(c)).sum::<f64>() / checks.len() as f64;
         Some(Self {
             run,
@@ -354,18 +467,22 @@ impl<'a> Sample<'a> {
     }
 }
 
-/// The prints that a fit may use, and how many it may not
-struct Evidence<'a> {
-    samples: Vec<Sample<'a>>,
-    counts: RunCounts,
+/// What the prints that count have to say, and how many do not count
+pub(super) struct Evidence<S> {
+    pub(super) samples: Vec<S>,
+    pub(super) counts: RunCounts,
 }
 
-impl<'a> Evidence<'a> {
-    fn gather(log: &'a PrintLog, setup: &KnownSetup, kind: CheckKind) -> Self {
+impl<S> Evidence<S> {
+    pub(super) fn gather<'a>(
+        log: &'a PrintLog,
+        setup: &KnownSetup,
+        sample_of: impl Fn(&'a PrintRun) -> Option<S>,
+    ) -> Self {
         let mut samples = Vec::new();
         let mut counts = RunCounts::default();
         for run in log.runs() {
-            let sample = Sample::new(run, kind);
+            let sample = sample_of(run);
             let has_failed = matches!(run.outcome, Outcome::Failed { .. });
             match setup.compare(&run.setup) {
                 SetupMatch::Different => continue,
@@ -467,10 +584,10 @@ impl Fit {
 /// - Runs of different models and revisions share one fit, as the bias belongs to the setup.
 ///   [`MeasuredSummary::models`] and [`MeasuredSummary::revisions`] say how many there are
 pub fn calibrate(log: &PrintLog, setup: &KnownSetup, kind: CheckKind) -> Result<CalibrationStatus> {
-    let Evidence { samples, counts } = Evidence::gather(log, setup, kind);
-    if samples.is_empty() {
+    let Evidence { samples, counts } = Evidence::gather(log, setup, |run| Sample::new(run, kind));
+    let Some(variation) = SizeVariation::of(&samples) else {
         return Ok(CalibrationStatus::Uncalibrated { counts });
-    }
+    };
     let Some(fit) = Fit::of(samples.iter())? else {
         return Ok(CalibrationStatus::InsufficientSamples { counts });
     };
@@ -484,6 +601,7 @@ pub fn calibrate(log: &PrintLog, setup: &KnownSetup, kind: CheckKind) -> Result<
         models: models.len(),
         revisions: revisions.len(),
         fit,
+        variation: Box::new(variation),
     }))
 }
 
@@ -497,7 +615,7 @@ pub fn validate_calibration(
     setup: &KnownSetup,
     kind: CheckKind,
 ) -> Result<Option<Validation>> {
-    let Evidence { samples, counts } = Evidence::gather(log, setup, kind);
+    let Evidence { samples, counts } = Evidence::gather(log, setup, |run| Sample::new(run, kind));
     if samples.is_empty() {
         return Ok(None);
     }

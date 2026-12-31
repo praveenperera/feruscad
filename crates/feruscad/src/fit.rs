@@ -1,5 +1,7 @@
 //! How two walls meet in the model, apart from how the printed parts feel
 
+pub(crate) mod sheet;
+
 use std::fmt;
 
 use feruscad_kernel::REACH;
@@ -8,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::require::GAP_WITHIN;
 use crate::text::{plain, tidy};
+use crate::{Length, mm};
 
 /// How two mating walls meet as they are drawn
 ///
@@ -166,6 +169,11 @@ impl DesignedGap {
             GapBasis::PerSide => tidy(self.value * 2.0),
             GapBasis::Total => self.value,
         }
+    }
+
+    /// The size of the opening for a mate of this size
+    pub(crate) fn opening(self, mate: Length) -> Length {
+        mm(tidy(mate.in_mm() + self.total_mm()))
     }
 
     /// Which kind of fit can check walls that are drawn with this gap. One of 0.02 mm or less cannot be
