@@ -42,18 +42,18 @@ const ROUNDED: f64 = 0.99;
 /// How often a step of Newton improves an angle that has no formula
 const ROUNDS: usize = 4;
 
-pub(super) fn number(of: f64) -> Result<Expr> {
+pub(in super::super) fn number(of: f64) -> Result<Expr> {
     let own = Expr::amount(of.abs(), Kind::Number)?;
     Ok(if of < 0.0 { own.negated() } else { own })
 }
 
 /// The angle for a number of radians
-pub(super) fn angle(radians: Expr) -> Result<Expr> {
+pub(in super::super) fn angle(radians: Expr) -> Result<Expr> {
     Ok(radians * Expr::amount(RADIAN, Kind::Angle)?)
 }
 
 /// The number of radians in an angle
-pub(super) fn radians(angle: Expr) -> Result<Expr> {
+pub(in super::super) fn radians(angle: Expr) -> Result<Expr> {
     Ok(angle / Expr::amount(RADIAN, Kind::Angle)?)
 }
 

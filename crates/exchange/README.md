@@ -57,6 +57,26 @@ operation and profile reasons alongside the feature names, including
 nested tools and secondary sections. Print settings are local intent and
 are reported separately from construction history.
 
+### Fusion rods, worms and springs
+
+A circular pad can follow two moving endpoints in a plane of fixed orientation. A full
+revolution about their line keeps the endpoints and radius driven. A worm uses an editable
+section and twisted sweep in `AllowFixed`. The involute flanks are approximated with driven
+arcs, reported as `flanks_as_arcs` and refused in Strict. The wheel is unsupported.
+The source must keep the root outside
+the base circle and leave both a crest and a gap.
+
+The shared mechanical spring has closed-ground ends. Strict export refuses the missing dead
+turns with `closed_spring_dead_turns`. Use `write_fusion_spring` with a kernel `CompressionSpec`
+for an explicitly open or open-ground cylindrical spring with right-handed round wire.
+Fusion drives diameter, wire size, turns and pitch. The writer checks the reconstructed
+body and the decoded file offline.
+
+The reader defaults to 128 MiB of expanded data and caps the requested budget at 256 MiB.
+The writer checks both the expanded data and the finished ZIP against the default limits.
+For separable rational spline surfaces the writer checks an unweighted representation
+against a 0.000001 mm tolerance.
+
 ### Fusion assemblies
 
 `export_parametric_scope(&rebuilt, &ExportScope::WholeModel, ParametricTarget::Fusion, mode)` and

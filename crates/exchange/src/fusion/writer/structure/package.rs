@@ -91,12 +91,17 @@ impl Package {
     /// Packs the archive again, without compression and with one fixed date. One that the reader
     /// would not admit is refused
     pub fn write(&self) -> Result<Vec<u8>> {
-        let limits = Limits::default();
+        self.write_within(Limits::default())
+    }
+
+    fn write_within(&self, limits: Limits) -> Result<Vec<u8>> {
         let size: u64 = self.members.iter().map(|own| own.bytes.len() as u64).sum();
         ensure!(
             size <= limits.expanded,
-            "the archive holds {size} bytes, and {} are the most",
-            limits.expanded
+            super::super::Unsupported(format!(
+                "the archive holds {size} bytes, and {} are the most",
+                limits.expanded
+            ))
         );
         let mut out = ZipWriter::new(Cursor::new(Vec::new()));
         let base = SimpleFileOptions::default()
@@ -131,7 +136,15 @@ impl Package {
                 out.write_all(bytes)?;
             }
         }
-        Ok(out.finish()?.into_inner())
+        let bytes = out.finish()?.into_inner();
+        ensure!(
+            bytes.len() as u64 <= limits.packed,
+            super::super::Unsupported(format!(
+                "the completed Fusion archive exceeds {} bytes",
+                limits.packed
+            ))
+        );
+        Ok(bytes)
     }
 
     /// The names that contain a text and end with another
@@ -245,6 +258,9 @@ mod tests {
             entries: 2,
         };
         assert_eq!(Package::read_within(&bytes, exact)?, package);
+        assert_eq!(package.write_within(exact)?, bytes);
+        assert_eq!(Limits::default().expanded, 128 << 20);
+        assert_eq!(Limits::expanding(usize::MAX).expanded, 256 << 20);
         for (limits, words) in [
             (
                 Limits {
@@ -268,6 +284,7 @@ mod tests {
                 "has 2 members",
             ),
         ] {
+            assert!(package.write_within(limits).is_err());
             let error = Package::read_within(&bytes, limits).unwrap_err();
             assert!(error.to_string().contains(words), "{error}");
         }

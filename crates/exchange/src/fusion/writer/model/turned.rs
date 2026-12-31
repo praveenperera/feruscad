@@ -43,26 +43,26 @@ pub(super) struct Taper {
 }
 
 /// A plane through the middle of a round body that is level in the file
-struct Bench {
-    laid: Laid,
+pub(super) struct Bench {
+    pub laid: Laid,
     /// The turn that lays it down
-    turn: Placement,
+    pub turn: Placement,
 }
 
 /// How far a body goes from a place on its axis
-struct Reach {
+pub(super) struct Reach {
     /// The way along the axis, where it is known
-    along: Option<Span>,
+    pub along: Option<Span>,
     /// The way away from the axis, where it is known
-    around: Option<Shift>,
+    pub around: Option<Shift>,
 }
 
 /// The line that a sketch turns around, in the axes of its plane
-struct Lathe<'a> {
-    from: &'a [Formula; 2],
-    along: &'a [Formula; 2],
+pub(super) struct Lathe<'a> {
+    pub from: &'a [Formula; 2],
+    pub along: &'a [Formula; 2],
     /// How far it turns, or nothing for a full turn
-    angle: Option<&'a Formula>,
+    pub angle: Option<&'a Formula>,
 }
 
 /// A sketch beside the axis that it turns around
@@ -202,7 +202,7 @@ impl Translation<'_> {
     ///
     /// A region on a driven level cannot make a body of its own. It cuts a round block down there,
     /// which holds all of it
-    fn spun(
+    pub(super) fn spun(
         &mut self,
         name: &Key,
         bench: &Bench,
@@ -453,10 +453,9 @@ impl Translation<'_> {
             along: [along_x, along_y],
             angle,
         } = lathe;
-        ensure!(
-            along_x.is_fixed() && along_y.is_fixed(),
-            "an axis that turns with a parameter is unsupported"
-        );
+        if !(along_x.is_fixed() && along_y.is_fixed()) {
+            return self.lathed_around(drawn, on, lathe, beside);
+        }
         let name = drawn.step;
         let plane = drawn.state.plane;
         let [px, py] = [plane.x(), plane.y()].map(|own| own.vector());

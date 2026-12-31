@@ -37,9 +37,7 @@ fn check(built: &Rebuilt, reason: Option<&str>) {
                 panic!("{writer:?} did not refuse {reason}")
             };
             loss(&reasons, reason);
-            let Some(file) = export_fixed(built, (writer, format)) else {
-                continue;
-            };
+            let file = export_fixed(built, (writer, format));
             loss(&file.transfers, reason);
             assert_eq!(file.editability, Editability::CheckedFixedSolid);
             file
@@ -493,8 +491,7 @@ fn a_whole_number_never_becomes_a_native_constant() {
                 "{writer:?}: {reasons:?}"
             );
         }
-        if let Some(file) = export_fixed(&built, (writer, format)) {
-            assert_ne!(file.editability, Editability::EditableHistory);
-        }
+        let file = export_fixed(&built, (writer, format));
+        assert_ne!(file.editability, Editability::EditableHistory);
     }
 }

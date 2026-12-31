@@ -109,13 +109,13 @@ struct Section {
 }
 
 /// Where a thread stands in the file
-struct Stand<'a> {
-    name: &'a Key,
-    laid: Laid,
+pub(super) struct Stand<'a> {
+    pub name: &'a Key,
+    pub laid: Laid,
     /// The level where it starts
-    low: Shift,
+    pub low: Shift,
     /// Its whole length
-    tall: SizeId,
+    pub tall: SizeId,
 }
 
 fn number(of: f64) -> Result<Expr> {
@@ -155,25 +155,15 @@ impl Translation<'_> {
             tall,
         };
 
-        let start = self.level(&stand.low)?;
-        let (core, corner) = self.thread_core(&stand, &section)?;
-        let core = self.recipe.sketch(core)?;
-        let body = self.recipe.extrude(core, start.clone(), tall)?;
-        let outline = self.thread_outline(&stand, &section)?;
-        let outline = self.recipe.sketch_at(outline, start)?;
-        let turns = Expr::Size(tall) / pitch;
-        let twist = Expr::amount(2.0 * HALF, Kind::Angle)? * turns;
-        let twist = if own.is_left { twist.negated() } else { twist };
-        let twist = self.stated(twist, Kind::Angle, &format!("{name}_twist"))?;
-        self.recipe.swept(body, outline, corner, twist)?;
+        let body = self.helical(&stand, section.inner, pitch, own.is_left, |work| {
+            work.thread_outline(&stand, &section)
+        })?;
         if own.profile.lead_in {
             match own.of {
                 Use::Rod => self.sloped(&stand, body, &section)?,
                 Use::Cutter => self.widened(&stand, body, &section, &past)?,
             }
         }
-        self.threads.insert(name.clone());
-        self.noted_thread(name);
 
         let outer = Shift::of(Expr::Size(section.outer))?;
         let far = match own.of {
@@ -188,6 +178,32 @@ impl Translation<'_> {
         ];
         let extents = Extents::of(Extent([Some(x?), Some(y?), Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))
+    }
+
+    /// The path of a thread and the sweep that follows it for the full height.
+    pub(super) fn helical(
+        &mut self,
+        stand: &Stand<'_>,
+        inner: SizeId,
+        pitch: Expr,
+        left: bool,
+        section: impl FnOnce(&mut Self) -> Result<Sketch>,
+    ) -> Result<BodyId> {
+        let name = stand.name;
+        let start = self.level(&stand.low)?;
+        let (core, corner) = self.thread_core(stand, inner)?;
+        let core = self.recipe.sketch(core)?;
+        let body = self.recipe.extrude(core, start.clone(), stand.tall)?;
+        let outline = section(self)?;
+        let outline = self.recipe.sketch_at(outline, start)?;
+        let turns = Expr::Size(stand.tall) / pitch;
+        let twist = Expr::amount(2.0 * HALF, Kind::Angle)? * turns;
+        let twist = if left { twist.negated() } else { twist };
+        let twist = self.stated(twist, Kind::Angle, &format!("{name}_twist"))?;
+        self.recipe.swept(body, outline, corner, twist)?;
+        self.threads.insert(name.clone());
+        self.noted_thread(name);
+        Ok(body)
     }
 
     fn level(&mut self, own: &Shift) -> Result<Option<Stated>> {
@@ -239,11 +255,11 @@ impl Translation<'_> {
     }
 
     /// A square inside of the core with a corner on the axis
-    fn thread_core(&mut self, stand: &Stand<'_>, section: &Section) -> Result<(Sketch, PointId)> {
+    fn thread_core(&mut self, stand: &Stand<'_>, inner: SizeId) -> Result<(Sketch, PointId)> {
         let name = stand.name;
         let mut sketch = Sketch::default();
         let hub = self.hub(&mut sketch, &stand.laid, name)?;
-        let side = number(0.5)? * Expr::Size(section.inner);
+        let side = number(0.5)? * Expr::Size(inner);
         let side = self.generated(side, &format!("{name}_core"))?;
         let wide = self.recipe.length(side)?.mm();
         let [x, y] = sketch.place(hub);

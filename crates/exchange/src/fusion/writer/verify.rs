@@ -151,6 +151,7 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
         (item::CUT.guid(), "Extrude"),
         (item::TURNED.guid(), "Revolve"),
         (item::SWEPT.guid(), "Sweep"),
+        (item::COIL.guid(), "Coil"),
         (item::PATTERN.guid(), "Circular Pattern"),
         (item::HOLE.guid(), "Hole"),
         (item::FILLET.guid(), "Fillet"),
@@ -215,7 +216,8 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
             }
         }
         let mut wanted = BTreeSet::new();
-        if let Step::Sketch(sketch) = step {
+        // a sketch lies on its plane, and a coil starts on that of a sketch
+        if let Step::Sketch(sketch) | Step::Coil { sketch, .. } = step {
             let is_plane =
                 |own: &Step| matches!(own, Step::Plane { sketch: of, .. } if of == sketch);
             let mut steps = recipe.steps().zip(&items);

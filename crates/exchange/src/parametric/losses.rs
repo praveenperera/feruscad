@@ -14,8 +14,8 @@ use feruscad_files::parametric::{
     PlannedAdvancedShape as AdvancedShape, PlannedBody, PlannedDrillHead, PlannedEdgeFilter,
     PlannedGear, PlannedGearKind, PlannedLoop, PlannedMechanical, PlannedPart,
     PlannedProfile2d as Profile, PlannedShape as Shape, PlannedShapeOp as Op, PlannedSketch,
-    PlannedSurface, PlannedTooth, PlannedTrainMember, PlannedTransform, SurfaceFinish,
-    SurfaceSolid, SweepOutline, Wave2EBody, Work,
+    PlannedSurface, PlannedTooth, PlannedTrainMember, PlannedTransform,
+    SurfaceSolid, SweepOutline, Wave2EBody, Work, WormMember,
 };
 use feruscad_kernel::GivesWay;
 
@@ -190,7 +190,7 @@ impl Feature<'_> {
         let kind = match solid {
             SurfaceSolid::Stock(stock) => {
                 self.tool(stock);
-                "stock"
+                "surface_stock"
             }
             SurfaceSolid::Body(body) => return recipe(body, self.target, self.losses),
             SurfaceSolid::Curved(curved) => match &**curved {
@@ -244,18 +244,18 @@ impl Feature<'_> {
             },
             SurfaceSolid::Split { base, .. } => {
                 self.surface(base, INNER);
-                "split"
+                "surface_split"
             }
             SurfaceSolid::ExtrudeTo {
                 section, target, ..
             } => {
                 self.sketch(&section.sketch);
                 self.surface(target, INNER);
-                "extrude_to"
+                "surface_extrude_to"
             }
             SurfaceSolid::Sweep { section, .. } => {
                 self.sketch(&section.sketch);
-                "sweep"
+                "surface_sweep"
             }
             SurfaceSolid::OpenShell { base, .. } => {
                 self.surface(base, INNER);
@@ -264,47 +264,51 @@ impl Feature<'_> {
             SurfaceSolid::Blend { base, tool, .. } => {
                 self.surface(base, INNER);
                 self.surface(tool, INNER);
-                "blend"
+                "surface_blend"
             }
-            SurfaceSolid::Moved { base, .. } => {
+            SurfaceSolid::Moved { base, by } => {
                 self.surface(base, INNER);
-                "move"
+                if let PlannedTransform::ShapeOp(op) = by {
+                    self.operation(op);
+                }
+                "surface_motion"
             }
-            SurfaceSolid::Worm { .. } => "worm",
-            SurfaceSolid::Gear { .. } => "gear_drive",
-            SurfaceSolid::Bar { .. } => "bar",
+            SurfaceSolid::Worm { member, .. } => match member {
+                WormMember::Wheel => "worm_wheel",
+                WormMember::MeshedWorm => "meshed_worm",
+            },
+            SurfaceSolid::Gear { .. } => "motion_train_gear",
+            SurfaceSolid::Bar { .. } => "surface_bar",
             SurfaceSolid::ShapedExtrude { section, .. } => {
                 self.sketch(&section.sketch);
                 "shaped_extrude"
             }
-            SurfaceSolid::Surface { surface, .. } => {
-                if let PlannedSurface::Loft { sections, .. } = surface {
+            SurfaceSolid::Surface { surface, .. } => match surface {
+                PlannedSurface::Loft { sections, .. } => {
                     for section in sections {
                         self.sketch(&section.sketch);
                     }
+                    "surface_loft"
                 }
-                "free_surface"
-            }
+                PlannedSurface::Rings(_) => "surface_rings",
+            },
             SurfaceSolid::Boolean { base, tool, .. } => {
                 self.surface(base, INNER);
                 self.surface(tool, INNER);
-                "boolean"
+                "surface_boolean"
             }
             SurfaceSolid::Pattern { base, seed, .. } => {
                 self.surface(base, INNER);
                 self.surface(seed, INNER);
-                "pattern"
+                "surface_pattern"
             }
-            SurfaceSolid::Finish { base, finish, .. } => {
+            SurfaceSolid::Finish { base, .. } => {
                 self.surface(base, INNER);
-                match finish {
-                    SurfaceFinish::Fillet => "fillet",
-                    SurfaceFinish::Chamfer => "chamfer",
-                }
+                "surface_finish"
             }
             SurfaceSolid::Drill { base, .. } => {
                 self.surface(base, INNER);
-                "drill"
+                "surface_drill"
             }
         };
         self.kind(category, kind);

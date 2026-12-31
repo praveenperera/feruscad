@@ -9,7 +9,7 @@ use super::super::recipe::{Recipe, Stated, Step};
 use super::equation::amount;
 
 /// The recipe with another value for one size, and all others computed again
-pub(super) fn changed(recipe: &Recipe, name: &str, value: f64) -> Result<Recipe> {
+pub(in super::super) fn changed(recipe: &Recipe, name: &str, value: f64) -> Result<Recipe> {
     let mut now = Recipe::replay();
     for (id, size) in recipe.sizes() {
         let formula = if size.name() == name {
@@ -80,6 +80,17 @@ fn again(recipe: &Recipe, now: &mut Recipe, step: &Step) -> Result<()> {
             let twist = now.stated(twist.formula().clone(), Kind::Angle)?;
             now.swept(*body, *sketch, *corner, twist)?;
         }
+        Step::Coil { body, sketch, coil } => {
+            let turns = now.stated(coil.turns.formula().clone(), Kind::Number)?;
+            now.coil(
+                *body,
+                *sketch,
+                super::super::recipe::Coil {
+                    turns,
+                    ..coil.clone()
+                },
+            )?;
+        }
         Step::Around {
             circle,
             count,
@@ -113,7 +124,7 @@ fn again(recipe: &Recipe, now: &mut Recipe, step: &Step) -> Result<()> {
 }
 
 /// The one body that all steps leave
-pub(super) fn solid(recipe: &Recipe) -> Result<Solid> {
+pub(in super::super) fn solid(recipe: &Recipe) -> Result<Solid> {
     let mut left = recipe.bodies().filter(|&body| !recipe.is_used_up(body));
     let body = left.next().ok_or_eyre("the steps leave no body")?;
     ensure!(left.next().is_none(), "the steps leave several bodies");

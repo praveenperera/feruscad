@@ -244,9 +244,9 @@ fn nested_recipes_name_every_solid_and_detail() {
             vec![(key("window"), P::detail(Box::new(window)))],
         ),
         &[
-            ("base", "boolean"),
-            ("base", "move"),
-            ("base", "stock"),
+            ("base", "surface_boolean"),
+            ("base", "surface_motion"),
+            ("base", "surface_stock"),
             ("base", "path"),
             ("window", "engraved"),
             ("window", "path"),

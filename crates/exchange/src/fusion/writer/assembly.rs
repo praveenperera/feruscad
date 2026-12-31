@@ -9,7 +9,7 @@ mod equation;
 mod faults;
 mod lift;
 mod mates;
-mod replay;
+pub(super) mod replay;
 mod stand;
 
 use std::collections::BTreeMap;
