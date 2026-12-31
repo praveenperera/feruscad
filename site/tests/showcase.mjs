@@ -3965,6 +3965,7 @@ fn build() -> Result<Design> {
       const text = (id) => page.locator(`#${id}`).textContent();
       const press = async (id) => {
         const button = page.locator(`#${id}`);
+        if (id === "btnReset") await page.locator("#axesSvg").hover();
         if (await button.evaluate((el) => Boolean(el.closest("#tools")))) await showTools(page);
         await button.click();
         assert.equal(await page.locator("#tools.open").count(), 0, `${name}: a pressed tool closes the menu`);
@@ -4406,6 +4407,11 @@ fn build() -> Result<Design> {
     await drawnAfter("a turn", () => page.locator('#axesSvg [data-look="front"]').click());
     await page.locator("#btnExplode").click();
     assert.equal(await page.locator("#explodeVal").textContent(), "60%");
+    const homeOpacity = () => page.locator("#btnReset").evaluate((el) => getComputedStyle(el).opacity);
+    await page.mouse.move(0, 0);
+    assert.equal(await homeOpacity(), "0");
+    await page.locator("#axesSvg").hover();
+    assert.equal(await homeOpacity(), "1");
     await drawnAfter("Explode", () => page.locator("#btnReset").click());
     await page.locator("#btnCut").click();
     await drawnAfter("a cut", () => page.locator('#axesSvg [data-look="top"]:not(.turn)').click());
