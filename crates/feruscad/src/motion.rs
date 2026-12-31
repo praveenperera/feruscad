@@ -15,6 +15,7 @@ use crate::point::Point3;
 use crate::solid::Solid;
 
 pub(crate) mod chain;
+pub(crate) mod flex;
 pub(crate) mod independent;
 pub(crate) mod order;
 pub(crate) mod play;
