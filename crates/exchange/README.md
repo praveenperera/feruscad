@@ -71,10 +71,11 @@ A circular pad can follow two moving endpoints in a plane of fixed orientation. 
 revolution about their line keeps the endpoints and radius driven.
 When the endpoints travel along a fixed line, a centered disc can extrude in
 either direction as the endpoints exchange order. They must remain distinct.
-On either end of a signed pad or reversible rod, a directly positioned round
-or regular polygon blind pocket follows the face when it reverses. Round drills
-also follow the face, including counterbores and countersinks. Pads, one-sided
-through pockets and more complex sketches need a face whose normal stays fixed.
+On either end of a signed pad or reversible rod, round and polygonal pockets
+positioned by coordinates or axis-aligned dimensions follow the face when it
+reverses. One-sided through cuts preserve the stock behind their starting plane.
+Round drills also follow the face, including counterbores and countersinks.
+Pads and more complex sketches need a face whose normal stays fixed.
 
 On straight planetary gears, a sun or planet bore follows its diameter parameter in the blank sketch.
 

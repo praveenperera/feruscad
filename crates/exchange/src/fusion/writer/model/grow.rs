@@ -894,19 +894,27 @@ impl<'a> Translation<'a> {
         };
         if laid.flip.is_some() {
             let sketch = drawn.sketch;
-            let direct = sketch.rules().iter().all(|rule| {
+            let aligned = sketch.rules().iter().all(|rule| {
                 matches!(
                     rule,
-                    PlannedRule::At { .. } | PlannedRule::Coordinates { .. }
+                    PlannedRule::At { .. }
+                        | PlannedRule::Coordinates { .. }
+                        | PlannedRule::Horizontal { .. }
+                        | PlannedRule::Vertical { .. }
+                        | PlannedRule::Distance { .. }
                 )
             });
-            let regular = matches!(plain(sketch.outline()), PlannedLoop::Profile2d(profile)
-                if matches!(**profile, PlannedProfile2d::RegularPolygon { .. }));
+            let supported = match plain(sketch.outline()) {
+                PlannedLoop::Circle { .. }
+                | PlannedLoop::Polygon(_)
+                | PlannedLoop::UnorientedPolygon(_) => true,
+                PlannedLoop::Profile2d(profile) => {
+                    matches!(**profile, PlannedProfile2d::RegularPolygon { .. })
+                }
+                PlannedLoop::RoundedRectangle { .. } => false,
+            };
             ensure!(
-                direct
-                    && sketch.holes().is_empty()
-                    && (is_round(sketch) || regular)
-                    && !matches!(depth, Depth::Through),
+                aligned && sketch.holes().is_empty() && supported,
                 "this pocket cannot follow a reversing face"
             );
         }
@@ -1049,6 +1057,16 @@ impl<'a> Translation<'a> {
     fn onward(&mut self, grown: &mut Grown, shaft: &Shaft<'_>) -> Result<()> {
         let stack = grown.stack()?;
         let Laid { axes, level, .. } = shaft.laid;
+        if shaft.laid.flip.is_some() {
+            let stock = stack.around()?;
+            let below = level.minus(&stock.low)?;
+            let above = stock.high.minus(level)?;
+            let depth = below.or(Extreme::Most, &above)?.plus(&Shift::fixed(AIR)?)?;
+            let name = format!("{}_depth", shaft.drawn.step);
+            let Reached { span, tall, .. } =
+                self.reach(shaft.laid, Travel::Against, depth, &name)?;
+            return self.cut(grown, shaft, &Outline::AsPlanned, &span.low, tall, None);
+        }
         let is_round = is_round(shaft.drawn.sketch);
         let is_on_end = stack.only().is_some_and(|own| {
             let end = if axes.is_up { &own.high } else { &own.low };

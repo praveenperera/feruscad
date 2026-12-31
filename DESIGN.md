@@ -578,10 +578,11 @@ The same feature writes F3D parts.
   fixed plane normal. For a centered circular pad spanning the vector, the endpoints can also trade places.
   The disc stays in the same plane and the signed projection onto its original normal drives the extrusion.
   On either cap of a signed extrusion, the sign of the height relative to its initial sign drives
-  both the outward normal and the sketch Y axis. This keeps a directly positioned circular or regular
-  polygon pocket on the same face when the extrusion reverses. A countersink also exchanges its
+  both the outward normal and the sketch Y axis. Circular and polygonal pockets follow the face
+  using coordinates and axis-aligned dimensions. A one-sided through cut starts at the support
+  and reaches far enough to clear the stock in either orientation. A countersink exchanges its
   starting radius and reverses its taper. A sketch on an authored plane keeps the plane's own axes.
-  Pads, one-sided through pockets and more complex sketches require a support with a fixed normal
+  Pads and more complex sketches require a support with a fixed normal
 - A `Recipe` holds what the file states. All sketches of the file lie on the ground, except for those of a Revolve or
   a Sweep on an offset plane, and an extrusion starts at a stated distance from it (`ProfileOffset`), so later pads,
   pockets and prisms can start on any level plane. A body on a tilted or upright plane is drawn lying down, and a

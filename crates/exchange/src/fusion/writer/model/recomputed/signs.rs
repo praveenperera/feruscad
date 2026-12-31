@@ -111,18 +111,77 @@ fn drill_heads_follow_both_caps_of_a_signed_pad() {
 }
 
 #[test]
-fn a_one_sided_through_pocket_needs_a_stable_face() {
+fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
+    let names = ["a", "b", "c", "d"].map(key);
+    let [a, b, c, d] = names.clone();
+    let points = names
+        .iter()
+        .zip([(2., 4.), (8., 4.), (8., 9.), (2., 9.)])
+        .map(|(name, (x, y))| PlannedPoint {
+            name: name.clone(),
+            near: v2(x, y),
+        })
+        .collect();
+    let rectangle = PlannedSketch::new(
+        points,
+        vec![
+            PlannedRule::At {
+                point: a.clone(),
+                x: mm(2.),
+                y: mm(4.),
+            },
+            PlannedRule::Horizontal {
+                a: a.clone(),
+                b: b.clone(),
+            },
+            PlannedRule::Horizontal {
+                a: d.clone(),
+                b: c.clone(),
+            },
+            PlannedRule::Vertical {
+                a: a.clone(),
+                b: d.clone(),
+            },
+            PlannedRule::Vertical { a: b.clone(), b: c },
+            PlannedRule::Distance {
+                a: a.clone(),
+                b,
+                length: mm(6.),
+            },
+            PlannedRule::Distance {
+                a,
+                b: d,
+                length: of("width"),
+            },
+        ],
+        PlannedLoop::Polygon(names.to_vec()),
+        vec![],
+    )
+    .unwrap();
     let cut = step(
         "seat",
         Work::Pocket {
-            on: Support::Face(FaceName::feature("stock").end()),
-            sketch: circle(2.),
+            on: Support::face_with_offset(FaceName::feature("stock").end(), mm(-2.)),
+            sketch: rectangle,
             depth: Depth::Through,
         },
     );
-    let model = plate(mm(0.), &[("thick", 8.)], vec![cut]);
-    let why = refusal(&model);
-    assert!(why.contains("cannot follow a reversing face"), "{why}");
+    let model = plate(mm(0.), &[("thick", 8.), ("width", 5.)], vec![cut]);
+    assert_same("offset", &model, "thick", &[-12., 9.]);
+    let reversed = edited(&model, "thick", -12.);
+    assert_same("width", &reversed, "width", &[7.]);
+    for solid in after(&model, "thick", -12.) {
+        assert!(solid.contains(v3(4., -6., -11.)));
+        assert!(!solid.contains(v3(4., -6., -9.)));
+        assert!(solid.contains(v3(4., 6., -9.)));
+    }
+    if let Some(dir) = std::env::var_os("FUSION_SAMPLES") {
+        std::fs::write(
+            std::path::Path::new(&dir).join("recess.f3d"),
+            strict(&model).unwrap().bytes,
+        )
+        .unwrap();
+    }
 }
 
 #[test]

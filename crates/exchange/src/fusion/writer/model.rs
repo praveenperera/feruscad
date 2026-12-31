@@ -620,6 +620,9 @@ impl<'a> Translation<'a> {
                 let ends = [drawing.point(a)?, drawing.point(b)?].map(Part::Point);
                 let name = format!("{step}_{a}_{b}");
                 let way = self.expr(length)?;
+                if laid.flip.is_some() {
+                    return self.loose_distance(drawing, drawn, [a, b], (&way, laid), &name);
+                }
                 let Some(own) = self.recipe.sided(&way) else {
                     return self.loose_distance(drawing, drawn, [a, b], (&way, laid), &name);
                 };
@@ -655,8 +658,7 @@ impl<'a> Translation<'a> {
         Ok(())
     }
 
-    /// The rules for a distance that can be 0, which Fusion would mirror there. Only one along an axis
-    /// can go on from a datum
+    /// A distance that can change sign in the file needs an axis and a datum.
     fn loose_distance(
         &mut self,
         drawing: &mut Drawing,
@@ -691,6 +693,10 @@ impl<'a> Translation<'a> {
             way.clone().negated()
         } else {
             way.clone()
+        };
+        let way = match &laid.flip {
+            Some(flip) if is_upright != laid.axes.is_swapped => way.both(Sign::Times, flip.clone()),
+            _ => way,
         };
         let ends = ends.map(Part::Point);
         self.signed_distance(&mut drawing.sketch, ends, along, &way, name)
