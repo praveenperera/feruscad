@@ -46,20 +46,24 @@ impl Book<'_> {
     ///
     /// The format has no angle without a unit, and radians are what programs mean that name none
     pub(super) fn units(&self, context: Id) -> Result<Option<Units>, ImportError> {
-        let (mut length, mut angle) = (None, RADIAN);
+        let (mut length, mut angle) = (None, None);
         for r in self.records(context)? {
             if r.word() != "GLOBAL_UNIT_ASSIGNED_CONTEXT" {
                 continue;
             }
             for id in r.ids(0)? {
-                match self.unit(id)? {
-                    Unit::Length(size) => length = Some(size),
-                    Unit::Angle(size) => angle = size,
-                    Unit::Other => {}
+                let (declared, size) = match self.unit(id)? {
+                    Unit::Length(size) => (&mut length, size),
+                    Unit::Angle(size) => (&mut angle, size),
+                    Unit::Other => continue,
+                };
+                if *declared.get_or_insert(size) != size {
+                    return Err(self.no_unit(context));
                 }
             }
         }
         let Some(scale) = length else { return Ok(None) };
+        let angle = angle.unwrap_or(RADIAN);
         if scale > 1e-9 && scale < 1e9 && angle > 0.0 && angle < 1e9 {
             Ok(Some(Units { scale, angle }))
         } else {

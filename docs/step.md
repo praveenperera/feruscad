@@ -67,7 +67,9 @@ every position, and fails if one of them cannot be read.
 
 ## What can be read
 
-- AP203, AP214 and AP242 in any unit. All lengths are converted to millimeters. A body whose unit is not in the file is a fault
+- AP203, AP214 and AP242 in any unit. All lengths are converted to millimeters. A body without a length unit is a fault.
+  Different parts of an assembly can use different units. Within one context, repeated length or plane angle units must
+  agree in scale or the reader rejects the file. Angles default to radians
 - Assemblies, with every copy in its position. Duplicate names get a number
 - Flat, cylindrical, conical, spherical, toroidal and spline faces, and faces made by revolving or extruding a circle, an ellipse or a
   spline. A torus whose tube extends past its axis is supported too, as a dome or a spindle
