@@ -7,13 +7,14 @@ FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text file
 
    ```sh
    feruscad guide round edges       # task guide with a complete program to copy
+   feruscad guide how parts go together   # assembly order, tool access, and what no check can tell
    feruscad calls thread            # matching calls with signatures and docs
    feruscad calls Drawing           # constructors and methods for a type
    feruscad explain missing_unit    # error code with wrong and right examples
    ```
 
    Pass a topic to `guide` and a word or type to `calls`; bare `calls` prints more than 1,700 lines. The index at the top of [recipes.md](recipes.md) lists all 35 short programs.
-3. **Iterate in small steps.** `feruscad new clip` creates a starter box-with-lid in `clip.fcad`, and `feruscad init --list` lists built-in printer presets for `init --printer`. Build the main body, run `check`, then add features one at a time.
+3. **Iterate in small steps.** `feruscad new clip` creates a starter box-with-lid in `clip.fcad`, and `feruscad init --list` lists built-in printer presets for `init --printer`. Build the main body, run `check`, then add features one at a time. As soon as a design has a second part, or mounts among parts that exist, [check how the parts go together](#check-how-parts-go-together).
 4. **Fix the model, never the check.** Diagnostic hints usually give the exact fix. `--except` skips a named check and records the exception in the report; use it only when the user agrees.
 
 ## Read every answer to its end
@@ -47,7 +48,7 @@ test "default ledge" {
 Filter to the diagnostic lines:
 
 ```sh
-feruscad check ledge.fcad | grep -E '^(dbg|part|reference|warns|error|fails|not_|refused|ok)'
+feruscad check ledge.fcad | grep -E '^(dbg|part|reference|note|warns|error|fails|not_|refused|ok)'
 ```
 
 ```text
@@ -55,12 +56,26 @@ dbg ledge.fcad:14: body.find_features(features().holes().through())?.len() = 2
 part ledge: size (60mm, 30mm, 40mm), from (-30mm, 0mm, 0mm), volume 19341.411mm3, rough solid mass 24g
 warns foot:ledge: -7.0475deg (should be at least 10deg) warning: is how far it can lean before its own weight tips it over. ..
 warns overhang:ledge: 1529.4314mm2 (should be at most 1mm2) warning: faces down within 40 degrees of level, ..
+note nobody has measured these values of the printer, so they are defaults: ..
+note ledge: with `print: turn(90deg, around: X)` it stands until it leans by 57.7 degrees, instead of 0 ..
+note ledge: The printer hole allowance covers upright holes only. ..
 ok, with 2 warnings, ..
 ```
 
-Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all checks hold, `1` model refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
+A `note` is no verdict: it says what nobody checked or measured, or what may work better. Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all checks hold, `1` model refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
 
 Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`, and `find_features(..)` to inspect geometry inside the model, `ensure(cond, "why")?` for runtime invariants, and `require cond, "why"` beside `input` declarations so invalid input combinations are refused before building (`feruscad list ledge.fcad` prints them).
+
+## Check how parts go together
+
+`ok` means that the parts fit in their final places. It does not mean that anybody can put them there: a screw, a lip or a wall of the surroundings can block the only way in. For every design with two or more printed parts, and for one printed part that mounts on or inside something that exists:
+
+1. Model the surroundings as [`reference` parts](reference-parts.md), with every wall, cable and screw head that the new parts have to pass
+2. Add `assembly_order(base: [housing], steps: [insert_step(bracket, Y, 80mm)?])?` to `requirements`. The base has what is there first, and each step slides one part along a direction of travel into its place
+3. Add `check_fastener` for each screw. It checks the seat, the thread, the material around it, and [whether a tool reaches the head](hardware.md#tool-access-and-room-for-a-screwdriver)
+4. Tell the user what these do not cover: steps are straight moves of rigid parts, so check the flex of a snap, a part that has to tilt, and room for hands and eyes separately
+
+Without an order, `check` prints a `note` that starts with `this design has 2 printed parts with no assembly_order`. It changes no count and no exit code, so read the notes too (`report.notes` with `--json`). [How parts go together](motion.md#how-parts-go-together) has a complete program with a bracket, a removable insert and a housing.
 
 ## Look while you work
 
@@ -99,6 +114,7 @@ See [convert.md](convert.md) for the full format matrix, browser vs. CLI limits,
 - Add [model tests](language.md#tests-inside-a-model) for named sizes, dimensions, clearances, and expected refusals, and run `feruscad test ledge.fcad`
 - Verify range bounds with `feruscad check ledge.fcad --ends` (or `--all-sizes` for proof-backed range checks)
 - Compare reported sizes, volume, and hole counts against your own calculations from the request
+- For two or more parts, or a part that mounts among existing ones, prove the way in with `assembly_order` and `insert_step`, with the surroundings as `reference` parts in its base, and each screw with `check_fastener` ([how](#check-how-parts-go-together)). If a note about a missing `assembly_order` stays, tell the user why
 - Resolve every warning with a print orientation, `supports:`, `brim:`, or a clear explanation to the user
 - Run `feruscad export ledge.fcad` after the final edit with the intended sizes. The first output line names the active printer (`printer.json` beside the model is picked up automatically)
 - Two OrcaSlicer modes exist: `feruscad ready ledge.fcad` runs design checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings (`--no-slicer` skips Docker slicing, and never reports `READY`); `slice` runs a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help` and [command.md](command.md#slice-a-verified-design)). `optimize` runs standalone without OrcaSlicer or profiles for geometry, rough mass, and orientation search, and optionally accepts local `orca-slicer` profiles for sliced mass, cost, and print-time scoring

@@ -1,0 +1,189 @@
+//! A design of several parts says that nobody checked how they go together, and the pages show how to
+
+#[path = "shared/folder.rs"]
+mod folder;
+
+use folder::{Folder, assert_has};
+use serde_json::Value;
+
+const START: &str = "with no `assembly_order`: FerusCAD checked the parts in their final places, not whether they can be put there.";
+
+/// A block in a housing with a floor, a back and a roof, and whatever else the design asks for
+fn model(parts: &str, rest: &str) -> String {
+    format!(
+        r#"//! A block in a housing
+
+/// Along x
+input width: Length = 20mm in 10mm..=30mm
+
+fn build() -> Result<Design> {{
+    let slab = box(width, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let shell = box(width: 60mm, depth: 40mm, height: 34mm, center: (0mm, 0mm, 14mm))?
+    let room = box(width: 70mm, depth: 40mm, height: 26mm, center: (0mm, -4mm, 13mm))?
+    let _housing = reference("housing", shell.cut(room)?)?
+    let _wall = reference("wall", box(width: 60mm, depth: 4mm, height: 34mm, center: (0mm, 40mm, 14mm))?)?
+    let _block = part("block", slab)?
+    let _lid = part("lid", slab.moved(Z * 12mm)?)?
+    design(parts: [{parts}]{rest})
+}}
+"#
+    )
+}
+
+fn checked(folder: &Folder, file: &str) -> (i32, Value) {
+    let (exit, text) = folder.told(&["check", file, "--json"]);
+    (exit, serde_json::from_str(&text).expect("one JSON object"))
+}
+
+/// The notes about a missing order
+fn told(result: &Value) -> Vec<&str> {
+    let notes = result["report"]["notes"].as_array().expect("the notes");
+    let texts = notes.iter().map(|own| own["text"].as_str().expect("text"));
+    texts.filter(|own| own.contains("assembly_order")).collect()
+}
+
+#[test]
+fn several_parts_without_an_order_are_told_in_text_and_json() {
+    let models = [
+        (
+            "two.fcad",
+            "_block, _lid",
+            "this design has 2 printed parts with no",
+        ),
+        (
+            "mount.fcad",
+            "_block, _housing",
+            "this design has 1 printed part and 1 reference part with no",
+        ),
+        (
+            "all.fcad",
+            "_block, _lid, _housing, _wall",
+            "this design has 2 printed parts and 2 reference parts with no",
+        ),
+    ];
+    let texts = models.map(|(file, parts, _)| (file, model(parts, "")));
+    let files = texts.each_ref().map(|(file, text)| (*file, text.as_str()));
+    let folder = Folder::new("discover-told", &files);
+    for (file, _, counted) in models {
+        let (exit, result) = checked(&folder, file);
+        assert_eq!(exit, 0, "{result}");
+        // nothing was checked, so it is no answer and changes no count
+        assert_eq!(result["report"]["counts"]["warnings"], 0, "{result}");
+        let [note] = told(&result)[..] else {
+            panic!("{file}: {result}");
+        };
+        assert!(note.starts_with(counted), "{note}");
+        assert_has(
+            note,
+            &[
+                START,
+                "insert_step(",
+                "straight moves of rigid parts",
+                "`check_fastener`",
+                "room for hands",
+            ],
+        );
+
+        let (_, text) = folder.told(&["check", file]);
+        let mut lines = text.lines().skip_while(|own| !own.starts_with("note this"));
+        assert_has(lines.next().expect("the note"), &[counted, START]);
+        // right above the end of the report
+        assert!(lines.next().is_some_and(|own| own.starts_with("digest ")));
+    }
+}
+
+#[test]
+fn one_part_or_a_design_with_an_order_is_told_nothing() {
+    let order = |way: &str| {
+        format!(
+            ", requirements: [assembly_order(base: [_housing], steps: [insert_step(_block, {way}, 60mm)?])?]"
+        )
+    };
+    let folder = Folder::new(
+        "discover-quiet",
+        &[
+            ("one.fcad", &model("_block", "")),
+            ("front.fcad", &model("_block, _housing", &order("Y"))),
+            ("top.fcad", &model("_block, _housing", &order("-Z"))),
+        ],
+    );
+    for (file, exits) in [("one.fcad", 0), ("front.fcad", 0), ("top.fcad", 1)] {
+        let (exit, result) = checked(&folder, file);
+        assert_eq!(exit, exits, "{result}");
+        assert_eq!(told(&result), [""; 0], "{file}");
+    }
+    // the same places, and only the order knows that nobody gets there
+    let (_, text) = folder.told(&["check", "top.fcad"]);
+    assert_has(
+        &text,
+        &[
+            "fails assembly-order:housing+block",
+            "goes toward -z and meets housing",
+        ],
+    );
+}
+
+#[test]
+fn a_design_that_fails_is_told_too() {
+    let clash = model("_block, _lid", "").replace("Z * 12mm", "Z * 5mm");
+    let folder = Folder::new("discover-fails", &[("clash.fcad", &clash)]);
+    let (exit, result) = checked(&folder, "clash.fcad");
+    assert_eq!(exit, 1, "{result}");
+    assert_eq!(told(&result).len(), 1, "{result}");
+}
+
+#[test]
+fn the_note_names_a_page_that_the_guide_has() {
+    let folder = Folder::new("discover-page", &[("two.fcad", &model("_block, _lid", ""))]);
+    let (_, result) = checked(&folder, "two.fcad");
+    let note = told(&result)[0];
+    let (_, rest) = note.split_once("`feruscad guide ").expect("a command");
+    let (topic, _) = rest.split_once('`').expect("its end");
+    let (exit, text) = folder.told(&["guide", topic]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["insert_step(", "Not in the order"]);
+}
+
+/// The one program behind this heading of a page
+fn program<'a>(page: &'a str, file: &str) -> &'a str {
+    let fence = format!("```fcad {file}\n");
+    let (_, rest) = page.split_once(&fence).expect("the program");
+    rest.split("```").next().expect("its end")
+}
+
+#[test]
+fn the_programs_of_the_pages_need_their_way_in() {
+    let motion = include_str!("../../../docs/motion.md");
+    let recipes = include_str!("../../../docs/recipes.md");
+    for (file, page, step, turned, says) in [
+        (
+            "insert.fcad",
+            motion,
+            "insert_step(insert, Y, 80mm)",
+            "insert_step(insert, -Z, 80mm)",
+            "insert goes toward -z and meets housing",
+        ),
+        (
+            "dovetail.fcad",
+            recipes,
+            "insert_step(holder, Y, far)",
+            "insert_step(holder, -Z, far)",
+            "holder goes toward -z and meets cabinet",
+        ),
+    ] {
+        let text = program(page, file);
+        assert!(text.contains(step) && page.contains(turned), "{file}");
+        let wrong = text.replace(step, turned);
+        let folder = Folder::new(
+            &format!("discover-{file}"),
+            &[(file, text), ("wrong.fcad", &wrong)],
+        );
+        assert_eq!(folder.told(&["fmt", "--check", file]).0, 0, "{file}");
+        let (exit, text) = folder.told(&["check", file, "--ends"]);
+        assert_eq!(exit, 0, "{text}");
+        assert!(!text.contains("warning:"), "{text}");
+        let (exit, text) = folder.told(&["check", "wrong.fcad"]);
+        assert_eq!(exit, 1, "{text}");
+        assert_has(&text, &[says]);
+    }
+}
