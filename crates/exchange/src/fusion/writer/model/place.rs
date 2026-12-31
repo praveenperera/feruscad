@@ -535,6 +535,8 @@ impl Axes {
 /// A level plane of the source in the file
 #[derive(Clone, Debug)]
 pub struct Laid {
+    /// Relative orientation of a face whose normal and local Y can reverse together.
+    pub flip: Option<Formula>,
     /// How its axes run before the spin
     pub axes: Axes,
     /// How far sizes turn it in the plane
@@ -549,6 +551,7 @@ impl Laid {
     /// The ground with the axes of the file
     pub fn flat() -> Self {
         Self {
+            flip: None,
             axes: Axes {
                 is_swapped: false,
                 is_reversed: [false; 2],
@@ -567,7 +570,10 @@ impl Laid {
     }
 
     /// The way in the file of a way in the sketch
-    pub fn offset(&self, by: [Shift; 2]) -> Result<[Shift; 2]> {
+    pub fn offset(&self, mut by: [Shift; 2]) -> Result<[Shift; 2]> {
+        if let Some(flip) = &self.flip {
+            by[1] = by[1].scaled(flip)?;
+        }
         let [x, y] = self.axes.turned(by, |own: Shift| own.times(-1.0))?;
         let Some(angle) = &self.spin else {
             return Ok([x, y]);
@@ -609,6 +615,7 @@ impl Laid {
             bail!("the origin of the sketch is at {solved:?} and not at {stated:?}");
         }
         Ok(Some(Self {
+            flip: None,
             axes,
             spin,
             at: [x, y],
@@ -638,6 +645,7 @@ impl Laid {
         };
         let [x, y, level] = plus(&frame.place(at)?, &shown.place(&leaf.beyond)?)?;
         Ok(Some(Self {
+            flip: None,
             axes,
             spin,
             at: [x, y],

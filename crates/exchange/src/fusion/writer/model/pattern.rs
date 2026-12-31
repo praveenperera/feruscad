@@ -186,7 +186,7 @@ impl<'a> Translation<'a> {
                 seed.sketch.rules([Rule::Radius(circle, size)]);
                 let height = self.travel(height)?;
                 let label = format!("{name}_height");
-                let Reached { span, far, tall } =
+                let Reached { span, caps, tall } =
                     self.reach(&laid, Travel::Along, height, &label)?;
                 let extent = seed.extent(&radius, span.clone())?;
                 let start = span.low.formula().cloned();
@@ -199,7 +199,7 @@ impl<'a> Translation<'a> {
                     let copies = 0..spread.count.count()?.get();
                     let ends = copies.flat_map(|copy| {
                         let own = FaceName::feature(&format!("{name}[{copy}]"));
-                        [(own.start(), laid.level.clone()), (own.end(), far.clone())]
+                        caps.named([own.start(), own.end()])
                     });
                     grown.gains(extent, ends);
                 }

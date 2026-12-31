@@ -5,15 +5,15 @@ use std::sync::Arc;
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::{
     Boolean, Depth, FirstWork, Formula, Key, Operand, Origin, PlannedBody, PlannedDirection,
-    PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedRule, PlannedSketch,
-    PlannedTransform, RebuiltBody, SketchState, Support, Work,
+    PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedProfile2d, PlannedRule,
+    PlannedSketch, PlannedTransform, RebuiltBody, SketchState, Support, Work,
 };
 use feruscad_kernel::{
     Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, Surface, v3,
 };
 
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
-use super::super::range::Side;
+use super::super::range::{Range, Side};
 use super::super::recipe::{BodyId, PointId, Source};
 use super::outline::{is_one_simple_loop, plain};
 use super::place::{
@@ -34,7 +34,7 @@ pub(super) struct Grown {
     body: BodyId,
     frame: Frame,
     /// The level faces that later sketches can lie on, by their names in the source
-    levels: Vec<(FaceName, Shift)>,
+    levels: Vec<(FaceName, Cap)>,
     /// Where its material is
     extents: Extents,
     /// The corners of its outline, whose upright edges can be finished until the body moves
@@ -138,10 +138,62 @@ impl<'a> Chain<'a> {
 pub(super) struct Reached {
     /// The levels that it lies between
     pub span: Span,
-    /// The level where it ends
-    pub far: Shift,
+    pub caps: Caps,
     /// The size for how tall it is
     pub tall: super::SizeId,
+}
+
+struct Cap {
+    level: Shift,
+    reversal: Option<Reversal>,
+}
+
+impl Cap {
+    fn fixed((name, level): (FaceName, Shift)) -> (FaceName, Self) {
+        (
+            name,
+            Self {
+                level,
+                reversal: None,
+            },
+        )
+    }
+}
+
+#[derive(Clone)]
+struct Reversal {
+    signed: Expr,
+    magnitude: super::SizeId,
+}
+
+pub(super) struct Caps {
+    levels: [Shift; 2],
+    reversal: Option<Reversal>,
+}
+
+impl Caps {
+    pub(super) fn named(
+        &self,
+        ends: [FaceName; 2],
+    ) -> impl Iterator<Item = (FaceName, Shift)> + use<> {
+        let fixed = self.reversal.is_none().then(|| self.levels.clone());
+        ends.into_iter().zip(fixed.into_iter().flatten())
+    }
+
+    fn supports(self, ends: [FaceName; 2]) -> Vec<(FaceName, Cap)> {
+        ends.into_iter()
+            .zip(self.levels)
+            .map(|(name, level)| {
+                (
+                    name,
+                    Cap {
+                        level,
+                        reversal: self.reversal.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
 }
 
 /// Which way an extrusion goes from its plane
@@ -396,6 +448,7 @@ impl<'a> Translation<'a> {
         state: &SketchState,
     ) -> Result<Option<Laid>> {
         let frame = &grown.frame;
+        let mut flip = None;
         let at = match on {
             Support::Plane(plane) => {
                 let origin = self.origin(plane, state.plane.normal())?;
@@ -404,21 +457,46 @@ impl<'a> Translation<'a> {
             Support::Face(face) | Support::FaceOffset { face, .. } => {
                 self.refuse_thread_wall(face)?;
                 let normal = frame.turn.map().vector(state.plane.normal().vector());
-                let level = grown.level(face).ok_or_else(|| {
-                    eyre!("support must be a level cap with a fixed normal, which {face} is not")
-                })?;
+                let cap = grown
+                    .cap(face)
+                    .ok_or_else(|| eyre!("support must be a level cap, which {face} is not"))?;
+                if let Some(reversal) = &cap.reversal {
+                    let magnitude = Expr::Size(reversal.magnitude);
+                    self.holds(
+                        &magnitude,
+                        Range::ABOVE_ZERO,
+                        state.feature.as_str(),
+                        "an extrusion that supports a face must have nonzero height",
+                    )?;
+                    let signed = reversal.signed.clone();
+                    let forward = self.recipe.stated(signed.clone(), Kind::Length)?.value() > 0.0;
+                    let relative = if forward { signed } else { signed.negated() };
+                    let factor = relative.both(Sign::Over, magnitude);
+                    flip = Some(Expr::Size(
+                        self.generated(factor, &format!("{}_orientation", state.feature))?,
+                    ));
+                }
                 let level = match on {
                     Support::FaceOffset { offset, .. } => {
-                        level.plus(&self.shift(offset)?.times(normal.z)?)?
+                        let distance = self.shift(offset)?.times(normal.z)?;
+                        let distance = match &flip {
+                            Some(factor) => distance.scaled(factor)?,
+                            None => distance,
+                        };
+                        cap.level.plus(&distance)?
                     }
-                    _ => level.clone(),
+                    _ => cap.level.clone(),
                 };
                 // such a sketch counts from the place of the plane that is closest to the origin
                 let [x, y, _] = frame.place(&Way::default())?;
                 [x, y, level]
             }
         };
-        Laid::new(state.plane, frame, at, &self.recipe)
+        let mut laid = Laid::new(state.plane, frame, at, &self.recipe)?;
+        if let Some(laid) = &mut laid {
+            laid.flip = flip;
+        }
+        Ok(laid)
     }
 
     /// A body that one extrusion makes on a plane of its own, turned like in a frame if that lays
@@ -469,7 +547,7 @@ impl<'a> Translation<'a> {
     ) -> Result<Grown> {
         let name = drawn.step;
         let label = format!("{name}_height");
-        let Reached { span, far, tall } = self.reach(laid, Travel::Along, height, &label)?;
+        let Reached { span, caps, tall } = self.reach(laid, Travel::Along, height, &label)?;
         let level = match span.low.formula() {
             Some(low) => Some(self.stated(low.clone(), Kind::Length, "level")?),
             None => None,
@@ -483,7 +561,7 @@ impl<'a> Translation<'a> {
         Ok(Grown {
             body,
             frame,
-            levels: vec![(pad.start(), laid.level.clone()), (pad.end(), far)],
+            levels: caps.supports([pad.start(), pad.end()]),
             extents: Extents::of(Extent([x, y, Some(span)])),
             corners,
             fit: Fit::Exact,
@@ -575,6 +653,10 @@ impl<'a> Translation<'a> {
         far: Shift,
         name: &str,
     ) -> Result<Reached> {
+        let far = match &laid.flip {
+            Some(flip) => far.scaled(flip)?,
+            None => far,
+        };
         let far = far.formula().ok_or_eyre("an extrusion goes nowhere")?;
         let is_up = (travel == Travel::Along) == laid.axes.is_up;
         let level = laid.level.clone();
@@ -584,7 +666,13 @@ impl<'a> Translation<'a> {
             let low = level.plus(&way.or(Extreme::Least, &Shift::default())?)?;
             return Ok(Reached {
                 span: Span::upward(low, Shift::of(Expr::Size(tall))?)?,
-                far: level.plus(&way)?,
+                caps: Caps {
+                    levels: [level.clone(), level.plus(&way)?],
+                    reversal: Some(Reversal {
+                        signed: far.clone(),
+                        magnitude: tall,
+                    }),
+                },
                 tall,
             });
         };
@@ -600,7 +688,14 @@ impl<'a> Translation<'a> {
             let far = span.low.clone();
             (span, far)
         };
-        Ok(Reached { span, far, tall })
+        Ok(Reached {
+            span,
+            caps: Caps {
+                levels: [laid.level.clone(), far],
+                reversal: None,
+            },
+            tall,
+        })
     }
 
     /// A block of fixed sizes in place of some first steps. No size of the source drives it
@@ -629,7 +724,11 @@ impl<'a> Translation<'a> {
                 _ => continue,
             };
             let names = topology.names_of(face)?;
-            levels.extend(names.into_iter().map(|name| (name, level.clone())));
+            levels.extend(
+                names
+                    .into_iter()
+                    .map(|name| Cap::fixed((name, level.clone()))),
+            );
         }
         let size = base.bounds().size();
         let [x, y] = [(&shift[0], size.x), (&shift[1], size.y)]
@@ -668,6 +767,10 @@ impl<'a> Translation<'a> {
                     Support::Face(_) | Support::FaceOffset { .. } => {
                         let laid = self.laid(grown, on, drawn.state)?;
                         let laid = laid.ok_or_eyre("the pad stands on a face that is not level")?;
+                        ensure!(
+                            laid.flip.is_none(),
+                            "a pad on a reversing face is unsupported"
+                        );
                         self.extruded(drawn, height, &laid, frame)?
                     }
                 };
@@ -781,12 +884,32 @@ impl<'a> Translation<'a> {
             return self.slanted(grown, drawn, on, depth);
         }
         let state = drawn.state;
-        if self.laid(grown, on, state)?.is_none() && matches!(on, Support::Plane(_)) {
+        let mut laid = self.laid(grown, on, state)?;
+        if laid.is_none() && matches!(on, Support::Plane(_)) {
             self.put_up(grown)?;
+            laid = self.laid(grown, on, state)?;
         }
-        let Some(laid) = self.laid(grown, on, state)? else {
+        let Some(laid) = laid else {
             return self.slanted(grown, drawn, on, depth);
         };
+        if laid.flip.is_some() {
+            let sketch = drawn.sketch;
+            let direct = sketch.rules().iter().all(|rule| {
+                matches!(
+                    rule,
+                    PlannedRule::At { .. } | PlannedRule::Coordinates { .. }
+                )
+            });
+            let regular = matches!(plain(sketch.outline()), PlannedLoop::Profile2d(profile)
+                if matches!(**profile, PlannedProfile2d::RegularPolygon { .. }));
+            ensure!(
+                direct
+                    && sketch.holes().is_empty()
+                    && (is_round(sketch) || regular)
+                    && !matches!(depth, Depth::Through),
+                "this pocket cannot follow a reversing face"
+            );
+        }
         let bounds = stock.moved(grown.frame.map(&self.recipe)?)?.bounds();
         let shaft = Shaft {
             drawn,
@@ -868,10 +991,13 @@ impl<'a> Translation<'a> {
         far: Shift,
     ) -> Result<()> {
         let name = format!("{}_depth", shaft.drawn.step);
-        let Reached { span, far, tall } = self.reach(shaft.laid, travel, far, &name)?;
+        let Reached { span, caps, tall } = self.reach(shaft.laid, travel, far, &name)?;
         self.cut(grown, shaft, &Outline::AsPlanned, &span.low, tall, None)?;
         let floor = FaceName::feature(shaft.drawn.step.as_str()).end();
-        grown.levels.push((floor, far));
+        if caps.reversal.is_none() {
+            let [_, far] = caps.levels;
+            grown.levels.push(Cap::fixed((floor, far)));
+        }
         Ok(())
     }
 
@@ -1036,7 +1162,21 @@ impl<'a> Translation<'a> {
                 let name = format!("{step}_head_depth");
                 let Reached { span, tall, .. } =
                     self.reach(shaft.laid, Travel::Against, deep, &name)?;
-                let (wide, lean) = if shaft.laid.axes.is_up {
+                let (wide, lean) = if let Some(flip) = &shaft.laid.flip {
+                    let up = if shaft.laid.axes.is_up {
+                        flip.clone()
+                    } else {
+                        flip.clone().negated()
+                    };
+                    let sum = inner.clone().both(Sign::Plus, radius.clone());
+                    let delta = inner
+                        .both(Sign::Minus, radius)
+                        .both(Sign::Times, up.clone());
+                    let wide = sum
+                        .both(Sign::Plus, delta)
+                        .both(Sign::Over, Expr::amount(2.0, Kind::Number)?);
+                    (wide, lean.both(Sign::Times, up))
+                } else if shaft.laid.axes.is_up {
                     (inner, lean)
                 } else {
                     (radius, lean.negated())
@@ -1079,12 +1219,6 @@ struct Shaft<'a> {
 }
 
 impl Grown {
-    /// An endpoint gives a level but no fixed outward normal when the rod can reverse.
-    pub(super) fn with_reversing_caps(mut self) -> Self {
-        self.levels.clear();
-        self
-    }
-
     pub(super) fn new(
         body: BodyId,
         frame: Frame,
@@ -1095,7 +1229,7 @@ impl Grown {
         Self {
             body,
             frame,
-            levels,
+            levels: levels.into_iter().map(Cap::fixed).collect(),
             extents,
             corners,
             fit: Fit::Exact,
@@ -1123,7 +1257,7 @@ impl Grown {
         levels: impl IntoIterator<Item = (FaceName, Shift)>,
     ) {
         self.extents.join(Extents::of(own));
-        self.levels.extend(levels);
+        self.levels.extend(levels.into_iter().map(Cap::fixed));
     }
 
     pub(super) fn frame(&self) -> &Frame {
@@ -1142,9 +1276,15 @@ impl Grown {
     /// Follows a fixed motion of the file
     fn moved(&mut self, by: Placement) -> Result<()> {
         let mut levels = Vec::new();
-        for (name, level) in &self.levels {
-            if let Some(level) = moved_level(level, by)? {
-                levels.push((name.clone(), level));
+        for (name, cap) in &self.levels {
+            if let Some(level) = moved_level(&cap.level, by)? {
+                levels.push((
+                    name.clone(),
+                    Cap {
+                        level,
+                        reversal: cap.reversal.clone(),
+                    },
+                ));
             }
         }
         self.levels = levels;
@@ -1154,7 +1294,7 @@ impl Grown {
     }
 
     /// The level of a face of an earlier step
-    fn level(&self, face: &FaceName) -> Option<&Shift> {
+    fn cap(&self, face: &FaceName) -> Option<&Cap> {
         let mut levels = self.levels.iter();
         let found = levels.find(|(name, _)| name == face);
         found.map(|(_, level)| level)

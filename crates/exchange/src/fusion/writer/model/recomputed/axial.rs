@@ -62,6 +62,39 @@ fn ends(upright: usize, level: &Formula) -> [Place; 2] {
 }
 
 #[test]
+fn an_off_center_cut_follows_a_reversing_cap() {
+    let Operand::Prism { on, height, .. } = rod(
+        [[mm(0.), mm(0.), mm(0.)], [mm(0.), mm(0.), of("reach")]],
+        None,
+    ) else {
+        unreachable!()
+    };
+    for (plane, height) in [(on, height), (PlannedPlane::xy(), of("reach"))] {
+        let stock = FirstFeature {
+            name: key("stock"),
+            work: FirstWork::Pad {
+                on: plane,
+                sketch: circle(3.),
+                height,
+                origin: StepOrigin::Authored,
+            },
+        };
+        let pocket = step(
+            "seat",
+            Work::Pocket {
+                on: Support::Face(feruscad_kernel::FaceName::feature("stock").end()),
+                sketch: super::signs::post_at([mm(0.), mm(1.5)], mm(1.)),
+                depth: Depth::Blind(mm(2.)),
+            },
+        );
+        let model = part(stock, vec![pocket], vec![("reach", mm(10.))]);
+        let reverse = edited(&model, "reach", -10.);
+        super::assert_same("forward", &model, "reach", &[-10.]);
+        super::assert_same("reverse", &reverse, "reach", &[10.]);
+    }
+}
+
+#[test]
 fn rods_turn_through_all_quadrants_in_each_plane() {
     for (upright, label) in ["x", "y", "z"].into_iter().enumerate() {
         for level in [mm(1.), of("lift") - mm(2.)] {

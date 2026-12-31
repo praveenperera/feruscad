@@ -23,7 +23,7 @@ use std::ops::RangeInclusive;
 use feruscad_files::parametric::{
     Check, Depth, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Limit, Origin,
     ParametricModel, PlannedBody, PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedRule,
-    RebuiltBody, Work,
+    RebuiltBody, Support, Work,
 };
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
@@ -87,7 +87,7 @@ impl FailedStep {
 #[error("intermediate solid cannot be stored as a block")]
 pub(super) struct NonBlockBase;
 
-/// The plan with the plain drills of the source that go through everything
+/// Preserve the author's plane and the two-sided reach of plain drills.
 ///
 /// Such a drill cuts on both sides of its mouth. The plan that all writers share has a pocket from
 /// the mouth instead when the stock lies below it now, but an edit can raise the stock above it
@@ -97,6 +97,21 @@ pub(super) fn with_through_drills<'a>(
 ) -> Cow<'a, PlannedBody> {
     let mut plan = Cow::Borrowed(plan);
     for (index, step) in source.then.iter().enumerate() {
+        if let Work::Pocket {
+            on: on @ Support::Plane(_),
+            ..
+        } = &step.work
+            && matches!(
+                plan.then[index].work,
+                Work::Pocket {
+                    on: Support::Face(_),
+                    ..
+                }
+            )
+            && let Work::Pocket { on: target, .. } = &mut plan.to_mut().then[index].work
+        {
+            *target = on.clone();
+        }
         if let Work::Pocket {
             depth:
                 drill @ Depth::Drill {

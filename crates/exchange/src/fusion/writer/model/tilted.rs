@@ -171,13 +171,12 @@ impl Translation<'_> {
             sketch.curve(Curve::Line { start, end });
         }
         let label = format!("{name}_length");
-        let Reached { span, far, tall } = self.reach(laid, Travel::Along, far, &label)?;
+        let Reached { span, caps, tall } = self.reach(laid, Travel::Along, far, &label)?;
         let level = span.low.formula().cloned();
         let level = level.map(|low| self.stated(low, super::Kind::Length, "level"));
         let base = self.recipe.sketch(sketch)?;
         let body = self.recipe.extrude(base, level.transpose()?, tall)?;
-        let [first, last] = ends;
-        let levels = vec![(first, laid.level.clone()), (last, far)];
+        let levels = caps.named(ends).collect();
         let extents = Extents::of(Extent([None, None, Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, corners))
     }

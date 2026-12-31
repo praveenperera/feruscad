@@ -116,11 +116,7 @@ impl Translation<'_> {
 
         let height = self.travel(&gear.thickness)?;
         let label = format!("{name}_thickness");
-        let Reached {
-            span,
-            far: end,
-            tall,
-        } = self.reach(&laid, Travel::Along, height, &label)?;
+        let Reached { span, caps, tall } = self.reach(&laid, Travel::Along, height, &label)?;
         let start = span.low.formula().cloned();
         let start = start.map(|low| self.stated(low, Kind::Length, "level"));
         let start = start.transpose()?;
@@ -174,7 +170,7 @@ impl Translation<'_> {
         let far = Shift::of(far)?;
         let [x, y] = laid.at.each_ref().map(|own| Span::beside(own, &far));
         let own = FaceName::feature(name.as_str());
-        let levels = vec![(own.start(), laid.level.clone()), (own.end(), end)];
+        let levels = caps.named([own.start(), own.end()]).collect();
         let extents = Extents::of(Extent([Some(x?), Some(y?), Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))
     }

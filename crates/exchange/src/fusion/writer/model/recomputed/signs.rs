@@ -20,7 +20,7 @@ fn block() -> FirstFeature {
     }
 }
 
-fn post_at([x, y]: [Formula; 2], radius: Formula) -> PlannedSketch {
+pub(super) fn post_at([x, y]: [Formula; 2], radius: Formula) -> PlannedSketch {
     let m = || key("m");
     let near = v2(0., 0.);
     PlannedSketch::new(
@@ -64,6 +64,65 @@ fn points_of_last_sketch(model: &ParametricModel) -> usize {
         _ => None,
     });
     recipe.sketch_of(sketches.last().unwrap()).points().count()
+}
+
+#[test]
+fn drill_heads_follow_both_caps_of_a_signed_pad() {
+    let stock = FaceName::feature("stock");
+    for face in [stock.start(), stock.end()] {
+        for (label, head) in [
+            (
+                "shoulder",
+                PlannedDrillHead::Counterbore {
+                    radius: mm(4.),
+                    depth: mm(2.),
+                },
+            ),
+            (
+                "cone",
+                PlannedDrillHead::Countersink {
+                    radius: mm(4.),
+                    angle: Formula::degrees(90.),
+                },
+            ),
+        ] {
+            let hole = step(
+                "seat",
+                Work::Pocket {
+                    on: Support::Face(face.clone()),
+                    sketch: post_at([mm(0.), mm(7.)], mm(2.)),
+                    depth: Depth::Drill { depth: None, head },
+                },
+            );
+            let model = plate(mm(0.), &[("thick", 8.)], vec![hole]);
+            let file = strict(&model).unwrap();
+            if let Some(dir) = std::env::var_os("FUSION_SAMPLES")
+                && face == stock.end()
+            {
+                std::fs::write(
+                    std::path::Path::new(&dir).join(format!("{label}.f3d")),
+                    file.bytes,
+                )
+                .unwrap();
+            }
+            assert_same(label, &model, "thick", &[-12., 9.]);
+        }
+    }
+}
+
+#[test]
+fn a_one_sided_through_pocket_needs_a_stable_face() {
+    let cut = step(
+        "seat",
+        Work::Pocket {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch: circle(2.),
+            depth: Depth::Through,
+        },
+    );
+    let model = plate(mm(0.), &[("thick", 8.)], vec![cut]);
+    let why = refusal(&model);
+    assert!(why.contains("cannot follow a reversing face"), "{why}");
 }
 
 #[test]

@@ -4,7 +4,7 @@
 #[path = "shared/fusion_replay.rs"]
 mod replay;
 
-use cadmpeg_ir::design::edit::EvalError;
+use cadmpeg_ir::design::edit::{EvalError, Value};
 use feruscad_exchange::{FusionEditability::EditableHistory, FusionExportError, write_fusion};
 use feruscad_files::parametric::{
     Boolean, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit, ModelParts,
@@ -31,15 +31,19 @@ fn mm(value: f64) -> Formula {
 }
 
 fn circle(radius: Formula) -> PlannedSketch {
+    at_y(radius, 0.)
+}
+
+fn at_y(radius: Formula, y: f64) -> PlannedSketch {
     PlannedSketch::new(
         vec![PlannedPoint {
             name: key("m"),
-            near: v2(0., 0.),
+            near: v2(0., y),
         }],
         vec![PlannedRule::At {
             point: key("m"),
             x: mm(0.),
-            y: mm(0.),
+            y: mm(y),
         }],
         PlannedLoop::Circle {
             center: key("m"),
@@ -355,7 +359,7 @@ fn a_rod_follows_its_ends_when_the_axis_reverses() {
 }
 
 #[test]
-fn a_reversible_rod_cannot_support_a_blind_pocket() {
+fn a_blind_pocket_follows_a_reversing_rod() {
     let Operand::Prism { on, sketch, height } = rod(
         [mm(0.), mm(0.), mm(0.)],
         &[mm(0.), mm(0.), of("reach")],
@@ -363,11 +367,20 @@ fn a_reversible_rod_cannot_support_a_blind_pocket() {
     ) else {
         unreachable!()
     };
+    check_reversing_pad(on, sketch, height);
+}
+
+#[test]
+fn a_blind_pocket_follows_a_signed_pad() {
+    check_reversing_pad(PlannedPlane::xy(), circle(mm(3.)), of("reach"));
+}
+
+fn check_reversing_pad(on: PlannedPlane, sketch: PlannedSketch, height: Formula) {
     let pocket = PlannedFeature {
         name: key("seat"),
         work: Work::Pocket {
             on: Support::Face(FaceName::feature("stock").end()),
-            sketch: circle(mm(1.)),
+            sketch: at_y(mm(1.), 1.5),
             depth: Depth::Blind(mm(2.)),
         },
         origin: StepOrigin::Authored,
@@ -385,6 +398,20 @@ fn a_reversible_rod_cannot_support_a_blind_pocket() {
     let reversed = stock.with_parameter(&key("reach"), mm(-10.)).unwrap();
     assert!(solid(&stock).centroid().z < 5.);
     assert!(solid(&reversed).centroid().z > -5.);
-    let why = refusal(&stock);
-    assert!(why.contains("support must be a level cap"), "{why}");
+    assert!(solid(&stock).centroid().y < 0.);
+    assert!(solid(&reversed).centroid().y > 0.);
+    for (label, source, edit) in [
+        ("cap-forward", &stock, -10.),
+        ("cap-reversed", &reversed, 10.),
+    ] {
+        let file = exported(label, source);
+        let before = file.values(&[]).unwrap();
+        let after = file.values(&[("reach", edit)]).unwrap();
+        let is = |value: &Value, expected| matches!(value, Value::Number { value, .. } if value.get() == expected);
+        assert!(
+            before
+                .iter()
+                .any(|(id, value)| is(value, 1.) && is(&after[id], -1.))
+        );
+    }
 }

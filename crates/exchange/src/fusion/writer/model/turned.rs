@@ -328,9 +328,11 @@ impl Translation<'_> {
         });
         let leaves = leaves.collect::<Result<Vec<_>>>()?;
         let own = FaceName::feature(name.as_str());
-        let faces = [(own.start(), Shift::default()), (own.end(), height.clone())];
-        let side = height.formula().map(|own| self.recipe.range(own).side());
-        let along = match side.flatten() {
+        let side = height
+            .formula()
+            .and_then(|own| self.recipe.range(own).side());
+        let faces = side.map(|_| [(own.start(), Shift::default()), (own.end(), height.clone())]);
+        let along = match side {
             Some(Side::Above) => Span::upward(Shift::default(), height.clone())?,
             Some(Side::Below) => Span::downward(Shift::default(), height.times(-1.0)?)?,
             None => Span::upward(
@@ -374,7 +376,7 @@ impl Translation<'_> {
         };
         let at = laid.at.clone();
         let body = self.spun(name, &bench, (sketch, around), (at, &reach), &beside)?;
-        self.grown(body, spindle, reach, faces, beside)
+        self.grown(body, spindle, reach, faces.into_iter().flatten(), beside)
     }
 
     /// A ball, as half of a circle around the line between its ends
