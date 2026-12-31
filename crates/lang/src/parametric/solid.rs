@@ -11,7 +11,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, v3};
 
-// PartFit::clearance validates this tolerance before any call to within.
+// Used only when the caller omits the tolerance.
 const GAP_WITHIN: f64 = 0.02;
 
 // authored labels have priority over generated keys, even on later steps
@@ -577,7 +577,9 @@ impl Lower<'_> {
         let target = |node| self.target(node, captured);
         match item.call() {
             // Only an exact length has no dependency on the caller's printer.
-            // round_hole, along and around change what the SDK measures.
+            // Check::Clearance measures closest distance after a pull. Along and around
+            // additionally need directional play on the moved solid. Leave these (and
+            // compensated round holes) uncaptured until the IR can express both tests.
             "clearance" if !item.extra(5) => Some(Check::Clearance {
                 between: [target(item.arg(0)?)?, target(item.arg(1)?)?],
                 gap: item.arg(2)?.length()?,
@@ -673,22 +675,6 @@ impl Lower<'_> {
         {
             if !super::keep_check(&check, checks) {
                 return None;
-            }
-            // With a tighter tolerance the default check is independent.
-            // The SDK rounds the remaining gap to the nearest 1e-6 mm.
-            if let Check::Clearance { gap, within, .. } = &check
-                && !Parameters::default()
-                    .value_of(within)
-                    .is_ok_and(|q| q.value >= GAP_WITHIN)
-            {
-                self.require(
-                    "clearance must exclude contact before applying within".into(),
-                    Check::Formula {
-                        left: gap.clone() - Formula::mm(GAP_WITHIN),
-                        limit: Limit::GreaterOrEqual,
-                        right: Formula::mm(0.5e-6),
-                    },
-                );
             }
             self.require(self.source.slice(item.span).into(), check);
             return Some(());

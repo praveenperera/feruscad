@@ -244,6 +244,14 @@ fn append(path: &Path, run: &PrintRun, json: bool) -> Result<usize, Answer> {
         let message = format!("{} cannot be written: {error}", path.display());
         failure(Code::UnwritableFile, &message, "name another --log", json)
     };
+    // Lock and replace the same file even when callers use different aliases.
+    let resolved;
+    let path = if path.is_symlink() {
+        resolved = path.canonicalize().map_err(unwritable)?;
+        resolved.as_path()
+    } else {
+        path
+    };
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
     let lock = OpenOptions::new()
@@ -266,12 +274,28 @@ fn append(path: &Path, run: &PrintRun, json: bool) -> Result<usize, Answer> {
     let line = serde_json::to_string(run)
         .map_err(|error| failure(Code::Internal, &error.to_string(), "report it", json))?;
     let start = if is_line_open { "\n" } else { "" };
-    let mut next = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
-        .map_err(unwritable)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut next = tempfile::NamedTempFile::new_in(parent).map_err(unwritable)?;
     next.write_all(&bytes).map_err(unwritable)?;
     writeln!(next, "{start}{line}").map_err(unwritable)?;
+    #[cfg(unix)]
+    match path.metadata() {
+        Ok(existing) => next
+            .as_file()
+            .set_permissions(existing.permissions())
+            .map_err(unwritable)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(unwritable(error)),
+    }
     next.as_file().sync_all().map_err(unwritable)?;
     next.persist(path).map_err(|e| unwritable(e.error))?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(unwritable)?;
     Ok(log.runs().len())
 }
 

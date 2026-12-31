@@ -85,6 +85,8 @@ pub enum HeldFit {
         allowance: Option<Formula>,
         /// Selection on each occurrence.
         targets: [WallTarget; 2],
+        /// Per-wall gap by joint class and upright-hole flag, including compensation.
+        joint_gaps: Vec<(super::FitClass, bool, Formula)>,
         /// How far apart or how deep in each other the walls may be
         within: Formula,
     },
@@ -564,8 +566,12 @@ impl AssemblyCheck {
                     measure,
                     allowance,
                     targets,
+                    joint_gaps,
                 } => {
                     let mut all = vec![Sized::positive("within", within)];
+                    for (_, _, gap) in joint_gaps {
+                        all.push(Sized::length("joint gap", gap));
+                    }
                     if let Some(gap) = allowance {
                         all.push(Sized::length("allowance", gap));
                     }
@@ -640,9 +646,11 @@ impl AssemblyCheck {
                     measure,
                     allowance,
                     targets,
+                    joint_gaps,
                 } => {
                     let mut all = vec![within];
                     all.extend(allowance);
+                    all.extend(joint_gaps.iter_mut().map(|(_, _, gap)| gap));
                     if let WallMeasure::Along(axis) | WallMeasure::Around(axis) = measure {
                         all.extend(axis.formulas_mut());
                     }

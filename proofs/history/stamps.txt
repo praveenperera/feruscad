@@ -204,7 +204,7 @@ history/parametric/assembly.rs module baddf63571f708be
 history/parametric/assembly.rs sizes 2511cfa0d46a9533
 history/parametric/assembly.rs formula_mut 7a41fa7c7e466c20
 history/parametric/assembly.rs kind 5827272893e6dd31
-history/parametric/checks_extra.rs module 6debd3c7fccf614a
+history/parametric/checks_extra.rs module bf97aebc693afcfa
 history/parametric/checks_extra.rs formula 414b0677584a806b
 history/parametric/checks_extra.rs formula_mut d8ea9ac60e609a66
 history/parametric/checks_extra.rs new 22459c67bbb4464c
@@ -225,8 +225,8 @@ history/parametric/checks_extra.rs once 37b5784ebe72a37d
 history/parametric/checks_extra.rs label d7464ca68f0e7768
 history/parametric/checks_extra.rs placed 0c2bd7f568b5c90d
 history/parametric/checks_extra.rs check dd1a719c95a37c0a
-history/parametric/checks_extra.rs sizes 2ae6be6867a1c7de
-history/parametric/checks_extra.rs formulas_mut 4495314646ac6624
+history/parametric/checks_extra.rs sizes 09170cd2dde1fcc4
+history/parametric/checks_extra.rs formulas_mut 19a03ff1acd8928d
 history/parametric/checks_extra.rs tools 1695120bb493fec6
 history/parametric/checks_extra.rs assembly_check 30e99dd28dcb1212
 history/parametric/checks_extra.rs text a07832eada5ae291
@@ -249,7 +249,7 @@ history/parametric/checks_extra/fastener.rs recess 6033e0b8f77998a3
 history/parametric/checks_extra/fastener.rs tool_diameter 9ca3e20aeb63b05a
 history/parametric/checks_extra/fastener.rs tool_room c03fd7ee828573ce
 history/parametric/checks_extra/fastener.rs solid 65a7db8ac6e5fbcc
-history/parametric/checks_extra/fits.rs module b729bb58078a6dc6
+history/parametric/checks_extra/fits.rs module 1dc154c259f9a6a9
 history/parametric/checks_extra/fits.rs volume_error ec75c8f504fff99d
 history/parametric/checks_extra/fits.rs is_pressed 7aa9404640e7def8
 history/parametric/checks_extra/fits.rs is_press_gap 79c66c0a016bde77
@@ -257,10 +257,9 @@ history/parametric/checks_extra/fits.rs is_held_slide 4631ea645389cf9c
 history/parametric/checks_extra/fits.rs is_deep edb95fe7f25e45ef
 history/parametric/checks_extra/fits.rs of 551d98c21db45905
 history/parametric/checks_extra/fits.rs depth 1784872ed733cb45
-history/parametric/checks_extra/fits.rs held 993c0d6fad2411b6
-history/parametric/checks_extra/fits.rs walls_off 1919cfbcae8f2d44
-history/parametric/checks_extra/fits.rs wall 12fc44cf8c027838
-history/parametric/checks_extra/fits.rs numbered_wall 65e1365fe933a2ca
+history/parametric/checks_extra/fits.rs held 71e6d2b2bcbfb742
+history/parametric/checks_extra/fits.rs walls_off 4a47f33373e961e3
+history/parametric/checks_extra/fits.rs wall 534cfd29b7b7f1e0
 history/parametric/checks_extra/fits.rs side_gaps 70ea44b451c28146
 history/parametric/checks_extra/fits.rs play 0004391919742168
 history/parametric/checks_extra/fits.rs stop f18825a20ce3c7d7
@@ -397,7 +396,7 @@ history/parametric/choices.rs with_equations a89bc97e6d7febde
 history/parametric/choices.rs choice_rule deef6532906a28df
 history/parametric/choices.rs restore_choice_rules 78c5cffc616909b6
 history/parametric/choices.rs validate_bindings fc151f512bd28028
-history/parametric/curves_split.rs module 3656f28e62f20f24
+history/parametric/curves_split.rs module d9dd530fbf354de8
 history/parametric/curves_split.rs mapped cb2cd01eeab3bf78
 history/parametric/curves_split.rs try_map 923795e60f324e18
 history/parametric/curves_split.rs sizes 5a38ee14fa1fdd9e
@@ -444,6 +443,7 @@ history/parametric/curves_split.rs formulas_mut 3dc8b70c79628f12
 history/parametric/curves_split.rs resolved 2210e3a832511735
 history/parametric/curves_split.rs new f8ac5f8a2f759703
 history/parametric/curves_split.rs seams a5252441e3c491bf
+history/parametric/curves_split.rs pin_fits 9a2c148f1ec4166d
 history/parametric/curves_split.rs sizes 977371511c0661b2
 history/parametric/curves_split.rs formulas_mut 50b64a1052938f4c
 history/parametric/curves_split.rs resolved 491c8ba7885352bc
@@ -521,7 +521,7 @@ history/parametric/feature.rs imported_names ca52e6f8bd00ab63
 history/parametric/feature.rs sizes 19412f30f3f6ffe1
 history/parametric/feature.rs sketch 3511325809bde37e
 history/parametric/feature.rs formulas_mut c9a19be846928811
-history/parametric/fits.rs module 732cd96ef6106cda
+history/parametric/fits.rs module 25cb85ff2f1d422d
 history/parametric/fits.rs tidy 9646e27f6475e4b2
 history/parametric/fits.rs slid 7be6358223048286
 history/parametric/fits.rs positive_error 13295ea387e9cd41
@@ -533,7 +533,7 @@ history/parametric/fits.rs keeps_clear a14561f471760c46
 history/parametric/fits.rs clearance_requirement ef0329d5d1fb126c
 history/parametric/fits.rs fits 41ee0aa5091ab3d3
 history/parametric/fits.rs swept_gap 7f271c118d23b036
-history/parametric/fits.rs clearance 0c83b342332212d8
+history/parametric/fits.rs clearance 78f37cd8fee6f68d
 history/parametric/fits.rs rests_on 916c714cb0bf2952
 history/parametric/fits.rs goes_together 87cc0005ccc5eab9
 history/parametric/fits.rs whole 62fd088738339689
@@ -1059,14 +1059,14 @@ history/parametric/sketch.rs formulas_mut 64f4592eb86ceafe
 history/parametric/sketch.rs groups bde4f4317726d895
 history/parametric/sketch.rs solved baaf8c48fd813651
 history/parametric/sketch.rs solve 6cbf9aa2d00b2cd8
-history/parametric/split.rs module 94b4f0fa63996796
+history/parametric/split.rs module 633be48f12beff1e
 history/parametric/split.rs new 9e324a856307e750
 history/parametric/split.rs row b8afb22f9c2d1ed5
 history/parametric/split.rs by_size 7d2ca78316804cd3
 history/parametric/split.rs local f5e09bd872b8f8de
 history/parametric/split.rs divide 9d197e09959ad502
 history/parametric/split.rs text e3ed258517ba66ed
-history/parametric/split.rs selected 84d212f24e2db64e
+history/parametric/split.rs selected 31a4e0bc271913f8
 history/parametric/split/outline.rs module a2adffa8674eea9c
 history/parametric/split/outline.rs outlines 86f056d8100e2ac0
 history/parametric/split/outline.rs straight b235266982a17703

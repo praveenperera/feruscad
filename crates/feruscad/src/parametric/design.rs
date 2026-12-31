@@ -5,7 +5,7 @@ mod procedure;
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    AssemblyCheck, Check, Formula, HeldFit, IntentKind, ItemId, Key, Limit, Measurement,
+    AssemblyCheck, Check, FitClass, Formula, HeldFit, IntentKind, ItemId, Key, Limit, Measurement,
     ModelParts, Occurrence, Origin, Outcome, ParametricModel, PlannedDirection,
     PlannedMate, PlannedPart, PlannedRequirement, PlannedTransform, Purpose, Transfer, WallMeasure,
     WallTarget,
@@ -21,7 +21,7 @@ use crate::assembly::{Mating, PlacedBy};
 use crate::group::RigidGroup;
 use crate::input::Input;
 use crate::part::{Make, Stock};
-use crate::require::{FitRule, GAP_WITHIN, GapLimits, PartRule, Rule};
+use crate::require::{FitRule, GAP_WITHIN, PartRule, Rule};
 use crate::{AssemblyOrder, Direction, Gap, Point3, Sides};
 use crate::{Body, Design, Move, Name, Part, PartFit, Requirement, Solid};
 
@@ -366,7 +366,7 @@ impl Draft {
             && let [body] = &lowered[..]
             && let Some(base) = body.part.single_body()
         {
-            split_recipe(&name, base, seams, &mut self.sizes)?
+            split_recipe(&name, base, seams)?
         } else {
             None
         };
@@ -402,7 +402,6 @@ impl Draft {
                 .unzip();
             (PlannedPart::new_bodies(name.clone(), planned)?, faces)
         };
-        let has_split = split.is_some();
         if let Some(split) = split {
             planned = split;
         }
@@ -411,9 +410,14 @@ impl Draft {
         planned.print = print;
         planned.print_settings = settings;
         super::mechanical::manufacturing(&mut planned, part, &mut self.sizes)?;
+        let unlike = planned
+            .planned_split()
+            .and_then(|split| split.pin_fits())
+            .map(Unlike::Split)
+            .or_else(|| Unlike::of(part));
         self.parts.push(planned);
         self.faces.insert(name.clone(), faces);
-        if !has_split && let Some(unlike) = Unlike::of(part) {
+        if let Some(unlike) = unlike {
             self.unlike.insert(name.clone(), unlike);
         }
         self.place(part, name);
@@ -566,12 +570,20 @@ impl Draft {
 
     /// Rebuilt::placed uses part keys only when the model has no occurrences.
     fn placed(&self, part: &Name) -> std::result::Result<Key, &'static str> {
+        self.placed_target(part, false)
+    }
+
+    fn placed_target(&self, part: &Name, numbered: bool) -> std::result::Result<Key, &'static str> {
         let key = key_of(part).map_err(|_| "invalid part name")?;
         if !self.faces.contains_key(&key) {
             return Err("the part is not in the model");
         }
-        if self.unlike.contains_key(&key) {
-            return Err("the part has a different printed shape or overlapping bodies");
+        match (numbered, self.unlike.get(&key)) {
+            (true, Some(Unlike::Split(_))) | (false, None) => {}
+            (true, _) => return Err("the split joint cannot be replayed for a numbered fit"),
+            (false, Some(_)) => {
+                return Err("the part has a different printed shape or overlapping bodies");
+            }
         }
         if self.occurrences.is_empty() {
             return Ok(key);
@@ -614,13 +626,30 @@ impl Draft {
             ) => Some(self.sizes.printer_gap(class)?),
             _ => None,
         };
-        let allowance = if matches!(
+        let mut pin_fits = Vec::new();
+        if matches!(fit.rule, FitRule::LineToLine { .. }) {
+            for side in fit.sides() {
+                if side.item().which() == crate::item::Which::Whole {
+                    continue;
+                }
+                let key = key_of(side.part())?;
+                if let Some(Unlike::Split(fits)) = self.unlike.get(&key) {
+                    for &pin in fits {
+                        if !pin_fits.contains(&pin) {
+                            pin_fits.push(pin);
+                        }
+                    }
+                }
+            }
+        }
+        let round = matches!(
             fit.rule,
             FitRule::LineToLine {
                 in_round_hole: true,
                 ..
             }
-        ) {
+        );
+        let allowance = if round || pin_fits.iter().any(|(_, up)| *up) {
             let reference = Formula::mm(2.);
             let hole = self.sizes.printer_rule(
                 "fit_hole",
@@ -630,11 +659,28 @@ impl Draft {
         } else {
             None
         };
-        let check = self.fit_check(fit, parts, calibrated.as_ref(), allowance);
-        if let (Some(key), Ok(_), FitRule::Clearance { .. }) = (&calibrated, &check, fit.rule) {
+        let mut joint_gaps = Vec::new();
+        for (class, upright) in pin_fits {
+            let fit_class = match class {
+                FitClass::Press => crate::Fit::Press,
+                FitClass::Snug => crate::Fit::Snug,
+                FitClass::Sliding => crate::Fit::Sliding,
+                FitClass::Loose => crate::Fit::Loose,
+            };
+            let mut gap = Formula::of(&self.sizes.printer_gap(fit_class)?);
+            if upright {
+                gap = gap + allowance.clone().expect("upright hole allowance");
+            }
+            joint_gaps.push((class, upright, gap));
+        }
+        let allowance = allowance.filter(|_| round);
+        let check = self.fit_check(fit, parts, calibrated.as_ref(), allowance, joint_gaps);
+        if let (Some(key), Ok(Check::Clearance { within, .. }), FitRule::Clearance { .. }) =
+            (&calibrated, &check, fit.rule)
+        {
             // a calibrated fit meets line to line on a printer that needs no gap, and a clearance never does
             let room = Check::Formula {
-                left: Formula::of(key) - Formula::mm(GAP_WITHIN),
+                left: Formula::of(key) - within.clone(),
                 limit: Limit::GreaterOrEqual,
                 right: Formula::mm(LEAST_ROOM),
             };
@@ -671,6 +717,7 @@ impl Draft {
         parts: &[Part],
         calibrated: Option<&Key>,
         allowance: Option<Formula>,
+        joint_gaps: Vec<(FitClass, bool, Formula)>,
     ) -> PlacedCheck {
         if !matches!(fit.rule, FitRule::LineToLine { .. })
             && fit.sides().iter().any(|side| {
@@ -679,9 +726,10 @@ impl Draft {
         {
             return Err("the fit names a body, piece or pin instead of a whole part");
         }
-        let [first, second] = fit.parts();
-        let first = self.placed(first)?;
-        let second = self.placed(second)?;
+        let [first, second] = fit.sides().map(|side| {
+            self.placed_target(side.part(), side.item().which() != crate::item::Which::Whole)
+        });
+        let (first, second) = (first?, second?);
         let d = fit.dimensions.as_deref();
         let tolerance = |value: crate::Length| {
             d.and_then(|d| d.within.as_ref())
@@ -735,6 +783,7 @@ impl Draft {
                     between: [first, second],
                     fit: HeldFit::LineToLine {
                         targets,
+                        joint_gaps,
                         measure,
                         allowance,
                         within: tolerance(within.gap()),
@@ -790,23 +839,6 @@ impl Draft {
         } else {
             return Err("the fit has no printer calibration");
         };
-        // The SDK constructs an exact clearance with the default tolerance before
-        // applying a tighter one. A single IR check only sees the final tolerance.
-        if calibrated.is_none()
-            && !gap.is_fixed()
-            && !self
-                .sizes
-                .minimum(&gap)
-                .is_some_and(|min| GapLimits::new(min, 0., GAP_WITHIN).is_ok())
-            && !self
-                .sizes
-                .minimum(&within)
-                .is_some_and(|min| min >= GAP_WITHIN)
-        {
-            return Err(
-                "the dynamic gap can fail the SDK default tolerance before within is applied",
-            );
-        }
         let pulled = match d.and_then(|d| d.pull.as_ref()) {
             Some(by) => Some([exact(&by.x), exact(&by.y), exact(&by.z)]),
             None if pull == Point3::ORIGIN => None,
@@ -897,6 +929,8 @@ pub(super) fn direction(way: Direction) -> PlannedDirection {
 enum Unlike {
     /// It prints in another shape, which is about every limit
     Shape(&'static str),
+    /// Only numbered pieces and pins can be measured, using these joint fits.
+    Split(Vec<(FitClass, bool)>),
     /// Nobody prints its bodies, of which there are so many. The design counts the room that they share
     /// once, and the model for each of them
     SharedRoom(usize),
@@ -921,6 +955,7 @@ impl Unlike {
 
     fn why_untold(&self, measurement: Measurement) -> Option<String> {
         match (self, measurement) {
+            (Self::Split(_), _) => Some("a split part has no single printed shape".into()),
             (Self::Shape(lacks), _) => Some((*lacks).into()),
             (Self::SharedRoom(bodies), Measurement::Volume) => Some(format!(
                 "its {bodies} bodies can share room, which the model would count for each of them"
@@ -949,11 +984,10 @@ fn split_recipe(
     name: &Key,
     base: &feruscad_files::parametric::PlannedBody,
     seams: &[crate::Seam],
-    sizes: &mut Dimensions,
 ) -> Result<Option<PlannedPart>> {
     use feruscad_files::parametric::{
-        CurvedSolid, FitClass, Operand, Picked, PlannedPlane, PlannedSeam, PlannedSeams,
-        PlannedSplit, SeamJoint, SurfaceSolid, Wave2EBody,
+        CurvedSolid, Operand, Picked, PlannedPlane, PlannedSeam, PlannedSeams, PlannedSplit,
+        SeamJoint, SurfaceSolid, Wave2EBody,
     };
     let mut list = Vec::new();
     for seam in seams {
@@ -963,7 +997,6 @@ fn split_recipe(
                 let Gap::Fit(class) = p.gap else {
                     return Ok(None);
                 };
-                sizes.printer_gap(class)?;
                 let gap = match class {
                     crate::Fit::Press => FitClass::Press,
                     crate::Fit::Snug => FitClass::Snug,

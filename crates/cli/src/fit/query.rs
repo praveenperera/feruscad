@@ -168,8 +168,16 @@ fn around(gap: DesignedGap) -> Vec<DesignedGap> {
 /// The call that checks a model with this gap, where `a` has the opening and `b` is the mate
 fn check_of(geometry: FitGeometry, gap: DesignedGap) -> String {
     let size = gap.per_side_mm().abs();
+    // A side measurement resolves 0.001 mm. If that much tolerance would
+    // include contact, recommend only the closest-distance check.
+    let directional = size >= 0.001001;
     let within = if size <= 0.02 && size > 0. {
-        format!(", within: {}mm", size / 2.)
+        let tolerance = match gap.checked_as() {
+            DesignedFit::Clearance if directional => (size / 2.).max(0.001),
+            DesignedFit::Interference if size <= 0.000001 => size / 4.,
+            _ => size / 2.,
+        };
+        format!(", within: {tolerance}mm")
     } else {
         String::new()
     };
@@ -178,10 +186,30 @@ fn check_of(geometry: FitGeometry, gap: DesignedGap) -> String {
         _ => "around: Z",
     };
     match gap.checked_as() {
+        DesignedFit::Clearance if size < 0.000001 => {
+            "gap below the clearance check resolution".into()
+        }
+        DesignedFit::Clearance if !directional => {
+            format!("clearance(a, b, gap: {size}mm{within})?")
+        }
         DesignedFit::Clearance => format!("clearance(a, b, gap: {size}mm{within}, {sides})?"),
         DesignedFit::LineToLine => format!("line_to_line(a, b, {sides})?"),
         DesignedFit::Interference => format!("press(a, b, overlap: {size}mm{within})?"),
     }
+}
+
+#[test]
+fn small_clearances_respect_the_side_measurement_resolution() {
+    let geometry = FitGeometry::PinInHole(feruscad::feedback::Orientation::Upright);
+    let call = |mm| check_of(geometry, DesignedGap::new(mm, GapBasis::PerSide).unwrap());
+    assert_eq!(
+        call(0.0015),
+        "clearance(a, b, gap: 0.0015mm, within: 0.001mm, around: Z)?"
+    );
+    assert_eq!(
+        call(0.001),
+        "clearance(a, b, gap: 0.001mm, within: 0.0005mm)?"
+    );
 }
 
 fn direction_hint(geometry: FitGeometry) -> &'static str {

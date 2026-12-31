@@ -61,6 +61,24 @@ fn recorded(folder: &Folder, id: &str, size: &str, kind: &str, trials: &[(&str, 
     assert_eq!(exit, 0, "{text}");
 }
 
+#[cfg(unix)]
+#[test]
+fn recording_preserves_the_log_link_and_target_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let folder = with_printer("fit-log-link");
+    let target = folder.0.join("trials.jsonl");
+    let link = folder.0.join("fit-log.jsonl");
+    fs::write(&target, "").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("trials.jsonl", &link).unwrap();
+    recorded(&folder, "p-1", "4", "pin-in-hole", &[("0", "snug")]);
+    assert!(link.is_symlink());
+    let metadata = fs::metadata(target).unwrap();
+    assert!(metadata.len() > 0);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
+}
+
 fn asked(folder: &Folder, kind: &str, size: &str, more: &[&str]) -> (i32, String) {
     let query = ["fit", "query", "--kind", kind, "--size", size];
     folder.told(&[&query[..], &SETUP, more].concat())

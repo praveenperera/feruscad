@@ -1,7 +1,7 @@
 //! Checks of finished assemblies in JSON
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, DriverInstall, Engagement, Formula, GripRunOut, HeldFit, Insertion,
+    AssemblyCheck, BoxAxis, DriverInstall, Engagement, FitClass, Formula, GripRunOut, HeldFit, Insertion,
     MeshMeasure, NozzleTest, PlannedDriver, PlannedGrip, PlannedGripPattern, PlannedHandle,
     PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace, PlannedProcedure, PlannedScrew,
     PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool,
@@ -76,6 +76,8 @@ pub(super) enum AssemblyText {
         targets: Option<Box<[TargetText; 2]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allowance: Option<FormulaText>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        joint_gaps: Vec<(FitClass, bool, FormulaText)>,
         between: [Name; 2],
         within: FormulaText,
     },
@@ -335,7 +337,12 @@ impl AssemblyText {
                         measure,
                         targets,
                         allowance,
+                        joint_gaps,
                     } => Self::LineToLine {
+                        joint_gaps: joint_gaps
+                            .iter()
+                            .map(|(fit, up, gap)| Ok((*fit, *up, FormulaText::of(gap)?)))
+                            .collect::<Written<_>>()?,
                         allowance: some(allowance)?,
                         measure: match measure {
                             WallMeasure::Closest => None,
@@ -466,10 +473,15 @@ impl AssemblyText {
                 measure,
                 targets,
                 allowance,
+                joint_gaps,
             } => AssemblyCheck::Held {
                 between: between.map(|own| own.0),
                 fit: HeldFit::LineToLine {
                     allowance: read(allowance)?,
+                    joint_gaps: joint_gaps
+                        .into_iter()
+                        .map(|(fit, up, gap)| Ok((fit, up, gap.formula()?)))
+                        .collect::<Read<_>>()?,
                     measure: match measure.unwrap_or(WallMeasureText::Closest) {
                         WallMeasureText::Closest => WallMeasure::Closest,
                         WallMeasureText::Around(d) => WallMeasure::Around(d.direction()?),

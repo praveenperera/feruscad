@@ -322,18 +322,29 @@ fn outside(design: Design, why: &str) {
 }
 
 #[test]
+fn a_gap_formula_can_shrink_below_the_default_tolerance() {
+    let a = block("base");
+    let b = block("cover").with_place((Z, Z, mm(4.02))).unwrap();
+    let mut scope = ParamScope::new();
+    let gap = scope.declare("gap", mm(0.3), mm(0.01)..=mm(1.)).unwrap();
+    let tight = PartFit::clearance_dim(&a, &b, &gap)
+        .unwrap()
+        .within(exact(0.01))
+        .unwrap();
+    let original = design([a.clone(), b.clone()], tight);
+    let model = capture(original.with_parameters(&scope).unwrap());
+    let fresh = PartFit::clearance_within(&a, &b, exact(0.02), exact(0.01)).unwrap();
+    compare(
+        &edit(&model, "gap", 0.02),
+        design([a, b], fresh),
+        Subject::Clearance,
+        true,
+    );
+}
+
+#[test]
 fn unsupported_rules_are_attached_to_the_unchecked_requirement() {
     let [a, b] = pair();
-    let mut scope = ParamScope::new();
-    let small = scope.declare("gap", mm(0.3), mm(0.01)..=mm(1.)).unwrap();
-    let tight = PartFit::clearance_dim(&a, &b, &small)
-        .unwrap()
-        .within(exact(0.005))
-        .unwrap();
-    outside(
-        design(pair(), tight).with_parameters(&scope).unwrap(),
-        "dynamic gap",
-    );
     let fit = || PartFit::clearance(&a, &b, Fit::Sliding).unwrap();
     for (rule, why) in [
         (fit().in_round_hole().unwrap(), "in_round_hole"),

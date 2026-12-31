@@ -243,7 +243,7 @@ impl Rebuilt {
             ));
         }
         // Class controls coupling. Signed geometry controls the wall proof.
-        let pulled = if least <= 0. && (!is_press || most >= 0.) {
+        let pulled = if least <= 0. && !is_press {
             None
         } else {
             pulled

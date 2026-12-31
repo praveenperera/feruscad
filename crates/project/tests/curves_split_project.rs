@@ -139,6 +139,22 @@ fn numbered_and_body_selectors_survive_reopening() {
     let clip = part("clip", box(width: 10mm, depth: 10mm, height: 10mm, center: (25mm, 0mm, 15mm))?)?
     design(parts: [beam, clip], fits: [FIT])
 }"#;
+    let tails = source
+        .replace(".Pins()", ".Dovetails(slide: Z, width: 6mm, count: 1)")
+        .replace("FIT", "line_to_line(beam.piece(2)?, clip)?");
+    let captured = lower(&Source::new("tails.fcad", tails), key("model")).unwrap();
+    let Capture::Partial(partial) = captured else {
+        panic!("dovetail piece checks must report a capture loss");
+    };
+    assert!(!partial.omissions().is_empty());
+    let replay = partial.into_partial_model().rebuild().unwrap();
+    assert!(
+        replay
+            .model()
+            .requirements()
+            .all(|(_, s)| !matches!(s, Status::Failed { .. }))
+    );
+
     for (fit, holds) in [
         (
             "line_to_line(beam.piece(2)?, clip.body_at((25mm, 0mm, 15mm))?)?",
@@ -153,7 +169,25 @@ fn numbered_and_body_selectors_survive_reopening() {
         let model = lowered("beam.fcad", &source.replace("FIT", fit));
         let opened = open_project_bytes(&saved(model)).unwrap();
         assert!(opened.report.is_clean());
-        let rebuilt = opened.project.model().rebuild().unwrap();
+        let model = opened.project.model();
+        let rebuilt = model.rebuild().unwrap();
+        if fit.contains(".pin(") {
+            let mut printer = model.printer().unwrap();
+            assert_eq!(printer.snug, 0.1);
+            printer.sliding = 0.3;
+            printer.snug = 0.3;
+            let changed = model.with_printer(printer).unwrap();
+            let (edited, report) = changed.rebuild_from(&rebuilt).unwrap();
+            assert!(!report.rechecked_requirements.is_empty());
+            let full = changed.rebuild().unwrap();
+            assert!(edited.model().requirements().eq(full.model().requirements()));
+            assert!(
+                edited
+                    .model()
+                    .requirements()
+                    .any(|(_, s)| matches!(s, Status::Failed { .. }))
+            );
+        }
         let checks = rebuilt.model().requirements().collect::<Vec<_>>();
         assert!(!checks.is_empty());
         assert_eq!(

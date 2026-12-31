@@ -215,6 +215,30 @@ fn bought_parts_pieces_and_pins_meet_line_to_line_too() {
     )
     .unwrap();
     let fit = PartFit::line_to_line(&left, split.piece(1).unwrap()).unwrap();
+    let whole = PartFit::line_to_line(&left, &split).unwrap();
+    let printer = Printer::unmeasured();
+    let parts = [left.clone(), split.clone()];
+    let design = Design::new(
+        &printer,
+        parts.to_vec(),
+        vec![whole.clone(), fit.clone()],
+        vec![],
+    )
+    .unwrap();
+    let partial = design.to_parametric().unwrap().into_complete().unwrap_err();
+    let replay = partial.into_partial_model().rebuild().unwrap();
+    assert!(
+        replay
+            .model()
+            .requirements()
+            .any(|(_, s)| matches!(s, feruscad::Status::Unchecked))
+    );
+    let report = told(&printer, parts, whole);
+    assert_eq!(
+        of(&report, Subject::Clearance)[0].verdict,
+        Verdict::NotSupported
+    );
+
     let design = Design::new(
         &Printer::unmeasured(),
         vec![left.clone(), split.clone()],
@@ -237,6 +261,46 @@ fn bought_parts_pieces_and_pins_meet_line_to_line_too() {
             .any(|own| own.asked.is_some() && own.verdict.is_holds()),
         "{report}"
     );
+}
+
+#[test]
+fn pin_fits_follow_press_and_upright_hole_calibration() {
+    let pins = feruscad::Pins {
+        gap: Fit::Press.into(),
+        upright_holes: true,
+        ..Default::default()
+    };
+    let plane = Plane::facing(Point3::ORIGIN, Direction::X).unwrap();
+    let seam = Seam::new(plane, Joint::Pins(pins)).unwrap();
+    let stock = block([100., 20., 10.], at(0., 0., 5.));
+    let beam = Part::split("beam", &stock, vec![seam]).unwrap();
+    let fit = PartFit::line_to_line(beam.piece(1).unwrap(), beam.pin(1).unwrap())
+        .unwrap()
+        .within(gap_of(0.15))
+        .unwrap();
+    let design = Design::new(&Printer::unmeasured(), vec![beam], vec![fit], vec![]).unwrap();
+    let model = design.to_parametric().unwrap().into_complete().unwrap();
+    let built = model.rebuild().unwrap();
+    let (req, status) = built.model().requirements().next().unwrap();
+    assert_eq!(status, &feruscad::Status::Measured);
+    let mut wider = model.printer().unwrap();
+    wider.hole_compensation = 0.6;
+    let mut tighter = model.printer().unwrap();
+    tighter.press = -0.4;
+    for printer in [wider, tighter] {
+        let changed = model.with_printer(printer).unwrap();
+        let (edited, report) = changed.rebuild_from(&built).unwrap();
+        assert!(report.rechecked_requirements.contains(&req.name));
+        let full = changed.rebuild().unwrap();
+        assert_eq!(
+            edited.model().status(&req.name),
+            full.model().status(&req.name)
+        );
+        assert!(matches!(
+            edited.model().status(&req.name).unwrap(),
+            feruscad::Status::Failed { .. }
+        ));
+    }
 }
 
 #[test]
@@ -291,6 +355,63 @@ fn a_clearance_still_refuses_what_contact_would_pass() {
 fn printer(fits: &str) -> Printer {
     let text = format!(r#"{{"format": "kit-printer", "version": 1, "fits_mm": {fits}}}"#);
     Printer::parse(&text).unwrap()
+}
+
+#[test]
+fn pulled_press_at_zero_does_not_measure_the_pocket_floor() {
+    let parts = in_pocket([0.3; 2], 0.);
+    let fit = PartFit::press(&parts[0], &parts[1])
+        .unwrap()
+        .pulled(at(0., 0., 1.))
+        .unwrap();
+    let printer = Printer::unmeasured();
+    let design = Design::new(&printer, parts.to_vec(), vec![fit.clone()], vec![]).unwrap();
+    let report = told(&printer, parts, fit);
+    assert!(matches!(
+        of(&report, Subject::Clearance)[0].verdict,
+        Verdict::Fails(_)
+    ));
+    let model = design.to_parametric().unwrap().into_complete().unwrap();
+    let replay = model.rebuild().unwrap();
+    assert!(
+        replay
+            .model()
+            .requirements()
+            .any(|(_, s)| matches!(s, feruscad::Status::Failed { .. }))
+    );
+}
+
+#[test]
+fn touching_walls_definitely_fail_when_hole_allowance_requires_space() {
+    let parts = beside(0.);
+    let fit = PartFit::line_to_line(&parts[0], &parts[1])
+        .unwrap()
+        .in_round_hole()
+        .unwrap();
+    let printer = Printer::unmeasured().with_hole_allowance(mm(0.2)).unwrap();
+    let report = told(&printer, parts, fit);
+    assert!(matches!(
+        of(&report, Subject::Clearance)[0].verdict,
+        Verdict::Fails(_)
+    ));
+}
+
+#[test]
+fn small_clearance_uses_the_authored_tolerance_on_replay() {
+    let parts = beside(0.02);
+    let fit = PartFit::clearance_within(&parts[0], &parts[1], gap_of(0.02), gap_of(0.01)).unwrap();
+    let printer = Printer::unmeasured();
+    let design = Design::new(&printer, parts.to_vec(), vec![fit.clone()], vec![]).unwrap();
+    let report = told(&printer, parts, fit);
+    assert_eq!(verdicts(&report, Subject::Clearance), [true], "{report}");
+    let model = design.to_parametric().unwrap().into_complete().unwrap();
+    let replay = model.rebuild().unwrap();
+    assert!(
+        replay
+            .model()
+            .requirements()
+            .any(|(_, s)| matches!(s, feruscad::Status::Measured))
+    );
 }
 
 #[test]

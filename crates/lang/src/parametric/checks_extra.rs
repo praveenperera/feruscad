@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Check, Drive, DriverInstall, Engagement, Formula, GripRunOut, HeldFit,
+    AssemblyCheck, BoxAxis, Check, Drive, DriverInstall, Engagement, FitClass, Formula, GripRunOut, HeldFit,
     Insertion, IntentKind, Key, Limit, Measurement, MeshMeasure, MotionCheck, MotionStock,
     MotionTest, NozzleTest, Parameters, PlannedBody, PlannedDirection, PlannedDriver,
     PlannedFeature, PlannedGrip, PlannedGripPattern, PlannedHandle, PlannedInstall, PlannedMesh,
@@ -25,10 +25,6 @@ use crate::syntax::For;
 
 /// Without a wish of its own, a fit may be off by this many mm, and parts that touch must not pass
 const GAP_WITHIN: f64 = 0.02;
-
-/// How far a clearance has to be from the size where it would pass for contact, in mm. The SDK rounds
-/// to the nearest 1e-6 mm
-const ROUNDING: f64 = 0.5e-6;
 
 /// Calls that check something and give no value
 const STATEMENTS: [&str; 4] = [
@@ -820,7 +816,6 @@ impl Lower<'_> {
                 .collect::<Option<Vec<_>>>(),
             None => Some(Vec::new()),
         };
-        let mut checks = Vec::new();
         let own = match item.call() {
             "thread_fit" if !item.extra(1) => {
                 let step = item.threaded_step()?;
@@ -863,27 +858,54 @@ impl Lower<'_> {
                     (None, None) => WallMeasure::Closest,
                     _ => return None,
                 };
-                if [&first, &second]
-                    .iter()
-                    .any(|s| matches!(s, WallTarget::Piece(_) | WallTarget::Pin(_)))
-                {
-                    self.derived(item.span, "joint_gap", Rule::Gap("snug"));
-                }
-                let allowance = match item.arg(3) {
-                    Some(flag) if flag.truth()? => {
-                        let reference = Formula::mm(2.);
-                        let hole =
-                            self.derived(item.span, "fit_hole", Rule::Hole(reference.clone()));
-                        Some((Formula::of(&hole) - reference) / 2.)
+                let mut pin_fits = Vec::new();
+                for (name, wall) in [(&a, &first), (&b, &second)] {
+                    let split = self.placed_part(name)?.planned_split();
+                    match wall {
+                        WallTarget::Piece(_) | WallTarget::Pin(_) => {
+                            for pin in split?.pin_fits()? {
+                                if !pin_fits.contains(&pin) {
+                                    pin_fits.push(pin);
+                                }
+                            }
+                        }
+                        _ if split.is_some() => return None,
+                        _ => {}
                     }
-                    _ => None,
+                }
+                let round = match item.arg(3) {
+                    Some(flag) => flag.truth()?,
+                    None => false,
                 };
+                let allowance = if round || pin_fits.iter().any(|(_, up)| *up) {
+                    let reference = Formula::mm(2.);
+                    let hole = self.derived(item.span, "fit_hole", Rule::Hole(reference.clone()));
+                    Some((Formula::of(&hole) - reference) / 2.)
+                } else {
+                    None
+                };
+                let mut joint_gaps = Vec::new();
+                for (class, upright) in pin_fits {
+                    let name = match class {
+                        FitClass::Press => "press",
+                        FitClass::Snug => "snug",
+                        FitClass::Sliding => "sliding",
+                        FitClass::Loose => "loose",
+                    };
+                    let key = self.derived(item.span, "joint_gap", Rule::Gap(name));
+                    let mut gap = Formula::of(&key);
+                    if upright {
+                        gap = gap + allowance.clone()?;
+                    }
+                    joint_gaps.push((class, upright, gap));
+                }
                 AssemblyCheck::Held {
                     between: [a, b],
                     fit: HeldFit::LineToLine {
                         targets: [first, second],
                         measure,
-                        allowance,
+                        joint_gaps,
+                        allowance: allowance.filter(|_| round),
                         within: match item.arg(2) {
                             Some(own) => own.length()?,
                             None => Formula::mm(GAP_WITHIN),
@@ -914,15 +936,6 @@ impl Lower<'_> {
                     Some(own) => own.length()?,
                     None => Formula::mm(GAP_WITHIN),
                 };
-                if !is_literal(&within, |mm| mm >= GAP_WITHIN) {
-                    let least = AssemblyCheck::Mesh {
-                        mesh: mesh.clone(),
-                        measure: MeshMeasure::Gap,
-                        limit: Limit::GreaterOrEqual,
-                        size: Formula::mm(GAP_WITHIN + ROUNDING),
-                    };
-                    checks.push(least.into());
-                }
                 AssemblyCheck::MeshClearance {
                     between: [target(0)?, target(1)?],
                     mesh,
@@ -992,12 +1005,14 @@ impl Lower<'_> {
             }
             _ => return None,
         };
-        checks.push(own.into());
-        Some(checks)
+        Some(vec![own.into()])
     }
 
     /// The part itself, by the name of its place
     fn placed_part(&self, name: &Key) -> Option<&PlannedPart> {
+        if self.parts.occurrences.is_empty() {
+            return self.parts.parts.iter().find(|own| own.name == *name);
+        }
         let mut places = self.parts.occurrences.iter();
         let part = places.find(|own| own.name == *name)?;
         self.parts.parts.iter().find(|own| own.name == part.part)

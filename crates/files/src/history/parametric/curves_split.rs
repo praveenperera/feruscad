@@ -889,6 +889,30 @@ impl PlannedSplit {
     pub fn seams(&self) -> &PlannedSeams {
         &self.seams
     }
+
+    /// Pin fits needed by numbered walls across all choices. Dovetail walls cannot be replayed.
+    pub fn pin_fits(&self) -> Option<Vec<(FitClass, bool)>> {
+        let seams = match self.seams() {
+            PlannedSeams::Listed(all) => all.as_slice(),
+            PlannedSeams::Even { seam, .. } => std::slice::from_ref(seam.as_ref()),
+        };
+        let mut fits = Vec::new();
+        for joint in seams.iter().flat_map(|seam| seam.joint.options()) {
+            match joint {
+                SeamJoint::Flat => {}
+                SeamJoint::Dovetails { .. } => return None,
+                SeamJoint::Pins {
+                    gap, upright_holes, ..
+                } => {
+                    let fit = (*gap, *upright_holes);
+                    if !fits.contains(&fit) {
+                        fits.push(fit);
+                    }
+                }
+            }
+        }
+        Some(fits)
+    }
     fn sizes(&self) -> Vec<Sized<'_>> {
         let mut all = match &self.seams {
             PlannedSeams::Listed(all) => all.iter().flat_map(PlannedSeam::sizes).collect(),

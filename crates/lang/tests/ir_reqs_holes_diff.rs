@@ -311,17 +311,9 @@ fn exact_clearance() {
     for value in [-1., 0., 0.1] {
         blocks.refuses("wanted", value);
     }
-    let edits = [("space", 0.015), ("wanted", 0.015), ("tolerance", 0.005)];
-    assert!(blocks.evaluate(&edits).is_none());
-    assert_eq!(
-        blocks
-            .edit(&edits)
-            .rebuild()
-            .unwrap()
-            .model()
-            .open_requirements()
-            .count(),
-        1
+    blocks.compare(
+        &[("space", 0.02), ("wanted", 0.02), ("tolerance", 0.01)],
+        &[],
     );
 }
 

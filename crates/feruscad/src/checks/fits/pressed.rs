@@ -68,7 +68,8 @@ impl Wanted {
         let ([least, most], corners) = self.depth_limits();
         Ok(match relation {
             Relation::Apart { gap: 0.0 } | Relation::Touch
-                if corners == PressedCorners::Count && most < crate::checks::TOUCH =>
+                if corners == PressedCorners::Count
+                    && (0.0..crate::checks::TOUCH).contains(&most) =>
             {
                 Sunk::Unknown("the separation probe is coarser than the allowed overlap".into())
             }

@@ -235,6 +235,7 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
                     within: mm(0.02),
                     measure: Default::default(),
                     targets: Default::default(),
+                    joint_gaps: Vec::new(),
                     allowance: None,
                 },
             },

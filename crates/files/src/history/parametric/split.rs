@@ -45,7 +45,7 @@ fn by_size(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)
 }
 
-use super::{FitClass, PlannedPrinter, ResolvedSplit, SeamJoint};
+use super::{FitClass, ResolvedSplit, SeamJoint};
 use feruscad_kernel::{self as k, Affine, Solid, v3};
 
 struct Piece {
@@ -105,7 +105,7 @@ fn text(error: impl ToString) -> String {
 pub(super) fn selected(
     stock: &Solid,
     split: &ResolvedSplit,
-    printer: Option<PlannedPrinter>,
+    joint_gaps: &[(FitClass, bool, f64)],
     number: usize,
     pin: bool,
 ) -> Result<Solid, String> {
@@ -127,17 +127,11 @@ pub(super) fn selected(
             } => (diameter, depth, count, wall, gap, upright_holes, fixed),
             _ => return Err("cannot resolve this joint for a numbered wall".into()),
         };
-        let p = printer.ok_or("pin fit needs printer calibration")?;
-        let gap = match gap {
-            FitClass::Press => p.press,
-            FitClass::Snug => p.snug,
-            FitClass::Sliding => p.sliding,
-            FitClass::Loose => p.loose,
-        } + if upright {
-            p.hole_compensation / 2.
-        } else {
-            0.
-        };
+        let gap = joint_gaps
+            .iter()
+            .find(|(class, up, _)| *class == gap && *up == upright)
+            .ok_or("missing pin fit calibration")?
+            .2;
         if gap.abs() >= diameter / 4. {
             return Err("gap too large for the pin".into());
         }

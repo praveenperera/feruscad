@@ -7,7 +7,8 @@ use feruscad_units::Dimension;
 
 use super::super::fits::{GAP_WITHIN, SLIDE_ERROR, TOUCH, positive_error, slid, tidy};
 use super::super::{
-    Check, Formula, Key, ParametricModel, PlannedRequirement, Rebuilt, RebuiltPart, Travel,
+    Check, FitClass, Formula, Key, ParametricModel, PlannedRequirement, Rebuilt, RebuiltPart,
+    Travel,
 };
 use super::{HeldFit, PlayLimit, WallMeasure, WallTarget, text};
 
@@ -180,10 +181,19 @@ impl Rebuilt {
                 positive_error(self.length(within)?)?,
             ),
         };
-        let (a, b, corners) = if let HeldFit::LineToLine { targets, .. } = fit {
+        let (a, b, corners) = if let HeldFit::LineToLine {
+            targets,
+            joint_gaps,
+            ..
+        } = fit
+        {
+            let gaps = joint_gaps
+                .iter()
+                .map(|(class, up, gap)| Ok((*class, *up, self.length(gap)?)))
+                .collect::<Result<Vec<_>, String>>()?;
             (
-                self.wall(first, &targets[0])?,
-                self.wall(second, &targets[1])?,
+                self.wall(first, &targets[0], &gaps)?,
+                self.wall(second, &targets[1], &gaps)?,
                 PressedCorners::Count,
             )
         } else {
@@ -226,7 +236,9 @@ impl Rebuilt {
     ) -> Result<Option<String>, String> {
         let (least, most) = (tidy(gap - within), tidy(gap + within));
         let found = match Relation::of(a, b)? {
-            Relation::Apart(0.) if corners == PressedCorners::Count && -least < TOUCH => {
+            Relation::Apart(0.)
+                if corners == PressedCorners::Count && (0.0..TOUCH).contains(&-least) =>
+            {
                 return Err("the separation probe is coarser than the allowed overlap".into());
             }
             Relation::Apart(gap) => gap,
@@ -241,8 +253,23 @@ impl Rebuilt {
         })
     }
 
-    fn wall(&self, name: &Key, target: &WallTarget) -> Result<std::sync::Arc<Solid>, String> {
+    fn wall(
+        &self,
+        name: &Key,
+        target: &WallTarget,
+        gaps: &[(FitClass, bool, f64)],
+    ) -> Result<std::sync::Arc<Solid>, String> {
+        let own = self
+            .placed()
+            .iter()
+            .find(|o| o.name == *name)
+            .ok_or_else(|| format!("missing occurrence {name}"))?;
+        let part = &self.parts()[own.part];
+        let split = self.split(&part.name).map_err(text)?;
         match target {
+            WallTarget::Whole | WallTarget::Body(_) if split.is_some() => {
+                Err(format!("{name} is split, select a piece or pin"))
+            }
             WallTarget::Whole => Ok(self.whole(name)?.solid),
             WallTarget::Body(at) => {
                 let point = v3(
@@ -259,33 +286,16 @@ impl Rebuilt {
                     )),
                 }
             }
-            WallTarget::Piece(n) => self.numbered_wall(name, *n, false),
-            WallTarget::Pin(n) => self.numbered_wall(name, *n, true),
+            WallTarget::Piece(n) | WallTarget::Pin(n) => {
+                let split = split.ok_or_else(|| format!("{name} has no split"))?;
+                let stock = part
+                    .single_body()
+                    .ok_or_else(|| format!("expected a single solid in {name}"))?;
+                let pin = matches!(target, WallTarget::Pin(_));
+                let selected = super::super::split::selected(&stock.solid, &split, gaps, *n, pin)?;
+                Ok(selected.moved(own.place.map()).map_err(text)?.into())
+            }
         }
-    }
-
-    fn numbered_wall(
-        &self,
-        name: &Key,
-        n: usize,
-        pin: bool,
-    ) -> Result<std::sync::Arc<Solid>, String> {
-        let own = self
-            .placed()
-            .iter()
-            .find(|o| o.name == *name)
-            .ok_or_else(|| format!("missing occurrence {name}"))?;
-        let part = &self.parts()[own.part];
-        let split = self
-            .split(&part.name)
-            .map_err(text)?
-            .ok_or_else(|| format!("{name} has no split"))?;
-        let stock = part
-            .single_body()
-            .ok_or_else(|| format!("expected a single solid in {name}"))?;
-        let selected =
-            super::super::split::selected(&stock.solid, &split, self.model().printer(), n, pin)?;
-        Ok(selected.moved(own.place.map()).map_err(text)?.into())
     }
 
     fn side_gaps(
