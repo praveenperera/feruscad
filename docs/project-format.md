@@ -175,6 +175,10 @@ unknown name, or one that a check lists twice, is refused, as is an order withou
 steps. A meaningless value, such as a negative `within`, fails the requirement when the
 model is rebuilt.
 
+For parts that never go together, `model.json` can store one `independent_parts` declaration
+with a nonempty reason in place of an assembly order. It stays declared across edits.
+Rebuilding adds no entry for it to `verifications.json`, and an outside verdict cannot cover it.
+
 ### Bodies and construction steps
 
 A single-body part whose body has the same name as the part writes its `first` step and ordered

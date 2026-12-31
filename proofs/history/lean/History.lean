@@ -2,28 +2,32 @@
 namespace History
 
 inductive Check where
-  | outside | formula | measured | diameter | distance | clearance | restsOn | assemblyOrder | independentParts
+  | outside | formula | measured | diameter | distance | clearance | restsOn | assemblyOrder | motion | independentParts
 
 inductive Status where
-  | unchecked | measured | claimed | failed | invalidated
+  | declared | unchecked | measured | claimed | failed | invalidated
   deriving DecidableEq
 
 def after : Status → Status
+  | .declared => .declared
   | .unchecked => .unchecked
   | .invalidated => .invalidated
   | .measured | .claimed | .failed => .invalidated
 
-def edit (previous : Nat → Option Status) (name : Nat) : Status :=
-  ((previous name).map after).getD .unchecked
+def edit (c : Check) (previous : Nat → Option Status) (name : Nat) : Status :=
+  match c, previous name with
+  | .independentParts, _ => .declared
+  | _, none | _, some .declared => .unchecked
+  | _, some s => after s
 
-theorem edited (previous : Nat → Option Status) (name : Nat) :
-    edit previous name = .unchecked ∨ edit previous name = .invalidated := by
+theorem edited (c : Check) (previous : Nat → Option Status) (name : Nat) (h : c ≠ .independentParts) :
+    edit c previous name = .unchecked ∨ edit c previous name = .invalidated := by
   unfold edit
   cases previous name with
-  | none => exact .inl rfl
-  | some s => cases s <;> decide
+  | none => cases c <;> simp_all
+  | some s => cases c <;> cases s <;> simp_all [after]
 
-theorem verdict_lost (s : Status) (h : s ≠ .unchecked) :
+theorem verdict_lost (s : Status) (h : s ≠ .unchecked) (d : s ≠ .declared) :
     after s = .invalidated := by
   cases s <;> simp_all [after]
 
@@ -42,6 +46,13 @@ inductive Action where
 def step (c : Check) (s : Status) : Action → Status
   | .change => after s
   | .answer b => (claim c b).getD s
+
+theorem declaration_preserved (previous : Nat → Option Status) (name : Nat) (later : List Action) :
+    later.foldl (step .independentParts) (edit .independentParts previous name) = .declared := by
+  change later.foldl (step .independentParts) .declared = .declared
+  induction later with
+  | nil => rfl
+  | cons a tail ih => cases a <;> exact ih
 
 theorem stays_open (c : Check) (s : Status) (later : List Action) :
     later.foldl (step c) (after s) ≠ .measured := by

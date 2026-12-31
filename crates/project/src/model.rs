@@ -416,13 +416,16 @@ impl PortableModel {
         self.model = built;
     }
 
-    /// What a verdict about some requirements is about, as text. None if one is not in the model
+    /// Inputs for a verdict. Missing requirements and declarations cannot bind a verdict.
     pub(crate) fn requirement_texts<'a>(
         &self,
         names: impl IntoIterator<Item = &'a Key>,
     ) -> Option<Vec<Vec<u8>>> {
         let text = |name: &Key| {
-            let mut all = self.model.requirements().map(|own| own.0);
+            let mut all = self
+                .model
+                .requirements()
+                .filter_map(|(req, status)| (*status != Status::Declared).then_some(req));
             let own =
                 RequirementText::of(all.find(|own| own.name == *name)?, self.model.parameters())
                     .ok()?;

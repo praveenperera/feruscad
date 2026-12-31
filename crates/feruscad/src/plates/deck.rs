@@ -142,9 +142,8 @@ impl Deck {
         self.free.iter().any(|f| f.holds(need))
     }
 
-    /// The place that keeps the parts closest to the front, and then to the left, preferring
-    /// orientations that keep their full brim or support margin
-    pub(super) fn find(&self, shapes: &[Shape]) -> Option<(Shape, V2)> {
+    /// Closest to the front, then the left, optionally favoring full brims and support margins first
+    pub(super) fn find(&self, shapes: &[Shape], prefer_unclipped: bool) -> Option<(Shape, V2)> {
         struct Spot {
             shape: Shape,
             at: V2,
@@ -162,7 +161,7 @@ impl Deck {
                 let back = f.low.y + size.y;
                 let left = f.low.x;
                 let is_better = best.as_ref().is_none_or(|own| {
-                    if shape.clipped != own.shape.clipped {
+                    if prefer_unclipped && shape.clipped != own.shape.clipped {
                         !shape.clipped
                     } else {
                         back < own.back - SLACK

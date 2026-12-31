@@ -20,6 +20,8 @@ use zip::{ZipArchive, ZipWriter};
 
 /// The version of OrcaSlicer in the image
 const VERSION: &str = "2.5.4";
+pub(super) const NOZZLE_MM: f64 = 0.4;
+const SOLID_FIRST_WIDTH_MM: f64 = 0.5;
 /// What the image is made of. It has no file from here, so no folder goes along
 const DOCKERFILE: &str = include_str!("Dockerfile");
 /// What a slicing takes at most, as a check does
@@ -244,10 +246,10 @@ impl Fill {
                 ("sparse_infill_line_width", "0.45"),
                 ("internal_solid_infill_line_width", "0.42"),
                 ("top_surface_line_width", "0.42"),
-                ("initial_layer_line_width", "0.5"),
             ] {
                 own[key] = value.into();
             }
+            own["initial_layer_line_width"] = SOLID_FIRST_WIDTH_MM.to_string().into();
         }
         own
     }
@@ -283,7 +285,7 @@ fn machine(bed: Bed, blocked: &[BlockedArea]) -> Value {
     let [width, depth, height] = [bed.width, bed.depth, bed.height].map(|own| own.in_mm());
     let mut own = json!({
         "type": "machine", "name": "check printer", "from": "User", "instantiation": "true", "version": "2.5.4.0",
-        "printer_technology": "FFF", "printable_height": height.to_string(), "nozzle_diameter": ["0.4"],
+        "printer_technology": "FFF", "printable_height": height.to_string(), "nozzle_diameter": [NOZZLE_MM.to_string()],
         "printable_area": ["0x0", format!("{width}x0"), format!("{width}x{depth}"), format!("0x{depth}")],
         "use_relative_e_distances": "0",
     });
@@ -291,8 +293,11 @@ fn machine(bed: Bed, blocked: &[BlockedArea]) -> Value {
     // encoded without creating diagonal bridges across the bed. Multiple blocked areas are checked
     // directly against the sliced G-code.
     if let [area] = blocked {
-        let [x0, x1] = area.x().map(|v| v.in_mm());
-        let [y0, y1] = area.y().map(|v| v.in_mm());
+        // Orca clips at half the line spacing, which is less than half the bead width.
+        let pad = SOLID_FIRST_WIDTH_MM / 2.;
+        let padded = |[lo, hi]: [f64; 2], edge: f64| [(lo - pad).max(0.), (hi + pad).min(edge)];
+        let [x0, x1] = padded(area.x().map(|v| v.in_mm()), width);
+        let [y0, y1] = padded(area.y().map(|v| v.in_mm()), depth);
         own["bed_exclude_area"] = json!([
             format!("{x0}x{y0}"),
             format!("{x1}x{y0}"),
@@ -592,7 +597,7 @@ mod tests {
         let one = super::machine(bed, &[cutter]);
         assert_eq!(
             one["bed_exclude_area"],
-            serde_json::json!(["0x0", "18x0", "18x28", "0x28"])
+            serde_json::json!(["0x0", "18.25x0", "18.25x28.25", "0x28.25"])
         );
         assert!(
             super::machine(bed, &[cutter, rear])

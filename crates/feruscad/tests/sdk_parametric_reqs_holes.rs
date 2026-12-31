@@ -614,5 +614,9 @@ fn sdk_independent_parts_captures_completely_with_its_authored_reason() {
     assert_eq!(reqs[0].0.check, Check::IndependentParts);
     assert_eq!(reqs[0].0.reason, "spares on one plate");
     let built = model.rebuild().unwrap();
+    assert_eq!(
+        built.model().status(&reqs[0].0.name).unwrap(),
+        &Status::Declared
+    );
     assert!(built.model().open_requirements().next().is_none());
 }

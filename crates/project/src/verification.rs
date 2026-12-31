@@ -275,7 +275,7 @@ pub(crate) fn answers(
         let requirements = BTreeSet::from([name.clone()]);
         let bound = || Evidence::Bound(binding(&requirements));
         let (by, verdict, evidence) = match status {
-            Status::Unchecked => return None,
+            Status::Declared | Status::Unchecked => return None,
             Status::Measured => (Checker::Rebuild, Verdict::Holds, bound()),
             Status::Claimed { by } => (Checker::Outside(by.clone()), Verdict::Holds, bound()),
             Status::Failed { by, reason } => {

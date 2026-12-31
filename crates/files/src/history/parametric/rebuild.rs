@@ -1393,13 +1393,11 @@ impl Rebuilt {
         )
     }
 
-    /// What this rebuild finds out about a requirement. None for one that only somebody outside can
-    /// judge
+    /// What this rebuild measures. Declarations and outside checks have no rebuild verdict.
     fn verdict(&self, row: usize) -> Option<Status> {
         let check = &self.model.own.requirements[row].check;
         let checked = match check {
-            Check::Outside => return None,
-            Check::IndependentParts => Ok(()),
+            Check::Outside | Check::IndependentParts => return None,
             Check::Motion(_)
             | Check::Clearance { .. }
             | Check::RestsOn { .. }

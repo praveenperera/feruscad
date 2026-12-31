@@ -175,6 +175,12 @@ pub enum ModelError {
         /// The requirement
         by: Key,
     },
+    /// An authored declaration has no verdict
+    #[error("{name}: a declaration cannot have a verdict")]
+    Declaration {
+        /// The declaration
+        name: Key,
+    },
     /// Nobody outside can judge a requirement that a rebuild measures
     #[error("{name}: a rebuild measures this requirement, so nobody can answer it from outside")]
     Measured {
@@ -584,7 +590,11 @@ impl ParametricModel {
     /// Checks that all of it fits together. Nobody has looked at its requirements yet
     pub fn new(name: Key, own: ModelParts) -> Result<Self, ModelError> {
         own.check()?;
-        let status = vec![Status::Unchecked; own.requirements.len()];
+        let status = own
+            .requirements
+            .iter()
+            .map(|req| Status::initial(&req.check))
+            .collect();
         Ok(Self {
             name,
             ids: Ids::default().with(&own),
@@ -722,8 +732,7 @@ impl ParametricModel {
         Ok(&self.status[self.requirement(requirement)?])
     }
 
-    /// The requirements that no rebuild found to hold for the model as it is now, also those that
-    /// somebody outside only claims
+    /// Checks still awaiting a successful measurement, including outside claims
     ///
     /// None left does not make a verified design, as a model says nothing about what it leaves out
     pub fn open_requirements(&self) -> impl Iterator<Item = (&PlannedRequirement, &Status)> {
@@ -749,14 +758,17 @@ impl ParametricModel {
             .requirements()
             .map(|(own, status)| (&own.name, status))
             .collect();
-        let after = |name: &Key| {
-            let before = known.get(name).copied();
-            before.map_or(Status::Unchecked, |own| own.clone().after(change))
-        };
+        let after =
+            |name: &Key, check: &Check| match (Status::initial(check), known.get(name).copied()) {
+                (Status::Unchecked, Some(before)) if *before != Status::Declared => {
+                    before.clone().after(change)
+                }
+                (initial, _) => initial,
+            };
         let status = own
             .requirements
             .iter()
-            .map(|own| after(&own.name))
+            .map(|own| after(&own.name, &own.check))
             .collect();
         let ids = self.ids.with(&own);
         let noted = self.noted.iter().filter(|note| ids.has(note.of));
@@ -931,6 +943,11 @@ impl ParametricModel {
         claim: Result<(), String>,
     ) -> Result<Self, ModelError> {
         let row = self.requirement(requirement)?;
+        if self.status[row] == Status::Declared {
+            return Err(ModelError::Declaration {
+                name: requirement.clone(),
+            });
+        }
         if self.own.requirements[row].check != Check::Outside {
             let name = requirement.clone();
             return Err(ModelError::Measured { name });

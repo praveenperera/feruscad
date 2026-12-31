@@ -26,7 +26,7 @@ mod text_inputs;
 pub(crate) mod wave2e;
 
 use bounds::Bounds;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
@@ -426,6 +426,7 @@ struct Node {
     instance: usize,
     span: Span,
     kind: Kind,
+    direction: OnceCell<Option<Box<PlannedDirection>>>,
     /// The switches that decide this value. For a list or a record, those that decide where its
     /// items are, as each item has its own
     chosen_by: provenance::Switches,
@@ -490,6 +491,7 @@ impl Node {
             span,
             is_decided: kind.is_decided(),
             holds_part: Self::holds_part(&kind),
+            direction: OnceCell::new(),
             kind,
             chosen_by: BTreeSet::new(),
         }
@@ -750,6 +752,12 @@ impl Node {
             .ok()
     }
     fn direction(&self) -> Option<PlannedDirection> {
+        self.direction
+            .get_or_init(|| self.capture_direction().map(Box::new))
+            .as_deref()
+            .cloned()
+    }
+    fn capture_direction(&self) -> Option<PlannedDirection> {
         let dir = match &self.kind {
             Kind::Direction(dir) => dir.clone(),
             Kind::Call("reversed", _) => self.arg(0)?.direction()?.reversed(),

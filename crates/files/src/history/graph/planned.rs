@@ -233,7 +233,7 @@ fn checker_text(by: &Checker) -> String {
 
 fn status_note(status: &Status) -> Option<String> {
     match status {
-        Status::Unchecked => None,
+        Status::Declared | Status::Unchecked => None,
         Status::Measured => Some(checker_text(&Checker::Rebuild)),
         Status::Claimed { by } => Some(format!("claimed by {by}, and nobody here checked it")),
         Status::Failed { by, reason } => Some(format!("{}: {reason}", checker_text(by))),

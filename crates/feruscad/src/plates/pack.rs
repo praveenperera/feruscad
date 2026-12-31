@@ -57,7 +57,7 @@ pub(super) struct Parcel {
 impl Parcel {
     /// The turns that have room on an empty bed. Unless it `may_turn`, a part only turns when it must
     fn allowed(&self, empty: &Deck, may_turn: bool) -> Vec<Shape> {
-        let fits = |s: &&Shape| empty.find(slice::from_ref(*s)).is_some();
+        let fits = |s: &&Shape| empty.find(slice::from_ref(*s), false).is_some();
         let most = if may_turn { self.shapes.len() } else { 1 };
         self.shapes
             .iter()
@@ -84,21 +84,31 @@ enum Turns {
 #[derive(Clone, Copy)]
 pub(super) struct Way {
     turns: Turns,
-    may_turn: bool,
+    rotation: Rotation,
 }
 
-const fn way(turns: Turns, may_turn: bool) -> Way {
-    Way { turns, may_turn }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rotation {
+    OnlyIfNeeded,
+    Compact,
+    PreferUnclipped,
+}
+
+const fn way(turns: Turns, rotation: Rotation) -> Way {
+    Way { turns, rotation }
 }
 
 /// Ways that leave more as the design has it come first, and win when another way saves no plate
-pub(super) const WAYS: [Way; 6] = [
-    way(Turns::InOrder, false),
-    way(Turns::InOrder, true),
-    way(Turns::FirstRoom, false),
-    way(Turns::FirstRoom, true),
-    way(Turns::LargestFirst, false),
-    way(Turns::LargestFirst, true),
+pub(super) const WAYS: [Way; 9] = [
+    way(Turns::InOrder, Rotation::OnlyIfNeeded),
+    way(Turns::InOrder, Rotation::PreferUnclipped),
+    way(Turns::InOrder, Rotation::Compact),
+    way(Turns::FirstRoom, Rotation::OnlyIfNeeded),
+    way(Turns::FirstRoom, Rotation::PreferUnclipped),
+    way(Turns::FirstRoom, Rotation::Compact),
+    way(Turns::LargestFirst, Rotation::OnlyIfNeeded),
+    way(Turns::LargestFirst, Rotation::PreferUnclipped),
+    way(Turns::LargestFirst, Rotation::Compact),
 ];
 
 /// A finished layout
@@ -130,6 +140,7 @@ struct Found {
 
 /// The plates while they fill up
 struct Stack {
+    rotation: Rotation,
     empty: Deck,
     decks: Vec<Deck>,
     found: Vec<Option<Found>>,
@@ -153,7 +164,8 @@ impl Stack {
         let new = self.decks.len() + 1;
         let plates = only.map_or(least.min(new)..=new, |plate| plate..=plate);
         for plate in plates {
-            if let Some((shape, low)) = self.deck(plate).find(shapes) {
+            let prefer_unclipped = self.rotation == Rotation::PreferUnclipped;
+            if let Some((shape, low)) = self.deck(plate).find(shapes, prefer_unclipped) {
                 return Some(Chosen { plate, shape, low });
             }
         }
@@ -174,6 +186,7 @@ impl Way {
         let floor = floor.into();
         let middle = floor.room.middle();
         let mut stack = Stack {
+            rotation: self.rotation,
             empty: floor.empty.clone(),
             decks: Vec::new(),
             found: vec![None; parcels.len()],
@@ -225,7 +238,7 @@ impl Way {
         let mut next = 1;
         for i in order {
             let parcel = &parcels[i];
-            let shapes = parcel.allowed(&floor.empty, self.may_turn);
+            let shapes = parcel.allowed(&floor.empty, self.rotation != Rotation::OnlyIfNeeded);
             let only = parcel.home.only();
             let least = match parcel.home {
                 Home::From(plate) => plate.max(next),

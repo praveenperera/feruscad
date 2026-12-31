@@ -308,7 +308,7 @@ mod assembly {
                 | Self::Diameter { limit, .. }
                 | Self::Distance { limit, .. }
                 | Self::Formula { limit } => limit,
-                Self::IndependentParts | Self::Outside => unreachable!(),
+                Self::IndependentParts | Self::Outside => return Vec::new(),
             };
             vec![limit]
         }
@@ -414,6 +414,7 @@ mod assembly {
                 parts: [7, 6],
                 limit: bound,
             }),
+            5 => Check::IndependentParts,
             _ => Check::AssemblyOrder {
                 base: [7],
                 steps: [Insert {
@@ -451,11 +452,12 @@ mod assembly {
             [None; 2]
         };
         let mates = if size || tool || gap { 1 << 8 } else { 0 };
-        let checks = if size || (kind != 0 && tool) || (kind >= 2 && gap && !held) || limit {
-            1 << 9
-        } else {
-            0
-        };
+        let checks =
+            if kind != 5 && (size || (kind != 0 && tool) || (kind >= 2 && gap && !held) || limit) {
+                1 << 9
+            } else {
+                0
+            };
         assert!(
             found.parameters.0 == 7
                 && found.features.0 == steps

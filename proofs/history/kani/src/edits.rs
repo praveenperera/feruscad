@@ -45,6 +45,7 @@ struct ParametricModel {
 }
 
 enum ModelError {
+    Declaration { name: Key },
     Measured { name: Key },
 }
 
@@ -69,16 +70,25 @@ fn invalidate() {
             reason: String::new(),
         },
         4 => Status::Unchecked,
+        5 => Status::Declared,
         _ => Status::Invalidated {
             held_before: kani::any(),
             by: Checker::Rebuild,
             by_change: String::new(),
         },
     };
-    let unchecked = matches!(before, Status::Unchecked);
-    let after = verdict(Known(&before), 0, "");
+    let unchecked = matches!(before, Status::Unchecked | Status::Declared);
+    let after = verdict(Known(&before), 0, &Check::Formula, "");
+    let declaration = verdict(Known(&before), kani::any(), &Check::IndependentParts, "");
     assert!(
-        matches!(verdict(Known(&before), 1, ""), Status::Unchecked)
+        matches!(declaration, Status::Declared)
+            && !declaration.is_open()
+            && declaration.answered_by().is_none()
+            && matches!(declaration.after(""), Status::Declared)
+            && matches!(
+                verdict(Known(&before), 1, &Check::Formula, ""),
+                Status::Unchecked
+            )
             && after.is_open()
             && matches!(after, Status::Unchecked) == unchecked
             && (unchecked || matches!(after, Status::Invalidated { .. })),
@@ -102,16 +112,19 @@ fn external() {
         _ => Check::Outside,
     };
     let outside = check == Check::Outside;
+    let declared = check == Check::IndependentParts;
+    let status = Status::initial(&check);
     let model = ParametricModel {
         own: ModelParts {
             requirements: [Requirement { check }],
         },
-        status: [Status::Unchecked],
+        status: [status],
     };
     let holds = kani::any();
     let claim = if holds { Ok(()) } else { Err(String::new()) };
     let right = match model.with_claim(&1, "", claim) {
-        Err(ModelError::Measured { name }) => !outside && name == 1,
+        Err(ModelError::Declaration { name }) => declared && name == 1,
+        Err(ModelError::Measured { name }) => !outside && !declared && name == 1,
         Ok(next) => {
             outside
                 && matches!(

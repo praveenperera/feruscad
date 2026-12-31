@@ -161,8 +161,8 @@ pub fn read_objects(gcode: &str) -> Result<BTreeMap<usize, Printed>, String> {
     Ok(printed.collect())
 }
 
-/// Margin inside a blocked rectangle before an extruded centerline counts as entering it
-const BLOCKED_SLACK: f64 = 0.05;
+/// Orca writes XY coordinates to the nearest micron.
+const BLOCKED_SLACK: f64 = 0.001;
 
 /// First extruded segment (including brims and supports) that enters any blocked bed area
 pub fn first_blocked_hit(
@@ -178,10 +178,15 @@ pub fn first_blocked_hit(
         .collect();
     let [mut x, mut y, mut e] = [0.0, 0.0, 0.0];
     let mut feature = "";
+    let mut width = super::orca::NOZZLE_MM;
     for line in gcode.lines() {
         if let Some(comment) = line.strip_prefix(';') {
             if let Some(value) = comment.strip_prefix("TYPE:") {
                 feature = value;
+            } else if let Some(value) = comment.strip_prefix("WIDTH:") {
+                width = plain_number(value)
+                    .filter(|w| *w > 0.)
+                    .ok_or_else(|| unreadable(line))?;
             }
             continue;
         }
@@ -214,7 +219,7 @@ pub fn first_blocked_hit(
         }
         if to_e > e && (to_x != x || to_y != y) {
             for (index, &rect) in boxes.iter().enumerate() {
-                if segment_enters([x, y], [to_x, to_y], rect) {
+                if segment_enters([x, y], [to_x, to_y], rect, width) {
                     return Ok(Some((feature.to_owned(), index)));
                 }
             }
@@ -224,12 +229,10 @@ pub fn first_blocked_hit(
     Ok(None)
 }
 
-fn segment_enters(from: [f64; 2], to: [f64; 2], [rx, ry]: [[f64; 2]; 2]) -> bool {
-    let low = [rx[0] + BLOCKED_SLACK, ry[0] + BLOCKED_SLACK];
-    let high = [rx[1] - BLOCKED_SLACK, ry[1] - BLOCKED_SLACK];
-    if low[0] >= high[0] || low[1] >= high[1] {
-        return false;
-    }
+fn segment_enters(from: [f64; 2], to: [f64; 2], [rx, ry]: [[f64; 2]; 2], width: f64) -> bool {
+    let pad = (width / 2. - BLOCKED_SLACK).max(0.);
+    let low = [rx[0] - pad, ry[0] - pad];
+    let high = [rx[1] + pad, ry[1] + pad];
     let mut t0 = 0.0_f64;
     let mut t1 = 1.0_f64;
     for axis in 0..2 {
@@ -360,6 +363,21 @@ G1 X1 Y0 E0.1
                 .unwrap_err()
                 .contains("without a height")
         );
+    }
+
+    #[test]
+    fn brim_clearance_includes_half_the_current_line_width() {
+        use feruscad::{BlockedArea, mm};
+        let cutter = BlockedArea::new([mm(0.), mm(18.)], [mm(0.), mm(28.)]).unwrap();
+        let check = |x, width| {
+            let code = format!(";TYPE:Brim\n;WIDTH:{width}\nG0 X{x} Y5\nG1 Y20 E1\n");
+            super::first_blocked_hit(&code, &[cutter])
+        };
+        let hit = Some(("Brim".to_owned(), 0));
+        assert_eq!(check(18.10, 0.4).unwrap(), hit);
+        assert_eq!(check(18.25, 0.4).unwrap(), None);
+        assert_eq!(check(18.204, 0.45).unwrap(), hit);
+        assert!(check(18.10, 0.).is_err());
     }
 
     #[test]

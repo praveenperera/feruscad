@@ -402,6 +402,8 @@ impl Checker {
 /// [`Invalidated`](Self::Invalidated)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
+    /// Authored intent with no question to answer
+    Declared,
     /// Nobody looked yet
     Unchecked,
     /// The last rebuild measured it, and it holds
@@ -430,9 +432,16 @@ pub enum Status {
 }
 
 impl Status {
-    /// Whether nobody measured that it holds for the model as it is now. A claim leaves it open
+    pub(super) fn initial(check: &Check) -> Self {
+        match check {
+            Check::IndependentParts => Self::Declared,
+            _ => Self::Unchecked,
+        }
+    }
+
+    /// Whether a check still needs a successful measurement. Declarations require no check.
     pub fn is_open(&self) -> bool {
-        !matches!(self, Self::Measured)
+        !matches!(self, Self::Declared | Self::Measured)
     }
 
     /// Who answered it for the model as it is now
@@ -441,7 +450,7 @@ impl Status {
             Self::Measured => Some(Checker::Rebuild),
             Self::Claimed { by } => Some(Checker::Outside(by.clone())),
             Self::Failed { by, .. } => Some(by.clone()),
-            Self::Unchecked | Self::Invalidated { .. } => None,
+            Self::Declared | Self::Unchecked | Self::Invalidated { .. } => None,
         }
     }
 
@@ -450,7 +459,7 @@ impl Status {
             Self::Measured => (true, Checker::Rebuild),
             Self::Claimed { by } => (true, Checker::Outside(by)),
             Self::Failed { by, .. } => (false, by),
-            Self::Unchecked | Self::Invalidated { .. } => return self,
+            Self::Declared | Self::Unchecked | Self::Invalidated { .. } => return self,
         };
         Self::Invalidated {
             held_before,
@@ -462,6 +471,7 @@ impl Status {
     /// Its name in a feature graph
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::Declared => "declared",
             Self::Unchecked => "unchecked",
             Self::Measured => "measured",
             Self::Claimed { .. } => "claimed",

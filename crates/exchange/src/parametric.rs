@@ -279,6 +279,13 @@ pub(crate) fn local_intent(
         }
     }
     for (requirement, status) in model.requirements() {
+        if *status == Status::Declared {
+            items.push(
+                omitted(&requirement.name, "assembly", "independent_parts")
+                    .detail(requirement.reason.clone()),
+            );
+            continue;
+        }
         let reason = match status {
             Status::Failed { .. } => "source_requirement_failed",
             Status::Measured => "recheck_after_export",

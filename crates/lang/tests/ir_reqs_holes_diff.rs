@@ -472,7 +472,78 @@ fn independent_parts_captures_completely_with_its_authored_reason() {
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].0.reason, "spares on one plate");
     let built = model.rebuild().unwrap();
+    assert_eq!(
+        built.model().status(&reqs[0].0.name).unwrap(),
+        &Status::Declared
+    );
     assert!(built.model().open_requirements().next().is_none());
+}
+
+#[test]
+fn shared_turn_axes_are_captured_once_even_when_the_term_budget_runs_out() {
+    use std::fmt::Write as _;
+    use std::time::{Duration, Instant};
+
+    for angle in ["9deg", "lean"] {
+        let input = if angle == "lean" {
+            "/// Tilt angle\ninput lean: Angle = 9deg in 0deg..=30deg"
+        } else {
+            ""
+        };
+        let mut turns = String::from("let d0 = Y\n");
+        for i in 0..35 {
+            writeln!(
+                turns,
+                "    let d{} = d{i}.turned({angle}, around: d{i})?",
+                i + 1
+            )
+            .unwrap();
+        }
+        let text = format!(
+            r#"//! Shared rotation axes
+{input}
+fn build() -> Result<Design> {{
+    let a = part("a", box(width: 10mm, depth: 10mm, height: 4mm, center: (0mm, 0mm, 2mm))?)?
+    let b = part("b", box(width: 10mm, depth: 10mm, height: 4mm, center: (20mm, 0mm, 2mm))?)?
+    {turns}
+    design(parts: [a, b], requirements: [assembly_order(base: [a], steps: [insert_step(b, d35, 15mm)?])?])
+}}"#
+        );
+        let start = Instant::now();
+        let result = lower(&Source::new("shared.fcad", text), key("model"))
+            .unwrap()
+            .into_complete();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{angle} took {:?}",
+            start.elapsed()
+        );
+        if angle == "lean" {
+            assert!(
+                result
+                    .unwrap_err()
+                    .omissions()
+                    .iter()
+                    .any(|n| n.what == IntentKind::Requirements)
+            );
+        } else {
+            let model = result.unwrap();
+            assert!(
+                model
+                    .requirements()
+                    .any(|(req, _)| matches!(req.check, Check::AssemblyOrder { .. }))
+            );
+            assert!(
+                model
+                    .rebuild()
+                    .unwrap()
+                    .model()
+                    .open_requirements()
+                    .next()
+                    .is_none()
+            );
+        }
+    }
 }
 
 #[test]

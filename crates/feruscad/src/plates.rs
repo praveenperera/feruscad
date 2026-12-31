@@ -135,7 +135,7 @@ impl Plates {
         let found = [free.collect::<Vec<_>>(), old.collect()]
             .iter()
             .filter_map(|parcels| pack_with(parcels, &floor, is_listed))
-            .min_by_key(|p| p.plates);
+            .min_by_key(|p| (p.plates, p.shortened));
         let Some(mut packed) = found else {
             let reason = "no layout has room for all parts and keeps the place of each one in the list of the files, with the plates and spots that the design chooses";
             let fault = Fault::new(FaultCode::OrderChanged, "design", reason);

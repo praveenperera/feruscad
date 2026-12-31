@@ -159,6 +159,13 @@ fn edit(plan: &Rebuilt, input: &Key, value: Quantity) -> Rebuilt {
     let updated = before.with_parameter(input, Formula::fixed(value)).unwrap();
     assert_eq!(updated.requirements().len(), before.requirements().len());
     for (requirement, status) in before.requirements() {
+        if *status == Status::Declared {
+            assert_eq!(
+                updated.status(&requirement.name).unwrap(),
+                &Status::Declared
+            );
+            continue;
+        }
         let held = matches!(status, Status::Measured);
         assert!(
             matches!(updated.status(&requirement.name).unwrap(),
@@ -170,7 +177,10 @@ fn edit(plan: &Rebuilt, input: &Key, value: Quantity) -> Rebuilt {
     assert_eq!(after.model().parameters().value(input).unwrap(), value);
     for (_, status) in after.model().requirements() {
         assert!(
-            matches!(status, Status::Measured | Status::Failed { .. }),
+            matches!(
+                status,
+                Status::Declared | Status::Measured | Status::Failed { .. }
+            ),
             "{input}: {status:?}"
         );
     }

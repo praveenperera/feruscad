@@ -143,7 +143,10 @@ impl ParametricModel {
             .requirements()
             .map(|(req, status)| (&req.name, (req, status)))
             .collect();
-        for (row, (req, _)) in self.requirements().enumerate() {
+        for (row, (req, current)) in self.requirements().enumerate() {
+            if *current == Status::Declared {
+                continue;
+            }
             if let Some(&(before, status)) = prior_checks.get(&req.name)
                 && before == req
                 && matches!(

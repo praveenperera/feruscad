@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    Checker, Key, ParametricModel, RebuildError, RebuildReport, Rebuilt,
+    Checker, Key, ParametricModel, RebuildError, RebuildReport, Rebuilt, Status,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -40,6 +40,9 @@ pub enum ProjectError {
     /// A verdict about a requirement that the model does not have
     #[error("the model has no requirement {0}")]
     UnknownRequirement(Key),
+    /// An assembly declaration has no verdict
+    #[error("{0} is a declaration and cannot have a verdict")]
+    Declaration(Key),
     /// A verdict about a file that the project does not have
     #[error("the project has no finished file {0}")]
     UnknownArtifact(FileName),
@@ -526,8 +529,10 @@ impl Project {
             return Err(ProjectError::NoRequirement);
         }
         for name in &own.requirements {
-            if self.model().requirement_id(name).is_none() {
-                return Err(ProjectError::UnknownRequirement(name.clone()));
+            match self.model().status(name) {
+                Err(_) => return Err(ProjectError::UnknownRequirement(name.clone())),
+                Ok(Status::Declared) => return Err(ProjectError::Declaration(name.clone())),
+                Ok(_) => {}
             }
         }
         for name in &own.artifacts {

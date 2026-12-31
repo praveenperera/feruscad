@@ -318,31 +318,47 @@ fn independent_parts_needs_a_reason_and_rebuilds_after_an_edit() {
         Err(ModelError::EmptyIndependentReason { by }) if by == name
     ));
     parts.requirements[0].reason = "two spare discs".into();
+    let mut conflicting = parts.clone();
+    conflicting.requirements.push(requirement(
+        "order",
+        Check::AssemblyOrder {
+            base: vec![key("first")],
+            steps: vec![PlannedInsertStep {
+                part: key("second"),
+                approach: PlannedDirection::Cardinal(CardinalAxis::NegZ),
+                distance: Formula::mm(5.),
+            }],
+        },
+    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            ParametricModel::new(key("discs"), conflicting.clone()),
+            Err(ModelError::ConflictingAssembly { .. })
+        ));
+        conflicting.requirements.reverse();
+    }
     let built = ParametricModel::new(key("discs"), parts)
         .unwrap()
         .rebuild()
         .unwrap();
-    assert_eq!(built.model().status(&name).unwrap(), &Status::Measured);
+    assert_eq!(built.model().status(&name).unwrap(), &Status::Declared);
     assert!(matches!(
         built.model().with_claim(&name, "tester", Ok(())),
-        Err(ModelError::Measured { name: rejected }) if rejected == name
+        Err(ModelError::Declaration { name: rejected }) if rejected == name
     ));
     let edited = built
         .model()
         .with_parameter(&key("r"), Formula::mm(6.))
         .unwrap();
-    assert!(matches!(
-        edited.status(&name).unwrap(),
-        Status::Invalidated {
-            held_before: true,
-            ..
-        }
-    ));
-    let rebuilt = edited.rebuild().unwrap();
+    assert_eq!(edited.status(&name).unwrap(), &Status::Declared);
+    let (rebuilt, report) = edited.rebuild_from(&built).unwrap();
+    assert!(report.reused_requirements.is_empty());
+    assert!(report.rechecked_requirements.is_empty());
     let (req, status) = rebuilt.model().requirements().next().unwrap();
     assert_eq!(req.check, Check::IndependentParts);
     assert_eq!(req.reason, "two spare discs");
-    assert_eq!(status, &Status::Measured);
+    assert_eq!(status, &Status::Declared);
+    assert_eq!(status.answered_by(), None);
 }
 
 #[test]

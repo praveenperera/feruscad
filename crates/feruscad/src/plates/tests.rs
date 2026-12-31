@@ -898,8 +898,7 @@ fn random_parts_never_reach_into_a_blocked_area() {
     }
 }
 
-#[test]
-fn layout_turns_a_part_to_keep_its_brim_out_of_a_blocked_area() {
+fn bed_with_strip_and_bar() -> (Printer, Part) {
     let strip = BlockedArea::new([mm(85.0), mm(100.0)], [mm(0.0), mm(100.0)]).unwrap();
     let printer = Printer::unmeasured()
         .with_bed(crate::Bed {
@@ -913,6 +912,28 @@ fn layout_turns_a_part_to_keep_its_brim_out_of_a_blocked_area() {
     let wide = part("bar", 84.0, 30.0)
         .with_brim(Brim::Width(mm(5.0)))
         .unwrap();
+    (printer, wide)
+}
+
+#[test]
+fn layout_keeps_both_parts_on_their_plate_even_when_the_bar_loses_some_brim() {
+    let (printer, bar) = bed_with_strip_and_bar();
+    let parts = pieces(vec![
+        bar.with_plate(1).unwrap(),
+        part("block", 47., 65.).with_plate(1).unwrap(),
+    ]);
+    let plates = Plates::of(&parts, printer.area(), &Order::default()).unwrap();
+    let [plate] = plates.0.as_slice() else {
+        panic!("expected a single plate")
+    };
+    assert_eq!(plate.len(), 2);
+    assert_eq!(plate[0].spot.turn, super::Turn::None);
+    assert_eq!(plate[1].spot.turn, super::Turn::Quarter);
+}
+
+#[test]
+fn layout_turns_a_part_to_keep_its_brim_out_of_a_blocked_area() {
+    let (printer, wide) = bed_with_strip_and_bar();
     let design = Design::new(&printer, vec![wide], vec![], vec![]).unwrap();
     let report = design.verify(&crate::Exceptions::none()).unwrap();
     let bed = report

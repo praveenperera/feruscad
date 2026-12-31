@@ -1,6 +1,7 @@
 # Edits of a parametric design
 
 A change takes away every verdict about the earlier design. Only an outside check accepts a claim, and that claim leaves it open.
+An `independent_parts` declaration keeps its reason and `Declared` status across edits. It has no checker or verdict.
 A separate question is which sizes and steps the change can affect. The model follows dependencies to answer that
 question. It does not use the answer to decide which verdicts to keep.
 
@@ -22,7 +23,7 @@ opaque definitions and gaps. It permits only propositional extensionality, class
 
 | Rule | What follows | Assumptions |
 | --- | --- | --- |
-| Edit and answer | Every previous verdict becomes invalid. No sequence of edits and claims after that can give a measurement. Only an outside check accepts a claim | Match requirements by name. A new or unchecked requirement is unchecked. A rebuild starts a new run |
+| Edit and answer | Every previous verdict becomes invalid. Edits and claims cannot give a measurement. Only an outside check accepts a claim. An independent-parts declaration stays declared | Match requirements by name. A new check starts unchecked. A rebuild starts a new run |
 | Publication of values | There is a rank that decreases at each reference. No published value can depend on itself, even through other values | A successful solve publishes each name once, after its dependencies. The theorem uses this order as a certificate |
 | Dependencies | A stable scan contains all paths from any marked name. One ordered scan reaches the end of every chain in scan order | Start with the changed name. A pass only adds names, so equal finite set sizes mean stability. Include formula and face references, each step’s dependence on its stock and each whole-part check’s dependence on all steps. Use distinct names for each part, body and feature path. Earlier features precede their users, then mates, displaced occurrences and requirements on placed parts |
 | Transfers | A report keeps the origin. The list contains every new report and each previous note whose ID is still present | The caller gives the true origin and supplies a report for each loss |
@@ -39,7 +40,7 @@ the Lean model and Rust agree.
 
 | Decision | Code and inputs |
 | --- | --- |
-| Invalidation and claims | The lookup in `changed`, `Status::after`, `is_open` and `with_claim`. One known requirement or a fresh name, every status kind, all nine check kinds, both answers. Empty reasons and names for checkers |
+| Invalidation and claims | The lookup in `changed`, `Status::initial`, `after`, `is_open`, `answered_by` and `with_claim`. One known requirement or a fresh name, every status kind, all ten check kinds, both answers. A declaration has no dependencies or checker. Empty reasons and names for checkers |
 | Cycles and closure | `solve` on a two-name chain with or without a back edge. Evaluation of an available term succeeds. `driven_by` on all eight subsets of three forward edges, with rows in reverse order |
 | Downstream effects | `affected_by` on a chain of three parameters, one body with stock and a later step, two occurrences and one mate. Stock, step, mate and check inputs vary independently. `driven` accumulates step inputs. `geometry` and `placed` select a face, a whole part or the pair for clearance, support, insertion or motion. `displaced_by` follows the mate with one endpoint held and the other optionally free. Small tables and bit sets replace trees. No nested tools, recipe bodies or placement formulas |
 | Origin and loss | `StepOrigin` conversion and `FirstFeature::origin` for inferred pads, imported solids, authored shapes and mechanical solids. `Told::say` with a present ID, either origin, all five loss outcomes and any byte for the ID and kind. Check the record and `Outcome::is_loss` |
@@ -52,8 +53,8 @@ the Lean model and Rust agree.
 
 - The public edits change or rename a parameter, select a label of a choice, replace a text, a font or a drawing, add or remove a later
   feature, or add a named output. Another label can also bring in another definition of a part. There are no separate edits for sketches,
-  occurrences, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict. The only
-  closed status is `Measured`. An outside answer can give `Claimed` or `Failed` for an outside check.
+  occurrences, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict.
+  Only `Measured` closes a check. A declaration needs no check. An outside answer can give `Claimed` or `Failed` for an outside check.
 - The dependency model assumes the input edges. It does not prove that every geometry reference was
   collected, that the assembly solver moves exactly the reported occurrences, or that recursion fits the stack.
   Rust scans each body separately, including nested tool inputs. It follows changed mates through free
@@ -81,7 +82,8 @@ the Lean model and Rust agree.
 with an independent path search and replay the limits on notes and rounding above. A pair of discs
 exercises every check before and after an edit. `Check::Measured` represents a fit by three extent
 limits and volume bounds by `Measurement::Volume` with `AtMost` or `AtLeast`. The other checks are
-`Formula`, `Diameter`, `Distance`, `Clearance`, `RestsOn`, `AssemblyOrder`, `IndependentParts` and `Outside`.
+`Formula`, `Diameter`, `Distance`, `Clearance`, `RestsOn`, `AssemblyOrder` and `Outside`.
+The `IndependentParts` test checks the required reason, exclusion of an assembly order, refusal of claims and preservation through an incremental rebuild.
 
 A pattern of ellipses uses `Parameters::with_integer` on a derived count. A two-body part reuses a
 feature name to test body-specific IDs and dependencies through a sphere, a resize and an edge filter.

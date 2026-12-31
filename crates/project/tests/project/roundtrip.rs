@@ -794,14 +794,16 @@ fn save_project_handles_existing_temp_file() {
 #[test]
 fn independent_parts_roundtrips_with_reason_and_status() {
     let mut parts = crate::bracket::parts();
+    let name = key("design_independent_parts");
     parts.requirements.push(PlannedRequirement {
-        name: key("design_independent_parts"),
+        name: name.clone(),
         purpose: Purpose::Functional,
         reason: "spares on one plate".into(),
         check: Check::IndependentParts,
     });
     let model = ParametricModel::new(key("bracket"), parts).unwrap();
     let rebuilt = model.rebuild().unwrap();
+    assert_eq!(rebuilt.model().status(&name).unwrap(), &Status::Declared);
     let project = Project::new(ProjectParts {
         sources: sources(SOURCE),
         model: rebuilt.model().clone(),
@@ -809,32 +811,35 @@ fn independent_parts_roundtrips_with_reason_and_status() {
         metadata: BTreeMap::new(),
     })
     .unwrap();
+    let mut draft = bench();
+    draft.requirements.insert(name.clone());
+    assert!(
+        matches!(project.clone().with_verdict(draft), Err(ProjectError::Declaration(key)) if key == name)
+    );
     let saved = save_project_bytes(&project).unwrap();
+    let files = unzipped(&saved.bytes);
+    let records = std::str::from_utf8(&files["verifications.json"]).unwrap();
+    assert!(!records.contains(name.as_str()), "{records}");
     let reopened = open_project_bytes(&saved.bytes).unwrap();
-    let (req, _) = reopened
+    let (req, status) = reopened
         .project
         .model()
         .requirements()
-        .find(|(r, _)| r.name == key("design_independent_parts"))
+        .find(|(r, _)| r.name == name)
         .expect("independent_parts requirement preserved");
     assert_eq!(req.check, Check::IndependentParts);
     assert_eq!(req.reason, "spares on one plate");
-    let (verification, standing) = reopened
-        .project
-        .verifications()
-        .find(|(own, _)| {
-            own.requirements()
-                .contains(&key("design_independent_parts"))
-        })
-        .expect("verification record preserved");
-    assert_eq!(*verification.verdict(), Verdict::Holds);
-    assert_eq!(standing, Standing::Current);
-    let rebuilt_again = reopened.project.model().rebuild().unwrap();
-    assert_eq!(
-        rebuilt_again
-            .model()
-            .status(&key("design_independent_parts"))
-            .unwrap(),
-        &Status::Measured
+    assert_eq!(status, &Status::Declared);
+    let rechecked = reopened.project.rechecked().unwrap();
+    assert_eq!(rechecked.model().status(&name).unwrap(), &Status::Declared);
+    assert!(
+        rechecked
+            .verifications()
+            .any(|(_, standing)| standing == Standing::Current)
+    );
+    assert!(
+        rechecked
+            .verifications()
+            .all(|(own, _)| !own.requirements().contains(&name))
     );
 }

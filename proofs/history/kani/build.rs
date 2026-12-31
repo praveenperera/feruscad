@@ -49,15 +49,11 @@ fn main() {
         "pub fn with_claim(",
         "    /// The model with a note",
     );
-    let after = between(
-        &model,
-        "let after = |name: &Key|",
-        "        let status = own",
-    );
+    let after = between(&model, "let after =", "        let status = own");
     save(
         "edits.rs",
         format!(
-            "{status}\nimpl ParametricModel {{ {claim} }}\nfn verdict(known: Known, name: Key, change: &str) -> Status {{ {after} after(&name) }}"
+            "{status}\nimpl ParametricModel {{ {claim} }}\nfn verdict(known: Known, name: Key, check: &Check, change: &str) -> Status {{ {after} after(&name, check) }}"
         ),
     );
 
