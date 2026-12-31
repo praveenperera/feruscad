@@ -13,7 +13,11 @@ use crate::core::home;
 const MODELED: &[(&str, &str, &str)] = &[
     ("Asked", "feruscad/src/design.rs", "pub fn new("),
     ("Asked", "feruscad/src/require.rs", "pub(crate) fn bind("),
-    ("Asked", "feruscad/src/verify.rs", "pub fn verify("),
+    (
+        "Asked",
+        "feruscad/src/verify.rs",
+        "pub fn verify(self, exceptions: &Exceptions) -> std::result::Result<Verified, Box<Refused>> {\n        let Self {",
+    ),
     (
         "Asked",
         "feruscad/src/verify.rs",
