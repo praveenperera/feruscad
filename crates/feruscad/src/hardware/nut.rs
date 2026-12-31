@@ -2,7 +2,7 @@
 
 use feruscad_units::Length;
 
-use super::fastener::{corners, hexagon, lathe};
+use super::fastener::{hexagon, lathe};
 use super::size::{MetricSize, not_below_zero};
 use crate::digest::{Digested, Digester};
 use crate::fault::Result;
@@ -52,11 +52,6 @@ impl HexNut {
     /// The least size across the corners
     pub fn across_corners(self) -> Length {
         self.row()[1]
-    }
-
-    /// Across sharp corners, which no nut goes beyond
-    pub(super) fn sharp_corners(self) -> Length {
-        corners(self.across_flats())
     }
 
     /// The greatest height

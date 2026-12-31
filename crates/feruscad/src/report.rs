@@ -3,6 +3,7 @@
 mod coverage;
 mod value;
 pub use coverage::ProcedureCoverage;
+pub use feruscad_files::parametric::HardwareAsk;
 
 pub use value::ReportValue;
 
@@ -367,38 +368,6 @@ pub enum PlayLimit {
     AtLeast,
     /// Comes free without anything stopping it
     Free,
-}
-
-/// What an answer about a screw looks at
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum HardwareAsk {
-    /// Whether the head rests on its face, has room, and lies flush in its recess
-    Head,
-    /// Whether the screw goes freely through the parts that it clamps
-    Hole,
-    /// How much of the thread holds
-    Thread,
-    /// The room between the tip and the end of the hole
-    Tip,
-    /// The material around the screw
-    Wall,
-    /// The material under the head and below the hole
-    Floor,
-}
-
-impl HardwareAsk {
-    /// The name in reports
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Head => "head",
-            Self::Hole => "hole",
-            Self::Thread => "thread",
-            Self::Tip => "tip",
-            Self::Wall => "wall",
-            Self::Floor => "floor",
-        }
-    }
 }
 
 /// Which of several questions of one subject about the same parts an answer is to

@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use feruscad_files::parametric::{HeadDrive, ScrewKind, ScrewSize};
 use feruscad_units::{Angle, Length};
 
 use super::size::{HoleFit, MetricSize, checked, not_below_zero};
@@ -37,6 +38,17 @@ impl FastenerKind {
             Self::ButtonHead => "ISO 7380-1",
             Self::Countersunk => "ISO 10642",
             Self::HexBolt => "ISO 4014",
+        }
+    }
+}
+
+impl From<FastenerKind> for ScrewKind {
+    fn from(kind: FastenerKind) -> Self {
+        match kind {
+            FastenerKind::SocketHeadCap => Self::SocketHeadCap,
+            FastenerKind::ButtonHead => Self::ButtonHead,
+            FastenerKind::Countersunk => Self::Countersunk,
+            FastenerKind::HexBolt => Self::HexBolt,
         }
     }
 }
@@ -262,53 +274,17 @@ impl Fastener {
 
     /// The sizes of its head, from the table of its standard
     pub fn head(self) -> Head {
-        use MetricSize::{M2, M2_5, M3, M4, M5, M6, M8, M10};
-        // diameter, height, across flats, and the socket depth or the corners of a bolt
-        let [diameter, height, across_flats, last] = match (self.kind, self.size) {
-            (FastenerKind::SocketHeadCap, M2) => [3.8, 2.0, 1.5, 1.0],
-            (FastenerKind::SocketHeadCap, M2_5) => [4.5, 2.5, 2.0, 1.1],
-            (FastenerKind::SocketHeadCap, M3) => [5.5, 3.0, 2.5, 1.3],
-            (FastenerKind::SocketHeadCap, M4) => [7.0, 4.0, 3.0, 2.0],
-            (FastenerKind::SocketHeadCap, M5) => [8.5, 5.0, 4.0, 2.5],
-            (FastenerKind::SocketHeadCap, M6) => [10.0, 6.0, 5.0, 3.0],
-            (FastenerKind::SocketHeadCap, M8) => [13.0, 8.0, 6.0, 4.0],
-            (FastenerKind::SocketHeadCap, M10) => [16.0, 10.0, 8.0, 5.0],
-            // no screw of this kind is smaller than M3, which `new` refuses
-            (FastenerKind::ButtonHead, M2 | M2_5 | M3) => [5.7, 1.65, 2.0, 1.04],
-            (FastenerKind::ButtonHead, M4) => [7.6, 2.2, 2.5, 1.3],
-            (FastenerKind::ButtonHead, M5) => [9.5, 2.75, 3.0, 1.56],
-            (FastenerKind::ButtonHead, M6) => [10.5, 3.3, 4.0, 2.08],
-            (FastenerKind::ButtonHead, M8) => [14.0, 4.4, 5.0, 2.6],
-            (FastenerKind::ButtonHead, M10) => [17.5, 5.5, 6.0, 3.12],
-            (FastenerKind::Countersunk, M2) => [4.7, 1.35, 1.3, 0.75],
-            (FastenerKind::Countersunk, M2_5) => [5.88, 1.69, 1.5, 1.0],
-            (FastenerKind::Countersunk, M3) => [6.72, 1.86, 2.0, 1.1],
-            (FastenerKind::Countersunk, M4) => [8.96, 2.48, 2.5, 1.4],
-            (FastenerKind::Countersunk, M5) => [11.2, 3.1, 3.0, 1.75],
-            (FastenerKind::Countersunk, M6) => [13.44, 3.72, 4.0, 2.2],
-            (FastenerKind::Countersunk, M8) => [17.92, 4.96, 5.0, 2.9],
-            (FastenerKind::Countersunk, M10) => [22.4, 6.2, 6.0, 3.5],
-            (FastenerKind::HexBolt, M2) => [0.0, 1.525, 4.0, 4.32],
-            (FastenerKind::HexBolt, M2_5) => [0.0, 1.825, 5.0, 5.45],
-            (FastenerKind::HexBolt, M3) => [0.0, 2.125, 5.5, 6.01],
-            (FastenerKind::HexBolt, M4) => [0.0, 2.925, 7.0, 7.66],
-            (FastenerKind::HexBolt, M5) => [0.0, 3.65, 8.0, 8.79],
-            (FastenerKind::HexBolt, M6) => [0.0, 4.15, 10.0, 11.05],
-            (FastenerKind::HexBolt, M8) => [0.0, 5.45, 13.0, 14.38],
-            (FastenerKind::HexBolt, M10) => [0.0, 6.58, 16.0, 17.77],
-        }
-        .map(Length::mm);
-        let is_bolt = self.kind == FastenerKind::HexBolt;
+        let own = ScrewKind::from(self.kind).head(self.size.into());
+        let (across_corners, socket_depth) = match own.drive {
+            HeadDrive::Hexagon { corners } => (Some(corners), None),
+            HeadDrive::Socket { depth } => (None, Some(depth)),
+        };
         Head {
-            diameter: if is_bolt {
-                corners(across_flats)
-            } else {
-                diameter
-            },
-            height,
-            across_flats,
-            across_corners: is_bolt.then_some(last),
-            socket_depth: (!is_bolt).then_some(last),
+            diameter: Length::mm(own.diameter),
+            height: Length::mm(own.height),
+            across_flats: Length::mm(own.flats),
+            across_corners: across_corners.map(Length::mm),
+            socket_depth: socket_depth.map(Length::mm),
         }
     }
 
@@ -336,17 +312,7 @@ impl Fastener {
                 Err(Fault::new(FaultCode::BadOptions, self.to_string(), reason)
                     .hint("use a hex key, or give the diameter of the tool"))
             }
-            // the end with the square drive is the wider one for small heads
-            DriveTool::Socket => Ok(Length::mm(match self.size {
-                MetricSize::M2
-                | MetricSize::M2_5
-                | MetricSize::M3
-                | MetricSize::M4
-                | MetricSize::M5 => 12.5,
-                MetricSize::M6 => 14.7,
-                MetricSize::M8 => 18.5,
-                MetricSize::M10 => 22.0,
-            })),
+            DriveTool::Socket => Ok(Length::mm(ScrewSize::from(self.size).socket())),
         }
     }
 

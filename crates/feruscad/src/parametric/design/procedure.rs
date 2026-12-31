@@ -1,10 +1,10 @@
 //! Preserve the installation, editable handle and service order as one check.
 use super::{AssemblyOrder, Check, Draft, Formula, PartFit, PlacedCheck, direction, lower};
-use crate::{DriveTool, FastenerInstall, FastenerKind, Medium, MetricSize, Part};
+use crate::{DriveTool, FastenerInstall, Medium, Part};
 use feruscad_files::parametric::{
-    AssemblyCheck, DriverInstall, Engagement, Insertion, PlannedDriver, PlannedHandle,
-    PlannedInsertStep, PlannedProcedure, PlannedScrew, ProcedureStep, ScrewHold, ScrewKind,
-    ScrewRules, ScrewSize, ScrewThread, ScrewTool,
+    AssemblyCheck, DriverInstall, Engagement, Insertion, Key, Parameters, PlannedDriver,
+    PlannedHandle, PlannedInsertStep, PlannedProcedure, PlannedScrew, ProcedureStep, ScrewHold,
+    ScrewRules, ScrewThread, ScrewTool, SizedScrew,
 };
 
 impl Draft {
@@ -113,38 +113,33 @@ impl Draft {
     }
 
     fn install(&self, install: &FastenerInstall) -> Result<DriverInstall, &'static str> {
-        let screw = install.fastener();
-        let (at, into, medium, rules) = install.specification();
-        let kind = match screw.kind() {
-            FastenerKind::SocketHeadCap => ScrewKind::SocketHeadCap,
-            FastenerKind::ButtonHead => ScrewKind::ButtonHead,
-            FastenerKind::Countersunk => ScrewKind::Countersunk,
-            FastenerKind::HexBolt => ScrewKind::HexBolt,
-        };
-        let size = match screw.size() {
-            MetricSize::M2 => ScrewSize::M2,
-            MetricSize::M2_5 => ScrewSize::M2_5,
-            MetricSize::M3 => ScrewSize::M3,
-            MetricSize::M4 => ScrewSize::M4,
-            MetricSize::M5 => ScrewSize::M5,
-            MetricSize::M6 => ScrewSize::M6,
-            MetricSize::M8 => ScrewSize::M8,
-            MetricSize::M10 => ScrewSize::M10,
-        };
-        Ok(DriverInstall {
+        let stack = install.stack().iter().map(|name| self.placed(name));
+        Ok(install.planned(stack.collect::<Result<_, _>>()?))
+    }
+}
+
+impl FastenerInstall {
+    /// The screw with its limits as numbers, wherever its parts are
+    pub(crate) fn sized(&self) -> Result<SizedScrew, String> {
+        SizedScrew::of(
+            &self.planned(Vec::new()).standalone(),
+            &Parameters::default(),
+        )
+    }
+
+    fn planned(&self, stack: Vec<Key>) -> DriverInstall {
+        let screw = self.fastener();
+        let (at, into, medium, rules) = self.specification();
+        DriverInstall {
             screw: PlannedScrew {
-                kind,
-                size,
+                kind: screw.kind().into(),
+                size: screw.size().into(),
                 length: Formula::fixed(screw.length()),
                 thread: ScrewThread::Length(Formula::fixed(screw.thread_length())),
             },
             at: [at.x, at.y, at.z].map(Formula::fixed),
             into: direction(into),
-            stack: install
-                .stack()
-                .iter()
-                .map(|name| self.placed(name))
-                .collect::<Result<_, _>>()?,
+            stack,
             engagement: Engagement::Clear(match medium {
                 Medium::Plastic => ScrewHold::Plastic,
                 Medium::Metal => ScrewHold::Metal,
@@ -172,6 +167,6 @@ impl Draft {
                     DriveTool::Round(d) => ScrewTool::Round(Formula::fixed(d)),
                 }),
             },
-        })
+        }
     }
 }

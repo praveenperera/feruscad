@@ -1,25 +1,32 @@
-//! Where straight lines run through a part, measured around the axis of a fastener
+//! Where straight lines run through a part, measured around an axis such as that of a screw
 
-use feruscad_kernel::{self as kernel, V2, V3, v2, v3};
+use crate::plane::Plane;
+use crate::solid::Solid;
+use crate::trig;
+use crate::vector::{V2, V3, v2, v3};
 
 /// The part of a line that lies in material, in mm along it
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Stretch {
-    pub(super) from: f64,
-    pub(super) to: f64,
+pub struct Stretch {
+    /// Where it starts
+    pub from: f64,
+    /// Where it ends
+    pub to: f64,
 }
 
 impl Stretch {
-    pub(super) fn length(self) -> f64 {
+    /// How long it is
+    pub fn length(self) -> f64 {
         self.to - self.from
     }
 
-    pub(super) fn holds(self, at: f64) -> bool {
+    /// Whether a place lies on it, or at one of its ends
+    pub fn holds(self, at: f64) -> bool {
         (self.from..=self.to).contains(&at)
     }
 
     /// What of it lies between two places
-    pub(super) fn within(self, from: f64, to: f64) -> Option<Self> {
+    pub fn within(self, from: f64, to: f64) -> Option<Self> {
         let own = Self {
             from: self.from.max(from),
             to: self.to.min(to),
@@ -32,7 +39,8 @@ impl Stretch {
 const SECTORS: usize = 64;
 
 /// What a fastener reaches of a part, in its own frame: the axis is z, and its head is up
-pub(super) struct Lines {
+#[derive(Clone, Debug)]
+pub struct Lines {
     /// For each sector every triangle that a level line can meet between the lowest and the highest
     /// one
     level: Vec<Vec<[V3; 3]>>,
@@ -43,12 +51,7 @@ pub(super) struct Lines {
 impl Lines {
     /// Prepares for level lines between two heights, and for upright ones up to a distance from the
     /// axis
-    pub(super) fn new(
-        solid: &kernel::Solid,
-        frame: kernel::Plane,
-        heights: [f64; 2],
-        far: f64,
-    ) -> Self {
+    pub fn new(solid: &Solid, frame: Plane, heights: [f64; 2], far: f64) -> Self {
         let own = |p: V3| {
             let p = p - frame.origin();
             v3(
@@ -78,15 +81,15 @@ impl Lines {
     }
 
     /// The material along the axis at a place beside it, from below to above
-    pub(super) fn upright(&self, at: V2) -> Vec<Stretch> {
+    pub fn upright(&self, at: V2) -> Vec<Stretch> {
         paired(crossings(&self.upright, |p| {
             v3(p.x - at.x, p.y - at.y, p.z)
         }))
     }
 
     /// The material outward from the axis at a height, from the inside to the outside
-    pub(super) fn outward(&self, way: V2, height: f64) -> Vec<Stretch> {
-        let sector = sector_of(kernel::trig::atan2(way.y, way.x));
+    pub fn outward(&self, way: V2, height: f64) -> Vec<Stretch> {
+        let sector = sector_of(trig::atan2(way.y, way.x));
         let mut cuts = crossings(
             &self.level[sector.rem_euclid(SECTORS as i64) as usize],
             |p| {
@@ -114,7 +117,7 @@ fn sector_of(angle: f64) -> i64 {
 /// The sectors that a triangle reaches into, seen from the axis
 fn sectors(t: [V3; 3]) -> std::ops::Range<usize> {
     let half = std::f64::consts::PI;
-    let angles = t.map(|p| kernel::trig::atan2(p.y, p.x));
+    let angles = t.map(|p| trig::atan2(p.y, p.x));
     // counted from the first corner, by the short way
     let turns = angles.map(|own| {
         let off = own - angles[0];
@@ -174,30 +177,39 @@ fn paired(mut cuts: Vec<f64>) -> Vec<Stretch> {
 
 /// Evenly spread ways around the axis. They start off the world axes, where the corners of a part
 /// often lie
-pub(super) fn ways(count: usize) -> impl Iterator<Item = V2> + Clone {
+pub fn ways(count: usize) -> impl Iterator<Item = V2> + Clone {
     (0..count).map(move |k| way(360.0 * (k as f64 + 0.37) / count as f64))
 }
 
 /// The way at an angle in degrees
-pub(super) fn way(degrees: f64) -> V2 {
-    let (sin, cos) = kernel::trig::sin_cos_degrees(degrees);
+pub fn way(degrees: f64) -> V2 {
+    let (sin, cos) = trig::sin_cos_degrees(degrees);
     v2(cos, sin)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Point3, Solid, mm};
+    use crate::plane::PlaneName;
+    use crate::primitive::{BoxPosition, RoundOptions, block, cylinder};
 
     #[test]
     fn lines_find_the_material_all_around() {
-        let at = Point3::new(mm(3.0), mm(0.0), mm(0.0));
-        let block = Solid::block(mm(20.0), mm(12.0), mm(10.0), at).unwrap();
-        let foot = Point3::new(mm(0.0), mm(0.0), mm(-6.0));
-        let hole = Solid::cylinder(mm(2.0), mm(12.0), foot).unwrap();
-        let part = block.cut(&hole).unwrap();
-        let ground = crate::Plane::ground().0;
-        let lines = |own: &Solid| Lines::new(own.kernel(), ground, [-5.0, 5.0], 8.0);
+        let at = BoxPosition::Center(v3(3.0, 0.0, 0.0));
+        let block = block(v3(20.0, 12.0, 10.0), at).unwrap();
+        let foot = RoundOptions {
+            at: v3(0.0, 0.0, -6.0),
+            ..RoundOptions::default()
+        };
+        let part = block.cut(&cylinder(2.0, 12.0, foot).unwrap()).unwrap();
+        let lines = |own: &Solid| {
+            Lines::new(
+                own,
+                Plane::named(PlaneName::Xy, 0.0).unwrap(),
+                [-5.0, 5.0],
+                8.0,
+            )
+        };
         let near = |a: f64, b: f64| assert!((a - b).abs() < 0.02, "{a} {b}");
         let (part, block) = (lines(&part), lines(&block));
         for (degrees, side) in [(0.0, 13.0), (90.0, 6.0), (180.0, 7.0), (270.0, 6.0)] {

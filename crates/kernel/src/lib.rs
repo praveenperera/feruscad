@@ -46,6 +46,7 @@ mod interference;
 mod joint;
 mod lap;
 mod level;
+pub mod lines;
 mod machining;
 mod mass;
 mod mates;
