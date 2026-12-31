@@ -2,20 +2,12 @@
 
 use std::fmt;
 
-use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
+use crate::error::{Located, Reason, ShapeErrorKind};
 use crate::inspect_error::{InspectError, InspectErrorKind};
-use crate::vector::V3;
 use crate::works::AtMost;
 
 /// Why a part cannot be stretched, and where, if that is known
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StretchError {
-    /// What is wrong
-    pub kind: StretchErrorKind,
-    /// The place that shows it
-    pub place: Option<V3>,
-}
+pub type StretchError = Located<StretchErrorKind>;
 
 /// What is wrong with a stretch
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,40 +31,6 @@ pub enum StretchErrorKind {
     Shape(ShapeErrorKind),
 }
 
-impl StretchErrorKind {
-    pub(super) fn at(self, place: V3) -> StretchError {
-        StretchError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
-
-impl From<StretchErrorKind> for StretchError {
-    fn from(kind: StretchErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
-impl From<Limit> for StretchError {
-    fn from(limit: Limit) -> Self {
-        ShapeError::from(limit).into()
-    }
-}
-
-impl From<ShapeError> for StretchError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            Some(Place::Sketch(_)) | None => None,
-        };
-        Self {
-            kind: StretchErrorKind::Shape(e.kind),
-            place,
-        }
-    }
-}
-
 impl From<InspectError> for StretchError {
     fn from(e: InspectError) -> Self {
         Self {
@@ -82,6 +40,14 @@ impl From<InspectError> for StretchError {
             },
             place: e.place,
         }
+    }
+}
+
+impl Reason for StretchErrorKind {}
+
+impl From<ShapeErrorKind> for StretchErrorKind {
+    fn from(kind: ShapeErrorKind) -> Self {
+        Self::Shape(kind)
     }
 }
 
@@ -106,15 +72,3 @@ impl fmt::Display for StretchErrorKind {
         })
     }
 }
-
-impl fmt::Display for StretchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        match self.place {
-            Some(V3 { x, y, z }) => write!(f, ", near ({x}, {y}, {z})"),
-            None => Ok(()),
-        }
-    }
-}
-
-impl std::error::Error for StretchError {}

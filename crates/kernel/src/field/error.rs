@@ -2,19 +2,11 @@
 
 use std::fmt;
 
-use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
-use crate::vector::V3;
+use crate::error::{Located, Reason, ShapeErrorKind};
 use crate::works::AtLeast;
 
 /// Why the engine refuses a shape on a grid, and where, if that is known
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FieldError {
-    /// What is wrong
-    pub kind: FieldErrorKind,
-    /// The place that shows it
-    pub place: Option<V3>,
-}
+pub type FieldError = Located<FieldErrorKind>;
 
 /// What is wrong with a shape given by distances, a lattice or a field
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,44 +71,11 @@ pub struct ThinSpot {
     pub thickness: Option<f64>,
 }
 
-impl FieldErrorKind {
-    /// The error at a place
-    pub(crate) fn at(self, place: V3) -> FieldError {
-        FieldError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
+impl Reason for FieldErrorKind {}
 
-impl From<FieldErrorKind> for FieldError {
-    fn from(kind: FieldErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
-impl From<Limit> for FieldError {
-    fn from(limit: Limit) -> Self {
-        ShapeError::from(limit).into()
-    }
-}
-
-impl From<ShapeError> for FieldError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            Some(Place::Sketch(_)) | None => None,
-        };
-        Self {
-            kind: FieldErrorKind::Shape(e.kind),
-            place,
-        }
-    }
-}
-
-impl From<ShapeErrorKind> for FieldError {
+impl From<ShapeErrorKind> for FieldErrorKind {
     fn from(kind: ShapeErrorKind) -> Self {
-        FieldErrorKind::Shape(kind).into()
+        Self::Shape(kind)
     }
 }
 
@@ -166,15 +125,3 @@ impl fmt::Display for FieldErrorKind {
         f.write_str(text)
     }
 }
-
-impl fmt::Display for FieldError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        match self.place {
-            Some(p) => write!(f, ", near ({}, {}, {})", p.x, p.y, p.z),
-            None => Ok(()),
-        }
-    }
-}
-
-impl std::error::Error for FieldError {}

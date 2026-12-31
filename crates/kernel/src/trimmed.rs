@@ -32,6 +32,7 @@ pub use surface::{SplineQuery, SurfaceSpline, TrimmedSurface};
 pub use swept::SweptSpline;
 
 use crate::bounds::Bounds;
+use crate::error::Reason;
 use crate::faces::FaceNumber;
 use crate::ids::{PointId, Table, id};
 use crate::paint::{Color, Painted};

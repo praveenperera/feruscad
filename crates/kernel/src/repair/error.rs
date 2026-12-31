@@ -2,19 +2,12 @@
 
 use std::fmt;
 
-use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
+use crate::error::{Located, Reason, ShapeError, ShapeErrorKind};
 use crate::vector::V3;
 use crate::works::AtLeast;
 
 /// Why a mesh could not be repaired, and where, if one place shows it
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RepairError {
-    /// What is wrong
-    pub kind: RepairErrorKind,
-    /// The place that shows it
-    pub place: Option<V3>,
-}
+pub type RepairError = Located<RepairErrorKind>;
 
 /// What stands in the way of a repair
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,39 +74,6 @@ impl RepairErrorKind {
     pub(super) fn is_over_budget(self) -> bool {
         matches!(self, Self::Shape(ShapeErrorKind::OverBudget(_)))
     }
-
-    /// The error at a place
-    pub(super) fn at(self, place: V3) -> RepairError {
-        RepairError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
-
-impl From<RepairErrorKind> for RepairError {
-    fn from(kind: RepairErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
-impl From<ShapeError> for RepairError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            Some(Place::Sketch(_)) | None => None,
-        };
-        Self {
-            kind: RepairErrorKind::Shape(e.kind),
-            place,
-        }
-    }
-}
-
-impl From<Limit> for RepairError {
-    fn from(limit: Limit) -> Self {
-        RepairErrorKind::Shape(ShapeErrorKind::OverBudget(limit)).into()
-    }
 }
 
 impl RepairError {
@@ -124,6 +84,14 @@ impl RepairError {
             ShapeErrorKind::OverBudget(_) => e.into(),
             _ => RepairErrorKind::CrossesItself.at(place),
         }
+    }
+}
+
+impl Reason for RepairErrorKind {}
+
+impl From<ShapeErrorKind> for RepairErrorKind {
+    fn from(kind: ShapeErrorKind) -> Self {
+        Self::Shape(kind)
     }
 }
 
@@ -160,13 +128,3 @@ impl fmt::Display for RepairErrorKind {
         }
     }
 }
-
-impl fmt::Display for RepairError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        self.place
-            .map_or(Ok(()), |p| write!(f, ", near ({}, {}, {})", p.x, p.y, p.z))
-    }
-}
-
-impl std::error::Error for RepairError {}

@@ -7,6 +7,7 @@ mod slab;
 mod tests;
 
 use crate::chosen::{ChosenFaces, FacesFrom};
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::Tangled;
 use crate::faces::FaceNumber;
 use crate::faces::names::{NamePlace, numbers_in_use};

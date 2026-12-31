@@ -9,6 +9,7 @@ use super::net::{Bends, End, Lines, Look, Shares, Spot};
 use super::sheet::{Border, FreeSheet};
 use super::tight::Tight;
 use crate::budget::step;
+use crate::error::Reason;
 use crate::ids::{Id, PointId, Table};
 use crate::sweep::Soup;
 use crate::tolerance::{JOIN, MOST_POINTS, MOST_TRIANGLES, Tolerance, whole_steps};

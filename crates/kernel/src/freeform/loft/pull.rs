@@ -6,6 +6,7 @@ use super::outline::{Stop, Track};
 use super::rows::{Row, Rows, between, say};
 use super::{HOLD, PIECE_STEPS, Plan, TOUCH, cubic_at, piece_gap};
 use crate::curve::by_place;
+use crate::error::Reason;
 use crate::freeform::error::{
     FreeformError,
     FreeformErrorKind::{Astray, Crosses, Doubled, TooFine},

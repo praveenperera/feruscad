@@ -2,6 +2,7 @@
 
 use super::seam::{SeamGrid, SeamRun};
 use crate::budget::check_triangles;
+use crate::error::Reason;
 use crate::field::contour::{Slab, cell_crossings, crossing_between, joined_slabs, pattern_of};
 use crate::field::error::{
     FieldError,

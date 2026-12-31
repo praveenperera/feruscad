@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 
+use crate::error::Reason;
 use crate::inspect_error::{
     InspectError,
     InspectErrorKind::{BadNumber, Empty, NotFound},

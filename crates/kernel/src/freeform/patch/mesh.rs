@@ -3,6 +3,7 @@
 use super::judge::{Corner, Judge};
 use super::{FreePatch, region};
 use crate::budget::step;
+use crate::error::Reason;
 use crate::freeform::MOST_SPOTS;
 use crate::freeform::error::{
     FreeformError,

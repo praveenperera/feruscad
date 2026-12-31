@@ -7,6 +7,7 @@ use super::edges::{border_sides, next_along};
 use super::short::Short;
 use super::{EdgeId, Face, FaceId, Found, Grouping, Topology};
 use crate::chosen::sorted_once;
+use crate::error::Reason;
 use crate::ids::{Side, Table};
 use crate::inspect_error::{InspectError, InspectErrorKind::NotFlat};
 use crate::path::Loop;

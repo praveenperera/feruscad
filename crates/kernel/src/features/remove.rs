@@ -3,6 +3,7 @@
 mod across;
 
 use crate::chosen::{ChosenFaces, FacesFrom};
+use crate::error::Reason;
 use crate::heal::RemoveError;
 use crate::ids::{Side, Table, Triangle};
 use crate::inspect_error::{InspectError, InspectErrorKind::Several};

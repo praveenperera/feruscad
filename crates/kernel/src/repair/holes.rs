@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::bounds::Bounds;
 use crate::budget::Limit;
 use crate::clip::{Clipper, SCANNED, Seam, Weave};
+use crate::error::Reason;
 use crate::ids::{PointId, Side, Table, Triangle};
 use crate::order::by_key;
 use crate::topology::FACE_FLAT;

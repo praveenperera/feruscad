@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::bounds::Bounds;
 use crate::chosen::ChosenFaces;
+use crate::error::Reason;
 use crate::faces::FaceNumber;
 use crate::field::error::{FieldError, FieldErrorKind::NotFlat};
 use crate::ids::Triangle;

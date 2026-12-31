@@ -3,6 +3,7 @@
 use crate::around::{best_corner, best_start};
 use crate::budget::Limit;
 use crate::curve::by_place;
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::OutOfReach;
 use crate::freeform::error::{FreeformError, FreeformErrorKind::Doubled};
 use crate::freeform::mesh::CREASE;

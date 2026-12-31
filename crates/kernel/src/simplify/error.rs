@@ -1,19 +1,12 @@
 //! Why a solid could not get fewer triangles
 
-use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
 use crate::budget::Limit;
-use crate::vector::V3;
+use crate::error::{Located, Reason};
 
 /// Why [`Solid::with_fewer_triangles`](crate::Solid::with_fewer_triangles) failed, and where
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SimplifyError {
-    /// The reason
-    pub kind: SimplifyErrorKind,
-    /// Where the solid shows it, if it does at one place
-    pub place: Option<V3>,
-}
+pub type SimplifyError = Located<SimplifyErrorKind>;
 
 /// The reasons why a solid cannot get fewer triangles
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,27 +23,13 @@ pub enum SimplifyErrorKind {
     OverBudget(Limit),
 }
 
-impl SimplifyErrorKind {
-    /// The error at a place
-    pub(super) fn at(self, place: V3) -> SimplifyError {
-        SimplifyError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
-
-impl From<SimplifyErrorKind> for SimplifyError {
-    fn from(kind: SimplifyErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
 impl From<Limit> for SimplifyError {
     fn from(limit: Limit) -> Self {
         SimplifyErrorKind::OverBudget(limit).into()
     }
 }
+
+impl Reason for SimplifyErrorKind {}
 
 impl Display for SimplifyErrorKind {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -66,13 +45,3 @@ impl Display for SimplifyErrorKind {
         })
     }
 }
-
-impl Display for SimplifyError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)?;
-        self.place
-            .map_or(Ok(()), |p| write!(f, ", near ({}, {}, {})", p.x, p.y, p.z))
-    }
-}
-
-impl Error for SimplifyError {}

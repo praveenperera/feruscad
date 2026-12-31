@@ -2,6 +2,7 @@
 
 use super::error::{FreeformError, FreeformErrorKind::TooThick};
 use super::net::Bends;
+use crate::error::Reason;
 use crate::vector::{ORIGIN, V3};
 
 /// A wall may use up the radius of a bend but for this share of it

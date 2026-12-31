@@ -1,6 +1,6 @@
 //! Which narrow parts of a layer a grid left out
 
-use crate::error::ShapeError;
+use crate::error::{Reason, ShapeError};
 use crate::field::Field;
 use crate::field::error::{FieldError, FieldErrorKind, ThinSpot};
 use crate::ids::{Table, Triangle};

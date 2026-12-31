@@ -211,3 +211,67 @@ impl fmt::Display for ShapeError {
 }
 
 impl std::error::Error for ShapeError {}
+
+/// What can go wrong in one part of the engine
+pub trait Reason: fmt::Debug + fmt::Display + Sized {
+    /// The error at a place
+    fn at(self, place: V3) -> Located<Self> {
+        Located {
+            kind: self,
+            place: Some(place),
+        }
+    }
+}
+
+/// Why something fails, and where, if that is known
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Located<K> {
+    /// What is wrong
+    pub kind: K,
+    /// The place that shows it
+    pub place: Option<V3>,
+}
+
+impl<K: Reason> From<K> for Located<K> {
+    fn from(kind: K) -> Self {
+        Self { kind, place: None }
+    }
+}
+
+impl<K: Reason + From<ShapeErrorKind>> From<ShapeErrorKind> for Located<K> {
+    fn from(kind: ShapeErrorKind) -> Self {
+        K::from(kind).into()
+    }
+}
+
+impl<K: Reason + From<ShapeErrorKind>> From<Limit> for Located<K> {
+    fn from(limit: Limit) -> Self {
+        ShapeErrorKind::OverBudget(limit).into()
+    }
+}
+
+impl<K: Reason + From<ShapeErrorKind>> From<ShapeError> for Located<K> {
+    /// A place in a sketch stays out, as the caller never sees that sketch
+    fn from(e: ShapeError) -> Self {
+        let place = match e.place {
+            Some(Place::Space(p)) => Some(p),
+            Some(Place::Sketch(_)) | None => None,
+        };
+        Self {
+            kind: e.kind.into(),
+            place,
+        }
+    }
+}
+
+impl<K: Reason> fmt::Display for Located<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.kind, f)?;
+        match self.place {
+            Some(p) => write!(f, ", near ({}, {}, {})", p.x, p.y, p.z),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<K: Reason> std::error::Error for Located<K> {}

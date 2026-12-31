@@ -3,6 +3,7 @@
 use std::fmt;
 use std::ops::Deref;
 
+use crate::error::Reason;
 use crate::inspect_error::{
     InspectError,
     InspectErrorKind::{NotFound, Several},

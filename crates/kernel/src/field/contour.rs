@@ -11,6 +11,7 @@ use super::lost::{Apart, surfaces_apart};
 use super::pattern::{CELL_EDGES, PATTERNS};
 use crate::bounds::Bounds;
 use crate::budget::check_triangles;
+use crate::error::Reason;
 use crate::ids::{Id, PointId, Side, Table};
 use crate::solid::{Solid, Weaving};
 use crate::threads::map_all;

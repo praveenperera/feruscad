@@ -15,6 +15,7 @@ use super::net::{Net, Pole};
 use super::{FreeSurface, LineEnds, SurfaceOptions};
 use crate::budget::Limit;
 use crate::bulge::{Bulge, LOFT_BULGE, LoftReach, Ring, side_gap};
+use crate::error::Reason;
 use crate::error::ShapeErrorKind::OutOfReach;
 use crate::path::{Ends, slopes_over};
 use crate::plane::Direction;

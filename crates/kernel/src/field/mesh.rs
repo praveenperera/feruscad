@@ -11,7 +11,7 @@ use super::grid::{Grid, Sampling};
 use super::lost::Skin;
 use super::{Exact, Field};
 use crate::bounds::Bounds;
-use crate::error::ShapeError;
+use crate::error::{Reason, ShapeError};
 use crate::ids::{Id, Triangle};
 use crate::mesh::{Mesh, volume_inside};
 use crate::solid::{Solid, solid_angle};

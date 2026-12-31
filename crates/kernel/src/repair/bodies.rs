@@ -2,6 +2,7 @@
 
 use crate::bounds::Bounds;
 use crate::budget::step;
+use crate::error::Reason;
 use crate::gap::Meeting;
 use crate::ids::{Side, Table, Triangle};
 use crate::solid::{Shell, Shells, Solid, Weaving};

@@ -2,18 +2,10 @@
 
 use std::fmt;
 
-use crate::budget::Limit;
-use crate::error::{Place, ShapeError, ShapeErrorKind};
-use crate::vector::V3;
+use crate::error::{Located, Reason, ShapeErrorKind};
 
 /// Why a hole, a pocket or another change of a finished solid cannot be made, and where
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FeatureError {
-    /// What is wrong
-    pub kind: FeatureErrorKind,
-    /// The place that shows it
-    pub place: Option<V3>,
-}
+pub type FeatureError = Located<FeatureErrorKind>;
 
 /// What is wrong with a change of a finished solid
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,38 +31,11 @@ pub enum FeatureErrorKind {
     Shape(ShapeErrorKind),
 }
 
-impl FeatureErrorKind {
-    /// The error at a place
-    pub(crate) fn at(self, place: V3) -> FeatureError {
-        FeatureError {
-            kind: self,
-            place: Some(place),
-        }
-    }
-}
+impl Reason for FeatureErrorKind {}
 
-impl From<FeatureErrorKind> for FeatureError {
-    fn from(kind: FeatureErrorKind) -> Self {
-        Self { kind, place: None }
-    }
-}
-
-impl From<ShapeError> for FeatureError {
-    fn from(e: ShapeError) -> Self {
-        let place = match e.place {
-            Some(Place::Space(p)) => Some(p),
-            Some(Place::Sketch(_)) | None => None,
-        };
-        Self {
-            kind: FeatureErrorKind::Shape(e.kind),
-            place,
-        }
-    }
-}
-
-impl From<Limit> for FeatureError {
-    fn from(limit: Limit) -> Self {
-        ShapeError::from(limit).into()
+impl From<ShapeErrorKind> for FeatureErrorKind {
+    fn from(kind: ShapeErrorKind) -> Self {
+        Self::Shape(kind)
     }
 }
 
@@ -95,14 +60,3 @@ impl fmt::Display for FeatureErrorKind {
         })
     }
 }
-
-impl fmt::Display for FeatureError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.place {
-            Some(V3 { x, y, z }) => write!(f, "{}, near ({x}, {y}, {z})", self.kind),
-            None => self.kind.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for FeatureError {}

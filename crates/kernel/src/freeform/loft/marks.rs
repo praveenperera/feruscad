@@ -4,6 +4,7 @@ use super::outline::{Outline, Stop, Track};
 use super::{GuidedLoftOptions, LoftEnd, TOUCH};
 use crate::budget::Limit;
 use crate::curve::by_place;
+use crate::error::Reason;
 use crate::freeform::error::{
     FreeformError,
     FreeformErrorKind::{Askew, Astray, Creased, Crosses},
