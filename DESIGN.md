@@ -611,10 +611,11 @@ The same feature writes F3D parts.
 - A through pocket starts at its sketch plane and leaves the material behind it, while a plain drill without a
   depth cuts on both sides of its mouth. The shared plan for CAD writers turns such a drill into a pocket when the
   stock lies below the mouth now. The Fusion writer keeps the drill, as an edit can raise the stock past the mouth
-- A native Hole goes up from the ground through everything, so the writer only uses it for a round outline where
-  no size can bring material below the ground, and for a pocket only on an end of a single extrusion. Every other
-  through cut is an extrusion with a depth that passes the first extrusion and the heights of all that were joined
-  with it, as an edit can change which one ends last
+- A native Hole goes up from the ground through everything. The writer uses it only for a round outline when
+  the stock stays at or above ground for all sizes or within declared source limits. The `source_limits`
+  transfer lists the declared ranges used in that check. A pocket also has to start on an end of
+  a single extrusion. Every other through cut is an extrusion with a depth that passes the first extrusion and
+  the heights of all that were joined with it, as an edit can change which one ends last
 - The writer follows how far each extrusion goes along all three axes, so a fixed turn keeps the levels of a body
   known. A sketch states how far it goes when its outermost points have formulas, when lines along its axes with
   given lengths lead to them from such points, or when no size drives it. It uses `min` and `max` when an edit can

@@ -265,6 +265,86 @@ fn through_cuts_pass_a_pad_that_outgrows_the_base() {
 }
 
 #[test]
+fn native_holes_report_only_the_limits_that_keep_the_plate_above_ground() {
+    let bounds = || {
+        vec![
+            (of("margin"), Limit::GreaterOrEqual, mm(0.)),
+            (of("margin"), Limit::LessOrEqual, mm(8.)),
+        ]
+    };
+    let plate = |from, limits, opening| {
+        let first = FirstFeature {
+            name: key("stock"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::xy_offset(from),
+                sketch: square(60.),
+                height: mm(6.),
+                origin: StepOrigin::Authored,
+            },
+        };
+        limited((first, vec![opening]), vec![("margin", mm(2.))], limits)
+    };
+    let drill = || pocket(PlannedPlane::xy_offset(mm(20.)), circle(4.), plain_drill());
+    let check = |model: &ParametricModel, native: bool, edits: &[f64]| {
+        let recipe = written(model);
+        let hole = recipe.steps().any(|step| matches!(step, Step::Hole { .. }));
+        let cut = recipe.steps().any(|step| {
+            matches!(
+                step,
+                Step::Raised {
+                    op: Boolean::Cut,
+                    ..
+                }
+            )
+        });
+        assert_eq!((hole, cut), (native, !native));
+        assert_same("drilled plate", model, "margin", edits);
+        let rebuilt = model.rebuild().unwrap();
+        let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+        file.transfers
+            .into_iter()
+            .filter(|own| own.reason == "source_limits")
+            .collect::<Vec<_>>()
+    };
+
+    let drilled = plate(of("margin"), bounds(), drill());
+    let notes = check(&drilled, true, &[0., 8.]);
+    let [note] = notes.as_slice() else {
+        panic!("expected one source limit, got {notes:?}");
+    };
+    assert_eq!(note.item, "margin");
+    assert_eq!(note.property, "equation");
+    assert_eq!(note.origin, crate::Origin::Inferred);
+    assert_eq!(note.outcome, crate::Outcome::Translated);
+    assert_eq!(
+        note.consequence.as_deref(),
+        Some(
+            "The equations rely on a limit of the source: stock at or above ground for the Hole was established using the declared range 0 mm <= margin <= 8 mm"
+        )
+    );
+    assert_eq!(note.remedy, None);
+
+    let through = step(
+        "opening",
+        Work::Pocket {
+            on: Support::Face(feruscad_kernel::FaceName::feature("stock").end()),
+            sketch: circle(4.),
+            depth: Depth::Through,
+        },
+    );
+    let pocketed = plate(of("margin"), bounds(), through);
+    let limits = check(&pocketed, true, &[0., 8.]);
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0].item, note.item);
+    assert_eq!(limits[0].consequence, note.consequence);
+
+    let free = plate(of("margin"), vec![], drill());
+    assert!(check(&free, false, &[-5., 8.]).is_empty());
+    let clamped = plate(of("margin").max(mm(0.)) + mm(1.), bounds(), drill());
+    assert!(check(&clamped, true, &[0., 8.]).is_empty());
+}
+
+#[test]
 fn drills_pass_a_plate_that_sinks_below_the_ground() {
     let on = PlannedPlane::xy_offset(of("lift") + of("thick"));
     let model = plate(

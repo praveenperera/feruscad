@@ -143,6 +143,8 @@ the edit. The writer therefore needs a proof for each of them:
 - Where Fusion has no such construction, such as for the bend of an arc or an angle between lines,
   an unproven side is refused
 - A divisor whose range can reach 0 and a root whose range can go below 0 are refused
+- A round through cut can use a native Hole when the stock stays at or above ground.
+  If this depends on declared ranges, `source_limits` lists the ranges used in the check
 - Fusion cannot keep a parameter whole or inside a range. `integer_limits` and `source_limits` in
   `transfers` name the limits that a person has to keep in Fusion
 

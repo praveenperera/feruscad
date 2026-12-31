@@ -886,8 +886,10 @@ impl<'a> Translation<'a> {
     /// Goes through everything on both sides of the plane, as a drill does
     fn through(&mut self, grown: &mut Grown, shaft: &Shaft<'_>) -> Result<()> {
         let stack = grown.stack()?;
-        if is_round(shaft.drawn.sketch) && stack.stays_above_ground() {
-            return self.bored(grown, shaft);
+        if is_round(shaft.drawn.sketch)
+            && let Some(limits) = stack.stays_above_ground(&self.declared)
+        {
+            return self.bored(grown, shaft, limits);
         }
         let around = stack.around()?;
         self.spanned(grown, shaft, around, Held::Low)
@@ -902,8 +904,11 @@ impl<'a> Translation<'a> {
             let end = if axes.is_up { &own.high } else { &own.low };
             end == level
         });
-        if is_round && is_on_end && stack.stays_above_ground() {
-            return self.bored(grown, shaft);
+        if is_round
+            && is_on_end
+            && let Some(limits) = stack.stays_above_ground(&self.declared)
+        {
+            return self.bored(grown, shaft, limits);
         }
         let (ahead, held) = if axes.is_up {
             (stack.below(level)?, Held::High)
@@ -914,7 +919,12 @@ impl<'a> Translation<'a> {
     }
 
     /// A native hole, which goes up from the ground through everything
-    fn bored(&mut self, grown: &Grown, shaft: &Shaft<'_>) -> Result<()> {
+    fn bored(
+        &mut self,
+        grown: &Grown,
+        shaft: &Shaft<'_>,
+        limits: Vec<super::SizeId>,
+    ) -> Result<()> {
         let PlannedLoop::Circle { center, radius } = plain(shaft.drawn.sketch.outline()) else {
             bail!("only a round pocket can be a hole");
         };
@@ -922,7 +932,11 @@ impl<'a> Translation<'a> {
         let drawing = self.drawing(shaft.drawn, shaft.laid, &Outline::Center)?;
         let point = drawing.point(center)?;
         let drawn = self.recipe.sketch(drawing.sketch)?;
-        self.recipe.hole(grown.body, drawn, point, diameter)
+        self.recipe.hole(grown.body, drawn, point, diameter)?;
+        for id in limits {
+            self.hole_limit(id);
+        }
+        Ok(())
     }
 
     /// Takes the region of a sketch away between two levels. A cut that sizes can bring to nothing
