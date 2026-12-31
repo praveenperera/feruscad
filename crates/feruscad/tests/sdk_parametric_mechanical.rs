@@ -367,18 +367,13 @@ fn off_and_automatic_brim_are_explicit() {
         .unwrap()
         .with_supports(Supports::Off)
         .unwrap();
-    let partial = design(auto)
-        .to_parametric()
-        .unwrap()
-        .into_complete()
-        .unwrap_err();
-    assert_eq!(partial.omissions().len(), 1);
+    let auto_model = capture(auto);
+    let part = &auto_model.parts()[0];
+    assert!(part.manufacturing.auto_brim);
+    assert_eq!(part.manufacturing.brim, None);
+    assert!(part.manufacturing.auto_relief);
     assert_eq!(
-        partial.into_partial_model().parts()[0]
-            .print_settings
-            .as_ref()
-            .unwrap()
-            .supports,
+        part.print_settings.as_ref().unwrap().supports,
         Some(PlannedSupports::Off)
     );
 }

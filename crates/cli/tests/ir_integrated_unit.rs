@@ -189,6 +189,7 @@ fn edited(before: &ParametricModel, edits: Edits<'_>) -> ParametricModel {
                 "{req:?}: {now:?}"
             ),
             Status::Unchecked => assert_eq!(*now, Status::Unchecked),
+            Status::Declared => assert_eq!(*now, Status::Declared),
             other => panic!("unexpected nominal status: {other:?}"),
         }
     }
