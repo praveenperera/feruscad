@@ -72,10 +72,12 @@ Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`
 
 1. Model the surroundings as [`reference` parts](reference-parts.md), with every wall, cable and screw head that the new parts have to pass
 2. Add `assembly_order(base: [housing], steps: [insert_step(bracket, Y, 80mm)?])?` to `requirements`. The base has what is there first, and each step slides one part along a direction of travel into its place
-3. Add `check_fastener` for each screw. It checks the seat, the thread, the material around it, and [whether a tool reaches the head](hardware.md#tool-access-and-room-for-a-screwdriver)
-4. Tell the user what these do not cover: steps are straight moves of rigid parts, so check the flex of a snap, a part that has to tilt, and room for hands and eyes separately
+3. Keep `check_fastener` for each screw to check seating, engagement, material and [tool access](hardware.md#tool-access-and-room-for-a-screwdriver). This standalone check counts the modeled screw itself and parts installed later as tool obstacles. For a screw modeled as `bolt`, use `without: [bolt]` and add any later parts to that list. Never exclude an obstacle already in place
+4. Model the screw and check tool access at its step with [`insert_step_driven`](motion.md#driven-screws-and-driver-swing) or `insert_step_threaded` for a tapped hole. Both steps reject `without` because `assembly_order` supplies the obstacles automatically. For service, add [`with_removal`](motion.md#service-order-and-how-to-remove-a-screw) and verify the order in which parts come out
+5. Compare [`procedure coverage:`](motion.md#procedure-coverage) (`report.procedure_coverage` in JSON) with the planned base and steps. Resolve omissions and short strokes. Read the order verdict for tool and removal results
+6. For a multi-move path or snap deflection, use the applicable Rust checks or disclose the unverified step. Inspect room for hands and sight lines separately
 
-Without an order, `check` prints a `note` that starts with `this design has 2 printed parts with no assembly_order`. It changes no count and no exit code, so read the notes too (`report.notes` with `--json`). [How parts go together](motion.md#how-parts-go-together) has a complete program with a bracket, a removable insert and a housing. If the parts never go together, such as the samples of a test print, put `independent_parts("samples of one test print")?` into `requirements`, and the report gives your reason instead. Never use it to silence the note for parts that somebody assembles.
+Without an order, `check` prints a `note` that starts with `this design has 2 printed parts with no assembly_order`. It changes no count and no exit code, so read the notes too (`report.notes` with `--json`). [Install a part](motion.md#install-or-assemble-a-part-among-existing-ones) has a complete program with a bracket, a removable insert and a housing. If the parts never go together, such as the samples of a test print, put `independent_parts("samples of one test print")?` into `requirements`, and the report gives your reason instead. Never use it to silence the note for parts that somebody assembles.
 
 ## Choose the gap of a fit
 
@@ -132,7 +134,7 @@ See [convert.md](convert.md) for the full format matrix, browser vs. CLI limits,
 - Add [model tests](language.md#tests-inside-a-model) for named sizes, dimensions, clearances, and expected refusals, and run `feruscad test ledge.fcad`
 - Verify range bounds with `feruscad check ledge.fcad --ends` (or `--all-sizes` for proof-backed range checks)
 - Compare reported sizes, volume, and hole counts against your own calculations from the request
-- For two or more parts, or a part that mounts among existing ones, prove the way in with `assembly_order` and `insert_step`, with the surroundings as `reference` parts in its base, and each screw with `check_fastener` ([how](#check-how-parts-go-together)). If a note about a missing `assembly_order` stays, tell the user why
+- For several parts or a mount, review [`procedure coverage:` and the assembly answers](#check-how-parts-go-together) even on exit 0. Tell the user which insertions, tools and removals were checked and explain any gaps
 - Resolve every warning with a print orientation, `supports:`, `brim:`, or a clear explanation to the user
 - Give a part that carries a load its own `walls: 6` and `infill: 40`. The export writes them into the OrcaSlicer files. No check tells whether the part is strong enough
 - Run `feruscad export ledge.fcad` after the final edit with the intended sizes. The first output line names the active printer (`printer.json` beside the model is picked up automatically)

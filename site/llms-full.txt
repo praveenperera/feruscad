@@ -2369,6 +2369,7 @@ In the JSON it is `delta` in `export`, or `null`: `is_same_design`, `design`, `p
 `ready` checks the design, runs all declared model tests, reads back the part files, checks the ends
 of the ranges as `check --ends` does and slices every plate with OrcaSlicer. It writes files only
 when all requested checks pass.
+When a model defines [`assembly_order`](https://github.com/praveenperera/feruscad/blob/master/docs/motion.md#the-order-of-assembly), `check` and `ready` check insertion paths and any specified driver swing and removal order.
 
 The tests run once for all variants, with their own inputs, the selected printer and a fresh
 `--seconds` budget per case. A failed or unclear case stops all exports and gives exit code 1.

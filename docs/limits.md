@@ -1,22 +1,25 @@
 # Limits
 
-What a printer can do, and what FerusCAD cannot check. **The checks analyze geometry only.** A part that passes them can still break or
-fail at its job.
+What a printer can do, and what FerusCAD cannot check. **Geometric clearance alone cannot establish strength.** A part that passes every check can still break or fail at its job.
 
 ## What no check tells you
 
 | Not checked | What to do |
 | --- | --- |
 | A part, a hook or a clip is too weak | Print it, and load it carefully. Parts split most easily between two layers, so orient the part to carry the load along the layers |
-| A clip does not bend far enough, or breaks | Print the clip alone first |
+| A clip does not bend far enough, or breaks | A `.fcad` order treats the clip as rigid. Print the clip alone first |
 | A spring is too soft or too stiff | Print it and try |
-| A part has no way into its place | A static `clearance` checks only the modeled position. Add an [`assembly_order`](motion.md#the-order-of-assembly) with one `insert_step` per part. It proves each straight move of a rigid part. It cannot judge a snap that flexes or a part that tilts or turns into place, so print a test piece for those |
-| A hinge, a slide or a lid jams in use | Add a `motion` (`keeps_clear`), `slide`, `turn` or `mechanism` check along the travel path. No check tests friction, torque, flex or a part that tilts in its guide |
+| A part has no way into its place | A static `clearance` checks only the modeled position. Add an [`assembly_order`](motion.md#the-order-of-assembly) with one `insert_step` per part. Check for short strokes and omissions in [procedure coverage](motion.md#procedure-coverage). For a part that changes orientation during insertion, see [multi-move paths](motion.md#tilt-and-multi-move-paths) |
+| A hinge, a slide or a lid jams in use | Add a `motion` (`keeps_clear`), `slide`, `turn` or `mechanism` check along the travel path. These `.fcad` checks omit friction, torque, elastic deformation and unmodeled tilt |
 | A floor or a lid is too thin | Use at least 0.8 mm. A floor of 0.1 mm passes every check, so look at the section view in the picture |
 | A hole is in the wrong place, or missing | Compare the volume, and look at the picture |
 | A cutter ended just below the surface | Extend it 1 mm past the surface. The check passes a skin of any thickness that is left behind |
 | A screw, a bearing or a motor has no room | Add it as a [reference part](reference-parts.md), and `overlap` finds what blocks it |
 | The plastic softens in a hot car | Choose another material |
+
+For supported joints, Rust's [`SnapFitOptions` and `SnapLatchOptions`](joints.md#what-the-check-proves)
+check room for deflection and use simplified strain estimates. Insertion assumes full deflection.
+The checks omit the intermediate bending path, layer strength and fatigue. Test the printed joint.
 
 As far as we know, nobody has printed a part made with FerusCAD yet. The numbers on this page come from the program, or are common rules
 where the page says so.
@@ -153,7 +156,7 @@ External file contents are held at the declared defaults when checking ranges.
 - **Rounds need room.** `fillet` and `chamfer` refuse a size that does not fit. Select all edges that meet at a corner in one step, since a
   second round across the first one is often refused
 - **`shell` refuses some shapes.** `any_shell` tries the exact method too, and then builds the wall on a grid. Its `.way` gives the error of the grid
-- **Joint geometry is modeled explicitly.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel, and `assembly_order` along straight assembly paths, but they do not model friction, holding torque, or snap-clip deflection
+- **Model joint geometry explicitly in `.fcad`.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel, and `assembly_order` along straight assembly paths, but they do not model friction, holding torque, or snap-clip deflection
 - **Limits stop a model** that builds for more than 120 seconds, creates a solid of more than 4 million triangles or needs more than
   4 GB of memory. The error names the limit
 - **A design has at most 36 plates**, because OrcaSlicer cannot open more in one file
@@ -174,6 +177,12 @@ Strength requirements need independent evidence, including calibration where rel
 unsupported or uncertain requirement blocks feasibility.
 
 ## Continuous motion certificates
+
+An `assembly_order` gives a bounded check of the declared rigid insertions, any driven tool paths
+and the requested removals. Base parts are assumed in place. A plain order can omit parts or
+start inside the obstacles' span. A verified `motion_certificate` proves the stated clearance
+for its embedded geometry and motion. It says nothing about other steps. An empty
+`motion_certificates` list gives no evidence of assembly.
 
 `check --certify-motion` covers stationary parts, straight slides and fixed-axis turns.
 It can use a whole convex hull or a cover of full-depth prisms from a closed triangle mesh.

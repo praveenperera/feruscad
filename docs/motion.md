@@ -13,10 +13,10 @@ The project keeps this reason as a declaration through edits and rebuilds. It ha
 | Question | What answers it |
 |---|---|
 | Can this part be put in place, past the parts that are there already? | `assembly_order` with one `insert_step` per part, see [the order of assembly](#the-order-of-assembly) |
-| Does a screw seat and hold, and does a screwdriver or a hex key reach its head? | `check_fastener`, see [tool access](hardware.md#tool-access-and-room-for-a-screwdriver) |
+| Can I drive a screw and later take it out? | Check seating and engagement with [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver), then check [driver swing](#driven-screws-and-driver-swing) and [service order](#service-order-and-how-to-remove-a-screw) |
 | Can a part come out again, or is it held? | `part.slides_free(Z)?` and `part.stops_at(1mm, along: X)?`, see [whether one part is free](#whether-one-part-is-free) |
-| Does a snap flex far enough, or can a part tilt on its way into place? | No order can tell, as its steps are straight moves of rigid parts. Measure the bend, and print a test piece |
-| Is there room for a hand, and can anyone see the screw? | No check can tell. Look at the parts with `feruscad look --cut` and in the viewer |
+| Does a snap flex far enough, or can a part tilt on its way into place? | See the Rust options for [tilt](#tilt-and-multi-move-paths) and [snap deflection](joints.md#what-the-check-proves), then test a physical sample |
+| Is there room for a hand, and can anyone see the screw? | Inspect [hand clearance](#hand-clearance-and-stepped-tools) and sight lines with `feruscad look --cut` and in the viewer |
 
 ## Parts that one drive moves
 
@@ -127,6 +127,51 @@ fn build() -> Result<Design> {
 - A plain step moves the part alone. For a modeled screw use [a driven step](hardware.md#tool-access-and-room-for-a-screwdriver) so the same order also checks the driver.
   Use `check_fastener` separately to check seating and engagement
 
+### Insertion from outside
+
+Use `insert_step(lid, -Z, 40mm)?` in an [assembly order](#the-order-of-assembly) to slide a lid down 40 mm.
+Start far enough away to clear the obstacles. A plain order can pass over a short stroke even if a lip blocks the rest of the way.
+Check [procedure coverage](#procedure-coverage) and increase the distance until the start is outside.
+For a mount, include the [existing surroundings](#install-or-assemble-a-part-among-existing-ones) in the base.
+
+### Driven screws and driver swing
+
+Use `insert_step_driven` for a modeled screw with a clearance bore. Match its solid and placement to the fastener.
+Give the seat point (`at`), direction (`into`), part under the head (`under`), last part and medium.
+Use `through` for intermediate parts, `tool` for the driver and `access` for the tool envelope length.
+The tool always approaches from outside.
+If the last part is tapped for a standard thread, use `insert_step_threaded` with the same arguments and put `drive.thread_fit()?` in
+`fits` to allow thread crest overlap with the last part. Keep [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver)
+for the seat, material and engagement.
+
+The standalone `check_fastener` counts every part as a tool obstacle, including the modeled screw itself.
+Use `without: [bolt]` on that check and add any parts installed later to the list.
+For example, if the cover goes on after the bolt, use `without: [bolt, cover]`.
+Never exclude an obstacle already in place.
+
+In `assembly_order`, `insert_step_driven` and `insert_step_threaded` reject `without`. The order supplies the obstacles
+automatically. On the way in these are the base and earlier steps. On the way out they are the parts still installed.
+
+For example, seat an M3 socket head at the origin on a tapped plate, pointing into `-Z`. A cover above the head
+starts 4 mm from the axis. The screw clears it but a 12 mm diameter driver needs 6 mm on each side.
+Finish `build` with this passing sequence.
+
+```text
+let drive = insert_step_threaded(bolt, screw_type, 30mm, at: (0mm, 0mm, 0mm),
+    into: -Z, under: plate, last: plate, medium: .Plastic, tool: .Round(12mm))?
+let close = insert_step(cover, -Z, 30mm)?
+let order = assembly_order(base: [plate], steps: [drive, close])?
+    .with_removal(order: [cover, bolt])?
+design(parts: [plate, bolt, cover], fits: [drive.thread_fit()?], requirements: [order])
+```
+
+Change only the removal list to `[bolt, cover]`. The cover now blocks the tool approach at removal step 1.
+See the [installation and service recipe](recipes.md#install-a-driven-screw).
+
+To check a handle, replace `drive` in `steps` with `drive.with_handle(bar, turn: -90deg)?`.
+Model `bar` in screw coordinates with +Z out of the head. The check covers approach, the signed swing
+(positive counterclockwise viewed from above the head) and withdrawal. Removal reverses that path.
+
 ### Service order and how to remove a screw
 
 To remove a screw after taking off a cover, use
@@ -141,6 +186,17 @@ the parametric model records the order as an outside check. Recheck it from the
 original design after an edit. Orders with driven steps or a removal sequence
 retain the press fits for replay.
 
+### Hand clearance and stepped tools
+
+A clear driver can still leave no room for fingers. Inspect a section through the grip and try the actual tool.
+A tool envelope alone cannot establish torque, visibility or a comfortable grip.
+
+| Task | `.fcad` | Rust |
+|---|---|---|
+| Tool access | A driven step checks the axial tool approach and optional handle swing | Use a stepped `ToolEnvelope` solid for a separate path check |
+| Change direction during insertion | One rigid translation per ordered part | Chain slides and turns with [`PathChain`](#tilt-and-multi-move-paths) |
+| Flex a snap | Report the untested deflection | Check supported [snap joints](joints.md#what-the-check-proves) and test a print |
+
 ### Check a tool path in Rust
 
 Use `ToolEnvelope` to reserve space for a driver, L-key or socket. For an M3
@@ -149,13 +205,32 @@ socket-head cap screw, `ToolEnvelope::hex_l_key(screw, EngagedArm::Short)` reser
 Choosing `EngagedArm::Long` swaps those dimensions. The envelope leaves room for
 the full turn. Check hand clearance separately.
 
+The L-key dimensions use the ISO 2936 outside-of-bend convention. For a hex bit or a socket use
+`ToolEnvelope::precision_hex_driver` or `ToolEnvelope::socket_with_extension`. Presets include synthetic
+dimensions. Compare the steps with your tool and allow separately for a ratchet lever.
+
+### Tilt and multi-move paths
+
+An [angled approach](#insert-a-part-from-above-or-at-an-angle) keeps the part at one orientation.
+If it must slide under a lip, tilt and then slide home, use a Rust `PathChain` or disclose the unchecked moves.
 Place the solid at its starting pose and pass it to `PathChain::verify` with the
 named obstacles and required gap. Each `PathLeg` slides or turns from the preceding
 endpoint using a direction or axis fixed in world coordinates. A failed check
-identifies the first affected leg, counting from zero. You can also
-[save and replay the clearance proofs](motion-certificates.md#paths-in-rust).
+identifies the first affected leg, counting from zero.
+
+`PathChain::certify_clearance` runs a separate proof search and returns a `PathOutcome`. Even if `verify` passes,
+the search can return `NotClear` if it cannot prove clearance, or `Unsupported` for invalid input or an unsupported claim.
+When the proof succeeds, `Holds` contains a `PathCertificate`.
+[Replay the proof](motion-certificates.md#paths-in-rust) with `path.replay`, the same geometry, obstacle order and gap.
 
 ### Procedure coverage
+
+Read the `procedure coverage:` line near the end of `feruscad check model.fcad` even on exit 0.
+For the screw example it reports `base [plate], ordered [bolt, cover], unlisted [none], short strokes [none], removal order true`.
+The failing variant has the same scope. Check the `assembly-order` verdict and the steps themselves to see
+which screws had a driver check. For this example look for `Tool approach clear for bolt`
+and `Removal clear in order cover, bolt`. The summary has no per-part tool or removal verdict. An early failure can
+leave later steps unchecked. Report skipped and unsupported work separately.
 
 `feruscad check model.fcad --json` records scope in `report.procedure_coverage`.
 `has_assembly_order` and `has_removal_order` say which procedures the author requested.
@@ -170,7 +245,7 @@ part omitted from any order appears in the omissions.
 
 `--certify-motion` counts separate motion claims in `motion_certificates_requested`
 and verified proofs in `motion_certificates_verified`. Zero requested means no
-proofs were sought. Assembly answers use bounded checks and have no motion certificate.
+proofs were sought. An empty `motion_certificates` list never certifies assembly. Assembly answers use bounded checks and have no motion certificate.
 
 ### Insert a part from above or at an angle
 

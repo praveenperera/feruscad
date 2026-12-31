@@ -175,11 +175,28 @@ impl Guide {
         let (calls, more_calls) = self.calls_named(&topic);
         if !codes.is_empty() || !calls.is_empty() {
             let asked = codes.first().map_or(topic.as_str(), |own| own.code);
+            let mut named: Vec<_> = self.titled(&topic).collect();
+            // Stemming can reduce a compound name to a single word. Keep all
+            // its parts so that "line_to_line" cannot match "What the lines do".
+            if topic.contains('_') {
+                named.retain(|own| topic.split('_').all(|part| title_has(own.title, part)));
+            }
+            for section in self.with_name(asked, 3) {
+                if !named.contains(&section) {
+                    named.push(section);
+                }
+            }
+            // A literal model heading can beat a Rust title found only by stemming
+            // ("The order of assembly" ahead of "Assemblies").
+            if named.first().is_some_and(|own| {
+                own.about == About::Library && !Words::same_title(own.title, &topic)
+            }) {
+                named.sort_by_key(|own| {
+                    own.about != About::Models || own.is_page() || !title_has(own.title, asked)
+                });
+            }
             return Found::Told(Told {
-                named: self
-                    .titled(&topic)
-                    .chain(self.with_name(asked, 3))
-                    .collect(),
+                named,
                 codes,
                 calls,
                 more_calls,
@@ -302,24 +319,67 @@ impl Guide {
         matching.into_iter()
     }
 
-    /// The sections that have a name as it is written: those for models first, and of them those with it the most
+    /// Prefer examples of a call and headings about the concept to mentions in prose.
     fn with_name(&self, name: &str, most: usize) -> Vec<&Section> {
+        let explicit = name.contains('(');
         let name = name.split('(').next().unwrap_or_default();
         let is_word = |own: char| own.is_alphanumeric() || own == '_';
-        let mut found: Vec<(usize, &Section)> = Vec::new();
+        let mut found = Vec::new();
+        let mut examples = 0;
+        let mut examples_with_call = 0;
         for section in self.pages.all() {
             let text = section.text.as_str();
-            let count = text.match_indices(name).filter(|(at, _)| {
+            let mut mentions = 0;
+            let mut calls = 0;
+            let mut with_args = 0;
+            for (at, _) in text.match_indices(name) {
                 let after = &text[at + name.len()..];
-                !text[..*at].ends_with(is_word) && !after.starts_with(is_word)
-            });
-            let count = count.count();
-            if count > 0 {
-                found.push((count, section));
+                if text[..at].ends_with(is_word) || after.starts_with(is_word) {
+                    continue;
+                }
+                mentions += 1;
+                if let Some(rest) = after.strip_prefix('(') {
+                    calls += 1;
+                    with_args += usize::from(!rest.starts_with(')'));
+                }
+            }
+            if text.contains("```fcad") {
+                examples += 1;
+                examples_with_call += usize::from(calls > 0);
+            }
+            if mentions > 0 {
+                found.push((section, mentions, calls, with_args));
             }
         }
-        found.sort_by_key(|(count, own)| (own.about, Reverse(*count)));
-        found.into_iter().take(most).map(|(_, own)| own).collect()
+
+        // A bare word may name a concept. Let its most substantial heading
+        // compete with examples. For calls in most models, use discussion
+        // throughout the section instead, since the call itself tells us little.
+        let common = examples_with_call * 2 > examples;
+        let heading = name.replace('_', "-");
+        let plural = format!("{heading}s");
+        let concept = found
+            .iter()
+            .filter(|(own, ..)| {
+                !explicit
+                    && own.about == About::Models
+                    && !own.is_page()
+                    && (common || title_has(own.title, &heading) || title_has(own.title, &plural))
+            })
+            .max_by_key(|(_, mentions, calls, _)| (*mentions, *calls))
+            .map(|&(own, ..)| own);
+        // Multiple worked calls outrank a single use or repeated empty getters.
+        found.sort_by_key(|&(own, mentions, calls, with_args)| {
+            let about_topic = Some(own) == concept;
+            (
+                own.about,
+                !about_topic && with_args < 2,
+                !about_topic && calls == 0,
+                Reverse(mentions),
+                Reverse(calls),
+            )
+        });
+        found.into_iter().take(most).map(|(own, ..)| own).collect()
     }
 
     /// What fits some words. The section that has them as its title comes with its text, or one that fits much better than all others
@@ -527,6 +587,13 @@ fn focus(title: &str, asked: &[String]) -> f64 {
     let is_asked = |own: &&String| asked.iter().any(|word| own.starts_with(word.as_str()));
     let shared = title.iter().filter(is_asked).count();
     2.0 * shared as f64 / (title.len() + asked.len()).max(1) as f64
+}
+
+/// A whole word or hyphenated name in a heading, without prefix matching.
+fn title_has(title: &str, name: &str) -> bool {
+    title
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .any(|word| word.eq_ignore_ascii_case(name))
 }
 
 /// How many words of a title a question has as they are written, also those that say nothing by themselves. Of two titles that

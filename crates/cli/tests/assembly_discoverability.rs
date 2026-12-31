@@ -369,3 +369,40 @@ fn ordered_drivers_refuse_manual_exclusions() {
         assert_has(&text, &["without", call]);
     }
 }
+
+#[test]
+fn procedure_questions_lead_to_the_matching_model_section() {
+    let folder = Folder::new("discover-procedure", &[]);
+    let install = "motion.md#install-or-assemble-a-part-among-existing-ones";
+    let removal = "recipes.md#take-apart-for-service-and-removal";
+    for (query, expected) in [
+        ("assembly", "motion.md#the-order-of-assembly"),
+        ("clearance", "language.md#parts-that-go-together"),
+        ("line_to_line", "feedback.md#line-to-line-fits-with-no-gap"),
+        ("hole", "language.md#holes-bosses-and-slots"),
+        ("screw", "hardware.md#a-screw-that-holds-two-parts"),
+        ("design", "language.md#steps-that-can-fail"),
+        ("solid", "surfaces.md#solids"),
+        ("drive", "motion.md#parts-that-one-drive-moves"),
+        ("install", "start.md#install"),
+        ("install part", install),
+        ("install a bracket", install),
+        ("install feruscad", "install.md"),
+        ("insertion", "motion.md#insertion-from-outside"),
+        ("removal", removal),
+        ("take apart", removal),
+        (
+            "service",
+            "motion.md#service-order-and-how-to-remove-a-screw",
+        ),
+        ("driver swing", "motion.md#driven-screws-and-driver-swing"),
+        (
+            "hand clearance",
+            "motion.md#hand-clearance-and-stepped-tools",
+        ),
+        ("tilt", "motion.md#tilt-and-multi-move-paths"),
+    ] {
+        let words: Vec<_> = query.split_whitespace().collect();
+        assert_eq!(first_section(&folder, &words), expected, "{query}");
+    }
+}
