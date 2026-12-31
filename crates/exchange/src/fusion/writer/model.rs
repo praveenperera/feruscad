@@ -578,6 +578,17 @@ impl<'a> Translation<'a> {
     ) -> Result<()> {
         let step = drawn.step;
         let rules = match rule {
+            PlannedRule::DistanceX { .. }
+            | PlannedRule::DistanceY { .. }
+            | PlannedRule::Parallel { .. }
+            | PlannedRule::Perpendicular { .. }
+            | PlannedRule::Midpoint { .. }
+            | PlannedRule::Symmetric { .. }
+            | PlannedRule::PointOnCircle { .. }
+            | PlannedRule::TangentLineCircle { .. } => bail!(Unsupported(format!(
+                "unsupported Fusion sketch constraint {}",
+                rule.kind()
+            ))),
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
                 let [x, y] = self.in_file(laid, [x, y])?;
                 let at = drawing.point(point)?;

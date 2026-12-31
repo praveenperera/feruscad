@@ -172,7 +172,7 @@ pub use feruscad_files::{
     DxfOptions, FilePlace, FileUnit, GlbList, LinePurpose, PictureChannel, ScaleSource, SvgLook,
 };
 pub use feruscad_files::{FcstdBodyReport, FcstdForm, FixedReason, History};
-pub use feruscad_kernel::CornerJoin;
+pub use feruscad_kernel::{ConstraintStatus, CornerJoin};
 pub use feruscad_kernel::{ControlOptions, LineEnds, SurfaceOptions, WallSide};
 pub use feruscad_kernel::{FaceName, FrameBodies, LatticeSurface, MeshFaults, PathEnds, ThinParts};
 pub use feruscad_kernel::{GearHand, GivesWay, InnerFacing, PlanetaryBase, ToothPlane};

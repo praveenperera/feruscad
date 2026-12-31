@@ -32,6 +32,10 @@ fn rules_that_contradict_each_other_are_named() {
         sketch.require(rule);
     }
     let solved = sketch.solve().unwrap();
+    assert_eq!(
+        solved.status(),
+        feruscad::ConstraintStatus::FullyConstrained
+    );
     assert_eq!(solved.freedom(), 0);
     let top = solved.place(c).unwrap();
     assert!(top.distance_to(at(0.0, 10.0)) < mm(1e-8), "{top}");

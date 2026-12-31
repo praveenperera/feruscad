@@ -614,12 +614,12 @@ impl Build<'_> {
     ) -> Result<k::Sheet, RebuildError> {
         let plane = self.plane(on)?;
         let solved = self.step.solved(self.parameters, sketch)?;
-        states.push(SketchState {
-            feature: self.step.name.clone(),
+        states.push(SketchState::new(
+            self.step.name.clone(),
             plane,
-            places: solved.places,
-            freedom: solved.freedom,
-        });
+            solved.places,
+            solved.status,
+        ));
         Ok(solved.drawing.on(plane))
     }
 

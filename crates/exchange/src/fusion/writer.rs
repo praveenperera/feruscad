@@ -893,6 +893,14 @@ mod tests {
     }
 
     fn rect_sketch() -> PlannedSketch {
+        rect_with_depth(PlannedRule::Distance {
+            a: key("a"),
+            b: key("d"),
+            length: Formula::mm(12.),
+        })
+    }
+
+    fn rect_with_depth(depth: PlannedRule) -> PlannedSketch {
         PlannedSketch::new(
             [
                 ("a", 0., 0.),
@@ -932,11 +940,7 @@ mod tests {
                     b: key("b"),
                     length: Formula::mm(20.),
                 },
-                PlannedRule::Distance {
-                    a: key("a"),
-                    b: key("d"),
-                    length: Formula::mm(12.),
-                },
+                depth,
             ],
             PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
             vec![],
@@ -1039,6 +1043,59 @@ mod tests {
                 assert!(curve.ends_with(&close), "{curve:?}");
             }
         }
+    }
+
+    #[test]
+    fn unsupported_sketch_rules_require_explicit_history_loss() {
+        let sketch = rect_with_depth(PlannedRule::DistanceY {
+            a: key("a"),
+            b: key("d"),
+            offset: Formula::of(&key("depth")),
+        });
+        let part = PlannedPart::single(
+            key("slab"),
+            FirstFeature {
+                name: key("pad"),
+                work: FirstWork::Pad {
+                    on: PlannedPlane::xy(),
+                    sketch,
+                    height: Formula::mm(6.),
+                    origin: StepOrigin::Authored,
+                },
+            },
+            vec![],
+        );
+        let rebuilt = ParametricModel::new(
+            key("slab_model"),
+            ModelParts {
+                parameters: Parameters::new(vec![(key("depth"), Formula::mm(12.))]).unwrap(),
+                parts: vec![part],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .rebuild()
+        .unwrap();
+        let refused = |item: &Transfer| {
+            item.property == "sketch"
+                && item.outcome == Outcome::Unsupported
+                && item.consequence.as_deref().is_some_and(|why| {
+                    why.contains("unsupported Fusion sketch constraint distance_y")
+                })
+        };
+        let error = write_fusion(&rebuilt, &key("slab"), HistoryMode::Strict).unwrap_err();
+        let Error::StrictHistoryRefused { reasons, .. } = error else {
+            panic!("{error:?}");
+        };
+        assert!(reasons.iter().any(refused), "{reasons:?}");
+        let fixed = write_fusion(&rebuilt, &key("slab"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(fixed.editability, FusionEditability::CheckedFixedSolid);
+        assert!(fixed.transfers.iter().any(refused));
+        assert!(
+            fixed.transfers.iter().any(|item| {
+                item.property == "constraint" && item.outcome == Outcome::Invalidated
+            })
+        );
     }
 
     #[test]

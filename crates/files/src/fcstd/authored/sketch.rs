@@ -369,7 +369,16 @@ pub(super) fn translate(
                 None,
                 false,
             ),
-            PlannedRule::Angle { .. } | PlannedRule::OnLine { .. } => return None,
+            PlannedRule::DistanceX { .. }
+            | PlannedRule::DistanceY { .. }
+            | PlannedRule::Parallel { .. }
+            | PlannedRule::Perpendicular { .. }
+            | PlannedRule::Midpoint { .. }
+            | PlannedRule::Symmetric { .. }
+            | PlannedRule::PointOnCircle { .. }
+            | PlannedRule::TangentLineCircle { .. }
+            | PlannedRule::Angle { .. }
+            | PlannedRule::OnLine { .. } => return None,
         };
         rules.push(item);
     }

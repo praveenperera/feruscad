@@ -151,6 +151,11 @@ sketch on a face of a moved solid needs moves that keep the middle of the face a
 the way that it looks: a lift out of the face, a turn around its middle, or a `Move`
 of fixed numbers. Others are refused.
 
+`SolvedSketch::status()` reports whether the sketch is fully constrained, has
+degrees of freedom, has redundant equations, or has both. The counts describe
+the solved positions. A sketch with no local freedom can still have another
+solution, such as a mirror image. Conflicting rules make `Sketch::solve()` fail.
+
 On stock that did not move, a blind hole needs a mouth with the same formula as the
 surface of the stock, and one at a plain number follows that surface.
 Put a pocket or boss on a face before cuts, posts and holes beside its middle.

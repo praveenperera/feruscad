@@ -36,6 +36,7 @@ mod sketch;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use feruscad_kernel::ConstraintStatus;
 use feruscad_kernel::FaceName;
 use thiserror::Error;
 

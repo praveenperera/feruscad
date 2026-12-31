@@ -331,6 +331,16 @@ impl Drawing<'_, '_> {
     fn rule(&mut self, index: usize, rule: &PlannedRule) -> Result<()> {
         let number = index + 1;
         let relation = match rule {
+            PlannedRule::DistanceX { .. }
+            | PlannedRule::DistanceY { .. }
+            | PlannedRule::Parallel { .. }
+            | PlannedRule::Perpendicular { .. }
+            | PlannedRule::Midpoint { .. }
+            | PlannedRule::Symmetric { .. }
+            | PlannedRule::PointOnCircle { .. }
+            | PlannedRule::TangentLineCircle { .. } => {
+                bail!("unsupported Inventor sketch constraint {number}: {rule:?}")
+            }
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
                 let at = self.point(point)?;
                 if self.sizes.source.is_zero(x) && self.sizes.source.is_zero(y) {
