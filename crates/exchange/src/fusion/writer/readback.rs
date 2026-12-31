@@ -1,4 +1,8 @@
 //! Check the operations and edge selections returned by the independent decoder
+//!
+//! A Move requires explicit Move mode, one named body and a resolved matrix.
+//! The evaluated states independently establish that the selected body came
+//! from the expected step and that the Move introduced no new body.
 
 pub(super) mod bindings;
 
@@ -22,7 +26,7 @@ use cadmpeg_ir::design::container::{Container, OrderedKind};
 use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{FeatureId, SketchEntityId, SketchId as DecodedId};
-use cadmpeg_ir::design::ops::body::{PatternInstances, PatternSeeds};
+use cadmpeg_ir::design::ops::body::{PatternInstances, PatternSeeds, TransformMode};
 use cadmpeg_ir::design::ops::datum::DatumElement;
 use cadmpeg_ir::design::ops::dressup::FilletSet;
 use cadmpeg_ir::design::ops::shared::{Limit, PatternLayout, RunSides, Spacing, Span};
@@ -253,7 +257,9 @@ impl ReadStep {
             }
             FeatureOperation::TransformBodies(motion) => {
                 // A rule with a single seed can still select several bodies.
-                if !matches!(&motion.bodies.picks, Picks::Named(_)) {
+                if !matches!(motion.mode, Some(TransformMode::Move))
+                    || !matches!(&motion.bodies.picks, Picks::Named(_))
+                {
                     return Self::Other;
                 }
                 let body = only_body(&motion.bodies.picks);

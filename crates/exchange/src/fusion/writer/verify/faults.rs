@@ -9,10 +9,16 @@ use super::super::{
     write::encode,
 };
 use cadmpeg_codec_f3d::F3dCodec;
-use cadmpeg_ir::Codec;
 use cadmpeg_ir::design::{
-    dimension::Dimension, feature::FeatureOperation, ops::swept::ExtrudeDirection,
+    dimension::Dimension,
+    feature::FeatureOperation,
+    ops::body::{TransformBodies, TransformMode},
+    ops::swept::ExtrudeDirection,
+    refs::{Evaluated, Member, Position},
+    selection::{Picks, RuleTerm, SelectionRule},
 };
+use cadmpeg_ir::ids::BodyId;
+use cadmpeg_ir::{CadIr, Codec};
 use eyre::{OptionExt, Result};
 use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{Affine, Placement, Tolerance, v3};
@@ -479,15 +485,18 @@ fn a_move_cannot_select_another_body_or_borrow_its_transform() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_decoded_move_cannot_select_another_body() -> Result<()> {
+fn decoded_moves() -> Result<(Recipe, CadIr, super::Dimensions)> {
     let (recipe, bytes) = moved()?;
     let package = Package::read(&bytes)?;
     let (_, segment) = Segment::of(&package, "Design")?;
     let targets = super::timeline(&recipe, &segment)?;
     let options = super::fusion::archive::Limits::default().options();
     let read = F3dCodec.decode(&mut Cursor::new(&bytes), &options)?;
-    let mut ir = read.ir().clone();
+    readback::features(&recipe, read.ir(), targets.clone())?;
+    Ok((recipe, read.into_parts().0, targets))
+}
+
+fn move_pair(ir: &mut CadIr) -> Result<(&mut TransformBodies, &mut TransformBodies)> {
     let features = ir.design.features.iter_mut();
     let mut moves = features.filter_map(|feature| match &mut feature.definition.operation {
         FeatureOperation::TransformBodies(motion) => Some(motion),
@@ -495,12 +504,87 @@ fn a_decoded_move_cannot_select_another_body() -> Result<()> {
     });
     let first = moves.next().ok_or_eyre("missing first Move")?;
     let second = moves.next().ok_or_eyre("missing second Move")?;
+    Ok((first, second))
+}
+
+#[test]
+fn a_decoded_move_cannot_select_another_body() -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let (first, second) = move_pair(&mut ir)?;
     first.bodies.picks = second.bodies.picks.clone();
     let error = readback::features(&recipe, &ir, targets).unwrap_err();
     assert!(
         error.to_string().contains("decoded body of a Move changed"),
         "{error:#}"
     );
+    Ok(())
+}
+
+fn reject_move_operation(change: impl FnOnce(&mut TransformBodies)) -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let (first, _) = move_pair(&mut ir)?;
+    change(first);
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert_eq!(error.to_string(), "decoded operation changed: Other");
+    Ok(())
+}
+
+#[test]
+fn a_decoded_move_cannot_be_a_copy() -> Result<()> {
+    reject_move_operation(|motion| {
+        motion.mode = Some(TransformMode::Copy {
+            count: None,
+            divisions: None,
+        });
+    })
+}
+
+#[test]
+fn a_decoded_move_needs_an_explicit_mode() -> Result<()> {
+    reject_move_operation(|motion| motion.mode = None)
+}
+
+#[test]
+fn a_decoded_move_cannot_use_a_single_seed_rule() -> Result<()> {
+    reject_move_operation(|motion| {
+        let Picks::Named(members) = &motion.bodies.picks else {
+            panic!("expected a named body");
+        };
+        motion.bodies.picks = Picks::Rule {
+            terms: vec![RuleTerm {
+                rule: SelectionRule::Explicit,
+                seeds: members.clone(),
+                propagation: None,
+            }],
+            excluded: Vec::new(),
+            resolved: Some(members.clone()),
+        };
+    })
+}
+
+#[test]
+fn a_decoded_move_cannot_make_a_new_body() -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let features = ir.design.features.iter();
+    let after_moves: Vec<_> = features
+        .filter_map(|feature| match &feature.definition.operation {
+            FeatureOperation::TransformBodies(_) => Some(feature.id.clone()),
+            _ => None,
+        })
+        .map(|id| Evaluated::State(Position::After(Member::Feature(id))))
+        .collect();
+    let state = ir
+        .design
+        .evaluations
+        .iter_mut()
+        .filter(|own| after_moves.contains(&own.of))
+        .find_map(|own| own.content.as_mut())
+        .ok_or_eyre("missing stored state after a Move")?;
+    let mut extra = ir.geometry.bodies[0].clone();
+    extra.id = BodyId::mint("test:geometry:body#copy")?;
+    state.delta.records.bodies.push(extra);
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert_eq!(error.to_string(), "decoded Move made a new body");
     Ok(())
 }
 
