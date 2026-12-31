@@ -1,4 +1,13 @@
 //! Straight, pre-pinched installation of generated cantilevers.
+//!
+//! A uniform rectangular beam is clamped at the root and carries a transverse
+//! point load at its free end with zero end moment. For tip travel y, length L
+//! and thickness t, the linear model gives root strain 1.5 t y / L² and tip
+//! rotation 1.5 y / L radians. It requires L >= 3 t and y / L <= 0.20.
+//! The faceted arm neglects axial shortening. Pinched and swept profiles
+//! bound the rotating nose with a box, which can flag tight clearances.
+//! Allow positive separation at a flush seat. A zero-gap stroke can report
+//! contact even where a static overlap check permits touching faces.
 
 mod beam;
 mod evidence;
@@ -116,7 +125,7 @@ impl FlexCheck {
 pub struct BeamReport {
     /// Full stroke with the hook pinched.
     pub beam_entry: FlexCheck,
-    /// Clearance inside the clip and behind the seated, pinched arm.
+    /// Clearance inside the clip and throughout the seated flex stroke.
     /// Other arms reserve their full envelopes so they can move independently.
     pub spring_room: FlexCheck,
     /// Return through the entire pocket to the undeformed shape.
@@ -128,7 +137,7 @@ pub struct BeamReport {
 /// Coverage of pusher access and withdrawal back along the entry stroke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceRelease {
-    /// All beams have a declared pusher.
+    /// All pushers were specified, or a known failure decides release.
     Checked(Verdict),
     /// No claim of removal.
     Unchecked {
@@ -154,7 +163,8 @@ pub struct FlexReport {
 }
 
 impl FlexReport {
-    /// Installation alone, including the strain screen.
+    /// Installation alone. A passing analytic strain screen leaves this
+    /// inconclusive until a physical coupon supports the required strain.
     pub fn installation_verdict(&self) -> Verdict {
         let mut result = self.rigid_core.verdict();
         for beam in &self.beams {
@@ -236,7 +246,8 @@ impl FlexInstall {
 
     /// Require straight access to press every hook and clearance for the
     /// pinched clip on the way out. Assumes the pinch can be maintained
-    /// after pressing. Hand space and tool handling are outside this check.
+    /// after pressing. Pad contact during rotation, hand space and tool
+    /// handling are outside this access check.
     #[must_use]
     pub fn with_removal(mut self) -> Self {
         self.removal = true;
@@ -288,21 +299,28 @@ impl FlexInstall {
                 if other == i + 1 {
                     continue;
                 }
-                check_space(&mut spring_room, beam.spring_room(), solid, || {
-                    let name = if other == 0 {
-                        "rigid core".to_owned()
-                    } else {
-                        format!("beam {}", other - 1)
-                    };
-                    FlexCheck::SpringRoomBlocked(name)
-                });
+                check_space(
+                    &mut spring_room,
+                    &overlaps(beam.spring_room(), solid),
+                    || {
+                        let name = if other == 0 {
+                            "rigid core".to_owned()
+                        } else {
+                            format!("beam {}", other - 1)
+                        };
+                        FlexCheck::SpringRoomBlocked(name)
+                    },
+                );
             }
             let mut seated_return = FlexCheck::Clear;
             for &(name, solid) in obstacles {
-                check_space(&mut spring_room, beam.pinched(), solid, || {
+                // A stationary obstruction anywhere in the spring room
+                // also blocks the reverse motion at the seat.
+                let overlap = overlaps(beam.spring_room(), solid);
+                check_space(&mut spring_room, &overlap, || {
                     FlexCheck::SpringRoomBlocked(name.into())
                 });
-                check_space(&mut seated_return, beam.spring_room(), solid, || {
+                check_space(&mut seated_return, &overlap, || {
                     FlexCheck::TrappedReturn(name.into())
                 });
             }
@@ -334,11 +352,11 @@ impl FlexInstall {
     // both continuous entry sweeps, including the immutable core.
     fn release(&self, obstacles: &[(&str, &Solid)], mut result: Verdict) -> ServiceRelease {
         let mut channels: Vec<Solid> = Vec::new();
+        let mut missing_probe = false;
         for (i, beam) in self.beams.iter().enumerate() {
             let Some(side) = beam.probe else {
-                return ServiceRelease::Unchecked {
-                    reason: "a beam has no release access probe",
-                };
+                missing_probe = true;
+                continue;
             };
             if beam.offset > Length::ZERO {
                 result = Verdict::Fails(Basis::Bounded);
@@ -364,7 +382,13 @@ impl FlexInstall {
             }
             channels.push(channel);
         }
-        ServiceRelease::Checked(result)
+        if missing_probe && !matches!(result, Verdict::Fails(_)) {
+            ServiceRelease::Unchecked {
+                reason: "a beam has no release access probe",
+            }
+        } else {
+            ServiceRelease::Checked(result)
+        }
     }
 }
 
@@ -405,11 +429,10 @@ fn overlaps(one: &Solid, other: &Solid) -> crate::Result<bool> {
 
 fn check_space(
     check: &mut FlexCheck,
-    space: &Solid,
-    other: &Solid,
+    overlap: &crate::Result<bool>,
     blocked: impl FnOnce() -> FlexCheck,
 ) {
-    match overlaps(space, other) {
+    match overlap {
         Ok(true) => *check = blocked(),
         Err(e) if *check == FlexCheck::Clear => *check = FlexCheck::NotClear(e.to_string()),
         _ => {}

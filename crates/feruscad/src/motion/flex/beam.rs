@@ -47,7 +47,7 @@ impl CantileverBeam {
         for size in [length, thickness, width, grip, deflection] {
             positive(size)?;
         }
-        let strain = sizes.peak_strain();
+        let strain = peak_strain(length, thickness, deflection);
         if !(strain > 0.0 && strain < 1.0) {
             return Err(FlexError::ImpossibleStrain);
         }
@@ -94,7 +94,7 @@ impl CantileverBeam {
         &self.rest
     }
 
-    /// Beam and hook held aside throughout the straight stroke.
+    /// Conservative envelope of the beam and rotated hook during entry.
     pub fn pinched(&self) -> &Solid {
         &self.pinched
     }
@@ -109,21 +109,29 @@ impl CantileverBeam {
         let behind = center - Direction(self.root.0.x()) * mm(1e-6);
         let y = self.outward() * (self.sizes.thickness * 0.5);
         let z = self.root.normal() * (self.sizes.width * 0.5);
-        let corners = [center + y + z, center + y - z, center - y + z, center - y - z];
+        let corners = [
+            center + y + z,
+            center + y - z,
+            center - y + z,
+            center - y - z,
+        ];
         let supported = |p| core.kernel().distance_to(V3::from(p)) <= 1e-7;
         supported(center)
             && corners.into_iter().all(supported)
             && core.kernel().contains(behind.into())
     }
 
-    // The access channel ends on the pinched pad, covering both the
-    // approach to the resting hook and the full inward push.
+    // Extend access to the deepest possible point of the rotated pad.
+    // Bound sin(theta) by theta and 1 - cos(theta) by theta² / 2.
     pub(super) fn channel(&self, side: Length, outside: f64) -> crate::Result<Solid> {
         let x = Direction(self.root.0.x());
         let y = self.outward();
+        let height = self.sizes.thickness * 0.5 + self.sizes.grip;
+        let theta = self.sizes.tip_angle(self.offset.abs());
+        let drop = self.sizes.grip * theta + height * (0.5 * theta * theta);
         let pad = self.root.origin()
             + x * (self.sizes.length + self.sizes.grip * 0.5)
-            + y * (self.sizes.thickness * 0.5 + self.sizes.grip + self.offset);
+            + y * (height + self.offset - drop);
         let depth = outside - V3::from(pad).dot(y.0.vector());
         let plane = Plane::facing(pad, y)?.with_x(x)?;
         Loop::rectangle(side, side)?
@@ -136,47 +144,72 @@ impl CantileverBeam {
     }
 }
 
+pub(super) fn peak_strain(length: Length, thickness: Length, travel: Length) -> f64 {
+    1.5 * thickness.in_mm() * travel.in_mm() / length.in_mm().powi(2)
+}
+
 impl CantileverSizes {
-    /// Peak root strain of a uniform, end-loaded beam in small deflection
-    /// theory, 1.5 t y / L². All three lengths are in mm.
-    pub(super) fn peak_strain(self) -> f64 {
-        let length = self.length.in_mm();
-        1.5 * self.thickness.in_mm() * self.deflection.in_mm() / (length * length)
+    fn tip_angle(self, travel: Length) -> f64 {
+        1.5 * travel.in_mm() / self.length.in_mm()
     }
 
-    // The modeled arm has piecewise linear sides through stations of the
-    // end-loaded cubic u²(3-u)/2. Each section translates laterally, with
-    // the nose held parallel. At every x the displacement is monotone in
-    // tip travel, so the two extreme sides bound the entire return exactly
-    // for this faceted model. There is no sampling in travel.
+    // Bound the rigid nose about the translated free end. For local nose
+    // coordinates (x,y), rotation adds at most |y| theta axially and
+    // x theta laterally, since sin(theta) <= theta and cos(theta) <= 1.
+    // Use the largest angle for each direction over the entire stroke.
     fn profile(self, plane: Plane, low: Length, high: Length) -> Result<Solid, FlexError> {
+        let zero = Length::ZERO;
         let half = self.thickness * 0.5;
-        let mut outline = Vec::new();
+        let height = half + self.grip;
+        let nose = self.grip * 2.0;
+        let inward = self.tip_angle((-low).max(zero));
+        let outward = self.tip_angle(high.max(zero));
+        let start = self.length - (half * inward).max(height * outward);
+        let tip = self.length + nose + (height * inward).max(half * outward);
+        if start <= zero {
+            return Err(FlexError::MismatchedBounds);
+        }
+
+        // Facet the end-loaded cubic up to the near edge of the nose
+        // envelope. Each station moves monotonically with tip travel.
+        let shift = |x: Length, travel: Length| {
+            let u = x.in_mm() / self.length.in_mm();
+            travel * (u * u * (3.0 - u) * 0.5)
+        };
         let side = |travel: Length, edge: Length| {
-            let steps = if travel == Length::ZERO { 1 } else { 16 };
+            let steps = if travel == zero { 1 } else { 16 };
             (0..=steps).map(move |i| {
-                let u = f64::from(i) / f64::from(steps);
-                let shift = travel * (u * u * (3.0 - u) * 0.5);
-                Point2::new(self.length * u, edge + shift)
+                let x = start * (f64::from(i) / f64::from(steps));
+                Point2::new(x, edge + shift(x, travel))
             })
         };
+        let mut outline = Vec::new();
         outline.extend(side(low, -half));
-        let tip = self.length + self.grip * 2.0;
-        let top = half + high;
-        outline.extend([
-            Point2::new(tip, low - half),
-            Point2::new(tip, top),
-            Point2::new(self.length + self.grip, top + self.grip),
-            Point2::new(self.length, top + self.grip),
-        ]);
+        let lower = shift(start, low) - half;
+        let upper = shift(start, high) + half;
+        let bottom = (low - half - nose * inward).min(lower);
+        let top = (high + height + nose * outward).max(upper);
+        if bottom < lower {
+            outline.push(Point2::new(start, bottom));
+        }
+        outline.push(Point2::new(tip, bottom));
+        if low == zero && high == zero {
+            // Preserve the actual 45 degree lead on the resting solid.
+            outline.push(Point2::new(tip, half));
+            outline.push(Point2::new(self.length + self.grip, height));
+        } else {
+            outline.push(Point2::new(tip, top));
+        }
+        if top > upper {
+            outline.push(Point2::new(start, top));
+        }
         outline.extend(side(high, half).rev());
         let solid = Loop::polygon(&outline)?
             .drawing()
             .extrude_on(plane, self.width)?;
         // Check in profile coordinates even for an arbitrarily rotated clamp.
-        let zero = Length::ZERO;
-        let bottom = low.min(zero) - half;
-        let top = (top + self.grip).max(half);
+        let bottom = bottom.min(-half);
+        let top = top.max(half);
         for (axis, min, max) in [
             (Direction(plane.0.x()), zero, tip),
             (Direction(plane.0.y()), bottom, top),

@@ -68,7 +68,10 @@ fn coupon(limit: f64, travel: f64) -> FlexEvidence {
         print_orientation: "layers along beam".into(),
         max_safe_strain: limit,
         tested_cycles: 250,
-        max_tested_deflection_mm: travel,
+        required_cycles: 1,
+        coupon_length: sizes().length,
+        coupon_thickness: sizes().thickness,
+        max_tested_deflection: mm(travel),
     }
 }
 
@@ -96,6 +99,13 @@ fn paired_clip_clears_both_lips_only_when_pinched() {
         PathCheck::Collides { .. }
     ));
 
+    let calibrated = clip(core(), vec![right.clone(), left.clone()], coupon(0.01, 1.5))
+        .with_removal()
+        .check(&obstacles)
+        .unwrap();
+    assert_eq!(calibrated.service_release, ServiceRelease::Checked(PASS));
+    assert_eq!(calibrated.verdict(), PASS);
+
     let report = clip(core(), vec![right, left], screening())
         .with_removal()
         .check(&obstacles)
@@ -110,14 +120,18 @@ fn paired_clip_clears_both_lips_only_when_pinched() {
         assert_eq!(beam.strain.basis, StrainBasis::AnalyticScreening);
         let note = beam.strain.note;
         assert!(note.contains("unverified without a physical coupon"));
-        assert_eq!(beam.strain.verdict, PASS);
+        assert!(beam.strain.screening_passed());
+        assert_eq!(beam.strain.verdict, Verdict::NotClear);
     }
-    assert_eq!(report.service_release, ServiceRelease::Checked(PASS));
-    assert_eq!(report.verdict(), PASS);
+    assert_eq!(
+        report.service_release,
+        ServiceRelease::Checked(Verdict::NotClear)
+    );
+    assert_eq!(report.verdict(), Verdict::NotClear);
 }
 
 #[test]
-fn coupon_range_is_inclusive_and_excess_strain_still_fails_outside_it() {
+fn coupon_range_is_inclusive_and_safe_strain_caps_the_pass() {
     let run = |limit, travel| {
         clip(core(), vec![arm()], coupon(limit, travel))
             .check(&[("lip", &lip())])
@@ -126,14 +140,18 @@ fn coupon_range_is_inclusive_and_excess_strain_still_fails_outside_it() {
     let measured = run(0.01, 1.5);
     assert_eq!(measured.verdict(), PASS);
     assert_eq!(measured.evidence, coupon(0.01, 1.5));
-    assert_eq!(measured.beams[0].strain.basis, StrainBasis::CouponCalibrated);
+    assert_eq!(
+        measured.beams[0].strain.basis,
+        StrainBasis::CouponCalibrated
+    );
     let outside = run(0.01, 1.49);
     assert_eq!(outside.verdict(), Verdict::NotClear);
     assert_eq!(
         outside.beams[0].strain.basis,
         StrainBasis::OutsideMeasuredRange
     );
-    assert_eq!(run(0.005, 1.49).verdict(), FAIL);
+    assert_eq!(run(0.005, 1.49).verdict(), Verdict::NotClear);
+    assert_eq!(run(0.005, 1.5).verdict(), FAIL);
 }
 
 #[test]
@@ -147,7 +165,7 @@ fn rigid_alignment_peg_cannot_disappear_during_entry_or_removal() {
     let stop = Solid::block(mm(1.0), mm(1.0), mm(0.5), center).unwrap();
     let lip = lip();
     let obstacles = [("lip", &lip), ("stop", &stop)];
-    let plain = clip(core(), vec![arm()], screening());
+    let plain = clip(core(), vec![arm()], coupon(0.01, 1.5));
     assert_eq!(plain.check(&obstacles).unwrap().verdict(), PASS);
     let beam = arm().with_release_access(mm(0.6)).unwrap();
     let report = clip(body, vec![beam], screening())
@@ -196,11 +214,15 @@ fn inward_rib_blocks_spring_room_with_clear_entry() {
 
 #[test]
 fn a_stationary_backing_wall_can_also_bottom_out_the_arm() {
-    let backing = block(19.0, 3.5, 1.0, 0.5);
-    let report = clip(core(), vec![arm()], screening())
+    // Enter across the width so the nose never passes the backing.
+    // At x = 19 the pinched arm ends below y = 4.2 and rest starts at 4.5.
+    let backing = block(19.0, 4.35, 0.3, 0.15);
+    let report = FlexInstall::new(core(), vec![arm()], Direction::Z, mm(10.0), screening())
+        .unwrap()
         .check(&[("lip", &lip()), ("backing", &backing)])
         .unwrap();
     assert_eq!(report.rigid_core, FlexCheck::Clear);
+    assert_eq!(report.beams[0].beam_entry, FlexCheck::Clear);
     assert_eq!(
         report.beams[0].spring_room,
         FlexCheck::SpringRoomBlocked("backing".into())
@@ -289,7 +311,7 @@ fn stubby_arm_fails_even_when_there_is_room() {
 
 #[test]
 fn missing_release_path_never_verifies_removal() {
-    let install = clip(core(), vec![arm()], screening());
+    let install = clip(core(), vec![arm()], coupon(0.01, 1.5));
     let entry = install.check(&[("lip", &lip())]).unwrap();
     assert_eq!(entry.verdict(), PASS);
     assert!(matches!(
@@ -309,7 +331,7 @@ fn missing_release_path_never_verifies_removal() {
 fn pusher_must_reach_the_hook_from_outside() {
     let beam = arm().with_release_access(mm(0.6)).unwrap();
     let cover = block(20.6, 10.0, 3.0, 0.5);
-    let report = clip(core(), vec![beam], screening())
+    let report = clip(core(), vec![beam], coupon(0.01, 1.5))
         .with_removal()
         .check(&[("lip", &lip()), ("cover", &cover)])
         .unwrap();
@@ -366,4 +388,106 @@ fn invalid_geometry_evidence_and_empty_scenes_are_rejected() {
         install.check(&[("lip", &lip()), ("lip", &lip())]),
         Err(FlexError::ObstacleName)
     ));
+}
+
+#[test]
+fn rotating_nose_reaches_inside_the_translated_tip() {
+    // Translation alone bottoms out at y = 3.0. The 2.4 mm nose
+    // rotates by 0.1125 rad, reaching below 2.8 near its far end.
+    let rib = block(10.6, 2.8, 23.2, 0.2);
+    let report = clip(core().join(&rib).unwrap(), vec![arm()], coupon(0.01, 1.5))
+        .check(&[("lip", &lip())])
+        .unwrap();
+    assert_eq!(report.beams[0].beam_entry, FlexCheck::Clear);
+    assert_eq!(
+        report.beams[0].spring_room,
+        FlexCheck::SpringRoomBlocked("rigid core".into())
+    );
+    assert_eq!(report.verdict(), FAIL);
+}
+
+#[test]
+fn low_strain_cannot_validate_a_stubby_or_overdeflected_arm() {
+    for (length, thickness, travel, reason) in [
+        (20.0, 0.3, 15.0, StrainBasis::OutsideSmallDeflectionLimit),
+        (5.0, 2.0, 0.1, StrainBasis::BeamTooStubby),
+    ] {
+        let sizes = CantileverSizes {
+            length: mm(length),
+            thickness: mm(thickness),
+            deflection: mm(travel),
+            ..sizes()
+        };
+        let beam = CantileverBeam::new(root(1.0), sizes, -Direction::Y).unwrap();
+        let report = clip(core(), vec![beam], screening())
+            .check(&[("remote", &block(30.0, 20.0, 1.0, 1.0))])
+            .unwrap();
+        let strain = &report.beams[0].strain;
+        assert!(strain.peak < strain.allowable);
+        assert_eq!(strain.basis, reason);
+        assert!(!strain.screening_passed());
+        assert_eq!(report.verdict(), Verdict::NotClear);
+    }
+}
+
+#[test]
+fn coupon_must_cover_strain_cycles_and_model_limits() {
+    let run = |length, thickness, required| {
+        let mut evidence = coupon(0.03, 3.0);
+        if let FlexEvidence::CouponCalibrated {
+            coupon_length,
+            coupon_thickness,
+            required_cycles,
+            ..
+        } = &mut evidence
+        {
+            *coupon_length = mm(length);
+            *coupon_thickness = mm(thickness);
+            *required_cycles = required;
+        }
+        let candidate = CantileverSizes {
+            length: mm(15.0),
+            deflection: mm(3.0),
+            ..sizes()
+        };
+        let beam = CantileverBeam::new(root(1.0), candidate, -Direction::Y).unwrap();
+        clip(core(), vec![beam], evidence)
+            .check(&[("remote", &block(30.0, 20.0, 1.0, 1.0))])
+            .unwrap()
+    };
+    let long = run(40.0, 1.0, 250);
+    assert!((long.beams[0].strain.peak - 0.02).abs() < 1e-12);
+    assert!((long.beams[0].strain.allowable - 0.0028125).abs() < 1e-12);
+    assert_eq!(run(15.0, 1.0, 250).verdict(), PASS);
+    for report in [
+        long,
+        run(15.0, 1.0, 251),
+        run(14.0, 1.0, 250),
+        run(15.0, 6.0, 250),
+    ] {
+        assert_eq!(
+            report.beams[0].strain.basis,
+            StrainBasis::OutsideMeasuredRange
+        );
+        assert_eq!(report.verdict(), Verdict::NotClear);
+    }
+}
+
+#[test]
+fn a_blocked_probe_decides_release_in_either_beam_order() {
+    let blocked = arm().with_release_access(mm(0.6)).unwrap();
+    let unprobed = CantileverBeam::new(root(-1.0), sizes(), Direction::Y).unwrap();
+    let cover = block(20.6, 10.0, 3.0, 0.5);
+    for beams in [
+        vec![blocked.clone(), unprobed.clone()],
+        vec![unprobed, blocked],
+    ] {
+        let report = clip(core(), beams, coupon(0.01, 1.5))
+            .with_removal()
+            .check(&[("lip", &lip()), ("cover", &cover)])
+            .unwrap();
+        assert_eq!(report.installation_verdict(), PASS);
+        assert_eq!(report.service_release, ServiceRelease::Checked(FAIL));
+        assert_eq!(report.verdict(), FAIL);
+    }
 }

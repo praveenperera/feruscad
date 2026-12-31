@@ -1,6 +1,6 @@
 //! Strain limits and the scope of the supporting evidence.
 
-use super::{CantileverSizes, FlexError};
+use super::{CantileverSizes, FlexError, beam::peak_strain, positive};
 use crate::{Basis, Length, SpringMaterial, Verdict};
 
 /// Evidence for all arms of one clip in the stated print orientation.
@@ -16,8 +16,14 @@ pub enum FlexEvidence {
         max_safe_strain: f64,
         /// Number of cycles actually tested.
         tested_cycles: u32,
-        /// Largest tip displacement in the experiment, in mm.
-        max_tested_deflection_mm: f64,
+        /// Required cycles at the design displacement.
+        required_cycles: u32,
+        /// Free length of the tested beam.
+        coupon_length: Length,
+        /// Uniform thickness of the tested beam.
+        coupon_thickness: Length,
+        /// Largest displacement demonstrated for the tested cycle count.
+        max_tested_deflection: Length,
     },
     /// Small-deflection screening using a material data sheet.
     AnalyticScreening {
@@ -29,10 +35,14 @@ pub enum FlexEvidence {
 /// How the declared evidence applies at the required tip displacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrainBasis {
-    /// Inside the coupon's tested deflection range.
+    /// Within the coupon's strain, travel and cycle coverage.
     CouponCalibrated,
-    /// The required deflection exceeds the measured range.
+    /// The coupon cannot establish the required strain, travel or cycles.
     OutsideMeasuredRange,
+    /// Free length is less than three thicknesses.
+    BeamTooStubby,
+    /// Tip travel exceeds one fifth of the free length.
+    OutsideSmallDeflectionLimit,
     /// Material data alone.
     AnalyticScreening,
 }
@@ -50,8 +60,36 @@ pub struct FlexStrain {
     pub basis: StrainBasis,
     /// Limitations on interpreting this result.
     pub note: &'static str,
-    /// Excess strain fails even outside the coupon range.
+    /// Only a covered coupon comparison can establish a pass.
     pub verdict: Verdict,
+}
+
+impl FlexStrain {
+    /// Whether a data-sheet screen passed within the linear model.
+    /// This alone leaves the installation verdict inconclusive.
+    pub fn screening_passed(&self) -> bool {
+        self.basis == StrainBasis::AnalyticScreening && self.peak <= self.allowable
+    }
+}
+
+fn model_limit(
+    length: Length,
+    thickness: Length,
+    travel: Length,
+) -> Option<(StrainBasis, &'static str)> {
+    if length < thickness * 3.0 {
+        Some((
+            StrainBasis::BeamTooStubby,
+            "Free length must be at least three thicknesses.",
+        ))
+    } else if travel > length * 0.20 {
+        Some((
+            StrainBasis::OutsideSmallDeflectionLimit,
+            "Tip travel exceeds 20% of free length.",
+        ))
+    } else {
+        None
+    }
 }
 
 impl FlexEvidence {
@@ -63,14 +101,19 @@ impl FlexEvidence {
                 print_orientation,
                 max_safe_strain,
                 tested_cycles,
-                max_tested_deflection_mm,
+                required_cycles,
+                coupon_length,
+                coupon_thickness,
+                max_tested_deflection,
             } => {
                 !material.trim().is_empty()
                     && !print_orientation.trim().is_empty()
                     && valid(*max_safe_strain)
                     && *tested_cycles > 0
-                    && max_tested_deflection_mm.is_finite()
-                    && *max_tested_deflection_mm > 0.0
+                    && *required_cycles > 0
+                    && positive(*coupon_length).is_ok()
+                    && positive(*coupon_thickness).is_ok()
+                    && positive(*max_tested_deflection).is_ok()
             }
             Self::AnalyticScreening { material } => {
                 let modulus = material.modulus.in_mpa();
@@ -85,24 +128,40 @@ impl FlexEvidence {
     }
 
     pub(super) fn check(&self, sizes: CantileverSizes) -> FlexStrain {
+        let peak = peak_strain(sizes.length, sizes.thickness, sizes.deflection);
         let (allowable, basis, note) = match self {
             Self::CouponCalibrated {
                 max_safe_strain,
-                max_tested_deflection_mm,
+                coupon_length,
+                coupon_thickness,
+                max_tested_deflection,
+                tested_cycles,
+                required_cycles,
                 ..
             } => {
-                let (basis, note) = if sizes.deflection.in_mm() > *max_tested_deflection_mm {
+                let measured =
+                    peak_strain(*coupon_length, *coupon_thickness, *max_tested_deflection);
+                let covered =
+                    model_limit(*coupon_length, *coupon_thickness, *max_tested_deflection)
+                        .is_none()
+                        && measured.is_finite()
+                        && peak <= measured
+                        && sizes.deflection <= *max_tested_deflection
+                        && tested_cycles >= required_cycles;
+                let allowable = max_safe_strain.min(measured);
+                if covered {
                     (
-                        StrainBasis::OutsideMeasuredRange,
-                        "Deflection exceeds the physical coupon range. No extrapolation.",
-                    )
-                } else {
-                    (
+                        allowable,
                         StrainBasis::CouponCalibrated,
                         "Limited to the coupon material, print orientation and tested cycles.",
                     )
-                };
-                (*max_safe_strain, basis, note)
+                } else {
+                    (
+                        allowable,
+                        StrainBasis::OutsideMeasuredRange,
+                        "Coupon geometry, strain, travel or cycle count does not cover this beam.",
+                    )
+                }
             }
             Self::AnalyticScreening { material } => (
                 material.allowed_strain,
@@ -111,13 +170,14 @@ impl FlexEvidence {
                  are unverified without a physical coupon.",
             ),
         };
-        let peak = sizes.peak_strain();
-        let verdict = if peak > allowable {
-            Verdict::Fails(Basis::Bounded)
-        } else if basis == StrainBasis::OutsideMeasuredRange {
-            Verdict::NotClear
-        } else {
-            Verdict::Holds(Basis::Bounded)
+        let (basis, note) =
+            model_limit(sizes.length, sizes.thickness, sizes.deflection).unwrap_or((basis, note));
+        let verdict = match basis {
+            StrainBasis::CouponCalibrated | StrainBasis::AnalyticScreening if peak > allowable => {
+                Verdict::Fails(Basis::Bounded)
+            }
+            StrainBasis::CouponCalibrated => Verdict::Holds(Basis::Bounded),
+            _ => Verdict::NotClear,
         };
         FlexStrain {
             deflection: sizes.deflection,
