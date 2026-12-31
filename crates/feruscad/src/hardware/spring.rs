@@ -1,9 +1,12 @@
 //! Compression springs from a data sheet, and whether they buckle
 
-use feruscad_kernel::{self as kernel, V3, v3};
+use feruscad_kernel::{
+    self as kernel, V3,
+    lines::{Lines, Stretch, ways},
+    v3,
+};
 use feruscad_units::Length;
 
-use super::lines::{Lines, Stretch, ways};
 use super::size::checked;
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};

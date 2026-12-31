@@ -1,6 +1,9 @@
 //! Screws by their standards, with everything that has to hold around one
 
-use feruscad_kernel::{REACH, trig::sin_cos_degrees};
+use feruscad_kernel::{
+    self as k, Axis, Drawing, Loop, Path, Plane, PlaneName, Profile, REACH, RoundOptions,
+    ShapeError, Solid, Tolerance, trig::sin_cos_degrees, v2, v3,
+};
 use feruscad_units::Dimension;
 
 use super::super::{Formula, Key, ModelError, Parameters, PlannedDirection, Sized};
@@ -46,13 +49,123 @@ fn row<T: Copy>(size: ScrewSize, rows: [T; 8]) -> T {
 }
 
 impl ScrewSize {
-    fn diameter(self) -> f64 {
+    /// Across the crests of the thread, in mm
+    pub fn diameter(self) -> f64 {
         row(self, [2., 2.5, 3., 4., 5., 6., 8., 10.])
     }
 
     /// Coarse thread pitch in millimeters.
     pub fn pitch(self) -> f64 {
         row(self, [0.4, 0.45, 0.5, 0.7, 0.8, 1., 1.25, 1.5])
+    }
+
+    /// The widest diameter of a socket for a bolt after ISO 2725-1, in mm. The end with the square
+    /// drive is the wider one for small heads
+    pub fn socket(self) -> f64 {
+        row(self, [12.5, 12.5, 12.5, 12.5, 12.5, 14.7, 18.5, 22.])
+    }
+}
+
+/// What a tool grips on a head, in mm
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HeadDrive {
+    /// A hexagon socket
+    Socket {
+        /// The least depth
+        depth: f64,
+    },
+    /// The hexagon of a bolt
+    Hexagon {
+        /// The least size across its corners
+        corners: f64,
+    },
+}
+
+/// The sizes of a head, the largest that its standard allows, in mm
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeadSizes {
+    /// The widest circle around it. A hexagon has sharp corners here
+    pub diameter: f64,
+    /// How high it is. A countersunk head has it inside of the length of the screw
+    pub height: f64,
+    /// Across the flats of the socket, or of the hexagon of a bolt
+    pub flats: f64,
+    /// What a tool grips
+    pub drive: HeadDrive,
+}
+
+impl ScrewKind {
+    /// The sizes of a head from the table of its standard. ISO 7380-1 starts at M3, and a smaller
+    /// button head has the sizes of that
+    pub fn head(self, size: ScrewSize) -> HeadSizes {
+        // the last column is the depth of the socket, or the least size across the corners of a bolt,
+        // whose diameter follows from its flats
+        let [diameter, height, flats, last] = match self {
+            Self::SocketHeadCap => row(
+                size,
+                [
+                    [3.8, 2., 1.5, 1.],
+                    [4.5, 2.5, 2., 1.1],
+                    [5.5, 3., 2.5, 1.3],
+                    [7., 4., 3., 2.],
+                    [8.5, 5., 4., 2.5],
+                    [10., 6., 5., 3.],
+                    [13., 8., 6., 4.],
+                    [16., 10., 8., 5.],
+                ],
+            ),
+            Self::ButtonHead => row(
+                size,
+                [
+                    [5.7, 1.65, 2., 1.04],
+                    [5.7, 1.65, 2., 1.04],
+                    [5.7, 1.65, 2., 1.04],
+                    [7.6, 2.2, 2.5, 1.3],
+                    [9.5, 2.75, 3., 1.56],
+                    [10.5, 3.3, 4., 2.08],
+                    [14., 4.4, 5., 2.6],
+                    [17.5, 5.5, 6., 3.12],
+                ],
+            ),
+            Self::Countersunk => row(
+                size,
+                [
+                    [4.7, 1.35, 1.3, 0.75],
+                    [5.88, 1.69, 1.5, 1.],
+                    [6.72, 1.86, 2., 1.1],
+                    [8.96, 2.48, 2.5, 1.4],
+                    [11.2, 3.1, 3., 1.75],
+                    [13.44, 3.72, 4., 2.2],
+                    [17.92, 4.96, 5., 2.9],
+                    [22.4, 6.2, 6., 3.5],
+                ],
+            ),
+            Self::HexBolt => row(
+                size,
+                [
+                    [0., 1.525, 4., 4.32],
+                    [0., 1.825, 5., 5.45],
+                    [0., 2.125, 5.5, 6.01],
+                    [0., 2.925, 7., 7.66],
+                    [0., 3.65, 8., 8.79],
+                    [0., 4.15, 10., 11.05],
+                    [0., 5.45, 13., 14.38],
+                    [0., 6.58, 16., 17.77],
+                ],
+            ),
+        };
+        let (diameter, drive) = match self {
+            Self::HexBolt => (corners(flats), HeadDrive::Hexagon { corners: last }),
+            Self::SocketHeadCap | Self::ButtonHead | Self::Countersunk => {
+                (diameter, HeadDrive::Socket { depth: last })
+            }
+        };
+        HeadSizes {
+            diameter,
+            height,
+            flats,
+            drive,
+        }
     }
 }
 
@@ -256,25 +369,35 @@ impl PlannedInstall {
     }
 
     pub(super) fn check(&self, by: &Key) -> Result<(), ModelError> {
+        let misfit = if self.stack.is_empty() {
+            Some("a screw needs a part under its head")
+        } else {
+            self.misfit()
+        };
+        misfit.map_or(Ok(()), |why| {
+            Err(ModelError::InvalidShape {
+                feature: by.clone(),
+                why,
+            })
+        })
+    }
+
+    /// Why no such screw goes with its hold and its tool, whatever the sizes are
+    fn misfit(&self) -> Option<&'static str> {
         let screw = &self.screw;
         let is_bolt = screw.kind == ScrewKind::HexBolt;
-        let why = if self.stack.is_empty() {
-            "a screw needs a part under its head"
-        } else if screw.kind == ScrewKind::ButtonHead && screw.size < ScrewSize::M3 {
+        let why = if screw.kind == ScrewKind::ButtonHead && screw.size < ScrewSize::M3 {
             "ISO 7380-1 starts at M3"
         } else if matches!(self.hold, ScrewHold::Insert { .. }) && screw.size > ScrewSize::M8 {
-            "the table of heat-set inserts ends at M8"
+            NO_INSERT
         } else if is_bolt && matches!(self.rules.tool, Some(ScrewTool::HexKey)) {
             "the head of a bolt has no socket for a hex key"
         } else if !is_bolt && matches!(self.rules.tool, Some(ScrewTool::Socket)) {
             "a socket turns only the head of a hex bolt"
         } else {
-            return Ok(());
+            return None;
         };
-        Err(ModelError::InvalidShape {
-            feature: by.clone(),
-            why,
-        })
+        Some(why)
     }
 }
 
@@ -294,29 +417,30 @@ pub(super) struct Nut {
     pub(super) height: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Hold {
+/// A material that a screw cuts or finds its thread in
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stock {
     Plastic,
     Metal,
     Wood,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Hold {
+    Cut(Stock),
     Anchor { hole: f64, depth: f64 },
     Insert { insert: Insert, grip: f64 },
     Nut { nut: Nut, grip: f64 },
 }
 
-/// A screw with the sizes of now, in mm
+/// A screw in its place with the sizes and limits of now, in mm
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Screw {
-    pub(super) is_cone: bool,
-    is_bolt: bool,
-    pub(super) diameter: f64,
-    pub(super) pitch: f64,
+pub struct SizedScrew {
+    kind: ScrewKind,
+    size: ScrewSize,
+    pub(super) head: HeadSizes,
     pub(super) length: f64,
     pub(super) thread: f64,
-    pub(super) head: f64,
-    height: f64,
-    flats: f64,
-    socket: f64,
     pub(super) hold: Hold,
     pub(super) least_thread: Option<f64>,
     pub(super) least_wall: Option<f64>,
@@ -332,13 +456,31 @@ const LIFT: f64 = 0.05;
 /// The free way above a head that a design does not tell
 const ACCESS: f64 = 40.;
 
+/// Why there is no insert for the largest screw
+const NO_INSERT: &str = "the table of heat-set inserts ends at M8";
+
 /// Between two opposite corners of a hexagon
 pub(super) fn corners(flats: f64) -> f64 {
     flats * (1. / sin_cos_degrees(30.).1)
 }
 
-impl Screw {
-    pub(super) fn of(own: &PlannedInstall, parameters: &Parameters) -> Result<Self, String> {
+impl SizedScrew {
+    /// The screw of an installation with its limits, wherever that is and whatever parts it names
+    pub fn of(own: &PlannedInstall, parameters: &Parameters) -> Result<Self, String> {
+        if let Some(why) = own.misfit() {
+            return Err(why.into());
+        }
+        for size in own.sizes().into_iter().filter(|size| size.positive) {
+            let value = parameters
+                .as_kind(size.formula, size.dimension)
+                .map_err(text)?;
+            if value <= 0. {
+                return Err(format!(
+                    "the {} of the screw has to be above 0 mm, and it is {value} mm",
+                    size.label
+                ));
+            }
+        }
         let mm = |own: &Formula| {
             let length = parameters.as_kind(own, Dimension::LENGTH).map_err(text)?;
             if length.abs() <= REACH {
@@ -349,68 +491,13 @@ impl Screw {
         };
         let some = |own: &Option<Formula>| own.as_ref().map(mm).transpose();
         let (screw, size) = (&own.screw, own.screw.size);
-        // the diameter and the height of a head, and the way across its flats or those of its socket
-        let [head, height, flats] = match screw.kind {
-            ScrewKind::SocketHeadCap => row(
-                size,
-                [
-                    [3.8, 2., 1.5],
-                    [4.5, 2.5, 2.],
-                    [5.5, 3., 2.5],
-                    [7., 4., 3.],
-                    [8.5, 5., 4.],
-                    [10., 6., 5.],
-                    [13., 8., 6.],
-                    [16., 10., 8.],
-                ],
-            ),
-            ScrewKind::ButtonHead => row(
-                size,
-                [
-                    [5.7, 1.65, 2.],
-                    [5.7, 1.65, 2.],
-                    [5.7, 1.65, 2.],
-                    [7.6, 2.2, 2.5],
-                    [9.5, 2.75, 3.],
-                    [10.5, 3.3, 4.],
-                    [14., 4.4, 5.],
-                    [17.5, 5.5, 6.],
-                ],
-            ),
-            ScrewKind::Countersunk => row(
-                size,
-                [
-                    [4.7, 1.35, 1.3],
-                    [5.88, 1.69, 1.5],
-                    [6.72, 1.86, 2.],
-                    [8.96, 2.48, 2.5],
-                    [11.2, 3.1, 3.],
-                    [13.44, 3.72, 4.],
-                    [17.92, 4.96, 5.],
-                    [22.4, 6.2, 6.],
-                ],
-            ),
-            ScrewKind::HexBolt => {
-                let [height, flats] = row(
-                    size,
-                    [
-                        [1.525, 4.],
-                        [1.825, 5.],
-                        [2.125, 5.5],
-                        [2.925, 7.],
-                        [3.65, 8.],
-                        [4.15, 10.],
-                        [5.45, 13.],
-                        [6.58, 16.],
-                    ],
-                );
-                [corners(flats), height, flats]
-            }
-        };
+        let head = screw.kind.head(size);
         let (diameter, pitch) = (size.diameter(), size.pitch());
-        let is_cone = screw.kind == ScrewKind::Countersunk;
         let length = mm(&screw.length)?;
-        let neck = if is_cone { height } else { 0. };
+        let neck = match screw.kind {
+            ScrewKind::Countersunk => head.height,
+            ScrewKind::SocketHeadCap | ScrewKind::ButtonHead | ScrewKind::HexBolt => 0.,
+        };
         let shank = length - neck;
         if shank <= pitch {
             return Err("nothing is left of the thread of the screw below its head".into());
@@ -436,33 +523,27 @@ impl Screw {
             }
         };
         let hold = match &own.hold {
-            ScrewHold::Plastic => Hold::Plastic,
-            ScrewHold::Metal => Hold::Metal,
-            ScrewHold::Wood => Hold::Wood,
+            ScrewHold::Plastic => Hold::Cut(Stock::Plastic),
+            ScrewHold::Metal => Hold::Cut(Stock::Metal),
+            ScrewHold::Wood => Hold::Cut(Stock::Wood),
             ScrewHold::Anchor { hole, depth } => {
                 let (hole, depth) = (mm(hole)?, mm(depth)?);
                 if hole < diameter {
                     return Err("the anchor hole is narrower than the screw".into());
                 }
-                if depth <= 0. {
-                    return Err("the anchor depth must be positive".into());
-                }
                 Hold::Anchor { hole, depth }
             }
             ScrewHold::Insert { grip } => {
-                let [diameter, length, hole, wall] = row(
-                    size,
-                    [
-                        [3.6, 4., 3.2, 1.3],
-                        [4.6, 5.7, 4., 1.6],
-                        [4.6, 5.7, 4., 1.6],
-                        [6.3, 8.1, 5.6, 2.1],
-                        [7.1, 9.5, 6.4, 2.6],
-                        [8.7, 12.7, 8., 3.3],
-                        [10.1, 12.7, 9.6, 4.5],
-                        [f64::NAN; 4],
-                    ],
-                );
+                let rows = [
+                    [3.6, 4., 3.2, 1.3],
+                    [4.6, 5.7, 4., 1.6],
+                    [4.6, 5.7, 4., 1.6],
+                    [6.3, 8.1, 5.6, 2.1],
+                    [7.1, 9.5, 6.4, 2.6],
+                    [8.7, 12.7, 8., 3.3],
+                    [10.1, 12.7, 9.6, 4.5],
+                ];
+                let &[diameter, length, hole, wall] = rows.get(size as usize).ok_or(NO_INSERT)?;
                 Hold::Insert {
                     insert: Insert {
                         diameter,
@@ -500,16 +581,11 @@ impl Screw {
             ));
         }
         Ok(Self {
-            is_cone,
-            is_bolt: screw.kind == ScrewKind::HexBolt,
-            diameter,
-            pitch,
+            kind: screw.kind,
+            size,
+            head,
             length,
             thread,
-            head,
-            height,
-            flats,
-            socket: row(size, [12.5, 12.5, 12.5, 12.5, 12.5, 14.7, 18.5, 22.]),
             hold,
             least_thread: some(&own.rules.thread)?,
             least_wall: some(&own.rules.wall)?,
@@ -523,101 +599,118 @@ impl Screw {
         })
     }
 
+    pub(super) fn is_cone(&self) -> bool {
+        self.kind == ScrewKind::Countersunk
+    }
+
+    fn is_bolt(&self) -> bool {
+        self.kind == ScrewKind::HexBolt
+    }
+
+    /// The radius of the thread
+    pub(super) fn radius(&self) -> f64 {
+        self.size.diameter() / 2.
+    }
+
+    pub(super) fn pitch(&self) -> f64 {
+        self.size.pitch()
+    }
+
     /// How far its shank starts below where it is measured from
     pub(super) fn head_depth(&self) -> f64 {
-        if self.is_cone { self.height } else { 0. }
+        if self.is_cone() { self.head.height } else { 0. }
     }
 
     /// How far its head stands above where it is measured from
     pub(super) fn head_top(&self) -> f64 {
-        if self.is_cone { 0. } else { self.height }
+        if self.is_cone() { 0. } else { self.head.height }
     }
 
     /// The diameter of a recess that leaves no gap, which is that of the socket around a bolt
     pub(super) fn recess(&self) -> f64 {
-        if self.is_bolt {
-            self.head.max(self.socket)
+        if self.is_bolt() {
+            self.head.diameter.max(self.size.socket())
         } else {
-            self.head
+            self.head.diameter
         }
     }
 
     pub(super) fn tool_diameter(&self) -> f64 {
-        self.tool.unwrap_or(if self.is_bolt {
-            self.socket
+        self.tool.unwrap_or(if self.is_bolt() {
+            self.size.socket()
         } else {
-            corners(self.flats)
+            corners(self.head.flats)
         })
     }
 
-    /// Where the room for the tool starts and ends, above where the screw is measured from
-    pub(super) fn tool_room(&self) -> [f64; 2] {
+    /// The room for its tool, from the head to the end of the free way above it
+    pub(super) fn tool_room(&self) -> Result<Solid, ShapeError> {
         let top = self.head_top();
         // a socket goes around the head
-        let foot = if self.is_bolt && self.tool.is_none() {
+        let foot = if self.is_bolt() && self.tool.is_none() {
             0.
         } else {
             top
+        } + LIFT;
+        let options = RoundOptions {
+            at: v3(0., 0., foot),
+            ..RoundOptions::default()
         };
-        [foot + LIFT, top + self.access]
+        k::cylinder(
+            self.tool_diameter() * 0.5,
+            top + self.access - foot,
+            options,
+        )
     }
-}
 
-impl Screw {
     /// The modeled smooth shank and head. Compare these with the actual placed
     /// part on every rebuild, before granting any thread allowance.
-    pub(super) fn solid(
-        &self,
-        plan: &PlannedScrew,
-    ) -> Result<feruscad_kernel::Solid, feruscad_kernel::ShapeError> {
-        use feruscad_kernel::{
-            Axis, Drawing, Loop, Path, Plane, PlaneName, Profile, Tolerance, v2,
-        };
+    pub(super) fn solid(&self) -> Result<Solid, ShapeError> {
+        let HeadSizes {
+            diameter,
+            height: h,
+            flats,
+            drive,
+        } = self.head;
         let hex = |from, to| {
             let face = Plane::named(PlaneName::Xy, from)?;
-            Drawing::from(Profile::new(Loop::regular(self.flats, 6)?)?)
+            Drawing::from(Profile::new(Loop::regular(flats, 6)?)?)
                 .on(face)
                 .extrude(to - from, Tolerance::STANDARD)
         };
-        let (r, w, h) = (self.diameter / 2., self.head / 2., self.height);
+        let (r, w) = (self.radius(), diameter / 2.);
         let mut path = Path::start(v2(0., -self.length))?;
         path.line_to(v2(r, -self.length))?;
-        let depth = match plan.kind {
-            ScrewKind::SocketHeadCap => {
-                path.line_to(v2(r, 0.))?
-                    .line_to(v2(w, 0.))?
-                    .line_to(v2(w, h))?
-                    .line_to(v2(0., h))?;
-                row(plan.size, [1., 1.1, 1.3, 2., 2.5, 3., 4., 5.])
-            }
-            ScrewKind::Countersunk => {
-                path.line_to(v2(r, r - w))?
-                    .line_to(v2(w, 0.))?
-                    .line_to(v2(0., 0.))?;
-                row(plan.size, [0.75, 1., 1.1, 1.4, 1.75, 2.2, 2.9, 3.5])
-            }
+        match self.kind {
+            ScrewKind::SocketHeadCap => path
+                .line_to(v2(r, 0.))?
+                .line_to(v2(w, 0.))?
+                .line_to(v2(w, h))?
+                .line_to(v2(0., h))?,
+            ScrewKind::Countersunk => path
+                .line_to(v2(r, r - w))?
+                .line_to(v2(w, 0.))?
+                .line_to(v2(0., 0.))?,
             ScrewKind::ButtonHead => {
                 let ball = (w * w + h * h) / (2. * h);
                 let mid = w / 2.;
                 let rise = (ball * ball - mid * mid).sqrt() - (ball - h);
                 path.line_to(v2(r, 0.))?
                     .line_to(v2(w, 0.))?
-                    .arc_through(v2(mid, rise), v2(0., h))?;
-                row(plan.size, [1.04, 1.04, 1.04, 1.3, 1.56, 2.08, 2.6, 3.12])
+                    .arc_through(v2(mid, rise), v2(0., h))?
             }
-            ScrewKind::HexBolt => {
-                path.line_to(v2(r, h / 2.))?.line_to(v2(0., h / 2.))?;
-                0.
-            }
+            ScrewKind::HexBolt => path.line_to(v2(r, h / 2.))?.line_to(v2(0., h / 2.))?,
         };
         let face = Plane::named(PlaneName::Xz, 0.)?;
         let rod = Drawing::from(Profile::new(path.close()?)?)
             .on(face)
             .revolve(Axis::default(), 360., Tolerance::STANDARD)?;
-        if self.is_bolt {
-            return hex(0., h)?.union(&rod);
+        match drive {
+            HeadDrive::Hexagon { .. } => hex(0., h)?.union(&rod),
+            HeadDrive::Socket { depth } => {
+                let top = self.head_top();
+                rod.cut(&hex(top - depth, top + 1.)?)
+            }
         }
-        let top = self.head_top();
-        rod.cut(&hex(top - depth, top + 1.)?)
     }
 }

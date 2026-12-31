@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use feruscad_files::parametric::ScrewSize;
 use feruscad_units::Length;
 
 use crate::digest::{Digested, Digester};
@@ -79,30 +80,12 @@ impl MetricSize {
 
     /// The nominal diameter, across the crests of the thread
     pub fn diameter(self) -> Length {
-        Length::mm(match self {
-            Self::M2 => 2.0,
-            Self::M2_5 => 2.5,
-            Self::M3 => 3.0,
-            Self::M4 => 4.0,
-            Self::M5 => 5.0,
-            Self::M6 => 6.0,
-            Self::M8 => 8.0,
-            Self::M10 => 10.0,
-        })
+        Length::mm(ScrewSize::from(self).diameter())
     }
 
     /// The pitch of the coarse thread after ISO 262
     pub fn pitch(self) -> Length {
-        Length::mm(match self {
-            Self::M2 => 0.4,
-            Self::M2_5 => 0.45,
-            Self::M3 => 0.5,
-            Self::M4 => 0.7,
-            Self::M5 => 0.8,
-            Self::M6 => 1.0,
-            Self::M8 => 1.25,
-            Self::M10 => 1.5,
-        })
+        Length::mm(ScrewSize::from(self).pitch())
     }
 
     /// The diameter of a clearance hole after ISO 273
@@ -127,6 +110,21 @@ impl MetricSize {
     /// The diameter of the hole that a screw cuts or finds its thread in: the nominal one less a pitch
     pub fn thread_hole(self) -> Length {
         self.diameter() - self.pitch()
+    }
+}
+
+impl From<MetricSize> for ScrewSize {
+    fn from(size: MetricSize) -> Self {
+        match size {
+            MetricSize::M2 => Self::M2,
+            MetricSize::M2_5 => Self::M2_5,
+            MetricSize::M3 => Self::M3,
+            MetricSize::M4 => Self::M4,
+            MetricSize::M5 => Self::M5,
+            MetricSize::M6 => Self::M6,
+            MetricSize::M8 => Self::M8,
+            MetricSize::M10 => Self::M10,
+        }
     }
 }
 

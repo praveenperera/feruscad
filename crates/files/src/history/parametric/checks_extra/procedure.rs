@@ -1,11 +1,11 @@
 //! A single order supplies the obstacles for insertion, driving and service.
 use super::super::{PlannedDirection, PlannedPlane, fits::Whole, frame::FrameError};
-use super::fastener::Screw;
+use super::fastener::SizedScrew;
 use super::{
     Formula, Key, ModelError, PlannedBody, PlannedInstall, PlannedScrew, Rebuilt, ScrewHold,
     ScrewRules, Sized, body_sizes, solids::check_tool, text,
 };
-use feruscad_kernel::{self as k, Affine, Axis, Direction, Motion, PartMove, Plane, Solid, v3};
+use feruscad_kernel::{self as k, Affine, Axis, Direction, Motion, PartMove, Plane, Solid};
 use feruscad_units::Dimension;
 use std::sync::Arc;
 
@@ -427,7 +427,7 @@ impl ProcedureStep {
 
 struct Driver<'a> {
     plan: &'a PlannedDriver,
-    screw: Screw,
+    screw: SizedScrew,
     axis: Axis,
     place: Affine,
 }
@@ -446,7 +446,7 @@ impl<'a> Driver<'a> {
                 return Err(format!("stack part {name} is absent"));
             }
         }
-        let screw = Screw::of(&install.standalone(), parameters)?;
+        let screw = SizedScrew::of(&install.standalone(), parameters)?;
         let frame = PlannedPlane::facing(install.at.clone(), install.into.reversed())
             .resolve(parameters)
             .map_err(|e| match e {
@@ -458,10 +458,7 @@ impl<'a> Driver<'a> {
             direction: frame.normal(),
         };
         let place = Affine::onto(frame);
-        let expected = screw
-            .solid(&install.screw)
-            .and_then(|s| s.moved(place))
-            .map_err(text)?;
+        let expected = screw.solid().and_then(|s| s.moved(place)).map_err(text)?;
         if !super::super::output::matches_solid(&part.solid, &expected) {
             return Err("the screw differs from the specified installation".into());
         }
@@ -518,13 +515,10 @@ impl<'a> Driver<'a> {
                 obstacles,
             )
         };
-        let [foot, top] = self.screw.tool_room();
-        let opts = k::RoundOptions {
-            at: v3(0., 0., foot),
-            ..Default::default()
-        };
-        let room = k::cylinder(self.screw.tool_diameter() * 0.5, top - foot, opts)
-            .and_then(|s| s.moved(self.place))
+        let room = self
+            .screw
+            .tool_room()
+            .and_then(|room| room.moved(self.place))
             .map_err(text)?;
         slide("tool approach", room, there)?;
         if let Some(h) = &self.plan.handle {

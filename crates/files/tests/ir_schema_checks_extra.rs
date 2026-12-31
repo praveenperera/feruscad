@@ -634,3 +634,58 @@ fn a_slide_follows_the_class_of_its_fit() {
     let (back, _) = back.rebuild_from(&pressed).unwrap();
     assert_eq!(status_of(&back, "slides"), Status::Measured);
 }
+
+#[test]
+fn a_screw_that_no_standard_has_is_refused_before_it_gets_a_size() {
+    let sized = |change: fn(&mut PlannedInstall)| {
+        let mut own = install();
+        own.rules.wall = None;
+        change(&mut own);
+        SizedScrew::of(&own, &Parameters::default())
+    };
+    let refused = |change: fn(&mut PlannedInstall)| sized(change).unwrap_err();
+    sized(|_| {}).unwrap();
+    sized(|own| own.screw.thread = ScrewThread::Length(mm(5.))).unwrap();
+
+    let bolt = |own: &mut PlannedInstall| own.screw.kind = ScrewKind::HexBolt;
+    sized(bolt).unwrap();
+    assert_eq!(
+        refused(|own| {
+            own.screw.kind = ScrewKind::HexBolt;
+            own.rules.tool = Some(ScrewTool::HexKey);
+        }),
+        "the head of a bolt has no socket for a hex key"
+    );
+    assert_eq!(
+        refused(|own| own.rules.tool = Some(ScrewTool::Socket)),
+        "a socket turns only the head of a hex bolt"
+    );
+    for (why, label) in [
+        (
+            refused(|own| own.screw.thread = ScrewThread::Length(mm(-1.))),
+            "thread",
+        ),
+        (
+            refused(|own| own.screw.thread = ScrewThread::Length(mm(0.))),
+            "thread",
+        ),
+        (
+            refused(|own| own.rules.tool = Some(ScrewTool::Round(mm(-4.)))),
+            "tool",
+        ),
+        (
+            refused(|own| {
+                own.hold = ScrewHold::Anchor {
+                    hole: mm(4.),
+                    depth: mm(0.),
+                };
+            }),
+            "anchor depth",
+        ),
+    ] {
+        assert!(
+            why.starts_with(&format!("the {label} of the screw")),
+            "{why}"
+        );
+    }
+}
