@@ -1,11 +1,19 @@
-//! Synthetic tools, recessed seats and paths. All dimensions are invented.
+//! Synthetic tools, recessed seats and paths. Fixtures use catalog sizes and synthetic geometry.
 
 use feruscad::{
-    DimensionalSource, Direction, EngagedArm, Length, Move, PathChain, PathCheck, PathLeg,
-    PathTravel, PhillipsSize, Point3, RecessKind, Result, Solid, ToolEnvelope, ToolSegment,
-    TorxSize, degrees, mm,
-    motion_certificate::{self, Options, Outcome, Track},
+    DimensionalSource, Direction, EngagedArm, Fastener, FastenerKind, Length, MetricSize, Move,
+    PathChain, PathCheck, PathLeg, PathOutcome, PathTravel, PhillipsSize, Point3, RecessKind,
+    Result, Solid, ToolEnvelope, ToolOuter, ToolSegment, TorxSize, degrees, mm,
+    motion_certificate::{self, Options, Track},
 };
+
+fn screw() -> Result<Fastener> {
+    Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M4, mm(16.0))
+}
+
+fn bolt() -> Result<Fastener> {
+    Fastener::new(FastenerKind::HexBolt, MetricSize::M5, mm(16.0))
+}
 
 fn at(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(mm(x), mm(y), mm(z))
@@ -34,7 +42,7 @@ fn recessed_seat_admits_shaft_but_can_still_block_handle() -> Result<()> {
     let start = at(0.0, 0.0, 20.0);
     let approach = PathChain::new(vec![slide(-Direction::Z, 20.0)])?;
     let uniform = Solid::cylinder(mm(6.0), mm(40.0), start)?;
-    let driver = ToolEnvelope::precision_hex_driver(mm(3.0))?;
+    let driver = ToolEnvelope::precision_hex_driver(screw()?)?;
     assert_eq!(driver.shaft().diameter(), mm(4.0));
     assert_eq!(driver.handle().diameter(), mm(18.0));
     assert_eq!(
@@ -50,12 +58,12 @@ fn recessed_seat_admits_shaft_but_can_still_block_handle() -> Result<()> {
     let gap = mm(0.5);
     let lip_only = [("lip", &lip)];
     assert!(matches!(approach.verify(&uniform, &lip_only, gap)?,
-        PathCheck::Blocked { at: PathTravel::Slide(d), obstacle, .. }
+        PathCheck::Collides { first_contact: PathTravel::Slide(d), obstacle, .. }
         if obstacle == "lip" && (d.in_mm() - 7.0).abs() < 0.001));
     assert_eq!(approach.verify(&stepped, &lip_only, gap)?, PathCheck::Clear);
     assert!(
         matches!(approach.verify(&stepped, &[("lip", &lip), ("upper", &upper)], gap)?,
-        PathCheck::Blocked { at: PathTravel::Slide(d), obstacle, .. }
+        PathCheck::Collides { first_contact: PathTravel::Slide(d), obstacle, .. }
         if obstacle == "upper" && (d.in_mm() - 12.0).abs() < 0.001)
     );
     Ok(())
@@ -63,19 +71,20 @@ fn recessed_seat_admits_shaft_but_can_still_block_handle() -> Result<()> {
 
 #[test]
 fn preset_profiles_and_provenance() -> Result<()> {
-    let short = ToolEnvelope::hex_l_key(mm(3.0), EngagedArm::Short)?;
-    let long = ToolEnvelope::hex_l_key(mm(3.0), EngagedArm::Long)?;
+    let short = ToolEnvelope::hex_l_key(screw()?, EngagedArm::Short)?;
+    let long = ToolEnvelope::hex_l_key(screw()?, EngagedArm::Long)?;
     assert_eq!(long.engaged_arm(), Some(EngagedArm::Long));
     assert!(short.shaft().length() < long.shaft().length());
     assert!(short.sweep_radius().unwrap() > long.sweep_radius().unwrap());
-    assert_eq!(short.sweep_radius(), Some(short.handle().diameter() * 0.5));
-    let socket = ToolEnvelope::socket_with_extension(mm(9.0), mm(50.0))?;
+    assert!((short.sweep_radius().unwrap() - mm(64.732050808)).abs() < mm(1e-8));
+    assert!((long.sweep_radius().unwrap() - mm(21.732050808)).abs() < mm(1e-8));
+    let socket = ToolEnvelope::socket_with_extension(bolt()?, mm(50.0))?;
     assert_eq!(socket.recess(), RecessKind::HexBolt);
     assert_eq!(socket.shaft().length(), mm(50.0));
-    assert!(socket.tip().diameter() > socket.shaft().diameter());
+    assert!(socket.shaft().diameter() >= mm(6.35));
     assert!(socket.handle().diameter() > socket.tip().diameter());
-    let cross = ToolEnvelope::phillips_driver(PhillipsSize::Ph1)?;
-    let star = ToolEnvelope::torx_driver(TorxSize::T15)?;
+    let cross = ToolEnvelope::phillips_driver(PhillipsSize::Ph1, mm(2.3))?;
+    let star = ToolEnvelope::torx_driver(TorxSize::T15, mm(1.7))?;
     assert_eq!(cross.recess(), RecessKind::Phillips);
     assert_eq!(star.recess(), RecessKind::Torx);
     for tool in [
@@ -84,12 +93,9 @@ fn preset_profiles_and_provenance() -> Result<()> {
         socket,
         cross,
         star,
-        ToolEnvelope::precision_hex_driver(mm(2.0))?,
+        ToolEnvelope::precision_hex_driver(screw()?)?,
     ] {
-        assert!(matches!(
-            tool.source(),
-            DimensionalSource::ConservativeEstimate(_)
-        ));
+        assert!(matches!(tool.source(), DimensionalSource::Synthetic(_)));
         let bounds = tool.solid()?.bounds();
         let total = tool.tip().length()
             + tool.shaft().length()
@@ -113,14 +119,14 @@ fn segment_and_engagement_validation() -> Result<()> {
             segment,
             segment,
             None,
-            segment,
+            ToolOuter::Cylinder(segment),
         )
     };
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY].map(mm) {
         assert!(ToolSegment::new(bad, mm(1.0)).is_err());
         assert!(ToolSegment::new(mm(1.0), bad).is_err());
-        assert!(ToolEnvelope::socket_with_extension(mm(7.0), bad).is_err());
-        assert!(ToolEnvelope::precision_hex_driver(bad).is_err());
+        assert!(ToolEnvelope::socket_with_extension(bolt()?, bad).is_err());
+        assert!(ToolEnvelope::phillips_driver(PhillipsSize::Ph0, bad).is_err());
         assert!(measured(bad).is_err());
     }
     assert!(measured(mm(6.1)).is_err());
@@ -139,7 +145,7 @@ fn elbow_clears_sill_and_binds_replay_to_both_legs_and_obstacles() -> Result<()>
     let gap = mm(1.0);
     let chord = PathChain::new(vec![slide(Direction::toward(at(16.0, 0.0, -12.0))?, 20.0)])?;
     assert!(matches!(chord.verify(&part, &obstacles, gap)?,
-        PathCheck::Blocked {leg_index: 0, obstacle, at: PathTravel::Slide(d), ..}
+        PathCheck::Collides {step: 0, obstacle, first_contact: PathTravel::Slide(d), ..}
         if obstacle == "sill" && (d.in_mm() - 6.25).abs() < 0.001));
 
     let elbow = |drop| PathChain::new(vec![slide(Direction::X, 16.0), slide(-Direction::Z, drop)]);
@@ -156,12 +162,14 @@ fn elbow_clears_sill_and_binds_replay_to_both_legs_and_obstacles() -> Result<()>
     );
     assert_eq!(chain.pose_after(3), None);
 
-    let Outcome::Holds(cert) = chain.certify_clearance(&part, &obstacles, gap, Options::default())
+    let PathOutcome::Holds(cert) =
+        chain.certify_clearance(&part, &obstacles, gap, Options::default())
     else {
         panic!("expected a continuous clearance proof")
     };
-    assert_eq!(cert.claim.segments.len(), 2);
-    assert!(motion_certificate::verify(&cert));
+    assert_eq!(cert.proofs[0].claim.segments.len(), 2);
+    assert_eq!(cert.proofs.len(), 2);
+    assert!(cert.proofs.iter().all(motion_certificate::verify));
     assert!(chain.replay(&part, &obstacles, gap, &cert));
     // Even easier claims require their own proof.
     assert!(!elbow(11.0)?.replay(&part, &obstacles, gap, &cert));
@@ -169,13 +177,13 @@ fn elbow_clears_sill_and_binds_replay_to_both_legs_and_obstacles() -> Result<()>
     assert!(!chain.replay(&part, &[("sill", &sill), ("wall", &farther)], gap, &cert));
     assert!(!chain.replay(&part, &obstacles, mm(0.5), &cert));
     let mut altered = cert.clone();
-    altered.claim.segments[1].tracks[0] = Track::Still {};
+    altered.proofs[0].claim.segments[1].tracks[0] = Track::Still {};
     assert!(!chain.replay(&part, &obstacles, gap, &altered));
     let mut altered = cert.clone();
-    altered.claim.parts[1].vertices[0][0] += 0.25;
+    altered.proofs[0].claim.parts[1].vertices[0][0] += 0.25;
     assert!(!chain.replay(&part, &obstacles, gap, &altered));
     let mut incomplete = cert;
-    incomplete.pairs.pop();
+    incomplete.proofs[1].pairs.pop();
     assert!(!chain.replay(&part, &obstacles, gap, &incomplete));
     assert!(matches!(
         chain.certify_clearance(
@@ -187,7 +195,7 @@ fn elbow_clears_sill_and_binds_replay_to_both_legs_and_obstacles() -> Result<()>
                 ..Options::default()
             }
         ),
-        Outcome::NotClear(_)
+        PathOutcome::NotClear(_)
     ));
     Ok(())
 }
@@ -200,23 +208,21 @@ fn key_hits_during_turn_after_sliding_into_plane() -> Result<()> {
     let stop = Solid::block(mm(2.0), mm(2.0), mm(4.0), at(8.0, 7.026, 0.0))?;
     let chain = PathChain::new(vec![slide(-Direction::Z, 8.0), turn(Point3::ORIGIN, 90.0)])?;
     let result = chain.verify(&key, &[("keyway", &stop)], Length::ZERO)?;
-    let PathCheck::Blocked {
-        leg_index: 1,
+    let PathCheck::Collides {
+        step: 1,
         obstacle,
-        at: PathTravel::Turn(angle),
-        gap,
+        first_contact: PathTravel::Turn(angle),
         ..
     } = result
     else {
         panic!("expected a turn collision, got {result:?}")
     };
     assert_eq!(obstacle, "keyway");
-    assert_eq!(gap, Length::ZERO);
     assert!((angle.in_degrees() - 31.13).abs() < 0.005, "{angle:?}");
     let wider = stop.moved(at(0.0, 5.0, 0.0))?;
     let obstacles = [("keyway", &wider)];
     assert_eq!(chain.verify(&key, &obstacles, mm(0.5))?, PathCheck::Clear);
-    let Outcome::Holds(cert) =
+    let PathOutcome::Holds(cert) =
         chain.certify_clearance(&key, &obstacles, mm(0.5), Options::default())
     else {
         panic!("expected a slide and turn proof")
@@ -237,7 +243,7 @@ fn slide_after_signed_turn_keeps_offset_and_orientation() -> Result<()> {
     let end = bar.moved(chain.pose_after(3).unwrap())?.bounds();
     assert_eq!(end.center(), at(15.0, -4.0, 0.0));
     assert!(matches!(chain.verify(&bar, &[("stop", &stop)], mm(0.1))?,
-        PathCheck::Blocked {leg_index: 2, at: PathTravel::Slide(d), ..} if (d.in_mm() - 5.0).abs() < 0.001));
+        PathCheck::Collides {step: 2, first_contact: PathTravel::Slide(d), ..} if (d.in_mm() - 5.0).abs() < 0.001));
     Ok(())
 }
 
@@ -248,7 +254,7 @@ fn strict_separation_and_positive_gap() -> Result<()> {
     let obstacles = [("stop", &obstacle)];
     let straight = |d| PathChain::new(vec![slide(Direction::X, d)]);
     let chain = straight(3.0)?;
-    let Outcome::Holds(cert) =
+    let PathOutcome::Holds(cert) =
         chain.certify_clearance(&part, &obstacles, Length::ZERO, Options::default())
     else {
         panic!("expected a strict separation proof")
@@ -256,9 +262,9 @@ fn strict_separation_and_positive_gap() -> Result<()> {
     assert!(chain.replay(&part, &obstacles, Length::ZERO, &cert));
     assert_eq!(chain.verify(&part, &obstacles, mm(1.0))?, PathCheck::Clear);
     let result = chain.verify(&part, &obstacles, mm(1.1))?;
-    let PathCheck::Blocked {
+    let PathCheck::TooClose {
         gap,
-        at: PathTravel::Slide(d),
+        closest_at: PathTravel::Slide(d),
         ..
     } = result
     else {
@@ -268,10 +274,10 @@ fn strict_separation_and_positive_gap() -> Result<()> {
     // with the distance between the faces at the reported travel.
     assert!((mm(1.0)..mm(1.1)).contains(&gap), "{gap:?}");
     assert!((gap + d - mm(4.0)).abs() < mm(1e-8));
-    assert!(
-        matches!(straight(4.0)?.verify(&part, &obstacles, Length::ZERO)?,
-        PathCheck::Blocked {gap, ..} if gap == Length::ZERO)
-    );
+    assert!(matches!(
+        straight(4.0)?.verify(&part, &obstacles, Length::ZERO)?,
+        PathCheck::Collides { .. }
+    ));
     assert!(chain.verify(&part, &obstacles, mm(f64::NAN)).is_err());
     Ok(())
 }
@@ -288,7 +294,7 @@ fn unresolved_junction_is_not_clear() -> Result<()> {
     ])?;
     assert!(matches!(
         path.verify(&part, &[("stop", &stop)], Length::ZERO)?,
-        PathCheck::NotClear { leg_index: 1, .. }
+        PathCheck::NotClear { step: 1, .. }
     ));
     Ok(())
 }
@@ -302,4 +308,189 @@ fn rejects_invalid_increments() {
     }
     assert!(PathChain::new(vec![slide(Direction::X, -1.0)]).is_err());
     assert!(PathChain::new(vec![turn(at(f64::NAN, 0.0, 0.0), 90.0)]).is_err());
+}
+
+#[test]
+fn catalog_presets_cover_every_supported_head() -> Result<()> {
+    use FastenerKind::{ButtonHead, Countersunk, HexBolt, SocketHeadCap};
+    use MetricSize::{M2, M2_5, M3, M4, M5, M6, M8, M10};
+    for size in [M2, M2_5, M3, M4, M5, M6, M8, M10] {
+        for kind in [SocketHeadCap, ButtonHead, Countersunk, HexBolt] {
+            if kind == ButtonHead && size < M3 {
+                continue;
+            }
+            let fastener = Fastener::new(kind, size, mm(20.0))?;
+            let head = fastener.head();
+            let minimum = fastener.tool_diameter(fastener.tool())?;
+            let tools = if kind == HexBolt {
+                assert!(ToolEnvelope::precision_hex_driver(fastener).is_err());
+                assert!(ToolEnvelope::hex_l_key(fastener, EngagedArm::Short).is_err());
+                let socket = ToolEnvelope::socket_with_extension(fastener, mm(50.0))?;
+                assert!(socket.shaft().diameter() >= mm(6.35));
+                if size <= M5 {
+                    assert!(socket.tip().diameter() >= mm(12.5));
+                }
+                vec![socket]
+            } else {
+                assert!(ToolEnvelope::socket_with_extension(fastener, mm(50.0)).is_err());
+                vec![
+                    ToolEnvelope::precision_hex_driver(fastener)?,
+                    ToolEnvelope::hex_l_key(fastener, EngagedArm::Short)?,
+                    ToolEnvelope::hex_l_key(fastener, EngagedArm::Long)?,
+                ]
+            };
+            for tool in tools {
+                assert!(
+                    tool.segments().all(|segment| segment.diameter() >= minimum),
+                    "{fastener}"
+                );
+                assert_eq!(
+                    tool.engagement_depth(),
+                    head.socket_depth.unwrap_or(head.height)
+                );
+                assert!(tool.tip().length() >= tool.engagement_depth());
+                assert!(matches!(tool.source(), DimensionalSource::Synthetic(_)));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn other_drivers_use_explicit_engagement() -> Result<()> {
+    let depth = mm(3.25);
+    for size in [PhillipsSize::Ph0, PhillipsSize::Ph1, PhillipsSize::Ph2] {
+        assert_eq!(
+            ToolEnvelope::phillips_driver(size, depth)?.engagement_depth(),
+            depth
+        );
+    }
+    for size in [TorxSize::T10, TorxSize::T15, TorxSize::T20, TorxSize::T25] {
+        assert_eq!(
+            ToolEnvelope::torx_driver(size, depth)?.engagement_depth(),
+            depth
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn measured_key_merges_nearly_equal_radii() -> Result<()> {
+    for tiny in [1e-12, 1e-9].map(mm) {
+        assert!(ToolSegment::new(mm(3.0), tiny).is_err());
+        assert!(ToolSegment::new(tiny, mm(3.0)).is_err());
+    }
+    let key = |record: &str| {
+        ToolEnvelope::new(
+            RecessKind::HexSocket,
+            mm(2.0),
+            DimensionalSource::Measured(record.into()),
+            ToolSegment::new(mm(4.0), mm(2.0))?,
+            ToolSegment::new(mm(4.000000002), mm(20.0))?,
+            None,
+            ToolOuter::LKey {
+                engaged: EngagedArm::Short,
+                sweep: ToolSegment::new(mm(157.0), mm(4.0))?,
+            },
+        )
+    };
+    assert!(key(" ").is_err());
+    let tool = key("synthetic gauge record B")?;
+    assert_eq!(tool.sweep_radius(), Some(mm(78.5)));
+    assert_eq!(tool.solid()?.bounds().high().z, mm(26.0));
+    Ok(())
+}
+
+#[test]
+fn pocket_partition_is_bound_to_each_mesh() -> Result<()> {
+    // Cut through the top and bottom and out of the +Y side of one block.
+    let pocket = Solid::block(mm(20.), mm(20.), mm(8.), Point3::ORIGIN)?.cut(&Solid::block(
+        mm(12.),
+        mm(20.),
+        mm(12.),
+        at(0., 4., 0.),
+    )?)?;
+    let part = Solid::block(mm(2.), mm(2.), mm(2.), at(0., 14., 0.))?;
+    let gap = mm(1.);
+    for (moving, fixed, direction, split) in [
+        (&part, &pocket, -Direction::Y, 1),
+        (&pocket, &part, Direction::Y, 0),
+    ] {
+        let path = PathChain::new(vec![slide(direction, 8.), slide(direction, 6.)])?;
+        let obstacles = [("fixed", fixed)];
+        assert_eq!(path.verify(moving, &obstacles, gap)?, PathCheck::Clear);
+        let PathOutcome::Holds(cert) =
+            path.certify_clearance(moving, &obstacles, gap, Options::default())
+        else {
+            panic!("expected a partitioned proof");
+        };
+        assert!(path.replay(moving, &obstacles, gap, &cert));
+        let mut altered = cert.clone();
+        // Reversing one facet preserves its hull but changes the indexed mesh.
+        altered.proofs[0].claim.parts[split]
+            .partition
+            .as_mut()
+            .unwrap()
+            .triangles[0]
+            .swap(0, 1);
+        assert!(!path.replay(moving, &obstacles, gap, &altered));
+        let mut altered = cert.clone();
+        altered.proofs[0].claim.parts[split]
+            .partition
+            .as_mut()
+            .unwrap()
+            .hulls
+            .pop();
+        assert!(!path.replay(moving, &obstacles, gap, &altered));
+        assert!(!path.replay(moving, &[("renamed", fixed)], gap, &cert));
+    }
+    Ok(())
+}
+
+#[test]
+fn touching_obstacles_have_separate_ordered_proofs() -> Result<()> {
+    let part = Solid::block(mm(2.), mm(2.), mm(2.), Point3::ORIGIN)?;
+    let left = part.moved(at(2., 5., 0.))?;
+    let right = part.moved(at(4., 5., 0.))?;
+    let obstacles = [("left", &left), ("right", &right)];
+    let path = PathChain::new(vec![slide(Direction::X, 8.)])?;
+    let gap = mm(1.);
+    assert!(path.verify(&part, &[], gap).is_err());
+    assert!(path.verify(&part, &[obstacles[0]; 2], gap).is_err());
+    assert!(matches!(
+        path.certify_clearance(&part, &[], gap, Options::default()),
+        PathOutcome::Unsupported(_)
+    ));
+    assert_eq!(path.verify(&part, &obstacles, gap)?, PathCheck::Clear);
+    let PathOutcome::Holds(mut cert) =
+        path.certify_clearance(&part, &obstacles, gap, Options::default())
+    else {
+        panic!("expected independent proofs");
+    };
+    assert!(path.replay(&part, &obstacles, gap, &cert));
+    assert!(!path.replay(&part, &[obstacles[1], obstacles[0]], gap, &cert));
+    cert.proofs.swap(0, 1);
+    assert!(!path.replay(&part, &obstacles, gap, &cert));
+    cert.proofs.clear();
+    assert!(!path.replay(&part, &[], gap, &cert));
+    Ok(())
+}
+
+#[test]
+fn signed_turn_reports_first_hit_even_with_an_earlier_clearance_shortfall() -> Result<()> {
+    let bar = Solid::block(mm(10.), mm(2.), mm(2.), at(5., 0., 0.))?;
+    let early = Solid::block(mm(2.), mm(2.), mm(2.), at(8., -7.026, 0.))?;
+    let late = early.moved(at(-5., -2., 0.))?;
+    let near = early.moved(at(0., 7.026, 2.25))?;
+    let path = PathChain::new(vec![turn(Point3::ORIGIN, -90.)])?;
+    let gap = mm(0.5);
+    assert!(matches!(
+        path.verify(&bar, &[("near", &near)], gap)?,
+        PathCheck::TooClose { .. }
+    ));
+    let obstacles = [("near", &near), ("late", &late), ("early", &early)];
+    assert!(matches!(path.verify(&bar, &obstacles, gap)?,
+        PathCheck::Collides { obstacle, first_contact: PathTravel::Turn(a), .. }
+        if obstacle == "early" && (a.in_degrees() + 31.13).abs() < 0.005));
+    Ok(())
 }

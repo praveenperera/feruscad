@@ -76,7 +76,7 @@ mod json;
 mod lap;
 mod machining;
 mod measure;
-pub mod motion;
+mod motion;
 mod name;
 mod operation;
 mod parametric;
@@ -226,11 +226,12 @@ pub use joints::{
 pub use lap::{Lap, LapGaps, Lapped};
 pub use machining::{DimDrill, Drill, EdgeFinish};
 pub use measure::{Balance, MainBox, Unrolled};
-pub use motion::chain::{PathChain, PathCheck, PathLeg, PathTravel};
+pub use motion::chain::{PathCertificate, PathChain, PathCheck, PathLeg, PathOutcome, PathTravel};
 pub use motion::order::{AssemblyOrder, InsertStep};
 pub use motion::play::{GroupPlay, GroupStop, PartPlay, Reach};
 pub use motion::tools::{
-    DimensionalSource, EngagedArm, PhillipsSize, RecessKind, ToolEnvelope, ToolSegment, TorxSize,
+    DimensionalSource, EngagedArm, PhillipsSize, RecessKind, ToolEnvelope, ToolOuter, ToolSegment,
+    TorxSize,
 };
 pub use motion::{Approach, Drive, Motion, MotionCertification, Play, Pushed, Rest, Stop};
 pub use name::Name;
