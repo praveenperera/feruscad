@@ -100,7 +100,7 @@ impl Lower<'_> {
 
     pub(super) fn lookup(&mut self, value: &Expr, arms: &[Arm], span: Span) -> Option<Value> {
         let input = self.expr(value);
-        if let Some(arm) = super::curves_split::known_arm(&input, arms) {
+        if let Some(arm) = super::fallible::known_arm(&input, arms) {
             let value = self.expr(arm);
             return Some(self.decided(value, &input.chosen_by));
         }

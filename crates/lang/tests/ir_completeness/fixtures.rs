@@ -692,7 +692,7 @@ fn build() -> Result<Design> {{
             gap(6, &source, Gap::NoPart(IntentKind::Equations), name);
         }
     }
-    features(include_str!("wave2e.fcad"), "h", 9.);
+    features(include_str!("kernel_shapes.fcad"), "h", 9.);
 }
 
 #[test]
@@ -978,6 +978,34 @@ fn build() -> Result<Design> {
             .iter()
             .any(|loss| loss.kind == IntentKind::Requirements && loss.text.contains("clearance("))
     );
+}
+
+#[test]
+fn a_mate_to_a_part_without_a_plan_leaves_the_others_editable() {
+    let cover = "rectangle(width: 30mm, height: 20mm)?.extrude(2mm)?";
+    let scaled = "rectangle(width: 20mm, height: 10mm)?.drawing().scaled(1.5)?.extrude(2mm)?";
+    let text = pair().text().replace(cover, scaled);
+    assert!(text.contains(scaled));
+    let partial = lower(&Source::new("scaled.fcad", text), key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    let mates = partial.omissions().iter();
+    let mates: Vec<_> = mates
+        .filter(|own| own.what == IntentKind::Mates && own.outcome.is_loss())
+        .collect();
+    assert_eq!(mates.len(), 1, "{mates:?}");
+    assert!(mates[0].why.contains("top.distance(bottom"), "{mates:?}");
+    let model = partial.into_partial_model();
+    assert!(model.mates().is_empty());
+    let [plate] = model.parts() else {
+        panic!("only the plate has a plan")
+    };
+    assert_eq!(plate.name, key("sample"));
+    assert!(plate.single_body().is_some());
+    let rebuilt = model.rebuild().unwrap();
+    let solid = &rebuilt.parts()[0];
+    assert!((solid.single_body().unwrap().solid.volume() - 3600.).abs() < 1e-6);
 }
 
 pub(super) fn mated() -> Source {

@@ -395,9 +395,9 @@ fn gears_and_drawings_of_checks_have_no_place() {
         put(&mut text, &path, value);
         refusal(&files, &text)
     };
-    let drawing = "/nozzle/test/drawing/offset";
+    let drawing = "/nozzle/test/drawing/sketch/offset";
     let told = refused("drawn", drawing, length(1.));
-    assert!(told.contains("no offset"), "{told}");
+    assert!(told.contains("unexpected sketch offset"), "{told}");
 
     let train = json!({
         "sun_teeth": number(12.), "planet_teeth": number(12.), "planets": number(3.),

@@ -16,7 +16,7 @@ use super::{
 };
 pub use gears::{
     PlannedGear, PlannedGearKind, PlannedLean, PlannedTooth, PlannedTrain, PlannedTrainMember,
-    PlannedUndercut,
+    PlannedTrainMesh, PlannedUndercut,
 };
 
 /// Where the slicer may put supports.
@@ -434,7 +434,7 @@ impl super::PlannedPart {
         for (_, w) in self.recipes() {
             w.check(p)?;
         }
-        self.check_split()?;
+        self.check_split(p)?;
         self.manufacturing.check(self, p)?;
         if let Some(settings) = &self.print_settings {
             settings.check(self.name.as_str(), p)?;
@@ -479,11 +479,6 @@ impl PlannedBody {
 
 /// The lengths of a [`PlannedMechanical::Spring`], as the kernel winds it.
 impl PlannedMechanical {
-    // Shares of the wire diameter and turns from kernel spring/compression.rs.
-    const FUSE: f64 = 0.9;
-    const RAMP: f64 = 0.5;
-    const FLAT: f64 = 0.75;
-
     /// Pitch of a spring that is `free` long without a load.
     pub fn spring_pitch(wire_diameter: &Formula, turns: &Formula, free: Formula) -> Formula {
         (free - Self::closed_ends(wire_diameter)) / Self::moving_turns(turns)
@@ -518,13 +513,13 @@ impl PlannedMechanical {
     }
 
     fn closed_ends(wire_diameter: &Formula) -> Formula {
-        let fused = Self::FUSE * (2. + Self::RAMP);
-        let ground = 2. * (0.5 - Self::FLAT * Self::FUSE);
+        let fused = feruscad_kernel::SPRING_FUSE * (2. + feruscad_kernel::SPRING_RAMP);
+        let ground = 2. * (0.5 - feruscad_kernel::SPRING_FLAT * feruscad_kernel::SPRING_FUSE);
         wire_diameter.clone() * (fused + ground)
     }
 
     fn moving_turns(turns: &Formula) -> Formula {
-        turns.clone() - Formula::number(Self::RAMP)
+        turns.clone() - Formula::number(feruscad_kernel::SPRING_RAMP)
     }
 }
 

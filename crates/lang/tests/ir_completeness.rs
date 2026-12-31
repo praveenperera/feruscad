@@ -316,7 +316,7 @@ fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
         let name = key(part.name().as_str());
         let definition = model.parts().iter().find(|p| p.name == name).unwrap();
         let replay = rebuilt.part(&name).unwrap();
-        editable |= definition.wave2e_body().is_some();
+        editable |= definition.first_recipe().is_some();
         assert_eq!(definition.body_count(), part.bodies().len());
         assert_eq!(replay.body_count(), definition.body_count());
         for ((body_def, body_rebuilt), expected_body) in

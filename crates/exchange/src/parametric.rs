@@ -6,7 +6,7 @@ use feruscad_files::parametric::{Formula, Parameters};
 
 use feruscad_files::parametric::{
     Check, HistoryMode, Key, Manufacturing, Origin as Source, ParametricModel, PlannedPart,
-    Rebuilt, Status,
+    PlannedSolid, PlannedSolidEdit, Rebuilt, SolidEdit, SolidOp, SolidRecipe, Status,
 };
 
 /// Available part writers for a parametric rebuild.
@@ -186,6 +186,7 @@ mod ellipse;
 pub(crate) use ellipse::boundary;
 mod losses;
 pub(crate) use losses::history_losses;
+use losses::is_rounded_pipe;
 
 // Rebuild checked both diameters. Keep the arithmetic dependency in CAD
 // without stripping unrelated positive-length constraints from the model.
@@ -369,46 +370,64 @@ pub(crate) fn model_intent(
     }
 }
 
+/// Whether the faces of a recipe come from a grid of cells
+fn is_sampled_recipe(recipe: &SolidRecipe) -> bool {
+    is_sampled(&recipe.first) || recipe.then.iter().any(|(_, edit)| is_sampled_edit(edit))
+}
+
+fn is_sampled(solid: &PlannedSolid) -> bool {
+    match solid {
+        SolidOp::Voxel { .. } => true,
+        SolidOp::Edited { base, edit } => is_sampled(&base.0) || is_sampled_edit(edit),
+        SolidOp::Steps { recipe } => is_sampled_recipe(&recipe.0),
+        _ => false,
+    }
+}
+
+fn is_sampled_edit(edit: &PlannedSolidEdit) -> bool {
+    matches!(
+        edit,
+        SolidEdit::Lattice { .. }
+            | SolidEdit::Infill { .. }
+            | SolidEdit::VoxelOffset { .. }
+            | SolidEdit::VoxelShell { .. }
+            | SolidEdit::AnyShell { .. }
+            | SolidEdit::AnyHollow { .. }
+            | SolidEdit::AnyShellAround { .. }
+            | SolidEdit::AnyOffset { .. }
+    )
+}
+
 // Sweeps can leave the straight walls and tangent bends without recorded
 // supports. Recover only surfaces the kernel can verify on the same mesh.
-pub(crate) fn wave_boundary(
+pub(crate) fn recipe_boundary(
     part: &PlannedPart,
     source: &std::sync::Arc<feruscad_kernel::Solid>,
     transfers: &mut Vec<Transfer>,
 ) -> std::sync::Arc<feruscad_kernel::Solid> {
-    if let Some(body) = part.wave2e_body()
-        && body.first.as_rounded_pipe().is_some()
+    let Some(recipe) = part.first_recipe() else {
+        return source.clone();
+    };
+    if let SolidOp::Sweep { path, .. } = &recipe.first
+        && is_rounded_pipe(path)
         && let Ok(found) = source.with_surfaces_found(Some(1e-7))
         && crate::brep::check_surfaces(source, std::iter::once(&found)).is_ok()
     {
         transfers.push(Transfer {
             origin: Origin::Inferred,
             outcome: Outcome::Translated,
-            ..omitted(&body.name, "geometry", "recovered_sweep_surfaces")
+            ..omitted(&recipe.name, "geometry", "recovered_sweep_surfaces")
                 .detail("Recovered supporting surfaces from the rebuilt sweep within 0.0000001 mm")
         });
         return std::sync::Arc::new(found);
     }
-    if let Some(body) = part.wave2e_body()
-        && (body.first.as_voxel_join().is_some()
-            || body.first.as_voxel_cut().is_some()
-            || body.first.as_voxel_common().is_some()
-            || body.first.as_lattice().is_some()
-            || body.first.as_infill().is_some()
-            || body.then.iter().any(|(_, op)| {
-                op.as_voxel_offset().is_some()
-                    || op.as_voxel_shell().is_some()
-                    || op.as_any_shell().is_some()
-                    || op.as_any_hollow().is_some()
-                    || op.as_any_shell_around().is_some()
-                    || op.as_any_offset().is_some()
-            }))
+    if is_sampled_recipe(recipe)
         && let Some(faceted) = sampled_boundary(source)
     {
         transfers.push(Transfer {
             origin: Origin::Generated,
             outcome: Outcome::Translated,
-            ..omitted(&body.name, "geometry", "sampled_boundary")
+            ..omitted(&recipe.name, "geometry", "sampled_boundary")
                 .detail("Planar faces preserve the rebuilt sampling mesh")
         });
         return std::sync::Arc::new(faceted);
@@ -510,7 +529,7 @@ pub(super) fn step(
         .map(|b| {
             // Kernel recipes have no classic extrusion plan to restore.
             let solid = plans.next().map_or_else(
-                || wave_boundary(part, &b.solid, &mut transfers),
+                || recipe_boundary(part, &b.solid, &mut transfers),
                 |plan| boundary(plan, &b.solid),
             );
             (b.name.to_string(), solid.painted())

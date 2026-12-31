@@ -23,6 +23,7 @@ pub(crate) use recipe::*;
 pub(crate) use shapes::{ShapeOpRecipe, ShapeRecipe};
 
 pub(crate) use lower::freeform_topo;
-pub(crate) use lower::joinery::{JoineryRecipe, JointAction, LapRecipe};
+pub(crate) use lower::joinery::{JointAction, JointSizes, lapped};
+pub(crate) use lower::recorded::{Record, Recorded, RecordedOp, Recording};
+pub(crate) use lower::solid_recipe::{self, RecordedEdit};
 pub(crate) use lower::surface_detail::{DetailPlace, DetailWork, SkinOrigin};
-pub(crate) use lower::wave::{Edit, Wave};

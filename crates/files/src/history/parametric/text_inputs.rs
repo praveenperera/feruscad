@@ -6,23 +6,17 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use feruscad_kernel::{
-    self as k, Affine2, Drawing, Font, FontError, Solid, TextAlign, TextError, TextOptions,
-    Tolerance,
-};
+use feruscad_kernel::{self as k, Drawing, Font, FontError, TextError};
 use feruscad_units::{Dimension, Quantity};
 use thiserror::Error;
 
-use super::super::frame::FrameError;
-use super::super::rebuild::Step;
-use super::super::shapes::surfaces::{MAX_SURFACE_DEPTH, SurfaceSolid};
-use super::super::sketch::Sized;
-use super::super::{
-    Boolean, Edit, ModelError, ParametricModel, PlannedDirection, PlannedDrillHead, PlannedPart,
-    PlannedPlane, PlannedSection, PlannedSketch, RebuildError,
-};
+use super::super::shapes::solid_op::MAX_NESTED_SOLIDS;
+use super::super::{Edit, ModelError, ParametricModel, PlannedPart};
 use super::{Formula, FormulaError, FormulaExpr, Key, Parameters, Worked};
 use crate::{ImportError, SvgScale, read_svg};
+
+pub(in crate::history::parametric) mod drawing;
+pub use drawing::{CurvedOutline, OutlineError, PathStroke, PlannedArea, PlannedDrawing, Words};
 
 /// How far a stored measure may be from the one that is worked out again, in its own unit
 const RESTORED: f64 = 1e-6;
@@ -73,8 +67,11 @@ pub enum ContentError {
     #[error("{0}")]
     Sketch(String),
     /// Drawings inside of drawings
-    #[error("the drawing nests more than {MAX_SURFACE_DEPTH} steps")]
+    #[error("the drawing nests more than {MAX_NESTED_SOLIDS} steps")]
     Nesting,
+    /// A set operation of drawings has nothing to work with
+    #[error("a combined drawing needs at least one tool")]
+    NoTool,
     /// Only a drawing has bounds
     #[error("it is no drawing")]
     NoDrawing,
@@ -286,180 +283,6 @@ impl ContentInput {
     }
 }
 
-/// The letters of a drawing
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Words {
-    /// Those of a text input
-    Input(Key),
-    /// Always the same
-    Fixed(String),
-}
-
-/// A flat drawing that follows from inputs and equations
-#[derive(Clone, Debug, PartialEq)]
-pub enum PlannedDrawing {
-    /// Text on one baseline that starts at the origin
-    Text {
-        /// The input with the font
-        font: Key,
-        /// The letters
-        words: Words,
-        /// The height of a line without gaps
-        size: Formula,
-        /// Which part of the line stands at the origin
-        align: TextAlign,
-    },
-    /// The outlines of a drawing input
-    File(Key),
-    /// The outline of a sketch, with its holes
-    Sketch(Box<PlannedSketch>),
-    /// Another one with the middle of its bounds at the origin
-    Centered(Box<Self>),
-    /// Another one at another place
-    Moved {
-        /// What moves
-        base: Box<Self>,
-        /// How far along x and y
-        by: Box<[Formula; 2]>,
-    },
-    /// Two drawings as one
-    Combined {
-        /// What it starts with
-        base: Box<Self>,
-        /// What the tool does
-        op: Boolean,
-        /// The other one
-        tool: Box<Self>,
-    },
-}
-
-impl PlannedDrawing {
-    fn children(&self) -> impl Iterator<Item = &Self> {
-        let both = match self {
-            Self::Text { .. } | Self::File(_) | Self::Sketch(_) => [None, None],
-            Self::Centered(base) | Self::Moved { base, .. } => [Some(base), None],
-            Self::Combined { base, tool, .. } => [Some(base), Some(tool)],
-        };
-        both.into_iter().flatten().map(Box::as_ref)
-    }
-
-    fn is_deeper_than(&self, most: usize) -> bool {
-        match most.checked_sub(1) {
-            None => true,
-            Some(rest) => self.children().any(|own| own.is_deeper_than(rest)),
-        }
-    }
-
-    fn collect(&self, found: &mut BTreeSet<Key>) {
-        match self {
-            Self::Text {
-                font, words, size, ..
-            } => {
-                found.insert(font.clone());
-                if let Words::Input(name) = words {
-                    found.insert(name.clone());
-                }
-                found.extend(size.parameters());
-            }
-            Self::File(name) => {
-                found.insert(name.clone());
-            }
-            Self::Sketch(sketch) => {
-                let sizes = sketch.sizes();
-                found.extend(sizes.iter().flat_map(|own| own.formula.parameters()));
-            }
-            Self::Moved { by, .. } => found.extend(by.iter().flat_map(Formula::parameters)),
-            Self::Centered(_) | Self::Combined { .. } => {}
-        }
-        for own in self.children() {
-            own.collect(found);
-        }
-    }
-
-    fn rename(&mut self, from: &Key, to: &Key) {
-        let follow = |name: &mut Key| {
-            if name == from {
-                *name = to.clone();
-            }
-        };
-        match self {
-            Self::Text {
-                font, words, size, ..
-            } => {
-                follow(font);
-                if let Words::Input(name) = words {
-                    follow(name);
-                }
-                *size = size.renamed(from, to);
-            }
-            Self::File(name) => follow(name),
-            Self::Sketch(sketch) => {
-                for own in sketch.formulas_mut() {
-                    *own = own.renamed(from, to);
-                }
-            }
-            Self::Centered(base) => base.rename(from, to),
-            Self::Moved { base, by } => {
-                base.rename(from, to);
-                **by = by.each_ref().map(|own| own.renamed(from, to));
-            }
-            Self::Combined { base, tool, .. } => {
-                base.rename(from, to);
-                tool.rename(from, to);
-            }
-        }
-    }
-
-    fn made(&self, name: &Key, known: &Parameters) -> Result<Drawing, FormulaError> {
-        let failed = |why: ContentError| content_error(name, why);
-        let mm = |own| known.as_kind(own, Dimension::LENGTH);
-        match self {
-            Self::Text {
-                font,
-                words,
-                size,
-                align,
-            } => {
-                let letters = match words {
-                    Words::Input(input) => known.drawn.text(input)?,
-                    Words::Fixed(letters) => letters,
-                };
-                let options = TextOptions {
-                    size: mm(size)?,
-                    align: *align,
-                    ..TextOptions::default()
-                };
-                let made = known.drawn.font(font)?.draw(letters, &options);
-                made.map_err(|own| failed(own.into()))
-            }
-            Self::File(input) => Ok(known.drawn.file(input)?.clone()),
-            Self::Sketch(sketch) => {
-                let solved = sketch.solved(known);
-                let solved = solved.map_err(|own| failed(ContentError::Sketch(own.to_string())))?;
-                Ok(solved.drawing)
-            }
-            Self::Centered(base) => {
-                let centered = base.made(name, known)?.centered(k::v2(0., 0.));
-                centered.map_err(|own| failed(own.into()))
-            }
-            Self::Moved { base, by } => {
-                let shift = Affine2::shift(mm(&by[0])?, mm(&by[1])?);
-                let moved = base.made(name, known)?.moved(shift);
-                moved.map_err(|own| failed(own.into()))
-            }
-            Self::Combined { base, op, tool } => {
-                let (base, tool) = (base.made(name, known)?, tool.made(name, known)?);
-                let made = match op {
-                    Boolean::Join => base.join(&tool),
-                    Boolean::Cut => base.cut(&tool),
-                    Boolean::Common => base.common(&tool),
-                };
-                made.map_err(|own| failed(own.into()))
-            }
-        }
-    }
-}
-
 /// A length that the bounds of a drawing have
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawnBound {
@@ -499,72 +322,56 @@ pub enum DrawnRule {
     /// A length of the bounds of a named drawing
     Bound {
         /// The parameter with the drawing
-        drawing: Key,
+        drawing: Reference,
         /// Which length
         bound: DrawnBound,
     },
     /// The size of a font at which flat capitals have this height
     CapitalSize {
         /// The input with the font
-        font: Key,
+        font: Reference,
         /// The height of the capitals
         height: Formula,
     },
 }
 
 impl DrawnRule {
+    fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Drawing(plan) => plan.formulas_mut(),
+            Self::Bound { drawing, .. } => vec![&mut drawing.0],
+            Self::CapitalSize { font, height } => vec![&mut font.0, height],
+        }
+    }
+
     /// The inputs and parameters that it reads
     pub fn needs(&self) -> BTreeSet<Key> {
-        let mut found = BTreeSet::new();
-        match self {
-            Self::Drawing(plan) => plan.collect(&mut found),
-            Self::Bound { drawing, .. } => {
-                found.insert(drawing.clone());
-            }
-            Self::CapitalSize { font, height } => {
-                found.insert(font.clone());
-                found.extend(height.parameters());
-            }
-        }
-        found
+        let mut own = self.clone();
+        let all = own.formulas_mut().into_iter();
+        all.flat_map(|own| own.parameters()).collect()
     }
 
     fn renamed(&self, from: &Key, to: &Key) -> Self {
-        let named = |name: &Key| if name == from { to } else { name }.clone();
-        match self {
-            Self::Drawing(plan) => {
-                let mut plan = plan.clone();
-                plan.rename(from, to);
-                Self::Drawing(plan)
-            }
-            Self::Bound { drawing, bound } => Self::Bound {
-                drawing: named(drawing),
-                bound: *bound,
-            },
-            Self::CapitalSize { font, height } => Self::CapitalSize {
-                font: named(font),
-                height: height.renamed(from, to),
-            },
+        let mut own = self.clone();
+        for formula in own.formulas_mut() {
+            *formula = formula.renamed(from, to);
         }
+        own
     }
 
     fn value(&self, name: &Key, known: &mut Parameters) -> Result<Quantity, FormulaError> {
         let mm = |own| Quantity::new(own, Dimension::LENGTH);
         Ok(match self {
             Self::Drawing(plan) => {
-                let made = plan.made(name, known)?;
+                let made = plan.drawn(known, &mut |_| {}).map_err(|why| why.of(name))?;
                 let area = Quantity::new(made.area(), Dimension::AREA);
                 known.drawn.made.insert(name.clone(), Arc::new(made));
                 area
             }
-            Self::Bound { drawing, bound } => {
-                let made = known.drawn.made.get(drawing);
-                let made = made.ok_or_else(|| content_error(drawing, ContentError::NoDrawing))?;
-                mm(bound.of(made))
-            }
+            Self::Bound { drawing, bound } => mm(bound.of(known.drawing_of(drawing.name())?)),
             Self::CapitalSize { font, height } => {
                 let height = known.as_kind(height, Dimension::LENGTH)?;
-                let size = known.drawn.font(font)?.size_for_capitals(height);
+                let size = known.drawn.font(font.name())?.size_for_capitals(height);
                 mm(size.map_err(|own| content_error(name, own.into()))?)
             }
         })
@@ -906,7 +713,7 @@ impl Parameters {
 impl DrawnRule {
     fn check(&self, name: &Key) -> Result<(), FormulaError> {
         match self {
-            Self::Drawing(plan) if plan.is_deeper_than(MAX_SURFACE_DEPTH) => {
+            Self::Drawing(plan) if plan.is_deeper_than(MAX_NESTED_SOLIDS) => {
                 Err(content_error(name, ContentError::Nesting))
             }
             _ => Ok(()),
@@ -943,309 +750,6 @@ impl Reference {
             FormulaExpr::Parameter(name) => name,
             _ => unreachable!("a reference holds one name"),
         }
-    }
-}
-
-/// What a drawing does to the face that it lies on
-#[derive(Clone, Debug, PartialEq)]
-pub enum FaceWork {
-    /// Stands out this far
-    Raised(Formula),
-    /// Goes in this deep
-    Engraved(Formula),
-    /// Goes through the wall
-    Pierced,
-}
-
-impl FaceWork {
-    fn size(&self) -> Option<&Formula> {
-        match self {
-            Self::Raised(own) | Self::Engraved(own) => Some(own),
-            Self::Pierced => None,
-        }
-    }
-
-    fn size_mut(&mut self) -> Option<&mut Formula> {
-        match self {
-            Self::Raised(own) | Self::Engraved(own) => Some(own),
-            Self::Pierced => None,
-        }
-    }
-}
-
-/// Solids from drawings, and holes that go with them
-#[derive(Clone, Debug, PartialEq)]
-pub enum DrawnSolid {
-    /// Everything between a drawing on a plane and a height over it, which may be below zero
-    Extrude {
-        /// The parameter with the drawing
-        drawing: Reference,
-        /// Where it lies
-        on: PlannedPlane,
-        /// How high
-        height: Formula,
-    },
-    /// A drawing that follows a face of a solid
-    OnFace {
-        /// The solid
-        base: Box<SurfaceSolid>,
-        /// The parameter with the drawing
-        drawing: Reference,
-        /// Where on the face its origin lies
-        at: Box<[Formula; 3]>,
-        /// Where its y points
-        up: PlannedDirection,
-        /// What it does there
-        work: FaceWork,
-    },
-    /// A hole with the outline of a sketch, against the side that its plane faces
-    Punch {
-        /// The solid
-        base: Box<SurfaceSolid>,
-        /// The outline and its plane
-        section: Box<PlannedSection>,
-        /// How deep, or all the way through
-        depth: Option<Formula>,
-    },
-    /// A drilled hole that widens at its mouth
-    Drill {
-        /// The solid
-        base: Box<SurfaceSolid>,
-        /// The mouth
-        at: Box<[Formula; 3]>,
-        /// Where the drill goes
-        way: PlannedDirection,
-        /// The radius of the hole
-        radius: Formula,
-        /// How deep, or all the way through
-        depth: Option<Formula>,
-        /// The widening
-        head: PlannedDrillHead,
-    },
-}
-
-impl DrawnSolid {
-    pub(in crate::history::parametric) fn base(&self) -> Option<&SurfaceSolid> {
-        match self {
-            Self::Extrude { .. } => None,
-            Self::OnFace { base, .. } | Self::Punch { base, .. } | Self::Drill { base, .. } => {
-                Some(base)
-            }
-        }
-    }
-
-    pub(in crate::history::parametric) fn section(&self) -> Option<&PlannedSection> {
-        match self {
-            Self::Punch { section, .. } => Some(section),
-            _ => None,
-        }
-    }
-
-    pub(in crate::history::parametric) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
-        let mut all = Vec::new();
-        match self {
-            Self::Extrude {
-                drawing,
-                on,
-                height,
-            } => {
-                all.push(&mut drawing.0);
-                all.extend(on.formulas_mut());
-                all.push(height);
-            }
-            Self::OnFace {
-                base,
-                drawing,
-                at,
-                up,
-                work,
-            } => {
-                all.extend(base.formulas_mut());
-                all.push(&mut drawing.0);
-                all.extend(at.iter_mut());
-                all.extend(up.formulas_mut());
-                all.extend(work.size_mut());
-            }
-            Self::Punch {
-                base,
-                section,
-                depth,
-            } => {
-                all.extend(base.formulas_mut());
-                all.extend(section.on.formulas_mut());
-                all.extend(section.sketch.formulas_mut());
-                all.extend(depth);
-            }
-            Self::Drill {
-                base,
-                at,
-                way,
-                radius,
-                depth,
-                head,
-            } => {
-                all.extend(base.formulas_mut());
-                all.extend(at.iter_mut());
-                all.extend(way.formulas_mut());
-                all.push(radius);
-                all.extend(depth);
-                all.extend(match head {
-                    PlannedDrillHead::Plain => Vec::new(),
-                    PlannedDrillHead::Counterbore { radius, depth } => vec![radius, depth],
-                    PlannedDrillHead::Countersink { radius, angle } => vec![radius, angle],
-                });
-            }
-        }
-        all
-    }
-
-    /// The sizes without those of the section, after a look whether its drawing is there
-    pub(in crate::history::parametric) fn sizes(
-        &self,
-        of: &Key,
-        parameters: &Parameters,
-    ) -> Result<Vec<Sized<'_>>, ModelError> {
-        let mut all = Vec::new();
-        match self {
-            Self::Extrude {
-                drawing,
-                on,
-                height,
-            } => {
-                drawing.check(of, parameters)?;
-                all.extend(on.sizes());
-                all.push(Sized::length("height", height));
-            }
-            Self::OnFace {
-                drawing,
-                at,
-                up,
-                work,
-                ..
-            } => {
-                drawing.check(of, parameters)?;
-                all.extend(at.iter().map(|own| Sized::length("place", own)));
-                all.extend(up.sizes());
-                all.extend(work.size().map(|own| Sized::positive("relief", own)));
-            }
-            Self::Punch { depth, .. } => {
-                all.extend(depth.iter().map(|own| Sized::positive("depth", own)));
-            }
-            Self::Drill {
-                at,
-                way,
-                radius,
-                depth,
-                head,
-                ..
-            } => {
-                all.extend(at.iter().map(|own| Sized::length("mouth", own)));
-                all.extend(way.sizes());
-                all.push(Sized::positive("radius", radius));
-                all.extend(depth.iter().map(|own| Sized::positive("depth", own)));
-                all.extend(head.sizes());
-            }
-        }
-        Ok(all)
-    }
-
-    /// Makes it from its solid and its sketch, which are there when it has them
-    pub(in crate::history::parametric) fn build(
-        &self,
-        step: &Step<'_>,
-        parameters: &Parameters,
-        base: Option<Solid>,
-        sheet: Option<k::Sheet>,
-    ) -> Result<Solid, RebuildError> {
-        let failed = |why: String| RebuildError::Operation {
-            of: step.to_string(),
-            why,
-        };
-        let refused = |why| RebuildError::Formula {
-            of: step.to_string(),
-            why,
-        };
-        let mm = |own: &Formula| {
-            let own = parameters.as_kind(own, Dimension::LENGTH);
-            own.map_err(refused)
-        };
-        let point =
-            |at: &[Formula; 3]| Ok::<_, RebuildError>(k::v3(mm(&at[0])?, mm(&at[1])?, mm(&at[2])?));
-        let framed = |own: FrameError| step.frame(own);
-        let base = || base.ok_or_else(|| failed("it has no solid to work on".into()));
-        match self {
-            Self::Extrude {
-                drawing,
-                on,
-                height,
-            } => {
-                let made = parameters.drawing_of(drawing.name()).map_err(refused)?;
-                let sheet = made.clone().on(on.resolve(parameters).map_err(framed)?);
-                let made = sheet.extrude(mm(height)?, Tolerance::STANDARD);
-                made.map_err(step.shape())
-            }
-            Self::OnFace {
-                drawing,
-                at,
-                up,
-                work,
-                ..
-            } => {
-                let base = base()?;
-                let made = parameters.drawing_of(drawing.name()).map_err(refused)?;
-                let up = up.resolve(parameters).map_err(framed)?;
-                let skin = base.skin_at(point(at)?, up);
-                let skin = skin.map_err(|own| failed(own.to_string()))?;
-                let (areas, tolerance) = (made.profiles(), Tolerance::STANDARD);
-                let made = match work {
-                    FaceWork::Raised(own) => base.raised(areas, &skin, mm(own)?, tolerance),
-                    FaceWork::Engraved(own) => base.engraved(areas, &skin, mm(own)?, tolerance),
-                    FaceWork::Pierced => base.pierced(areas, &skin, tolerance),
-                };
-                made.map_err(|own| failed(own.to_string()))
-            }
-            Self::Punch { depth, .. } => {
-                let sheet = sheet.ok_or_else(|| failed("it has no outline".into()))?;
-                let options = k::PunchOptions {
-                    depth: depth.as_ref().map(mm).transpose()?,
-                    ..k::PunchOptions::default()
-                };
-                base()?.punch(&sheet, &options).map_err(step.shape())
-            }
-            Self::Drill {
-                at,
-                way,
-                radius,
-                depth,
-                head,
-                ..
-            } => {
-                let way = way.resolve(parameters).map_err(framed)?;
-                let mut drill = k::DrillOptions::through(point(at)?, way, mm(radius)?);
-                drill.depth = depth.as_ref().map(mm).transpose()?;
-                drill.head = step.drill_head(parameters, head)?;
-                let base = base()?;
-                let (made, _) = base
-                    .drill_traced(&drill)
-                    .map_err(|why| RebuildError::Drill {
-                        of: step.to_string(),
-                        why,
-                    })?;
-                let named = made.with_new_faces_named(step.name.as_str(), &base);
-                step.check_head(&named.map_err(step.lost())?, &drill)?;
-                Ok(made)
-            }
-        }
-    }
-}
-
-impl Reference {
-    fn check(&self, of: &Key, parameters: &Parameters) -> Result<(), ModelError> {
-        let found = parameters.drawing_of(self.name());
-        found.map(drop).map_err(|why| ModelError::Formula {
-            of: of.to_string(),
-            why,
-        })
     }
 }
 
@@ -1380,7 +884,11 @@ impl PlannedPart {
         }
         for part in arms.others.values() {
             for formula in part.clone().formulas_mut() {
-                let known = |name: &Key| Some(parameters.values.get(name)?.value.dimension);
+                let known = |name: &Key| {
+                    let size = parameters.values.get(name).map(|own| own.value);
+                    let size = size.or_else(|| parameters.drawn.length(name));
+                    size.map(|own| own.dimension)
+                };
                 formula.dimension(&known).map_err(refused)?;
             }
         }

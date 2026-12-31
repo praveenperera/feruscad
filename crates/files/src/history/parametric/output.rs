@@ -358,11 +358,11 @@ impl Rebuilt {
 
     fn require_editable(&self, scope: ConstructionScope) -> Result<(), OutputError> {
         let model = self.model();
-        if let Some(part) = model.parts().iter().find(|p| p.wave2e_body().is_some()) {
+        if let Some(part) = model.parts().iter().find(|p| p.first_recipe().is_some()) {
             return Err(OutputError::History(format!(
                 "{}: {}",
                 part.name,
-                authored::WAVE_LOSS
+                authored::RECIPE_LOSS
             )));
         }
         if !model.mates().is_empty() {
@@ -562,11 +562,11 @@ impl Rebuilt {
     fn freecad_file(&self, told: &mut Told, mode: HistoryMode) -> Result<Vec<u8>, OutputError> {
         let (bytes, reports) = authored::write(self, mode)?;
         for ((plan, part), report) in self.model().parts().iter().zip(self.parts()).zip(reports) {
-            if let Some(wave) = plan.wave2e_body() {
+            if let Some(recipe) = plan.first_recipe() {
                 // Kernel recipes don't yet have individual body or feature IDs.
                 let name = &plan.name;
                 let (outcome, why) = if report.is_some() {
-                    (Outcome::Fixed, authored::WAVE_LOSS)
+                    (Outcome::Fixed, authored::RECIPE_LOSS)
                 } else {
                     (Outcome::Missing, "no occurrence puts it anywhere")
                 };
@@ -577,7 +577,8 @@ impl Rebuilt {
                     outcome,
                     &format!("{name}: {why}"),
                 );
-                for step in std::iter::once(&wave.name).chain(wave.then.iter().map(|(key, _)| key))
+                for step in
+                    std::iter::once(&recipe.name).chain(recipe.then.iter().map(|(key, _)| key))
                 {
                     told.say(
                         IntentKind::Features,

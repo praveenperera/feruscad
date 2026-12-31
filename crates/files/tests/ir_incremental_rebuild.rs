@@ -1,6 +1,7 @@
 //! Differential checks against full parametric rebuilds.
 use std::sync::Arc;
 
+use feruscad_files::parametric::terms::On;
 use feruscad_files::parametric::*;
 use feruscad_kernel::{FaceName, Placement, v2};
 
@@ -336,23 +337,26 @@ fn moved_lid_hits_a_fixed_clip_without_rebuilding_either_solid() {
 }
 
 #[test]
-fn wave_stock_and_later_operation_have_separate_drivers() {
-    let wave = PlannedPart::wave2e(
-        key("wave"),
+fn a_recipe_and_its_later_step_have_separate_drivers() {
+    let recipe = PlannedPart::from_steps(
+        key("recipe"),
         key("stock"),
-        PlannedPart::stock(Operand::Prism {
+        PlannedSolid::stock(Operand::Prism {
             on: PlannedPlane::xy_offset(mm(0.)),
             sketch: rectangle(mm(10.)),
             height: of("p1"),
         }),
         vec![(
             key("split"),
-            PlannedPart::split(PlannedPlane::xy_offset(of("cut")), true),
+            SolidEdit::Split {
+                plane: On(PlannedPlane::xy_offset(of("cut"))),
+                positive: true,
+            },
         )],
     );
     let prior = model(ModelParts {
         parameters: sizes(&[("p1", 8.), ("p2", 5.), ("cut", 2.)]),
-        parts: vec![wave, slab("plain", of("p2"), mm(1.), mm(0.))],
+        parts: vec![recipe, slab("plain", of("p2"), mm(1.), mm(0.))],
         ..Default::default()
     })
     .rebuild()
@@ -360,10 +364,10 @@ fn wave_stock_and_later_operation_have_separate_drivers() {
     for (name, value) in [("p1", 9.), ("cut", 3.)] {
         let (next, report) = edit(&prior, name, value);
         assert_ne!(prior.parts()[0].volume(), next.parts()[0].volume());
-        assert_eq!(report.rebuilt_parts, [key("wave")]);
+        assert_eq!(report.rebuilt_parts, [key("recipe")]);
         assert_eq!(report.reused_parts, [key("plain")]);
     }
-    assert_eq!(edit(&prior, "p2", 6.).1.reused_parts, [key("wave")]);
+    assert_eq!(edit(&prior, "p2", 6.).1.reused_parts, [key("recipe")]);
     let empty = prior.model().with_parameter(&key("cut"), mm(12.)).unwrap();
     assert_eq!(
         empty.rebuild_from(&prior).unwrap_err(),

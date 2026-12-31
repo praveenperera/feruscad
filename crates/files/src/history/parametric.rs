@@ -16,7 +16,8 @@ mod checks_extra;
 pub mod split;
 pub use checks_extra::*;
 pub use shapes::advanced::{PlannedAdvancedOp, PlannedAdvancedShape, PlannedEdgeFilter};
-pub use shapes::wave2e::{freeform_topo, joinery, surface_detail};
+pub use shapes::sampling::PlannedSampling;
+pub use shapes::{freeform_topo, joinery, seams, solid_op, surface_detail, terms};
 mod feature;
 mod fits;
 mod formula;
@@ -26,8 +27,11 @@ mod key;
 mod mechanical;
 mod motion;
 pub use motion::*;
-pub use shapes::surfaces::*;
-pub use shapes::wave2e::Wave2EBody;
+pub use shapes::seams::*;
+pub use shapes::solid_op::{
+    EdgeFinish, MAX_NESTED_SOLIDS, PlannedSolid, PlannedSolidEdit, PlannedWorm, SolidEdit, SolidOp,
+    SolidRecipe, WormMember,
+};
 mod output;
 mod profiles2d;
 mod rebuild;
@@ -51,9 +55,10 @@ pub use feature::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
     PlannedDrillHead, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
 };
+pub use fits::GAP_WITHIN;
 pub use formula::text_inputs::{
-    ContentError, ContentInput, ContentKind, DrawingInput, DrawnBound, DrawnRule, DrawnSolid,
-    FaceWork, FontInput, PlannedDrawing, Reference, TextInput, Words,
+    ContentError, ContentInput, ContentKind, CurvedOutline, DrawingInput, DrawnBound, DrawnRule,
+    FontInput, OutlineError, PathStroke, PlannedArea, PlannedDrawing, Reference, TextInput, Words,
 };
 pub use formula::{Edit, Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
 pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane, PlannedTransform};
@@ -64,7 +69,7 @@ pub use key::{Key, KeyError};
 pub use mechanical::{
     Manufacturing, PlannedFilament, PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical,
     PlannedPrintSettings, PlannedSupports, PlannedThreadProfile, PlannedTooth, PlannedTrain,
-    PlannedTrainMember, PlannedUndercut,
+    PlannedTrainMember, PlannedTrainMesh, PlannedUndercut,
 };
 pub(crate) use output::ConstructionScope;
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
@@ -1112,7 +1117,7 @@ impl ParametricModel {
             placed_parts.contains(part) || displaced.contains(name) || is_reshaped(part)
         };
         let requirements = own.requirements.iter().filter(|own| {
-            is_driven(own.check.formulas())
+            !own.check.parameters().is_disjoint(&parameters)
                 || own.check.geometry().is_some_and(|(part, faces)| {
                     if faces.is_empty() {
                         is_reshaped(part)

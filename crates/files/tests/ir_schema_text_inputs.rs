@@ -1,6 +1,10 @@
 //! Texts, fonts and drawing files as inputs, against solids made by the kernel alone.
 use std::sync::Arc;
 
+use feruscad_files::parametric::surface_detail::{
+    DetailSide, PlannedSkin, SkinReach, SkinSource, SurfaceDetail,
+};
+use feruscad_files::parametric::terms::{Area, Distance, Head, Outline, Point, Positive, Way};
 use feruscad_files::parametric::*;
 use feruscad_files::{SvgScale, read_svg};
 use feruscad_kernel::{
@@ -44,17 +48,21 @@ fn drawing(own: &[u8]) -> ContentInput {
     ContentInput::Drawing(DrawingInput::svg(own).unwrap())
 }
 
+fn link(name: &str) -> Reference {
+    Reference::new(&key(name))
+}
+
 fn words() -> PlannedDrawing {
     PlannedDrawing::Centered(Box::new(PlannedDrawing::Text {
-        font: key("font"),
-        words: Words::Input(key("label")),
+        font: link("font"),
+        words: Words::Input(link("label")),
         size: of("size"),
         align: TextAlign::Center,
     }))
 }
 fn bound(drawing: &str, bound: DrawnBound) -> DrawnRule {
     DrawnRule::Bound {
-        drawing: key(drawing),
+        drawing: link(drawing),
         bound,
     }
 }
@@ -82,68 +90,65 @@ fn rectangle(width: Formula, height: Formula) -> PlannedSketch {
     .unwrap()
 }
 
-fn block(width: Formula, depth: Formula, height: Formula) -> SurfaceSolid {
-    SurfaceSolid::Stock(Box::new(Operand::Prism {
+fn block(width: Formula, depth: Formula, height: Formula) -> PlannedSolid {
+    PlannedSolid::stock(Operand::Prism {
         on: PlannedPlane::xy(),
         sketch: rectangle(width, depth),
         height,
-    }))
+    })
 }
-fn plate() -> SurfaceSolid {
+fn plate() -> PlannedSolid {
     block(
         of("words_width") + mm(10.),
         of("words_height") + mm(8.),
         mm(3.),
     )
 }
-fn body(name: &str, solid: SurfaceSolid) -> (Key, Wave2EBody) {
-    let own = Wave2EBody {
-        name: key("form"),
-        first: PlannedPart::surface_solid(Box::new(solid)),
-        then: vec![],
-    };
-    (key(name), own)
+fn body(name: &str, solid: PlannedSolid) -> (Key, SolidRecipe) {
+    (key(name), SolidRecipe::of(key("form"), solid))
 }
-fn part(name: &str, bodies: Vec<(Key, Wave2EBody)>) -> PlannedPart {
+fn part(name: &str, bodies: Vec<(Key, SolidRecipe)>) -> PlannedPart {
     PlannedPart::from_recipes(key(name), bodies).unwrap()
 }
-fn on_top(work: FaceWork) -> SurfaceSolid {
-    SurfaceSolid::Drawn(Box::new(DrawnSolid::OnFace {
-        base: Box::new(plate()),
-        drawing: Reference::new(&key("words")),
-        at: Box::new([mm(0.), mm(0.), mm(3.)]),
-        up: PlannedDirection::Cardinal(CardinalAxis::PosY),
-        work,
-    }))
+fn on_top(side: DetailSide) -> PlannedSolid {
+    let detail = SurfaceDetail::Drawn {
+        drawing: Outline(PlannedDrawing::Named(link("words"))),
+        on: PlannedSkin {
+            of: SkinSource::Current {},
+            at: Point([mm(0.), mm(0.), mm(3.)]),
+            up: Way(PlannedDirection::Cardinal(CardinalAxis::PosY)),
+            reach: SkinReach::Face,
+        },
+        side,
+        depth: Positive(of("relief")),
+    };
+    plate().edited(SolidEdit::Detail { detail })
 }
-fn letters(z: Formula, height: Formula) -> SurfaceSolid {
-    SurfaceSolid::Drawn(Box::new(DrawnSolid::Extrude {
-        drawing: Reference::new(&key("words")),
-        on: PlannedPlane::xy_offset(z),
-        height,
-    }))
+/// The drawing of a parameter with straight sides
+fn risen_from(name: &str, on: PlannedPlane, height: Formula) -> PlannedSolid {
+    SolidOp::Extrude {
+        area: Area(PlannedArea {
+            on,
+            drawing: PlannedDrawing::Named(link(name)),
+        }),
+        height: Distance(height),
+        shaping: None,
+    }
+}
+fn letters(z: Formula, height: Formula) -> PlannedSolid {
+    risen_from("words", PlannedPlane::xy_offset(z), height)
 }
 
 fn tag_part() -> PlannedPart {
-    let inlaid = SurfaceSolid::Boolean {
-        base: Box::new(plate()),
-        op: Boolean::Cut,
-        tool: Box::new(letters(mm(2.), mm(1.))),
-    };
+    let inlaid = plate().with(Boolean::Cut, letters(mm(2.), mm(1.)));
     let arms = vec![
         (
             "Raised".into(),
-            part(
-                "tag",
-                vec![body("tag", on_top(FaceWork::Raised(of("relief"))))],
-            ),
+            part("tag", vec![body("tag", on_top(DetailSide::Raised))]),
         ),
         (
             "Engraved".into(),
-            part(
-                "tag",
-                vec![body("tag", on_top(FaceWork::Engraved(of("relief"))))],
-            ),
+            part("tag", vec![body("tag", on_top(DetailSide::Engraved))]),
         ),
         (
             "Inlaid".into(),
@@ -351,15 +356,11 @@ fn a_mirrored_file_rebuilds_even_with_equal_area_and_bounds() {
     let parameters = Parameters::default()
         .with_content(key("outline"), drawing(&left))
         .and_then(|own| {
-            let rule = DrawnRule::Drawing(PlannedDrawing::File(key("outline")));
+            let rule = DrawnRule::Drawing(PlannedDrawing::File(link("outline")));
             own.with_drawn(key("wedge"), rule)
         })
         .unwrap();
-    let solid = SurfaceSolid::Drawn(Box::new(DrawnSolid::Extrude {
-        drawing: Reference::new(&key("wedge")),
-        on: PlannedPlane::xy(),
-        height: mm(2.),
-    }));
+    let solid = risen_from("wedge", PlannedPlane::xy(), mm(2.));
     let own = ModelParts {
         parameters,
         parts: vec![part("wedge", vec![body("wedge", solid)])],
@@ -422,7 +423,7 @@ fn capital_size_and_bounds_follow_the_font() {
         .and_then(|own| own.with_content(key("label"), text("LU")))
         .and_then(|own| {
             let rule = DrawnRule::CapitalSize {
-                font: key("font"),
+                font: link("font"),
                 height: of("capital"),
             };
             own.with_drawn(key("size"), rule)
@@ -482,43 +483,37 @@ fn capital_size_and_bounds_follow_the_font() {
 /// Outlines from a file and from a sketch on one plate, with a notch and a countersunk hole
 pub fn sign() -> ParametricModel {
     let frame = PlannedDrawing::Combined {
-        base: Box::new(PlannedDrawing::Sketch(Box::new(rectangle(
-            of("width"),
-            mm(24.),
-        )))),
+        base: Box::new(rectangle(of("width"), mm(24.)).into()),
         op: Boolean::Cut,
-        tool: Box::new(PlannedDrawing::Centered(Box::new(PlannedDrawing::File(
-            key("picture"),
-        )))),
+        tools: vec![PlannedDrawing::Centered(Box::new(PlannedDrawing::File(
+            link("picture"),
+        )))],
     };
     let parameters = Parameters::new(vec![(key("width"), mm(40.))])
         .and_then(|own| own.with_content(key("picture"), drawing(SQUARE)))
         .and_then(|own| own.with_drawn(key("frame"), DrawnRule::Drawing(frame)))
         .unwrap();
-    let base = SurfaceSolid::Drawn(Box::new(DrawnSolid::Extrude {
-        drawing: Reference::new(&key("frame")),
-        on: PlannedPlane::xy(),
-        height: mm(4.),
-    }));
-    let notched = SurfaceSolid::Drawn(Box::new(DrawnSolid::Punch {
-        base: Box::new(base),
-        section: Box::new(PlannedSection {
-            on: PlannedPlane::canonical_offset(PlaneName::Xz, mm(12.)),
-            sketch: rectangle(mm(6.), mm(3.)),
-        }),
-        depth: Some(mm(2.)),
-    }));
-    let drilled = SurfaceSolid::Drawn(Box::new(DrawnSolid::Drill {
-        base: Box::new(notched),
-        at: Box::new([of("width") * Formula::number(-0.5) + mm(6.), mm(0.), mm(4.)]),
-        way: PlannedDirection::Cardinal(CardinalAxis::NegZ),
-        radius: mm(1.6),
+    let base = risen_from("frame", PlannedPlane::xy(), mm(4.));
+    let notched = base.edited(SolidEdit::Punch {
+        area: Area(
+            PlannedSection {
+                on: PlannedPlane::canonical_offset(PlaneName::Xz, mm(12.)),
+                sketch: rectangle(mm(6.), mm(3.)),
+            }
+            .into(),
+        ),
+        depth: Some(Positive(mm(2.))),
+    });
+    let drilled = notched.edited(SolidEdit::Drill {
+        mouth: Point([of("width") * Formula::number(-0.5) + mm(6.), mm(0.), mm(4.)]),
+        way: Way(PlannedDirection::Cardinal(CardinalAxis::NegZ)),
+        radius: Positive(mm(1.6)),
         depth: None,
-        head: PlannedDrillHead::Countersink {
+        head: Head(PlannedDrillHead::Countersink {
             radius: mm(3.),
             angle: Formula::degrees(90.),
-        },
-    }));
+        }),
+    });
     let own = ModelParts {
         parameters,
         parts: vec![part("sign", vec![body("sign", drilled)])],
@@ -621,8 +616,8 @@ fn rules_need_inputs_of_their_kind_and_no_circle() {
     let with = |name: &str, rule| base().with_drawn(key(name), rule);
     let line = |font: &str, words: &str| {
         DrawnRule::Drawing(PlannedDrawing::Text {
-            font: key(font),
-            words: Words::Input(key(words)),
+            font: link(font),
+            words: Words::Input(link(words)),
             size: of("size"),
             align: TextAlign::Left,
         })
@@ -635,7 +630,7 @@ fn rules_need_inputs_of_their_kind_and_no_circle() {
     assert!(
         with(
             "line",
-            DrawnRule::Drawing(PlannedDrawing::File(key("font")))
+            DrawnRule::Drawing(PlannedDrawing::File(link("font")))
         )
         .is_err()
     );
@@ -645,7 +640,7 @@ fn rules_need_inputs_of_their_kind_and_no_circle() {
         with("wide", bound("wide", DrawnBound::Width)),
         Err(FormulaError::Circle { .. })
     ));
-    let deep = (0..40).fold(PlannedDrawing::File(key("font")), |own, _| {
+    let deep = (0..40).fold(PlannedDrawing::File(link("font")), |own, _| {
         PlannedDrawing::Centered(Box::new(own))
     });
     let deep = with("deep", DrawnRule::Drawing(deep)).unwrap_err();
@@ -715,11 +710,7 @@ fn a_part_needs_one_definition_for_each_label() {
     };
     assert!(ParametricModel::new(key("short"), own).is_err());
 
-    let area = SurfaceSolid::Drawn(Box::new(DrawnSolid::Extrude {
-        drawing: Reference::new(&key("size")),
-        on: PlannedPlane::xy(),
-        height: mm(1.),
-    }));
+    let area = risen_from("size", PlannedPlane::xy(), mm(1.));
     let own = ModelParts {
         parameters: tag().parameters().clone(),
         parts: vec![part("tag", vec![body("tag", area)])],
@@ -758,5 +749,80 @@ fn a_freecad_file_names_what_no_longer_follows_a_text() {
         "p_words_width is the value at export",
     ] {
         assert!(text.contains(note), "{note}");
+    }
+}
+
+#[test]
+fn a_nozzle_judges_the_letters_of_now() {
+    let judged = |name: &str, own| PlannedRequirement {
+        name: key(name),
+        purpose: Purpose::Functional,
+        reason: "the nozzle can draw the letters".into(),
+        check: AssemblyCheck::Nozzle {
+            nozzle: PlannedNozzle::standard(),
+            test: NozzleTest::Drawing(own),
+        }
+        .into(),
+    };
+    let line = PlannedDrawing::Text {
+        font: link("font"),
+        words: Words::Input(link("label")),
+        size: of("size"),
+        align: TextAlign::Left,
+    };
+    let parameters = Parameters::new(vec![(key("size"), mm(6.)), (key("tall"), mm(9.))])
+        .and_then(|own| own.with_content(key("label"), text("HELLO")))
+        .and_then(|own| own.with_content(key("font"), font()))
+        .and_then(|own| own.with_drawn(key("words"), DrawnRule::Drawing(words())))
+        .unwrap();
+    let own = ModelParts {
+        parameters,
+        parts: vec![part(
+            "peg",
+            vec![body("peg", block(mm(4.), mm(4.), of("tall")))],
+        )],
+        requirements: vec![
+            judged("named", PlannedDrawing::Named(link("words"))),
+            judged("typed", line),
+        ],
+        ..ModelParts::default()
+    };
+    let names = ["named", "typed"].map(key);
+    let model = ParametricModel::new(key("plate"), own).unwrap();
+    let before = model.rebuild().unwrap();
+    let faults = |built: &Rebuilt| {
+        names.each_ref().map(|name| {
+            let status = built.model().status(name).unwrap();
+            match status {
+                Status::Measured => None,
+                Status::Failed { .. } => Some(format!("{status:?}")),
+                other => panic!("{other:?}"),
+            }
+        })
+    };
+    assert_eq!(faults(&before), [None, None]);
+
+    let tall = model.with_parameter(&key("tall"), mm(12.)).unwrap();
+    let (made, report) = tall.rebuild_from(&before).unwrap();
+    assert_eq!(report.rebuilt_parts, [key("peg")]);
+    assert_eq!(report.reused_requirements, names);
+    assert!(report.rechecked_requirements.is_empty());
+    assert_eq!(faults(&made), [None, None]);
+
+    // an at sign and a percent sign have thinner strokes than the capitals
+    for (edit, is_fine) in [
+        (Edit::Text(key("label"), "LILT".into()), true),
+        (Edit::Text(key("label"), "%@%".into()), false),
+        (Edit::Parameter(key("size"), mm(2.)), false),
+    ] {
+        let next = model.with_edits(std::slice::from_ref(&edit)).unwrap();
+        let (made, report) = next.rebuild_from(&before).unwrap();
+        assert_eq!(report.reused_parts, [key("peg")], "{edit}");
+        assert_eq!(report.rechecked_requirements, names, "{edit}");
+        for fault in faults(&made) {
+            assert_eq!(fault.is_none(), is_fine, "{edit}: {fault:?}");
+            assert!(fault.is_none_or(|why| why.contains("too thin")), "{edit}");
+        }
+        assert_eq!(faults(&made), faults(&next.rebuild().unwrap()), "{edit}");
     }
 }

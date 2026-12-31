@@ -18,6 +18,7 @@ const NAMEPLATE: &str = include_str!("../../../models/nameplate.fcad");
 const NAME_TAG: &str = include_str!("../../../models/ladder/name-tag.fcad");
 const SENSORBOX: &str = include_str!("../../../models/sensorbox.fcad");
 const FISH_JAR: &str = include_str!("../../../models/ladder/fish-jar.fcad");
+const KNOB: &str = include_str!("../../../models/knob.fcad");
 const LABEL: &str = include_str!("../../../models/label.fcad");
 
 fn key(name: &str) -> Key {
@@ -46,23 +47,6 @@ pub fn complete(text: &str) -> ParametricModel {
     match capture_of(text) {
         Capture::Complete(_) => capture_of(text).into_complete().unwrap(),
         Capture::Partial(own) => panic!("{:#?}", own.omissions()),
-    }
-}
-
-/// The label, whose check of the nozzle may be missing
-pub fn label() -> ParametricModel {
-    match capture_of(LABEL) {
-        Capture::Complete(own) => own,
-        Capture::Partial(own) => {
-            let [only] = own.omissions() else {
-                panic!("{:#?}", own.omissions());
-            };
-            assert!(
-                only.why.contains("STANDARD_NOZZLE.check_drawing"),
-                "{only:?}"
-            );
-            own.into_partial_model()
-        }
     }
 }
 
@@ -254,7 +238,17 @@ pub fn fish_jar(via: Via<'_>) {
 /// Two signs, one behind the other
 pub fn labels(via: Via<'_>) {
     let edits: &[&[Change]] = &[&[Text("text", "FERUSCAD")], &[Size("size", 16.)]];
-    follow(LABEL, label(), edits, via);
+    follow(LABEL, complete(LABEL), edits, via);
+}
+
+/// A knob with a name around its foot
+pub fn knob(via: Via<'_>) {
+    let edits: &[&[Change]] = &[
+        &[Text("name", "TONE")],
+        &[Text("name", "GAIN 2"), Size("size", 8.)],
+        &[Text("name", "TAB"), File("font", "Inter-Bold-subset.otf")],
+    ];
+    follow(KNOB, complete(KNOB), edits, via);
 }
 
 #[test]
@@ -275,6 +269,11 @@ fn sensorbox_follows_label_and_sizes() {
 #[test]
 fn fish_jar_follows_its_drawing() {
     fish_jar(&|own| own);
+}
+
+#[test]
+fn knob_follows_its_name() {
+    knob(&|model| model);
 }
 
 #[test]
@@ -337,6 +336,69 @@ fn letters_follow_round_faces() {
             &[File("font", "Inter-Bold-subset.otf"), Size("deep", 1.5)],
         ],
     );
+}
+
+/// What a run of the text says about letters that the nozzle cannot draw
+fn is_refused(text: &str, changes: &[(String, String)]) -> bool {
+    let mut run = capture::run(&Job {
+        source: &Source::new("model.fcad", text),
+        sizes: changes,
+        printer: Printer::unmeasured(),
+        limits: Default::default(),
+        read: &read,
+    })
+    .unwrap();
+    match run.take_result() {
+        BuildOutcome::Design(_) => false,
+        BuildOutcome::Refused(_) => true,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_nozzle_looks_at_changed_letters_again() {
+    let text = short(
+        r#"    let words = font.draw(text, size)?.centered()?
+    STANDARD_NOZZLE.check_drawing(words)?
+    design(parts: [part("sign", box(width: 90mm, depth: 30mm, height: 3mm, center: (0mm, 0mm, 0mm))?)?])"#,
+    );
+    let model = complete(&text).rebuild().unwrap().model().clone();
+    let status = |own: &ParametricModel| {
+        let checks = own.requirements();
+        let mut checks = checks.filter(|(own, _)| own.reason.contains("check_drawing"));
+        let (_, status) = checks.next().unwrap();
+        assert!(checks.next().is_none());
+        status.clone()
+    };
+    assert_eq!(status(&model), Status::Measured);
+    for (change, is_drawn) in [
+        (Text("text", "HAB"), true),
+        (Size("size", 5.), false),
+        (Size("size", 14.), true),
+        (File("font", "Inter-Bold-subset.otf"), true),
+    ] {
+        let edited = model.with_edits(&[change.edit(&model)]).unwrap();
+        assert!(
+            matches!(
+                status(&edited),
+                Status::Invalidated {
+                    held_before: true,
+                    ..
+                }
+            ),
+            "{change:?}"
+        );
+        let rebuilt = edited.rebuild().unwrap();
+        let now = status(rebuilt.model());
+        assert_eq!(now == Status::Measured, is_drawn, "{change:?}: {now:?}");
+        assert_eq!(
+            matches!(now, Status::Failed { .. }),
+            !is_drawn,
+            "{change:?}"
+        );
+        let sizes = [(change.name().into(), change.written(&edited))];
+        assert_eq!(is_refused(&text, &sizes), !is_drawn, "{change:?}");
+    }
 }
 
 #[test]

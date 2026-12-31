@@ -1,4 +1,5 @@
 //! Choice-driven FreeCAD equations, manufacturing disclosures and checked fallback.
+use feruscad_files::parametric::terms::{Point, Positive};
 use feruscad_files::{FcstdCache, parametric::*, read_fcstd};
 use feruscad_kernel::v2;
 use std::io::{Cursor, Read, Write};
@@ -285,10 +286,14 @@ fn choice_drives_pocket_and_lid() {
 
 #[test]
 fn choice_does_not_hide_fixed_recipe() {
-    let part = PlannedPart::wave2e(
+    let part = PlannedPart::from_steps(
         key("part"),
         key("bar"),
-        PlannedPart::bar([0.; 3].map(mm), [0., 0., 10.].map(mm), of("width")),
+        SolidOp::Bar {
+            from: Point([0.; 3].map(mm)),
+            to: Point([0., 0., 10.].map(mm)),
+            radius: Positive(of("width")),
+        },
         vec![],
     );
     let original = model(parameters(), vec![part], vec![]);
@@ -300,7 +305,7 @@ fn choice_does_not_hide_fixed_recipe() {
             .unwrap();
         assert!(matches!(
             built.write_with_history(&key("native"), HistoryMode::Strict),
-            Err(OutputError::History(why)) if why.contains("Wave 2E body")
+            Err(OutputError::History(why)) if why.contains("a solid recipe has no editable FreeCAD construction")
         ));
         let output = built
             .write_with_history(&key("native"), HistoryMode::AllowFixed)

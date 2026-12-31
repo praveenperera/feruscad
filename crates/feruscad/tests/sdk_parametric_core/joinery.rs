@@ -5,7 +5,9 @@ use feruscad::{
     SnapFitOptions, SnapFitSizes, SnapLatchOptions, SnapLatchSizes, SnapTongueOptions,
     SnapTongueSizes, Solid, SpringMaterial, faces, mm,
 };
-use feruscad_files::parametric::{Formula, ParametricModel, joinery::Joinery};
+use feruscad_files::parametric::{
+    Boolean, Formula, ParametricModel, PlannedSolid, SolidEdit, SolidOp, SolidRecipe,
+};
 
 pub const KINDS: &[OperationKind] = {
     use OperationKind::*;
@@ -181,6 +183,40 @@ pub(crate) fn fixture(kind: OperationKind, edited: bool) -> (Solid, &'static str
     }
 }
 
+fn steps(op: &PlannedSolid) -> &SolidRecipe {
+    let SolidOp::Steps { recipe } = op else {
+        panic!("expected named steps: {op:?}")
+    };
+    &recipe.0
+}
+
+fn check_shape(kind: OperationKind, made: &PlannedSolid) {
+    let SolidOp::Edited { base, edit } = made else {
+        assert!(matches!(made, SolidOp::Joint { .. }), "{kind:?}: {made:?}");
+        return;
+    };
+    match (kind, &**edit) {
+        (OperationKind::Part, SolidEdit::Move { .. }) => {
+            let part = steps(&base.0);
+            assert_eq!(part.name.as_str(), "bracket");
+            let SolidOp::Boolean {
+                base,
+                op: Boolean::Join,
+                tools,
+            } = &part.first
+            else {
+                panic!("expected joined bodies: {part:?}")
+            };
+            let bodies = std::iter::once(base).chain(tools);
+            let names: Vec<_> = bodies.map(|own| steps(&own.0).name.as_str()).collect();
+            assert_eq!(names, ["base", "rib"]);
+        }
+        (OperationKind::Lap, SolidEdit::Lap { .. })
+        | (OperationKind::Pin, SolidEdit::Pin { .. }) => {}
+        _ => panic!("{kind:?}: {made:?}"),
+    }
+}
+
 pub fn replay(kind: OperationKind, reopen: impl Fn(&ParametricModel) -> ParametricModel) {
     let (solid, label, original) = fixture(kind, false);
     assert_eq!(solid.construction().operation(), Some(kind));
@@ -192,19 +228,7 @@ pub fn replay(kind: OperationKind, reopen: impl Fn(&ParametricModel) -> Parametr
     )
     .unwrap();
     let model = reopen(&design.to_parametric().unwrap().into_complete().unwrap());
-    let (body,) = model.parts()[0]
-        .wave2e_body()
-        .unwrap()
-        .first
-        .as_joinery()
-        .unwrap();
-    if let Joinery::Part { name, bodies, .. } = &**body {
-        assert_eq!(name.as_str(), "bracket");
-        assert_eq!(
-            bodies.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
-            ["base", "rib"]
-        );
-    }
+    check_shape(kind, &model.parts()[0].first_recipe().unwrap().first);
     let check = |model: &ParametricModel, expected: &Solid| {
         let built = model.rebuild().unwrap();
         assert!(

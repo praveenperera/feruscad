@@ -1,23 +1,25 @@
 //! Free-form solids, repairs and feature edits against the kernel, and what an edit rebuilds.
 mod freeform_topo;
 use feruscad_files::parametric::freeform_topo::{
-    Base, Cells, Closing, Damaged, FeatureChange, FeaturePick, FeatureQuery, FeatureRule,
-    FixedTriangles, FreeformBody, FreeformEdit, ImplicitGraph, ImplicitGraphError, ImplicitNode,
-    Measure, NodeId, Planned, Point, Positive, Seed, Surface, Term, Terms, Translate,
+    Closing, FeatureChange, FeaturePick, FeatureQuery, FeatureRule, FixedTriangles, ImplicitGraph,
+    ImplicitGraphError, ImplicitNode, NodeId, Surface,
 };
-type Sampling = <Planned as Terms>::Sampling;
+use feruscad_files::parametric::surface_detail::PlannedHeightMap;
+use feruscad_files::parametric::terms::{
+    Cells, Measure, Planned, Point, Positive, Seed, Term, Translate,
+};
 use feruscad_files::parametric::*;
 use feruscad_kernel as k;
 use freeform_topo::{Case, cases, key, mm, model, verify};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-fn single(first: FreeformBody<Planned>, edit: Option<FreeformEdit<Planned>>) -> PlannedPart {
-    let edits = edit.map(|e| (key("edit"), PlannedPart::freeform_step(Box::new(e))));
-    PlannedPart::wave2e(
+fn single(first: PlannedSolid, edit: Option<PlannedSolidEdit>) -> PlannedPart {
+    let edits = edit.map(|e| (key("edit"), e));
+    PlannedPart::from_steps(
         key("part"),
         key("stock"),
-        PlannedPart::freeform(Box::new(first)),
+        first,
         edits.into_iter().collect(),
     )
 }
@@ -34,7 +36,7 @@ fn case(name: &str) -> Case {
     cases().into_iter().find(|case| case.name == name).unwrap()
 }
 fn cell() -> Cells<Planned> {
-    Cells(PlannedPart::sampling_cell(mm(1.), None))
+    Cells(freeform_topo::sampling(mm(1.), None))
 }
 
 #[test]
@@ -59,7 +61,8 @@ fn each_edit_matches_the_kernel_and_only_rebuilds_its_part() {
     }
 }
 
-/// Puts a parameter of its own in the place of each number
+/// Puts a parameter of its own in the place of each number. A leaf that it returns as it is would keep
+/// the driver of its case, which the test then finds
 struct Numbered(usize);
 
 impl Translate<Planned, Planned> for Numbered {
@@ -72,14 +75,14 @@ impl Translate<Planned, Planned> for Numbered {
         let offset = self.size(Measure::Length, "", mm(0.))?;
         Ok(PlannedPlane::xy_offset(offset))
     }
-    fn section(&mut self, own: PlannedSection) -> Result<PlannedSection, Self::Error> {
+    fn area(&mut self, own: PlannedArea) -> Result<PlannedArea, Self::Error> {
         let on = self.plane(own.on)?;
-        let sketch = self.outline(own.sketch)?;
-        Ok(PlannedSection { on, sketch })
+        let drawing = self.outline(own.drawing)?;
+        Ok(PlannedArea { on, drawing })
     }
-    fn outline(&mut self, _: PlannedSketch) -> Result<PlannedSketch, Self::Error> {
+    fn outline(&mut self, _: PlannedDrawing) -> Result<PlannedDrawing, Self::Error> {
         let radius = self.size(Measure::Positive, "", mm(0.))?;
-        Ok(freeform_topo::circle(radius))
+        Ok(freeform_topo::circle(radius).into())
     }
     fn way(&mut self, _: PlannedDirection) -> Result<PlannedDirection, Self::Error> {
         let mut size = || self.size(Measure::Number, "", mm(0.));
@@ -97,9 +100,48 @@ impl Translate<Planned, Planned> for Numbered {
     fn seed(&mut self, seed: Arc<k::Solid>) -> Result<Arc<k::Solid>, Self::Error> {
         Ok(seed)
     }
-    fn sampling(&mut self, _: Sampling) -> Result<Sampling, Self::Error> {
+    fn sampling(&mut self, _: PlannedSampling) -> Result<PlannedSampling, Self::Error> {
         let size = self.size(Measure::Positive, "", mm(0.))?;
-        Ok(PlannedPart::sampling_cell(size, None))
+        Ok(freeform_topo::sampling(size, None))
+    }
+    fn inner(&mut self, own: Box<PlannedSolid>) -> Result<Box<PlannedSolid>, Self::Error> {
+        own.translate("", self)
+    }
+    fn recipe(&mut self, own: Box<SolidRecipe>) -> Result<Box<SolidRecipe>, Self::Error> {
+        let then = own.then.into_iter().map(|(name, edit)| {
+            let edit = edit.translate("", &mut *self)?;
+            Ok((name, edit))
+        });
+        let then = then.collect::<Result<_, _>>()?;
+        Ok(Box::new(SolidRecipe {
+            name: own.name,
+            first: own.first.translate("", self)?,
+            then,
+        }))
+    }
+    fn face(&mut self, own: k::FaceName) -> Result<k::FaceName, Self::Error> {
+        Ok(own)
+    }
+    fn edges(
+        &mut self,
+        own: Vec<PlannedEdgeFilter>,
+    ) -> Result<Vec<PlannedEdgeFilter>, Self::Error> {
+        Ok(own)
+    }
+    fn rest(&mut self, own: Support) -> Result<Support, Self::Error> {
+        Ok(own)
+    }
+    fn head(&mut self, own: PlannedDrillHead) -> Result<PlannedDrillHead, Self::Error> {
+        Ok(own)
+    }
+    fn layout(&mut self, own: PatternLayout) -> Result<PatternLayout, Self::Error> {
+        Ok(own)
+    }
+    fn heights(&mut self, own: PlannedHeightMap) -> Result<PlannedHeightMap, Self::Error> {
+        Ok(own)
+    }
+    fn named(&mut self, own: Key) -> Result<Key, Self::Error> {
+        Ok(own)
     }
 }
 
@@ -162,8 +204,7 @@ fn finished_faces_are_disclosed_and_kept() {
 fn a_name_from_a_file_is_not_taken_twice() {
     let seed = k::block(k::v3(9., 9., 9.), k::BoxPosition::Corner(k::ORIGIN)).unwrap();
     let solid = Seed(Arc::new(seed.named("stock").unwrap()));
-    let base = Base::Imported { solid };
-    let part = single(FreeformBody::Stock { base }, None);
+    let part = single(SolidOp::Imported { solid }, None);
     let why = checked(part, None).unwrap_err();
     assert_eq!(why, ModelError::Twice { name: key("stock") });
 }
@@ -171,7 +212,7 @@ fn a_name_from_a_file_is_not_taken_twice() {
 #[test]
 fn a_chosen_feature_that_is_gone_is_an_error() {
     let Case { first, .. } = case("shift");
-    let resize = |radius: f64, pick| FreeformEdit::Feature {
+    let resize = |radius: f64, pick| SolidEdit::Feature {
         query: FeatureQuery {
             rules: vec![FeatureRule::Radius {
                 radius: Positive(mm(radius)),
@@ -217,7 +258,7 @@ fn broken_recipes_are_errors_before_a_build() {
     );
 
     let point = || Point([mm(0.), mm(0.), mm(0.)]);
-    let uneven = FreeformBody::Surface {
+    let uneven = SolidOp::Surface {
         surface: Surface::Through {
             rows: vec![vec![point(), point()], vec![point()]],
             closed_rows: false,
@@ -225,10 +266,8 @@ fn broken_recipes_are_errors_before_a_build() {
         },
         closing: Closing::Filled {},
     };
-    let nothing = FreeformBody::VoxelRepair {
-        input: Damaged::Triangles {
-            triangles: FixedTriangles::new([]),
-        },
+    let nothing = SolidOp::RepairedTriangles {
+        triangles: FixedTriangles::new([]),
         sampling: cell(),
         leave_out_thin: false,
     };

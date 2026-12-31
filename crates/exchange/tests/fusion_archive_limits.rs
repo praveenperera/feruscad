@@ -8,8 +8,8 @@ use feruscad_exchange::{
     Refusal, write_fusion,
 };
 use feruscad_files::parametric::{
-    Formula, HistoryMode, Key, ModelParts, Parameters, ParametricModel, PlannedPart, SurfaceSolid,
-    WormMember,
+    Formula, HistoryMode, Key, ModelParts, Parameters, ParametricModel, PlannedPart, PlannedSolid,
+    PlannedWorm, WormMember,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -23,21 +23,16 @@ fn key(name: &str) -> Key {
 /// A longer worm has more spline faces along its flanks.
 fn worm(length: f64) -> ParametricModel {
     let mm = Formula::mm;
-    let solid = SurfaceSolid::Worm {
+    let solid = PlannedSolid::Worm {
         member: WormMember::MeshedWorm,
-        teeth: Formula::number(20.),
-        module: mm(2.),
-        backlash: mm(0.2),
-        diameter: mm(16.),
-        length: Formula::of(&key("length")),
-        thickness: mm(8.),
+        spec: Box::new(PlannedWorm::new(
+            Formula::number(20.),
+            mm(2.),
+            mm(0.2),
+            [mm(16.), Formula::of(&key("length")), mm(8.)],
+        )),
     };
-    let part = PlannedPart::wave2e(
-        key("part"),
-        key("thread"),
-        PlannedPart::surface_solid(Box::new(solid)),
-        vec![],
-    );
+    let part = PlannedPart::from_steps(key("part"), key("thread"), solid, vec![]);
     let parts = ModelParts {
         parameters: Parameters::new(vec![(key("length"), mm(length))]).unwrap(),
         parts: vec![part],

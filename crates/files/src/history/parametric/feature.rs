@@ -5,11 +5,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use feruscad_kernel::{FaceName, Solid};
+use serde::{Deserialize, Serialize};
 
 use super::formula::text_inputs::PartArms;
 use super::frame::{PlannedPlane, PlannedTransform};
 use super::shapes::PlannedShape;
-use super::shapes::wave2e::{Wave2EBody, Wave2EOp, Wave2EShape};
+use super::shapes::seams::PlannedSplit;
+use super::shapes::solid_op::{PlannedSolid, PlannedSolidEdit, SolidRecipe};
 use super::sketch::Sized;
 use super::{Formula, Key, Parameters, PlannedPattern, PlannedSketch};
 use crate::history::Origin;
@@ -34,6 +36,14 @@ pub enum Support {
 }
 
 impl Support {
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Plane(plane) => plane.formulas_mut(),
+            Self::Face(_) => Vec::new(),
+            Self::FaceOffset { offset, .. } => vec![offset.as_mut()],
+        }
+    }
+
     /// A support plane parallel to `face`, shifted along its outward normal by `offset`
     pub fn face_with_offset(face: FaceName, offset: Formula) -> Self {
         Self::FaceOffset {
@@ -132,6 +142,14 @@ pub enum PlannedDrillHead {
 }
 
 impl PlannedDrillHead {
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Plain => Vec::new(),
+            Self::Counterbore { radius, depth } => vec![radius, depth],
+            Self::Countersink { radius, angle } => vec![radius, angle],
+        }
+    }
+
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
             Self::Plain => Vec::new(),
@@ -197,7 +215,8 @@ pub enum FirstWork {
 }
 
 /// How a separately constructed solid changes the stock
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Boolean {
     /// Add material
     Join,
@@ -333,100 +352,100 @@ pub struct PlannedPart {
     /// Additional slicer policies, placement and manufacturing limits.
     pub manufacturing: super::mechanical::Manufacturing,
     bodies: Vec<PlannedBody>,
-    wave: Vec<(Key, Wave2EBody)>,
+    recipes: Vec<(Key, SolidRecipe)>,
+    split: Option<Box<PlannedSplit>>,
     pub(super) arms: Option<Box<PartArms>>,
 }
 
 impl PlannedPart {
-    /// A single named body with a kernel source and ordered surface edits.
-    pub fn wave2e(
+    /// A part with one body of the same name, made in the steps of a recipe.
+    pub fn from_steps(
         name: Key,
         first_name: Key,
-        first: Wave2EShape,
-        then: Vec<(Key, Wave2EOp)>,
+        first: PlannedSolid,
+        then: Vec<(Key, PlannedSolidEdit)>,
     ) -> Self {
+        let recipe = SolidRecipe {
+            name: first_name,
+            first,
+            then,
+        };
+        Self::empty(name.clone()).with_recipe(name, recipe)
+    }
+
+    fn empty(name: Key) -> Self {
         Self {
-            name: name.clone(),
+            name,
             place: None,
             reference: false,
             print: None,
             print_settings: None,
             manufacturing: Default::default(),
-            arms: None,
             bodies: vec![],
-            wave: vec![(
-                name,
-                Wave2EBody {
-                    name: first_name,
-                    first,
-                    then,
-                },
-            )],
+            recipes: vec![],
+            split: None,
+            arms: None,
         }
     }
-    /// Kernel construction, for parts outside the classic body vocabulary.
-    pub fn wave2e_body(&self) -> Option<&Wave2EBody> {
-        self.wave.first().map(|(_, body)| body)
+
+    fn with_recipe(mut self, name: Key, recipe: SolidRecipe) -> Self {
+        self.recipes.push((name, recipe));
+        self
+    }
+
+    /// The same part with seams that cut it into pieces for the bed. The solid stays whole, and
+    /// [`Rebuilt::split`](super::Rebuilt::split) says where the seams are.
+    #[must_use]
+    pub fn with_split(mut self, split: PlannedSplit) -> Self {
+        self.split = Some(Box::new(split));
+        self
+    }
+
+    /// The seams of a part that is cut into pieces.
+    pub fn planned_split(&self) -> Option<&PlannedSplit> {
+        self.split.as_deref()
+    }
+
+    /// The first body outside the classic vocabulary.
+    pub fn first_recipe(&self) -> Option<&SolidRecipe> {
+        self.recipes.first().map(|(_, recipe)| recipe)
     }
 
     /// Named recipe bodies in assembly order.
-    pub fn recipes(&self) -> impl Iterator<Item = (&Key, &Wave2EBody)> {
-        self.wave.iter().map(|(k, b)| (k, b))
+    pub fn recipes(&self) -> impl Iterator<Item = (&Key, &SolidRecipe)> {
+        self.recipes.iter().map(|(name, recipe)| (name, recipe))
     }
 
     /// Construct a part from independently replayable kernel recipes.
     pub fn from_recipes(
         name: Key,
-        bodies: Vec<(Key, Wave2EBody)>,
+        bodies: Vec<(Key, SolidRecipe)>,
     ) -> Result<Self, super::ModelError> {
         if bodies.is_empty() {
             return Err(super::ModelError::EmptyBodies(name));
         }
         super::unique(bodies.iter().map(|(k, _)| k))?;
         Ok(Self {
-            name,
-            place: None,
-            reference: false,
-            print: None,
-            print_settings: None,
-            manufacturing: Default::default(),
-            bodies: vec![],
-            wave: bodies,
-            arms: None,
+            recipes: bodies,
+            ..Self::empty(name)
         })
     }
 
     /// A single-body part whose sole body shares the part's name
     pub fn single(name: Key, first: FirstFeature, then: Vec<PlannedFeature>) -> Self {
-        Self {
-            place: None,
-            reference: false,
-            print: None,
-            print_settings: None,
-            manufacturing: Default::default(),
-            bodies: vec![PlannedBody {
-                name: name.clone(),
-                first,
-                then,
-            }],
-            name,
-            wave: vec![],
-            arms: None,
-        }
+        let body = PlannedBody {
+            name: name.clone(),
+            first,
+            then,
+        };
+        Self::from_body(name, body)
     }
 
     /// A part containing one named body whose name may differ from the part's name
     pub fn from_body(name: Key, body: PlannedBody) -> Self {
         Self {
-            name,
-            place: None,
-            reference: false,
-            print: None,
-            print_settings: None,
-            manufacturing: Default::default(),
             bodies: vec![body],
-            wave: vec![],
-            arms: None,
+            ..Self::empty(name)
         }
     }
 
@@ -446,15 +465,8 @@ impl PlannedPart {
             }
         }
         Ok(Self {
-            name,
-            place: None,
-            reference: false,
-            print: None,
-            print_settings: None,
-            manufacturing: Default::default(),
             bodies: std::iter::once(first_body).chain(extra_bodies).collect(),
-            wave: vec![],
-            arms: None,
+            ..Self::empty(name)
         })
     }
 
@@ -467,14 +479,14 @@ impl PlannedPart {
         Self::of_bodies(name, first_body, iter.collect())
     }
 
-    /// Classic bodies in authored order. See also [Self::wave2e_body].
+    /// Classic bodies in authored order. See also [Self::first_recipe].
     pub fn bodies(&self) -> impl Iterator<Item = &PlannedBody> {
         self.bodies.iter()
     }
 
     /// Number of bodies in the part (always at least 1)
     pub fn body_count(&self) -> usize {
-        self.bodies.len() + self.wave.len()
+        self.bodies.len() + self.recipes.len()
     }
 
     /// Whether this part contains more than one named body
@@ -482,7 +494,7 @@ impl PlannedPart {
         self.body_count() > 1
     }
 
-    /// The sole classic body. For a kernel recipe use [Self::wave2e_body].
+    /// The sole classic body. For a kernel recipe use [Self::first_recipe].
     pub fn single_body(&self) -> Option<&PlannedBody> {
         if let [body] = self.bodies.as_slice() {
             Some(body)
@@ -509,7 +521,7 @@ impl PlannedPart {
     pub fn body_names(&self) -> impl Iterator<Item = &Key> {
         self.bodies()
             .map(|own| &own.name)
-            .chain(self.wave.iter().map(|(name, _)| name))
+            .chain(self.recipes.iter().map(|(name, _)| name))
     }
 
     /// Mutable iterator over all bodies in their authored order
@@ -534,7 +546,7 @@ impl PlannedPart {
             FirstWork::Imported(solid) => Some((body.name.clone(), body.first.name.clone(), solid)),
             FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
         });
-        let recipes = self.wave.iter_mut().filter_map(|(name, body)| {
+        let recipes = self.recipes.iter_mut().filter_map(|(name, body)| {
             let first = body.name.clone();
             Some((name.clone(), first, body.imported_mut()?))
         });
@@ -551,13 +563,14 @@ impl PlannedPart {
                     .flat_map(PlannedTransform::formulas_mut),
             )
             .chain(self.manufacturing.formulas_mut())
-            .chain(self.wave.iter_mut().flat_map(|(_, w)| w.formulas_mut()))
+            .chain(self.recipes.iter_mut().flat_map(|(_, w)| w.formulas_mut()))
             .chain(
                 self.print_settings
                     .iter_mut()
                     .flat_map(super::PlannedPrintSettings::formulas_mut),
             )
             .chain(self.bodies.iter_mut().flat_map(PlannedBody::formulas_mut))
+            .chain(self.split.iter_mut().flat_map(|own| own.formulas_mut()))
             .chain(self.arms.iter_mut().flat_map(|own| own.formulas_mut()))
             .collect()
     }
@@ -592,13 +605,17 @@ impl PlannedPart {
     /// Direct parameter references in the bodies and their printing instructions.
     pub fn parameters(&self) -> BTreeSet<Key> {
         let mut keys = BTreeSet::new();
-        for (_, w) in &self.wave {
+        for (_, w) in &self.recipes {
             keys.extend(
                 w.clone()
                     .formulas_mut()
                     .into_iter()
                     .flat_map(|f| f.parameters()),
             );
+        }
+        if let Some(split) = &self.split {
+            let mut split = split.clone();
+            keys.extend(split.formulas_mut().iter().flat_map(|own| own.parameters()));
         }
         for body in self.bodies() {
             body.collect_parameters(&mut keys);
@@ -683,20 +700,12 @@ impl PlannedFeature {
             Work::Pattern(pattern) => pattern.formulas_mut(),
             Work::Boolean { tool, .. } => tool.formulas_mut(),
             Work::Pad { on, sketch, height } => {
-                let mut all = match on {
-                    Support::Plane(plane) => plane.formulas_mut(),
-                    Support::Face(_) => Vec::new(),
-                    Support::FaceOffset { offset, .. } => vec![offset.as_mut()],
-                };
+                let mut all = on.formulas_mut();
                 all.extend(with_sketch(sketch, Some(height)));
                 all
             }
             Work::Pocket { on, sketch, depth } => {
-                let mut all = match on {
-                    Support::Plane(plane) => plane.formulas_mut(),
-                    Support::Face(_) => Vec::new(),
-                    Support::FaceOffset { offset, .. } => vec![offset.as_mut()],
-                };
+                let mut all = on.formulas_mut();
                 all.extend(with_sketch(sketch, depth.formulas_mut()));
                 all
             }

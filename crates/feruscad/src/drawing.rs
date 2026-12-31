@@ -6,7 +6,7 @@ use crate::operation::SourceShape;
 use crate::parametric::ProfileRecipe;
 use crate::parametric::freeform_topo;
 use crate::parametric::{
-    Dim, DimPoint2, DrawingRecipe, LoopRecipe, Outline, ScopeTag, ShapeRecipe, SolidRecipe,
+    Dim, DimPoint2, DrawingRecipe, LoopRecipe, Outline, RecordedSolid, ScopeTag, ShapeRecipe,
 };
 use feruscad_files::parametric::ProfileBoolOp;
 use feruscad_files::{Prism, Turned};
@@ -542,7 +542,7 @@ impl Drawing {
         };
         Ok(Source::Extrude
             .described(made.step("extrude")?, SourceShape::Prism(prism))
-            .with_recipe(SolidRecipe::Extrude {
+            .with_recipe(RecordedSolid::Extrude {
                 drawing: self.1.clone(),
                 plane: plane.0,
                 height,

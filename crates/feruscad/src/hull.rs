@@ -5,7 +5,7 @@ use feruscad_units::Length;
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, Transform};
-use crate::parametric::{SolidRecipe, Wave};
+use crate::parametric::{RecordedSolid, solid_recipe};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -24,7 +24,7 @@ impl Solid {
                 Transform::Hull
                     .on(&solids[0], &solids[1..])
                     .finish(s)
-                    .with_recipe(SolidRecipe::Hull(
+                    .with_recipe(RecordedSolid::Hull(
                         solids.iter().map(|s| s.recipe().clone()).collect(),
                     ))
             })
@@ -38,7 +38,7 @@ impl Solid {
             .map(|s| {
                 Source::PointHull
                     .named(s, "hull")
-                    .wave(Wave::PointHull(points), &[])
+                    .of_op(solid_recipe::hull_of_points(&points), &[])
             })
     }
 
@@ -57,7 +57,7 @@ impl Solid {
             Transform::Minkowski
                 .on(self, [tool])
                 .named(s, "hull")
-                .wave(Wave::Minkowski, &[self, tool])
+                .of_op(solid_recipe::sum(), &[self, tool])
         })
     }
 
@@ -78,7 +78,7 @@ impl Solid {
             .map(|s| {
                 Source::Polyhedron
                     .named(s, "hull")
-                    .wave(Wave::Polyhedron(vertices.into_vec(), faces.to_vec()), &[])
+                    .of_op(solid_recipe::polyhedron(&vertices.into_vec(), faces), &[])
             })
     }
 }

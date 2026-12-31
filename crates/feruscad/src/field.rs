@@ -14,7 +14,7 @@ use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::implicit::{Implicit, endless};
 use crate::operation::{Source, Transform};
-use crate::parametric::{Dim, Edit, SolidRecipe, Wave};
+use crate::parametric::{Dim, RecordedSolid, solid_recipe};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -136,7 +136,7 @@ impl Solid {
                 .with(&sampling)
                 .with(&distance)
                 .finish(s)
-                .wave_edit(self, Edit::VoxelOffset(distance, sampling))
+                .of_edit(self, solid_recipe::voxel_offset(distance, sampling))
         })
     }
 
@@ -149,7 +149,7 @@ impl Solid {
                 .with(&sampling)
                 .with(&wall)
                 .finish(s)
-                .wave_edit(self, Edit::VoxelShell(wall, sampling))
+                .of_edit(self, solid_recipe::voxel_shell(wall, sampling))
         })
     }
 
@@ -161,7 +161,10 @@ impl Solid {
                 .on(self, [other])
                 .with(&sampling)
                 .finish(s)
-                .wave(Wave::Voxel(Boolean::Join, sampling), &[self, other])
+                .of_op(
+                    solid_recipe::on_voxels(Boolean::Join, sampling),
+                    &[self, other],
+                )
         })
     }
 
@@ -173,7 +176,10 @@ impl Solid {
                 .on(self, [tool])
                 .with(&sampling)
                 .finish(s)
-                .wave(Wave::Voxel(Boolean::Cut, sampling), &[self, tool])
+                .of_op(
+                    solid_recipe::on_voxels(Boolean::Cut, sampling),
+                    &[self, tool],
+                )
         })
     }
 
@@ -185,7 +191,10 @@ impl Solid {
                 .on(self, [other])
                 .with(&sampling)
                 .finish(s)
-                .wave(Wave::Voxel(Boolean::Common, sampling), &[self, other])
+                .of_op(
+                    solid_recipe::on_voxels(Boolean::Common, sampling),
+                    &[self, other],
+                )
         })
     }
 
@@ -199,14 +208,7 @@ impl Solid {
                 .with(&sampling)
                 .with(&wall)
                 .finish(s)
-                .wave(
-                    Wave::Lattice {
-                        spec: lattice.2,
-                        shell: Some(wall),
-                        sampling,
-                    },
-                    &[self],
-                )
+                .of_edit(self, solid_recipe::infill(lattice.2, wall, sampling))
         })
     }
 
@@ -219,14 +221,7 @@ impl Solid {
                 .with(lattice)
                 .with(&sampling)
                 .finish(s)
-                .wave(
-                    Wave::Lattice {
-                        spec: lattice.2,
-                        shell: None,
-                        sampling,
-                    },
-                    &[self],
-                )
+                .of_edit(self, solid_recipe::lattice(lattice.2, sampling))
         })
     }
 
@@ -259,7 +254,7 @@ impl Solid {
                     .faces(if first { self } else { other }, faces);
                 return op.finish(s);
             }
-            op.finish(s).with_recipe(SolidRecipe::Blend {
+            op.finish(s).with_recipe(RecordedSolid::Blend {
                 base: self.recipe().clone(),
                 other: other.recipe().clone(),
                 radius: how.radius.clone(),

@@ -1,16 +1,15 @@
 use feruscad_files::parametric::{
     Formula, PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical, PlannedPart,
     PlannedPlane, PlannedPrintSettings, PlannedSupports, PlannedThreadProfile, PlannedTooth,
-    PlannedUndercut,
 };
 use feruscad_units::Length;
 
-use super::{Dim, ScopeTag, SolidRecipe, sketch::Dimensions};
+use super::{Dim, RecordedSolid, ScopeTag, sketch::Dimensions};
 use crate::fault::InStep;
 use crate::part::{Berth, Stock};
 use crate::{
     Brim, CompressionSpring, GearOptions, Hand, Part, Relief, Solid, SpringEnds, SpringRise,
-    SpringShape, SpringWire, Supports, ThreadOptions, ThreadSize, ToothLean, Undercut,
+    SpringShape, SpringWire, Supports, ThreadOptions, ThreadSize, ToothLean,
 };
 
 #[derive(Debug)]
@@ -104,7 +103,7 @@ impl Solid {
             Self::threaded_rod
         };
         Ok(
-            make(size, options)?.with_recipe(SolidRecipe::Mechanical(Mechanical::Thread {
+            make(size, options)?.with_recipe(RecordedSolid::Mechanical(Mechanical::Thread {
                 sizes,
                 options: *options,
                 cutter,
@@ -146,7 +145,7 @@ impl Solid {
         Ok(gear
             .solid()
             .clone()
-            .with_recipe(SolidRecipe::Mechanical(recipe)))
+            .with_recipe(RecordedSolid::Mechanical(recipe)))
     }
 
     /// A right-handed compression spring of round wire with closed, ground ends.
@@ -173,7 +172,7 @@ impl Solid {
         Ok(spec
             .wind()?
             .solid()?
-            .with_recipe(SolidRecipe::Mechanical(recipe)))
+            .with_recipe(RecordedSolid::Mechanical(recipe)))
     }
 
     pub(crate) fn record_thread(
@@ -182,7 +181,7 @@ impl Solid {
         options: &ThreadOptions,
         cutter: bool,
     ) -> Self {
-        self.with_recipe(SolidRecipe::Mechanical(Mechanical::Thread {
+        self.with_recipe(RecordedSolid::Mechanical(Mechanical::Thread {
             sizes: [size.diameter, size.pitch, size.length, size.clearance].map(Dim::fixed),
             options: *options,
             cutter,
@@ -199,7 +198,7 @@ impl Solid {
         if bore.is_some() {
             return self;
         }
-        self.with_recipe(SolidRecipe::Mechanical(Mechanical::Gear {
+        self.with_recipe(RecordedSolid::Mechanical(Mechanical::Gear {
             teeth: (options.teeth as f64).into(),
             module: options.module.into(),
             thickness: thickness.into(),
@@ -221,7 +220,7 @@ impl Solid {
         else {
             return self;
         };
-        self.with_recipe(SolidRecipe::Mechanical(Mechanical::Spring {
+        self.with_recipe(RecordedSolid::Mechanical(Mechanical::Spring {
             wire: wire.into(),
             coil: coil.into(),
             turns: turns.into(),
@@ -346,10 +345,7 @@ impl Mechanical {
                     tip_cut: sizes.size(self, "tip_cut", &Dim::fixed(options.tip_cut)),
                     lean,
                     measured: options.measured,
-                    undercut: match options.undercut {
-                        Undercut::Refused => PlannedUndercut::Refused,
-                        Undercut::Allowed => PlannedUndercut::Allowed,
-                    },
+                    undercut: options.undercut.into(),
                     module,
                 };
                 let kind = match rim {
@@ -381,16 +377,8 @@ impl Mechanical {
                 let pitch = match rise {
                     Rise::Pitch(pitch) => sizes.size(self, "pitch", pitch),
                     Rise::Length(length) => {
-                        // Mirror kernel spring/compression.rs for closed ground ends.
-                        // The fused turns and ground tips depend only on wire height.
-                        const FUSE: f64 = 0.9;
-                        const RAMP: f64 = 0.5;
-                        const FLAT: f64 = 0.75;
-                        let fused = wire_diameter.clone() * FUSE;
-                        let fixed = fused.clone() * 2. + fused * RAMP;
-                        let ends = wire_diameter.clone() * (0.5 - FLAT * FUSE) * 2.;
                         let length = sizes.size(self, "length", length);
-                        (length - fixed - ends) / (turns.clone() - Formula::number(RAMP))
+                        PlannedMechanical::spring_pitch(&wire_diameter, &turns, length)
                     }
                 };
                 PlannedMechanical::Spring {

@@ -172,13 +172,6 @@ impl DrawingRecipe {
         std::iter::once(&self.outer).chain(&self.holes)
     }
 
-    /// Letters where the font put them
-    pub fn is_plain_text(&self) -> bool {
-        self.holes.is_empty()
-            && matches!(*self.outer.outline, Outline::Text(..))
-            && self.outer.shift == Point2::ORIGIN.into()
-    }
-
     pub fn tag(&self) -> ScopeTag {
         ScopeTag::all(self.loops().map(LoopRecipe::tag))
     }
@@ -207,7 +200,7 @@ impl DrawingRecipe {
 #[derive(Debug)]
 pub(crate) enum NameScope {
     Whole,
-    New(Arc<SolidRecipe>),
+    New(Arc<RecordedSolid>),
     Selected(FaceOrigin),
 }
 
@@ -240,14 +233,14 @@ impl FinishRecipe {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RecipeNode(Option<Arc<SolidRecipe>>);
+pub(crate) struct RecipeNode(Option<Arc<RecordedSolid>>);
 
 impl RecipeNode {
-    pub fn new(recipe: impl Into<Arc<SolidRecipe>>) -> Self {
+    pub fn new(recipe: impl Into<Arc<RecordedSolid>>) -> Self {
         Self(Some(recipe.into()))
     }
 
-    pub fn root(&self) -> &Arc<SolidRecipe> {
+    pub fn root(&self) -> &Arc<RecordedSolid> {
         self.0.as_ref().expect("a live recipe has a root")
     }
 }
@@ -261,59 +254,60 @@ impl Drop for RecipeNode {
                 continue;
             };
             next = match recipe {
-                SolidRecipe::Wave { tools, .. } | SolidRecipe::Hull(tools) => {
+                RecordedSolid::Op { tools, .. } | RecordedSolid::Hull(tools) => {
                     pending.extend(tools);
                     None
                 }
-                SolidRecipe::Blend { base, other, .. } => {
+                RecordedSolid::Blend { base, other, .. } => {
                     pending.push(other);
                     Some(base)
                 }
-                SolidRecipe::Boolean { base, tools, .. } => {
+                RecordedSolid::Boolean { base, tools, .. }
+                | RecordedSolid::Edit { base, tools, .. } => {
                     pending.extend(tools);
                     Some(base)
                 }
-                SolidRecipe::Named { base, scope, .. } => {
+                RecordedSolid::Named { base, scope, .. } => {
                     if let NameScope::New(before) = scope {
                         pending.push(before);
                     }
                     Some(base)
                 }
-                SolidRecipe::Edit { base, edit } => {
-                    pending.extend(edit.into_source());
-                    Some(base)
-                }
-                SolidRecipe::Pattern { base, .. }
-                | SolidRecipe::ShapeOp { base, .. }
-                | SolidRecipe::Shift { base, .. }
-                | SolidRecipe::Turn { base, .. }
-                | SolidRecipe::Placed { base, .. }
-                | SolidRecipe::Drill { base, .. }
-                | SolidRecipe::OnFace { base, .. }
-                | SolidRecipe::Punch { base, .. }
-                | SolidRecipe::Finish { base, .. } => Some(base),
-                SolidRecipe::Shape(_)
-                | SolidRecipe::Block { .. }
-                | SolidRecipe::Mechanical(_)
-                | SolidRecipe::CylinderBetween { .. }
-                | SolidRecipe::Cylinder { .. }
-                | SolidRecipe::Extrude { .. }
-                | SolidRecipe::Imported(_)
-                | SolidRecipe::Unsupported { .. } => None,
+                RecordedSolid::Pattern { base, .. }
+                | RecordedSolid::ShapeOp { base, .. }
+                | RecordedSolid::Shift { base, .. }
+                | RecordedSolid::Turn { base, .. }
+                | RecordedSolid::Placed { base, .. }
+                | RecordedSolid::Drill { base, .. }
+                | RecordedSolid::OnFace { base, .. }
+                | RecordedSolid::Punch { base, .. }
+                | RecordedSolid::Finish { base, .. } => Some(base),
+                RecordedSolid::Shape(_)
+                | RecordedSolid::Block { .. }
+                | RecordedSolid::Mechanical(_)
+                | RecordedSolid::CylinderBetween { .. }
+                | RecordedSolid::Cylinder { .. }
+                | RecordedSolid::Extrude { .. }
+                | RecordedSolid::Imported(_)
+                | RecordedSolid::Unsupported { .. } => None,
             };
         }
     }
 }
 
 #[derive(Debug)]
-pub(crate) enum SolidRecipe {
-    Wave {
-        source: Box<super::Wave>,
+pub(crate) enum RecordedSolid {
+    /// Made by the kernel in one operation, from nothing or from other solids
+    Op {
+        op: Box<super::Recording<super::RecordedOp>>,
         tools: Vec<Arc<Self>>,
     },
+    /// Changed as a whole by the kernel
     Edit {
         base: Arc<Self>,
-        edit: Box<super::Edit>,
+        edit: Box<super::Recording<super::RecordedEdit>>,
+        /// Other solids that the edit looks at
+        tools: Vec<Arc<Self>>,
     },
     Blend {
         base: Arc<Self>,
@@ -405,7 +399,7 @@ pub(crate) enum SolidRecipe {
     },
 }
 
-impl From<BlockRecord> for SolidRecipe {
+impl From<BlockRecord> for RecordedSolid {
     fn from(BlockRecord { size, center }: BlockRecord) -> Self {
         Self::Block {
             size: size.into(),
@@ -414,13 +408,13 @@ impl From<BlockRecord> for SolidRecipe {
     }
 }
 
-impl SolidRecipe {
-    pub fn has_joinery(&self) -> bool {
-        self.steps(
-            |r| matches!(r,Self::Wave{source,..} if matches!(**source,super::Wave::Joinery(_))),
-        )
-        .any(|is_joint| is_joint)
+impl RecordedSolid {
+    /// Whether the model keeps the moves and set operations of it as those of nested solids
+    pub fn is_assembled(&self) -> bool {
+        self.steps(|own| matches!(own, Self::Op { op, .. } if op.is_assembled()))
+            .any(|own| own)
     }
+
     pub fn boolean(base: &Solid, op: Boolean, tools: &[Solid]) -> Self {
         Self::Boolean {
             base: base.recipe().clone(),
@@ -432,7 +426,10 @@ impl SolidRecipe {
     pub fn tools(&self) -> &[Arc<Self>] {
         match self {
             Self::Blend { other, .. } => std::slice::from_ref(other),
-            Self::Wave { tools, .. } | Self::Hull(tools) | Self::Boolean { tools, .. } => tools,
+            Self::Op { tools, .. }
+            | Self::Edit { tools, .. }
+            | Self::Hull(tools)
+            | Self::Boolean { tools, .. } => tools,
             _ => &[],
         }
     }
@@ -452,7 +449,7 @@ impl SolidRecipe {
             | Self::Punch { base, .. }
             | Self::Finish { base, .. }
             | Self::Named { base, .. } => Some(base),
-            Self::Wave { .. }
+            Self::Op { .. }
             | Self::Shape(_)
             | Self::Hull(_)
             | Self::Block { .. }
@@ -485,7 +482,7 @@ impl SolidRecipe {
         }
         matches!(
             own,
-            Self::Wave { .. }
+            Self::Op { .. }
                 | Self::Shape(_)
                 | Self::Hull(_)
                 | Self::ShapeOp { .. }
@@ -537,7 +534,7 @@ impl SolidRecipe {
     /// number
     fn is_editable(&self) -> bool {
         match self {
-            Self::Wave { .. }
+            Self::Op { .. }
             | Self::Shape(_)
             | Self::Hull(_)
             | Self::Block { .. }
@@ -652,7 +649,7 @@ impl SolidRecipe {
 
     fn own_tag(&self) -> ScopeTag {
         match self {
-            Self::Wave { source, .. } => source.tag(),
+            Self::Op { op, .. } => op.tag(),
             Self::Edit { edit, .. } => edit.tag(),
             Self::Pattern { pattern, .. } => pattern.tag(),
             Self::Mechanical(m) => m.tag(),
@@ -752,7 +749,7 @@ impl SolidRecipe {
             // nothing tells how it is made
             Self::Edit { .. }
             | Self::Pattern { .. }
-            | Self::Wave { .. }
+            | Self::Op { .. }
             | Self::Shape(_)
             | Self::Hull(_)
             | Self::ShapeOp { .. }

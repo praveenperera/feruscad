@@ -359,12 +359,12 @@ pub fn edit_and_replay(kind: OperationKind) {
         freeform_topo::replay(kind, Clone::clone);
         return;
     }
-    if WAVE_H.contains(&kind) {
-        wave_h_replay(kind, Clone::clone);
+    if SAMPLED_KINDS.contains(&kind) {
+        sampled_replay(kind, Clone::clone);
         return;
     }
-    if WAVE.contains(&kind) {
-        wave_replay(kind, |m| m);
+    if RECIPE_KINDS.contains(&kind) {
+        recipe_replay(kind, |m| m);
         return;
     }
     let solid = fixture(kind, 1.);
@@ -448,7 +448,7 @@ pub fn edit_and_replay(kind: OperationKind) {
     );
 }
 
-pub const WAVE: &[OperationKind] = {
+pub const RECIPE_KINDS: &[OperationKind] = {
     use OperationKind::*;
     &[
         RoundedPipe,
@@ -471,7 +471,7 @@ pub const WAVE: &[OperationKind] = {
     ]
 };
 
-fn wave_fixture(kind: OperationKind, size: f64) -> Solid {
+fn recipe_fixture(kind: OperationKind, size: f64) -> Solid {
     use OperationKind::*;
     use feruscad::{Across, Font, RadiusAt, edges};
     let r = mm(size);
@@ -580,7 +580,7 @@ fn wave_fixture(kind: OperationKind, size: f64) -> Solid {
     .unwrap()
 }
 
-pub fn wave_replay(kind: OperationKind, reopen: impl FnOnce(ParametricModel) -> ParametricModel) {
+pub fn recipe_replay(kind: OperationKind, reopen: impl FnOnce(ParametricModel) -> ParametricModel) {
     use OperationKind::*;
     use feruscad::{Design, Part, Printer, Requirement, Status};
     let size = match kind {
@@ -600,13 +600,13 @@ pub fn wave_replay(kind: OperationKind, reopen: impl FnOnce(ParametricModel) -> 
             Formula::mm(x)
         }
     };
-    let solid = wave_fixture(kind, size);
+    let solid = recipe_fixture(kind, size);
     assert_eq!(solid.construction().operation(), Some(kind));
     let part = Part::new("sample", &solid).unwrap();
     let room = Requirement::fits_in(&part, (mm(500.), mm(500.), mm(500.))).unwrap();
     let design = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![room]).unwrap();
     let model = reopen(design.to_parametric().unwrap().into_complete().unwrap());
-    assert!(model.parts()[0].wave2e_body().is_some());
+    assert!(model.parts()[0].first_recipe().is_some());
     let check = |model: &ParametricModel, expected: &Solid| {
         let rebuilt = model.rebuild().unwrap();
         let actual = &rebuilt.parts()[0].single_body().unwrap().solid;
@@ -656,7 +656,7 @@ pub fn wave_replay(kind: OperationKind, reopen: impl FnOnce(ParametricModel) -> 
             .requirements()
             .all(|(_, s)| matches!(s, Status::Invalidated { .. }))
     );
-    let expected = wave_fixture(kind, changed);
+    let expected = recipe_fixture(kind, changed);
     assert!(
         (expected.volume().in_mm3() - solid.volume().in_mm3()).abs() > 1e-4,
         "{kind:?}"
@@ -664,7 +664,7 @@ pub fn wave_replay(kind: OperationKind, reopen: impl FnOnce(ParametricModel) -> 
     check(&edited, &expected);
 }
 
-pub const WAVE_H: &[OperationKind] = {
+pub const SAMPLED_KINDS: &[OperationKind] = {
     use OperationKind::*;
     &[
         Polyhedron,
@@ -687,7 +687,7 @@ pub const WAVE_H: &[OperationKind] = {
     ]
 };
 
-fn wave_h_fixture(kind: OperationKind, width: feruscad::Dim<feruscad::Length>) -> Solid {
+fn sampled_fixture(kind: OperationKind, width: feruscad::Dim<feruscad::Length>) -> Solid {
     use OperationKind::*;
     use feruscad::{Fewer, Implicit as Field, LatticeSurface, Sampling};
     let points = [
@@ -755,7 +755,7 @@ fn wave_h_fixture(kind: OperationKind, width: feruscad::Dim<feruscad::Length>) -
     .unwrap()
 }
 
-pub fn wave_h_parity(model: &ParametricModel, expected: &Solid) {
+pub fn sampled_parity(model: &ParametricModel, expected: &Solid) {
     let built = model.rebuild().unwrap();
     let actual = &built.parts()[0].single_body().unwrap().solid;
     assert!((actual.volume() - expected.volume().in_mm3()).abs() < 1e-5);
@@ -776,11 +776,11 @@ pub fn wave_h_parity(model: &ParametricModel, expected: &Solid) {
     assert!(actual.centroid().distance_to(expected.centroid().into()) < 1e-6);
 }
 
-pub fn wave_h_replay(kind: OperationKind, reopen: impl Fn(&ParametricModel) -> ParametricModel) {
+pub fn sampled_replay(kind: OperationKind, reopen: impl Fn(&ParametricModel) -> ParametricModel) {
     use OperationKind::*;
     let mut scope = feruscad::ParamScope::new();
     let width = scope.declare("width", mm(6.), mm(5.)..=mm(8.)).unwrap();
-    let solid = wave_h_fixture(kind, (&width).into());
+    let solid = sampled_fixture(kind, (&width).into());
     assert_eq!(solid.construction().operation(), Some(kind));
     // Fixed point and height arrays stay literal. Drive the section through them.
     let section = |solid: Solid, width: feruscad::Dim<feruscad::Length>| {
@@ -795,7 +795,7 @@ pub fn wave_h_replay(kind: OperationKind, reopen: impl Fn(&ParametricModel) -> P
         }
     };
     if matches!(kind, Polyhedron | PointHull | Relief) {
-        wave_h_parity(&reopen(&capture(&solid)), &solid);
+        sampled_parity(&reopen(&capture(&solid)), &solid);
     }
     let solid = section(solid, (&width).into());
     let model = solid
@@ -804,9 +804,9 @@ pub fn wave_h_replay(kind: OperationKind, reopen: impl Fn(&ParametricModel) -> P
         .into_complete()
         .unwrap();
     let model = reopen(&model);
-    wave_h_parity(&model, &solid);
+    sampled_parity(&model, &solid);
     let edited = model.with_parameter(width.key(), Formula::mm(7.)).unwrap();
-    let fresh = section(wave_h_fixture(kind, mm(7.).into()), mm(7.).into());
+    let fresh = section(sampled_fixture(kind, mm(7.).into()), mm(7.).into());
     assert_ne!(solid.volume(), fresh.volume(), "{kind:?}");
-    wave_h_parity(&reopen(&edited), &fresh);
+    sampled_parity(&reopen(&edited), &fresh);
 }

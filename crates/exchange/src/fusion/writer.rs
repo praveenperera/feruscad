@@ -594,7 +594,7 @@ fn write_part(
         }
         return Err(Error::Unsupported(detail));
     }
-    if planned.wave2e_body().is_some() {
+    if planned.first_recipe().is_some() {
         let built = rebuilt.part(key).and_then(|own| own.single_body());
         let built = built.ok_or_else(unknown)?;
         if mode == HistoryMode::Strict {
@@ -615,7 +615,7 @@ fn write_part(
                 reasons: losses,
             });
         }
-        let solid = crate::parametric::wave_boundary(planned, &built.solid, &mut losses);
+        let solid = crate::parametric::recipe_boundary(planned, &built.solid, &mut losses);
         let mut out = write_fusion_fixed(key.as_str(), &solid, Placement::STILL)?;
         out.transfers.extend(losses);
         crate::parametric::fixed_sizes(

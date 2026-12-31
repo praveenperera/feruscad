@@ -33,8 +33,7 @@ use crate::tolerance::ToleranceStack;
 
 pub use side::FitSide;
 
-/// How far a measured gap may be off, in mm, which facets of curves take up
-pub(crate) const GAP_WITHIN: f64 = 0.02;
+pub(crate) use feruscad_files::parametric::GAP_WITHIN;
 
 /// A slide is measured to this, in mm
 pub(crate) const SLIDE_ERROR: f64 = 0.001;

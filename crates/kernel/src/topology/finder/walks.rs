@@ -12,7 +12,7 @@ use crate::topology::{FaceLoop, Found, Topology};
 pub type LoopFinder = Finder<LoopRule>;
 
 /// What a finder asks of a walk around a face
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "the variants explain their fields")]
 pub enum LoopRule {
     /// How many edges it runs along

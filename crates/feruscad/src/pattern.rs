@@ -5,7 +5,7 @@ use feruscad_units::{Angle, Length};
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::Transform;
-use crate::parametric::{Dim, PatternRecipe, ScopeTag, ShapeOpRecipe, SolidRecipe};
+use crate::parametric::{Dim, PatternRecipe, RecordedSolid, ScopeTag, ShapeOpRecipe};
 use crate::place::{Axis, Direction, Plane};
 use crate::solid::Solid;
 use feruscad_files::parametric::Boolean;
@@ -149,7 +149,7 @@ impl Solid {
     }
 
     fn with_pattern(self, seed: &Self, pattern: PatternRecipe) -> Self {
-        self.with_recipe(SolidRecipe::Pattern {
+        self.with_recipe(RecordedSolid::Pattern {
             base: seed.recipe().clone(),
             pattern: Box::new(pattern),
         })
@@ -208,13 +208,13 @@ impl Solid {
         let made = self.0.with_mirror(through.0).step("mirror")?;
         let places = [Affine::IDENTITY, Affine::mirror(through.0)];
         let base = self.recipe().clone();
-        let image = SolidRecipe::ShapeOp {
+        let image = RecordedSolid::ShapeOp {
             base: base.clone(),
             op: ShapeOpRecipe::mirror(through),
         };
         Ok(self
             .copied(made, places, Transform::Mirror, "mirror")
-            .with_recipe(SolidRecipe::Boolean {
+            .with_recipe(RecordedSolid::Boolean {
                 base,
                 op: Boolean::Join,
                 tools: vec![image.into()],

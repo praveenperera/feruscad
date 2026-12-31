@@ -19,7 +19,10 @@ use crate::vector::{ORIGIN, v3};
 use crate::wire::{Hand, SpaceCurve, Wire};
 use coil::{CoilStretch, SpringKnot, coil_curves, touching_pitch};
 
-pub use compression::{CompressionSpec, SpringEnds, SpringRise, SpringShape, compression_spring};
+pub use compression::{
+    CompressionSpec, SPRING_FLAT, SPRING_FUSE, SPRING_RAMP, SpringEnds, SpringRise, SpringShape,
+    compression_spring,
+};
 pub use hook::{ExtensionSpec, SpringHook, extension_spring};
 
 /// The wire of a spring, by its cut

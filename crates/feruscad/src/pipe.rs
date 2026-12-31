@@ -5,7 +5,7 @@ use feruscad_units::Length;
 
 use crate::fault::{InStep, Result};
 use crate::operation::Source;
-use crate::parametric::{Dim, ShapeRecipe};
+use crate::parametric::{Dim, ShapeRecipe, solid_recipe};
 use crate::solid::Solid;
 use crate::sweep::SweptStep;
 use crate::wire::Wire;
@@ -97,10 +97,9 @@ impl Solid {
         bend: impl Into<Dim<Length>>,
         drawing: &crate::Drawing,
     ) -> Result<Self> {
-        use crate::parametric::Wave;
         use kernel::{Direction, V3, Wire};
         let bend = bend.into();
-        let recipe = Wave::RoundedPipe(points.to_vec(), bend.clone(), drawing.1.clone());
+        let recipe = solid_recipe::rounded_pipe(points, &bend, &drawing.1);
         let step = "rounded pipe";
         recipe.tag().unmixed().step(step)?;
         let bad = |why: &str| crate::Fault::new(crate::FaultCode::BadOptions, step, why);
@@ -132,6 +131,6 @@ impl Solid {
         pieces.push(Wire::line(start, path[path.len() - 1]).step(step)?);
         let wire = Wire::joined(&pieces).step(step)?;
         let made = kernel::sweep(profile, &wire, &Default::default()).swept(Source::RoundedPipe)?;
-        Ok(made.wave(recipe, &[]))
+        Ok(made.of_op(recipe, &[]))
     }
 }

@@ -2,19 +2,17 @@
 
 mod advanced;
 mod checks_extra;
-mod curves_split;
-mod freeform_topo;
+mod drawing;
 mod gears;
-mod joinery;
+mod heights;
 mod mechanical;
 mod motion;
 mod profiles2d;
+mod seams;
 mod shapes;
 mod sketch_constraints;
-mod surface_detail;
-mod surfaces;
+mod solids;
 mod text_inputs;
-mod wave2e;
 
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
@@ -136,8 +134,10 @@ struct PartText {
     reference: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     place: Option<TransformText>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    recipe: Option<Box<wave2e::RecipeText>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipes: Option<Vec<solids::RecipeText>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    split: Option<Box<seams::SplitText>>,
     name: Name,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print: Option<TransformText>,
@@ -485,14 +485,14 @@ enum DrillHeadText {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FaceText {
     feature: String,
     part: FacePartText,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum FacePartText {
     All,
@@ -786,6 +786,17 @@ impl PlaneText {
     }
 }
 
+fn printer_rule_text(rule: &PrinterDerived) -> Written<PrinterRuleText> {
+    match rule {
+        PrinterDerived::Hole { nominal } => Ok(PrinterRuleText::Hole {
+            nominal: FormulaText::of(nominal)?,
+        }),
+        PrinterDerived::Gap { fit } => Err(NotPortable::Text(format!("{fit:?} has no name"))),
+        PrinterDerived::FirstLayer => Ok(PrinterRuleText::FirstLayer),
+        PrinterDerived::BedRoom => Ok(PrinterRuleText::BedRoom),
+    }
+}
+
 impl ModelText {
     /// `solids` has the text of each `(part, body)` that starts from an imported solid
     pub(super) fn of(
@@ -807,7 +818,7 @@ impl ModelText {
                             } else if let Some(fit) = rule.fit() {
                                 PrinterRuleText::Gap { fit: fit.into() }
                             } else {
-                                curves_split::printer_rule_text(rule)?
+                                printer_rule_text(rule)?
                             };
                             rules.push((name.into(), value));
                         }
@@ -903,9 +914,9 @@ impl ModelText {
                         | FirstWorkText::Mechanical(_)
                         | FirstWorkText::Shape(_) => None,
                     });
-            let recipes = own.recipe.iter().flat_map(|recipe| recipe.solids());
-            let recipes = recipes
-                .map(move |(body, solid)| ((&own.name.0, body.unwrap_or(&own.name.0)), solid));
+            let recipes = own.recipes.iter().flatten();
+            let recipes = recipes.filter_map(solids::RecipeText::solid);
+            let recipes = recipes.map(move |(body, solid)| ((&own.name.0, body), solid));
             single.chain(multi).chain(recipes)
         })
     }
@@ -1149,55 +1160,37 @@ impl PartText {
         let manufacturing = mechanical::ManufacturingText::of(own)?;
         let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
-        if let Some(recipe) = wave2e::RecipeText::of(own, solids)? {
-            return Ok(Self {
-                name: (&own.name).into(),
-                print,
-                print_settings,
-                manufacturing,
-                reference,
-                place,
-                recipe: Some(Box::new(recipe)),
-                first: None,
-                then: None,
-                bodies: None,
-                arms,
-            });
-        }
-        if let Some(body) = own.single_body()
+        let split = own.planned_split().map(seams::SplitText::of).transpose()?;
+        let mut text = Self {
+            name: (&own.name).into(),
+            print,
+            print_settings,
+            manufacturing,
+            reference,
+            place,
+            recipes: None,
+            split: split.map(Box::new),
+            first: None,
+            then: None,
+            bodies: None,
+            arms,
+        };
+        if own.first_recipe().is_some() {
+            text.recipes = Some(each(own.recipes(), |body| {
+                solids::RecipeText::of(&own.name, body, solids)
+            })?);
+        } else if let Some(body) = own.single_body()
             && body.name == own.name
         {
             let body = BodyText::of(body, Some(&own.name), solids, remaining)?;
-            Ok(Self {
-                print,
-                print_settings,
-                manufacturing,
-                reference,
-                place,
-                name: body.name,
-                recipe: None,
-                first: Some(body.first),
-                then: Some(body.then),
-                bodies: None,
-                arms,
-            })
+            text.first = Some(body.first);
+            text.then = Some(body.then);
         } else {
-            Ok(Self {
-                name: (&own.name).into(),
-                print,
-                print_settings,
-                manufacturing,
-                reference,
-                place,
-                recipe: None,
-                first: None,
-                then: None,
-                bodies: Some(each(own.bodies(), |body| {
-                    BodyText::of(body, Some(&own.name), solids, remaining)
-                })?),
-                arms,
-            })
+            text.bodies = Some(each(own.bodies(), |body| {
+                BodyText::of(body, Some(&own.name), solids, remaining)
+            })?);
         }
+        Ok(text)
     }
 
     fn part(
@@ -1205,8 +1198,12 @@ impl PartText {
         solids: &BTreeMap<(Key, Key), Arc<Solid>>,
         remaining: usize,
     ) -> Read<PlannedPart> {
-        let mut part = match (self.first, self.then, self.bodies, self.recipe) {
-            (None, None, None, Some(recipe)) => recipe.part(self.name.0, solids)?,
+        let mut part = match (self.first, self.then, self.bodies, self.recipes) {
+            (None, None, None, Some(recipes)) => {
+                let name = self.name.0;
+                let recipes = each(recipes, |body| body.recipe(&name, solids))?;
+                PlannedPart::from_recipes(name, recipes)?
+            }
             (Some(first), Some(then), None, None) => {
                 let name = self.name.0.clone();
                 let body = BodyText {
@@ -1224,10 +1221,13 @@ impl PartText {
             }
             _ => {
                 return Err(ModelReadError::Text(
-                    "part must specify either first/then or bodies".into(),
+                    "a part has first and then, bodies or recipes".into(),
                 ));
             }
         };
+        if let Some(split) = self.split {
+            part = part.with_split(split.split()?);
+        }
         if let Some(settings) = self.manufacturing {
             settings.apply(&mut part)?;
         }
@@ -1344,23 +1344,45 @@ impl StepText {
     }
 }
 
+impl DrillHeadText {
+    /// None for a plain hole
+    fn of(own: &PlannedDrillHead) -> Written<Option<Self>> {
+        Ok(match own {
+            PlannedDrillHead::Plain => None,
+            PlannedDrillHead::Counterbore { radius, depth } => Some(Self::Counterbore {
+                radius: FormulaText::of(radius)?,
+                depth: FormulaText::of(depth)?,
+            }),
+            PlannedDrillHead::Countersink { radius, angle } => Some(Self::Countersink {
+                radius: FormulaText::of(radius)?,
+                angle: FormulaText::of(angle)?,
+            }),
+        })
+    }
+
+    fn head(self) -> Read<PlannedDrillHead> {
+        Ok(match self {
+            Self::Counterbore { radius, depth } => PlannedDrillHead::Counterbore {
+                radius: radius.formula()?,
+                depth: depth.formula()?,
+            },
+            Self::Countersink { radius, angle } => PlannedDrillHead::Countersink {
+                radius: radius.formula()?,
+                angle: angle.formula()?,
+            },
+        })
+    }
+}
+
 impl DepthText {
     fn of(own: &Depth) -> Written<Self> {
         Ok(match own {
             Depth::Drill { depth, head } => {
                 let depth = depth.as_ref().map(FormulaText::of).transpose()?;
-                let head = match head {
-                    PlannedDrillHead::Plain => return Ok(Self::Drill(depth)),
-                    PlannedDrillHead::Counterbore { radius, depth } => DrillHeadText::Counterbore {
-                        radius: FormulaText::of(radius)?,
-                        depth: FormulaText::of(depth)?,
-                    },
-                    PlannedDrillHead::Countersink { radius, angle } => DrillHeadText::Countersink {
-                        radius: FormulaText::of(radius)?,
-                        angle: FormulaText::of(angle)?,
-                    },
-                };
-                Self::HeadedDrill { depth, head }
+                match DrillHeadText::of(head)? {
+                    None => Self::Drill(depth),
+                    Some(head) => Self::HeadedDrill { depth, head },
+                }
             }
             Depth::Blind(own) => Self::Blind(FormulaText::of(own)?),
             Depth::AlongNormal(own) => Self::AlongNormal(FormulaText::of(own)?),
@@ -1375,19 +1397,7 @@ impl DepthText {
         };
         match self {
             Self::Drill(depth) => drill(depth, PlannedDrillHead::Plain),
-            Self::HeadedDrill { depth, head } => drill(
-                depth,
-                match head {
-                    DrillHeadText::Counterbore { radius, depth } => PlannedDrillHead::Counterbore {
-                        radius: radius.formula()?,
-                        depth: depth.formula()?,
-                    },
-                    DrillHeadText::Countersink { radius, angle } => PlannedDrillHead::Countersink {
-                        radius: radius.formula()?,
-                        angle: angle.formula()?,
-                    },
-                },
-            ),
+            Self::HeadedDrill { depth, head } => drill(depth, head.head()?),
             Self::Blind(own) => Ok(Depth::Blind(own.formula()?)),
             Self::AlongNormal(own) => Ok(Depth::AlongNormal(own.formula()?)),
             Self::Through => Ok(Depth::Through),

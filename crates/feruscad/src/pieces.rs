@@ -8,7 +8,7 @@ use crate::digest::{Digested, Digester};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, Transform};
-use crate::parametric::{Dim, DimPoint3, ShapeOpRecipe};
+use crate::parametric::{Dim, DimPoint3, ShapeOpRecipe, solid_recipe};
 use crate::place::Plane;
 use crate::solid::{Solid, inner};
 
@@ -147,13 +147,9 @@ impl Solid {
             front: front.map(|s| {
                 split
                     .piece(s)
-                    .wave_edit(self, crate::parametric::Edit::Split(at.clone(), true))
+                    .of_edit(self, solid_recipe::split(at.clone(), true))
             }),
-            back: back.map(|s| {
-                split
-                    .piece(s)
-                    .wave_edit(self, crate::parametric::Edit::Split(at, false))
-            }),
+            back: back.map(|s| split.piece(s).of_edit(self, solid_recipe::split(at, false))),
         })
     }
 
@@ -247,7 +243,7 @@ impl Drawing {
             .map(|s| {
                 Source::Roof
                     .make(s)
-                    .wave(crate::parametric::Wave::Roof(self.1.clone(), slope), &[])
+                    .of_op(solid_recipe::roof(&self.1, &slope), &[])
             })
     }
 }

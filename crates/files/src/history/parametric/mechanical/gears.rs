@@ -1,16 +1,20 @@
 //! Single gears and the members of planetary trains, with everything that shapes their teeth.
 
 use feruscad_kernel::{
-    Gear, GearHand, GearSpec, GivesWay, InternalGearOptions, PlanetaryGearOptions, PlanetarySpec,
-    RingWall, Solid, Teeth, ToothPlane, external_gear, internal_gear, planetary_gear,
+    ExternalGearOptions, GearGeometry, GearHand, GearSpec, GivesWay, InternalGearOptions,
+    PlanetaryGearOptions, PlanetarySpec, RingWall, Solid, Teeth, ToothPlane, external_gear,
+    internal_gear, planetary_gear,
 };
+
+use serde::{Deserialize, Serialize};
 
 use super::super::rebuild::Step;
 use super::super::{Formula, ModelError, Parameters, PlannedPlane, RebuildError, Sized};
 use super::Rule;
 
 /// Whether the feet of the teeth may lose a part of their flanks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlannedUndercut {
     /// A rebuild fails if an undercut would weaken the feet.
     #[default]
@@ -118,13 +122,30 @@ pub struct PlannedTrain {
     pub gives_way: GivesWay,
 }
 
+/// The teeth of a whole planetary train, which decide how much play it has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedTrainMesh {
+    /// The form of all teeth.
+    pub tooth: PlannedTooth,
+    /// The gears.
+    pub train: PlannedTrain,
+    /// Length of all gears along the axis.
+    pub thickness: Formula,
+}
+
 /// One gear of a planetary train, around the origin.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlannedTrainMember {
     /// The gear in the middle.
-    Sun,
+    Sun {
+        /// Diameter of the hole along its axis.
+        bore: Option<Formula>,
+    },
     /// One planet. All are alike.
-    Planet,
+    Planet {
+        /// Diameter of the hole along its axis.
+        bore: Option<Formula>,
+    },
     /// The ring around them.
     Ring {
         /// Material behind the spaces between the teeth, a length.
@@ -176,27 +197,20 @@ pub struct PlannedGear {
 
 type Field<F> = (&'static str, Rule, F);
 
-macro_rules! fields {
-    ($gear:expr) => {{
-        let PlannedGear {
-            on: _,
-            thickness,
-            tooth:
-                PlannedTooth {
-                    module,
-                    pressure_angle,
-                    backlash,
-                    clearance,
-                    tip_cut,
-                    lean,
-                    measured: _,
-                    undercut: _,
-                },
-            kind,
-        } = $gear;
+macro_rules! tooth_fields {
+    ($tooth:expr) => {{
+        let PlannedTooth {
+            module,
+            pressure_angle,
+            backlash,
+            clearance,
+            tip_cut,
+            lean,
+            measured: _,
+            undercut: _,
+        } = $tooth;
         let mut all = vec![
             ("module", Rule::Length, module),
-            ("thickness", Rule::Length, thickness),
             ("pressure_angle", Rule::Pressure, pressure_angle),
             ("backlash", Rule::NonnegativeLength, backlash),
             ("clearance", Rule::Ratio, clearance),
@@ -208,6 +222,54 @@ macro_rules! fields {
                 all.push(("lean", Rule::Lean, by));
             }
         }
+        all
+    }};
+}
+
+macro_rules! train_fields {
+    ($train:expr) => {{
+        let PlannedTrain {
+            sun_teeth,
+            planet_teeth,
+            planets,
+            sun_shift,
+            planet_shift,
+            gives_way: _,
+        } = $train;
+        [
+            ("sun_teeth", Rule::Count(4), sun_teeth),
+            ("planet_teeth", Rule::Count(4), planet_teeth),
+            ("planets", Rule::Count(2), planets),
+            ("sun_shift", Rule::Signed, sun_shift),
+            ("planet_shift", Rule::Signed, planet_shift),
+        ]
+    }};
+}
+
+macro_rules! mesh_fields {
+    ($mesh:expr) => {{
+        let PlannedTrainMesh {
+            tooth,
+            train,
+            thickness,
+        } = $mesh;
+        let mut all = tooth_fields!(tooth);
+        all.push(("thickness", Rule::Length, thickness));
+        all.extend(train_fields!(train));
+        all
+    }};
+}
+
+macro_rules! fields {
+    ($gear:expr) => {{
+        let PlannedGear {
+            on: _,
+            thickness,
+            tooth,
+            kind,
+        } = $gear;
+        let mut all = tooth_fields!(tooth);
+        all.push(("thickness", Rule::Length, thickness));
         match kind {
             PlannedGearKind::External { teeth, shift } => {
                 all.extend([
@@ -223,23 +285,11 @@ macro_rules! fields {
                 ]);
             }
             PlannedGearKind::Planetary { train, member } => {
-                let PlannedTrain {
-                    sun_teeth,
-                    planet_teeth,
-                    planets,
-                    sun_shift,
-                    planet_shift,
-                    gives_way: _,
-                } = train;
-                all.extend([
-                    ("sun_teeth", Rule::Count(4), sun_teeth),
-                    ("planet_teeth", Rule::Count(4), planet_teeth),
-                    ("planets", Rule::Count(2), planets),
-                    ("sun_shift", Rule::Signed, sun_shift),
-                    ("planet_shift", Rule::Signed, planet_shift),
-                ]);
+                all.extend(train_fields!(train));
                 match member {
-                    PlannedTrainMember::Sun | PlannedTrainMember::Planet => {}
+                    PlannedTrainMember::Sun { bore } | PlannedTrainMember::Planet { bore } => {
+                        all.extend(bore.into_iter().map(|own| ("bore", Rule::Length, own)));
+                    }
                     PlannedTrainMember::Ring { rim } => all.push(("rim", Rule::Length, rim)),
                 }
             }
@@ -248,127 +298,197 @@ macro_rules! fields {
     }};
 }
 
-impl PlannedGear {
-    fn fields(&self) -> Vec<Field<&Formula>> {
-        fields!(self)
+fn sizes<'a>(fields: Vec<Field<&'a Formula>>) -> impl Iterator<Item = Sized<'a>> {
+    let size = |(label, rule, formula): Field<&'a Formula>| rule.size(label, formula);
+    fields.into_iter().map(size)
+}
+
+fn check(of: &str, fields: Vec<Field<&Formula>>, p: &Parameters) -> Result<(), ModelError> {
+    fields
+        .into_iter()
+        .try_for_each(|(label, rule, formula)| rule.check(of, label, formula, p))
+}
+
+/// The numbers behind the formulas of gears. Model validation has checked their ranges.
+struct Values<'a> {
+    of: &'a str,
+    parameters: &'a Parameters,
+}
+
+impl Values<'_> {
+    fn number(&self, formula: &Formula) -> Result<f64, RebuildError> {
+        let value = self.parameters.value_of(formula).map(|own| own.value);
+        value.map_err(|why| RebuildError::Formula {
+            of: self.of.into(),
+            why,
+        })
     }
 
-    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
-        let mut sizes = self.on.sizes();
-        sizes.extend(
-            self.fields()
-                .into_iter()
-                .map(|(label, rule, formula)| rule.size(label, formula)),
+    fn count(&self, formula: &Formula) -> Result<usize, RebuildError> {
+        self.number(formula).map(|n| n as usize)
+    }
+
+    fn failed(&self, why: impl ToString) -> RebuildError {
+        RebuildError::Mechanical {
+            of: self.of.into(),
+            why: why.to_string(),
+        }
+    }
+
+    fn lean(&self, lean: &PlannedLean) -> Result<Teeth, RebuildError> {
+        Ok(match lean {
+            PlannedLean::Straight => Teeth::Straight,
+            PlannedLean::Helical { by, hand } => Teeth::Helical {
+                degrees: self.number(by)?,
+                hand: *hand,
+            },
+            PlannedLean::Herringbone { by, hand } => Teeth::Herringbone {
+                degrees: self.number(by)?,
+                hand: *hand,
+            },
+        })
+    }
+
+    fn single(
+        &self,
+        tooth: &PlannedTooth,
+        teeth: &Formula,
+        shift: &Formula,
+    ) -> Result<GearSpec, RebuildError> {
+        Ok(GearSpec {
+            plane: tooth.measured,
+            pressure_angle: self.number(&tooth.pressure_angle)?,
+            shift: self.number(shift)?,
+            clearance: self.number(&tooth.clearance)?,
+            flank_thinning: self.number(&tooth.backlash)? / 2.,
+            tip_cut: self.number(&tooth.tip_cut)?,
+            lean: self.lean(&tooth.lean)?,
+            ..GearSpec::new(self.count(teeth)?, self.number(&tooth.module)?)
+        })
+    }
+
+    fn train(
+        &self,
+        tooth: &PlannedTooth,
+        train: &PlannedTrain,
+        thickness: &Formula,
+    ) -> Result<PlanetaryGearOptions, RebuildError> {
+        let (sun_shift, planet_shift) = (
+            self.number(&train.sun_shift)?,
+            self.number(&train.planet_shift)?,
         );
-        sizes
+        let spec = PlanetarySpec {
+            plane: tooth.measured,
+            pressure_angle: self.number(&tooth.pressure_angle)?,
+            sun_shift,
+            planet_shift,
+            tip_cut: self.number(&tooth.tip_cut)?,
+            lean: self.lean(&tooth.lean)?,
+            ..PlanetarySpec::new(
+                self.number(&tooth.module)?,
+                self.count(&train.sun_teeth)?,
+                self.count(&train.planet_teeth)?,
+                self.count(&train.planets)?,
+            )
+        };
+        Ok(PlanetaryGearOptions {
+            clearance: self.number(&tooth.clearance)?,
+            gives_way: train.gives_way,
+            backlash: self.number(&tooth.backlash)?,
+            ring_shift: sun_shift + 2. * planet_shift,
+            ..PlanetaryGearOptions::new(spec, self.number(thickness)?)
+        })
+    }
+}
+
+impl PlannedTrainMesh {
+    pub(in super::super) fn sizes(&self) -> Vec<Sized<'_>> {
+        sizes(mesh_fields!(self)).collect()
+    }
+
+    pub(in super::super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        let mesh = &mut *self;
+        let fields: Vec<Field<&mut Formula>> = mesh_fields!(mesh);
+        fields.into_iter().map(|(.., formula)| formula).collect()
+    }
+
+    pub(in super::super) fn check(&self, of: &str, p: &Parameters) -> Result<(), ModelError> {
+        check(of, mesh_fields!(self), p)
+    }
+
+    /// The least gap between the teeth of all gears.
+    pub(in super::super) fn gap(&self, of: &str, p: &Parameters) -> Result<f64, RebuildError> {
+        let values = Values { of, parameters: p };
+        let options = values.train(&self.tooth, &self.train, &self.thickness)?;
+        let made = planetary_gear(options).map_err(|e| values.failed(e))?;
+        Ok(made.gap.max(0.))
+    }
+}
+
+impl PlannedGear {
+    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
+        let mut all = self.on.sizes();
+        all.extend(sizes(fields!(self)));
+        all
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
-        let fields: Vec<Field<&mut Formula>> = {
-            let gear = &mut *self;
-            fields!(gear)
-        };
+        let gear = &mut *self;
+        let fields: Vec<Field<&mut Formula>> = fields!(gear);
         fields.into_iter().map(|(.., formula)| formula).collect()
     }
 
     pub(super) fn check(&self, of: &str, p: &Parameters) -> Result<(), ModelError> {
-        self.fields()
-            .into_iter()
-            .try_for_each(|(label, rule, formula)| rule.check(of, label, formula, p))
+        check(of, fields!(self), p)
     }
 
     pub(super) fn solid(&self, step: &Step<'_>, p: &Parameters) -> Result<Solid, RebuildError> {
-        let value = |formula: &Formula| {
-            p.value_of(formula)
-                .map(|q| q.value)
-                .map_err(|why| RebuildError::Formula {
-                    of: step.to_string(),
-                    why,
-                })
+        let of = step.to_string();
+        let values = Values {
+            of: &of,
+            parameters: p,
         };
-        let failed = |why: String| RebuildError::Mechanical {
-            of: step.to_string(),
-            why,
-        };
-        let refused = |e: feruscad_kernel::GearError| failed(e.to_string());
-        // model validation has checked the dimension and the range of every field
-        let count = |formula: &Formula| value(formula).map(|n| n as usize);
-        let tooth = &self.tooth;
-        let lean = match &tooth.lean {
-            PlannedLean::Straight => Teeth::Straight,
-            PlannedLean::Helical { by, hand } => Teeth::Helical {
-                degrees: value(by)?,
-                hand: *hand,
-            },
-            PlannedLean::Herringbone { by, hand } => Teeth::Herringbone {
-                degrees: value(by)?,
-                hand: *hand,
-            },
-        };
-        let thickness = value(&self.thickness)?;
-        let backlash = value(&tooth.backlash)?;
-        let clearance = value(&tooth.clearance)?;
-        let single = |teeth, shift| {
-            Ok::<_, RebuildError>(GearSpec {
-                plane: tooth.measured,
-                pressure_angle: value(&tooth.pressure_angle)?,
-                shift: value(shift)?,
-                clearance,
-                flank_thinning: backlash / 2.,
-                tip_cut: value(&tooth.tip_cut)?,
-                lean,
-                ..GearSpec::new(count(teeth)?, value(&tooth.module)?)
-            })
+        let refused = |e: feruscad_kernel::GearError| values.failed(e);
+        let judged = |gear: &GearGeometry| {
+            let judged = self.tooth.undercut.judge(gear);
+            judged.map_err(|why| values.failed(why))
         };
         let gear = match &self.kind {
             PlannedGearKind::External { teeth, shift } => {
-                let gear = external_gear(single(teeth, shift)?, thickness, Default::default())
+                let spec = values.single(&self.tooth, teeth, shift)?;
+                let thickness = values.number(&self.thickness)?;
+                let gear = external_gear(spec, thickness, ExternalGearOptions::default())
                     .map_err(refused)?;
-                tooth.undercut.judge(&gear).map_err(failed)?;
+                judged(&gear.geometry)?;
                 gear
             }
             PlannedGearKind::Internal { teeth, shift, rim } => {
                 let options = InternalGearOptions {
-                    wall: Some(value(rim)?),
+                    wall: Some(values.number(rim)?),
                     ..Default::default()
                 };
-                internal_gear(single(teeth, shift)?, thickness, options).map_err(refused)?
+                let spec = values.single(&self.tooth, teeth, shift)?;
+                let thickness = values.number(&self.thickness)?;
+                internal_gear(spec, thickness, options).map_err(refused)?
             }
             PlannedGearKind::Planetary { train, member } => {
-                let (sun_shift, planet_shift) =
-                    (value(&train.sun_shift)?, value(&train.planet_shift)?);
-                let spec = PlanetarySpec {
-                    plane: tooth.measured,
-                    pressure_angle: value(&tooth.pressure_angle)?,
-                    sun_shift,
-                    planet_shift,
-                    tip_cut: value(&tooth.tip_cut)?,
-                    lean,
-                    ..PlanetarySpec::new(
-                        value(&tooth.module)?,
-                        count(&train.sun_teeth)?,
-                        count(&train.planet_teeth)?,
-                        count(&train.planets)?,
-                    )
-                };
-                let made = planetary_gear(PlanetaryGearOptions {
-                    clearance,
-                    gives_way: train.gives_way,
-                    backlash,
-                    ring_shift: sun_shift + 2. * planet_shift,
-                    ring_wall: match member {
-                        PlannedTrainMember::Ring { rim } => Some(RingWall::Rim(value(rim)?)),
-                        PlannedTrainMember::Sun | PlannedTrainMember::Planet => None,
-                    },
-                    ..PlanetaryGearOptions::new(spec, thickness)
-                })
-                .map_err(refused)?;
+                let mut options = values.train(&self.tooth, train, &self.thickness)?;
+                let bore =
+                    |own: &Option<Formula>| own.as_ref().map(|own| values.number(own)).transpose();
+                match member {
+                    PlannedTrainMember::Sun { bore: own } => options.sun_bore = bore(own)?,
+                    PlannedTrainMember::Planet { bore: own } => options.planet_bore = bore(own)?,
+                    PlannedTrainMember::Ring { rim } => {
+                        options.ring_wall = Some(RingWall::Rim(values.number(rim)?));
+                    }
+                }
+                let made = planetary_gear(options).map_err(refused)?;
                 for gear in [&made.sun, &made.planet] {
-                    tooth.undercut.judge(gear).map_err(failed)?;
+                    judged(&gear.geometry)?;
                 }
                 match member {
-                    PlannedTrainMember::Sun => made.sun,
-                    PlannedTrainMember::Planet => made.planet,
+                    PlannedTrainMember::Sun { .. } => made.sun,
+                    PlannedTrainMember::Planet { .. } => made.planet,
                     PlannedTrainMember::Ring { .. } => made.ring,
                 }
             }
@@ -378,8 +498,7 @@ impl PlannedGear {
 }
 
 impl PlannedUndercut {
-    fn judge(self, gear: &Gear) -> Result<(), String> {
-        let geometry = &gear.geometry;
+    pub(in super::super) fn judge(self, geometry: &GearGeometry) -> Result<(), String> {
         let missing = geometry.undercut();
         // the SDK allows the same rounding
         if self == Self::Allowed || missing <= 1e-9 {

@@ -6,8 +6,8 @@ use feruscad_units::{Angle, Length};
 use super::{JointPair, Output, Spec};
 use crate::fault::{Fault, Result};
 use crate::operation::Source;
+use crate::parametric::JointSizes;
 use crate::solid::Solid;
-use std::sync::Arc;
 
 /// The sizes that a snap fit has to be given, and what its material takes
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,15 +205,15 @@ impl SnapTongueOptions {
             lead: self.lead.in_degrees(),
         };
         let made = kernel::snap_tongue(spec);
-        let spec = Arc::new(Spec::snap_tongue(spec));
+        let spec = JointSizes::new(&Spec::snap_tongue(spec));
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapTongue {
             tongue: Source::Snap
                 .make(made.tongue)
-                .joint_output(&spec, Output::Tongue),
+                .of_op(spec.solid(Output::Tongue), &[]),
             window: Source::Snap
                 .make(made.window)
-                .joint_output(&spec, Output::Window),
+                .of_op(spec.solid(Output::Window), &[]),
             joint: JointPair::from_joint(kind, made.joint, spec),
             swing: Length::mm(made.swing),
         })

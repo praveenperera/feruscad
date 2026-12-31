@@ -1,13 +1,15 @@
 //! Surface details against direct kernel calls, what they depend on, and what they refuse.
 mod surface_detail;
 
-use feruscad_files::parametric::surface_detail::PlannedDrawing;
 use feruscad_files::parametric::surface_detail::*;
+use feruscad_files::parametric::terms::{
+    Heights, Named, Number, On, Outline, Planned, Point, Positive, Way,
+};
 use feruscad_files::parametric::*;
 use feruscad_kernel::{self as k, Affine2, Direction, Plane, PlaneName, Solid, v2, v3};
 use surface_detail::{
-    FONT, NAMES, PICTURE, bar, circle, from_above, front, grip, key, letters, mm, model, n, post,
-    rectangle, skin, texture,
+    FONT, NAMES, PICTURE, bar, circle, combined, from_above, front, grip, key, letters, mm, model,
+    moved, n, post, rectangle, skin, texture, with_font,
 };
 
 const T: k::Tolerance = k::Tolerance::STANDARD;
@@ -15,6 +17,17 @@ const T: k::Tolerance = k::Tolerance::STANDARD;
 fn rod(from: [f64; 3], to: [f64; 3], radius: f64) -> Solid {
     let at = |[x, y, z]: [f64; 3]| v3(x, y, z);
     k::rod(at(from), at(to), radius, T).unwrap()
+}
+
+/// Letters of 4 mm around the origin
+fn engraving(words: &str) -> k::Drawing {
+    let options = k::TextOptions {
+        size: 4.,
+        align: k::TextAlign::Center,
+        ..Default::default()
+    };
+    let text = k::Font::parse(FONT).unwrap().draw(words, &options);
+    text.unwrap().centered(v2(0., 0.)).unwrap()
 }
 
 /// The same solid from the kernel alone, for a driver of this many mm
@@ -42,20 +55,14 @@ fn direct(name: &str, x: f64) -> Solid {
     };
     match name {
         "letters" => {
-            let options = k::TextOptions {
-                size: 4.,
-                align: k::TextAlign::Center,
-                ..Default::default()
-            };
-            let text = k::Font::parse(FONT).unwrap().draw("AB", &options).unwrap();
-            let text = text.centered(v2(0., 0.)).unwrap();
-            let text = text.moved(Affine2::shift(x, -1.)).unwrap();
+            let text = engraving("AB").moved(Affine2::shift(x, -1.)).unwrap();
             let skin = post.skin_at(place, up).unwrap();
             post.raised(text.profiles(), &skin, 0.5 * x, T).unwrap()
         }
         "window" => {
             let tube = post.cut(&rod([0., 0., -5.], [0., 0., 25.], 7.)).unwrap();
-            let ring = circle(3.).cut(&circle(1.)).unwrap();
+            let spot = circle(0.4).moved(Affine2::shift(2., 0.)).unwrap();
+            let ring = circle(3.).cut(&circle(1.)).unwrap().cut(&spot).unwrap();
             let back = post.skin_at(v3(-10., 0., 10.), up).unwrap();
             let engraved = tube.engraved(ring.profiles(), &back, 0.3, T).unwrap();
             let window = rectangle(4., 3. * x).join(&circle(1.8)).unwrap();
@@ -165,6 +172,43 @@ fn each_edit_matches_the_kernel_and_only_rebuilds_its_part() {
     }
 }
 
+#[test]
+fn engraved_letters_on_a_curved_face_follow_their_text() {
+    let words = Words::Input(Reference::new(&key("words")));
+    let engraved = SurfaceDetail::Drawn {
+        drawing: Outline(PlannedDrawing::Centered(Box::new(letters(words, mm(4.))))),
+        on: front(SkinReach::Face),
+        side: DetailSide::Engraved,
+        depth: Positive(mm(0.5)),
+    };
+    let text = ContentInput::Text(TextInput::new("AB", 1..=4).unwrap());
+    let peg = PlannedPart::from_steps(key("peg"), key("stock"), post(), vec![]);
+    let own = ModelParts {
+        parameters: with_font(vec![]).with_content(key("words"), text).unwrap(),
+        parts: vec![detailed(vec![engraved]), peg],
+        ..Default::default()
+    };
+    let model = ParametricModel::new(key("design"), own).unwrap();
+    let post = rod([0., 0., 0.], [0., 0., 20.], 10.);
+    let up = Direction::new(v3(0., 0., 1.)).unwrap();
+    let skin = post.skin_at(v3(10., 0., 10.), up).unwrap();
+    let matches = |built: &Rebuilt, words: &str| {
+        let own = &built.parts()[0].single_body().unwrap().solid;
+        let wanted = post.engraved(engraving(words).profiles(), &skin, 0.5, T);
+        let wanted = wanted.unwrap();
+        assert!(own.volume() < post.volume() - 1.);
+        assert!((own.volume() - wanted.volume()).abs() < 1e-7);
+        assert_eq!(own.face_count(), wanted.face_count());
+    };
+    let initial = model.rebuild().unwrap();
+    matches(&initial, "AB");
+    let edited = model.with_text(&key("words"), "HOT").unwrap();
+    let (built, report) = edited.rebuild_from(&initial).unwrap();
+    assert_eq!(report.rebuilt_parts, [key("part")]);
+    assert_eq!(report.reused_parts, [key("peg")]);
+    matches(&built, "HOT");
+}
+
 /// Hands out a parameter of its own for each size
 struct Drivers(std::cell::Cell<usize>);
 
@@ -181,37 +225,36 @@ impl Drivers {
 
     fn skin(&self) -> PlannedSkin {
         PlannedSkin {
-            of: SkinSource::Solid(Box::new(SurfaceSolid::Bar {
-                from: self.three(),
-                to: self.three(),
-                radius: self.next(),
-            })),
-            at: self.three(),
-            up: PlannedDirection::Vector(self.three()),
+            of: SkinSource::Solid {
+                solid: PlannedSolid::Bar {
+                    from: Point(self.three()),
+                    to: Point(self.three()),
+                    radius: Positive(self.next()),
+                }
+                .into(),
+            },
+            at: Point(self.three()),
+            up: Way(PlannedDirection::Vector(self.three())),
             reach: SkinReach::Whole,
         }
     }
 
-    fn drawing(&self) -> PlannedDrawing {
-        PlannedDrawing::Combined {
-            op: Boolean::Common,
-            drawings: vec![
-                rectangle(self.next(), self.next()),
-                PlannedDrawing::Moved {
-                    drawing: Box::new(PlannedDrawing::Centered(Box::new(letters(
-                        "A",
-                        self.next(),
-                    )))),
-                    by: [self.next(), self.next()],
-                },
-            ],
-        }
+    fn drawing(&self) -> Outline<Planned> {
+        let letters = letters(Words::Fixed("A".into()), self.next());
+        Outline(combined(
+            rectangle(self.next(), self.next()),
+            Boolean::Common,
+            vec![moved(
+                PlannedDrawing::Centered(Box::new(letters)),
+                [self.next(), self.next()],
+            )],
+        ))
     }
 
-    fn by(&self) -> PlannedProjection {
-        PlannedProjection {
-            from: PlannedPlane::xy_offset(self.next()),
-            stretch: self.next(),
+    fn by(&self) -> Projection<Planned> {
+        Projection {
+            from: On(PlannedPlane::xy_offset(self.next())),
+            stretch: Number(self.next()),
         }
     }
 
@@ -222,17 +265,18 @@ impl Drivers {
         }
     }
 
-    fn every_detail(&self) -> Vec<SurfaceDetail> {
+    fn every_detail(&self) -> Vec<SurfaceDetail<Planned>> {
         let grip = |lean, stop: fn(Formula) -> GripStop<Formula>| SurfaceDetail::Grip {
             on: self.skin(),
-            grip: Box::new(GripSpec {
+            grip: GripSpec {
                 lean,
                 pitch: self.next(),
                 depth: self.next(),
                 length: self.along(),
                 low: stop(self.next()),
                 high: stop(self.next()),
-            }),
+            }
+            .into(),
         };
         let texture = |span| {
             let rows = vec![
@@ -240,24 +284,25 @@ impl Drivers {
                 vec![self.next(), self.next()],
             ];
             SurfaceDetail::Texture {
-                map: PlannedHeightMap::driven(rows, HeightScale::Stretched).unwrap(),
+                map: Heights(PlannedHeightMap::driven(rows, HeightScale::Stretched).unwrap()),
                 on: self.skin(),
                 side: TextureSide::Raised,
-                texture: Box::new(TextureSpec {
+                texture: TextureSpec {
                     span,
                     height: self.along(),
                     relief: self.next(),
                     cell: self.next(),
                     fade: self.next(),
                     most_triangles: self.next(),
-                }),
+                }
+                .into(),
             }
         };
-        let inlay = |place, hold| SurfaceDetail::Inlay {
+        let inlay = |place, hold: InlayHold<Formula>| SurfaceDetail::Inlay {
             drawing: self.drawing(),
             place,
-            depth: self.next(),
-            hold,
+            depth: Positive(self.next()),
+            hold: hold.into(),
             piece: InlayPiece::Inlay,
         };
         vec![
@@ -265,7 +310,7 @@ impl Drivers {
                 drawing: self.drawing(),
                 on: self.skin(),
                 side: DetailSide::Raised,
-                depth: self.next(),
+                depth: Positive(self.next()),
             },
             SurfaceDetail::Pierced {
                 drawing: self.drawing(),
@@ -275,37 +320,35 @@ impl Drivers {
                 drawing: self.drawing(),
                 by: self.by(),
                 side: DetailSide::Engraved,
-                depth: self.next(),
+                depth: Positive(self.next()),
             },
             grip(GripLean::Diagonal(self.next()), GripStop::RunOut),
             grip(GripLean::Diamond(self.next()), GripStop::RunOut),
             texture(TextureReach::Width(self.next())),
             texture(TextureReach::Around(self.next())),
             inlay(
-                InlayPlace::On(Box::new(self.skin())),
+                InlayPlace::On { on: self.skin() },
                 InlayHold::Lip {
                     width: self.next(),
                     below: self.next(),
                 },
             ),
-            inlay(InlayPlace::Along(self.by()), InlayHold::Gap(self.next())),
+            inlay(
+                InlayPlace::Along { by: self.by() },
+                InlayHold::Gap(self.next()),
+            ),
         ]
     }
 }
 
-fn detailed(details: Vec<SurfaceDetail>) -> PlannedPart {
+fn detailed(details: Vec<SurfaceDetail<Planned>>) -> PlannedPart {
     let steps = details.into_iter().enumerate();
-    PlannedPart::wave2e(
+    PlannedPart::from_steps(
         key("part"),
         key("stock"),
-        PlannedPart::surface_solid(Box::new(post())),
+        post(),
         steps
-            .map(|(i, own)| {
-                (
-                    key(&format!("edit_{i}")),
-                    PlannedPart::detail(Box::new(own)),
-                )
-            })
+            .map(|(i, detail)| (key(&format!("edit_{i}")), SolidEdit::Detail { detail }))
             .collect(),
     )
 }
@@ -319,6 +362,7 @@ fn every_formula_of_a_detail_is_a_dependency() {
         let text = format!("{own:?}");
         let wanted: std::collections::BTreeSet<_> = (0..drivers.0.get())
             .map(|v| format!("v{v}"))
+            .chain(["font".into()])
             .filter(|name| text.contains(&format!("\"{name}\"")))
             .map(|name| key(&name))
             .collect();
@@ -341,8 +385,9 @@ fn a_renamed_driver_stays_in_a_map_and_a_drawing() {
     }
 }
 
-fn refusal(own: SurfaceDetail) -> String {
+fn refusal(own: SurfaceDetail<Planned>) -> String {
     let parts = ModelParts {
+        parameters: with_font(vec![]),
         parts: vec![detailed(vec![own])],
         ..Default::default()
     };
@@ -352,42 +397,45 @@ fn refusal(own: SurfaceDetail) -> String {
     }
 }
 
-fn gripped(change: impl FnOnce(&mut GripSpec<Formula>)) -> SurfaceDetail {
+fn gripped(change: impl FnOnce(&mut GripSpec<Formula>)) -> SurfaceDetail<Planned> {
     let mut own = grip();
     change(&mut own);
     SurfaceDetail::Grip {
         on: front(SkinReach::Whole),
-        grip: Box::new(own),
+        grip: own.into(),
     }
 }
 
-fn textured(rows: [[f64; 2]; 2], change: impl FnOnce(&mut TextureSpec<Formula>)) -> SurfaceDetail {
+fn textured(
+    rows: [[f64; 2]; 2],
+    change: impl FnOnce(&mut TextureSpec<Formula>),
+) -> SurfaceDetail<Planned> {
     let mut own = texture();
     change(&mut own);
     let rows = rows.map(|row| row.map(n).to_vec()).to_vec();
     SurfaceDetail::Texture {
-        map: PlannedHeightMap::driven(rows, HeightScale::Unit).unwrap(),
+        map: Heights(PlannedHeightMap::driven(rows, HeightScale::Unit).unwrap()),
         on: front(SkinReach::Face),
         side: TextureSide::Raised,
-        texture: Box::new(own),
+        texture: own.into(),
     }
 }
 
-fn drawn(drawing: PlannedDrawing, on: PlannedSkin, depth: Formula) -> SurfaceDetail {
+fn drawn(drawing: PlannedDrawing, on: PlannedSkin, depth: Formula) -> SurfaceDetail<Planned> {
     SurfaceDetail::Drawn {
-        drawing,
+        drawing: Outline(drawing),
         on,
         side: DetailSide::Raised,
-        depth,
+        depth: Positive(depth),
     }
 }
 
-fn inlaid(place: InlayPlace, hold: InlayHold<Formula>) -> SurfaceDetail {
+fn inlaid(place: InlayPlace<Planned>, hold: InlayHold<Formula>) -> SurfaceDetail<Planned> {
     SurfaceDetail::Inlay {
-        drawing: circle(mm(3.)),
+        drawing: Outline(circle(mm(3.))),
         place,
-        depth: mm(1.),
-        hold,
+        depth: Positive(mm(1.)),
+        hold: hold.into(),
         piece: InlayPiece::Body,
     }
 }
@@ -443,23 +491,25 @@ fn bad_details_are_no_models() {
         (textured([[0.1, 0.4], [0.7, 1.2]], |_| ()), "from 0 to 1"),
         (drawn(circle(mm(2.)), face(), mm(0.)), "depth"),
         (drawn(circle(n(2.)), face(), mm(1.)), "radius"),
-        (drawn(letters(" ", mm(4.)), face(), mm(1.)), "empty text"),
+        (
+            drawn(letters(Words::Fixed(" ".into()), mm(4.)), face(), mm(1.)),
+            "only blanks",
+        ),
         (
             drawn(
-                PlannedDrawing::Combined {
-                    op: Boolean::Join,
-                    drawings: vec![circle(mm(1.))],
-                },
+                combined(circle(mm(1.)), Boolean::Join, vec![]),
                 face(),
                 mm(1.),
             ),
-            "two drawings",
+            "at least one tool",
         ),
         (
             drawn(
                 circle(mm(2.)),
                 skin(
-                    SkinSource::Feature(key("later")),
+                    SkinSource::Feature {
+                        name: Named(key("later")),
+                    },
                     [10., 0., 10.],
                     SkinReach::Face,
                 ),
@@ -471,7 +521,9 @@ fn bad_details_are_no_models() {
             drawn(
                 circle(mm(2.)),
                 skin(
-                    SkinSource::Solid(Box::new(bar([0.; 3], [0., 0., 9.], 0.))),
+                    SkinSource::Solid {
+                        solid: bar([0.; 3], [0., 0., 9.], 0.).into(),
+                    },
                     [10., 0., 10.],
                     SkinReach::Face,
                 ),
@@ -480,16 +532,21 @@ fn bad_details_are_no_models() {
             "radius",
         ),
         (
-            inlaid(InlayPlace::Along(from_above(0.9)), InlayHold::Bonded),
+            inlaid(
+                InlayPlace::Along {
+                    by: from_above(0.9),
+                },
+                InlayHold::Bonded,
+            ),
             "starts at 1",
         ),
         (
-            inlaid(InlayPlace::On(Box::new(face())), InlayHold::Gap(mm(1.))),
+            inlaid(InlayPlace::On { on: face() }, InlayHold::Gap(mm(1.))),
             "above its floor",
         ),
         (
             inlaid(
-                InlayPlace::On(Box::new(face())),
+                InlayPlace::On { on: face() },
                 InlayHold::Lip {
                     width: mm(0.),
                     below: mm(0.5),

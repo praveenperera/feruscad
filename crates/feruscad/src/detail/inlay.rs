@@ -1,8 +1,5 @@
 //! Pieces of a second color or material in a part, flush with its surface
 
-use std::sync::Arc;
-
-use feruscad_files::parametric::surface_detail::InlayPiece;
 use feruscad_kernel::{self as kernel, Tolerance};
 use feruscad_units::Length;
 
@@ -143,14 +140,10 @@ impl Inlay {
             Placement::On(on) => DetailPlace::on(on, parent),
             Placement::Along(by) => by.place(),
         };
-        let sizes = Arc::new(*self);
-        let recorded = |solid: Solid, piece| {
-            let work = DetailWork::Inlay(drawing.1.clone(), sizes.clone(), piece);
-            solid.detailed(parent, place.clone(), work)
-        };
+        let [body, inlay] = DetailWork::inlaid(&drawing.1, self);
         Ok(Inlaid {
-            body: recorded(split.piece(made.body), InlayPiece::Body),
-            inlay: recorded(split.piece(made.inlay), InlayPiece::Inlay),
+            body: split.piece(made.body).detailed(parent, place.clone(), body),
+            inlay: split.piece(made.inlay).detailed(parent, place, inlay),
         })
     }
 

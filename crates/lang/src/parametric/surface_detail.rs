@@ -1,18 +1,20 @@
 //! Skins, projected drawings, grips, textures and inlays.
 mod heights;
 
+use super::freeform_topo::{long, number, on as plane, or_usual, way};
 use super::{
     Binary, Binding, Expr, Formula, IntentKind, Key, Kind, Lower, Node, Outcome, Resolved, Span,
-    Target, Value, expand, sketch::is_zero, solid::FeatureNames,
+    Target, Value, expand, solid::FeatureNames,
 };
 use feruscad::{Length, Texture, TextureSpan};
+use feruscad_files::parametric::Parameters;
 use feruscad_files::parametric::surface_detail::{
     AlongSkin, DetailSide, GripLean, GripSpec, GripStop, HeightScale, InlayHold, InlayPiece,
-    InlayPlace, PlannedDrawing, PlannedHeightMap, PlannedProjection, PlannedSkin, PlannedText,
-    SkinReach, SkinSource, SurfaceDetail, TextureOpen, TextureReach, TextureSide, TextureSpec,
+    InlayPlace, PlannedHeightMap, PlannedSkin, Projection, SkinReach, SkinSource, SurfaceDetail,
+    TextureOpen, TextureReach, TextureSide, TextureSpec,
 };
-use feruscad_files::parametric::{Boolean, Parameters};
-use feruscad_kernel::{MOST_STRETCH, TextAlign};
+use feruscad_files::parametric::terms::{Heights, Named, Number, Outline, Planned, Point};
+use feruscad_kernel::MOST_STRETCH;
 use feruscad_units::Dimension;
 
 /// The calls that make a height map out of rows
@@ -20,8 +22,6 @@ pub(super) const MAPS: [&str; 2] = ["height_map", "stretched_height_map"];
 
 /// The most heights that stay a list, which other sizes can use too
 const MOST_LISTED: usize = 1024;
-/// Drawings inside of one another, below what a project file takes
-const MOST_NESTED: usize = 15;
 
 // The fields of the records that these operations return
 const SOLID: &str = "detailed_solid";
@@ -100,19 +100,19 @@ impl Node {
         past: &Past<'_>,
         depth: usize,
         names: &mut FeatureNames,
-    ) -> Option<SurfaceDetail> {
+    ) -> Option<SurfaceDetail<Planned>> {
         let made = match self.call() {
             SOLID | BODY | INLAY => self.arg(0)?,
             _ => self,
         };
         let on = |names| made.arg(2)?.planned_skin(past, depth, names);
-        let drawing = || made.arg(1)?.planned_drawing(MOST_NESTED);
+        let drawing = || made.arg(1)?.outline().map(Outline);
         Some(match made.call() {
             "raised" | "engraved" if !made.extra(4) => SurfaceDetail::Drawn {
                 drawing: drawing()?,
                 on: on(names)?,
                 side: made.detail_side(),
-                depth: made.arg(3)?.length()?,
+                depth: long(made.arg(3)?)?,
             },
             "pierced" if !made.extra(3) => SurfaceDetail::Pierced {
                 drawing: drawing()?,
@@ -122,20 +122,20 @@ impl Node {
                 drawing: drawing()?,
                 by: made.projection(4)?,
                 side: made.detail_side(),
-                depth: made.arg(3)?.length()?,
+                depth: long(made.arg(3)?)?,
             },
             "gripped" if !made.extra(8) => SurfaceDetail::Grip {
                 on: made.arg(1)?.planned_skin(past, depth, names)?,
-                grip: Box::new(made.grip()?),
+                grip: made.grip()?.into(),
             },
             "raised_texture" if !made.extra(9) => SurfaceDetail::Texture {
-                map: made.arg(1)?.height_map()?,
+                map: Heights(made.arg(1)?.height_map()?),
                 on: on(names)?,
                 side: TextureSide::Raised,
-                texture: Box::new(made.texture()?),
+                texture: made.texture()?.into(),
             },
             "engraved_texture" if !made.extra(10) => SurfaceDetail::Texture {
-                map: made.arg(1)?.height_map()?,
+                map: Heights(made.arg(1)?.height_map()?),
                 on: on(names)?,
                 side: TextureSide::Engraved(match made.arg(9) {
                     None => TextureOpen::None,
@@ -147,7 +147,7 @@ impl Node {
                         _ => return None,
                     },
                 }),
-                texture: Box::new(made.texture()?),
+                texture: made.texture()?.into(),
             },
             "inlaid" | "inlaid_along" => {
                 let is_along = made.call() == "inlaid_along";
@@ -157,23 +157,14 @@ impl Node {
                 SurfaceDetail::Inlay {
                     drawing: drawing()?,
                     place: if is_along {
-                        InlayPlace::Along(made.projection(5)?)
+                        InlayPlace::Along {
+                            by: made.projection(5)?,
+                        }
                     } else {
-                        InlayPlace::On(Box::new(on(names)?))
+                        InlayPlace::On { on: on(names)? }
                     },
-                    depth: made.arg(3)?.length()?,
-                    hold: match made.arg(4) {
-                        None => InlayHold::Bonded,
-                        Some(fit) => match fit.call() {
-                            "Bonded" => InlayHold::Bonded,
-                            "Lip" => InlayHold::Lip {
-                                width: fit.arg(0)?.length()?,
-                                below: fit.arg(1)?.length()?,
-                            },
-                            "Gap" => InlayHold::Gap(fit.arg(0)?.length()?),
-                            _ => return None,
-                        },
-                    },
+                    depth: long(made.arg(3)?)?,
+                    hold: made.hold()?.into(),
                     piece: if self.call() == INLAY {
                         InlayPiece::Inlay
                     } else {
@@ -192,13 +183,27 @@ impl Node {
         }
     }
 
-    fn projection(&self, stretch: usize) -> Option<PlannedProjection> {
-        Some(PlannedProjection {
-            from: self.arg(2)?.plane()?,
-            stretch: match self.arg(stretch) {
-                Some(most) => most.scalar()?,
-                None => Formula::number(MOST_STRETCH),
+    fn hold(&self) -> Option<InlayHold<Formula>> {
+        let Some(fit) = self.arg(4) else {
+            return Some(InlayHold::Bonded);
+        };
+        Some(match fit.call() {
+            "Bonded" => InlayHold::Bonded,
+            "Lip" => InlayHold::Lip {
+                width: fit.arg(0)?.length()?,
+                below: fit.arg(1)?.length()?,
             },
+            "Gap" => InlayHold::Gap(fit.arg(0)?.length()?),
+            _ => return None,
+        })
+    }
+
+    fn projection(&self, stretch: usize) -> Option<Projection<Planned>> {
+        Some(Projection {
+            from: plane(self.arg(2)?)?,
+            stretch: or_usual(self.arg(stretch), number, || {
+                Number(Formula::number(MOST_STRETCH))
+            })?,
         })
     }
 
@@ -228,12 +233,16 @@ impl Node {
         }
         Some(PlannedSkin {
             of: match stage {
-                Some((0, _)) => SkinSource::Current,
-                Some((_, name)) => SkinSource::Feature(name.clone()),
-                None => SkinSource::Solid(Box::new(of.surface_expr(depth, names)?)),
+                Some((0, _)) => SkinSource::Current {},
+                Some((_, name)) => SkinSource::Feature {
+                    name: Named(name.clone()),
+                },
+                None => SkinSource::Solid {
+                    solid: of.solid_op(depth, names)?.into(),
+                },
             },
-            at,
-            up: found.arg(2)?.direction()?,
+            at: Point(at),
+            up: way(found.arg(2)?)?,
             reach,
         })
     }
@@ -337,66 +346,6 @@ impl Node {
             .iter()
             .map(|row| row.items()?.iter().map(|height| height.scalar()).collect())
             .collect()
-    }
-
-    fn planned_drawing(&self, depth: usize) -> Option<PlannedDrawing> {
-        let next = depth.checked_sub(1)?;
-        let inner = || self.arg(0)?.planned_drawing(next);
-        Some(match self.call() {
-            "draw" if !self.extra(4) => {
-                let (Kind::Font(font), Kind::Text(text)) = (&self.arg(0)?.kind, &self.arg(1)?.kind)
-                else {
-                    return None;
-                };
-                PlannedDrawing::Text(PlannedText {
-                    text: text.clone(),
-                    font: font.as_slice().into(),
-                    size: self.arg(2)?.length()?,
-                    align: match self.arg(3).map(Node::call) {
-                        None | Some("Left") => TextAlign::Left,
-                        Some("Center") => TextAlign::Center,
-                        Some("Right") => TextAlign::Right,
-                        Some(_) => return None,
-                    },
-                })
-            }
-            "drawing" => inner()?,
-            "centered" if !self.extra(1) => PlannedDrawing::Centered(Box::new(inner()?)),
-            "moved" if !self.extra(2) => {
-                let by = self.arg(1)?.coords::<2>()?;
-                let drawing = inner()?;
-                if by.iter().all(is_zero) {
-                    drawing
-                } else {
-                    PlannedDrawing::Moved {
-                        drawing: Box::new(drawing),
-                        by,
-                    }
-                }
-            }
-            "join" | "cut" | "common" if !self.extra(2) => {
-                let mut first = self;
-                let mut others = vec![];
-                while first.call() == self.call() && !first.extra(2) {
-                    others.push(first.arg(1)?.planned_drawing(next)?);
-                    first = first.arg(0)?;
-                    if others.len() > expand::MAX_ITEMS {
-                        return None;
-                    }
-                }
-                others.push(first.planned_drawing(next)?);
-                others.reverse();
-                PlannedDrawing::Combined {
-                    op: match self.call() {
-                        "join" => Boolean::Join,
-                        "cut" => Boolean::Cut,
-                        _ => Boolean::Common,
-                    },
-                    drawings: others,
-                }
-            }
-            _ => PlannedDrawing::Sketch(Box::new(self.profile_sketch()?)),
-        })
     }
 }
 

@@ -270,13 +270,15 @@ impl Facts {
         for size in [&tooth.backlash, &tooth.clearance, &tooth.tip_cut] {
             self.note(size.clone(), Range::NOT_BELOW_ZERO);
         }
-        let (counts, rim) = match &gear.kind {
+        let (counts, length) = match &gear.kind {
             PlannedGearKind::External { teeth, .. } => (vec![teeth], None),
             PlannedGearKind::Internal { teeth, rim, .. } => (vec![teeth], Some(rim)),
             PlannedGearKind::Planetary { train, member } => (
                 vec![&train.sun_teeth, &train.planet_teeth],
                 match member {
-                    PlannedTrainMember::Sun | PlannedTrainMember::Planet => None,
+                    PlannedTrainMember::Sun { bore } | PlannedTrainMember::Planet { bore } => {
+                        bore.as_ref()
+                    }
                     PlannedTrainMember::Ring { rim } => Some(rim),
                 },
             ),
@@ -284,8 +286,8 @@ impl Facts {
         for teeth in counts {
             self.note(teeth.clone(), Range::at_least(LEAST_TEETH));
         }
-        if let Some(rim) = rim {
-            self.above(rim);
+        if let Some(length) = length {
+            self.above(length);
         }
     }
 }

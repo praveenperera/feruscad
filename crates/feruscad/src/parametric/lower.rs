@@ -4,7 +4,7 @@ use std::sync::Arc;
 use feruscad_files::parametric::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand, PlannedAdvancedOp,
     PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedPlane,
-    PlannedTransform, StepOrigin, Support, Work,
+    PlannedTransform, StepOrigin, Support, Work, terms,
 };
 use feruscad_kernel::{Direction, FaceName, FacePart, Placement, Plane, PlaneName, V3, v2};
 use feruscad_units::Length;
@@ -14,7 +14,7 @@ use super::expr::{Dim, DimPoint2, DimPoint3};
 use super::sketch::{Center, Dimensions, Profile, exact};
 use super::{
     EdgeOrigin, FaceOrigin, FaceWork, FinishRecipe, NameScope, ParametricError as Error,
-    SolidRecipe as Recipe,
+    RecordedSolid as Recipe,
 };
 use super::{rigid, shapes};
 use crate::machining::DimDrillHead;
@@ -47,8 +47,8 @@ pub(super) fn body(root: &Recipe, name: Key, sizes: &mut Dimensions) -> Result<L
     };
     let mut names = Names::default();
     plan.reserve(root)?;
-    let part = if wave::applies(root) {
-        plan.wave(root, name.clone(), &mut names)?
+    let part = if solid_recipe::applies(root) {
+        plan.part(root, name.clone(), &mut names)?
     } else {
         let body = plan.body(root, name.clone(), &mut names)?;
         feruscad_files::parametric::PlannedPart::from_body(name.clone(), body)
@@ -184,7 +184,8 @@ impl Plan<'_> {
                     }
                 }
                 Recipe::Pattern { pattern, .. } => pattern.check_limit()?,
-                Recipe::Wave { .. }
+                Recipe::Op { .. }
+                | Recipe::Edit { .. }
                 | Recipe::Blend { .. }
                 | Recipe::Hull(_)
                 | Recipe::Boolean { .. } => {
@@ -193,9 +194,6 @@ impl Plan<'_> {
                         return Err(Error::unsupported("too many Boolean tools or hull inputs"));
                     }
                     pending.extend(tools.iter().map(|t| (&**t, depth + 1)));
-                }
-                Recipe::Edit { base, edit } => {
-                    pending.extend(edit.other_solid(base).map(|own| (&**own, depth + 1)));
                 }
                 Recipe::Unsupported {
                     kind: OperationKind::Move,
@@ -664,12 +662,14 @@ impl Plan<'_> {
     }
 }
 
+const UNCLEAR_TURN: &str = "no turns around the world axes give this move closely enough";
+
 fn too_far() -> Error {
     Error::unsupported("a rebuild cannot move a solid by, or turn it around, a place beyond 1 km")
 }
 
 fn unclear_turn() -> Error {
-    Error::unsupported("no turns around the world axes give this move closely enough")
+    Error::unsupported(UNCLEAR_TURN)
 }
 
 fn shifted_by(by: &DimPoint3, label: &str, size: &Dim<Length>, sizes: &mut Dimensions) -> Formula {
@@ -901,7 +901,7 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
             | Recipe::CylinderBetween { .. }
             | Recipe::Mechanical(_)
             | Recipe::Shape(_)
-            | Recipe::Wave { .. }
+            | Recipe::Op { .. }
             | Recipe::Edit { .. }
             | Recipe::Hull(_)
             | Recipe::Blend { .. }
@@ -938,7 +938,9 @@ fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
 pub(crate) mod freeform_topo;
 #[path = "joinery.rs"]
 pub(crate) mod joinery;
+#[path = "recorded.rs"]
+pub(crate) mod recorded;
+#[path = "solid_recipe.rs"]
+pub(crate) mod solid_recipe;
 #[path = "surface_detail.rs"]
 pub(crate) mod surface_detail;
-#[path = "wave.rs"]
-pub(crate) mod wave;

@@ -1,82 +1,13 @@
 //! Continuous motion and play evaluated on the final assembly.
 use super::{
-    AssemblyCheck, Formula, Key, Limit, ModelError, Parameters, PlannedDirection, Rebuilt, Sized,
+    AssemblyCheck, Formula, Key, Limit, ModelError, PlannedDirection, PlannedTrainMesh, Rebuilt,
+    Sized,
 };
 use feruscad_kernel::{self as k, Axis, Motion, PartMove, v3};
 use feruscad_units::Dimension;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-
-/// An independently placed member of a planetary train.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TrainMember {
-    /// Central gear.
-    Sun,
-    /// One satellite.
-    Planet,
-    /// Internal gear.
-    Ring,
-}
-
-/// Straight planetary gear dimensions shared by the tooth solids and mesh check.
-#[derive(Clone, Debug, PartialEq)]
-#[expect(missing_docs, reason = "fields follow PlanetaryGearOptions")]
-pub struct PlannedMotionTrain {
-    pub sun: usize,
-    pub planet: usize,
-    pub planets: usize,
-    pub module: Formula,
-    pub thickness: Formula,
-    pub rim: Formula,
-    pub backlash: Formula,
-    pub sun_bore: Option<Formula>,
-    pub planet_bore: Option<Formula>,
-    pub inner_feet: bool,
-}
-
-impl PlannedMotionTrain {
-    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
-        let mut sizes = vec![
-            Sized::positive("module", &self.module),
-            Sized::positive("thickness", &self.thickness),
-            Sized::positive("rim", &self.rim),
-            Sized::length("backlash", &self.backlash),
-        ];
-        sizes.extend(
-            self.sun_bore
-                .iter()
-                .chain(&self.planet_bore)
-                .map(|b| Sized::positive("bore", b)),
-        );
-        sizes
-    }
-    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
-        let mut all = vec![
-            &mut self.module,
-            &mut self.thickness,
-            &mut self.rim,
-            &mut self.backlash,
-        ];
-        all.extend(&mut self.sun_bore);
-        all.extend(&mut self.planet_bore);
-        all
-    }
-    pub(super) fn make(&self, p: &Parameters) -> Result<k::PlanetaryGear, String> {
-        let mm = |f| p.as_kind(f, Dimension::LENGTH).map_err(text);
-        let spec = k::PlanetarySpec::new(mm(&self.module)?, self.sun, self.planet, self.planets);
-        let mut options = k::PlanetaryGearOptions::new(spec, mm(&self.thickness)?);
-        options.ring_wall = Some(k::RingWall::Rim(mm(&self.rim)?));
-        options.sun_bore = self.sun_bore.as_ref().map(mm).transpose()?;
-        options.planet_bore = self.planet_bore.as_ref().map(mm).transpose()?;
-        options.backlash = mm(&self.backlash)?;
-        if self.inner_feet {
-            options.gives_way = k::GivesWay::InnerFeet;
-        }
-        k::planetary_gear(options).map_err(text)
-    }
-}
 
 /// A drive moves by degrees or millimeters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,7 +78,7 @@ pub enum MotionCheck {
         limit: Formula,
     },
     GearGap {
-        train: PlannedMotionTrain,
+        mesh: Box<PlannedTrainMesh>,
         limit: Limit,
         size: Formula,
     },
@@ -273,13 +204,6 @@ impl MotionCheck {
             Self::StopsAt { moving, .. } if moving.is_empty() => {
                 return Err(bad("play needs a moving part"));
             }
-            Self::GearGap { train, .. }
-                if [train.sun, train.planet, train.planets]
-                    .iter()
-                    .any(|n| !(2..=128).contains(n)) =>
-            {
-                return Err(bad("invalid train counts"));
-            }
             Self::Assembly(own) => own.check(by)?,
             _ => (),
         }
@@ -328,8 +252,8 @@ impl MotionCheck {
                 all.extend(way.sizes());
                 all.push(way.drive().size(limit));
             }
-            Self::GearGap { train, size, .. } => {
-                all.extend(train.sizes());
+            Self::GearGap { mesh, size, .. } => {
+                all.extend(mesh.sizes());
                 all.push(Sized::length("limit", size));
             }
             Self::Assembly(own) => all.extend(own.sizes()),
@@ -370,8 +294,8 @@ impl MotionCheck {
                 all.extend(way.formulas_mut());
                 all.push(limit);
             }
-            Self::GearGap { train, size, .. } => {
-                all.extend(train.formulas_mut());
+            Self::GearGap { mesh, size, .. } => {
+                all.extend(mesh.formulas_mut());
                 all.push(size);
             }
             Self::Assembly(own) => all.extend(own.formulas_mut()),
@@ -506,8 +430,8 @@ impl Rebuilt {
                     Err(format!("no stop within {limit}"))
                 }
             }
-            MotionCheck::GearGap { train, limit, size } => {
-                self.within(train.make(p)?.gap.max(0.), *limit, size)
+            MotionCheck::GearGap { mesh, limit, size } => {
+                self.within(mesh.gap("the train", p).map_err(text)?, *limit, size)
             }
             MotionCheck::Assembly(own) => self.assembly_check(own),
         }

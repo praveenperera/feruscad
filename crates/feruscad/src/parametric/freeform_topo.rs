@@ -1,26 +1,23 @@
-//! What free-form steps, feature edits and repairs remember of their arguments, and the shared
-//! recipes that come from it.
-//!
-//! A step records its arguments in the same recipe types that the model has, with [`Recorded`]
-//! terms. So lowering only translates leaves and cannot lose an option.
+//! What free-form steps, feature edits and repairs remember of their arguments.
 use std::collections::HashMap;
-use std::convert::Infallible;
 
 use feruscad_files::parametric::freeform_topo::{
-    self as shared, Axis3, Base, Closing, Curve, Damaged, Distance, FeatureChange, FeaturePick,
-    FeatureQuery, FeatureRule, FixedTriangles, FoundShape, FrameBar, FreeformBody, FreeformEdit,
-    ImplicitGraph, ImplicitNode, LoftBorder, Measure, Motion, Nested, NodeId, Number, On,
-    OutlineStop, PathFrame, PathSize, PathStep, PathTwist, Planned, Point, Positive, ScaleStop,
-    Section, Seed, Spot, Surface, SurfacePath, Term, Terms, Translate, Turn, TurnStop, Way, Wiring,
+    self as shared, Axis3, Closing, Curve, FeatureChange, FeaturePick, FeatureQuery, FeatureRule,
+    FixedTriangles, FoundShape, FrameBar, ImplicitGraph, ImplicitNode, LoftBorder, NodeId,
+    OutlineStop, PathFrame, PathSize, PathStep, PathTwist, ScaleStop, Spot, Surface, SurfacePath,
+    SurfaceSide, TurnStop, Wiring,
 };
-use feruscad_files::parametric::{
-    PlannedPart, PlannedPlane, PlannedSection, PlannedSketch, SurfaceSide,
+use feruscad_files::parametric::solid_op::Shaping;
+use feruscad_files::parametric::terms::{
+    Distance, Inner, Motion, On, Outline as Laid, Point, Positive, Turn, Way,
 };
+use feruscad_files::parametric::{SolidEdit, SolidOp};
 use feruscad_kernel::{self as kernel, Affine, LineEnds, ORIGIN, SpaceCurve, SurfaceOptions};
 
+use super::recorded::*;
 use super::*;
 use crate::fault::InStep;
-use crate::field::{Resolution, Sampling};
+use crate::field::Sampling;
 use crate::parametric::{DrawingRecipe, LoopRecipe, PathRecipe, ScopeTag};
 use crate::wire::{Wire, WireRecipe};
 use crate::{
@@ -29,136 +26,7 @@ use crate::{
     ThinParts, WallSide,
 };
 
-/// The arguments of a step, or why the model cannot hold them
-pub(crate) type Record<T> = std::result::Result<T, &'static str>;
-
-/// The terms of a program that ran
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Recorded;
-
-impl Terms for Recorded {
-    type Size = Given;
-    type Plane = Shared<Plane>;
-    type Section = Shared<Drawn>;
-    type Outline = Shared<DrawingRecipe>;
-    type Way = crate::Direction;
-    type Motion = Travel;
-    type Stock = usize;
-    type Seed = Arc<kernel::Solid>;
-    type Sampling = Spacing;
-}
-
-/// A number that a program gave, in mm, degrees or without a unit
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Given {
-    /// One of many in a table, or the outcome of a function. It gets no parameter
-    Fixed(f64),
-    /// A size that gets a parameter. Clones are the same size, so they share it
-    Size(Arc<f64>),
-    /// A length with a formula
-    Dim(Dim<Length>),
-}
-
-/// Something that has parameters at its address, so that all of its users share them
-#[derive(Debug)]
-pub(crate) struct Shared<T>(Arc<T>);
-
-impl<T> Clone for Shared<T> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<T> PartialEq for Shared<T> {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl<T> Shared<T> {
-    fn new(own: T) -> Self {
-        Self(Arc::new(own))
-    }
-}
-
-/// A drawing where it lies in space
-#[derive(Debug)]
-pub(crate) struct Drawn {
-    drawing: DrawingRecipe,
-    plane: Plane,
-}
-
-/// A rigid motion
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Travel {
-    Shift([Given; 3]),
-    Placed(PlannedTransform),
-}
-
-/// The cells of a grid
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Spacing {
-    cells: Cells,
-    padding: Option<Given>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Cells {
-    Size(Given),
-    Across(Given),
-}
-
-type Body = FreeformBody<Recorded>;
 type Rule = FeatureRule<Recorded>;
-
-fn given(x: f64) -> Given {
-    Given::Size(Arc::new(x))
-}
-
-fn long(length: Length) -> Positive<Recorded> {
-    Positive(given(length.in_mm()))
-}
-
-fn far(length: Length) -> Distance<Recorded> {
-    Distance(given(length.in_mm()))
-}
-
-fn turn(angle: Angle) -> Turn<Recorded> {
-    Turn(given(angle.in_degrees()))
-}
-
-fn number(x: f64) -> Number<Recorded> {
-    Number(given(x))
-}
-
-fn fixed(x: f64) -> Number<Recorded> {
-    Number(Given::Fixed(x))
-}
-
-fn point(at: Point3) -> Point<Recorded> {
-    let V3 { x, y, z } = at.into();
-    Point([x, y, z].map(given))
-}
-
-fn points(all: &[Point3]) -> Vec<Point<Recorded>> {
-    all.iter().copied().map(point).collect()
-}
-
-fn fixed_point(V3 { x, y, z }: V3) -> Point<Recorded> {
-    Point([x, y, z].map(Given::Fixed))
-}
-
-fn driven(size: &Dim<Length>) -> Given {
-    if size.is_literal() {
-        given(size.value().in_mm())
-    } else {
-        Given::Dim(size.clone())
-    }
-}
-
-fn driven_point(at: &DimPoint3) -> Point<Recorded> {
-    Point([&at.x, &at.y, &at.z].map(driven))
-}
 
 /// Corners in a row, of which the last one stays the first one for every size if it is that now
 fn chain(mut corners: Vec<Point<Recorded>>, is_closed: bool) -> Vec<Point<Recorded>> {
@@ -170,106 +38,11 @@ fn chain(mut corners: Vec<Point<Recorded>>, is_closed: bool) -> Vec<Point<Record
     corners
 }
 
-pub(crate) fn sampling(own: Sampling) -> shared::Cells<Recorded> {
-    let count = |n: usize| given(n as f64);
-    shared::Cells(Spacing {
-        cells: match own.1 {
-            Resolution::Cell(size) => Cells::Size(given(size.in_mm())),
-            Resolution::Across(cells) => Cells::Across(count(cells)),
-        },
-        padding: own.2.map(count),
-    })
-}
-
-/// The scopes behind the formulas of a recipe
-struct Tags(ScopeTag);
-
-impl Tags {
-    fn of<T: Term<Recorded, Recorded> + Clone>(own: &T) -> ScopeTag {
-        let mut tags = Self(ScopeTag::Literal);
-        let Ok(_) = own.clone().translate("", &mut tags);
-        tags.0
-    }
-
-    fn seen<T>(&mut self, own: T, tag: ScopeTag) -> std::result::Result<T, Infallible> {
-        self.0 = self.0.with(tag);
-        Ok(own)
-    }
-}
-
-impl Translate<Recorded, Recorded> for Tags {
-    type Error = Infallible;
-    fn size(
-        &mut self,
-        _: Measure,
-        _: &'static str,
-        size: Given,
-    ) -> std::result::Result<Given, Infallible> {
-        let tag = match &size {
-            Given::Dim(own) => own.tag(),
-            Given::Fixed(_) | Given::Size(_) => ScopeTag::Literal,
-        };
-        self.seen(size, tag)
-    }
-    fn plane(&mut self, own: Shared<Plane>) -> std::result::Result<Shared<Plane>, Infallible> {
-        Ok(own)
-    }
-    fn section(&mut self, own: Shared<Drawn>) -> std::result::Result<Shared<Drawn>, Infallible> {
-        let tag = own.0.drawing.tag();
-        self.seen(own, tag)
-    }
-    fn outline(
-        &mut self,
-        own: Shared<DrawingRecipe>,
-    ) -> std::result::Result<Shared<DrawingRecipe>, Infallible> {
-        let tag = own.0.tag();
-        self.seen(own, tag)
-    }
-    fn way(&mut self, own: crate::Direction) -> std::result::Result<crate::Direction, Infallible> {
-        Ok(own)
-    }
-    fn motion(&mut self, own: Travel) -> std::result::Result<Travel, Infallible> {
-        Ok(own)
-    }
-    fn stock(&mut self, own: usize) -> std::result::Result<usize, Infallible> {
-        Ok(own)
-    }
-    fn seed(
-        &mut self,
-        own: Arc<kernel::Solid>,
-    ) -> std::result::Result<Arc<kernel::Solid>, Infallible> {
-        Ok(own)
-    }
-    fn sampling(&mut self, own: Spacing) -> std::result::Result<Spacing, Infallible> {
-        Ok(own)
-    }
-}
-
-/// A recorded step with the scope that its formulas need
-#[derive(Debug)]
-pub(crate) struct Freeform<T> {
-    recipe: Record<T>,
-    tag: ScopeTag,
-}
-
-impl<T: Term<Recorded, Recorded> + Clone> Freeform<T> {
-    fn new(recipe: Record<T>) -> Self {
-        let tag = recipe.as_ref().map_or(ScopeTag::Literal, Tags::of);
-        Self { recipe, tag }
-    }
-}
-
-impl<T> Freeform<T> {
-    pub(crate) fn tag(&self) -> ScopeTag {
-        self.tag
-    }
-}
-
 impl Solid {
-    fn recorded(self, step: &str, recipe: Record<Body>, tools: &[&Self]) -> crate::Result<Self> {
-        let recipe = Freeform::new(recipe);
-        recipe.tag.unmixed().step(step)?;
-        Ok(self.wave(crate::parametric::Wave::Freeform(Box::new(recipe)), tools))
+    fn recorded(self, step: &str, op: Record<RecordedOp>, tools: &[&Self]) -> crate::Result<Self> {
+        let op = Recording::new(op);
+        op.tag().unmixed().step(step)?;
+        Ok(self.of_op(op, tools))
     }
 
     pub(crate) fn of_surface(
@@ -279,7 +52,7 @@ impl Solid {
     ) -> crate::Result<Self> {
         let recipe = surface
             .clone()
-            .map(|surface| Body::Surface { surface, closing });
+            .map(|surface| SolidOp::Surface { surface, closing });
         self.recorded("free surface", recipe, &[])
     }
 
@@ -288,7 +61,7 @@ impl Solid {
         shape: &Arc<ImplicitRecipe>,
         cells: Sampling,
     ) -> crate::Result<Self> {
-        let recipe = Body::Implicit {
+        let recipe = SolidOp::Implicit {
             shape: shape.graph(),
             sampling: sampling(cells),
         };
@@ -302,14 +75,16 @@ impl Solid {
         height: Length,
         options: &crate::ExtrudeOptions,
     ) -> crate::Result<Self> {
-        let recipe = Body::ShapedExtrude {
-            section: section(drawing.clone(), plane),
-            height: long(height),
-            twist: turn(options.twist),
-            end_scale: number(options.end_scale),
-            eased: options.is_eased,
-            taper: turn(options.taper),
-            back: far(options.back),
+        let recipe = SolidOp::Extrude {
+            area: area(drawing.clone(), plane),
+            height: far(height),
+            shaping: Some(Shaping {
+                twist: turn(options.twist),
+                end_scale: number(options.end_scale),
+                eased: options.is_eased,
+                taper: turn(options.taper),
+                back: far(options.back),
+            }),
         };
         self.recorded("shaped extrude", Ok(recipe), &[])
     }
@@ -328,12 +103,12 @@ impl Solid {
             to: places[to].clone(),
             radius: long(bar.radius),
         });
-        let (trim, tools) = base(trim);
-        let recipe = Body::TrimFrame {
+        let (trim, tools) = input(trim);
+        let recipe = SolidOp::Frame {
             bars: bars.collect(),
             ball: how.ball.map(long),
             several: how.bodies == FrameBodies::Several,
-            trim,
+            trim: Some(trim),
         };
         self.recorded("wire frame", Ok(recipe), &tools)
     }
@@ -344,41 +119,32 @@ impl Solid {
         cells: Sampling,
         thin: ThinParts,
     ) -> crate::Result<Self> {
-        let recipe = Body::VoxelRepair {
-            input: Damaged::Triangles {
-                triangles: FixedTriangles::new(triangles),
-            },
+        let recipe = SolidOp::RepairedTriangles {
+            triangles: FixedTriangles::new(triangles),
             sampling: sampling(cells),
             leave_out_thin: thin == ThinParts::LeaveOut,
         };
         self.recorded("voxel repair", Ok(recipe), &[])
     }
 
-    fn edited_freely(self, before: &Self, edit: Record<FreeformEdit<Recorded>>) -> Self {
-        self.wave_edit(
-            before,
-            crate::parametric::Edit::Freeform(Box::new(Freeform::new(edit))),
-        )
-    }
-
     pub(crate) fn of_voxel_repair(self, before: &Self, cells: Sampling, thin: ThinParts) -> Self {
-        self.edited_freely(
+        self.of_edit(
             before,
-            Ok(FreeformEdit::VoxelRepair {
+            SolidEdit::VoxelRepair {
                 sampling: sampling(cells),
                 leave_out_thin: thin == ThinParts::LeaveOut,
-            }),
+            },
         )
     }
 
     fn of_feature(self, before: &Self, found: &FoundBy, change: FeatureChange<Recorded>) -> Self {
-        self.edited_freely(
+        self.of_edit(
             before,
-            Ok(FreeformEdit::Feature {
+            SolidEdit::Feature {
                 query: found.query.clone(),
                 pick: found.pick.clone(),
                 change,
-            }),
+            },
         )
     }
 
@@ -408,13 +174,8 @@ impl Solid {
     }
 }
 
-fn section(drawing: DrawingRecipe, plane: crate::Plane) -> Section<Recorded> {
-    let plane = plane.0;
-    Section(Shared::new(Drawn { drawing, plane }))
-}
-
-fn alone(outer: &LoopRecipe) -> shared::Outline<Recorded> {
-    shared::Outline(Shared::new(DrawingRecipe {
+fn alone(outer: &LoopRecipe) -> Laid<Recorded> {
+    outline(&Arc::new(DrawingRecipe {
         outer: outer.clone(),
         holes: Vec::new(),
     }))
@@ -427,30 +188,25 @@ pub(super) fn is_import(mut recipe: &Recipe) -> bool {
     matches!(recipe, Recipe::Imported(_))
 }
 
-/// An input of a step, with the solids whose recipes it refers to
 /// Why a step cannot go on from this one
 pub(super) fn no_stock(recipe: &Recipe, otherwise: &str) -> Error {
-    use crate::parametric::{Edit, Wave};
-    let is_freeform = match recipe {
-        Recipe::Wave { source, .. } => matches!(**source, Wave::Freeform(_)),
-        Recipe::Edit { edit, .. } => matches!(**edit, Edit::Freeform(_)),
-        _ => return Error::unsupported(otherwise),
-    };
-    Error::unsupported(if is_freeform {
-        "only edits of its faces and features can follow a free-form solid, a repair or a feature \
-         edit"
-    } else {
-        "a hull, a blend and a pattern take solids of plain features, without a simplify, a split, \
-         a lattice or a surface detail in them"
+    Error::unsupported(match recipe {
+        Recipe::Op { .. } | Recipe::Edit { .. } => {
+            "only edits of its faces and features can follow a free-form solid, a repair or another \
+             operation of the kernel. A hull, a blend and a pattern take solids of plain features, \
+             without a simplify, a split, a lattice or a surface detail in them"
+        }
+        _ => otherwise,
     })
 }
 
-fn base(solid: &Solid) -> (Base<Recorded>, Vec<&Solid>) {
+/// An input of a step, with the solids whose recipes it refers to
+fn input(solid: &Solid) -> (Inner<Recorded>, Vec<&Solid>) {
     if is_import(solid.recipe()) {
-        let solid = Seed(Arc::clone(&solid.0));
-        return (Base::Imported { solid }, Vec::new());
+        let solid = Arc::clone(&solid.0);
+        return (Inner(Within::Imported(solid)), Vec::new());
     }
-    (Base::Solid { solid: Nested(0) }, vec![solid])
+    (tool(0), vec![solid])
 }
 
 /// The recipe of a wire that is one curve
@@ -459,7 +215,7 @@ pub(crate) fn curve(own: Curve<Recorded>) -> WireRecipe {
 }
 
 pub(crate) fn curves_tag(own: &Wiring<Recorded>) -> ScopeTag {
-    Tags::of(own)
+    tag_of(own)
 }
 
 pub(crate) fn through(all: &[Point3]) -> WireRecipe {
@@ -526,7 +282,7 @@ pub(crate) fn laid(outline: &LoopRecipe, plane: crate::Plane) -> WireRecipe {
         holes: Vec::new(),
     };
     curve(Curve::Loop {
-        section: section(drawing, plane),
+        area: area(drawing, plane),
     })
 }
 
@@ -552,7 +308,7 @@ pub(crate) fn drawn(path: &PathRecipe, plane: crate::Plane) -> WireRecipe {
         last.to = start.clone();
     }
     curve(Curve::Drawn {
-        plane: On(Shared::new(plane.0)),
+        plane: on(plane),
         start,
         steps,
     })
@@ -829,8 +585,7 @@ pub(crate) fn wall(thickness: Length, side: WallSide) -> Closing<Recorded> {
 }
 
 pub(crate) fn down_to(floor: crate::Plane) -> Closing<Recorded> {
-    let floor = On(Shared::new(floor.0));
-    Closing::DownTo { floor }
+    Closing::DownTo { floor: on(floor) }
 }
 
 /// A node of an implicit shape. Its [`NodeId`]s count its own inputs
@@ -907,7 +662,7 @@ pub(crate) mod shape {
     }
 
     pub(crate) fn plane(own: crate::Plane) -> On<Recorded> {
-        On(Shared::new(own.0))
+        on(own)
     }
 
     pub(crate) fn sweep(
@@ -1066,122 +821,8 @@ impl Rules {
     }
 }
 
-struct Lowering<'p, 's> {
-    plan: &'p mut Plan<'s>,
-    tools: &'p [Arc<Recipe>],
-    name: &'p Key,
-}
-
-impl Lowering<'_, '_> {
-    fn sketch(&mut self, drawing: &DrawingRecipe) -> Result<PlannedSketch> {
-        let (shift, drawing) = drawing.anchored()?;
-        if shift != Point2::ORIGIN.into() {
-            return Err(Error::unsupported(
-                "a formula moves the solved sketch of this outline",
-            ));
-        }
-        drawing.sketch(self.plan.sizes)
-    }
-
-    fn face(&mut self, plane: &Plane) -> PlannedPlane {
-        let origin = [Formula::mm(0.), Formula::mm(0.)];
-        shapes::section_plane(plane, None, origin, self.plan.sizes)
-    }
-}
-
-impl Translate<Recorded, Planned> for Lowering<'_, '_> {
-    type Error = Error;
-
-    fn size(&mut self, measure: Measure, label: &'static str, size: Given) -> Result<Formula> {
-        let sizes = &mut *self.plan.sizes;
-        Ok(match (size, measure) {
-            (Given::Dim(own), _) => exact(&own),
-            (Given::Fixed(x), Measure::Positive | Measure::Length) => Formula::mm(x),
-            (Given::Fixed(x), Measure::Angle) => Formula::degrees(x),
-            (Given::Fixed(x), Measure::Number) => Formula::number(x),
-            (Given::Size(x), Measure::Positive | Measure::Length) => {
-                sizes.size(&*x, label, &Dim::fixed(Length::mm(*x)))
-            }
-            (Given::Size(x), Measure::Angle) => {
-                sizes.size(&*x, label, &Dim::fixed(Angle::degrees(*x)))
-            }
-            (Given::Size(x), Measure::Number) => sizes.size(&*x, label, &Dim::fixed(*x)),
-        })
-    }
-
-    fn plane(&mut self, plane: Shared<Plane>) -> Result<PlannedPlane> {
-        Ok(self.face(&plane.0))
-    }
-
-    fn section(&mut self, section: Shared<Drawn>) -> Result<PlannedSection> {
-        Ok(PlannedSection {
-            on: self.face(&section.0.plane),
-            sketch: self.sketch(&section.0.drawing)?,
-        })
-    }
-
-    fn outline(&mut self, outline: Shared<DrawingRecipe>) -> Result<PlannedSketch> {
-        self.sketch(&outline.0)
-    }
-
-    fn way(&mut self, way: crate::Direction) -> Result<PlannedDirection> {
-        Ok(direction(way))
-    }
-
-    fn motion(&mut self, by: Travel) -> Result<PlannedTransform> {
-        let [x, y, z] = match by {
-            Travel::Placed(own) => return Ok(own),
-            Travel::Shift(by) => by,
-        };
-        let mut size = |own| self.size(Measure::Length, "by", own);
-        Ok(PlannedTransform::Translate([size(x)?, size(y)?, size(z)?]))
-    }
-
-    fn stock(&mut self, tool: usize) -> Result<Operand> {
-        self.plan.operand(&self.tools[tool], self.name)
-    }
-
-    fn seed(&mut self, seed: Arc<kernel::Solid>) -> Result<Arc<kernel::Solid>> {
-        Ok(seed)
-    }
-
-    fn sampling(&mut self, own: Spacing) -> Result<<Planned as Terms>::Sampling> {
-        let padding = own
-            .padding
-            .map(|count| self.size(Measure::Number, "padding", count))
-            .transpose()?;
-        Ok(match own.cells {
-            Cells::Size(size) => {
-                let size = self.size(Measure::Positive, "cell", size)?;
-                PlannedPart::sampling_cell(size, padding)
-            }
-            Cells::Across(count) => {
-                let count = self.size(Measure::Number, "cells", count)?;
-                PlannedPart::sampling_across(count, padding)
-            }
-        })
-    }
-}
-
-impl Plan<'_> {
-    pub(super) fn freeform<T: Term<Recorded, Planned> + Clone>(
-        &mut self,
-        own: &Freeform<T>,
-        tools: &[Arc<Recipe>],
-        name: &Key,
-    ) -> Result<Box<T::Out>> {
-        let recipe = own.recipe.clone().map_err(Error::unsupported)?;
-        let mut lowering = Lowering {
-            plan: self,
-            tools,
-            name,
-        };
-        recipe.translate("", &mut lowering).map(Box::new)
-    }
-}
-
 /// The imported solid that a recipe starts from, with the names that it got since
-pub(super) fn seed(recipe: &Recipe) -> Result<Option<FreeformBody<Planned>>> {
+pub(super) fn seed(recipe: &Recipe) -> Result<Option<Arc<kernel::Solid>>> {
     if !is_import(recipe) {
         return Ok(None);
     }
@@ -1210,8 +851,5 @@ pub(super) fn seed(recipe: &Recipe) -> Result<Option<FreeformBody<Planned>>> {
         let named = solid.named(name);
         solid = Arc::new(named.map_err(|e| Error::unsupported(e.to_string()))?);
     }
-    let solid = Seed(solid);
-    Ok(Some(FreeformBody::Stock {
-        base: Base::Imported { solid },
-    }))
+    Ok(Some(solid))
 }

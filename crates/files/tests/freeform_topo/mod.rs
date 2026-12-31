@@ -1,9 +1,12 @@
 use feruscad_files::parametric::freeform_topo::{
-    Axis3, Base, Cells, Closing, Curve, Damaged, Distance, FeatureChange, FeaturePick,
-    FeatureQuery, FeatureRule, FixedTriangles, FoundShape, FrameBar, FreeformBody, FreeformEdit,
-    Graded, ImplicitGraph, ImplicitNode, LatticeKind, LoftBorder, Motion, Nested, NodeId, Number,
-    On, Outline, OutlineStop, PathFrame, PathSize, PathTwist, Planned, Point, Positive, Ramp,
-    ScaleStop, Section, Seed, Surface, SurfacePath, Turn, TurnStop, Way, Wiring,
+    Axis3, Closing, Curve, FeatureChange, FeaturePick, FeatureQuery, FeatureRule, FixedTriangles,
+    FoundShape, FrameBar, Graded, ImplicitGraph, ImplicitNode, LatticeKind, LoftBorder, NodeId,
+    OutlineStop, PathFrame, PathSize, PathTwist, Ramp, ScaleStop, Surface, SurfacePath,
+    SurfaceSide, TurnStop, Wiring,
+};
+use feruscad_files::parametric::solid_op::Shaping;
+use feruscad_files::parametric::terms::{
+    Area, Cells, Distance, Motion, Number, On, Outline, Planned, Point, Positive, Seed, Turn, Way,
 };
 use feruscad_files::parametric::*;
 use feruscad_kernel::{
@@ -13,8 +16,6 @@ use feruscad_kernel::{
 use std::sync::Arc;
 
 const T: Tolerance = Tolerance::STANDARD;
-type Body = FreeformBody<Planned>;
-type Edit = FreeformEdit<Planned>;
 
 pub fn key(name: &str) -> Key {
     name.parse().unwrap()
@@ -46,8 +47,11 @@ fn at_height(x: f64, y: f64, z: Formula) -> Point<Planned> {
 fn way(axis: CardinalAxis) -> Way<Planned> {
     Way(PlannedDirection::Cardinal(axis))
 }
+pub fn sampling(size: Formula, padding: Option<Formula>) -> PlannedSampling {
+    PlannedSampling::Cell { size, padding }
+}
 fn cells(size: f64) -> Cells<Planned> {
-    Cells(PlannedPart::sampling_cell(mm(size), None))
+    Cells(sampling(mm(size), None))
 }
 fn sketch(x: f64, outline: impl Fn(Key) -> PlannedLoop) -> PlannedSketch {
     let center = key("center");
@@ -83,10 +87,8 @@ pub fn circle(radius: Formula) -> PlannedSketch {
 fn ring(radius: Formula, z: f64) -> Wiring<Planned> {
     let on = PlannedPlane::xy_offset(mm(z));
     let sketch = circle(radius);
-    let section = Section(PlannedSection { on, sketch });
-    Wiring {
-        pieces: vec![Curve::Loop { section }],
-    }
+    let area = Area(PlannedSection { on, sketch }.into());
+    vec![Curve::Loop { area }].into()
 }
 fn lines(points: Vec<Point<Planned>>) -> Wiring<Planned> {
     Wiring {
@@ -143,11 +145,6 @@ fn plate(thickness: Formula) -> Operand {
             .into(),
     }))
 }
-fn stock(operand: Operand) -> Base<Planned> {
-    Base::Solid {
-        solid: Nested(operand),
-    }
-}
 fn holes(more: Vec<FeatureRule<Planned>>) -> FeatureQuery<Planned> {
     let mut rules = vec![FeatureRule::Is {
         shape: FoundShape::Hole,
@@ -155,8 +152,8 @@ fn holes(more: Vec<FeatureRule<Planned>>) -> FeatureQuery<Planned> {
     rules.extend(more);
     FeatureQuery { rules }
 }
-fn implicit(nodes: Vec<ImplicitNode<Planned>>, cell: f64) -> Body {
-    FreeformBody::Implicit {
+fn implicit(nodes: Vec<ImplicitNode<Planned>>, cell: f64) -> PlannedSolid {
+    SolidOp::Implicit {
         shape: ImplicitGraph::new(nodes).unwrap(),
         sampling: cells(cell),
     }
@@ -181,8 +178,8 @@ pub struct Case {
     pub name: &'static str,
     pub values: [f64; 2],
     pub driver: fn(f64) -> Formula,
-    pub first: Body,
-    pub edit: Option<Edit>,
+    pub first: PlannedSolid,
+    pub edit: Option<PlannedSolidEdit>,
 }
 
 pub fn cases() -> Vec<Case> {
@@ -200,17 +197,22 @@ pub fn cases() -> Vec<Case> {
                   taper: Turn<Planned>,
                   end: Number<Planned>,
                   back: Distance<Planned>| {
-        FreeformBody::ShapedExtrude {
-            section: Section(PlannedSection {
-                on: PlannedPlane::xy(),
-                sketch: rectangle(mm(12.), 8.),
+        SolidOp::Extrude {
+            area: Area(
+                PlannedSection {
+                    on: PlannedPlane::xy(),
+                    sketch: rectangle(mm(12.), 8.),
+                }
+                .into(),
+            ),
+            height: far(20.),
+            shaping: Some(Shaping {
+                twist,
+                end_scale: end,
+                eased: true,
+                taper,
+                back,
             }),
-            height: long(20.),
-            twist,
-            end_scale: end,
-            eased: true,
-            taper,
-            back,
         }
     };
     let degrees = Formula::degrees;
@@ -252,7 +254,7 @@ pub fn cases() -> Vec<Case> {
         "sheet",
         [8., 11.],
         mm,
-        FreeformBody::Surface {
+        SolidOp::Surface {
             surface: Surface::Through {
                 rows: rows(of("sheet")),
                 closed_rows: false,
@@ -269,7 +271,7 @@ pub fn cases() -> Vec<Case> {
         "floor",
         [-2., 1.],
         mm,
-        FreeformBody::Surface {
+        SolidOp::Surface {
             surface: Surface::Near {
                 rows: rows(mm(8.)),
                 within: long(0.2),
@@ -286,7 +288,7 @@ pub fn cases() -> Vec<Case> {
         "weight",
         [1., 4.],
         ratio,
-        FreeformBody::Surface {
+        SolidOp::Surface {
             surface: Surface::Controls {
                 rows: rows(mm(12.)),
                 degree_along: 2,
@@ -321,7 +323,7 @@ pub fn cases() -> Vec<Case> {
         "waist",
         [8., 7.5],
         mm,
-        FreeformBody::Surface {
+        SolidOp::Surface {
             surface: Surface::Loft {
                 outlines: vec![ring(mm(10.), 0.), ring(of("waist"), 12.), ring(mm(5.), 25.)],
                 start: LoftBorder::Leaning { angle: turn(6.) },
@@ -340,9 +342,9 @@ pub fn cases() -> Vec<Case> {
         "spin",
         [40., 90.],
         degrees,
-        FreeformBody::Surface {
+        SolidOp::Surface {
             surface: Surface::Sweep {
-                outline: Outline(rectangle(mm(8.), 5.)),
+                outline: Outline(rectangle(mm(8.), 5.).into()),
                 along: along(
                     post(),
                     PathTwist::Total {
@@ -359,16 +361,16 @@ pub fn cases() -> Vec<Case> {
         "swell",
         [1.2, 1.6],
         ratio,
-        FreeformBody::Surface {
+        SolidOp::Surface {
             surface: Surface::SweepBetween {
                 stops: vec![
                     OutlineStop {
                         share: number(0.),
-                        outline: Outline(circle(mm(4.))),
+                        outline: Outline(circle(mm(4.)).into()),
                     },
                     OutlineStop {
                         share: number(1.),
-                        outline: Outline(circle(mm(5.))),
+                        outline: Outline(circle(mm(5.)).into()),
                     },
                 ],
                 along: along(
@@ -408,7 +410,7 @@ pub fn cases() -> Vec<Case> {
         "dome",
         [3., 5.],
         mm,
-        FreeformBody::Surface {
+        SolidOp::Surface {
             surface: Surface::Patch {
                 outline: ring(mm(12.), 4.),
                 points: vec![at_height(0., 0., mm(4.) + of("dome"))],
@@ -537,7 +539,7 @@ pub fn cases() -> Vec<Case> {
         None,
     );
     let ball_stock = || {
-        stock(Operand::Shape(PlannedShape::Sphere {
+        PlannedSolid::stock(Operand::Shape(PlannedShape::Sphere {
             center: [0.; 3].map(mm),
             radius: mm(12.),
         }))
@@ -551,7 +553,7 @@ pub fn cases() -> Vec<Case> {
         "bar",
         [1.5, 2.],
         mm,
-        FreeformBody::TrimFrame {
+        SolidOp::Frame {
             bars: vec![
                 bar(point(-20., 0., 0.), point(0., 0., 0.), of("bar")),
                 bar(point(0., 0., 0.), point(20., 5., 0.), mm(1.5)),
@@ -559,7 +561,7 @@ pub fn cases() -> Vec<Case> {
             ],
             ball: Some(long(3.)),
             several: false,
-            trim: ball_stock(),
+            trim: Some(ball_stock().into()),
         },
         None,
     );
@@ -567,36 +569,26 @@ pub fn cases() -> Vec<Case> {
         "grain",
         [0.8, 1.1],
         mm,
-        FreeformBody::VoxelRepair {
-            input: Damaged::Solid {
-                base: stock(plate(mm(6.))),
-            },
-            sampling: Cells(PlannedPart::sampling_cell(
-                of("grain"),
-                Some(Formula::number(2.)),
-            )),
+        PlannedSolid::stock(plate(mm(6.))).edited(SolidEdit::VoxelRepair {
+            sampling: Cells(sampling(of("grain"), Some(Formula::number(2.)))),
             leave_out_thin: false,
-        },
+        }),
         None,
     );
     add(
         "scan",
         [0.8, 1.1],
         mm,
-        FreeformBody::VoxelRepair {
-            input: Damaged::Triangles {
-                triangles: FixedTriangles::new(damaged()),
-            },
-            sampling: Cells(PlannedPart::sampling_cell(of("scan"), None)),
+        SolidOp::RepairedTriangles {
+            triangles: FixedTriangles::new(damaged()),
+            sampling: Cells(sampling(of("scan"), None)),
             leave_out_thin: true,
         },
         None,
     );
-    let plated = |thickness| FreeformBody::Stock {
-        base: stock(plate(thickness)),
-    };
+    let plated = |thickness| PlannedSolid::stock(plate(thickness));
     let feature = |query, pick, change| {
-        Some(FreeformEdit::Feature {
+        Some(SolidEdit::Feature {
             query,
             pick,
             change,
@@ -694,8 +686,8 @@ pub fn cases() -> Vec<Case> {
         [0.8, 1.1],
         mm,
         plated(mm(6.)),
-        Some(FreeformEdit::VoxelRepair {
-            sampling: Cells(PlannedPart::sampling_cell(of("remake"), None)),
+        Some(SolidEdit::VoxelRepair {
+            sampling: Cells(sampling(of("remake"), None)),
             leave_out_thin: false,
         }),
     );
@@ -703,10 +695,8 @@ pub fn cases() -> Vec<Case> {
         "import",
         [2., 3.],
         mm,
-        FreeformBody::Stock {
-            base: Base::Imported {
-                solid: Seed(Arc::new(kernel_plate(6.))),
-            },
+        SolidOp::Imported {
+            solid: Seed(Arc::new(kernel_plate(6.))),
         },
         feature(
             holes(vec![]),
@@ -720,7 +710,7 @@ pub fn cases() -> Vec<Case> {
 }
 
 /// A block whose one upright edge is round. A name makes its width a parameter
-fn rounded(width: &str) -> Body {
+fn rounded(width: &str) -> PlannedSolid {
     let width = if width.is_empty() { mm(20.) } else { of(width) };
     let side = |n| FaceName::feature("slab").side(n, 4);
     let edge = Work::Round {
@@ -744,9 +734,7 @@ fn rounded(width: &str) -> Body {
             origin: StepOrigin::Authored,
         }],
     };
-    FreeformBody::Stock {
-        base: stock(Operand::Construction(Box::new(body))),
-    }
+    PlannedSolid::stock(Operand::Construction(Box::new(body)))
 }
 
 pub fn model() -> ParametricModel {
@@ -754,16 +742,8 @@ pub fn model() -> ParametricModel {
     let drivers = cases.iter().map(|c| (key(c.name), (c.driver)(c.values[0])));
     let parameters = Parameters::new(drivers.collect()).unwrap();
     let part = |case: Case| {
-        let edits = case
-            .edit
-            .into_iter()
-            .map(|edit| (key("edit"), PlannedPart::freeform_step(Box::new(edit))));
-        PlannedPart::wave2e(
-            key(case.name),
-            key("stock"),
-            PlannedPart::freeform(Box::new(case.first)),
-            edits.collect(),
-        )
+        let edits = case.edit.into_iter().map(|edit| (key("edit"), edit));
+        PlannedPart::from_steps(key(case.name), key("stock"), case.first, edits.collect())
     };
     let parts = cases.into_iter().map(part).collect();
     ParametricModel::new(

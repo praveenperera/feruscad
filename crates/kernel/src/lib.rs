@@ -243,8 +243,9 @@ pub use skin::{FaceOutline, Skin, SkinError, SkinErrorKind};
 pub use slide::{Slide, SlideError};
 pub use solid::{ClosedSurface, Solid};
 pub use spring::{
-    CompressionSpec, ExtensionSpec, Spring, SpringEnds, SpringHook, SpringRise, SpringShape,
-    SpringWire, TorsionSpec, compression_spring, extension_spring, torsion_spring,
+    CompressionSpec, ExtensionSpec, SPRING_FLAT, SPRING_FUSE, SPRING_RAMP, Spring, SpringEnds,
+    SpringHook, SpringRise, SpringShape, SpringWire, TorsionSpec, compression_spring,
+    extension_spring, torsion_spring,
 };
 pub use stretch::{StretchError, StretchErrorKind};
 pub use surface::Surface;
