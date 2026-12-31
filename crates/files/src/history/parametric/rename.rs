@@ -47,8 +47,12 @@ impl Renaming<'_> {
     }
 
     fn face(self, own: &mut FaceName) {
-        if own.feature_name() == self.from.as_str() {
-            *own = face_of(self.to.as_str(), own.selection());
+        let Some(suffix) = own.feature_name().strip_prefix(self.from.as_str()) else {
+            return;
+        };
+        let index = suffix.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+        if suffix.is_empty() || index.is_some_and(|s| s.parse::<u32>().is_ok()) {
+            *own = face_of(&format!("{}{suffix}", self.to), own.selection());
         }
     }
 
@@ -73,27 +77,6 @@ impl Renaming<'_> {
             for face in op_faces(op) {
                 self.face(face);
             }
-        }
-    }
-
-    /// A step inside the operands of a recipe, which no later step of the recipe can name
-    fn step_of_operands(self, recipe: &mut Wave2EBody) {
-        for operand in operands(&mut recipe.first) {
-            if let Operand::Construction(tool) = operand {
-                self.step_of(tool);
-            }
-        }
-        if let Wave2EShape::JoineryBody { body } = &mut recipe.first {
-            let mut rename = |node: &mut Joinery| {
-                if let Joinery::Lap {
-                    wall: Wall::Named(face),
-                    ..
-                } = node
-                {
-                    self.face(face);
-                }
-            };
-            visit_joinery(body, &mut rename);
         }
     }
 
@@ -312,50 +295,37 @@ fn tool_of(work: &mut Work) -> Option<&mut Operand> {
     }
 }
 
-fn visit_joinery(own: &mut Joinery, f: &mut impl FnMut(&mut Joinery)) {
-    f(own);
-    match own {
-        Joinery::Stock(_) => {}
-        Joinery::Move { stock, .. } | Joinery::Pin { stock, .. } | Joinery::Lap { stock, .. } => {
-            visit_joinery(stock, f);
-        }
-        Joinery::Part { bodies, .. } => {
-            bodies.iter_mut().for_each(|(_, own)| visit_joinery(own, f));
-        }
-        Joinery::Boolean { base, tool, .. } => {
-            visit_joinery(base, f);
-            visit_joinery(tool, f);
-        }
-        Joinery::Joint { changes, .. } => {
-            for change in changes {
-                match change {
-                    Change::Join(own) | Change::Cut(own) => visit_joinery(own, f),
-                    Change::Latch { .. } => {}
-                }
-            }
-        }
-    }
+/// Each named lap wall can only refer to operands within its stock subtree.
+#[derive(Default)]
+struct Operands<'a> {
+    all: Vec<&'a mut Operand>,
+    walls: Vec<(std::ops::Range<usize>, &'a mut FaceName)>,
 }
 
-fn joinery_operands<'a>(own: &'a mut Joinery, all: &mut Vec<&'a mut Operand>) {
+fn joinery_operands<'a>(own: &'a mut Joinery, inputs: &mut Operands<'a>) {
     match own {
-        Joinery::Stock(stock) => all.push(stock),
-        Joinery::Move { stock, .. } | Joinery::Pin { stock, .. } | Joinery::Lap { stock, .. } => {
-            joinery_operands(stock, all);
+        Joinery::Stock(stock) => inputs.all.push(stock),
+        Joinery::Move { stock, .. } | Joinery::Pin { stock, .. } => joinery_operands(stock, inputs),
+        Joinery::Lap { stock, wall, .. } => {
+            let start = inputs.all.len();
+            joinery_operands(stock, inputs);
+            if let Wall::Named(face) = wall {
+                inputs.walls.push((start..inputs.all.len(), face));
+            }
         }
         Joinery::Part { bodies, .. } => {
             for (_, own) in bodies {
-                joinery_operands(own, all);
+                joinery_operands(own, inputs);
             }
         }
         Joinery::Boolean { base, tool, .. } => {
-            joinery_operands(base, all);
-            joinery_operands(tool, all);
+            joinery_operands(base, inputs);
+            joinery_operands(tool, inputs);
         }
         Joinery::Joint { changes, .. } => {
             for change in changes {
                 match change {
-                    Change::Join(own) | Change::Cut(own) => joinery_operands(own, all),
+                    Change::Join(own) | Change::Cut(own) => joinery_operands(own, inputs),
                     Change::Latch { .. } => {}
                 }
             }
@@ -389,12 +359,12 @@ fn surface_operands<'a>(own: &'a mut SurfaceSolid, all: &mut Vec<&'a mut Operand
     }
 }
 
-fn operands(shape: &mut Wave2EShape) -> Vec<&mut Operand> {
+fn operands(shape: &mut Wave2EShape) -> Operands<'_> {
     use Wave2EShape as S;
-    let mut all = Vec::new();
+    let mut inputs = Operands::default();
     match shape {
-        S::Surface { solid } => surface_operands(solid, &mut all),
-        S::JoineryBody { body } => joinery_operands(body, &mut all),
+        S::Surface { solid } => surface_operands(solid, &mut inputs.all),
+        S::JoineryBody { body } => joinery_operands(body, &mut inputs),
         S::VoxelJoin { left, right, .. }
         | S::VoxelCut {
             base: left,
@@ -402,11 +372,11 @@ fn operands(shape: &mut Wave2EShape) -> Vec<&mut Operand> {
             ..
         }
         | S::VoxelCommon { left, right, .. }
-        | S::Minkowski { left, right } => all.extend([left, right]),
+        | S::Minkowski { left, right } => inputs.all.extend([left, right]),
         S::Lattice { base: own, .. }
         | S::Infill { base: own, .. }
         | S::Stock { operand: own }
-        | S::ExtrudeTo { target: own, .. } => all.push(own),
+        | S::ExtrudeTo { target: own, .. } => inputs.all.push(own),
         S::Polyhedron { .. }
         | S::PointHull { .. }
         | S::Relief { .. }
@@ -418,29 +388,7 @@ fn operands(shape: &mut Wave2EShape) -> Vec<&mut Operand> {
         | S::StepDrive { .. }
         | S::PlanetaryGears { .. } => {}
     }
-    all
-}
-
-/// Every name that a face of a recipe can have, from its own steps and from those of its operands
-struct RecipeNames {
-    own: BTreeSet<String>,
-    inner: BTreeSet<String>,
-}
-
-impl RecipeNames {
-    fn of(recipe: &Wave2EBody) -> Self {
-        let own = std::iter::once(&recipe.name).chain(recipe.then.iter().map(|(name, _)| name));
-        let mut first = recipe.first.clone();
-        let tools = operands(&mut first).into_iter();
-        let inner = tools.filter_map(|own| match own {
-            Operand::Construction(body) => Some(body.face_owners()),
-            Operand::Mechanical(_) | Operand::Shape(_) | Operand::Prism { .. } => None,
-        });
-        Self {
-            own: own.map(Key::to_string).collect(),
-            inner: inner.flatten().collect(),
-        }
-    }
+    inputs
 }
 
 impl Ids {
@@ -546,9 +494,74 @@ impl ParametricModel {
         self.renamed(ids, own, by)
     }
 
+    /// Rename a step in just one operand of a kernel recipe. The index is zero-based in
+    /// depth-first order, visiting the base before the tool and part bodies in authored order.
+    pub fn with_operand_step_renamed(
+        &self,
+        part: &Key,
+        body: &Key,
+        index: usize,
+        from: &Key,
+        to: &Key,
+    ) -> Result<Self, ModelError> {
+        self.rename_operand(part, body, Some(index), Renaming { from, to })
+    }
+
+    fn rename_operand(
+        &self,
+        part: &Key,
+        body: &Key,
+        index: Option<usize>,
+        by: Renaming<'_>,
+    ) -> Result<Self, ModelError> {
+        let missing = || ModelError::Missing {
+            by: part.to_string(),
+            name: format!("step {}", by.from),
+        };
+        let mut own = self.own.clone();
+        let mut parts = own.parts.iter_mut();
+        let known = parts.find(|p| p.name == *part).ok_or_else(missing)?;
+        let (_, recipe) = known
+            .recipes_mut()
+            .find(|(name, _)| *name == body)
+            .ok_or_else(missing)?;
+        let inputs = operands(&mut recipe.first);
+        let mut found = None;
+        for (i, operand) in inputs.all.into_iter().enumerate() {
+            if index.is_some_and(|wanted| wanted != i) {
+                continue;
+            }
+            if let Operand::Construction(tool) = operand
+                && tool.members().iter().any(|step| step.name == by.from)
+            {
+                if found.is_some() {
+                    return Err(taken(by.from));
+                }
+                found = Some((i, tool));
+            }
+        }
+        let (selected, tool) = found.ok_or_else(missing)?;
+        if by.changes_nothing() {
+            return Ok(self.clone());
+        }
+        if self.feature_id(part, body, by.to).is_some()
+            || tool.face_owners().contains(by.to.as_str())
+        {
+            return Err(taken(by.to));
+        }
+        by.step_of(tool);
+        for (scope, wall) in inputs.walls {
+            if scope.contains(&selected) {
+                by.face(wall);
+            }
+        }
+        self.renamed(self.ids.clone(), own, by)
+    }
+
     /// The model with another name for a step of a body, which every face of the step follows: in
     /// supports, edges and shells of later steps, in mates and in requirements
     ///
+    /// For a name shared by several operands, use [Self::with_operand_step_renamed].
     /// The step and its sketch keep their ids. It can also be a step of a tool inside the body. One
     /// inside an operand of a [kernel recipe](Wave2EBody) has no id of its own, and only the operand
     /// and the walls of its joints know its name
@@ -562,46 +575,33 @@ impl ParametricModel {
         let by = Renaming { from, to };
         let known = self.own.part(part, from)?;
         self.check_body_of(known, body, from)?;
-        let (is_own, names) = match known.recipes().find(|(name, _)| *name == body) {
-            Some((_, recipe)) => {
-                let RecipeNames { own, inner } = RecipeNames::of(recipe);
-                let is_own = own.contains(from.as_str());
-                (is_own, own.into_iter().chain(inner).collect())
-            }
-            None => {
-                let owners = known.body(body).map(PlannedBody::face_owners);
-                (true, owners.unwrap_or_default())
-            }
-        };
-        // a name that came along with an imported solid is no step
-        let is_step = !is_own || self.feature_id(part, body, from).is_some();
-        if !is_step || !names.contains(from.as_str()) {
-            return Err(ModelError::Missing {
-                by: part.to_string(),
-                name: format!("step {from}"),
-            });
+        if self.feature_id(part, body, from).is_none() {
+            return self.rename_operand(part, body, None, by);
         }
         if by.changes_nothing() {
             return Ok(self.clone());
         }
-        if names.contains(to.as_str()) {
+        if self.feature_id(part, body, to).is_some() {
             return Err(taken(to));
         }
         let mut own = self.own.clone();
         for known in own.parts.iter_mut().filter(|own| own.name == *part) {
             for own in known.bodies_mut().filter(|own| own.name == *body) {
+                if own.face_owners().contains(to.as_str()) {
+                    return Err(taken(to));
+                }
                 by.step_of(own);
             }
             for (_, recipe) in known.recipes_mut().filter(|(name, _)| *name == body) {
-                if is_own {
-                    by.step_of_recipe(recipe);
-                } else {
-                    by.step_of_operands(recipe);
+                for operand in operands(&mut recipe.first).all {
+                    if let Operand::Construction(tool) = operand
+                        && tool.face_owners().contains(to.as_str())
+                    {
+                        return Err(taken(to));
+                    }
                 }
+                by.step_of_recipe(recipe);
             }
-        }
-        if !is_own {
-            return self.renamed(self.ids.clone(), own, by);
         }
         // mates and requirements only name faces of parts with a single body, so it is this one
         let placed: BTreeSet<Key> = own

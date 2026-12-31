@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::rename::face_of;
-use super::{BodyId, FeatureId, Key, ParametricModel, PartId};
+use super::{BodyId, FeatureId, Key, ParametricModel, PartId, PatternLayout, PlannedBody, Work};
 use text::{EdgeRefText, EdgeText, FaceRefText, FaceText};
 use vote::{Seen, Vote, vote};
 
@@ -81,8 +81,15 @@ impl From<ShapeError> for TopoRefError {
 pub enum FaceSource {
     /// One that the step made itself
     Step,
-    /// One on a copy that a pattern step made
+    /// A copy in a one-dimensional pattern
     Copy(u32),
+    /// A grid copy by zero-based coordinates, independent of the current row width
+    Grid {
+        /// Row of the copy
+        row: u32,
+        /// Column within that row
+        col: u32,
+    },
     /// One that came with an imported solid, under the name that it had there
     Imported(String),
 }
@@ -338,6 +345,67 @@ pub struct EdgeResolution {
     pub chosen: ChosenEdges,
 }
 
+/// Find the layout even when the pattern is in a nested Boolean tool.
+fn pattern<'a>(body: &'a PlannedBody, name: &Key) -> Option<&'a PatternLayout> {
+    for step in &body.then {
+        if step.name == *name {
+            return match &step.work {
+                Work::Pattern(own) => Some(&own.layout),
+                _ => None,
+            };
+        }
+        if let Some(tool) = step.construction()
+            && let Some(layout) = pattern(tool, name)
+        {
+            return Some(layout);
+        }
+    }
+    None
+}
+
+struct Copies {
+    grid: bool,
+    cols: u32,
+    rows: u32,
+}
+
+impl Copies {
+    fn of(model: &ParametricModel, part: &Key, body: &Key, step: &Key) -> Option<Self> {
+        let layout = pattern(model.part(part)?.body(body)?, step)?;
+        let (cols, rows) = layout.counts(model.parameters()).ok()?;
+        Some(Self {
+            grid: matches!(layout, PatternLayout::Grid { .. }),
+            cols: u32::try_from(cols).ok()?,
+            rows: u32::try_from(rows).ok()?,
+        })
+    }
+
+    fn source(&self, index: u32) -> Option<FaceSource> {
+        if index >= self.cols * self.rows {
+            return None;
+        }
+        Some(if self.grid {
+            FaceSource::Grid {
+                row: index / self.cols,
+                col: index % self.cols,
+            }
+        } else {
+            FaceSource::Copy(index)
+        })
+    }
+
+    fn index(&self, source: &FaceSource) -> Option<u32> {
+        // A legacy ordinal does not identify a grid cell after a width change.
+        match *source {
+            FaceSource::Copy(i) if !self.grid && i < self.cols => Some(i),
+            FaceSource::Grid { row, col } if self.grid && row < self.rows && col < self.cols => {
+                Some(row * self.cols + col)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl FaceRef {
     /// The part that it is on
     pub fn part(&self) -> PartId {
@@ -382,11 +450,26 @@ impl FaceRef {
             let (part, body, _) = own;
             model.part_id(part) == Some(self.part) && model.body_id(part, body) == Some(self.body)
         });
-        let (_, _, step) = step.ok_or(LostReason::FeatureDeleted(self.feature))?;
+        let (part, body, step) = step.ok_or(LostReason::FeatureDeleted(self.feature))?;
         let name = match &self.source {
             FaceSource::Step => step.to_string(),
-            FaceSource::Copy(index) => format!("{step}[{index}]"),
-            FaceSource::Imported(own) => own.clone(),
+            FaceSource::Copy(_) | FaceSource::Grid { .. } => {
+                let index = Copies::of(model, part, body, step)
+                    .and_then(|copies| copies.index(&self.source))
+                    .ok_or(LostReason::PieceGone)?;
+                format!("{step}[{index}]")
+            }
+            FaceSource::Imported(own) => {
+                let face = face_of(own, self.face);
+                let captured = Self::unseen(model, part, body, &face);
+                let valid = captured.is_ok_and(|r| {
+                    r.feature == self.feature && r.source == self.source
+                });
+                if !valid {
+                    return Err(LostReason::Vanished(face));
+                }
+                return Ok(face);
+            }
         };
         Ok(face_of(&name, self.face))
     }
@@ -408,7 +491,10 @@ impl FaceRef {
         let step = |name: &str| model.feature_id(part, body, &name.parse().ok()?);
         let copy = || {
             let (own, index) = name.strip_suffix(']')?.rsplit_once('[')?;
-            Some((step(own)?, FaceSource::Copy(index.parse().ok()?)))
+            let key = own.parse().ok()?;
+            let feature = model.feature_id(part, body, &key)?;
+            let copies = Copies::of(model, part, body, &key)?;
+            Some((feature, copies.source(index.parse().ok()?)?))
         };
         let imported = || {
             let known = model.parts().iter().find(|own| own.name == *part)?;

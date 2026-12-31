@@ -14,6 +14,7 @@ use super::{
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum SourceText {
     Copy(u32),
+    Grid { row: u32, col: u32 },
     Imported(String),
 }
 
@@ -199,6 +200,7 @@ impl From<FaceRef> for FaceRefText {
             source: match own.source {
                 FaceSource::Step => None,
                 FaceSource::Copy(index) => Some(SourceText::Copy(index)),
+                FaceSource::Grid { row, col } => Some(SourceText::Grid { row, col }),
                 FaceSource::Imported(name) => Some(SourceText::Imported(name)),
             },
             face: match own.face {
@@ -223,6 +225,7 @@ impl TryFrom<FaceRefText> for FaceRef {
             source: match own.source {
                 None => FaceSource::Step,
                 Some(SourceText::Copy(index)) => FaceSource::Copy(index),
+                Some(SourceText::Grid { row, col }) => FaceSource::Grid { row, col },
                 Some(SourceText::Imported(name)) => {
                     FaceSource::Imported(kept(name, "name", |own| !own.trim().is_empty())?)
                 }

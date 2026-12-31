@@ -196,11 +196,18 @@ Every parameter, part, body, step (`features`), sketch, occurrence, mate, requir
 change and every new name. `ids` has a table for each of the nine kinds:
 
 ```json
-"ids": {
-  "parameters": { "next": 3, "entries": [["thick", 2], ["width", 1]] },
-  "parts": { "next": 2, "entries": [["plate", 1]] },
-  "bodies": { "next": 2, "entries": [[["plate", "plate"], 1]] },
-  "features": { "next": 4, "entries": [[["plate", "plate", "base"], 1], [["plate", "plate", "hole"], 3]] }
+{
+  "ids": {
+    "parameters": { "next": 3, "entries": [["thick", 2], ["width", 1]] },
+    "parts": { "next": 2, "entries": [["plate", 1]] },
+    "bodies": { "next": 2, "entries": [[["plate", "plate"], 1]] },
+    "features": { "next": 4, "entries": [[["plate", "plate", "base"], 1], [["plate", "plate", "hole"], 3]] },
+    "sketches": { "next": 3, "entries": [[["plate", "plate", "base"], 1], [["plate", "plate", "hole"], 2]] },
+    "occurrences": { "next": 1, "entries": [] },
+    "mates": { "next": 1, "entries": [] },
+    "requirements": { "next": 1, "entries": [] },
+    "outputs": { "next": 1, "entries": [] }
+  }
 }
 ```
 
@@ -215,7 +222,8 @@ Saving it as it is does not change `model.json`, because its verdicts and finish
 the model stores the IDs. Everything else in an archive, such as the ledger, refers to things by name.
 
 A reference to a face or an edge, `FaceRef` or `EdgeRef` of `feruscad_files::parametric`, holds IDs and not names, and can be stored as JSON, for
-example in a note of the project.
+example in a note of the project. Grid copies store their zero-based row and column in
+`source.grid`. Older references with only a copy number cannot identify a grid cell reliably and resolve as lost.
 
 ## Imported solids
 

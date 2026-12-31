@@ -55,8 +55,17 @@ pub(super) struct ModelText {
     mates: Vec<MateText>,
     requirements: Vec<RequirementText>,
     outputs: Vec<OutputText>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_ids",
+        skip_serializing_if = "Option::is_none"
+    )]
     ids: Option<IdsText>,
+}
+
+// Only an absent field denotes a legacy model. A present value must be a full table.
+fn present_ids<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<IdsText>, D::Error> {
+    IdsText::deserialize(input).map(Some)
 }
 
 #[derive(Debug, Serialize, Deserialize)]

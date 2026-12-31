@@ -216,7 +216,9 @@ pub(super) fn vote<S: Seen>(was: Option<&S>, now: &[S]) -> Vote {
     let stays = in_place(&world, slack);
     let count_was = was.group().alike.get() as usize;
     if of.len() < count_was {
-        return stays.map_or(Vote::Gone, |own| Vote::For(of[own]));
+        // A surviving sibling can move onto the old center. Without the rest of the
+        // group there is no independent relative position to confirm its identity.
+        return Vote::Gone;
     }
     if of.len() == 1 {
         return Vote::For(of[0]);

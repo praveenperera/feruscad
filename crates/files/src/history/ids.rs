@@ -117,6 +117,11 @@ impl<N, I> Default for Numbered<N, I> {
 }
 
 impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
+    /// Keep all numbers issued in either history reserved, even after undo.
+    pub(super) fn advance_past(&mut self, previous: &Self) {
+        self.next = self.next.max(previous.next);
+    }
+
     /// The ids for these names: the known ones for those that were there, and new ones for others
     #[must_use]
     pub(super) fn with(&self, names: impl IntoIterator<Item = N>) -> Self {
@@ -227,6 +232,13 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
                 });
             }
             known.insert(name, I::from(number));
+        }
+        let missing = names.len() - known.len();
+        if missing > (MOST_NEXT - own.next) as usize {
+            return Err(IdTableError::Next {
+                kind,
+                next: own.next,
+            });
         }
         Ok(Self { known, next }.with(names))
     }
@@ -350,6 +362,16 @@ mod tests {
         // a thing without a stored id gets a new one
         let more = restored(stored, &["a", "b", "c", "d"]).unwrap();
         assert_eq!(more.get(&"b").unwrap().to_string(), "param-5");
+    }
+
+    #[test]
+    fn filling_missing_entries_must_leave_a_readable_counter() {
+        let result = restored(table([], MOST_NEXT), &["a"]);
+        assert!(matches!(result, Err(IdTableError::Next { .. })));
+        let full = restored(table([], MOST_NEXT - 1), &["a"]).unwrap();
+        let full = full.snapshot();
+        assert_eq!(full.next, MOST_NEXT);
+        assert!(restored(full, &["a"]).is_ok());
     }
 
     #[test]

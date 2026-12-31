@@ -404,9 +404,10 @@ impl Project {
     /// also under another name
     pub fn with_model_body_imports(
         self,
-        model: ParametricModel,
+        mut model: ParametricModel,
         body_imports: BTreeMap<(Key, Key), ImportedFile>,
     ) -> Result<Self, ProjectError> {
+        model.reserve_ids_from(self.model());
         let solid_of = |model: &ParametricModel, part: &Key, body_name: &Key| {
             let own = model.parts().iter().find(|own| own.name == *part)?;
             let body = own.bodies().find(|body| body.name == *body_name)?;
@@ -417,18 +418,18 @@ impl Project {
         };
         let mut all = BTreeMap::new();
         for ((part, body), own) in self.model.body_imports() {
-            let id = self.model().body_id(part, body);
-            let named = model
-                .parts()
-                .iter()
-                .flat_map(|own| own.bodies().map(|body| (&own.name, &body.name)));
-            let renamed = named.filter(|(part, body)| id == model.body_id(part, body));
-            // a file that gave the solid before says nothing about another one
+            let now = match self.model().body_id(part, body) {
+                Some(id) => model
+                    .parts()
+                    .iter()
+                    .flat_map(|own| own.bodies().map(|body| (&own.name, &body.name)))
+                    .find(|(part, body)| model.body_id(part, body) == Some(id)),
+                None => Some((part, body)),
+            };
             let solid = solid_of(self.model(), part, body);
-            let now = std::iter::once((part, body))
-                .chain(renamed)
-                .find(|(part, body)| solid_of(&model, part, body) == solid);
-            if let Some((part, body)) = now {
+            if let Some((part, body)) = now
+                && solid_of(&model, part, body) == solid
+            {
                 all.insert((part.clone(), body.clone()), own.clone());
             }
         }

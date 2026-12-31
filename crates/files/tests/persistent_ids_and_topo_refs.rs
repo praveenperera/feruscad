@@ -881,6 +881,17 @@ fn a_piece_that_is_gone_is_not_the_one_that_is_left() {
         panic!("{found:?}");
     };
     assert_eq!(reason, LostReason::PieceGone);
+
+    let shift = Work::Move(PlannedTransform::Translate([mm(29.5), mm(0.0), mm(0.0)]));
+    let moved = edited
+        .with_feature(&key("plate"), step("shift", shift))
+        .unwrap();
+    let solid = built(&moved, "plate");
+    let survivor = top_of(&moved, &solid);
+    let center = survivor.fingerprint().unwrap().center();
+    assert!(near(center, v3(25.0, 0.0, 10.0)));
+    let found = resolve_face_ref(&moved, &solid, &right);
+    assert!(matches!(found, TopoResolution::Lost { .. }));
 }
 
 #[test]
@@ -1040,6 +1051,81 @@ fn copies_of_a_pattern_and_imported_names_are_held_by_their_step() {
 }
 
 #[test]
+fn widening_a_grid_preserves_the_cell_of_a_face_and_its_rim() {
+    let holes = Work::Pattern(PlannedPattern {
+        layout: Box::new(PatternLayout::Grid {
+            cols: of("cols"),
+            rows: Formula::number(2.0),
+            step_x: [mm(12.0), mm(0.0), mm(0.0)],
+            step_y: [mm(0.0), mm(12.0), mm(0.0)],
+            centered: true,
+            row_stagger: None,
+        }),
+        op: PatternOp::Cut(Operand::Prism {
+            on: PlannedPlane::xy(),
+            sketch: circle(mm(0.0), mm(0.0), mm(2.0)),
+            height: mm(40.0),
+        }),
+    });
+    let parameters = Parameters::new(vec![
+        (key("cols"), Formula::number(2.0)),
+        (key("width"), mm(60.0)),
+        (key("thick"), mm(10.0)),
+    ])
+    .unwrap();
+    let own = model(ModelParts {
+        parameters,
+        parts: vec![plate(vec![step("holes", holes)])],
+        ..ModelParts::default()
+    });
+    let part = key("plate");
+    let solid = built(&own, "plate");
+    let wall = face("holes[2]").side(0, 1);
+    let top = face("base").end();
+    let picked = capture_face_ref(&own, &part, &part, &wall, Some(&solid)).unwrap();
+    let rim = capture_edge_ref(&own, &part, &part, [&wall, &top], Some(&solid)).unwrap();
+    let wide = own
+        .with_parameter(&key("cols"), Formula::number(3.0))
+        .unwrap();
+    let solid = built(&wide, "plate");
+    let expected = face("holes[3]").side(0, 1);
+    let found = resolve_face_ref(&wide, &solid, &stored(&picked));
+    assert!(matches!(found, TopoResolution::Exact(own) if own.name == expected));
+    let found = resolve_edge_ref(&wide, &solid, &stored(&rim));
+    assert!(matches!(found, TopoResolution::Exact(own) if own.names.contains(&expected)));
+
+    let mut legacy = serde_json::to_value(picked).unwrap();
+    legacy["source"] = serde_json::json!({ "copy": 2 });
+    let legacy: FaceRef = serde_json::from_value(legacy).unwrap();
+    let found = resolve_face_ref(&wide, &solid, &legacy);
+    assert!(matches!(found, TopoResolution::Lost { .. }));
+}
+
+#[test]
+fn an_imported_alias_cannot_redirect_a_step_or_an_edge() {
+    let own = plate_alone(vec![pocket("hole", circle(mm(0.0), mm(0.0), mm(3.0)))]);
+    let part = key("plate");
+    let solid = built(&own, "plate");
+    let wall = face("hole").side(0, 1);
+    let top = face("base").end();
+    let picked = capture_face_ref(&own, &part, &part, &wall, None).unwrap();
+    let rim = capture_edge_ref(&own, &part, &part, [&wall, &top], None).unwrap();
+    let mut text = serde_json::to_value(picked).unwrap();
+    let base = own.feature_id(&part, &part, &key("base")).unwrap();
+    text["feature"] = serde_json::json!(base.number());
+    text["source"] = serde_json::json!({ "imported": "hole" });
+    let mut edge = serde_json::to_value(rim).unwrap();
+    edge["faces"][0] = text.clone();
+    let picked: FaceRef = serde_json::from_value(text).unwrap();
+    let rim: EdgeRef = serde_json::from_value(edge).unwrap();
+    assert!(picked.name_in(&own).is_err());
+    let found = resolve_face_ref(&own, &solid, &picked);
+    assert!(matches!(found, TopoResolution::Lost { .. }));
+    let found = resolve_edge_ref(&own, &solid, &rim);
+    assert!(matches!(found, TopoResolution::Lost { .. }));
+}
+
+#[test]
 fn a_reference_with_impossible_values_is_refused() {
     let own = plate_alone(Vec::new());
     let top = top_of(&own, &built(&own, "plate"));
@@ -1105,25 +1191,101 @@ fn a_recipe_and_its_steps_keep_their_ids_and_geometry() {
     assert_eq!(*faces, [face("solid").side(0, 1)]);
 }
 
+fn lap(stock: Operand, wall: FaceName) -> joinery::Joinery {
+    use joinery::{Joinery, Side, Wall};
+    Joinery::Lap {
+        stock: Box::new(Joinery::Stock(Box::new(stock))),
+        side: Side::Back,
+        at: PlannedPlane::xy(),
+        end: PlannedPlane::xy(),
+        wall: Wall::Named(wall),
+        thickness: mm(2.0),
+        clearance: mm(0.1),
+        cut: mm(1.0),
+        tip: mm(1.0),
+    }
+}
+
+fn joined(body: joinery::Joinery) -> ParametricModel {
+    let shape = PlannedPart::joinery(Box::new(body));
+    let part = PlannedPart::wave2e(key("part"), key("body"), shape, Vec::new());
+    recipe(part)
+}
+
+#[test]
+fn duplicate_recipe_steps_need_an_operand_and_only_its_wall_follows() {
+    use joinery::{Joinery, Wall};
+    let stock = || Box::new(lap(drilled_block(), face("block").side(0, 4)));
+    let own = joined(Joinery::Boolean {
+        base: stock(),
+        tool: stock(),
+        op: Boolean::Join,
+    });
+    let part = key("part");
+    let (from, to) = (key("block"), key("brick"));
+    let ambiguous = own.with_step_renamed(&part, &from, &to);
+    assert!(matches!(ambiguous, Err(ModelError::Twice { .. })));
+    let after = own
+        .with_operand_step_renamed(&part, &part, 0, &from, &to)
+        .unwrap();
+    let recipe = after.part(&part).unwrap().wave2e_body().unwrap();
+    let (body,) = recipe.first.as_joinery().unwrap();
+    let Joinery::Boolean { base, tool, .. } = body.as_ref() else {
+        panic!("expected two operands");
+    };
+    for (node, name) in [(base, "brick"), (tool, "block")] {
+        let Joinery::Lap { stock, wall, .. } = node.as_ref() else {
+            panic!("expected a lap");
+        };
+        assert_eq!(*wall, Wall::Named(face(name).side(0, 4)));
+        let Joinery::Stock(stock) = stock.as_ref() else {
+            panic!("expected stock");
+        };
+        let Operand::Construction(body) = stock.as_ref() else {
+            panic!("expected construction");
+        };
+        assert_eq!(body.first.name, key(name));
+        assert_eq!(body.then[0].faces(), [&face(name).end()]);
+    }
+}
+
+#[test]
+fn a_lap_wall_keeps_its_pattern_index_after_a_rename() {
+    use joinery::{Joinery, Wall};
+    let mut stock = drilled_block();
+    let Operand::Construction(body) = &mut stock else {
+        unreachable!();
+    };
+    let pattern = PlannedPattern::new(
+        PatternLayout::Linear {
+            count: Formula::number(3.0),
+            step: [mm(5.0), mm(0.0), mm(0.0)],
+            centered: true,
+        },
+        PatternOp::Cut(Operand::Prism {
+            on: PlannedPlane::xy(),
+            sketch: circle(mm(0.0), mm(0.0), mm(1.0)),
+            height: mm(20.0),
+        }),
+    );
+    body.then = vec![step("holes", Work::Pattern(pattern))];
+    let own = joined(lap(stock, face("holes[2]").side(0, 1)));
+    let part = key("part");
+    let after = own
+        .with_step_renamed(&part, &key("holes"), &key("renamed_holes"))
+        .unwrap();
+    let recipe = after.part(&part).unwrap().wave2e_body().unwrap();
+    let (body,) = recipe.first.as_joinery().unwrap();
+    let Joinery::Lap { wall, .. } = body.as_ref() else {
+        panic!("expected a lap");
+    };
+    assert_eq!(*wall, Wall::Named(face("renamed_holes[2]").side(0, 1)));
+}
+
 #[test]
 fn a_step_in_the_stock_of_a_recipe_is_followed_by_the_walls_of_its_joints() {
-    use joinery::{Joinery, Side, Wall};
-    let lap = |wall: &str| {
-        let shape = PlannedPart::joinery(Box::new(Joinery::Lap {
-            stock: Box::new(Joinery::Stock(Box::new(drilled_block()))),
-            side: Side::Back,
-            at: PlannedPlane::xy(),
-            end: PlannedPlane::xy(),
-            wall: Wall::Named(face(wall).side(0, 4)),
-            thickness: mm(2.0),
-            clearance: mm(0.1),
-            cut: mm(1.0),
-            tip: mm(1.0),
-        }));
-        let part = PlannedPart::wave2e(key("part"), key("body"), shape, Vec::new());
-        recipe(part)
-    };
-    let own = lap("block");
+    use joinery::{Joinery, Wall};
+    let own = joined(lap(drilled_block(), face("block").side(0, 4)));
     let part = key("part");
     let after = own
         .with_step_renamed(&part, &key("block"), &key("brick"))

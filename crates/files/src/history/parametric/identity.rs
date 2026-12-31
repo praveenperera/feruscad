@@ -134,6 +134,21 @@ impl Ids {
 }
 
 impl ParametricModel {
+    /// Reserve all ids issued in a previous version without changing any live bindings.
+    pub fn reserve_ids_from(&mut self, previous: &Self) {
+        let ids = &mut self.ids;
+        let old = &previous.ids;
+        ids.params.advance_past(&old.params);
+        ids.parts.advance_past(&old.parts);
+        ids.bodies.advance_past(&old.bodies);
+        ids.features.advance_past(&old.features);
+        ids.sketches.advance_past(&old.sketches);
+        ids.occurrences.advance_past(&old.occurrences);
+        ids.mates.advance_past(&old.mates);
+        ids.requirements.advance_past(&old.requirements);
+        ids.outputs.advance_past(&old.outputs);
+    }
+
     /// The id of a part, whatever bodies it has
     pub fn part_id(&self, name: &Key) -> Option<PartId> {
         self.ids.parts.get(name)

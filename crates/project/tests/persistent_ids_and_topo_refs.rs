@@ -6,9 +6,9 @@ use std::sync::Arc;
 use feruscad_files::parametric::{
     BodyId, Check, Depth, EdgeRef, FaceRef, FeatureId, FirstFeature, FirstWork, Formula,
     IdTableError, IntentKind, ItemId, LostReason, ModelError, ModelParts, Origin, Outcome,
-    ParametricModel, PlannedEdgeFilter, PlannedFeature, PlannedPart, PlannedPlane, StepOrigin,
-    Support, TopoResolution, Transfer, Work, capture_edge_ref, capture_face_ref, resolve_edge_ref,
-    resolve_face_ref,
+    ParametricModel, PlannedBody, PlannedEdgeFilter, PlannedFeature, PlannedPart, PlannedPlane,
+    StepOrigin, Support, TopoResolution, Transfer, Work, capture_edge_ref, capture_face_ref,
+    resolve_edge_ref, resolve_face_ref,
 };
 use feruscad_files::{
     RoundFaces, StepChild, StepGroup, StepPart, StepSchema, read_step, write_step,
@@ -68,11 +68,15 @@ fn feature(own: &Project, step: &str) -> FeatureId {
 }
 
 fn drill(name: &str) -> PlannedFeature {
+    drill_at(name, 8.0)
+}
+
+fn drill_at(name: &str, x: f64) -> PlannedFeature {
     PlannedFeature {
         name: key(name),
         work: Work::Pocket {
             on: Support::Face(face("base").end()),
-            sketch: circle(Formula::mm(8.0), Formula::mm(8.0), Formula::mm(2.0)),
+            sketch: circle(Formula::mm(x), Formula::mm(8.0), Formula::mm(2.0)),
             depth: Depth::Through,
         },
         origin: StepOrigin::Authored,
@@ -184,6 +188,43 @@ fn a_project_on_disk_keeps_its_ids_and_its_references() {
 }
 
 #[test]
+fn undo_reserves_the_id_of_the_discarded_hole() {
+    let plate = key("plate");
+    let before = bracket();
+    let drilled = before.with_feature(&plate, drill("extra")).unwrap();
+    let own = with_model(project(before.clone()), drilled);
+    let old = feature(&own, "extra");
+    let wall = face("extra").side(0, 1);
+    let built = solid(own.model(), "plate");
+    let saved = capture_face_ref(own.model(), &plate, &plate, &wall, Some(&built)).unwrap();
+    let own = reopen(&with_model(own, before));
+    let edited = own
+        .model()
+        .with_feature(&plate, drill_at("other", 18.0))
+        .unwrap();
+    let own = with_model(own, edited);
+    assert_ne!(feature(&own, "other"), old);
+    let found = resolve_face_ref(own.model(), &solid(own.model(), "plate"), &saved);
+    assert!(matches!(found, TopoResolution::Lost { .. }));
+}
+
+#[test]
+fn replacing_a_model_keeps_the_higher_counter_in_every_table() {
+    let own = project(bracket());
+    let bytes = altered(&own, |model| {
+        for table in model["ids"].as_object_mut().unwrap().values_mut() {
+            table["next"] = json!(100);
+        }
+    });
+    let later = open_project_bytes(&bytes).unwrap().project;
+    let expected = later.model().ids_snapshot();
+    let advanced = with_model(own, later.model().clone());
+    assert_eq!(advanced.model().ids_snapshot(), expected);
+    let restored = reopen(&with_model(advanced, bracket()));
+    assert_eq!(restored.model().ids_snapshot(), expected);
+}
+
+#[test]
 fn the_id_of_a_gone_step_never_comes_back() {
     let plate = key("plate");
     let own = with_model(
@@ -290,6 +331,7 @@ fn stored_ids_that_no_model_gives_out_are_refused() {
     for change in [
         (|ids| ids["parts"]["entries"][0][1] = json!(-1)) as fn(&mut Value),
         |ids| ids["parts"]["next"] = json!(5_000_000_000_u64),
+        |ids| *ids = Value::Null,
         |ids| ids["parts"]["more"] = json!(1),
         |ids| ids["bodies"]["entries"][0][0] = json!(["plate"]),
         |ids| _ = ids.as_object_mut().unwrap().remove("sketches"),
@@ -513,6 +555,48 @@ fn starts_from(solid: Solid) -> ParametricModel {
         ..ModelParts::default()
     };
     ParametricModel::new(key("design"), own).unwrap()
+}
+
+#[test]
+fn swapping_equal_bodies_keeps_each_step_source_with_its_id() {
+    let (first, solid) = bought();
+    let mut second = first.clone();
+    second.name = file("other.step");
+    let mut bytes = first.contents.bytes().to_vec();
+    bytes.push(b'\n');
+    second.contents = bytes.into();
+    let body = |name| PlannedBody {
+        name: key(name),
+        first: FirstFeature {
+            name: key("stock"),
+            work: FirstWork::Imported(Arc::new(solid.clone())),
+        },
+        then: Vec::new(),
+    };
+    let pair = key("pair");
+    let bodies = vec![body("left"), body("right")];
+    let parts = ModelParts {
+        parts: vec![PlannedPart::new_bodies(pair.clone(), bodies).unwrap()],
+        ..ModelParts::default()
+    };
+    let model = ParametricModel::new(key("design"), parts).unwrap();
+    let left = (pair.clone(), key("left"));
+    let right = (pair.clone(), key("right"));
+    let imports = BTreeMap::from([
+        (left.clone(), first.clone()),
+        (right.clone(), second.clone()),
+    ]);
+    let own = Project::new_with_body_imports(sources(SOURCE), model, imports, BTreeMap::new());
+    let own = own.unwrap();
+    let swapped = own
+        .model()
+        .with_body_renamed(&pair, &left.1, &key("temp"))
+        .and_then(|own| own.with_body_renamed(&pair, &right.1, &left.1))
+        .and_then(|own| own.with_body_renamed(&pair, &key("temp"), &right.1))
+        .unwrap();
+    let own = reopen(&with_model(own, swapped));
+    assert_eq!(own.body_imports()[&left], second);
+    assert_eq!(own.body_imports()[&right], first);
 }
 
 #[test]
