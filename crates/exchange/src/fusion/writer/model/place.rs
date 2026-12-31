@@ -1,10 +1,12 @@
 //! Where planes and points of the source lie in the file, as formulas
 
+mod bounds;
+
 use eyre::{Result, bail, ensure};
 use feruscad_kernel::{Affine, Axis, Direction, Placement, Plane, V2, V3, trig, v3};
 
 use super::super::formula::{Extreme, Formula, Function, Kind, Sign};
-use super::super::recipe::Recipe;
+use super::super::recipe::{Recipe, SizeId};
 
 /// What counts as nothing between two directions
 pub const LEANS: f64 = 1e-9;
@@ -44,10 +46,11 @@ impl Shift {
         self.0.as_ref().is_none_or(Formula::is_fixed)
     }
 
-    /// Whether it is a fixed length that is not below 0
+    /// Whether the formula itself ensures that the length cannot go below 0
     fn is_never_negative(&self) -> bool {
-        let own = self.0.as_ref();
-        own.is_none_or(|own| own.is_fixed() && !matches!(own, Formula::Negative(_)))
+        // A recipe records current sizes, not their edit ranges. Only use
+        // bounds inherent in the formula here, never a snapshot of the sizes.
+        self.bounds(|_| None).is_some_and(|[lo, _]| lo >= 0.0)
     }
 
     /// The value now, in mm
@@ -861,8 +864,8 @@ impl Stack {
         Ok(Span { low, high, tall })
     }
 
-    /// Whether no size can bring material below the ground. Each extrusion has to start at a fixed
-    /// level, or where another one that stays above the ground ends
+    /// Whether no size can bring material below the ground. Each extrusion starts at a nonnegative
+    /// level or where another one that stays above the ground ends
     pub fn stays_above_ground(&self) -> bool {
         let mut left: Vec<&Span> = std::iter::once(&self.first).chain(&self.joined).collect();
         let mut ends: Vec<&Shift> = Vec::new();
@@ -890,4 +893,146 @@ pub fn moved_level(level: &Shift, by: Placement) -> Result<Option<Shift>> {
         return Ok(None);
     }
     Ok(Some(level.times(z.z)?.plus(&Shift::fixed(origin.z)?)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn length(value: f64) -> Formula {
+        Formula::amount(value, Kind::Length).unwrap()
+    }
+
+    fn number(value: f64) -> Formula {
+        Formula::amount(value, Kind::Number).unwrap()
+    }
+
+    fn sizes() -> Result<[Formula; 3]> {
+        let mut recipe = Recipe::default();
+        let mut size = |name: &str| recipe.add_size(name, length(10.0)).map(Formula::Size);
+        Ok([size("Alpha")?, size("Beta")?, size("Gamma")?])
+    }
+
+    fn difference() -> Result<Shift> {
+        let [a, b, c] = sizes()?;
+        let left = Shift::of(a.clone().both(Sign::Plus, b))?;
+        left.minus(&Shift::of(a.both(Sign::Minus, c))?)
+    }
+
+    #[test]
+    fn common_size_cancels_before_testing_either_sign() -> Result<()> {
+        let shift = difference()?;
+        let ranges = [10.0..=1000.0, 1.0..=5.0, 1.0..=2.0];
+        let declared = |id: SizeId| ranges.get(id.index()).cloned();
+        let [lo, hi] = shift.bounds(declared).unwrap();
+        assert!(lo > 0.0 && lo <= 2.0 && hi >= 7.0);
+        assert!(shift.times(-1.0)?.bounds(declared).unwrap()[1] < 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn common_size_cannot_hide_a_sign_change_or_zero() -> Result<()> {
+        let shift = difference()?;
+        for min in [-5.0, -1.0] {
+            let ranges = [10.0..=1000.0, min..=5.0, 1.0..=2.0];
+            let [lo, hi] = shift.bounds(|id| ranges.get(id.index()).cloned()).unwrap();
+            assert!(lo <= min + 1.0 && hi >= 7.0);
+        }
+        assert!(!shift.is_never_negative());
+        Ok(())
+    }
+
+    #[test]
+    fn half_width_cancels_leaving_a_positive_margin() -> Result<()> {
+        let [width, margin, _] = sizes()?;
+        let half = Shift::of(width.both(Sign::Over, number(2.0)))?;
+        let shift = half.plus(&Shift::of(margin)?)?.minus(&half)?;
+        let ranges = [10.0..=1000.0, 1.0..=5.0];
+        let [lo, hi] = shift.bounds(|id| ranges.get(id.index()).cloned()).unwrap();
+        assert!(lo > 0.0 && lo <= 1.0 && hi >= 5.0);
+        Ok(())
+    }
+
+    #[test]
+    fn scaling_distributes_over_a_sum() -> Result<()> {
+        let [a, _, _] = sizes()?;
+        let left = number(2.0).both(Sign::Times, a.clone().both(Sign::Plus, length(1.0)));
+        let right = a.both(Sign::Times, number(2.0)).both(Sign::Plus, length(1.0));
+        let shift = Shift::of(left.both(Sign::Minus, right))?;
+        let [lo, hi] = shift.bounds(|_| Some(10.0..=1000.0)).unwrap();
+        assert!(lo > 0.0 && lo <= 1.0 && hi >= 1.0 && hi < 2.0);
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_retains_rounding_of_the_original_sum() -> Result<()> {
+        let [a, _, _] = sizes()?;
+        let sum = a.clone().both(Sign::Plus, length(1e-16));
+        let shift = Shift::of(sum.both(Sign::Minus, a))?;
+        let [lo, hi] = shift.bounds(|_| Some(1e12..=1e16)).unwrap();
+        assert!(lo <= 0.0 && hi >= 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn division_requires_a_denominator_separated_from_zero() -> Result<()> {
+        let [a, b, c] = sizes()?;
+        let numerator = a.clone().both(Sign::Plus, b);
+        let denominator = a.clone().both(Sign::Plus, c).both(Sign::Minus, a);
+        let ratio = numerator.both(Sign::Over, denominator);
+        let shift = Shift::of(length(1.0).both(Sign::Times, ratio))?;
+        let bounds = |range| {
+            let ranges = [10.0..=1000.0, 1.0..=5.0, range];
+            shift.bounds(|id| ranges.get(id.index()).cloned())
+        };
+        assert!(bounds(1.0..=2.0).unwrap()[0] > 0.0);
+        assert!(bounds(-2.0..=-1.0).unwrap()[1] < 0.0);
+        assert!(bounds(0.0..=2.0).is_none());
+        assert!(bounds(-1.0..=2.0).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_ranges_and_overflow_give_no_proof() -> Result<()> {
+        let [a, _, _] = sizes()?;
+        let shift = Shift::of(a)?.times(2.0)?;
+        assert!(shift.bounds(|_| Some(f64::NAN..=1.0)).is_none());
+        assert!(shift.bounds(|_| Some(1.0..=f64::MAX)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn identical_terms_cancel_only_when_defined() -> Result<()> {
+        let [a, b, _] = sizes()?;
+        let shift = Shift::of(a.clone())?;
+        let zero = shift.minus(&shift)?;
+        assert_eq!(zero.bounds(|_| None), Some([0.0; 2]));
+        assert!(zero.is_never_negative());
+
+        let ratio = a.both(Sign::Over, b);
+        let quotient = Shift::of(length(1.0).both(Sign::Times, ratio))?;
+        let difference = quotient.minus(&quotient)?;
+        assert!(difference.bounds(|_| Some(-1.0..=1.0)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn stack_uses_formula_limits_without_assuming_current_sizes() -> Result<()> {
+        let [a, _, _] = sizes()?;
+        let bounded = a
+            .clone()
+            .or(Extreme::Most, length(10.0))
+            .or(Extreme::Least, length(1000.0));
+        let stack = |base: Formula| -> Result<Stack> {
+            let sum = base.clone().both(Sign::Plus, length(1.0));
+            let low = Shift::of(sum.both(Sign::Minus, base))?;
+            Ok(Stack {
+                first: Span::upward(low, Shift::fixed(1.0)?)?,
+                joined: Vec::new(),
+            })
+        };
+        assert!(stack(bounded)?.stays_above_ground());
+        assert!(!stack(a)?.stays_above_ground());
+        Ok(())
+    }
 }
