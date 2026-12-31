@@ -1,11 +1,13 @@
 /**
  * Shows models in a viewer page inside of an iframe. A rebuilt model takes the place of the last one in the same page.
- * Where that cannot be, a new page opens, and the iframe holds the view for it in `data-fcad-view`. See `site/README.md`
+ * Where that cannot be, a new page opens, and the iframe holds the view for it in `data-fcad-view`. See `site/README.md`.
+ * `onOpen` gets the window of the first page that opens
  */
-export function createViewer(frame) {
+export function createViewer(frame, onOpen) {
   let url = null;
   let isUnchecked = false;
   let leaving = null;
+  let isOpened = false;
 
   function holdView() {
     const own = leaving?.page.defaultView?.fcadViewer?.view(leaving.isUnchecked);
@@ -13,6 +15,7 @@ export function createViewer(frame) {
   }
 
   function show(html, { isChecked }) {
+    delete frame.dataset.empty;
     if (url && !leaving && frame.contentWindow.fcadViewer?.updateHtml?.(html, isUnchecked)) {
       isUnchecked = !isChecked;
       return;
@@ -29,23 +32,30 @@ export function createViewer(frame) {
     const last = url;
     url = URL.createObjectURL(new Blob([compact(html)], { type: "text/html;charset=utf-8" }));
     isUnchecked = !isChecked;
-    delete frame.dataset.empty;
     frame.contentWindow.location.replace(url);
     if (last) URL.revokeObjectURL(last);
   }
 
-  frame.dataset.empty = "true";
+  function hide() {
+    frame.dataset.empty = "true";
+  }
+
+  hide();
   frame.addEventListener("load", () => {
     if (!url) return;
     if (frame.contentDocument !== leaving?.page) leaving = null;
     const legend = frame.contentDocument?.getElementById("legend");
     if (legend && !legend.classList.contains("collapsed")) frame.contentDocument.getElementById("btnLegend")?.click();
+    if (!isOpened && frame.contentWindow.fcadViewer) {
+      isOpened = true;
+      onOpen?.(frame.contentWindow);
+    }
   });
   keepPageScroll(frame);
-  return { show, accept: () => { isUnchecked = false; } };
+  return { show, hide, accept: () => { isUnchecked = false; } };
 }
 
-/** The page around the viewer already names the organizer */
+/** The page around the viewer already names the model */
 const compact = (html) => html.replace("</head>", "<style>.title-card { display: none; }</style></head>");
 
 /** Lets a wheel or a finger scroll the page until somebody uses the viewer on purpose */

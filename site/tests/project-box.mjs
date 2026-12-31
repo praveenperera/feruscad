@@ -1120,6 +1120,40 @@ if (engine) check("failed load and retry", async () => {
   await close();
 });
 
+if (engine) check("failed checks after a first view and retry", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0], {
+    before: (own) => own.addInitScript(() => {
+      const Original = window.Worker;
+      let isBroken = true;
+      window.Worker = class extends Original {
+        set onmessage(run) {
+          super.onmessage = (event) => {
+            const { protocol, id, op } = event.data;
+            const isLost = op === "finish" && isBroken;
+            if (isLost) isBroken = false;
+            run(isLost ? { data: { protocol, id, op, error: "The checks were lost" } } : event);
+          };
+        }
+      };
+    }),
+  });
+  const view = page.locator("#model-view");
+  const visibility = () => view.evaluate((own) => getComputedStyle(own).visibility);
+  await page.click("#model-tab");
+  await settled(page, "failed");
+  await assertDownloads(page, false, "lost checks");
+  assert.equal(await visibility(), "hidden", "a view without checks is taken away");
+  await page.click("#retry");
+  await settled(page);
+  await assertDownloads(page, true, "after a retry");
+  assert.equal(await visibility(), "visible", "the retry brings the view back");
+  await modelShown(page);
+  assert.ok(await view.evaluate((own) => own.contentWindow.fcadViewer.swaps) > 0, "the same page shows the new model");
+  assert.ok(await colorsInModel(page) > 12, "the 3D view shows the box");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
 for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
   check(`starter and agent prompt on ${viewport.name}`, async () => {
     const { page, errors, close } = await openPage(viewport);

@@ -4,7 +4,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `tools/generator.css`, `tools/copy.js`, `tools/dock.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `tools/hose-adapter/`, `tools/project-box/`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `tools/generator.css`, `tools/generator.js`, `tools/viewer.js`, `tools/verdicts.js`, `tools/copy.js`, `tools/dock.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `tools/hose-adapter/`, `tools/project-box/`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `tools/*/starter.fcad` | `UPDATE_STARTERS=1 node site/tests/<tool>.mjs`, from the defaults of the page |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
@@ -90,7 +90,7 @@ text alone does not load it.
 
 ### How the view stays through a rebuild
 
-A rebuild does not load a page. `app.js` and the `viewer.js` of each tool pass the new `viewer.html` to
+A rebuild does not load a page. `app.js` and `tools/viewer.js` pass the new `viewer.html` to
 `window.fcadViewer.updateHtml(html)` of the page that is open. That page swaps the parts, plates, sizes and motions in
 its own canvas, so nothing flashes and a drag goes on through the swap. **Reset to example** does the same with the page of the example.
 **Full screen** still opens the new page on its own.
@@ -156,6 +156,15 @@ The test of each tool fails when its starter differs from the default model. `te
 as the homepage. It needs `demos/feruscad_model.wasm.gz`. Without the module the plan still works, but the 3D view and
 the downloads do not.
 
+The generators share these files in `tools/`:
+
+| File | What it does |
+| --- | --- |
+| `generator.js` | The state of the build, the 3D view, the check list, the code, the downloads and the tabs. `createGenerator` lists what a page gives it |
+| `viewer.js` | Shows a model in the iframe and swaps in the next one |
+| `verdicts.js` | Reads the lines of the checks |
+| `copy.js`, `dock.js` | The copy buttons, and the bar that leads to the results on a phone |
+
 | File in `tools/organizer/` | What it does |
 | --- | --- |
 | `config.js` | Presets, printers, `mm`/`in` + fraction parsing, and limits. `parseConfig` reads the form once and gives lengths in hundredths of a millimeter |
@@ -164,8 +173,8 @@ the downloads do not.
 | `fcad.js` | Writes the `.fcad` for a plan |
 | `state.js` | Encodes/decodes shareable `#` URL state (`v=1` automatic, `v=2` manual edits) and `localStorage` persistence |
 | `prompt.js` | Builds the live AI-agent prompt with printer profile JSON and embedded `.fcad` source |
-| `plan.js`, `viewer.js`, `checks.js` | The drawn plan, the 3D view and the check summary |
-| `app.js` | The form, and the state of the build |
+| `plan.js`, `checks.js` | The drawn plan and the check summary |
+| `app.js` | The form, the headline and the words of the page |
 
 - **Exact fit** fills the drawer less 0.5 mm on each side. The organizer splits into trays where it is larger than the
   printer, with 0.5 mm between two trays. Compartments can be dragged, swapped, resized, rotated, moved between trays,

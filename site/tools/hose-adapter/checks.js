@@ -1,16 +1,7 @@
 import { lengthText, units } from "./config.js";
 import { contactText, STEEPEST } from "./shape.js";
+import { readVerdicts } from "../verdicts.js";
 
-const EVIDENCE = /\s*\[evidence:[^\]]*\]/g;
-
-function readLines(text) {
-  return text.split("\n").flatMap((line) => {
-    const found = /^(holds|warns|fails|not_clear)\s+([a-z-]+)(?::([^:]+))?:\s*(.*)$/.exec(line.trim().replace(EVIDENCE, ""));
-    return found ? [{ verdict: found[1], kind: found[2], detail: found[4] }] : [];
-  });
-}
-
-/** A check that needs attention, for somebody who prints and does not read logs */
 function inWords({ kind, detail }) {
   if (kind === "body-width") return "A wall is too thin to print reliably. Use thicker walls.";
   if (kind === "size" || kind === "bed") return "The adapter is larger than the print area. Use shorter collars or a shorter transition.";
@@ -32,14 +23,7 @@ function endRow(name, end, unit) {
 
 /** What the checks of a build found: first what is wrong, then what was measured */
 export function readChecks(summary, shape, unit) {
-  const lines = readLines(summary.check_text ?? "");
-  const holds = (kind) => {
-    const own = lines.filter((line) => line.kind === kind);
-    return own.length > 0 && own.every((line) => line.verdict === "holds");
-  };
-  const failed = lines.filter((line) => line.verdict === "fails" || line.verdict === "not_clear").map(inWords);
-  const problems = failed.length > 0 ? failed : (summary.errors ?? []).filter(Boolean).map((error) => error.split("\n")[0].replace(/^error(?:\[\w+\])?:\s*/, ""));
-  const warnings = lines.filter((line) => line.verdict === "warns").map(inWords);
+  const { lines, holds, problems, warnings } = readVerdicts(summary, inWords);
   if (shape.kind === "rings") {
     const plates = lines.find((line) => line.kind === "plates" && line.verdict === "holds")?.detail.match(/(\d+ plates?)/)?.[1];
     const facts = [
