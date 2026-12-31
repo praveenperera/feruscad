@@ -787,7 +787,8 @@ can use independent planes. A lost or ambiguous face or edge forces a new fixed 
 fails, the writer checks the final body and refuses a failed check. The transfer report identifies each loss.
 Occurrences share the same parameters, with separate FreeCAD bodies.
 
-A model with mates becomes an `Assembly::AssemblyObject`. Each mate is a joint object, and each held occurrence a grounded one.
+A model with mates becomes an `Assembly::AssemblyObject`. Each mate becomes a joint object.
+Each stationary occurrence gets a grounded joint, whether explicitly listed in `held` or moved by no mate.
 A place that parameters drive becomes an expression on the whole placement, also without mates. `FcstdAssemblyReport` lists these
 relationships apart from fixed placements, which are only numbers, and from what FreeCAD cannot keep. Strict mode refuses the last group.
 

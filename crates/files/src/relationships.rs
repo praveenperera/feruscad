@@ -41,13 +41,14 @@ impl fmt::Display for RelationshipLoss {
 }
 
 impl ParametricModel {
-    /// The solver holds explicit anchors and occurrences no original mate moves.
+    /// The solver holds explicit anchors. In a mated assembly it also holds
+    /// occurrences that no original mate moves.
     /// Losing a mate on export must never create a new anchor.
     pub fn stationary(&self) -> BTreeSet<&Key> {
         let moved: BTreeSet<_> = self.mates().iter().map(|m| &m.moves.of).collect();
         self.occurrences()
             .iter()
-            .filter(|p| p.is_held || !moved.contains(&p.name))
+            .filter(|p| p.is_held || (!self.mates().is_empty() && !moved.contains(&p.name)))
             .map(|p| &p.name)
             .collect()
     }

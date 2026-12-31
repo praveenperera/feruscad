@@ -50,7 +50,7 @@ moves the parts by solving the joints again.
 
 | in the model | in FreeCAD |
 |---|---|
-| a part in `held` | a grounded joint |
+| a stationary part in a mated assembly (listed in `held` or moved by no mate) | a grounded joint |
 | two flat faces in contact | a distance joint of 0 mm |
 | two flat faces with a gap | a distance joint, with an expression if the gap depends on an input |
 | two round faces on one axis | a cylindrical joint, which leaves the part free to turn and slide |
@@ -61,12 +61,13 @@ moves the parts by solving the joints again.
 The joints are numbered in the order of the mates, such as `mate_1`. They refer to whole bodies, not to numbered faces. Each side has its own coordinate system on
 the mated face, and expressions move it when a size changes.
 
-Strict export refuses an assembly if FreeCAD cannot keep one of its mates or driven places:
+Strict export refuses an assembly if FreeCAD cannot keep a stationary part grounded, preserve a mate or retain a driven placement.
+The following cases can cause a refusal.
 
 - a distance or contact between a flat face and an axis, or a distance between two axes
 - an angle of 180°, which the FreeCAD solver does not reach
 - a face whose position has no clear formula, such as a side that an input tilts
-- a mate without a chain of joints to a held part
+- a mate without a chain of joints to a stationary part
 - a place that depends on an input, on a part that its mates leave free to move
 
 With `--cad-history allow-fixed`, the writer keeps the remaining joints and expressions

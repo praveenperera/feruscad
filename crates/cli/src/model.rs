@@ -620,7 +620,24 @@ impl ReadyFiles {
         self.write_with(Staged::commit)
     }
 
-    fn write_with(self, mut commit: impl FnMut(Staged) -> io::Result<()>) -> Result<Files, Fault> {
+    fn write_with(self, commit: impl FnMut(Staged) -> io::Result<()>) -> Result<Files, Fault> {
+        let mut siblings = BTreeMap::new();
+        let result = self.write_guarded(commit, &mut siblings);
+        result.map_err(|mut fault| {
+            for file in siblings.into_values().flatten() {
+                if let Err(leftover) = file.discard() {
+                    fault = fault.hint(leftover);
+                }
+            }
+            fault
+        })
+    }
+
+    fn write_guarded(
+        self,
+        mut commit: impl FnMut(Staged) -> io::Result<()>,
+        siblings: &mut BTreeMap<&'static str, Vec<Staged>>,
+    ) -> Result<Files, Fault> {
         let Self {
             export,
             folder,
@@ -639,8 +656,7 @@ impl ReadyFiles {
             will_write(&folder.join(file.path()), file.bytes());
         }
         let mut staged = Vec::new();
-        let mut siblings = Vec::new();
-        let mut beside = |kind: &str, path: &Path, target: &Destination, contents: &[u8]| {
+        let mut beside = |kind: &'static str, path: &Path, target: &Destination, contents: &[u8]| {
             let sibling = matches!(target, Destination::Sibling(_));
             let what = format!("{kind} {}", path.display());
             let failed = move |error: io::Error| {
@@ -657,8 +673,11 @@ impl ReadyFiles {
                     .hint("name a file in a folder that is there")
             };
             let file = target.stage(path, contents).map_err(&failed)?;
-            let queue = if sibling { &mut siblings } else { &mut staged };
-            queue.push((file, failed));
+            if sibling {
+                siblings.entry(kind).or_default().push(file);
+            } else {
+                staged.push((kind, file, failed));
+            }
             Ok::<_, Fault>(())
         };
         if let Some(step) = &step {
@@ -707,9 +726,15 @@ impl ReadyFiles {
             }
         }
         let export = export.write_with(move || {
-            // Until every sibling is written, dropping the queue rolls back the entire set.
-            for (file, failed) in siblings.into_iter().chain(staged) {
-                commit(file).map_err(failed)?;
+            // Each CAD application has one assembly. Keep its parts only once the
+            // assembly is in place, even if another replacement later fails.
+            for (kind, file, failed) in staged {
+                commit(file).map_err(&failed)?;
+                if let Some(parts) = siblings.remove(kind) {
+                    for part in parts {
+                        part.commit().map_err(&failed)?;
+                    }
+                }
             }
             if let Some((path, file)) = proofs {
                 commit(file).map_err(|error| {
@@ -1678,16 +1703,9 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn sibling_collision_after_reservation_rolls_back_before_assembly_replacement() {
-        let root = tempfile::tempdir().unwrap();
-        let iam = root.path().join("pair.iam");
-        let sldasm = root.path().join("pair.sldasm");
-        let first = root.path().join("block.ipt");
-        let second = root.path().join("block.SLDPRT");
-        for path in [&iam, &sldasm] {
-            fs::write(path, "previous").unwrap();
-        }
+    fn prepare_assemblies(root: &Path) -> ReadyFiles {
+        let iam = root.join("pair.iam");
+        let sldasm = root.join("pair.sldasm");
         let args = crate::args::CadArgs {
             iam: Some(AssemblyFormat::Iam.output(iam.to_str().unwrap()).unwrap()),
             sldasm: Some(
@@ -1719,7 +1737,76 @@ fn build() -> Result<Design> {
             glb: None,
             flat: None,
         };
-        let prepare = || ReadyFiles::of(&verified, &root.path().join("out"), &wanted, &[]).unwrap();
+        ReadyFiles::of(&verified, &root.join("out"), &wanted, &[]).unwrap()
+    }
+
+    #[test]
+    fn failed_assembly_replacement_rolls_back_only_unpublished_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let iam = root.path().join("pair.iam");
+        let sldasm = root.path().join("pair.sldasm");
+        let first = root.path().join("block.ipt");
+        let second = root.path().join("block.SLDPRT");
+        for path in [&iam, &sldasm] {
+            fs::write(path, "previous").unwrap();
+        }
+        let failed = prepare_assemblies(root.path()).write_with(|_| {
+            assert!(first.is_file() && second.is_file());
+            Err(io::Error::other("failed rename"))
+        });
+        assert!(matches!(failed, Err(e) if e.reason == "failed rename"));
+        assert!(!first.exists() && !second.exists());
+        assert_eq!(fs::read(&iam).unwrap(), b"previous");
+        assert_eq!(fs::read(&sldasm).unwrap(), b"previous");
+
+        let mut committed = false;
+        let failed = prepare_assemblies(root.path()).write_with(|file| {
+            if committed {
+                return Err(io::Error::other("second rename failed"));
+            }
+            file.commit()?;
+            committed = true;
+            Ok(())
+        });
+        assert!(matches!(failed, Err(e) if e.reason == "second rename failed"));
+        assert_ne!(fs::read(&iam).unwrap(), b"previous");
+        assert!(first.is_file());
+        assert_eq!(fs::read(&sldasm).unwrap(), b"previous");
+        assert!(!second.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_sibling_cleanup_reports_the_leftover_path() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("block.ipt");
+        let second = root.path().join("block.SLDPRT");
+        let failed = prepare_assemblies(root.path()).write_with(|_| {
+            // A directory at the sibling path makes remove_file fail even as root.
+            fs::remove_file(&first).unwrap();
+            fs::create_dir(&first).unwrap();
+            Err(io::Error::other("failed rename"))
+        });
+        let Err(fault) = failed else {
+            panic!("expected replacement to fail");
+        };
+        assert_eq!(fault.reason, "failed rename");
+        let path = first.to_str().unwrap();
+        assert!(fault.hints.iter().any(|hint| hint.contains(path)));
+        assert!(!second.exists());
+    }
+
+    #[test]
+    fn sibling_collision_after_reservation_rolls_back_before_assembly_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let iam = root.path().join("pair.iam");
+        let sldasm = root.path().join("pair.sldasm");
+        let first = root.path().join("block.ipt");
+        let second = root.path().join("block.SLDPRT");
+        for path in [&iam, &sldasm] {
+            fs::write(path, "previous").unwrap();
+        }
+        let prepare = || prepare_assemblies(root.path());
         let ready = prepare();
         fs::write(&second, "mine").unwrap();
         let failed = ready.write_with(|_| panic!("committed despite a sibling collision"));
@@ -1734,7 +1821,7 @@ fn build() -> Result<Design> {
         prepare()
             .write_with(|file| {
                 assert!(first.is_file() && second.is_file());
-                if commits < 2 {
+                if commits == 0 {
                     assert_eq!(fs::read(&iam).unwrap(), b"previous");
                     assert_eq!(fs::read(&sldasm).unwrap(), b"previous");
                 }
@@ -1743,7 +1830,7 @@ fn build() -> Result<Design> {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(commits, 4);
+        assert_eq!(commits, 2);
         assert_ne!(fs::read(&iam).unwrap(), b"previous");
         assert_ne!(fs::read(&sldasm).unwrap(), b"previous");
     }

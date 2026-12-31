@@ -1892,6 +1892,37 @@ fn check_panel_exports(case: &str, source: &str) {
 }
 
 #[test]
+fn numeric_freecad_fallback_without_mates_drops_no_holds() {
+    let source = r#"//! Two spacers
+fn build() -> Result<Design> {
+    let left = box(width: 5mm, depth: 5mm, height: 2mm, center: (-30mm, 0mm, 1mm))?
+    let right = box(width: 5mm, depth: 5mm, height: 2mm, center: (30mm, 0mm, 1mm))?
+    let spacers = part_of_bodies("spacers", [body("left", left)?, body("right", right)?], pieces: 2)?
+    design(parts: [spacers])
+}"#;
+    let folder = Folder::new("cad-unmated-numeric", &[("model.fcad", source)]);
+    let report = export(&folder, &["--fcstd", "spacers.FCStd"]);
+    let history = &report["export"]["fcstd_history"];
+    assert_eq!(history["editability"], "numeric_features", "{history}");
+    let assembly = &history["assembly"];
+    assert_eq!(assembly["relationship_status"], "known");
+    assert_eq!(assembly["unsupported_relationships"], serde_json::json!([]));
+}
+
+#[test]
+fn strict_solidworks_accepts_a_part_without_mates_or_driven_placement() {
+    let folder = Folder::new("cad-unmated-strict", &[("model.fcad", PLATE)]);
+    let report = export(
+        &folder,
+        &["--sldasm", "plate.SLDASM", "--cad-history", "strict"],
+    );
+    let assembly = &report["export"]["cad"][0]["assembly"];
+    assert_eq!(assembly["unsupported_relationships"], serde_json::json!([]));
+    assert!(folder.0.join("plate.SLDASM").is_file());
+    assert!(folder.0.join("plate.SLDPRT").is_file());
+}
+
+#[test]
 fn numeric_freecad_fallback_reports_known_relationship_losses() {
     let source = r#"//! Spaced panels and spacers
 /// Offset
@@ -2058,13 +2089,7 @@ fn build() -> Result<Design> {
         assert_eq!(assembly["driven_placements"], serde_json::json!([]));
         assert_eq!(assembly["fixed_placements"], serde_json::json!(["slider"]));
         let lost = assembly["unsupported_relationships"].as_array().unwrap();
-        if flag == "--sldasm" {
-            assert_eq!(lost.len(), 2);
-            assert_eq!(lost[1]["kind"], "held");
-            assert_eq!(lost[1]["name"], "slider");
-        } else {
-            assert_eq!(lost.len(), 1);
-        }
+        assert_eq!(lost.len(), 1);
         assert_eq!(lost[0]["kind"], "placement");
         assert_eq!(lost[0]["name"], "slider");
         assert!(

@@ -50,9 +50,10 @@ fn encoding(error: eyre::Report) -> Error {
 ///
 /// A component transform is numeric. A placement formula is a reported loss in AllowFixed
 /// and is refused in Strict mode.
-/// Strict mode also refuses a held component (no fix flag), a part that loses history
-/// and a mate without a native record. AllowFixed
-/// leaves such a mate out, keeps the saved place of its component and reports both
+/// Every solvable mated assembly has a stationary part. The writer has no grounded-component
+/// record, so strict `--sldasm` refuses mated assemblies. It accepts mate-free designs with
+/// editable parts, no explicit holds and no driven placements. AllowFixed reports lost holds
+/// and unsupported mates and keeps the saved component positions.
 ///
 /// Coincident and distance mates need flat faces, a concentric mate needs round ones, and a distance
 /// can't be negative. The parts and the assembly have separate copies of the shared parameters.

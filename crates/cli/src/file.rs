@@ -242,7 +242,12 @@ impl Destination {
             }
             Self::New(target) => Staged::new(target.clone())?,
         };
-        staged.write(contents)?;
+        if let Err(error) = staged.write(contents) {
+            return Err(match staged.discard() {
+                Ok(()) => error,
+                Err(leftover) => io::Error::other(format!("{error}; {leftover}")),
+            });
+        }
         will_write(path, contents);
         Ok(staged)
     }
@@ -283,6 +288,16 @@ impl Staged {
     fn write(&self, contents: &[u8]) -> io::Result<()> {
         (&self.file).write_all(contents)?;
         self.file.sync_all()
+    }
+
+    /// Roll back explicitly so the caller can report any file left behind.
+    pub fn discard(mut self) -> Result<(), String> {
+        self.remove_on_drop = false;
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("could not remove {}: {e}", self.path.display())),
+        }
     }
 
     /// Publish a replacement or keep a successfully written sibling.

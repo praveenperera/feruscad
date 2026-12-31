@@ -410,6 +410,44 @@ impl ModelParts {
         }
         Ok(())
     }
+}
+
+impl ModelParts {
+    /// The occurrences that can go elsewhere when these mates change
+    ///
+    /// A held one stays, so it passes nothing on to the others that it is mated with
+    fn displaced_by(&self, mates: &BTreeSet<Key>) -> BTreeSet<Key> {
+        let is_free = |name: &Key| {
+            self.occurrences
+                .iter()
+                .any(|own| own.name == *name && !own.is_held)
+        };
+        let mut found: BTreeSet<Key> = BTreeSet::new();
+        for mate in &self.mates {
+            if mates.contains(&mate.name) {
+                for name in [&mate.stays.of, &mate.moves.of] {
+                    if is_free(name) {
+                        found.insert(name.clone());
+                    }
+                }
+            }
+        }
+        loop {
+            let before = found.len();
+            for mate in &self.mates {
+                let (a, b) = (&mate.stays.of, &mate.moves.of);
+                if found.contains(a) && is_free(b) {
+                    found.insert(b.clone());
+                }
+                if found.contains(b) && is_free(a) {
+                    found.insert(a.clone());
+                }
+            }
+            if found.len() == before {
+                return found;
+            }
+        }
+    }
 
     fn formulas_mut(&mut self) -> impl Iterator<Item = &mut Formula> {
         let parts = self.parts.iter_mut().flat_map(PlannedPart::formulas_mut);
@@ -1008,7 +1046,7 @@ impl ParametricModel {
                 })
         });
         let mates: BTreeSet<Key> = mates.map(|own| own.name.clone()).collect();
-        let displaced = self.displaced_by(&mates);
+        let displaced = own.displaced_by(&mates);
         let is_reshaped = |part: &Key| found.features.iter().any(|(owner, _, _)| owner == part);
         // a name is an occurrence, or a part in a model without any
         let is_placed_anew = |name: &Key| {
