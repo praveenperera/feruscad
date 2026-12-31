@@ -24,10 +24,8 @@ use cadmpeg_ir::math::{Point2, Point3, Vector3};
 use eyre::{OptionExt, Result, bail, ensure, eyre};
 use feruscad_kernel::trig::sin_cos;
 
-use super::kernel::{Entity, Token};
-
-/// The revision of the constructions, as in the reference files
-const REVISION: i64 = 23100;
+use super::super::Unsupported;
+use super::kernel::{Entity, Revision, Token};
 
 /// How closely a curve over a surface follows its edge, in cm
 const GAP: f64 = 1e-6;
@@ -229,7 +227,7 @@ pub struct Smooth {
 
 impl Smooth {
     /// Reads a surface that has only its poles, if it is one
-    pub fn read(entity: &[Token]) -> Result<Option<Self>> {
+    pub fn read(entity: &[Token], revision: Revision) -> Result<Option<Self>> {
         let [Token::Base(sub), Token::Name(kind), head @ ..] = entity else {
             return Ok(None);
         };
@@ -241,7 +239,10 @@ impl Smooth {
         // no reference file shows how Fusion stores the weights, and it refused the likely form
         ensure!(
             own.weights.is_none(),
-            "Fusion cannot open the stored form of a free-form surface with weights, use STEP for this part"
+            Unsupported(
+                "Fusion cannot open the stored form of a free-form surface with weights, use STEP for this part"
+                    .into()
+            )
         );
         let ([u, v], [us, vs]) = (own.degrees.as_slice(), own.knots.as_slice()) else {
             bail!("a surface has {} directions", own.degrees.len());
@@ -264,7 +265,7 @@ impl Smooth {
             sense.clone(),
             Token::Open,
             name("exact_spl_sur"),
-            Token::Int(REVISION),
+            revision.token(),
             Token::Choice(0),
         ];
         stored.extend_from_slice(values);

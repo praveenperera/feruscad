@@ -18,7 +18,7 @@ The files go to `out/sensorbox`. Look at `pictures/overview.png` first (it marks
 For a quick look between edits, `feruscad look sensorbox.fcad --view iso --cut y=0` writes one PNG.
 After any edit, `check` marks earlier exports stale, so `export` again before printing.
 
-To also write CAD files from `export`, add `--step` (`--step-schema ap242` for AP242), `--fcstd`, `--ipt`, `--sldprt`, or `--f3d` with `--cad-part NAME` for multi-part models. Default `--cad-history allow-fixed` keeps editable history where supported and falls back to numeric/fixed geometry only for supported faces (unsupported curved faces stop `--ipt`/`--sldprt`/`--f3d` export without writing files—use `--step` or `--fcstd` instead); `--cad-history strict` refuses any fallback. To convert existing CAD files locally in your browser or CLI, see [convert.md](convert.md) or [feruscad.com/convert](https://feruscad.com/convert/).
+To also write CAD files from `export`, add `--step` (`--step-schema ap242` for AP242), `--fcstd`, `--f3d`, `--ipt`, or `--sldprt`. The first two hold the whole design, and the last two need `--cad-part NAME` for multi-part models. Default `--cad-history allow-fixed` keeps editable history where supported and falls back to numeric/fixed geometry only for supported faces (unsupported curved faces stop `--ipt`/`--sldprt`/`--f3d` export without writing files—use `--step` or `--fcstd` instead); `--cad-history strict` refuses any fallback. To convert existing CAD files locally in your browser or CLI, see [convert.md](convert.md) or [feruscad.com/convert](https://feruscad.com/convert/).
 
 ## A whole model
 

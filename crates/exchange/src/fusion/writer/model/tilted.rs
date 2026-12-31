@@ -3,13 +3,13 @@
 //! A round one can turn around its middle instead, and a rectangular one can grow along the axis that
 //! it tilts around
 
-use eyre::Result;
-use feruscad_files::parametric::{PlannedLoop, PlannedSketch};
-use feruscad_kernel::{Direction, Placement, Plane, v3};
+use eyre::{Result, eyre};
+use feruscad_files::parametric::{Key, PlannedLoop, PlannedSketch};
+use feruscad_kernel::{Direction, FaceName, Placement, Plane, V2, v3};
 
 use super::super::recipe::{Curve, Part, Sketch};
 use super::Translation;
-use super::grow::{Drawn, Grown, Travel};
+use super::grow::{Drawn, Grown, Reached, Travel};
 use super::outline::plain;
 use super::place::{
     Axes, Extent, Extents, Frame, LEANS, Laid, Leaf, Shift, Spin, Spindle, Way, along, plus,
@@ -22,6 +22,40 @@ struct Block {
     long: [Shift; 2],
     /// The same square to that axis
     wide: [Shift; 2],
+    /// The walls of the source at both ends of the way along the axis
+    ends: [FaceName; 2],
+}
+
+/// A rectangle in a plane square to the way that an extrusion goes along
+struct Bar {
+    /// Its sides in the axes of that plane, each by where it starts and ends
+    sides: [[Shift; 2]; 2],
+    /// How far the extrusion goes
+    far: Shift,
+    /// The walls of the source where it starts and ends
+    ends: [FaceName; 2],
+}
+
+/// Whether the source reverses an outline to number its walls
+pub(super) fn is_clockwise(drawn: Drawn<'_>, names: &[Key]) -> Result<bool> {
+    let place = |name: &Key| {
+        let mut places = drawn.state.places.iter();
+        let found = places.find(|(own, _)| own == name).map(|(_, at)| *at);
+        found.ok_or_else(|| eyre!("there is no point {name}"))
+    };
+    let corners = names.iter().map(place).collect::<Result<Vec<V2>>>()?;
+    Ok(is_reversed(&corners))
+}
+
+/// Whether some corners go around clockwise
+pub(super) fn is_reversed(corners: &[V2]) -> bool {
+    let next = corners.iter().cycle().skip(1);
+    corners
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a.cross(*b))
+        .sum::<f64>()
+        < 0.0
 }
 
 impl Translation<'_> {
@@ -82,7 +116,7 @@ impl Translation<'_> {
         if axis.vector().dot(normal.vector()).abs() > LEANS {
             return Ok(None);
         }
-        let Some(Block { long, wide }) = self.rectangle(drawn, axis)? else {
+        let Some(Block { long, wide, ends }) = self.rectangle(drawn, axis)? else {
             return Ok(None);
         };
         let across = Direction::new(normal.vector().cross(axis.vector()))?;
@@ -97,9 +131,12 @@ impl Translation<'_> {
                 turn,
             };
             if let Some(laid) = Laid::beside(origin, frame.driven.spin(), &leaf, &frame)? {
-                let far = long[1].minus(&long[0])?;
-                let sides = [wide, [Shift::default(), height.clone()]];
-                return self.barred(drawn, &laid, sides, far, frame).map(Some);
+                let bar = Bar {
+                    sides: [wide, [Shift::default(), height.clone()]],
+                    far: long[1].minus(&long[0])?,
+                    ends,
+                };
+                return self.barred(drawn, &laid, bar, frame).map(Some);
             }
         }
         Ok(None)
@@ -109,10 +146,10 @@ impl Translation<'_> {
         &mut self,
         drawn: Drawn<'_>,
         laid: &Laid,
-        [[left, right], [low, high]]: [[Shift; 2]; 2],
-        far: Shift,
+        Bar { sides, far, ends }: Bar,
         frame: Frame,
     ) -> Result<Grown> {
+        let [[left, right], [low, high]] = sides;
         let name = drawn.step;
         let mut sketch = Sketch::default();
         let first = laid.placed([left.clone(), low.clone()])?;
@@ -134,12 +171,13 @@ impl Translation<'_> {
             sketch.curve(Curve::Line { start, end });
         }
         let label = format!("{name}_length");
-        let (span, length) = self.reach(laid, Travel::Along, far, &label)?;
+        let Reached { span, far, tall } = self.reach(laid, Travel::Along, far, &label)?;
         let level = span.low.formula().cloned();
         let level = level.map(|low| self.stated(low, super::Kind::Length, "level"));
         let base = self.recipe.sketch(sketch)?;
-        let body = self.recipe.extrude(base, level.transpose()?, length)?;
-        let levels = vec![(None, span.low.clone()), (None, span.high.clone())];
+        let body = self.recipe.extrude(base, level.transpose()?, tall)?;
+        let [first, last] = ends;
+        let levels = vec![(first, laid.level.clone()), (last, far)];
         let extents = Extents::of(Extent([None, None, Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, corners))
     }
@@ -170,14 +208,21 @@ impl Translation<'_> {
         let Ok(mut corners) = <[[Shift; 2]; 4]>::try_from(corners) else {
             return Ok(None);
         };
+        // the walls at the ends of the way along the axis, by where they start in the outline
+        let mut walls = [3, 1];
         if corners[0][1] != corners[1][1] {
             corners.rotate_left(1);
+            walls = walls.map(|wall| (wall + 1) % 4);
         }
+        let own = FaceName::feature(drawn.step.as_str());
+        let is_reversed = is_clockwise(drawn, names)?;
+        let ends = walls.map(|wall| own.side(if is_reversed { 3 - wall } else { wall }, 4));
         let [[a, c], [b, c2], [b2, d], [a2, d2]] = corners;
         let is_square = a == a2 && b == b2 && c == c2 && d == d2;
         Ok(is_square.then_some(Block {
             long: [a, b],
             wide: [c, d],
+            ends,
         }))
     }
 }

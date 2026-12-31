@@ -4,6 +4,7 @@ use super::super::super::segment::HEADER;
 use super::super::renumber::{Shift, moved};
 use super::test_support::{design, recipe};
 use super::*;
+use eyre::OptionExt;
 
 fn host(segment: &Segment) -> Result<Host> {
     Host::of(&Design::of(segment)?)
@@ -32,7 +33,8 @@ fn host_records_are_found_by_their_kinds() -> Result<()> {
     // the numbers that the format library gives them today
     assert_eq!([own.component, own.components, own.children], [3, 4, 6]);
     assert_eq!([own.relations, own.relation_groups], [13, 14]);
-    assert_eq!([own.planes, own.point], [23, 25]);
+    assert_eq!([own.planes, own.datums.point], [23, 25]);
+    assert_eq!(own.datums.axes, [26, 27]);
     assert_eq!([own.view, own.scene], [41, 42]);
     assert_eq!([own.occurrence, own.occurrences], [43, 44]);
     assert_eq!([own.solids, own.origin, own.places], [191, 205, 208]);
@@ -73,7 +75,7 @@ fn a_design_without_a_host_record_or_with_two_is_refused() -> Result<()> {
             || error.ends_with(&format!("there is no record {id}"));
         assert!(is_absent, "{error}");
     }
-    for id in [own.tables.timeline, own.view, own.origin, own.point] {
+    for id in [own.tables.timeline, own.view, own.origin, own.datums.point] {
         let mut none = whole.clone();
         none.remove(&BTreeSet::from([id]));
         let error = format!("{:#}", host(&none).unwrap_err());
@@ -82,6 +84,20 @@ fn a_design_without_a_host_record_or_with_two_is_refused() -> Result<()> {
             "{error}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_design_has_at_most_one_list_of_sketches() -> Result<()> {
+    let whole = plate()?;
+    let list = host(&whole)?.sketches.ok_or_eyre("no list")?;
+    let mut two = whole.clone();
+    twice(&mut two, list)?;
+    let error = host(&two).unwrap_err().to_string();
+    assert_eq!(error, "2 records of kind sketches-root and not one");
+    let mut none = whole;
+    none.remove(&BTreeSet::from([list]));
+    assert_eq!(host(&none)?.sketches, None);
     Ok(())
 }
 

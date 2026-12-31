@@ -15,14 +15,9 @@ use feruscad_files::parametric::{Boolean, Origin};
 use feruscad_kernel::{Placement, trig};
 
 use super::formula::{Formula, Kind, NameError, ParameterName};
-use super::range::Range;
+use super::range::{Range, Side};
 use super::solve::solved;
-
-/// What counts as nothing, in mm or degrees
-const SPECK: f64 = 1e-6;
-
-/// The part of a size that an edit is likely to change it by
-const USUAL_EDIT: f64 = 0.25;
+use super::tolerance::SPECK;
 
 /// How many copies a pattern can have
 const MOST: f64 = 2000.0;
@@ -54,6 +49,8 @@ pub struct NamedSize {
     kind: Kind,
     formula: Formula,
     origin: Origin,
+    /// The values that it can have for sizes that the source accepts
+    range: Range,
 }
 
 impl NamedSize {
@@ -80,6 +77,31 @@ impl NamedSize {
     /// Where the knowledge about it comes from
     pub fn origin(&self) -> Origin {
         self.origin
+    }
+}
+
+/// A signed amount that stays on one side of 0 whatever a person enters for the sizes of the source.
+/// Only [`Recipe::sided`] makes one, from the bounds that the source declares
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sided {
+    side: Side,
+    size: Formula,
+}
+
+impl Sided {
+    /// The side that it stays on
+    pub fn side(&self) -> Side {
+        self.side
+    }
+
+    /// The amount without its sign, which is above 0
+    pub fn size(&self) -> &Formula {
+        &self.size
+    }
+
+    /// Gives the amount without its sign away
+    pub fn into_size(self) -> Formula {
+        self.size
     }
 }
 
@@ -703,6 +725,17 @@ enum Growth {
     Around,
 }
 
+/// What a recipe is made for
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Use {
+    /// A file, whose equations have to work for all sizes that the source accepts
+    #[default]
+    File,
+    /// The bodies for one set of values. The equations come from a file or from another recipe, and
+    /// neither states the limits that proved their divisors
+    Replay,
+}
+
 /// Named sizes, sketches and the steps that use them
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
@@ -710,6 +743,8 @@ pub struct Recipe {
     taken: BTreeSet<String>,
     names: SourceNames,
     sizes: Vec<NamedSize>,
+    /// Bounds of formulas that are not the name of a size
+    facts: Vec<(Formula, Range)>,
     sketches: Vec<Sketch>,
     /// How far above the ground the plane of a sketch is. The others lie on the ground
     planes: BTreeMap<SketchId, Stated>,
@@ -721,9 +756,24 @@ pub struct Recipe {
     items: Vec<Entry>,
     /// What the next steps come from
     source: Source,
+    use_as: Use,
 }
 
 impl Recipe {
+    /// A recipe that computes bodies for one set of values, and that no file can hold
+    pub fn replay() -> Self {
+        Self {
+            use_as: Use::Replay,
+            ..Self::default()
+        }
+    }
+
+    /// Fails when a file cannot hold the recipe
+    pub fn check_is_for_file(&self) -> Result<()> {
+        ensure!(self.use_as == Use::File, "a replay is no recipe of a file");
+        Ok(())
+    }
+
     /// Reserve source names before allocating any local dimensions
     pub fn with_names<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Result<Self> {
         let mut taken = names.clone().map(str::to_ascii_lowercase).collect();
@@ -761,6 +811,13 @@ impl Recipe {
             return Err(NameError::Conflict(s.name().into(), name.as_str().into()).into());
         }
         let (value, kind) = self.value(name.as_str(), &formula)?;
+        self.check_domain(&formula)?;
+        // a person can enter anything for a number that stands alone
+        let range = if formula.is_fixed() {
+            Range::ANY
+        } else {
+            self.range(&formula)
+        };
         self.taken.insert(name.as_str().to_ascii_lowercase());
         self.sizes.push(NamedSize {
             name,
@@ -768,6 +825,7 @@ impl Recipe {
             kind,
             formula,
             origin: Origin::Authored,
+            range,
         });
         Ok(SizeId(self.sizes.len() - 1))
     }
@@ -775,7 +833,11 @@ impl Recipe {
     /// States that the last size was not written by a person but comes from somewhere else
     pub fn last_size_is(&mut self, origin: Origin) -> Result<()> {
         let last = self.sizes.last_mut();
-        last.ok_or_eyre("the recipe has no size")?.origin = origin;
+        let last = last.ok_or_eyre("the recipe has no size")?;
+        last.origin = origin;
+        if origin == Origin::Generated && last.formula.is_fixed() {
+            last.range = Range::point(last.value);
+        }
         Ok(())
     }
 
@@ -1075,6 +1137,7 @@ impl Recipe {
     /// A signed amount with a formula of sizes that this recipe has
     pub fn stated(&self, formula: Formula, kind: Kind) -> Result<Stated> {
         let (value, found) = self.value("of a step", &formula)?;
+        self.check_domain(&formula)?;
         ensure!(found == kind, "{} is no {kind:?}", self.words(&formula));
         Ok(Stated { formula, value })
     }
@@ -1084,63 +1147,53 @@ impl Recipe {
         Ok(self.value("of a part", formula)?.1)
     }
 
-    /// Whether an edit is likely to take a length to the other side of 0
-    ///
-    /// That is so for one that is 0 now or that uses a size which is 0 now, as such a size is an
-    /// offset to either side, for one that follows an angle, and for one that is close to 0 for the
-    /// sizes that it is made of
-    pub fn may_change_side(&self, formula: &Formula) -> Result<bool> {
-        let mut seen = vec![false; self.sizes.len()];
-        Ok(
-            self.formula_may_change_side(formula, &mut seen)?
-                || self.is_close_to_a_side(formula)?,
-        )
+    /// All values that a formula can have for sizes that the source accepts
+    pub fn range(&self, formula: &Formula) -> Range {
+        formula.range(&|id| self.sizes[id.0].range, &self.facts)
     }
 
-    /// Whether edits of its sizes by up to [`USUAL_EDIT`] each can take a formula to 0 or past it
-    fn is_close_to_a_side(&self, formula: &Formula) -> Result<bool> {
-        let (now, _) = self.value("of a place", formula)?;
-        let mut ranges: BTreeMap<SizeId, Range> = BTreeMap::new();
-        for id in self.used_by(formula) {
-            let own = self.named(id);
-            let range = if own.formula.is_fixed() {
-                Range::around(own.value, USUAL_EDIT)
-            } else {
-                own.formula.range(&|id| ranges[&id])
-            };
-            ranges.insert(id, range);
+    /// A length or an angle with the side of 0 that it stays on for all sizes that the source accepts,
+    /// or nothing when the source does not say that it stays on one
+    pub fn sided(&self, formula: &Formula) -> Option<Sided> {
+        let side = self.range(formula).side()?;
+        let size = match side {
+            Side::Above => formula.clone(),
+            Side::Below => formula.clone().negated(),
+        };
+        Some(Sided { side, size })
+    }
+
+    /// Notes bounds that a formula never leaves, as the source refuses an edit that would do that.
+    /// Gives false and notes nothing when it is out of them now
+    pub fn declare(&mut self, formula: Formula, bounds: Range) -> Result<bool> {
+        let value = formula.amount_now(&|id| (self.sizes[id.0].value, self.sizes[id.0].kind))?;
+        if !bounds.holds(value) {
+            return Ok(false);
         }
-        let range = formula.range(&|id| ranges[&id]);
-        Ok(range.leaves_side_of(now, SPECK))
-    }
-
-    /// The sizes that a formula follows, also through other sizes. Each comes after those it uses
-    fn used_by(&self, formula: &Formula) -> BTreeSet<SizeId> {
-        let mut used = BTreeSet::new();
-        let mut open = formula.sizes();
-        while let Some(id) = open.pop() {
-            if used.insert(id) {
-                open.extend(self.named(id).formula.sizes());
-            }
-        }
-        used
-    }
-
-    fn formula_may_change_side(&self, formula: &Formula, seen: &mut [bool]) -> Result<bool> {
-        let (value, _) = self.value("of a place", formula)?;
-        if value.abs() < SPECK || formula.is_turning() {
+        if formula.is_fixed() {
             return Ok(true);
         }
-        for id in formula.sizes() {
-            if seen[id.0] {
-                continue;
-            }
-            seen[id.0] = true;
-            if self.formula_may_change_side(&self.named(id).formula, seen)? {
-                return Ok(true);
+        if let Some((id, times)) = formula.times_a_size()? {
+            let own = &mut self.sizes[id.0];
+            own.range = own.range.and(bounds * Range::point(1.0 / times));
+        } else {
+            self.facts.push((formula, bounds));
+        }
+        // each size comes after those that it follows
+        for place in 0..self.sizes.len() {
+            if !self.sizes[place].formula.is_fixed() {
+                let range = self.range(&self.sizes[place].formula);
+                self.sizes[place].range = self.sizes[place].range.and(range);
             }
         }
-        Ok(false)
+        Ok(true)
+    }
+
+    fn check_domain(&self, formula: &Formula) -> Result<()> {
+        if self.use_as == Use::Replay {
+            return Ok(());
+        }
+        formula.check_domain(&|own| self.range(own), &|own| self.words(own))
     }
 
     /// All sizes

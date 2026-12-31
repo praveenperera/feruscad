@@ -8,12 +8,11 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{V2, v2};
 
-use super::super::formula::{Formula as Expr, Function, Kind, Sign};
+use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule, Sketch};
 use super::super::solve::middle_of;
 use super::place::{Laid, Shift};
 use super::{Drawing, SPECK, Translation};
-use crate::Outcome;
 
 /// Draws the arc through three places of a sketch
 pub fn arc_through(sketch: &mut Sketch, [first, middle, last]: [PointId; 3]) -> Result<()> {
@@ -74,22 +73,33 @@ pub(super) struct Sheet<'a> {
     pub step: &'a Key,
 }
 
-/// A place of a path, in the file
+/// A place in the sketch of the file
 #[derive(Clone)]
-struct Stop {
+struct Spot {
     at: [Shift; 2],
     now: V2,
 }
 
-impl Stop {
-    fn is_fixed(&self) -> bool {
-        self.at.iter().all(Shift::is_fixed)
-    }
+/// A place of a path
+#[derive(Clone)]
+struct Stop {
+    /// Where the source draws it. No turn of the body changes this, so the form of a path shows best
+    /// here
+    source: [Shift; 2],
+    spot: Spot,
+}
 
+impl Stop {
     /// Whether both are the same place, whatever the sizes are
     fn is_always_at(&self, other: &Self) -> Result<bool> {
-        let [x, y] = [0, 1].map(|i| self.at[i].is_always(&other.at[i]));
+        let [x, y] = [0, 1].map(|i| self.source[i].is_always(&other.source[i]));
         Ok(x? && y?)
+    }
+
+    /// The way from here to another place, in the source
+    fn way_to(&self, other: &Self) -> Result<[Shift; 2]> {
+        let [x, y] = [0, 1].map(|i| other.source[i].minus(&self.source[i]));
+        Ok([x?, y?])
     }
 }
 
@@ -109,7 +119,7 @@ impl Leg {
             return Ok(false);
         };
         let places = [from, on, &self.to, beyond, &next.to];
-        let [a, b, c, d, e] = places.map(|own| own.now);
+        let [a, b, c, d, e] = places.map(|own| own.spot.now);
         let Some(center) = middle_between([a, b, c]) else {
             return Ok(false);
         };
@@ -141,12 +151,8 @@ fn is_always_alike(places: [&Stop; 5]) -> Result<bool> {
     let [first, others @ ..] = places;
     let mut ways = Vec::new();
     for other in others {
-        for i in [0, 1] {
-            let way = other.at[i].minus(&first.at[i])?;
-            if let Some(way) = way.formula() {
-                ways.push(way.clone());
-            }
-        }
+        let way = first.way_to(other)?;
+        ways.extend(way.iter().filter_map(Shift::formula).cloned());
     }
     Expr::are_multiples(ways)
 }
@@ -325,16 +331,23 @@ impl Translation<'_> {
     }
 
     /// A place of the source in the file
-    fn stop(&mut self, laid: &Laid, [x, y]: [&Formula; 2]) -> Result<Stop> {
+    fn spot(&mut self, laid: &Laid, [x, y]: [&Formula; 2]) -> Result<Spot> {
         let at = self.in_file(laid, [x, y])?;
         let now = v2(at[0].mm(&self.recipe)?, at[1].mm(&self.recipe)?);
-        Ok(Stop { at, now })
+        Ok(Spot { at, now })
+    }
+
+    fn stop(&mut self, laid: &Laid, [x, y]: [&Formula; 2]) -> Result<Stop> {
+        Ok(Stop {
+            source: [self.shift(x)?, self.shift(y)?],
+            spot: self.spot(laid, [x, y])?,
+        })
     }
 
     /// A point that keeps its place
-    fn stopped(&mut self, drawing: &mut Drawing, stop: &Stop, name: &str) -> Result<PointId> {
-        let [x, y] = &stop.at;
-        let point = drawing.sketch.point(stop.now.x, stop.now.y);
+    fn stopped(&mut self, drawing: &mut Drawing, spot: &Spot, name: &str) -> Result<PointId> {
+        let [x, y] = &spot.at;
+        let point = drawing.sketch.point(spot.now.x, spot.now.y);
         self.pinned(&mut drawing.sketch, Part::Origin, point, [x, y], name)?;
         Ok(point)
     }
@@ -375,7 +388,7 @@ impl Translation<'_> {
         }
         let legs = joined(&home, legs)?;
 
-        let first = self.stopped(drawing, &home, &format!("{step}_start"))?;
+        let first = self.stopped(drawing, &home.spot, &format!("{step}_start"))?;
         let mut corners = vec![first];
         let (mut before, mut last) = (&home, first);
         for (index, Leg { name, through, to }) in legs.iter().enumerate() {
@@ -384,21 +397,19 @@ impl Translation<'_> {
                 first
             } else {
                 ensure!(
-                    !is_last || (to.now - home.now).len() >= SPECK,
+                    !is_last || (to.spot.now - home.spot.now).len() >= SPECK,
                     "the path ends at its start now, but other sizes can take the two apart"
                 );
-                let end = self.stopped(drawing, to, name)?;
+                let end = self.stopped(drawing, &to.spot, name)?;
                 corners.push(end);
                 end
             };
             match through {
                 None => side(drawing, [last, end]),
                 Some(through) => {
-                    if ![before, through, to].into_iter().all(Stop::is_fixed) {
-                        self.assumed_bend(name);
-                    }
-                    let places = [before, through, to].map(|own| own.now);
-                    let on = self.stopped(drawing, through, &format!("{name}_through"))?;
+                    self.check_bend([before, through, to], name)?;
+                    let places = [before, through, to].map(|own| own.spot.now);
+                    let on = self.stopped(drawing, &through.spot, &format!("{name}_through"))?;
                     bent(drawing, [last, on, end], places)?;
                 }
             }
@@ -410,17 +421,27 @@ impl Translation<'_> {
         Ok(corners)
     }
 
-    fn assumed_bend(&mut self, name: &str) {
-        self.assumptions.push(
-            super::super::evidence(
-                name,
-                "arc",
-                crate::Origin::Inferred,
-                Outcome::Translated,
-                "arc_bend_side",
-            )
-            .detail("The arc assumes that its middle point stays on the same side of its chord"),
+    /// Fails unless an arc bends to the same side for any sizes
+    ///
+    /// The arc of a sketch goes around its middle in one direction. When its places come to lie the
+    /// other way around, Fusion keeps the shape from before without a word
+    fn check_bend(&self, stops: [&Stop; 3], name: &str) -> Result<()> {
+        let [from, through, to] = stops;
+        let ways = [from.way_to(through)?, from.way_to(to)?];
+        let zero = Expr::amount(0.0, Kind::Length)?;
+        let expr = |own: &Shift| own.formula().cloned().unwrap_or(zero.clone());
+        // sizes only move and scale such an arc, and nothing mirrors it
+        let all = ways.iter().flatten().map(expr).collect();
+        if Expr::are_multiples(all)? {
+            return Ok(());
+        }
+        let [[ax, ay], [bx, by]] = ways.each_ref().map(|own| own.each_ref().map(expr));
+        let bend = ax.both(Sign::Times, by) - ay.both(Sign::Times, bx);
+        ensure!(
+            self.recipe.range(&bend).side().is_some(),
+            "nothing in the source keeps the middle point of the arc {name} on one side of its chord"
         );
+        Ok(())
     }
 
     /// Two sides beside the way between two centers, and an arc around each center
@@ -431,11 +452,11 @@ impl Translation<'_> {
         ends: [&[Formula; 2]; 2],
         width: &Formula,
     ) -> Result<Vec<PointId>> {
+        let [first, last] = ends.map(|at| self.spot(laid, at.each_ref()));
         let mut centers = Vec::new();
-        for (name, at) in ["from", "to"].into_iter().zip(ends) {
-            let stop = self.stop(laid, at.each_ref())?;
-            let center = self.stopped(drawing, &stop, &format!("{step}_{name}"))?;
-            centers.push((center, stop.now));
+        for (name, spot) in ["from", "to"].into_iter().zip(self.apart([first?, last?])?) {
+            let center = self.stopped(drawing, &spot, &format!("{step}_{name}"))?;
+            centers.push((center, spot.now));
         }
         let [(a, from), (b, to)] = centers[..] else {
             bail!("a slot has two ends");
@@ -468,6 +489,33 @@ impl Translation<'_> {
         Ok(Vec::new())
     }
 
+    /// The centers of a slot in an order that keeps the way from the first to the second one from
+    /// turning around, as Fusion would mirror the ends of the slot then
+    fn apart(&self, [from, to]: [Spot; 2]) -> Result<[Spot; 2]> {
+        let ways = [0, 1].map(|axis| to.at[axis].minus(&from.at[axis]));
+        for way in &ways {
+            let own = way.as_ref().ok().and_then(Shift::formula);
+            if own.is_some_and(|own| self.recipe.range(own).side().is_some()) {
+                return Ok([from, to]);
+            }
+        }
+        let [is_plumb, is_level] = [0, 1].map(|axis| to.at[axis].is_always(&from.at[axis]));
+        let axis = match (is_plumb?, is_level?) {
+            (false, true) => 0,
+            (true, false) => 1,
+            _ => bail!(
+                "nothing in the source keeps the way between the two ends of a slot from turning around"
+            ),
+        };
+        let end = |which: Extreme| -> Result<Spot> {
+            let mut at = from.at.clone();
+            at[axis] = from.at[axis].or(which, &to.at[axis])?;
+            let now = v2(at[0].mm(&self.recipe)?, at[1].mm(&self.recipe)?);
+            Ok(Spot { at, now })
+        };
+        Ok([end(Extreme::Least)?, end(Extreme::Most)?])
+    }
+
     /// Corners around a center, of which the first one is above it before the rotation
     fn regular(
         &mut self,
@@ -481,8 +529,8 @@ impl Translation<'_> {
             "the number of sides {sides} follows parameters, and a sketch has a fixed number of lines"
         );
         let count = self.value(sides)?.round();
-        let stop = self.stop(laid, center.each_ref())?;
-        let middle = self.stopped(drawing, &stop, &format!("{step}_center"))?;
+        let spot = self.spot(laid, center.each_ref())?;
+        let middle = self.stopped(drawing, &spot, &format!("{step}_center"))?;
         let far = self.shift(radius)?;
         let rotation = self.expr(rotation)?;
         let mut corners = Vec::new();
@@ -498,8 +546,8 @@ impl Translation<'_> {
             ];
             let [x, y] = laid.offset(along)?;
             let corner = drawing.sketch.point(
-                stop.now.x + x.mm(&self.recipe)?,
-                stop.now.y + y.mm(&self.recipe)?,
+                spot.now.x + x.mm(&self.recipe)?,
+                spot.now.y + y.mm(&self.recipe)?,
             );
             let name = format!("{step}_corner_{}", corners.len() + 1);
             let sketch = &mut drawing.sketch;

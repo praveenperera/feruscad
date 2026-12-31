@@ -10,9 +10,10 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{FaceName, FacePart};
 
 use super::super::formula::{Formula as Expr, Kind};
+use super::super::range::Range;
 use super::super::recipe::{Along, Curve, Part, PointId, Rule, SizeId, Sketch, Stated};
 use super::gear::FIT;
-use super::grow::{Grown, Travel};
+use super::grow::{Grown, Reached, Travel};
 use super::outline::arc_through;
 use super::place::{Extent, Extents, Frame, Laid, Shift, Span};
 use super::{BodyId, HALF, Translation};
@@ -144,7 +145,8 @@ impl Translation<'_> {
             level: low.clone(),
             ..laid.clone()
         };
-        let (span, tall) = self.reach(&base, Travel::Along, tall, &format!("{name}_reach"))?;
+        let label = format!("{name}_reach");
+        let Reached { span, tall, .. } = self.reach(&base, Travel::Along, tall, &label)?;
         let section = self.thread_section(name, own, &pitch)?;
         let stand = Stand {
             name,
@@ -181,8 +183,8 @@ impl Translation<'_> {
         let [x, y] = stand.laid.at.each_ref().map(|own| Span::beside(own, &far));
         let own = FaceName::feature(name.as_str());
         let levels = vec![
-            (Some(own.start()), span.low.clone()),
-            (Some(own.end()), span.high.clone()),
+            (own.start(), span.low.clone()),
+            (own.end(), span.high.clone()),
         ];
         let extents = Extents::of(Extent([Some(x?), Some(y?), Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))
@@ -216,6 +218,10 @@ impl Translation<'_> {
         let depth = self.generated(depth, &format!("{name}_ridge"))?;
         let inner = Expr::Size(outer) - Expr::Size(depth);
         let inner = self.generated(inner, &format!("{name}_root_radius"))?;
+        let why = "a thread leaves a core inside of its ridge";
+        for size in [outer, depth, inner] {
+            self.holds(&Expr::Size(size), Range::ABOVE_ZERO, name.as_str(), why)?;
+        }
         // the crest of the rod is over x where it starts, and the tool starts a little below
         let phase = match own.of {
             Use::Rod => 0.0,

@@ -5,7 +5,7 @@ use super::super::{
     formula::{Formula, Kind, Sign},
     readback,
     recipe::{Along, Curve, Part, Recipe, Rule, Sketch},
-    structure::{bytes::Reader, item, package::Package, segment::Segment},
+    structure::{bytes::Reader, design::CONTAINER, item, package::Package, segment::Segment},
     write::encode,
 };
 use cadmpeg_codec_f3d::F3dCodec;
@@ -310,7 +310,7 @@ fn target_and_tool_cannot_exchange_their_roles() -> Result<()> {
 fn a_decoder_that_sees_the_roles_reversed_is_heard() -> Result<()> {
     let reversed = crossed(true, Boolean::Cut)?;
     let written = encode(&reversed, &states(&reversed, Tolerance::STANDARD)?)?;
-    let options = super::fusion::archive::options();
+    let options = super::fusion::archive::Limits::default().options();
     let read = F3dCodec.decode(&mut Cursor::new(&written.bytes), &options)?;
     let package = Package::read(&written.bytes)?;
     let (_, segment) = Segment::of(&package, "Design")?;
@@ -368,7 +368,7 @@ fn a_reversed_extrusion_is_refused() -> Result<()> {
 fn a_decoder_that_sees_a_reversed_extrusion_is_heard() -> Result<()> {
     let recipe = recipe(Drawing::Original)?;
     let written = encode(&recipe, &states(&recipe, Tolerance::STANDARD)?)?;
-    let options = super::fusion::archive::options();
+    let options = super::fusion::archive::Limits::default().options();
     let read = F3dCodec.decode(&mut Cursor::new(&written.bytes), &options)?;
     let package = Package::read(&written.bytes)?;
     let (_, segment) = Segment::of(&package, "Design")?;
@@ -392,5 +392,167 @@ fn a_decoder_that_sees_a_reversed_extrusion_is_heard() -> Result<()> {
         count += 1;
     }
     assert_eq!(count, 2);
+    Ok(())
+}
+
+/// The places in the scope of a hole that name its inputs
+const HOLE_POINT: usize = 159;
+const HOLE_CARRIER: usize = 170;
+const HOLE_THROUGH: usize = 225;
+const HOLE_BODY: usize = 260;
+
+fn named(segment: &Segment, id: u64, at: usize) -> Result<u64> {
+    let found = Reader::at(&segment.get(id)?.body, at).reference()?;
+    found.ok_or_eyre("no reference")
+}
+
+fn overwrite(segment: &mut Segment, id: u64, at: usize, bytes: &[u8]) -> Result<()> {
+    segment.get_mut(id)?.body[at..at + bytes.len()].copy_from_slice(bytes);
+    Ok(())
+}
+
+#[test]
+fn a_hole_cannot_move_away_from_its_point() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    let hole = segment.only(item::HOLE.guid())?.id;
+    let point = named(&segment, hole, HOLE_POINT)?;
+
+    let mut moved = segment.clone();
+    overwrite(&mut moved, point, 31, &2.5_f64.to_le_bytes())?;
+    rejected(&recipe, &moved, "the hole is at [2.5, 2.0, 0.0]");
+
+    let place = named(&segment, point, 31 + 24 + 4 + 24 + 4)?;
+    let mut renamed = segment.clone();
+    let name = named(&segment, place, 10)?;
+    let tag = Reader::at(&segment.get(name)?.body, 18).u64()?;
+    overwrite(&mut renamed, name, 18, &(tag + 1).to_le_bytes())?;
+    rejected(&recipe, &renamed, "the hole stays on another point");
+    Ok(())
+}
+
+#[test]
+fn a_hole_cannot_follow_the_plane_of_another_sketch() -> Result<()> {
+    let (recipe, mut segment) = plate()?;
+    let hole = segment.only(item::HOLE.guid())?.id;
+    let carrier = named(&segment, hole, HOLE_CARRIER)?;
+    let place = named(&segment, carrier, 10 + 4 + 48 + 16 + 5 + 24 + 4)?;
+    let name = named(&segment, place, 10)?;
+    let own = Reader::at(&segment.get(name)?.body, 10).u64()?;
+    let containers = segment.all_of(CONTAINER).into_iter();
+    let other = containers.map(|record| record.id).find(|&id| id != own);
+    let other = other.ok_or_eyre("only one sketch")?;
+    overwrite(&mut segment, name, 10, &other.to_le_bytes())?;
+    rejected(
+        &recipe,
+        &segment,
+        "the hole follows the plane of another sketch",
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hole_cannot_turn_around_or_lose_its_tip() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    let hole = segment.only(item::HOLE.guid())?.id;
+    let mut turned = segment.clone();
+    overwrite(&mut turned, hole, 123, &[0])?;
+    rejected(&recipe, &turned, "does not follow the normal of its sketch");
+
+    let mut blind = segment.clone();
+    overwrite(&mut blind, hole, 96, &[0])?;
+    rejected(&recipe, &blind, "not a plain one through everything");
+
+    let mut blunt = segment.clone();
+    redirect(&mut blunt, hole, 182, 210)?;
+    rejected(&recipe, &blunt, "expected TipAngle, got HoleDiameter");
+    Ok(())
+}
+
+/// Two blocks apart from each other, each with a hole
+fn drilled() -> Result<Recipe> {
+    let mut recipe = Recipe::default();
+    let mut size = |name, mm| recipe.add_size(name, Formula::amount(mm, Kind::Length)?);
+    let [side, height, wide] = [size("side", 20.)?, size("height", 5.)?, size("wide", 4.)?];
+    let gaps = [size("near", 10.)?, size("far", 50.)?];
+    let mut bodies = Vec::new();
+    for (name, x) in [("left", 10.0), ("right", 50.0)] {
+        let mut sketch = Sketch::default();
+        let low = x - 10.0;
+        let corners = [[low, 0.], [low + 20., 0.], [low + 20., 20.], [low, 20.]];
+        let [a, b, c, d] = corners.map(|[x, y]| sketch.point(x, y));
+        let [ab, bc, cd, da] = sketch.polygon([a, b, c, d]);
+        sketch.rules([
+            Rule::Level(Part::Origin, Part::Point(a)),
+            Rule::Horizontal(ab),
+            Rule::Vertical(bc),
+            Rule::Horizontal(cd),
+            Rule::Vertical(da),
+            Rule::Distance(Part::Point(a), Part::Point(b), Along::Shortest, side),
+            Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, side),
+        ]);
+        let away = recipe.add_size(name, Formula::amount(low + 20., Kind::Length)?)?;
+        sketch.rules([Rule::Distance(Part::Origin, Part::Point(b), Along::X, away)]);
+        let sketch = recipe.sketch(sketch)?;
+        bodies.push(recipe.extrude(sketch, None, height)?);
+    }
+    for (body, (x, gap)) in bodies.into_iter().zip([10., 50.].into_iter().zip(gaps)) {
+        let mut sketch = Sketch::default();
+        let center = sketch.point(x, 10.);
+        let up = recipe.add_size(
+            if x < 20. { "up_left" } else { "up_right" },
+            Formula::amount(10., Kind::Length)?,
+        )?;
+        sketch.rules([
+            Rule::Distance(Part::Origin, Part::Point(center), Along::X, gap),
+            Rule::Distance(Part::Origin, Part::Point(center), Along::Y, up),
+        ]);
+        let sketch = recipe.sketch(sketch)?;
+        recipe.hole(body, sketch, center, wide)?;
+    }
+    Ok(recipe)
+}
+
+#[test]
+fn a_hole_cannot_go_through_another_body() -> Result<()> {
+    let recipe = drilled()?;
+    let written = encode(&recipe, &states(&recipe, Tolerance::STANDARD)?)?;
+    let package = Package::read(&written.bytes)?;
+    let (_, segment) = Segment::of(&package, "Design")?;
+    super::timeline(&recipe, &segment)?;
+    let holes = segment.all_of(item::HOLE.guid());
+    let [left, right] = [holes[0].id, holes[1].id];
+    for input in [HOLE_THROUGH, HOLE_BODY] {
+        let mut other = segment.clone();
+        let group = named(&segment, right, input)?;
+        overwrite(&mut other, left, input + 1, &group.to_le_bytes())?;
+        rejected(&recipe, &other, "a step changes another body");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pocket_cannot_take_another_loop() -> Result<()> {
+    let (recipe, segment) = plate()?;
+    let cut = segment.all_of(item::CUT.guid())[1].id;
+    let scope = segment.get(cut)?;
+    let regions = segment.all_of(item::REGION.guid()).into_iter();
+    let groups = segment.all_of(item::GROUP.guid()).into_iter();
+    let group = groups
+        .filter(|group| scope.names(group.id))
+        .find_map(|group| {
+            let mut regions = regions.clone();
+            regions.find(|region| group.names(region.id))
+        });
+    let region = group.ok_or_eyre("the pocket has no region")?.id;
+    let curves = named(&segment, region, 10)?;
+    let id = 10 + 11 + 4 + 4 + 4 + 4;
+    let own = Reader::at(&segment.get(curves)?.body, id).u64()?;
+    let mut other = segment.clone();
+    overwrite(&mut other, curves, id, &(own + 1).to_le_bytes())?;
+    rejected(
+        &recipe,
+        &other,
+        &format!("the region has the curves [{}] and not [{own}]", own + 1),
+    );
     Ok(())
 }

@@ -6,17 +6,13 @@
 use std::collections::HashMap;
 
 use eyre::{Result, bail, ensure, eyre};
+use feruscad_kernel::trig::tan;
 use feruscad_kernel::{
     Face, FaceName as Part, FaceSpot, Solid as Shape, Surface as Skin, Topology, v3,
 };
 
 use super::structure::solid::{FaceName, FaceNames, Solid, Surface};
-
-/// How many mm a cm has
-const CM: f64 = 10.0;
-
-/// What counts as nothing between two surfaces, in mm or as a sine
-const SPECK: f64 = 1e-5;
+use super::tolerance::{CM, SURFACE_SPECK as SPECK};
 
 /// How far a corner may be off a round face, in mm. The engine draws such a face with facets
 const MEET: f64 = 0.03;
@@ -230,10 +226,12 @@ fn is_around(
     face: &Face,
     meet: f64,
 ) -> Result<bool> {
-    // a whole ball or ring has no rim. The file cuts it open along a seam, which the engine has not
+    // a whole ball or ring has no rim. The file cuts a ring open along a seam, which the engine has
+    // not
     let mut edges = topology.edges().iter();
-    if !edges.any(|edge| edge.face_ids().contains(&face.id())) {
-        return Ok(true);
+    let has_rim = edges.any(|edge| edge.face_ids().contains(&face.id()));
+    if !has_rim || corners.is_empty() {
+        return Ok(!has_rim);
     }
     for at in corners {
         if !is_at_border(at, topology, face, meet)? {
@@ -281,10 +279,53 @@ fn is_on(surface: &Surface, skin: Skin) -> bool {
                 && (radius * CM - wide).abs() < SPECK
                 && *is_hollow == hollow
         }
-        // the corners tell these apart, as they lie on the rims
-        (Surface::Cone, Skin::Cone { .. })
-        | (Surface::Torus, Skin::Torus { .. })
-        | (Surface::Spline, Skin::Free) => true,
+        (
+            Surface::Cone {
+                at,
+                axis,
+                radius,
+                degrees,
+                is_hollow,
+            },
+            Skin::Cone {
+                axis: own,
+                degrees: slope,
+                hollow,
+            },
+        ) => {
+            let way = own.direction.vector();
+            let from_tip = vector(*at) * CM - own.through;
+            // the tip of a slim cone is far from any place where both can be measured
+            let wide = from_tip.dot(way) * tan(slope.to_radians());
+            (vector(*axis) - way).len() < SPECK
+                && from_tip.cross(way).len() < SPECK
+                && (degrees - slope).abs() < SPECK
+                && (radius * CM - wide).abs() < SPECK
+                && *is_hollow == hollow
+        }
+        (
+            Surface::Torus {
+                at,
+                axis,
+                ring,
+                tube,
+                is_hollow,
+            },
+            Skin::Torus {
+                axis: own,
+                ring_radius,
+                tube_radius,
+                hollow,
+            },
+        ) => {
+            vector(*axis).cross(own.direction.vector()).len() < SPECK
+                && (vector(*at) * CM - own.through).len() < SPECK
+                && (ring * CM - ring_radius).abs() < SPECK
+                && (tube * CM - tube_radius).abs() < SPECK
+                && *is_hollow == hollow
+        }
+        // no two smooth faces of a step share the corners that tell them apart
+        (Surface::Spline, Skin::Free) => true,
         (
             Surface::Sphere {
                 at,

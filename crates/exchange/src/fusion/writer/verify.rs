@@ -2,7 +2,7 @@
 
 use super::{
     formula::Kind,
-    readback::bindings::{Dimensions, Makers},
+    readback::bindings::{Dimensions, Items},
     recipe::{BodyId, Recipe, Step},
     structure::{
         design::{SKETCH, named_bodies},
@@ -12,173 +12,28 @@ use super::{
         package::Package,
         parameter, plane,
         segment::Segment,
+        solid::has_ball_seam,
         tables::{Need, Needs, Table, Timeline},
     },
+    tolerance::{CM, SPECK},
     write::kind,
 };
 use crate::{
-    exact,
     fusion::{self, assembly::Assembly},
     geometry,
 };
 use cadmpeg_codec_f3d::F3dCodec;
 use cadmpeg_ir::{Codec, index::ModelIndex, topology::BodyKind, validate::validate_neutral};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
-use feruscad_kernel::{ShapeErrorKind, Solid, Surface};
+use feruscad_kernel::Solid;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
 };
 
-const CM: f64 = 10.;
-const SPECK: f64 = 1e-6;
+mod shape;
 
-// a Boolean can leave a mesh vertex on a chord where a plane cuts a cylinder.
-// STEP restores the analytic intersection. Use the exact trims as the reference
-// only when the original topology comparison fails, without relaxing edge checks
-fn restored(source: &Solid) -> Result<Solid> {
-    let step = super::lower::exchange(
-        std::slice::from_ref(source),
-        feruscad_files::RoundFaces::Exact,
-    )?;
-    ensure!(step.curved.facets == 0, "cannot restore exact trims");
-    let model = feruscad_files::read_step(step.into_text().as_bytes(), fusion::tolerance())?;
-    let solids = model.solids()?;
-    let [restored] = solids.as_slice() else {
-        bail!("expected one exact solid")
-    };
-    crate::brep::check_surfaces(source, std::iter::once(restored))?;
-    Ok(restored.clone())
-}
-
-fn restored_matches(source: &Solid, saved: &Solid) -> Result<bool> {
-    let source = restored(source)?;
-    let source = source.topology()?;
-    Ok(exact::matches(&source, &saved.topology()?)?
-        || exact::matches(&source, &restored(saved)?.topology()?)?)
-}
-
-pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
-    let (a, b) = (source.topology()?, saved.topology()?);
-    ensure!(
-        exact::matches(&a, &b)? || restored_matches(source, saved)?,
-        "face or edge mismatch ({} vs {} faces, {} vs {} edges)",
-        a.faces().len(),
-        b.faces().len(),
-        a.edges().len(),
-        b.edges().len()
-    );
-    // curved faces can use different chord subdivisions in the two solids
-    let mut allowance = source.volume() * 1e-8;
-    let mut gap = 1e-6_f64;
-    for (body, topology) in [(source, &a), (saved, &b)] {
-        for face in topology
-            .faces()
-            .iter()
-            .filter(|f| !matches!(f.surface(), Surface::Flat { .. }))
-        {
-            let chord = body
-                .chord_bound(face.number())
-                .unwrap_or(2. * STANDARD_CHORD);
-            allowance += face.area() * chord;
-            gap = gap.max(chord);
-        }
-    }
-    let (a, b) = (source.bounds(), saved.bounds());
-    ensure!(
-        a.low.distance_to(b.low) <= gap * 3_f64.sqrt() * 2.
-            && a.high.distance_to(b.high) <= gap * 3_f64.sqrt() * 2.,
-        "solid bounds changed"
-    );
-    ensure!(source.area() > 0., "empty boundary");
-    exact::check_volume(source, saved, allowance / source.area())
-}
-
-/// How a body that the steps make is like the one of the source
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Likeness {
-    /// Each face and edge is the same
-    Same,
-    /// Only the facets of curved faces lie elsewhere, which can leave or close a sliver where such
-    /// a face touches another one
-    Facets,
-}
-
-pub(super) fn likeness(source: &Solid, built: &Solid) -> Result<Likeness> {
-    let Err(unlike) = same(source, built) else {
-        return Ok(Likeness::Same);
-    };
-    let chords = [source, built].map(|body| -> Result<f64> {
-        let topology = body.topology()?;
-        let faces = topology.faces().iter();
-        let curved = faces.filter(|own| !matches!(own.surface(), Surface::Flat { .. }));
-        let chords = curved.map(|own| body.chord_bound(own.number()));
-        let chords = chords.map(|own| own.unwrap_or(2. * STANDARD_CHORD));
-        Ok(chords.fold(0.0, f64::max))
-    });
-    let [own, other] = chords;
-    let within = own? + other?;
-    if within > 0.0 && close(source, built, within).is_ok() && is_film_apart(source, built, within)?
-    {
-        return Ok(Likeness::Facets);
-    }
-    Err(unlike)
-}
-
-/// Whether what only one of two bodies has is nowhere thicker than twice some mm
-fn is_film_apart(source: &Solid, built: &Solid, within: f64) -> Result<bool> {
-    let mut volume = 0.0;
-    for (own, other) in [(source, built), (built, source)] {
-        let film = match own.cut(other) {
-            Ok(film) => film,
-            Err(error) if error.kind == ShapeErrorKind::Nothing => continue,
-            Err(error) => return Err(error.into()),
-        };
-        volume += film.volume();
-        let (probe, nearby) = (film.probe(), film.nearby());
-        // a ball of this radius that touches the middle of a facet from inside
-        let is_thick = film.places().any(|[a, b, c]| {
-            let across = (b - a).cross(c - a);
-            if across.len() == 0.0 {
-                return false;
-            }
-            let middle = (a + b + c) * (1.0 / 3.0);
-            let ball = middle - across * (1.01 * within / across.len());
-            nearby.nearest(ball).distance_to(ball) > within && probe.contains(ball)
-        });
-        if is_thick {
-            return Ok(false);
-        }
-    }
-    Ok(volume <= within * source.area())
-}
-
-/// Whether no place of either surface is farther than some mm from the other one
-pub(super) fn close(source: &Solid, built: &Solid, within: f64) -> Result<()> {
-    ensure!(
-        source.euler() == built.euler(),
-        "the bodies have {} and {} tunnels",
-        1 - source.euler() / 2,
-        1 - built.euler() / 2
-    );
-    for (own, other) in [(source, built), (built, source)] {
-        let nearby = other.nearby();
-        let middles = own.places().map(|[a, b, c]| (a + b + c) * (1.0 / 3.0));
-        for at in own.points().iter().copied().chain(middles) {
-            let off = nearby.nearest(at).distance_to(at);
-            ensure!(off <= within, "the bodies are {off:.4} mm apart at {at:?}");
-        }
-    }
-    let gap = (source.volume() - built.volume()).abs() / source.area();
-    ensure!(
-        gap <= within,
-        "the volumes differ by {gap:.4} mm all around"
-    );
-    Ok(())
-}
-
-// the kernel keeps the chord private. Check this value against STANDARD in tests
-const STANDARD_CHORD: f64 = 0.01;
+pub(super) use shape::{Likeness, close, likeness};
 
 pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>) -> Result<()> {
     let read = F3dCodec.decode(&mut Cursor::new(bytes), &fusion::archive::own_options())?;
@@ -205,7 +60,7 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
     // only the replay of a recipe draws facets of its own
     let is_like = |source: &Solid, saved: &Solid| match recipe {
         Some(_) => likeness(source, saved).map(drop),
-        None => same(source, saved),
+        None => shape::same(source, saved),
     };
     let index = ModelIndex::new_model_only(ir);
     let mut left: Vec<_> = expected.iter().collect();
@@ -254,6 +109,8 @@ pub(super) fn streams(package: &Package) -> Result<()> {
                 .check_edges_name_uses()
                 .wrap_err_with(|| path.to_owned())?;
             stream.check_body_tags().wrap_err_with(|| path.to_owned())?;
+            let has_seam = has_ball_seam(&stream).wrap_err_with(|| path.to_owned())?;
+            ensure!(!has_seam, "{path} has a whole ball with a seam");
         }
     }
     Ok(())
@@ -315,12 +172,15 @@ fn timeline(recipe: &Recipe, segment: &Segment) -> Result<Dimensions> {
     let found: Vec<_> = timeline.iter().map(|&(_, kind)| kind).collect();
     let wanted: Vec<_> = recipe.steps().map(kind).collect();
     ensure!(found == wanted, "the timeline is {found:?}");
-    let mut makers = Makers::new();
+    let mut items = Items::default();
     for ((id, _), step) in timeline.into_iter().zip(recipe.steps()) {
         if let Some(body) = step.made() {
-            makers.insert(body, id);
+            items.makers.insert(body, id);
         }
-        super::readback::bindings::check(recipe, segment, id, step, &makers, &mut targets)?;
+        if let Step::Sketch(sketch) = step {
+            items.sketches.insert(*sketch, id);
+        }
+        super::readback::bindings::check(recipe, segment, id, step, &items, &mut targets)?;
     }
     Ok(targets)
 }
@@ -415,40 +275,6 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Likeness, STANDARD_CHORD, is_film_apart, likeness};
-    use feruscad_kernel::{Affine, RoundOptions, Solid, Tolerance, cylinder, v3};
-
-    fn post(radius: f64, height: f64) -> Solid {
-        cylinder(radius, height, RoundOptions::default()).unwrap()
-    }
-
-    #[test]
-    fn fallback_chord_tracks_the_kernel() {
-        assert_eq!(
-            Tolerance::new(STANDARD_CHORD, 8.).unwrap(),
-            Tolerance::STANDARD
-        );
-    }
-
-    #[test]
-    fn a_narrow_deep_bore_cannot_vanish() {
-        let post = post(10., 20.);
-        assert_eq!(likeness(&post, &post).unwrap(), Likeness::Same);
-        let pin = self::post(0.015, 18.);
-        let pin = pin.moved(Affine::shift(v3(3., 2., 5.))).unwrap();
-        let bored = post.cut(&pin).unwrap();
-        assert_eq!(bored.euler(), post.euler());
-        // what is missing is nowhere thick, and there is little of it
-        assert!(is_film_apart(&bored, &post, 0.02).unwrap());
-        for (source, built) in [(&bored, &post), (&post, &bored)] {
-            let why = likeness(source, built).unwrap_err();
-            assert!(!why.to_string().is_empty());
-        }
-    }
 }
 
 #[cfg(test)]

@@ -5,15 +5,15 @@ use feruscad_files::parametric::{
     Boolean, Formula, Key, Operand, PatternLayout, PatternOp, PlannedLoop, PlannedPattern,
     PlannedPlane, PlannedShape, PlannedSketch, RebuiltBody,
 };
-use feruscad_kernel::{Plane, PlaneName};
+use feruscad_kernel::{FaceName, Plane, PlaneName};
 
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
+use super::super::range::Side;
 use super::super::recipe::{Curve, CurveId, Part, PointId, Rule, Sketch, Stated};
-use super::grow::{Drawn, Grown, Travel};
+use super::grow::{Drawn, Grown, Reached, Travel};
 use super::outline::{is_one_simple_loop, plain};
 use super::place::{Extent, Laid, Leaf, Shift, Span, Way};
 use super::{SPECK, Translation};
-use crate::Outcome;
 
 const FULL_TURN: f64 = 360.0;
 
@@ -186,16 +186,22 @@ impl<'a> Translation<'a> {
                 seed.sketch.rules([Rule::Radius(circle, size)]);
                 let height = self.travel(height)?;
                 let label = format!("{name}_height");
-                let (span, depth) = self.reach(&laid, Travel::Along, height, &label)?;
+                let Reached { span, far, tall } =
+                    self.reach(&laid, Travel::Along, height, &label)?;
                 let extent = seed.extent(&radius, span.clone())?;
                 let start = span.low.formula().cloned();
                 let start = start.map(|low| self.stated(low, Kind::Length, "level"));
                 let start = start.transpose()?;
                 let drawn = self.recipe.sketch(seed.sketch)?;
                 self.recipe
-                    .raised(grown.body(), drawn, (start, depth, None), ring.op)?;
+                    .raised(grown.body(), drawn, (start, tall, None), ring.op)?;
                 if ring.op == Boolean::Join {
-                    grown.gains(extent, [span.low, span.high]);
+                    let copies = 0..spread.count.count()?.get();
+                    let ends = copies.flat_map(|copy| {
+                        let own = FaceName::feature(&format!("{name}[{copy}]"));
+                        [(own.start(), laid.level.clone()), (own.end(), far.clone())]
+                    });
+                    grown.gains(extent, ends);
                 }
                 seed.ring
             }
@@ -226,38 +232,27 @@ impl<'a> Translation<'a> {
         let one = Expr::amount(1.0, Kind::Number)?;
         let gaps = count.both(Sign::Minus, one.clone());
         // a pattern of one copy still needs an angle
-        let angle = step
-            .clone()
-            .both(Sign::Times, gaps.clone().or(Extreme::Most, one));
-        let is_back = self.recipe.stated(step.clone(), Kind::Angle)?.value() < 0.0;
-        let way = step.clone().both(Sign::Times, gaps);
+        let wide = gaps.clone().or(Extreme::Most, one);
         // the copies are the same when they are counted from the other end
-        let (start, turn) = if is_back {
-            (start.both(Sign::Plus, way), angle.negated())
-        } else {
-            (start, angle)
+        let (start, step) = match self.recipe.sided(&step) {
+            Some(own) if own.side() == Side::Above => (start, own.into_size()),
+            Some(own) => {
+                let way = own.size().clone().both(Sign::Times, gaps);
+                (start.both(Sign::Minus, way), own.into_size())
+            }
+            None => {
+                let none = Expr::amount(0.0, Kind::Angle)?;
+                let back = step.clone().or(Extreme::Least, none);
+                let way = back.both(Sign::Times, gaps);
+                (start.both(Sign::Plus, way), step.through(Function::Abs))
+            }
         };
-        let words = self.recipe.words(&step);
-        let is_fixed = turn.is_fixed();
-        let turn = self.stated(turn, Kind::Angle, "angle")?;
+        let turn = step.both(Sign::Times, wide);
         ensure!(
-            turn.value() < FULL_TURN - SPECK,
-            "the copies go around more than once"
+            self.recipe.range(&turn).is_below(FULL_TURN - SPECK),
+            "nothing in the source keeps all copies of {name} within one turn, and a pattern of Fusion would run over its first copy"
         );
-        if !is_fixed {
-            self.assumptions.push(
-                super::super::evidence(
-                    name.as_str(),
-                    "pattern",
-                    crate::Origin::Inferred,
-                    Outcome::Translated,
-                    "pattern_within_a_turn",
-                )
-                .detail(format!(
-                    "The pattern assumes that {words} keeps its side of zero, and that all copies stay within one turn"
-                )),
-            );
-        }
+        let turn = self.stated(turn, Kind::Angle, "angle")?;
         Ok(Spread {
             start,
             count: many,

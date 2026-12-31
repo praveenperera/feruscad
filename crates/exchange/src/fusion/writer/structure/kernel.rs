@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eyre::{OptionExt, Result, bail, ensure, eyre};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 
 use super::bytes::{Reader, Writer};
+use super::form;
 use super::spline;
 
 const MAGIC: &[u8; 14] = b"ASM BinaryFile";
@@ -16,8 +17,7 @@ pub const COEDGE_EDGE: usize = 6;
 const EDGE_USE: usize = 7;
 /// The place in a body of the tag that the tables of the design find it by
 pub const BODY_TAG: usize = 1;
-/// The place of the next free tag at the start of a history. All Fusion files that have been read
-/// give one above the tags of their bodies
+/// The place of the next free tag at the start of a history
 const HISTORY_FREE_TAG: usize = 3;
 
 /// How many bytes a whole number takes
@@ -186,13 +186,11 @@ impl Stream {
 
     /// Writes the stream in the form that Fusion opens, or fails when a record has no such form
     pub fn write(mut self) -> Result<Vec<u8>> {
-        self.normalize_for_fusion();
+        self.finish_records()?;
         spline::share(&mut self.entities);
         self.link_edges_to_uses()?;
         self.free_a_tag()?;
-        for entity in &self.entities {
-            check_entity(entity)?;
-        }
+        self.check_body_tags()?;
         let Head {
             width,
             version,
@@ -343,65 +341,48 @@ impl Stream {
         Ok(())
     }
 
-    /// Fails unless the bodies have tags of their own, and the history gives the next free one
+    /// Fails unless the bodies have tags of their own, and the history gives the next free one. Gives
+    /// that one, which a stream without a history has no place for
     ///
     /// Fusion looks bodies up by their tags in the history. One that is not there leaves the file
     /// without a body until it is computed again
-    pub fn check_body_tags(&self) -> Result<()> {
+    pub fn check_body_tags(&self) -> Result<NextFreeTag> {
         let mut seen = BTreeSet::new();
         for entity in &self.entities[..self.active()] {
             if let Some(tag) = body_tag(entity)? {
                 ensure!(seen.insert(tag), "two bodies have the tag {tag}");
             }
         }
-        let (Some(head), Some(newest)) = (self.history_head(), self.newest_tag()?) else {
-            return Ok(());
-        };
-        let Some(Token::Int(free)) = values(&self.entities[head]).get(HISTORY_FREE_TAG) else {
-            bail!("the history gives no free tag");
-        };
-        ensure!(
-            newest < *free,
-            "a body has the tag {newest}, and the history gives {free} as the next free one"
-        );
-        Ok(())
-    }
-
-    /// Raises the next free tag of the history above the tags of all bodies
-    fn free_a_tag(&mut self) -> Result<()> {
-        let (Some(head), Some(newest)) = (self.history_head(), self.newest_tag()?) else {
-            return Ok(());
-        };
-        let entity = &mut self.entities[head];
-        let names = entity.len() - values(entity).len();
-        let Some(Token::Int(free)) = entity.get_mut(names + HISTORY_FREE_TAG) else {
-            bail!("the history gives no free tag");
-        };
-        *free = (*free).max(newest + 1);
-        Ok(())
-    }
-
-    fn history_head(&self) -> Option<usize> {
         let mut entities = self.entities.iter();
-        entities.position(|entity| name(entity).ends_with("history_stream"))
-    }
-
-    /// The highest tag of a body now or in an earlier state
-    fn newest_tag(&self) -> Result<Option<i64>> {
-        let mut newest = None;
-        for entity in &self.entities {
-            newest = newest.max(body_tag(&entity[history_section_prefix_len(entity)..])?);
+        match entities.find(|entity| name(entity).ends_with("history_stream")) {
+            Some(history) => NextFreeTag::stated(history, &self.entities),
+            None => NextFreeTag::above(&self.entities),
         }
-        Ok(newest)
     }
 
-    /// Normalizes ASM 231+ records emitted by `cadmpeg-codec-f3d` to match native Autodesk Fusion
-    /// `.smb`/`.smbh` streams so `SMIRestore::execute_restore` loads them without corruption errors
-    fn normalize_for_fusion(&mut self) {
+    /// Raises the next free tag of a history above the tags of all bodies
+    fn free_a_tag(&mut self) -> Result<()> {
+        let free = NextFreeTag::above(&self.entities)?;
+        let mut entities = self.entities.iter_mut();
+        let Some(history) = entities.find(|entity| name(entity).ends_with("history_stream")) else {
+            return Ok(());
+        };
+        let place = history.len() - values(history).len() + HISTORY_FREE_TAG;
+        match history.get_mut(place) {
+            Some(Token::Int(stated)) if *stated < free.0 => *stated = free.0,
+            Some(Token::Int(_)) => {}
+            other => bail!("the history gives {other:?} as the next free tag"),
+        }
+        Ok(())
+    }
+
+    fn finish_records(&mut self) -> Result<()> {
         self.join_history_end();
-        for entity in &mut self.entities {
-            normalize_entity(entity);
+        let revision = self.head.revision();
+        for (place, entity) in self.entities.iter_mut().enumerate() {
+            form::finish(entity, revision).wrap_err_with(|| format!("kernel record {place}"))?;
         }
+        Ok(())
     }
 
     // the mark that ends a history is the start of the record after it. Fusion reads an end byte
@@ -417,128 +398,78 @@ impl Stream {
     }
 }
 
-fn check_entity(entity: &[Token]) -> Result<()> {
-    let start = history_section_prefix_len(entity);
-    ensure!(
-        start == 0 || entity.len() > start,
-        "the end of the history is its own record"
-    );
-    // a spline is a nested construction in all Fusion files, and never a bare list of poles
-    let bare = match &entity[start..] {
-        [Token::Base(sub), Token::Name(kind), rest @ ..] => match (sub.as_str(), kind.as_str()) {
-            ("intcurve", "curve") => Some(("curve", rest)),
-            ("spline", "surface") => Some(("surface", rest)),
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some((kind, rest)) = bare {
-        ensure!(
-            rest.contains(&Token::Open),
-            "Fusion cannot open the stored form of a free-form {kind}, use STEP for this part"
-        );
+/// A tag above those of all bodies, in the last state and in earlier ones
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NextFreeTag(i64);
+
+impl NextFreeTag {
+    /// The tag after the highest one that a body has
+    pub fn above<'a>(entities: impl IntoIterator<Item = &'a Entity>) -> Result<Self> {
+        let newest = newest_tag(entities)?;
+        let next = newest.map_or(Some(0), |tag| tag.checked_add(1));
+        next.map(Self).ok_or_eyre("no tag is left for a body")
     }
-    Ok(())
-}
 
-/// The construction that Fusion stores around the poles of an edge that no feature made
-fn exact_curve(poles: impl IntoIterator<Item = Token>) -> Entity {
-    let name = |text: &str| Token::Name(text.to_owned());
-    let mut curve = vec![
-        Token::Open,
-        name("exact_int_cur"),
-        Token::Int(23100),
-        Token::Choice(0),
-    ];
-    curve.extend(poles);
-    // the fit tolerance of an exact curve, then no surfaces and no curves on them
-    curve.push(Token::Real(0.0));
-    curve.extend(["null_surface", "null_surface", "nullbs", "nullbs"].map(name));
-    curve.extend([const { Token::Is(false) }; 2]);
-    curve.extend([const { Token::Int(0) }; 4]);
-    // the descending range means that none was recorded
-    curve.extend([
-        Token::Is(true),
-        Token::Real(1.0),
-        Token::Is(true),
-        Token::Real(0.0),
-    ]);
-    curve.extend([const { Token::Choice(0) }; 2]);
-    curve.push(Token::Close);
-    curve.extend([const { Token::Is(false) }; 2]);
-    curve
-}
+    /// The tag that a history gives as the next free one
+    fn stated(history: &[Token], entities: &[Entity]) -> Result<Self> {
+        let Some(Token::Int(free)) = values(history).get(HISTORY_FREE_TAG) else {
+            bail!("the history gives no free tag");
+        };
+        ensure!(*free >= 0, "the history gives {free} as the next free tag");
+        if let Some(newest) = newest_tag(entities)? {
+            ensure!(
+                newest < *free,
+                "a body has the tag {newest}, and the history gives {free} as the next free one"
+            );
+        }
+        Ok(Self(*free))
+    }
 
-fn normalize_entity(entity: &mut Entity) {
-    let start = history_section_prefix_len(entity);
-    let body = &mut entity[start..];
-    match body {
-        [Token::Name(kind), Token::Text(..)] if kind == "asmheader" => {
-            entity.splice(start + 1..start + 1, [Token::Ref(-1), Token::Int(-1)]);
-        }
-        [Token::Name(kind), ..] if kind == "region" => {
-            *kind = "lump".to_owned();
-        }
-        [
-            Token::Base(sub),
-            Token::Name(kind),
-            Token::Ref(_),
-            Token::Int(_),
-            Token::Ref(_),
-            Token::Place(_),
-            Token::Way(_),
-            Token::Way(_),
-            Token::Is(_),
-        ] if sub == "plane" && kind == "surface" => {
-            entity.extend([
-                Token::Is(false),
-                Token::Is(false),
-                Token::Is(false),
-                Token::Is(false),
-            ]);
-        }
-        [
-            Token::Base(sub),
-            Token::Name(kind),
-            Token::Ref(_),
-            Token::Int(_),
-            Token::Ref(_),
-            Token::Place(_),
-            Token::Way(_),
-        ] if sub == "straight" && kind == "curve" => {
-            entity.extend([Token::Is(false), Token::Is(false)]);
-        }
-        [
-            Token::Base(sub),
-            Token::Name(kind),
-            Token::Ref(_),
-            Token::Int(_),
-            Token::Ref(_),
-            Token::Place(_),
-            Token::Way(_),
-            Token::Way(_),
-            Token::Real(_),
-        ] if sub == "ellipse" && kind == "curve" => {
-            entity.extend([Token::Is(false), Token::Is(false)]);
-        }
-        [
-            Token::Base(sub),
-            Token::Name(kind),
-            Token::Ref(_),
-            Token::Int(_),
-            Token::Ref(_),
-            Token::Is(_),
-            Token::Name(form),
-            ..,
-        ] if sub == "intcurve" && kind == "curve" && ["nubs", "nurbs"].contains(&form.as_str()) => {
-            let poles = entity.split_off(start + 6);
-            entity.extend(exact_curve(poles));
-        }
-        _ => {}
+    /// The value that states it
+    pub fn token(self) -> Token {
+        Token::Int(self.0)
     }
 }
 
-fn history_section_prefix_len(entity: &[Token]) -> usize {
+fn newest_tag<'a>(entities: impl IntoIterator<Item = &'a Entity>) -> Result<Option<i64>> {
+    let mut newest = None;
+    for entity in entities {
+        newest = newest.max(body_tag(&entity[history_section_prefix_len(entity)..])?);
+    }
+    Ok(newest)
+}
+
+/// The version of the save format, which nested constructions repeat
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Revision(u32);
+
+impl From<u32> for Revision {
+    fn from(version: u32) -> Self {
+        Self(version)
+    }
+}
+
+impl Revision {
+    /// The number that states it
+    pub fn number(self) -> i64 {
+        self.0.into()
+    }
+
+    /// The value that states it
+    pub fn token(self) -> Token {
+        Token::Int(self.number())
+    }
+}
+
+impl Head {
+    /// The version of the save format
+    pub fn revision(&self) -> Revision {
+        self.version.into()
+    }
+}
+
+/// How long the mark is that ends a history, when the record starts with it
+pub fn history_section_prefix_len(entity: &[Token]) -> usize {
     match entity {
         [
             Token::Base(a),
@@ -703,163 +634,58 @@ fn put(out: &mut Writer, width: Width, value: &Token) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn normalize_for_fusion_repairs_asm_header_lump_and_unbounded_geometry() {
-        let mut stream = Stream {
+    fn stream(entities: Vec<Entity>) -> Stream {
+        Stream {
             head: Head {
                 width: Width::Eight,
                 version: 23100,
                 count: 0,
-                first_owned: 2,
+                first_owned: 3,
                 flags: 3,
-                texts: [
-                    "Autodesk Neutron".into(),
-                    "ASM 231.6.3.65535 OSX".into(),
-                    "Thu Jan  1 00:00:00 1970".into(),
-                ],
+                texts: [String::new(), String::new(), String::new()],
                 scales: [10.0, 1e-6, 1e-10],
             },
-            entities: vec![
-                vec![
-                    Token::Name("asmheader".into()),
-                    Token::Text(TextWidth::One, b"231.6.3.65535".to_vec()),
-                ],
-                vec![
-                    Token::Name("region".into()),
-                    Token::Ref(-1),
-                    Token::Int(-1),
-                    Token::Ref(-1),
-                    Token::Ref(-1),
-                    Token::Ref(3),
-                    Token::Ref(1),
-                ],
-                vec![
-                    Token::Base("plane".into()),
-                    Token::Name("surface".into()),
-                    Token::Ref(-1),
-                    Token::Int(-1),
-                    Token::Ref(-1),
-                    Token::Place([0.0; 3]),
-                    Token::Way([0.0, 0.0, 1.0]),
-                    Token::Way([1.0, 0.0, 0.0]),
-                    Token::Is(false),
-                ],
-                vec![
-                    Token::Base("straight".into()),
-                    Token::Name("curve".into()),
-                    Token::Ref(-1),
-                    Token::Int(-1),
-                    Token::Ref(-1),
-                    Token::Place([0.0; 3]),
-                    Token::Way([1.0, 0.0, 0.0]),
-                ],
-                vec![
-                    Token::Base("ellipse".into()),
-                    Token::Name("curve".into()),
-                    Token::Ref(-1),
-                    Token::Int(-1),
-                    Token::Ref(-1),
-                    Token::Place([0.0; 3]),
-                    Token::Way([0.0, 0.0, 1.0]),
-                    Token::Way([1.0, 0.0, 0.0]),
-                    Token::Real(1.0),
-                ],
-                vec![
-                    Token::Base("End".into()),
-                    Token::Base("of".into()),
-                    Token::Base("ASM".into()),
-                    Token::Base("History".into()),
-                    Token::Name("Section".into()),
-                ],
-                vec![
-                    Token::Base("plane".into()),
-                    Token::Name("surface".into()),
-                    Token::Ref(-1),
-                    Token::Int(-1),
-                    Token::Ref(-1),
-                    Token::Place([0.0; 3]),
-                    Token::Way([0.0, 0.0, 1.0]),
-                    Token::Way([1.0, 0.0, 0.0]),
-                    Token::Is(false),
-                ],
-                vec![
-                    Token::Base("intcurve".into()),
-                    Token::Name("curve".into()),
-                    Token::Ref(-1),
-                    Token::Int(-1),
-                    Token::Ref(-1),
-                    Token::Is(false),
-                    Token::Name("nubs".into()),
-                    Token::Int(1),
-                ],
-            ],
-        };
+            entities,
+        }
+    }
 
-        stream.normalize_for_fusion();
-        let once = stream.entities.clone();
-        stream.normalize_for_fusion();
-        assert_eq!(stream.entities, once, "normalization must be idempotent");
+    fn body(tag: i64) -> Entity {
+        let mut body = vec![Token::Name("body".into()), Token::Ref(-1), Token::Int(tag)];
+        body.extend([const { Token::Ref(-1) }; 4]);
+        body
+    }
 
-        assert_eq!(
-            stream.entities[0],
-            vec![
-                Token::Name("asmheader".into()),
-                Token::Ref(-1),
-                Token::Int(-1),
-                Token::Text(TextWidth::One, b"231.6.3.65535".to_vec()),
-            ]
-        );
-        assert_eq!(stream.entities[1][0], Token::Name("lump".into()));
-        assert_eq!(stream.entities[2].len(), 13);
-        assert_eq!(stream.entities[2][9..], [const { Token::Is(false) }; 4]);
-        assert_eq!(stream.entities[3].len(), 9);
-        assert_eq!(stream.entities[3][7..], [const { Token::Is(false) }; 2]);
-        assert_eq!(stream.entities[4].len(), 11);
-        assert_eq!(stream.entities[4][9..], [const { Token::Is(false) }; 2]);
-        assert_eq!(stream.entities[5].len(), 18);
-        assert_eq!(stream.entities[5][14..], [const { Token::Is(false) }; 4]);
-        assert_eq!(stream.entities.len(), 7, "the mark joins the next record");
-        assert_eq!(
-            stream.entities[6][6..],
-            exact_curve([Token::Name("nubs".into()), Token::Int(1)])
-        );
+    fn history(free: i64) -> Entity {
+        let mut history = ["Begin", "of", "ASM", "History", "Data"]
+            .map(|part| Token::Base(part.into()))
+            .to_vec();
+        history.push(Token::Name("history_stream".into()));
+        history.extend([4, 4, 0, free].map(Token::Int));
+        history.extend([const { Token::Ref(-1) }; 4]);
+        history
+    }
+
+    fn history_end() -> Entity {
+        let mut mark = ["End", "of", "ASM", "History"]
+            .map(|part| Token::Base(part.into()))
+            .to_vec();
+        mark.push(Token::Name("Section".into()));
+        mark
     }
 
     #[test]
     fn a_history_gives_a_tag_that_no_body_has() {
-        let body = |tag: i64| {
-            vec![
-                Token::Name("body".into()),
-                Token::Ref(-1),
-                Token::Int(tag),
-                Token::Ref(-1),
-            ]
-        };
-        let stream = |tags: [i64; 2], free: i64| {
-            let mut history = ["Begin", "of", "ASM", "History"]
-                .map(|part| Token::Base(part.into()))
-                .to_vec();
-            history.push(Token::Name("Data".into()));
-            history.push(Token::Name("history_stream".into()));
-            history.extend([4, 4, 0, free].map(Token::Int));
-            Stream {
-                head: Head {
-                    width: Width::Eight,
-                    version: 23100,
-                    count: 0,
-                    first_owned: 3,
-                    flags: 3,
-                    texts: [String::new(), String::new(), String::new()],
-                    scales: [10.0, 1e-6, 1e-10],
-                },
-                entities: vec![body(tags[0]), body(tags[1]), history],
-            }
-        };
-        stream([1, 0], 2).check_body_tags().unwrap();
-        stream([-1, 0], 1).check_body_tags().unwrap();
-        for free in [0, 1, 2, 9] {
-            let written = stream([1, 0], free).write().unwrap();
-            Stream::read(&written).unwrap().check_body_tags().unwrap();
+        let stream =
+            |tags: [i64; 2], free| stream(vec![body(tags[0]), body(tags[1]), history(free)]);
+        assert_eq!(stream([1, 0], 2).check_body_tags().unwrap(), NextFreeTag(2));
+        assert_eq!(
+            stream([-1, 0], 1).check_body_tags().unwrap(),
+            NextFreeTag(1)
+        );
+        for (free, written) in [(0, 2), (1, 2), (2, 2), (9, 9)] {
+            let bytes = stream([1, 0], free).write().unwrap();
+            let read = Stream::read(&bytes).unwrap();
+            assert_eq!(read.check_body_tags().unwrap(), NextFreeTag(written));
         }
         for (tags, free, reason) in [
             ([1, 0], 1, "gives 1 as the next free one"),
@@ -869,13 +695,33 @@ mod tests {
             let error = stream(tags, free).check_body_tags().unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
+        assert!(NextFreeTag::above(&[body(i64::MAX)]).is_err());
+    }
+
+    #[test]
+    fn a_stream_without_a_history_still_has_a_free_tag() {
+        let own = stream(vec![body(4), body(7)]);
+        assert_eq!(own.check_body_tags().unwrap(), NextFreeTag(8));
+        assert_eq!(
+            stream(vec![body(-1)]).check_body_tags().unwrap(),
+            NextFreeTag(0)
+        );
+        assert!(stream(vec![body(4), body(4)]).check_body_tags().is_err());
+    }
+
+    #[test]
+    fn the_end_of_a_history_joins_the_record_after_it() {
+        let mut own = stream(vec![body(0), history(1), history_end(), body(0)]);
+        own.finish_records().unwrap();
+        assert_eq!(own.entities.len(), 3);
+        assert_eq!(own.entities[2], [history_end(), body(0)].concat());
+        let once = own.entities.clone();
+        own.finish_records().unwrap();
+        assert_eq!(own.entities, once);
     }
 
     #[test]
     fn writer_refuses_records_that_fusion_calls_corrupt() {
-        let mark = ["End", "of", "ASM", "History"].map(|part| Token::Base(part.into()));
-        let mut lone_mark = mark.to_vec();
-        lone_mark.push(Token::Name("Section".into()));
         let bare_surface = vec![
             Token::Base("spline".into()),
             Token::Name("surface".into()),
@@ -885,20 +731,13 @@ mod tests {
             Token::Is(false),
             Token::Name("nubs".into()),
         ];
-        for (entity, reason) in [(lone_mark, "its own record"), (bare_surface, "use STEP")] {
-            let stream = Stream {
-                head: Head {
-                    width: Width::Eight,
-                    version: 23100,
-                    count: 0,
-                    first_owned: 2,
-                    flags: 3,
-                    texts: [String::new(), String::new(), String::new()],
-                    scales: [10.0, 1e-6, 1e-10],
-                },
-                entities: vec![entity],
-            };
-            let error = stream.write().unwrap_err().to_string();
+        let unknown = vec![Token::Name("wire".into()), Token::Ref(-1)];
+        for (entity, reason) in [
+            (history_end(), "its own record"),
+            (bare_surface, "use STEP"),
+            (unknown, "no known form of wire"),
+        ] {
+            let error = format!("{:#}", stream(vec![entity]).write().unwrap_err());
             assert!(error.contains(reason), "{error}");
         }
     }

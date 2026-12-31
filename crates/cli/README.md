@@ -23,7 +23,7 @@ feruscad export part.fcad --fcstd part.FCStd --cad-history strict
 feruscad export box.fcad --cad-part base --ipt base.ipt --sldprt base.sldprt --f3d base.f3d
 ```
 
-- `--cad-part NAME` selects one part in its own coordinates (required for multi-part `--ipt`, `--sldprt`, and `--f3d`; optional for `--fcstd`).
+- `--cad-part NAME` selects one part in its own coordinates (required for multi-part `--ipt` and `--sldprt`; `--fcstd` and `--f3d` hold the whole design without it).
 - `--cad-history allow-fixed` (default) preserves editable parameters, constrained sketches, and features where supported, falling back to numeric features or fixed surfaces in `--fcstd`, and to a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` only when every curved face is supported. Parts with unsupported curved faces stop `--ipt`/`--sldprt`/`--f3d` export with exit code 2 and write no files (use `--step` or `--fcstd` instead).
 - `--cad-history strict` stops before replacing any file if editable history cannot be kept.
 - All export verification runs offline (`native_verified: false`). See [docs/freecad.md](https://github.com/praveenperera/feruscad/blob/master/docs/freecad.md) and [docs/convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md).

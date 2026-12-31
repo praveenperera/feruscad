@@ -9,14 +9,16 @@ mod motions;
 use feruscad_exchange::{
     Exchange, FusionAssembly,
     FusionEditability::{CheckedIntermediateSolid, EditableHistory},
-    FusionExportError, FusionOccurrence, Inputs, Limits, Outcome, write_fusion_assembly,
+    FusionExportError, FusionFault, FusionOccurrence, Inputs, Limits, Outcome,
+    write_fusion_assembly,
 };
 use feruscad_files::parametric::{
-    CardinalAxis, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts,
-    Occurrence, OccurrenceFace, Parameters, ParametricModel, PlannedDrillHead, PlannedFeature,
-    PlannedGear, PlannedGearKind, PlannedLoop, PlannedMate, PlannedMateRule, PlannedMechanical,
-    PlannedPart, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch, PlannedThreadProfile,
-    PlannedTooth, PlannedTransform, Rebuilt, StepOrigin, Support, Work,
+    CardinalAxis, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
+    ModelParts, Occurrence, OccurrenceFace, Parameters, ParametricModel, PlannedDrillHead,
+    PlannedFeature, PlannedGear, PlannedGearKind, PlannedLoop, PlannedMate, PlannedMateRule,
+    PlannedMechanical, PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule,
+    PlannedSketch, PlannedThreadProfile, PlannedTooth, PlannedTransform, Purpose, Rebuilt,
+    StepOrigin, Support, Work,
 };
 use std::io::{Cursor, Read, Write};
 
@@ -141,10 +143,21 @@ fn turn(axis: CardinalAxis, angle: Formula) -> PlannedTransform {
 }
 
 fn model(name: &str, sizes: &[(&str, Formula)], parts: Vec<PlannedPart>) -> ParametricModel {
+    model_with(name, sizes, parts, vec![])
+}
+
+/// The same with checks that every edit has to pass
+fn model_with(
+    name: &str,
+    sizes: &[(&str, Formula)],
+    parts: Vec<PlannedPart>,
+    requirements: Vec<PlannedRequirement>,
+) -> ParametricModel {
     let sizes = sizes.iter().map(|(name, own)| (key(name), own.clone()));
     let own = ModelParts {
         parameters: Parameters::new(sizes.collect()).unwrap(),
         parts,
+        requirements,
         ..Default::default()
     };
     ParametricModel::new(key(name), own).unwrap()
@@ -542,7 +555,17 @@ fn planetary() -> ParametricModel {
         rim: of("module") * 4.,
     };
     let both = of("sun_teeth") + of("planet_teeth");
-    model(
+    let at_least_one = |what: &str| PlannedRequirement {
+        name: key(&format!("some_{what}")),
+        purpose: Purpose::Functional,
+        reason: "the ring needs a planet with teeth to turn".into(),
+        check: Check::Formula {
+            left: of(what),
+            limit: Limit::GreaterOrEqual,
+            right: number(1.),
+        },
+    };
+    model_with(
         "planetary",
         &[
             ("module", mm(1.)),
@@ -559,6 +582,7 @@ fn planetary() -> ParametricModel {
             planet(2),
             wheel("ring", ring, None),
         ],
+        vec![at_least_one("planets"), at_least_one("planet_teeth")],
     )
 }
 
@@ -676,6 +700,57 @@ fn parts_without_sizes_stand_still() {
     let parts = vec![peg("low", None), peg("high", Some(place))];
     let now = model("still", &[], parts).rebuild().unwrap();
     written("still", &now, 1, 0);
+}
+
+/// The frames of these parts have no axis along those of the design, so the joint tilts. The format
+/// library reads no such joint, not even from Fusion, and an import refuses the file
+#[test]
+fn a_part_that_leans_two_ways_follows_its_height() {
+    let place = PlannedTransform::Compose(vec![
+        turn(CardinalAxis::PosX, degrees(35.)),
+        turn(CardinalAxis::PosY, degrees(-20.)),
+        shift(mm(4.), of("gap") / 2., of("gap")),
+    ]);
+    let parts = vec![peg("low", None), peg("high", Some(place))];
+    let model = model("leaning", &[("gap", mm(17.))], parts);
+    let now = model.rebuild().unwrap();
+    let file = write_fusion_assembly(&now, HistoryMode::Strict).unwrap();
+    save("leaning", &file, &now);
+    assert_eq!(file.export.editability, EditableHistory);
+    let inputs = Inputs::new("leaning.f3d", &file.export.bytes);
+    let refused = Exchange::open(inputs, Limits::default()).err().unwrap();
+    assert!(
+        refused.to_string().contains("assembly.joint-unprojected"),
+        "{refused}"
+    );
+
+    for gap in [30., 5.] {
+        assert_follows("leaning", &model, &file, ("gap", gap, mm), FACETS);
+    }
+}
+
+/// The axis of this part goes against the one that it turns around
+#[test]
+fn a_part_upside_down_follows_its_turn() {
+    let place = PlannedTransform::Compose(vec![
+        turn(CardinalAxis::PosX, degrees(180.)),
+        shift(mm(20.), mm(0.), of("gap")),
+        turn(CardinalAxis::PosZ, of("swing")),
+    ]);
+    let parts = vec![peg("low", None), peg("high", Some(place))];
+    let sizes = [("gap", mm(17.)), ("swing", degrees(20.))];
+    let model = model("upside_down", &sizes, parts);
+    let file = written("upside_down", &model.rebuild().unwrap(), 1, 1);
+    for swing in [75., -130.] {
+        assert_follows(
+            "upside_down",
+            &model,
+            &file,
+            ("swing", swing, degrees),
+            FACETS,
+        );
+    }
+    assert_follows("upside_down", &model, &file, ("gap", 5., mm), FACETS);
 }
 
 #[test]
@@ -876,11 +951,17 @@ fn a_damaged_archive_is_refused() {
         });
         let refused = file.check(&damaged);
         assert!(
-            matches!(refused, Err(FusionExportError::Readback(_))),
+            matches!(
+                refused,
+                Err(FusionExportError::Internal(FusionFault::Readback(_)))
+            ),
             "{label}: {refused:?}"
         );
     }
     let refused = file.check(&bytes[..bytes.len() / 2]);
-    assert!(matches!(refused, Err(FusionExportError::Readback(_))));
+    assert!(matches!(
+        refused,
+        Err(FusionExportError::Internal(FusionFault::Readback(_)))
+    ));
     assert!(file.edited("nobody", 1.).is_err());
 }

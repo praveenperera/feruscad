@@ -4,12 +4,14 @@
 //! An item is a scope with about thirty records around it. Each function here writes one kind of
 //! record, field by field, in the form that cleared reference files have
 
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use eyre::{OptionExt, Result, ensure};
 
+use super::super::Unsupported;
 use super::bytes::{Reader, Writer};
-use super::segment::{Record, Type};
+use super::segment::{Record, Segment, Type};
 
 /// A kind of record, and the kind whose header stands inside of it
 #[derive(Debug)]
@@ -1258,7 +1260,11 @@ pub fn hole_point(
 
 /// The direction of a hole, by the plane of a sketch
 pub fn hole_carrier(shared: &Shared, input: u64, wrapper: u64, beside: Beside) -> Draft {
-    carrier(shared, [0.0; 3], Carried::Plane, [input, wrapper], beside)
+    let line = Line {
+        at: [0.0; 3],
+        along: UP,
+    };
+    carrier(shared, line, Carried::Plane, [input, wrapper], beside)
 }
 
 /// The axis of a pattern, by a circle of a sketch around it
@@ -1269,40 +1275,96 @@ pub fn pattern_axis(
     wrapper: u64,
     beside: Beside,
 ) -> Draft {
-    carrier(shared, at, Carried::Circle, [input, wrapper], beside)
+    let line = Line { at, along: UP };
+    carrier(shared, line, Carried::Circle, [input, wrapper], beside)
 }
 
-/// What gives an upright direction
+/// The direction of a frame, by an axis of its component. The axes count from 1
+pub fn axis_direction(
+    shared: &Shared,
+    axis: u32,
+    line: Line,
+    [input, wrapper]: [u64; 2],
+    beside: Beside,
+) -> Draft {
+    carrier(shared, line, Carried::Axis(axis), [input, wrapper], beside)
+}
+
+/// Straight up over 1 cm
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+
+/// A piece of a straight line in cm
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    /// Where it starts
+    pub at: [f64; 3],
+    /// How far its end is from there
+    pub along: [f64; 3],
+}
+
+impl Line {
+    fn write(self, out: &mut Writer) {
+        for value in self.at.into_iter().chain(self.along) {
+            out.f64(value);
+        }
+    }
+
+    fn read(r: &mut Reader) -> Result<Self> {
+        let mut all = [0.0; 6];
+        for value in &mut all {
+            *value = r.f64()?;
+        }
+        let [a, b, c, x, y, z] = all;
+        Ok(Self {
+            at: [a, b, c],
+            along: [x, y, z],
+        })
+    }
+}
+
+/// What gives a direction
 #[derive(Clone, Copy, Debug)]
 enum Carried {
     /// A circle of a sketch
     Circle,
     /// The plane of a sketch
     Plane,
+    /// An axis of a component, which count from 1
+    Axis(u32),
 }
+
+/// What an axis of a component is called where a carrier says what gives its direction
+const BY_AXIS: u32 = 7;
 
 impl Carried {
     fn word(self) -> u32 {
         match self {
+            Self::Axis(_) => BY_AXIS,
             Self::Circle => 11,
             Self::Plane => 13,
+        }
+    }
+
+    /// Which corner of the box around the line it starts at
+    fn corner(self) -> u32 {
+        match self {
+            Self::Axis(axis) => axis,
+            Self::Circle | Self::Plane => 8,
         }
     }
 }
 
 fn carrier(
     shared: &Shared,
-    at: [f64; 3],
+    line: Line,
     carried: Carried,
     [input, wrapper]: [u64; 2],
     beside: Beside,
 ) -> Draft {
     let mut draft = Draft::start();
     let out = &mut draft.values;
-    out.u32(8);
-    for value in at.into_iter().chain([0.0, 0.0, 1.0]) {
-        out.f64(value);
-    }
+    out.u32(carried.corner());
+    line.write(out);
     out.zeros(16).u32(carried.word()).u8(0);
     reference_end(&mut draft, shared, input, wrapper, beside);
     draft
@@ -1499,20 +1561,52 @@ pub fn wall_curve(curve: u64, beside: &Neighbors) -> Result<Draft> {
     Ok(draft)
 }
 
-/// An edge by the parts of the extrusion that made it
+/// An upright edge by the four parts of the extrusion that made it
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeRecipe {
+    made_by: u64,
+    sides: [String; 2],
+    ends: [String; 2],
+}
+
+impl EdgeRecipe {
+    /// An edge between two flat sides that runs from one end of an extrusion to the other, where
+    /// exactly these three faces meet at each end
+    ///
+    /// The extrusion is given by its lasting number, and the sides counterclockwise from outside and
+    /// seen against the direction of the edge
+    pub fn new(made_by: u64, sides: [String; 2], ends: [String; 2]) -> Result<Self> {
+        let parts: BTreeSet<_> = sides.iter().chain(&ends).collect();
+        ensure!(
+            parts.len() == 4,
+            Unsupported(format!(
+                "an edge between {sides:?} from {ends:?} has not four faces around it"
+            ))
+        );
+        Ok(Self {
+            made_by,
+            sides,
+            ends,
+        })
+    }
+
     /// The lasting number of the extrusion
-    pub made_by: u64,
-    /// The sides beside the edge, counterclockwise from outside and seen against its direction
-    pub sides: [String; 2],
-    /// The ends of the extrusion where it starts and ends
-    pub ends: [String; 2],
+    pub fn made_by(&self) -> u64 {
+        self.made_by
+    }
+
+    /// The sides beside the edge
+    pub fn sides(&self) -> &[String; 2] {
+        &self.sides
+    }
 }
 
 /// How the parts of an edge between two sides lie around it. The numbers are places in the list of
-/// parts, and what the others stand for is not known. The reference file has the same row for its
-/// edge between two sides
+/// parts, and what the others stand for is not known
+///
+/// Fusion 2707.1.38 finds the edge by this row at outward corners of bases with three, four and six
+/// sides. No file shows the row of an inward corner or of a corner where more faces meet, so
+/// [`EdgeRecipe`] and its callers refuse those
 const EDGE_ORDER: [i32; 29] = [
     -1, -1, 2, 0, -1, 1, -1, 2, -1, 3, 1, -1, 0, -1, 2, -1, 0, 0, -1, 3, 1, -1, 3, -1, 0, -1, 0, 0,
     -1,
@@ -1568,13 +1662,81 @@ pub fn edge(
     Ok(draft)
 }
 
-/// Where an edge was when it was picked
-pub fn edge_track(from: [f64; 3], along: [f64; 3]) -> Draft {
+/// Where an edge or an axis was when it was picked. A pointer names an axis
+pub fn edge_track(line: Line, pointer: Option<u64>) -> Draft {
     let mut draft = Draft::start();
     let out = &mut draft.values;
-    for value in from.into_iter().chain(along) {
-        out.f64(value);
-    }
-    out.zeros(3).raw(&[1, 0]);
+    line.write(out);
+    out.zeros(3).u8(1);
+    match pointer {
+        Some(id) => out.reference(id),
+        None => out.null(),
+    };
     draft
+}
+
+/// What an input of a frame states: the geometry, and the record that names what was picked
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Input<T> {
+    /// The geometry
+    pub geometry: T,
+    /// The input that names what was picked
+    pub place: u64,
+}
+
+fn read_end(r: &mut Reader) -> Result<u64> {
+    for _ in 0..3 {
+        ensure!(r.f64()? == -1.0, "an input has another tangent");
+    }
+    ensure!(r.u32()? == 1, "an input was picked by several places");
+    r.reference()?.ok_or_eyre("an input was picked nowhere")
+}
+
+/// Reads the place in cm of a point that [`hole_point`] writes
+pub fn read_point(body: &[u8]) -> Result<Input<[f64; 3]>> {
+    let mut r = Reader::at(body, 10 + 4 + 17);
+    let geometry = [r.f64()?, r.f64()?, r.f64()?];
+    ensure!(r.u32()? == 10, "a point was picked in another way");
+    let place = read_end(&mut r)?;
+    Ok(Input { geometry, place })
+}
+
+/// A direction as its record states it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisDirection {
+    /// The number of the axis
+    pub axis: u32,
+    /// The piece of the axis that was picked
+    pub input: Input<Line>,
+}
+
+/// Reads what [`axis_direction`] writes
+pub fn read_axis_direction(body: &[u8]) -> Result<AxisDirection> {
+    let mut r = Reader::at(body, 10);
+    let axis = r.u32()?;
+    let geometry = Line::read(&mut r)?;
+    r.take(16)?;
+    ensure!(
+        r.u32()? == BY_AXIS && r.u8()? == 0,
+        "a direction does not come from an axis"
+    );
+    let place = read_end(&mut r)?;
+    let input = Input { geometry, place };
+    Ok(AxisDirection { axis, input })
+}
+
+/// Reads the record that a [`place`] names through a [`whole`]
+pub fn read_place(segment: &Segment, id: u64) -> Result<u64> {
+    let record = segment.get(id)?;
+    ensure!(
+        segment.type_of(record).guid == PLACE.guid(),
+        "record {id} is no place"
+    );
+    let names = Reader::at(&record.body, 10).reference()?;
+    let names = segment.get(names.ok_or_eyre("a place names nothing")?)?;
+    ensure!(
+        segment.type_of(names).guid == WHOLE.guid(),
+        "a place does not name a whole record"
+    );
+    Reader::at(&names.body, 10).u64()
 }

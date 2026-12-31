@@ -5,12 +5,10 @@ use feruscad_kernel::{Affine, Axis, Direction, Placement, Plane, V2, V3, trig, v
 
 use super::super::formula::{Extreme, Formula, Function, Kind, Sign};
 use super::super::recipe::Recipe;
+use super::super::tolerance::SPECK;
 
 /// What counts as nothing between two directions
 pub const LEANS: f64 = 1e-9;
-
-/// What counts as nothing between two places, in mm
-const SPECK: f64 = 1e-6;
 
 /// A signed length that follows from sizes, or one that is 0 whatever they are
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,6 +97,11 @@ impl Shift {
         let all = all.iter().map(|own| own.0.clone().unwrap_or(zero.clone()));
         all.reduce(|a, b| a.or(which, b))
             .map_or_else(|| Ok(Self::default()), Self::of)
+    }
+
+    /// The smaller or larger one of two lengths, whatever the sizes are
+    pub fn or(&self, which: Extreme, other: &Self) -> Result<Self> {
+        Self::outermost(&[self, other], which)
     }
 
     /// The length without another one
@@ -639,15 +642,6 @@ impl Span {
     pub fn downward(high: Shift, tall: Shift) -> Result<Self> {
         let low = high.minus(&tall)?;
         Ok(Self { low, high, tall })
-    }
-
-    /// The end that is not at a level
-    pub fn far_from(&self, level: &Shift) -> &Shift {
-        if *level == self.low {
-            &self.high
-        } else {
-            &self.low
-        }
     }
 
     /// The way between the outermost of some places, or nothing without any

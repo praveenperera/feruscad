@@ -3,9 +3,11 @@
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read, Write};
 
-use eyre::{OptionExt, Result, bail};
+use eyre::{OptionExt, Result, bail, ensure};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
+
+use crate::fusion::archive::Limits;
 
 /// External ZIP attributes used by Autodesk Fusion for directory entries (`drwxrwxr-x` + DOS dir)
 const FUSION_DIR_ATTRIBUTES: u32 = 0x41fd_0010;
@@ -15,9 +17,6 @@ const FUSION_FILE_ATTRIBUTES: u32 = 0x81b4_0000;
 
 /// The compression method of newer files, which the archive library does not know
 const ZSTANDARD: u16 = 93;
-
-/// Most bytes that one member may unpack to
-const MOST_BYTES: u64 = 1 << 30;
 
 /// One file of the archive
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,16 +35,31 @@ pub struct Package {
 }
 
 impl Package {
-    /// Unpacks an archive
+    /// Unpacks an archive that this program made
     pub fn read(bytes: &[u8]) -> Result<Self> {
+        Self::read_within(bytes, Limits::default())
+    }
+
+    fn read_within(bytes: &[u8], limits: Limits) -> Result<Self> {
+        ensure!(
+            bytes.len() as u64 <= limits.packed,
+            "the archive has {} bytes, and {} are the most",
+            bytes.len(),
+            limits.packed
+        );
         let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+        limits.admit_entries(archive.len())?;
+        let mut left = limits.expanded;
         let mut members = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
             let mut file = archive.by_index_raw(index)?;
             let (name, size) = (file.name()?.into_owned(), file.size());
-            if size > MOST_BYTES {
-                bail!("{name} is too large");
-            }
+            ensure!(
+                size <= left,
+                "{name} is above the {} bytes that an archive may hold",
+                limits.expanded
+            );
+            left -= size;
             // the raw reader checks no sum, so other methods go through the ordinary one
             #[expect(
                 deprecated,
@@ -58,12 +72,12 @@ impl Package {
                 file.read_to_end(&mut packed)?;
                 let decoder = ruzstd::decoding::StreamingDecoder::new(packed.as_slice())
                     .map_err(|e| eyre::eyre!("{name}: {e}"))?;
-                decoder.take(MOST_BYTES).read_to_end(&mut out)?;
+                decoder.take(size + 1).read_to_end(&mut out)?;
             } else {
                 drop(file);
                 archive
                     .by_index(index)?
-                    .take(MOST_BYTES)
+                    .take(size + 1)
                     .read_to_end(&mut out)?;
             }
             if out.len() as u64 != size {
@@ -74,8 +88,16 @@ impl Package {
         Ok(Self { members })
     }
 
-    /// Packs the archive again, without compression and with one fixed date
+    /// Packs the archive again, without compression and with one fixed date. One that the reader
+    /// would not admit is refused
     pub fn write(&self) -> Result<Vec<u8>> {
+        let limits = Limits::default();
+        let size: u64 = self.members.iter().map(|own| own.bytes.len() as u64).sum();
+        ensure!(
+            size <= limits.expanded,
+            "the archive holds {size} bytes, and {} are the most",
+            limits.expanded
+        );
         let mut out = ZipWriter::new(Cursor::new(Vec::new()));
         let base = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Stored)
@@ -98,6 +120,8 @@ impl Package {
                 }
             }
         }
+        let files = self.members.iter().filter(|own| !own.name.ends_with('/'));
+        limits.admit_entries(dirs.len() + files.count())?;
         for dir in dirs {
             out.add_directory(dir, dir_options)?;
         }
@@ -202,6 +226,51 @@ mod tests {
             reread.get("FusionAssetName[Active]/FusionDesignSegmentType1/MetaStream.dat")?,
             b"meta"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_archive_above_a_limit_is_refused() -> Result<()> {
+        let member = |name: &str, size| Member {
+            name: name.into(),
+            bytes: vec![7; size],
+        };
+        let package = Package {
+            members: vec![member("a", 600), member("b", 400)],
+        };
+        let bytes = package.write()?;
+        let exact = Limits {
+            packed: bytes.len() as u64,
+            expanded: 1000,
+            entries: 2,
+        };
+        assert_eq!(Package::read_within(&bytes, exact)?, package);
+        for (limits, words) in [
+            (
+                Limits {
+                    packed: exact.packed - 1,
+                    ..exact
+                },
+                "are the most",
+            ),
+            (
+                Limits {
+                    expanded: 999,
+                    ..exact
+                },
+                "b is above the 999 bytes",
+            ),
+            (
+                Limits {
+                    entries: 1,
+                    ..exact
+                },
+                "has 2 members",
+            ),
+        ] {
+            let error = Package::read_within(&bytes, limits).unwrap_err();
+            assert!(error.to_string().contains(words), "{error}");
+        }
         Ok(())
     }
 }

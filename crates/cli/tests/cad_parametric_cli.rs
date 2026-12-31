@@ -550,14 +550,15 @@ fn inputs_set_together_are_solved_together() {
 FIRST
 SECOND
 fn build() -> Result<Design> {
-    let height = if thin { 8mm * (1mm / divisor) } else { 5mm }
+    let height = if thin { 2 * thickness } else { 5mm }
     design(parts: [part("shim", rectangle(width: 60mm, height: 30mm, at: (30mm, 15mm))?.extrude(height)?)?])
 }"#;
     let thin = "/// Use the thin shim\ninput thin: Bool = false";
-    let divisor = "/// Divisor\ninput divisor: Length = 0mm in 0mm..=4mm";
+    // the thin shim has no height until both inputs are set
+    let thickness = "/// Half of the height\ninput thickness: Length = 0mm in 0mm..=4mm";
     for (name, first, second) in [
-        ("switch-first", thin, divisor),
-        ("size-first", divisor, thin),
+        ("switch-first", thin, thickness),
+        ("size-first", thickness, thin),
     ] {
         let model = SHIM.replace("FIRST", first).replace("SECOND", second);
         let folder = Folder::new(name, &[("model.fcad", &model)]);
@@ -567,7 +568,7 @@ fn build() -> Result<Design> {
             "--set",
             "thin=true",
             "--set",
-            "divisor=2mm",
+            "thickness=2mm",
             "--fcstd",
             "part.FCStd",
             "--f3d",

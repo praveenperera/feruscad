@@ -1,6 +1,7 @@
 //! Lower only the expressions reached from retained features
 
 pub(super) mod assembly;
+mod contract;
 mod gear;
 mod grow;
 mod mechanical;
@@ -13,9 +14,10 @@ mod tilted;
 mod turned;
 
 use crate::{Outcome, Transfer};
-use eyre::{OptionExt, Result, WrapErr, bail, eyre};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use feruscad_files::parametric::{
     Depth, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Origin, ParametricModel,
@@ -24,6 +26,7 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
 use super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
+use super::range::{Range, Side};
 use super::recipe::{
     Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch, Stated,
 };
@@ -33,13 +36,18 @@ use grow::{Chain, Drawn, Grown};
 use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
 
+use super::tolerance::SPECK;
+
 pub(super) use grow::{Fit, Milestone};
 pub(super) use preflight::preflight;
 
-/// What counts as nothing between two sizes, in mm or degrees
-const SPECK: f64 = 1e-6;
-
 const HALF: f64 = 180.0;
+
+/// The reason of a transfer for an equation of a length that the source needs above 0
+const POSITIVE_LENGTH: &str = "positive_length";
+
+/// The reason of a transfer for a parameter that Fusion does not keep whole and within its limits
+const INTEGER_LIMITS: &str = "integer_limits";
 
 /// The most characters of an equation. The format library reads no more than 256
 const MOST_WORDS: usize = 240;
@@ -112,11 +120,12 @@ pub(super) struct Translated {
 
 pub(super) fn translate(
     model: &ParametricModel,
+    source: &PlannedBody,
     part: &PlannedBody,
     built: &RebuiltBody,
     prefix: usize,
 ) -> Result<Translated> {
-    let mut work = Translation::new(model)?;
+    let mut work = Translation::new(model, contract::facts(model, source))?;
     let chain = Chain {
         plan: part,
         built,
@@ -148,6 +157,8 @@ struct Translation<'a> {
     assumptions: Vec<Transfer>,
     /// The features that a sweep makes as a thread
     threads: BTreeSet<Key>,
+    /// What the source guarantees about sizes that the recipe does not have yet
+    promised: Vec<contract::Fact>,
 }
 
 /// A drawn sketch with its points by their names
@@ -290,7 +301,11 @@ impl<'a> Translation<'a> {
     /// How far a pad or pocket goes. The source checks its sign, which the file cannot
     fn travel(&mut self, far: &Formula) -> Result<Shift> {
         match far.view() {
-            FormulaExpr::PositiveLength(own) => Shift::of(self.lower_expr(own)?),
+            FormulaExpr::PositiveLength(own) => {
+                let own = self.lower_expr(own)?;
+                self.recipe.declare(own.clone(), Range::ABOVE_ZERO)?;
+                Shift::of(own)
+            }
             _ => self.shift(far),
         }
     }
@@ -409,7 +424,7 @@ impl<'a> Translation<'a> {
             (Outline::Round(_), _) => bail!("only a round hole has a head"),
         }
         for rule in planned.rules() {
-            self.rule(&mut drawing, step, rule, laid)?;
+            self.rule(&mut drawing, drawn, rule, laid)?;
         }
         Ok(drawing)
     }
@@ -439,6 +454,10 @@ impl<'a> Translation<'a> {
     }
 
     /// Holds a point at a way along x and y of the file from another one
+    ///
+    /// A dimension of a sketch has no sign. Fusion mirrors a point without a word when its dimension
+    /// reaches 0, and a formula below 0 leaves it on the side that it had. So only a way that never
+    /// changes sides gets a dimension of its own, and any other one goes on from a datum
     fn pinned(
         &mut self,
         sketch: &mut Sketch,
@@ -447,30 +466,7 @@ impl<'a> Translation<'a> {
         way: [&Shift; 2],
         name: &str,
     ) -> Result<()> {
-        self.pin(sketch, from, point, way, name, false)
-    }
-
-    /// Holds a point at a way whose non-fixed coordinates can cross zero on an edit
-    fn pinned_signed(
-        &mut self,
-        sketch: &mut Sketch,
-        from: Part,
-        point: PointId,
-        way: [&Shift; 2],
-        name: &str,
-    ) -> Result<()> {
-        self.pin(sketch, from, point, way, name, true)
-    }
-
-    fn pin(
-        &mut self,
-        sketch: &mut Sketch,
-        from: Part,
-        point: PointId,
-        [x, y]: [&Shift; 2],
-        name: &str,
-        always_signed: bool,
-    ) -> Result<()> {
+        let [x, y] = way;
         let at = Part::Point(point);
         if x.formula().is_none() && y.formula().is_none() {
             sketch.rules([Rule::Coincident(from, at)]);
@@ -486,19 +482,31 @@ impl<'a> Translation<'a> {
                 sketch.rules([aligned(from, at)]);
                 continue;
             };
-            if (always_signed && !own.is_fixed()) || self.recipe.may_change_side(own)? {
-                self.signed_distance(sketch, [from, at], along, own, &name)?;
-            } else {
-                let size = self.distance(own.clone(), &name)?;
-                sketch.rules([Rule::Distance(from, at, along, size)]);
-            }
+            self.way_along(sketch, [from, at], along, own, &name)?;
         }
+        Ok(())
+    }
+
+    /// The rules for the way along an axis from one point to another one
+    fn way_along(
+        &mut self,
+        sketch: &mut Sketch,
+        ends: [Part; 2],
+        along: Along,
+        way: &Expr,
+        name: &str,
+    ) -> Result<()> {
+        let Some(own) = self.recipe.sided(way) else {
+            return self.signed_distance(sketch, ends, along, way, name);
+        };
+        let size = self.generated(own.into_size(), name)?;
+        sketch.rules([Rule::Distance(ends[0], ends[1], along, size)]);
         Ok(())
     }
 
     /// A distance that can go to both sides of a point
     ///
-    /// A dimension of a sketch has no sign. So a helping point lies on the negative side by 1 mm more
+    /// A helping point lies on the negative side by 1 mm more
     /// than the distance is long, and the dimension goes on from there, which is above 0 for any
     /// distance
     fn signed_distance(
@@ -559,10 +567,11 @@ impl<'a> Translation<'a> {
     fn rule(
         &mut self,
         drawing: &mut Drawing,
-        step: &Key,
+        drawn: Drawn<'_>,
         rule: &PlannedRule,
         laid: &Laid,
     ) -> Result<()> {
+        let step = drawn.step;
         let rules = match rule {
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
                 let [x, y] = self.in_file(laid, [x, y])?;
@@ -579,7 +588,16 @@ impl<'a> Translation<'a> {
             }
             PlannedRule::Distance { a, b, length } => {
                 let ends = [drawing.point(a)?, drawing.point(b)?].map(Part::Point);
-                let size = self.size(length, &format!("{step}_{a}_{b}"))?;
+                let name = format!("{step}_{a}_{b}");
+                let way = self.expr(length)?;
+                let Some(own) = self.recipe.sided(&way) else {
+                    return self.loose_distance(drawing, drawn, [a, b], (&way, laid), &name);
+                };
+                ensure!(
+                    own.side() == Side::Above,
+                    "the distance {length} is below 0"
+                );
+                let size = self.generated(own.into_size(), &name)?;
                 vec![Rule::Distance(ends[0], ends[1], Along::Shortest, size)]
             }
             PlannedRule::OnLine { point, a, b } => {
@@ -607,29 +625,45 @@ impl<'a> Translation<'a> {
         Ok(())
     }
 
-    /// The size for a length that may count the other way. A sketch keeps the side by itself
-    fn distance(&mut self, expr: Expr, name: &str) -> Result<SizeId> {
-        let value = self.recipe.stated(expr.clone(), Kind::Length)?.value();
-        let words = self.recipe.words(&expr);
-        if value.abs() < SPECK {
-            bail!("{words} is 0 now, so its side is not known");
-        }
-        if !expr.is_fixed() {
-            let side = if value > 0. { "positive" } else { "negative" };
-            self.assumptions.push(
-                super::evidence(
-                    name,
-                    "position",
-                    crate::Origin::Inferred,
-                    Outcome::Translated,
-                    "signed_distance_side",
-                )
-                .detail(format!(
-                    "The unsigned distance assumes {words} stays on the {side} side of zero"
-                )),
-            );
-        }
-        self.generated(if value > 0.0 { expr } else { expr.negated() }, name)
+    /// The rules for a distance that can be 0, which Fusion would mirror there. Only one along an axis
+    /// can go on from a datum
+    fn loose_distance(
+        &mut self,
+        drawing: &mut Drawing,
+        drawn: Drawn<'_>,
+        [a, b]: [&Key; 2],
+        (way, laid): (&Expr, &Laid),
+        name: &str,
+    ) -> Result<()> {
+        let is_along = |rule: &PlannedRule| match rule {
+            PlannedRule::Horizontal { a: c, b: d } if [c, d] == [a, b] || [d, c] == [a, b] => {
+                Some(laid.axes.is_swapped)
+            }
+            PlannedRule::Vertical { a: c, b: d } if [c, d] == [a, b] || [d, c] == [a, b] => {
+                Some(!laid.axes.is_swapped)
+            }
+            _ => None,
+        };
+        let is_upright = drawn.sketch.rules().iter().find_map(is_along);
+        let is_upright = is_upright.filter(|_| laid.spin.is_none()).ok_or_else(|| {
+            eyre!(
+                "nothing in the source keeps the distance between {a} and {b} above 0, and it does not run along an axis"
+            )
+        })?;
+        let ends = [drawing.point(a)?, drawing.point(b)?];
+        let [from, to] = ends.map(|own| drawing.sketch.place(own));
+        let (along, far) = if is_upright {
+            (Along::Y, to[1] - from[1])
+        } else {
+            (Along::X, to[0] - from[0])
+        };
+        let way = if far < 0.0 {
+            way.clone().negated()
+        } else {
+            way.clone()
+        };
+        let ends = ends.map(Part::Point);
+        self.signed_distance(&mut drawing.sketch, ends, along, &way, name)
     }
 
     /// The rule for the angle from one line to another, each with whether it runs the other way
@@ -652,32 +686,17 @@ impl<'a> Translation<'a> {
         if (stated - value).abs() > SPECK || is_near(0.0) || is_near(HALF) {
             bail!("{formula} is no angle between two lines");
         }
-        if !formula.is_fixed() {
-            let range = if value > 0.0 {
-                "between 0 and 180 degrees"
-            } else {
-                "between -180 and 0 degrees"
-            };
-            self.assumptions.push(
-                super::evidence(
-                    name,
-                    "angle",
-                    crate::Origin::Inferred,
-                    Outcome::Translated,
-                    "signed_angle_side",
-                )
-                .detail(format!(
-                    "The unsigned minor angle assumes {formula} stays strictly {range}"
-                )),
-            );
-        }
         let is_turned = is_from_turned != is_to_turned;
         let expr = self.expr(formula)?;
-        let positive = if value > 0. {
-            expr
-        } else {
-            Expr::Negative(Box::new(expr))
-        };
+        // the angle of a sketch has no sign, and no helping line keeps one that turns over
+        let positive = self.recipe.sided(&expr);
+        let positive = positive.filter(|own| self.recipe.range(own.size()).is_below(HALF));
+        let positive = positive.ok_or_else(|| {
+            eyre!(
+                "nothing in the source keeps the angle {formula} between two lines on one side of 0 and of half a turn"
+            )
+        })?;
+        let positive = positive.into_size();
         let transformed = if is_turned {
             Expr::amount(HALF, Kind::Angle)?.both(Sign::Minus, positive)
         } else {
@@ -694,7 +713,7 @@ impl<'a> Translation<'a> {
 }
 
 impl<'a> Translation<'a> {
-    fn new(model: &'a ParametricModel) -> Result<Self> {
+    fn new(model: &'a ParametricModel, promised: Vec<contract::Fact>) -> Result<Self> {
         let names = model.parameters().formulas().iter();
         Ok(Self {
             model,
@@ -702,6 +721,7 @@ impl<'a> Translation<'a> {
             milestones: Vec::new(),
             assumptions: Vec::new(),
             threads: BTreeSet::new(),
+            promised,
         })
     }
 }
@@ -790,11 +810,19 @@ impl Translation<'_> {
                 let expr = self
                     .expr(hole.as_ref().unwrap_or(formula))
                     .wrap_err_with(|| k.to_string())?;
-                Expr::Size(self.recipe.add_parameter(k.as_str(), expr)?)
+                let own = Expr::Size(self.recipe.add_parameter(k.as_str(), expr)?);
+                if let Some(bounds) = self.model.parameters().integer_bounds(k) {
+                    let bounds = bounds.clone();
+                    self.recipe.declare(own.clone(), Range::from(&bounds))?;
+                    self.assumed_count(k, &bounds);
+                }
+                self.keep_promises()?;
+                own
             }
             FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),
             FormulaExpr::PositiveLength(of) => {
                 let own = self.lower_expr(of)?;
+                self.recipe.declare(own.clone(), Range::ABOVE_ZERO)?;
                 self.assumed_positive(&own);
                 own
             }
@@ -825,41 +853,90 @@ impl Translation<'_> {
         })
     }
 
+    /// Takes in what the source guarantees about sizes that the recipe now has
+    fn keep_promises(&mut self) -> Result<()> {
+        let recipe = &self.recipe;
+        let is_known = |own: &mut contract::Fact| {
+            let mut needs = own.needs.iter();
+            needs.all(|name| recipe.parameter(name.as_str()).is_some())
+        };
+        let ready: Vec<_> = self.promised.extract_if(.., is_known).collect();
+        for contract::Fact { of, bounds, .. } in ready {
+            // one that Fusion has no formula for proves nothing about the formulas of the file
+            let Ok(of) = self.expr(&of) else {
+                continue;
+            };
+            if self.recipe.kind_of(&of).is_ok() {
+                self.recipe.declare(of, bounds)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// States that a formula stays within bounds, as the source refuses anything else
+    fn holds(&mut self, own: &Expr, bounds: Range, item: &str, why: &str) -> Result<()> {
+        if own.is_fixed() {
+            return Ok(());
+        }
+        let words = self.recipe.words(own);
+        ensure!(
+            self.recipe.declare(own.clone(), bounds)?,
+            "{words} is out of its bounds"
+        );
+        let note = super::evidence(
+            item,
+            "equation",
+            crate::Origin::Inferred,
+            Outcome::Translated,
+            "source_limits",
+        )
+        .detail(format!(
+            "The equations rely on a limit of the source: {why}"
+        ));
+        let is_noted =
+            |own: &Transfer| own.item == note.item && own.consequence == note.consequence;
+        if !self.assumptions.iter().any(is_noted) {
+            self.assumptions.push(note);
+        }
+        Ok(())
+    }
+
+    /// Notes that no equation of Fusion refuses a number that is not whole or out of its limits
+    fn assumed_count(&mut self, name: &Key, bounds: &RangeInclusive<i32>) {
+        let (low, high) = (bounds.start(), bounds.end());
+        self.assumptions.push(
+            super::evidence(
+                name.as_str(),
+                "parameter",
+                crate::Origin::Authored,
+                Outcome::Unsupported,
+                INTEGER_LIMITS,
+            )
+            .detail(format!(
+                "The source only takes whole numbers from {low} to {high}. Fusion takes any number for this parameter"
+            )),
+        );
+    }
+
     /// Notes that the source refuses a length that is not above 0, which no equation of Fusion does
     fn assumed_positive(&mut self, own: &Expr) {
         if own.is_fixed() {
             return;
         }
         let words = self.recipe.words(own);
-        self.assumptions.push(
-            super::evidence(
-                &words,
-                "equation",
-                crate::Origin::Inferred,
-                Outcome::Translated,
-                "positive_length",
-            )
-            .detail(format!("The equation assumes that {words} stays above 0")),
-        );
-    }
-
-    /// Notes that a plane turns around in the source, but not in the file, when a length changes sides
-    fn assumed_side(&mut self, own: &Expr) {
-        if own.is_fixed() {
+        let is_noted = |note: &Transfer| note.reason == POSITIVE_LENGTH && note.item == words;
+        if self.assumptions.iter().any(is_noted) {
             return;
         }
-        let words = self.recipe.words(own);
         self.assumptions.push(
             super::evidence(
                 &words,
                 "equation",
                 crate::Origin::Inferred,
                 Outcome::Translated,
-                "direction_of_plane",
+                POSITIVE_LENGTH,
             )
-            .detail(format!(
-                "The direction of a plane assumes that {words} stays on its side of zero"
-            )),
+            .detail(format!("The equation assumes that {words} stays above 0")),
         );
     }
 }

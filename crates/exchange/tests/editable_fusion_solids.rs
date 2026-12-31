@@ -1,6 +1,8 @@
 //! Edit, rebuild and reopen parts with drill heads, raised and tilted planes, motions and solid tools
 #![cfg(feature = "fusion")]
 
+#[path = "editable_fusion_solids/corners.rs"]
+mod corners;
 #[path = "editable_fusion_solids/shapes.rs"]
 mod shapes;
 
@@ -11,10 +13,11 @@ use feruscad_exchange::{
     FusionValue, Inputs, Limits, Outcome, Policy, Selection, Target, Transfer, write_fusion,
 };
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key,
-    ModelParts, Operand, Parameters, ParametricModel, PlannedBody, PlannedDirection,
+    Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode,
+    Key, Limit, ModelParts, Operand, Parameters, ParametricModel, PlannedBody, PlannedDirection,
     PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
-    PlannedProfile2d, PlannedRule, PlannedSketch, PlannedTransform, StepOrigin, Support, Work,
+    PlannedProfile2d, PlannedRequirement, PlannedRule, PlannedSketch, PlannedTransform, Purpose,
+    StepOrigin, Support, Work,
 };
 use feruscad_kernel::{FaceName, PlaneName, Solid, Surface, Tolerance, V3, v2, v3};
 
@@ -156,7 +159,7 @@ fn plate() -> FirstFeature {
         "stock",
         PlannedPlane::xy(),
         fixed_rectangle(0., 0., 60., 40.),
-        of("thick"),
+        of("thick").positive_length(),
     )
 }
 
@@ -165,6 +168,23 @@ fn model(
     first: FirstFeature,
     then: Vec<PlannedFeature>,
 ) -> ParametricModel {
+    limited(parameters, &[], first, then)
+}
+
+/// A part whose source refuses sizes that break one of some comparisons
+fn limited(
+    parameters: &[(&str, Formula)],
+    limits: &[(Formula, Limit, Formula)],
+    first: FirstFeature,
+    then: Vec<PlannedFeature>,
+) -> ParametricModel {
+    let limits = limits.iter().cloned().enumerate();
+    let limits = limits.map(|(place, (left, limit, right))| PlannedRequirement {
+        name: key(&format!("limit_{place}")),
+        purpose: Purpose::Functional,
+        reason: "the range of an input".into(),
+        check: Check::Formula { left, limit, right },
+    });
     let parameters = parameters
         .iter()
         .map(|(name, own)| (key(name), own.clone()));
@@ -173,6 +193,7 @@ fn model(
         ModelParts {
             parameters: Parameters::new(parameters.collect()).unwrap(),
             parts: vec![PlannedPart::single(key("part"), first, then)],
+            requirements: limits.collect(),
             ..Default::default()
         },
     )
@@ -1051,7 +1072,9 @@ fn drills_and_pockets_above_the_stock_stay_apart() {
         },
     );
     for (label, step, kind) in [("drill", drilled, "Hole"), ("pocket", sunk, "Extrude")] {
-        let part = reopen(label, &model(&[("thick", mm(10.))], plate(), vec![step]));
+        let limits = [(of("thick"), Limit::LessOrEqual, mm(12.))];
+        let sizes = [("thick", mm(10.))];
+        let part = reopen(label, &limited(&sizes, &limits, plate(), vec![step]));
         assert_eq!(
             part.timeline(),
             ["Sketch", "Extrude", "Sketch", kind],

@@ -567,8 +567,8 @@ The same feature writes F3D parts.
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
 - The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
-  the ends of `cylinder_along` when both move along one line, counts as fixed. The `direction_of_plane` transfer
-  reports that its length has to stay on one side of 0
+  the ends of `cylinder_along` when both move along one line, counts as fixed if its length provably stays on one
+  side of 0. Any other one is refused
 - A `Recipe` holds what the file states. All sketches of the file lie on the ground, except for those of a Revolve or
   a Sweep on an offset plane, and an extrusion starts at a stated distance from it (`ProfileOffset`), so later pads,
   pockets and prisms can start on any level plane. A body on a tilted or upright plane is drawn lying down, and a
@@ -577,16 +577,22 @@ The same feature writes F3D parts.
   the normal of a sketch turns its points with `sin` and `cos`. One that tilts the sketch redraws the body on a plane
   that stays fixed: a round body as a Revolve, and a rectangle with sides along the axis of the rotation as an
   extrusion along that axis. All other outlines that tilt with a parameter are refused
-- A position has a sign, and a dimension of a sketch does not. A place that is 0 now, that follows an angle, or that
-  edits of its sizes by up to a quarter each can take to 0 or past it, is measured from a helping point. That lies on
-  the negative side by the size of the offset and 1 mm more, so its dimension stays above 0 and the place can go to
-  both sides. `range.rs` finds the bounds of the place for all such edits together, so a zero between two sizes that
-  are both far from it counts too, as in `abs(width - 11 mm) - 0.5 mm`
+- A position has a sign, and a dimension of a sketch does not. `range.rs` finds the bounds of a formula from those of
+  its parameters. Only a literal is a point. A parameter has the bounds that its declared input range, a requirement
+  or the source itself gives it (`model/contract.rs`), and its value now proves nothing. `Recipe::sided` gives a
+  formula with its proven side, and only that becomes a plain dimension. Any other place is measured from a helping
+  point. That lies on the negative side by the size of the offset and 1 mm more, so its dimension stays above 0 and
+  the place can go to both sides. Fusion has no such construction for an angle between lines, the bend of an arc or
+  the direction of a slot, so these are refused without a proof. The `source_limits` transfer names each bound of the
+  source that an equation relies on, and `integer_limits` those of whole numbers. Fusion enforces neither
+- `grow.rs` knows each end of a step by the name of its face, also for tilted blocks, bodies of revolution and copies
+  of a pattern. A later step on a face follows the step that made it. Two faces at one height are never mixed up, and
+  a face without a known step is refused
 - `named.rs` gives each parameter its name in the file. A source name that is a constant, function, operator or
   unit of Fusion, such as `floor`, gets the ending `_value`, or `_value_2` if that is taken. The definition, all
   formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer reports it
-- A formula with a divisor below 1e-9 is refused, also when a test edits a size. Fusion gives no error at such a
-  division, and every size after it keeps its old value
+- A formula is refused if the range of a divisor reaches 0 or if that of a root goes below 0, and also if a test edits
+  a size to such a value. Fusion gives no error there, and every size after it keeps its old value
 - `sin`, `cos`, `tan`, `atan`, `sqrt`, `abs`, `min` and `max` are written as functions of Fusion. The argument of `sqrt`
   is divided by its unit first, as in `sqrt(a / (1 mm * 1 mm)) * 1 mm`
 - A later pad, a datum prism, a pocket that enters at an angle or a construction chain becomes a body of its
@@ -614,23 +620,26 @@ The same feature writes F3D parts.
   pockets. It supports a drill at the sketch origin and angles between lines up
   to half a turn. As a precaution, it ignores case when comparing parameter
   names with each other and with reserved constants, functions, operators and
-  units. Transfers identify signed distances and angles that must stay on the
-  same side of zero
-- `HistoryMode::Strict` requires `EditableHistory`. With `AllowFixed`, a checked
+  units
+- `HistoryMode::Strict` requires `EditableHistory`, also where no single loss is known. With `AllowFixed`, a checked
   intermediate block at the origin can become a constant pad with later steps
   on unique supports (`CheckedIntermediateSolid`). Otherwise the writer stores
   the exact final bodies (`CheckedFixedSolid`). Transfers record lost dependencies,
-  inferred rules, sketch freedom, replay refusals and invalidated checks
+  inferred rules, sketch freedom, replay refusals and invalidated checks. Only what Fusion or the writer does not
+  have (`Unsupported`) leads to fewer steps. A fault of the writer (`Internal`), such as another solid after a step or
+  a failed readback, always ends the export
 - `write_fusion_fixed` stores the exact bodies at the requested placement.
   Both writers check the saved geometry. History readback checks the timeline,
   equations, selected edges, driving dimensions (measured entities, direction
   and parameter), motions, combinations and geometric sketch constraints (type and members).
   Each edge of the solid and of its earlier states has to name a use of itself.
   Each body has a tag of its own in the history, and the head of the history gives the next free tag, which has to be
-  above them. Fusion finds bodies by these tags. With a head that gave 1 whatever the tags were, some files with
-  several bodies opened empty until Compute All
-  If a mesh corner differs from an analytic intersection, the writer checks
-  the saved edges against the exact STEP trims
+  above them (`NextFreeTag`). Fusion finds bodies by these tags. With a head that gave 1 whatever the tags were, some
+  files with several bodies opened empty until Compute All
+- `verify/shape.rs` compares faces and edges by their surfaces and ends. No place of a face may be farther from the
+  other solid than the facets of that face, its neighbors and its partner explain. Neighbors on one spline surface may
+  be one face in the file (`Merge::SplineSeam`), and no other faces may merge. The readback of a Hole follows its
+  point, plane, tip and body, and that of a cut the curves of its region
 - The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
   (CC BY 4.0) and measurements of their CC0 Fusion files. The audit in
   `fusion/writer/structure/held.tsv` and `plain.rs` retains 127 unexplained
@@ -640,8 +649,8 @@ The same feature writes F3D parts.
 `write_fusion_assembly` writes a model with several parts as one F3D.
 
 - Each part goes through `write_fusion` first. Its records then move into one design under other numbers
-  (`structure/assembly/renumber.rs`), and `links.tsv` says which kinds of records each kind refers to. A reference
-  that the table does not know is an error. The format library lists numbers of some sketches that have no record.
+  (`structure/assembly/renumber.rs`), and `layouts.txt` says which fields each kind of record has and which kinds they refer to. A record
+  that does not fit its layout is an error. The format library lists numbers of some sketches that have no record.
   They stay out, and Fusion drops them too when it saves. Identities of a part change with a number of its own. The
   sizes that a part has for itself get its name in front, such as `plate_bore_radius`, and names like `d12` count
   through the whole design
@@ -651,11 +660,21 @@ The same feature writes F3D parts.
 - The root also lists the sizes of all components, and all have the same family number. Files from Fusion with several
   components look like that: the lists of their components are empty. A parameter with a reserved name gets its other
   name once
-- The timeline has the component of each part with its steps, then the pasted occurrences, then the joints
+- The timeline has the component of each part with its steps, then the pasted occurrences, then the joints with their
+  frames. One list (`3A7E4411…`) has the sketches of all components
 - A place without parameters is the place where the component was made or pasted. Any other place is a rigid joint
-  between the origin of the occurrence and that of the root, whose angle and offsets along x, y and z are equations.
-  The frames of both sides are constant, so a place can have one direction that it turns around and any translation.
-  The writer refuses places that turn around two directions as parameters change, scales and mirrors
+  between the occurrence and the root, whose angle and offsets along x, y and z are equations. A place can have one
+  direction that it turns around and any translation. The writer refuses places that turn around two directions as
+  parameters change, scales and mirrors
+- Fusion computes the frame of each side of a joint again at every Compute All, from what the side names and never from
+  a stored place. `writer/joint.rs` has only what a side can name: the origin of its component, or a step of its own
+  (`JointOrigin`) right before the joint with the equations `OffsetX`, `OffsetY`, `OffsetZ` and `AngleZ`, the two axes
+  of the component that its z and x lie on, and whether it is turned over. The offsets run along the axes of the frame
+- `joint/fit.rs` brings two frames into that form. Where the joint holds the turn, any axis of the frame can be its z.
+  A rigid joint without an axis along both components tilts by `alignAngleX`, and its second frame takes the offsets.
+  The format library reads no joint with these angles, not even from Fusion, so only our own reader checks them,
+  and an import of such a file is refused.
+  A joint that turns or slides around an axis which a component lacks is refused
 - Motions at the end of a part (`Work::Move`) stay in its sketches, so most parts of a mechanism stand still as
   occurrences while their sketches move. If a part cannot be written like that, the longest run of these motions that
   one joint can follow becomes the start of its place (`assembly/lift.rs`), and the part is tried again without them.
@@ -667,20 +686,55 @@ The same feature writes F3D parts.
 - Transfers name the items of a component after its part, such as `plate/bore`. Parameters, choices, the printer and
   requirements belong to the whole model and are there once
 - The writer reads each file again. It checks the components, the order of the steps, the tables of steps, needs and
-  places, the tags of all bodies, the equations and values of all sizes, the joints, the frames and the resulting
-  places, and the places and bodies of all occurrences as the decoder resolves them. `FusionAssembly::check` does the
-  same for other bytes
+  places, the list of sketches, the tags of all bodies, the equations and values of all sizes, the joints and the
+  resulting places. It computes the frames from their equations and axes, and every place where the file repeats one has
+  to agree. It also compares the places and bodies of all occurrences as the decoder resolves them.
+  `FusionAssembly::check` does the same for other bytes
 - `FusionAssembly::edited` changes a parameter in the equations of the archive, computes the joints from them and
   builds the components again from their recipes. The tests compare each occurrence with a rebuild of the source
 
-**0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion remain unverified. No reference shows
+### What Fusion requires
+
+Each row comes from runs of Autodesk Fusion 2707.1.38 with files that differ in this one property. The writer matches the
+whole form of each record (`structure/form.rs`) and refuses any other.
+
+| Requirement | Without it |
+| --- | --- |
+| Entries for the folders of the ZIP archive | The file does not open |
+| A normalized `asmheader`, and the flags at the end of planes, lines and ellipses | Fusion calls the file corrupt |
+| The end of the history inside its last record | Fusion calls the file corrupt (one design) |
+| `lump` where the library writes `region` | The volume is 0 until Compute All |
+| Spline curves of edges inside `exact_int_cur` | Fusion calls the file corrupt (3 of 3 designs). The values inside were not tested one by one |
+| A `NextFreeTag` above the tags of all bodies | Bodies are missing until Compute All |
+| A whole sphere as a face without a loop in the `.smbh` | The volume is 4188.6264 mm³ and not 4188.7902 until Compute All |
+| 15 bytes for a reference into another segment, with no byte after it in the way to an occurrence (`records::Way`) | "Occurrence Path to joint is corrupted", and Compute All crashed Fusion |
+| Four sizes, and two axes if it stands otherwise, for a frame away from the origin of a component | Compute All puts the frame at the origin. The held part stood 5 to 47 mm off in 15 of 15 files, without an alert |
+| One list of sketches (`3A7E4411…`) for the design and not one per component | `NEUTRON_BUG_ALERT(!_rootEntity(id))` for each extra one (3 designs) |
+| A material name that Fusion knows, `PrismMaterial-018`, for a part without a material | Three alerts in the log at each save |
+
+The state of the migrators at the end of a segment only keeps the log clean. `PrismMaterial-018` is an identifier that
+Fusion gives such a part itself, and nothing of a vendor library is in the file. A material that the design states stays.
+
+Open item: a design with five or more sketches that each drive an extrusion logs "invalid Body entity" twice, and one
+with four logs it once. The shape is right. Fusion keeps each sketch and its regions as bodies in the `.smb`, a table
+of them (`E55D0457…`) and a pointer to them in each sketch (`44A64366…`), and our files have none of these. A file with
+all three from a native save has no alert, but so has a native save without them, so another condition is still unknown.
+The writer does not make these records until their forms are known from files of its own.
+
+The records of joints are tested against ones that Fusion wrote (`structure/assembly/records/native.txt`, from two CC0
+files), because a reader with the mistake of the writer finds nothing. No CC0 file has a frame that is a step of its own.
+Its records follow the forms that native runs measured, and the tests only compare them with their own reader.
+
+**This version has no native run yet.** The runs above used earlier versions. Open, edit, recompute, save and reopen the
+files of this one in Autodesk Fusion before you rely on them. No reference shows
 `sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven sketch, a finish or a cut after a
 Combine, a body that several Combines changed, a Sweep that turns, or a stored flank of a thread, so check these
 first. The tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
 kernel and compare it with a rebuild of the source.
 
-For an assembly, check first that a joint between two origins follows an edit of its offsets and angle, that a joint
-with frames that are not at an origin keeps them, that it moves an occurrence that is neither grounded nor in a rigid
+For an assembly, check first that the parts stay at their places after Compute All, that they follow an edit of an
+offset and an angle, that a frame which is turned over (`isZFlip`) and a joint that tilts (`alignAngleX`) stand as here,
+that a joint moves an occurrence that is neither grounded nor in a rigid
 group, and that pasted occurrences follow their component.
 
 ## SOLIDWORKS parts and assemblies

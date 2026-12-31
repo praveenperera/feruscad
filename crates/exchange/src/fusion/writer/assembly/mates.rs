@@ -14,10 +14,10 @@ use feruscad_files::parametric::{Key, OccurrenceFace, PlannedMate, PlannedMateRu
 use feruscad_kernel::Placement;
 
 use super::super::formula::Formula;
-use super::super::model::assembly::{Datum, Joint, Shift, angle, datum, face_now, length, stated};
-use super::super::recipe::Recipe;
+use super::super::joint::{Freedom, Joint};
+use super::super::model::assembly::{Datum, Shift, angle, datum, face_now, jointed, length};
+use super::super::recipe::{Recipe, Stated};
 use super::distance;
-use crate::parametric::JointKind;
 use frames::{Asked, Refused};
 
 /// How far in mm a joint may be from the place that the search for the mates found
@@ -62,10 +62,7 @@ pub(super) struct Mated {
     /// Whether the parent is the first side of the joint. Only the frame of the second side takes
     /// offsets, so the side with an axis that parameters move has to be the second one
     pub is_parent_first: bool,
-    /// What it leaves free
-    pub kind: JointKind,
-    /// Its frames and sizes. The seat is the frame of the first side
-    pub joint: Joint,
+    pub joint: Joint<Stated>,
     /// The mates that it keeps, in the order of the model
     pub mates: Vec<Key>,
 }
@@ -73,7 +70,7 @@ pub(super) struct Mated {
 impl Mated {
     /// Where the occurrence is, for a place of its parent
     pub fn on(&self, parent: Placement) -> Result<Placement> {
-        let first = self.joint.now()?;
+        let first = self.joint.now()?.first;
         let own = if self.is_parent_first {
             first.inverse()
         } else {
@@ -84,10 +81,8 @@ impl Mated {
 
     /// Whether no parameter changes how the two occurrences stand
     fn is_stiff(&self) -> bool {
-        let mut lengths = self.joint.shift.iter();
-        self.kind == JointKind::Rigid
-            && self.joint.angle.formula().is_fixed()
-            && lengths.all(|own| own.formula().is_fixed())
+        let mut sizes = self.joint.sizes();
+        self.joint.freedom == Freedom::Rigid && sizes.all(|(_, own)| own.formula().is_fixed())
     }
 }
 
@@ -368,17 +363,10 @@ impl Tree<'_> {
             };
             let name = &placed[own].name;
             let model = self.rebuilt.model();
-            let (angle, shift) = stated(model, shared, name, (found.angle, found.shift))?;
             let mated = Mated {
                 parent,
                 is_parent_first,
-                kind: found.kind,
-                joint: Joint {
-                    base: found.base,
-                    seat: found.seat,
-                    angle,
-                    shift,
-                },
+                joint: jointed(model, shared, name, &found)?,
                 mates: links.iter().map(|link| link.mate.clone()).collect(),
             };
             let off = distance(mated.on(world)?, own_place);
@@ -400,11 +388,11 @@ impl Tree<'_> {
             return Ok(());
         }
         let wanted = self.rebuilt.placed()[own].freedom;
+        let kind = mated.joint.freedom.kind();
         ensure!(
-            mated.kind.freedom() == wanted,
-            "a {} joint moves in {} ways, and its mates leave {wanted}",
-            mated.kind,
-            mated.kind.freedom()
+            kind.freedom() == wanted,
+            "a {kind} joint moves in {} ways, and its mates leave {wanted}",
+            kind.freedom()
         );
         Ok(())
     }

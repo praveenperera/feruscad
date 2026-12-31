@@ -65,6 +65,8 @@ kind configuration-table 49B2AA69-7655-4C36-A14E-9582CCF1283C 0 design
 kind configuration-rule 3185B924-6C84-4804-BE77-9105B09209DA 0 design
 kind solids A2EDAFD4-B122-49CC-AF09-96BE5C57A89D 0 design
   z4 ascii z2 ascii list=n(ref(solid)) z1
+kind sketches-root 3A7E4411-2E8A-4FA8-96A3-9902E1ACAF2F 0 design
+  z4 ascii z2 ascii list=n(ref(sketch-container)) z1
 
 // Records that only the component of the whole design has. They stay behind with it
 kind occurrence CE2913AA-CFE0-4F04-9102-24424ED3BCFA 2 root
@@ -81,6 +83,7 @@ kind arrangements 60F93DE2-6329-4598-A6AF-096AC63E627C 0 root
 kind created 78B9DEFC-DA1C-4ED0-A395-40890BDAE590 0 assembly
 kind frame-settings 0F38E3C4-2E39-470B-A4FD-D3187224FB9F 0 assembly
 kind joint 8DFDD543-F823-43AA-BDAF-C638E023F0A0 5 assembly
+kind joint-origin 5A17222C-CC0A-46A6-A9D6-08134C55BB44 3 assembly
 kind occupied 2D6E13A1-BBEF-4FB3-9277-00D99F634136 0 assembly
 kind operand-name 96CBEA21-17E0-4BCB-BA77-04EA87B47934 4 assembly
 kind operand-path FF415D89-A1DB-44AC-B824-E9A772B86ED4 1 assembly
@@ -99,7 +102,7 @@ kind component E03784ED-5E19-4E14-B9F2-3B07017018CD 23 component
   arrangements=n(text ref(arrangements)) context=ref(context) view=ref(view) z1 ref(aspect-fa21074e)
   z1 ref(aspect-3978701c) z6 header z8 ref(sketch-list) ref(aspect-47c245a2) f64*4
   groups=ref(relation-groups) relations=ref(relations) shown=ref(bodies) ref(aspect-0dbf95ed)
-  ref(aspect-fcb17d75) ref(aspect-77ef6384) ref(sizes) z1 ref(aspect-30dcfc57)
+  frames=ref(joint-origins) ref(aspect-77ef6384) ref(sizes) z1 ref(aspect-30dcfc57)
   sketches=ref(sketches) ref(shown-items) workplanes=ref(workplanes) z1 :look text text u32 text
   flag ref(meshes) identity=text link=across children=ref(children) z1 text name=text z1
   occurrence=ref?(occurrence)
@@ -160,8 +163,8 @@ kind aspect-47c245a2 47C245A2-2DBE-4B1F-9C56-762F373BB0C8 0 component
   z19 ref(component)
 kind aspect-0dbf95ed 0DBF95ED-82D2-4CC4-936D-642370679CBB 0 component
   z23 ref(component)
-kind aspect-fcb17d75 FCB17D75-8538-4E8E-BDBE-CB4FE2120DB7 1 component
-  z14 flag z5 ref(component)
+kind joint-origins FCB17D75-8538-4E8E-BDBE-CB4FE2120DB7 1 component
+  z10 count=u32 flag z1 list=n(ref(joint-origin)) ref(component)
 kind aspect-77ef6384 77EF6384-409E-498D-8167-BCA537533B35 0 component
   z19 ref(component)
 kind aspect-30dcfc57 30DCFC57-8E13-405B-9295-5CF74AC1FB39 0 component
@@ -180,7 +183,7 @@ kind origin-point 0E18EEF2-0D6F-480C-997E-5EBC7369AE5F 0 component
   z9 props(EntityGenesis:u64) f64*3 z5 u32 flag text z2 flag z8 flag z12 f32 f32 z5
   ref(origin-geometry)
 kind axis 19031004-3AB6-4D13-ABBF-C51EE214688D 0 component
-  z9 props(EntityGenesis:u64) f64*8 z5 u32 flag text z2 flag z8 flag z12 f32 f32 z5
+  z9 props(EntityGenesis:u64) f64*8 z5 u32 flag name=text z2 flag z8 flag z12 f32 f32 z5
   ref(origin-geometry)
 kind plane 8D424E29-DE23-4B1F-A3AD-84C52A497D1A 1 component
   z9 props(EntityGenesis:u64) u32 f64*2 z1 f64*11 own-or-none ref?(workplanes) u32 flag text
@@ -356,8 +359,6 @@ kind frame 7B6C3C2D-4096-4E6D-B225-699E8C2D9355 14 component
 kind sketches 5275CBA4-3D7D-40DC-A651-1DFF3FC8AFBF 4 component
   z9 props(crv_tag_id_idx:u64) list=n(ref(sketch-container)) count=u32 flag flag ref(sketch-list) z1
   again=n(ref(sketch-container)) ref(component)
-kind sketches-root 3A7E4411-2E8A-4FA8-96A3-9902E1ACAF2F 0 component
-  z4 ascii z2 ascii n(ref(sketch-container)) z1
 kind sketch-container 44A64366-4BD3-4B24-881A-F94C206E8F2D 18 component
   z9 props(EntityGenesis:u64) own u32 u32 flag n(ref(relation-of)) flag n(ref(@dimensions)) z1 u32
   u32 z1 flag z4 z1 flag ref(sketch) z2 flag flag header z8 ref(sketch-frame) u32 z1 flag

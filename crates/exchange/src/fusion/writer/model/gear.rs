@@ -17,8 +17,9 @@ use feruscad_kernel::{
 };
 
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind};
+use super::super::range::Range;
 use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
-use super::grow::{Grown, Travel};
+use super::grow::{Grown, Reached, Travel};
 use super::outline::arc_through;
 use super::place::{Extent, Extents, Frame, Laid, Shift, Span};
 use super::{SPECK, Translation};
@@ -34,9 +35,6 @@ const TRIMMED: f64 = 1e-9;
 
 /// How many modules the tips of a ring go past the flanks of its planets before that counts
 const SPARE: f64 = 1e-3;
-
-/// The part of a module that a place has to be away from an axis of the sketch to stay on its side
-const ASIDE: f64 = 0.1;
 
 /// How often a step of Newton improves an angle that has no formula
 const ROUNDS: usize = 4;
@@ -118,7 +116,11 @@ impl Translation<'_> {
 
         let height = self.travel(&gear.thickness)?;
         let label = format!("{name}_thickness");
-        let (span, tall) = self.reach(&laid, Travel::Along, height, &label)?;
+        let Reached {
+            span,
+            far: end,
+            tall,
+        } = self.reach(&laid, Travel::Along, height, &label)?;
         let start = span.low.formula().cloned();
         let start = start.map(|low| self.stated(low, Kind::Length, "level"));
         let start = start.transpose()?;
@@ -161,10 +163,7 @@ impl Translation<'_> {
         let far = Shift::of(far)?;
         let [x, y] = laid.at.each_ref().map(|own| Span::beside(own, &far));
         let own = FaceName::feature(name.as_str());
-        let levels = vec![
-            (Some(own.start()), laid.level.clone()),
-            (Some(own.end()), span.far_from(&laid.level).clone()),
-        ];
+        let levels = vec![(own.start(), laid.level.clone()), (own.end(), end)];
         let extents = Extents::of(Extent([Some(x?), Some(y?), Some(span)]));
         Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))
     }
@@ -356,7 +355,10 @@ impl Translation<'_> {
             let distance = self.noted(distance, &format!("{name}_center_distance"))?;
             let apart = wheel.base.clone() - planet.base.clone();
             let ratio = apart / distance.clone();
-            let across = distance * (number(1.0)? - ratio.clone() * ratio).through(Function::Sqrt);
+            let lean = number(1.0)? - ratio.clone() * ratio;
+            let why = "the centers of two gears that run together are farther apart than their base circles differ";
+            self.holds(&lean, Range::NOT_BELOW_ZERO, name.as_str(), why)?;
+            let across = distance * lean.through(Function::Sqrt);
             let reach = (across + planet.base * start) / wheel.base.clone();
             let tip = (number(1.0)? + reach.clone() * reach).through(Function::Sqrt);
             let needed = self.noted(wheel.base.clone() * tip, &format!("{name}_trimmed_radius"))?;
@@ -478,14 +480,17 @@ impl Translation<'_> {
         for round in 1..=ROUNDS {
             let tan = working.clone().through(Function::Tan);
             let tan = self.noted(tan, &format!("{name}_working_tan_{round}"))?;
+            let why = "gears with shifted teeth run at an angle between 0 and 90 degrees";
+            self.holds(&tan, Range::ABOVE_ZERO, name.as_str(), why)?;
             let off = tan.clone() - tooth::radians(working.clone())? - wanted.clone();
             let next = working - angle(off / (tan.clone() * tan))?;
             working = self.noted(next, &format!("{name}_working_angle_{round}"))?;
         }
-        self.noted(
-            working.through(Function::Cos),
-            &format!("{name}_working_cos"),
-        )
+        let cos = working.through(Function::Cos);
+        let cos = self.noted(cos, &format!("{name}_working_cos"))?;
+        let why = "gears with shifted teeth run at an angle between 0 and 90 degrees";
+        self.holds(&cos, Range::ABOVE_ZERO, name.as_str(), why)?;
+        Ok(cos)
     }
 
     /// Fails unless the formulas give the gear of the engine
@@ -526,7 +531,7 @@ impl Translation<'_> {
         self.assumed_form(
             name,
             "tooth_form_kept",
-            "The equations follow all sizes, but the parts of the outline stay as they are: whether the feet are undercut, whether they have a flat, and on which side of the axes their places lie",
+            "The equations follow all sizes, but the parts of the outline stay as they are: whether the feet are undercut, and whether they have a flat",
         );
         if gear.tooth.undercut == PlannedUndercut::Refused && now.kind() == GearKind::External {
             self.assumed_form(
@@ -664,14 +669,13 @@ impl Outliner<'_, '_> {
         let by = [way[0].mm(recipe)?, way[1].mm(recipe)?];
         let point = self.sketch.point(left + by[0], front + by[1]);
         let ends = [self.hub, point].map(Part::Point);
-        let margin = self.work.length_now(&self.wheel.module)? * ASIDE;
         // on a circle, the way that crosses it holds the place
         let crossing = if by[0].abs() > by[1].abs() {
             Along::Y
         } else {
             Along::X
         };
-        for ((own, now), along) in way.iter().zip(by).zip([Along::X, Along::Y]) {
+        for (own, along) in way.iter().zip([Along::X, Along::Y]) {
             if held == Held::OnCircle && along != crossing {
                 continue;
             }
@@ -684,8 +688,8 @@ impl Outliner<'_, '_> {
                 self.sketch.rules([aligned(ends[0], ends[1])]);
                 continue;
             };
-            if own.is_fixed() || (self.laid.spin.is_none() && now.abs() > margin) {
-                let far = if now < 0.0 { own.negated() } else { own };
+            if let Some(far) = self.work.recipe.sided(&own) {
+                let far = far.into_size();
                 let known = self.sizes.iter().find(|(own, _)| *own == far);
                 let size = match known {
                     Some((_, size)) => *size,

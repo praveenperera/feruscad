@@ -2,18 +2,19 @@
 
 use std::collections::BTreeMap;
 
-use eyre::{OptionExt, Result, WrapErr, ensure};
+use eyre::{OptionExt, Result, WrapErr, ensure, eyre};
 use feruscad_files::parametric::{Key, Rebuilt};
 use feruscad_kernel::Placement;
 
-use super::super::model::assembly::{Joint, Place, place};
+use super::super::joint::{Along, Joint, Role};
+use super::super::model::assembly::{Place, place};
 use super::super::recipe::{Recipe, Stated};
 use super::super::verify::likeness;
 use super::super::{Error, encoding, evidence};
 use super::mates::{self, Follows, Holds, Mated};
 use super::{Refusals, SPECK, Use, distance};
 use crate::parametric::{
-    AssemblyRelationships, DrivenFormula, DroppedMate, FixedReason, JointKind, JointSize,
+    AssemblyRelationships, DrivenFormula, DroppedMate, FixedReason, JointSize,
     OccurrenceRelationship, OccurrenceStatus,
 };
 use crate::{Origin, Outcome};
@@ -26,18 +27,18 @@ pub(super) enum Hold {
     /// Nothing but the step that put it there
     Put,
     /// A joint to the design with formulas of the part
-    Driven(Box<Joint>),
+    Driven(Box<Joint<Stated>>),
     /// A joint to another occurrence that keeps mates
     Mated(Box<Mated>),
 }
 
 impl Hold {
-    /// The joint, with what it leaves free
-    pub fn joint(&self) -> Option<(&Joint, JointKind)> {
+    /// The joint, if there is one
+    pub fn joint(&self) -> Option<&Joint<Stated>> {
         match self {
             Self::Grounded | Self::Put => None,
-            Self::Driven(joint) => Some((joint, JointKind::Rigid)),
-            Self::Mated(mated) => Some((&mated.joint, mated.kind)),
+            Self::Driven(joint) => Some(joint),
+            Self::Mated(mated) => Some(&mated.joint),
         }
     }
 }
@@ -288,12 +289,12 @@ fn all_of(
     let mut statuses = Vec::with_capacity(alone.len());
     let rows = rebuilt.placed().iter().zip(alone).zip(holds.all);
     for (row, ((own, alone), hold)) in rows.enumerate() {
-        let driven = |joint: &Joint| driven_formulas(shared, joint);
+        let driven = |joint: &Joint<Stated>| driven_formulas(shared, joint);
         let has_partners = hold.is_some();
         let (hold, relationship, world) = match (hold, alone) {
             (Some(mates::Hold::Mated(mated)), _) => {
                 let status = OccurrenceRelationship::FunctioningNativeJoint {
-                    kind: mated.kind,
+                    kind: mated.joint.freedom.kind(),
                     joint_name: mated.mates[0].clone(),
                     mates: mated.mates.clone(),
                     holds_to: rebuilt.placed()[mated.parent].name.clone(),
@@ -341,7 +342,7 @@ fn all_of(
                 (hold, status, alone.world)
             }
             (None | Some(mates::Hold::Still), None) => {
-                return Err(Error::Encoding(format!("nothing places {}", own.name)));
+                return Err(encoding(eyre!("nothing places {}", own.name)));
             }
         };
         occurrences.push(Occurrence {
@@ -371,23 +372,18 @@ fn is_still(place: Placement) -> bool {
 }
 
 /// The sizes of a joint that parameters change, with their equations
-fn driven_formulas(shared: &Recipe, joint: &Joint) -> Vec<DrivenFormula> {
-    let [x, y, z] = &joint.shift;
-    let all = [
-        (JointSize::Angle, &joint.angle),
-        (JointSize::OffsetX, x),
-        (JointSize::OffsetY, y),
-        (JointSize::OffsetZ, z),
-    ];
-    let driven = all.into_iter().filter(|(_, own)| is_driven(own));
+fn driven_formulas(shared: &Recipe, joint: &Joint<Stated>) -> Vec<DrivenFormula> {
+    let driven = joint.sizes().filter(|(_, own)| !own.formula().is_fixed());
     driven
-        .map(|(size, own)| DrivenFormula {
-            size,
+        .map(|(slot, own)| DrivenFormula {
+            size: match slot.role {
+                Role::Turn => JointSize::Angle,
+                Role::Tilt => JointSize::Tilt,
+                Role::Shift(Along::X) => JointSize::OffsetX,
+                Role::Shift(Along::Y) => JointSize::OffsetY,
+                Role::Shift(Along::Z) => JointSize::OffsetZ,
+            },
             equation: shared.words(own.formula()),
         })
         .collect()
-}
-
-fn is_driven(own: &Stated) -> bool {
-    !own.formula().is_fixed()
 }

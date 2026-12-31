@@ -8,8 +8,8 @@ mod base;
 mod catalog;
 mod graft;
 mod joint;
-mod layout;
-mod records;
+pub mod layout;
+pub mod records;
 mod renumber;
 mod sizes;
 pub mod stored;
@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 
+use super::super::joint::Joint;
 use super::bytes::{Reader, Writer};
 use super::item::{self, Beside, Clock};
 use super::names::{self, Collection, Taken};
@@ -27,7 +28,6 @@ use super::package::Package;
 use super::parameter::{self, Formula, Parameter};
 use super::segment::Segment;
 use super::tables::{Context, Identities, Need, Needs, Ordered, Owned, Table, Timeline};
-use crate::parametric::JointKind;
 use base::Host;
 use catalog::{Catalog, Component, Node};
 use graft::Part;
@@ -87,16 +87,12 @@ pub enum With {
 pub struct Held {
     /// What it holds the occurrence to
     pub with: With,
-    /// What it leaves free
-    pub kind: JointKind,
-    /// The frames of both sides, each in the space of its component
+    /// What it leaves free, and what computes its frames and places
+    pub joint: Joint<Formula>,
+    /// Where the frames of both sides are now, each in the space of its component
     pub frames: [Pose; 2],
-    /// Where the first side meets the second frame, in the space of its component. The free motions
-    /// start here
-    pub rest: Pose,
-    /// How far the first frame is turned around z of the second one, and how far it is along x, y
-    /// and z of it
-    pub sizes: [Formula; 4],
+    /// Where the free motions start now, in the space of each side
+    pub rests: [Pose; 2],
 }
 
 /// Changes a table of a design

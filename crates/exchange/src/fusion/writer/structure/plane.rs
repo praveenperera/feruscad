@@ -2,7 +2,7 @@
 //!
 //! The library writes the distance of such a plane as a plain number. It has to follow the sizes instead
 
-use eyre::{OptionExt, Result, ensure};
+use eyre::{OptionExt, Result, WrapErr, ensure};
 
 use super::bytes::Reader;
 use super::item;
@@ -17,6 +17,53 @@ const FORM: usize = 11;
 const FURTHER: usize = 15;
 /// Where the list of its inputs starts, with the owner of the distance as the first one
 const INPUTS: usize = 129;
+
+/// The type of a drawn plane, of the origin or of a step
+const DRAWN: &str = "8D424E29-DE23-4B1F-A3AD-84C52A497D1A";
+
+/// Where a drawn plane states its own name, which the planes of the origin leave empty
+const NAME: usize = 175;
+
+/// Whether a record is the drawn plane of a step and not one of the origin
+pub fn is_of_step(segment: &Segment, record: &Record) -> bool {
+    segment.type_of(record).guid == DRAWN
+        && Reader::at(&record.body, NAME)
+            .u32()
+            .is_ok_and(|length| length > 0)
+}
+
+/// Fails when the drawn plane of a step has another form than the format library writes
+pub fn check_steps(segment: &Segment) -> Result<()> {
+    let drawn = segment.records().iter();
+    for record in drawn.filter(|record| is_of_step(segment, record)) {
+        check_step(record).wrap_err_with(|| format!("the drawn plane {}", record.id))?;
+    }
+    Ok(())
+}
+
+fn check_step(record: &Record) -> Result<()> {
+    let mut r = Reader::at(&record.body, NAME);
+    let name = r.utf16()?;
+    ensure!(
+        name == format!("0_{}", record.id),
+        "the name is {name} and not its number"
+    );
+    let set = r.reference()?.ok_or_eyre("it is in no set of planes")?;
+    ensure!(r.u32()? != u32::MAX, "it has no number in its set");
+    ensure!(r.take(5)? == [0; 5], "it has a text");
+    r.reference()?.ok_or_eyre("no step made it")?;
+    ensure!(r.take(2)? == [0, 1], "it has other marks");
+    ensure!(r.take(21)? == [0; 21], "it states a look");
+    let [one, other] = [r.take(4)?, r.take(4)?];
+    ensure!(
+        [one, other] == [1.0_f32.to_le_bytes(); 2],
+        "it has another scale"
+    );
+    ensure!(r.take(5)? == [0; 5], "it goes on after its scale");
+    ensure!(r.reference()? == Some(set), "it is in two sets of planes");
+    ensure!(r.left() == 0, "{} bytes follow its set", r.left());
+    Ok(())
+}
 
 /// The owners of the distance of a plane and of a further one, which is 0
 pub fn distances(scope: &Record) -> Result<[u64; 2]> {

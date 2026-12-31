@@ -15,13 +15,12 @@ use super::structure::names;
 use super::structure::package::Package;
 use super::structure::parameter::{self, Unit, set_equations};
 use super::structure::segment::Segment;
-use super::structure::solid::{FaceName, Solid, history};
-use super::structure::{plain, plane};
+use super::structure::solid::{FaceName, Solid, has_ball_seam, history, open_balls};
+use super::structure::{assets, plain, plane};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
 
-use super::archive;
 use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
 use super::formula::{Formula, Kind};
 use super::lower::{Faceted, bodies_of, lower};
@@ -30,13 +29,9 @@ use super::named::Names;
 use super::recipe::{
     BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch, SketchId, Stated, Step,
 };
+use super::tolerance::{CM, SPECK, SPECK_CM};
 use super::verify::Likeness;
-
-/// How many mm a cm has
-const CM: f64 = 10.0;
-
-/// What counts as nothing, in cm
-const SPECK: f64 = 1e-7;
+use super::{Failure, Unsupported, archive};
 
 /// How far a corner of a face may be off, in cm. The engine places corners between faces, so they
 /// are less exact than the faces
@@ -44,7 +39,7 @@ const MEET: f64 = 1e-6;
 
 /// The angle at the tip of a drill, in degrees. A hole through everything shows no tip, but its
 /// step has to state one
-const TIP: f64 = 118.0;
+pub const TIP: f64 = 118.0;
 
 /// What the format library says when it puts a plane of its own below a sketch
 const RAISED_SKETCH: &str = "writer.sketch-support-substituted";
@@ -93,27 +88,41 @@ impl<'a> Split<'a> {
 
 /// Writes a recipe as a file, after a look at the solids that it has to give on the way. Gives the
 /// body that the file has to hold too, which is the one of the source if both are the same
-pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<(Written, Shape)> {
-    let coarse = match drawn(recipe, milestones, Tolerance::STANDARD) {
-        Err(error) if error.downcast_ref::<Faceted>().is_some() => error,
-        written => return written,
-    };
+pub fn write(recipe: &Recipe, milestones: &[Milestone]) -> Result<(Written, Shape), Failure> {
+    let is_faceted = |written: &Result<_, Failure>| matches!(written, Err(Failure::Refused(why)) if why.downcast_ref::<Faceted>().is_some());
+    let coarse = drawn(recipe, milestones, Tolerance::STANDARD);
+    if !is_faceted(&coarse) {
+        return coarse;
+    }
     // the engine finds exact edges between facets. Where faces meet at a small angle, only finer
     // facets show which edges are there
     for [chord, degrees] in FINER {
-        let written = drawn(recipe, milestones, Tolerance::new(chord, degrees)?);
-        if written.is_ok() {
+        let facets = Tolerance::new(chord, degrees);
+        let facets = facets.map_err(|error| Failure::of_records(error.into()))?;
+        let written = drawn(recipe, milestones, facets);
+        if !is_faceted(&written) {
             return written;
         }
     }
-    Err(coarse)
+    coarse
 }
 
 /// The chords in mm and turns in degrees of the facets to try after the standard ones
 const FINER: [[f64; 2]; 2] = [[0.003, 4.0], [0.005, 5.0]];
 
-fn drawn(recipe: &Recipe, milestones: &[Milestone], facets: Tolerance) -> Result<(Written, Shape)> {
-    let built = states(recipe, facets)?;
+fn drawn(
+    recipe: &Recipe,
+    milestones: &[Milestone],
+    facets: Tolerance,
+) -> Result<(Written, Shape), Failure> {
+    let built = states(recipe, facets).map_err(Failure::Refused)?;
+    let body = body_of(&built, milestones, facets).map_err(Failure::of_records)?;
+    let written = encode(recipe, &built).map_err(Failure::of_records)?;
+    Ok((written, body))
+}
+
+/// The body that the steps leave, after a look at each state that the source has too
+fn body_of(built: &Built, milestones: &[Milestone], facets: Tolerance) -> Result<Shape> {
     let mut last = None;
     for milestone in milestones {
         let state = built.states().get(milestone.after);
@@ -129,11 +138,11 @@ fn drawn(recipe: &Recipe, milestones: &[Milestone], facets: Tolerance) -> Result
             Likeness::Same | Likeness::Facets => solid,
         });
     }
-    let last = last.ok_or_eyre("no body to compare")?.clone();
-    Ok((encode(recipe, &built)?, last))
+    Ok(last.ok_or_eyre("no body to compare")?.clone())
 }
 
 pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
+    recipe.check_is_for_file()?;
     let split = Split::of(recipe);
     let ground = on_ground(recipe, built)?;
     let sizes: BTreeSet<SizeId> = recipe
@@ -167,8 +176,14 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
     });
     plane::set_distances(&mut segment, &levels.collect::<Vec<_>>())?;
 
-    let is_raised = split.base.iter().any(|step| step.start().is_some());
-    if is_raised || !split.items.is_empty() {
+    // the history of the format library has no start above the ground, and gives a whole ball a seam
+    let mut is_own = split.base.iter().any(|step| step.start().is_some());
+    for ending in [".smb", ".smbh"] {
+        for path in package.find("Breps.BlobParts", ending) {
+            is_own |= has_ball_seam(&Stream::read(package.get(path)?)?)?;
+        }
+    }
+    if is_own || !split.items.is_empty() {
         let mut work = Work::open(recipe, &split, segment, &package, built, &ground)?;
         for (item, (step, source)) in recipe.items().enumerate() {
             work.add(item, step).wrap_err(Stage(source.stage))?;
@@ -176,8 +191,6 @@ pub(super) fn encode(recipe: &Recipe, built: &Built) -> Result<Written> {
         segment = work.finish(&mut package)?;
     }
     names::fill(&mut segment)?;
-    super::neutral_assets(&mut segment)?;
-    plain::rewrite(&mut segment, "Design")?;
     segment.put(&mut package, &path)?;
     finished(package, losses)
 }
@@ -206,17 +219,20 @@ pub(super) fn sizes_alone(recipe: &Recipe) -> Result<Written> {
     encode(&disk, &states(&disk, Tolerance::STANDARD)?)
 }
 
-/// Brings the other segments and the solids into the form that Fusion opens
-fn finished(mut package: Package, losses: Vec<archive::Loss>) -> Result<Written> {
-    let (path, mut segment) = Segment::of(&package, "Design")?;
-    segment.ensure_migrators(DESIGN_MIGRATORS)?;
-    segment.put(&mut package, &path)?;
+/// Brings the segments and the solids of a package of the format library into the form that Fusion
+/// opens
+pub(super) fn finished(mut package: Package, losses: Vec<archive::Loss>) -> Result<Written> {
+    let (path, mut design) = Segment::of(&package, "Design")?;
+    assets::neutralize(&mut design)?;
+    plain::rewrite(&mut design, "Design")?;
+    design.state_migrators(&[("Application", 9), ("Server", 7), ("VolField", 7)])?;
+    design.put(&mut package, &path)?;
     let (path, mut browser) = Segment::of(&package, "Browser")?;
     plain::rewrite(&mut browser, "Browser")?;
-    browser.ensure_migrators(BROWSER_MIGRATORS)?;
+    browser.state_migrators(&[("Application", 2), ("Server", 2)])?;
     browser.put(&mut package, &path)?;
-    if let Ok((path, mut act)) = Segment::of(&package, "ACT") {
-        act.ensure_migrators(ACT_MIGRATORS)?;
+    if let Some((path, mut act)) = Segment::find(&package, "ACT")? {
+        act.state_migrators(&[("Application", 1), ("Server", 1)])?;
         act.put(&mut package, &path)?;
     }
     sign(&mut package)?;
@@ -242,19 +258,16 @@ fn on_ground(recipe: &Recipe, built: &Built) -> Result<Vec<Shape>> {
     bodies.collect()
 }
 
-pub(super) const DESIGN_MIGRATORS: &[(&str, u32)] =
-    &[("Application", 9), ("Server", 7), ("VolField", 7)];
-pub(super) const BROWSER_MIGRATORS: &[(&str, u32)] = &[("Application", 2), ("Server", 2)];
-pub(super) const ACT_MIGRATORS: &[(&str, u32)] = &[("Application", 1), ("Server", 1)];
-
 /// Signs every stream of solids before packing
-pub(super) fn sign(package: &mut Package) -> Result<()> {
+fn sign(package: &mut Package) -> Result<()> {
     let names = [".smb", ".smbh"].map(|ending| package.find("Breps.BlobParts", ending));
     let names: Vec<_> = names.concat().into_iter().map(str::to_owned).collect();
     for name in names {
         let mut stream = Stream::read(package.get(&name)?)?;
-        plain::sign(&mut stream.head);
-        package.set(&name, stream.write()?)?;
+        plain::sign(&mut stream.head)?;
+        open_balls(&mut stream).wrap_err_with(|| name.clone())?;
+        let written = stream.write().wrap_err_with(|| name.clone())?;
+        package.set(&name, written)?;
     }
     Ok(())
 }
@@ -397,7 +410,7 @@ impl<'a> Work<'a> {
             } => {
                 let drawn = self.drawn(*sketch)?;
                 let around = pocket_loop(self.recipe.sketch_of(*sketch))?;
-                let ids = self.curves(*sketch, &drawn, &around)?;
+                let ids = curve_numbers(self.recipe, *sketch, &drawn, &around)?;
                 let start = start.as_ref();
                 let lean = lean.as_ref();
                 let depth = Depth {
@@ -413,9 +426,9 @@ impl<'a> Work<'a> {
             } => {
                 let drawn = self.drawn(*sketch)?;
                 let around = pocket_loop(self.recipe.sketch_of(*sketch))?;
-                let ids = self.curves(*sketch, &drawn, &around)?;
+                let ids = curve_numbers(self.recipe, *sketch, &drawn, &around)?;
                 let axis = Axis {
-                    line: self.curves(*sketch, &drawn, &[*axis])?[0],
+                    line: curve_numbers(self.recipe, *sketch, &drawn, &[*axis])?[0],
                     level: self.level(*sketch),
                 };
                 let op = joining(*op);
@@ -429,7 +442,7 @@ impl<'a> Work<'a> {
             } => {
                 let drawn = self.drawn(*sketch)?;
                 let around = pocket_loop(self.recipe.sketch_of(*sketch))?;
-                let ids = self.curves(*sketch, &drawn, &around)?;
+                let ids = curve_numbers(self.recipe, *sketch, &drawn, &around)?;
                 let path = self.edges(body, &[*corner])?.remove(0);
                 let twist = stated(self.recipe, twist, Kind::Angle);
                 self.design.swept(target, &drawn, &ids, &path, &twist)?
@@ -448,7 +461,7 @@ impl<'a> Work<'a> {
                 };
                 let [x, y] = own.place(center).map(|mm| mm / CM);
                 let around = Around {
-                    circle: self.curves(*sketch, &drawn, &[*circle])?[0],
+                    circle: curve_numbers(self.recipe, *sketch, &drawn, &[*circle])?[0],
                     at: [x, y, self.level(*sketch)],
                     radius: radius.mm() / CM,
                 };
@@ -473,7 +486,7 @@ impl<'a> Work<'a> {
                 ..
             } => {
                 let drawn = self.drawn(*sketch)?;
-                let point = self.point(*sketch, &drawn, *center)?;
+                let point = point_tag(self.recipe, *sketch, &drawn, *center)?;
                 let tip = parameter::Formula {
                     name: None,
                     equation: format!("{TIP} deg"),
@@ -555,7 +568,7 @@ impl<'a> Work<'a> {
         made: Made,
     ) -> Result<()> {
         let around = pocket_loop(self.recipe.sketch_of(sketch))?;
-        let ids = self.curves(sketch, &self.drawn(sketch)?, &around)?;
+        let ids = curve_numbers(self.recipe, sketch, &self.drawn(sketch)?, &around)?;
         let low = Cut::of(self.recipe, step)?.low;
         for (place, id) in ids.into_iter().enumerate() {
             let wall = FaceName::new(FIRST_WALL + place, made.identity)?;
@@ -567,47 +580,6 @@ impl<'a> Work<'a> {
     /// How far a sketch is above the ground, in cm
     fn level(&self, sketch: SketchId) -> f64 {
         self.recipe.plane_of(sketch).map_or(0.0, Stated::value) / CM
-    }
-
-    /// The lasting numbers of some curves in the file, which draws them in the order of the recipe
-    fn curves(&self, sketch: SketchId, drawn: &Drawn, wanted: &[CurveId]) -> Result<Vec<u64>> {
-        let own = self.recipe.sketch_of(sketch);
-        ensure!(
-            own.curves().count() == drawn.curves.len(),
-            "the file has {} curves in a sketch",
-            drawn.curves.len()
-        );
-        let ids = wanted.iter().map(|id| {
-            let found = &drawn.curves[id.index()];
-            let is_near = |a: [f64; 2], point: PointId| {
-                let b = own.place(point);
-                (0..2).all(|i| (a[i] - b[i] / CM).abs() < MEET)
-            };
-            let is_same = match (own.curve_of(*id), found.form) {
-                (Curve::Line { start, end }, Form::Line([a, b])) => {
-                    is_near(a.at, start) && is_near(b.at, end)
-                }
-                (Curve::Arc { start, end, .. }, Form::Arc([a, b])) => {
-                    is_near(a.at, start) && is_near(b.at, end)
-                }
-                (Curve::Circle { center, .. }, Form::Circle(middle)) => is_near(middle.at, center),
-                _ => false,
-            };
-            ensure!(is_same, "curve {} is another one in the file", id.index());
-            Ok(found.id)
-        });
-        ids.collect()
-    }
-
-    fn point(&self, sketch: SketchId, drawn: &Drawn, point: PointId) -> Result<u64> {
-        let place = self.recipe.sketch_of(sketch).place(point).map(|mm| mm / CM);
-        let is_there =
-            |p: &&super::structure::design::Point| is_near([p.at[0], p.at[1]], place, SPECK);
-        let found: Vec<_> = drawn.points.iter().filter(is_there).collect();
-        match found.as_slice() {
-            [one] => Ok(one.tag),
-            _ => bail!("the file has {} points at {place:?}", found.len()),
-        }
     }
 
     /// Edges by the names of the faces around them, which stay the same when a size changes
@@ -623,14 +595,16 @@ impl<'a> Work<'a> {
         let picked = corners.iter().map(|&corner| {
             let corner = Corner::of(self.recipe, body, corner)?;
             let [from, to] = corner.edge().map(cm);
+            ensure!(
+                corner.is_outward(),
+                Unsupported("Fusion has no known record for the edge of an inward corner".into())
+            );
             let edge = block.edge_between(from, to)?;
             let ([a, b], [start, end]) = (edge.sides, edge.ends);
+            let sides = [token(a)?, token(b)?];
+            let ends = [token(start)?, token(end)?];
             Ok(Picked {
-                recipe: EdgeRecipe {
-                    made_by: identity,
-                    sides: [token(a)?, token(b)?],
-                    ends: [token(start)?, token(end)?],
-                },
+                recipe: EdgeRecipe::new(identity, sides, ends)?,
                 from,
                 along: [to[0] - from[0], to[1] - from[1], to[2] - from[2]],
             })
@@ -659,7 +633,7 @@ impl<'a> Work<'a> {
         let shapes = self.built.states().last().ok_or_eyre("no body is left")?;
         for (body, _) in left {
             let (before, now) = (self.ground[body].bounds(), shapes[body].bounds());
-            let is_same = |a: V3, b: V3| (a - b).len() < SPECK * CM;
+            let is_same = |a: V3, b: V3| (a - b).len() < SPECK;
             if !is_same(before.low, now.low) || !is_same(before.high, now.high) {
                 let room = [now.low, now.high].map(cm);
                 self.design.fit(self.bodies[body].index, room)?;
@@ -728,6 +702,53 @@ fn stream_of(shape: &Shape) -> Result<Stream> {
     let package =
         Package::read(&archive::library_file(&bodies_of(std::slice::from_ref(shape))?)?.0)?;
     Stream::read(package.get(one(&package, ".smbh")?)?)
+}
+
+/// The lasting numbers of some curves in the file, which draws them in the order of the recipe
+pub fn curve_numbers(
+    recipe: &Recipe,
+    sketch: SketchId,
+    drawn: &Drawn,
+    wanted: &[CurveId],
+) -> Result<Vec<u64>> {
+    let own = recipe.sketch_of(sketch);
+    ensure!(
+        own.curves().count() == drawn.curves.len(),
+        "the file has {} curves in a sketch",
+        drawn.curves.len()
+    );
+    let ids = wanted.iter().map(|id| {
+        let found = &drawn.curves[id.index()];
+        let is_near = |a: [f64; 2], point: PointId| {
+            let b = own.place(point);
+            (0..2).all(|i| (a[i] - b[i] / CM).abs() < MEET)
+        };
+        let is_same = match (own.curve_of(*id), found.form) {
+            (Curve::Line { start, end }, Form::Line([a, b])) => {
+                is_near(a.at, start) && is_near(b.at, end)
+            }
+            (Curve::Arc { start, end, .. }, Form::Arc([a, b])) => {
+                is_near(a.at, start) && is_near(b.at, end)
+            }
+            (Curve::Circle { center, .. }, Form::Circle(middle)) => is_near(middle.at, center),
+            _ => false,
+        };
+        ensure!(is_same, "curve {} is another one in the file", id.index());
+        Ok(found.id)
+    });
+    ids.collect()
+}
+
+/// The lasting tag of a point in the file, by its place
+pub fn point_tag(recipe: &Recipe, sketch: SketchId, drawn: &Drawn, point: PointId) -> Result<u64> {
+    let place = recipe.sketch_of(sketch).place(point).map(|mm| mm / CM);
+    let is_there =
+        |p: &&super::structure::design::Point| is_near([p.at[0], p.at[1]], place, SPECK_CM);
+    let found: Vec<_> = drawn.points.iter().filter(is_there).collect();
+    match found.as_slice() {
+        [one] => Ok(one.tag),
+        _ => bail!("the file has {} points at {place:?}", found.len()),
+    }
 }
 
 fn is_near(a: [f64; 2], b: [f64; 2], speck: f64) -> bool {

@@ -37,7 +37,7 @@ combinations still require a fixed base or a refusal.
 | Target | Editable candidates | Offline evidence |
 | --- | --- | --- |
 | STEP AP242 | None | Reopened bodies, placements, curved supports, bounds and volume |
-| Fusion | XY stock extrusion, supported cuts and plain drills, named fillets and chamfers | Decoded timeline, sketches, parameter bindings, edge selections and stage solids |
+| Fusion | Extrusions, revolutions, supported cuts and plain drills, circular patterns, threads, straight gears, named fillets and chamfers, whole assemblies | Decoded timeline, sketches, parameter bindings, picked regions, points and edges, stage solids, joints and places |
 | Inventor | XY stock and joined extrusions, supported cuts and plain drills, named fillets and chamfers | Feature graph, dimensions, supports and ACIS boundaries |
 | SOLIDWORKS | Origin-based rectangular stock, supported cuts, linear and rectangular cut patterns, named corner finishes | Feature records, dimensions, equations, persistent face names and Parasolid partition |
 
@@ -56,6 +56,63 @@ editable where the same finish selected by a query cannot. Inspect the
 operation and profile reasons alongside the feature names, including
 nested tools and secondary sections. Print settings are local intent and
 are reported separately from construction history.
+
+### Fusion assemblies
+
+`export_parametric_scope(&rebuilt, &ExportScope::WholeModel, ParametricTarget::Fusion, mode)` and
+`write_fusion_assembly` write one F3D with a component for each part. Mates that Fusion has a joint
+for become native joints, so they still move. Each side of a joint is the origin of its component or a
+joint origin with its own offsets and angle as equations, because Fusion computes the frame again from
+these. Strict mode refuses a joint that turns or slides around an axis which leans against a component.
+`relationships` on the result counts occurrences with a joint, those that stand at a fixed place and mates that were dropped or not captured. It is
+separate from the editability of the parts: a file can have editable parts at fixed places.
+
+### Errors of the Fusion writer
+
+| `FusionExportError` | Meaning | `AllowFixed` |
+| --- | --- | --- |
+| `StrictHistoryRefused`, `AssemblyRefused` | Strict mode asks for a step or place that the file cannot keep | Not returned for a part with a checked fixed body |
+| `Unsupported` | Fusion or this writer has nothing for a shape | The only reason to store a simpler body. Returned if no body has an exact form |
+| `InvalidInput` | The caller names a part or parameter that is not there | Returned |
+| `Internal` | The steps give another solid, or the file does not read back | Always returned, as a fixed body would hide a fault |
+
+### Signs, ranges and divisors in Fusion
+
+Fusion gives no error when an edit takes a dimension through 0. In native runs on 2707.1.38, a
+distance of `-(a - b)` came back mirrored after it had been exactly 0, and an arc whose bend changed
+its side kept its old shape. A division by 0 and the root of a negative number keep the value before
+the edit. The writer therefore needs a proof for each of them:
+
+- The bounds of a parameter come from its declared input range, from requirements that compare
+  formulas, and from what the source itself asks of a step, such as a height above 0. The value that
+  a parameter has now proves nothing
+- A dimension with a proven side is written as it is. Otherwise its point is measured from a helping
+  point on the negative side, so the dimension stays above 0 on both sides
+- Where Fusion has no such construction, such as for the bend of an arc or an angle between lines,
+  an unproven side is refused
+- A divisor whose range can reach 0 and a root whose range can go below 0 are refused
+- Fusion cannot keep a parameter whole or inside a range. `integer_limits` and `source_limits` in
+  `transfers` name the limits that a person has to keep in Fusion
+
+To keep a part editable, declare the range of its inputs.
+
+## No hacks in native CAD writers
+
+These rules hold for Fusion and for every other commercial format.
+
+- No constant, special case or allowance exists for one sample. A rule has to hold for unrelated
+  designs and after edits
+- No byte patch can do nothing without an error. A change of a record first matches the whole form
+  that it expects, and any other form is refused
+- A check is never loosened for a design that fails it. Permitted differences are a closed, typed
+  list
+- Fixed or baked geometry never passes for editable. `editability` and `transfers` name it
+- What a format really requires stands in its adapter, with the native run or reference that shows
+  it and a check that fails closed
+- A change counts as natively verified only for the exact commit on `master` that native runs
+  opened, edited, saved and opened again
+
+`DESIGN.md` lists the native evidence for Fusion.
 
 ## Pipeline
 

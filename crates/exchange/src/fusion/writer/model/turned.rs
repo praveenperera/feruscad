@@ -7,16 +7,18 @@ use eyre::{OptionExt, Result, bail, ensure};
 use feruscad_files::parametric::{
     Boolean, Formula, Key, PlannedDirection, PlannedLoop, PlannedPlane, PlannedShape,
 };
-use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, Plane, V3, v3};
+use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, Plane, V2, V3, v2, v3};
 
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
+use super::super::range::Side;
 use super::super::recipe::{BodyId, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
-use super::grow::{Drawn, Grown, Travel};
+use super::grow::{Drawn, Grown, Reached, Travel};
 use super::outline::plain;
 use super::place::{
     Extent, Extents, Frame, LEANS, Laid, Leaf, Shift, Span, Spin, Spindle, Way, along,
     is_same_turn, plus, turned,
 };
+use super::tilted::is_reversed;
 use super::{HALF, Outline, SPECK, Translation};
 
 const FULL_TURN: f64 = 360.0;
@@ -67,7 +69,7 @@ struct Lathe<'a> {
 struct Section {
     reach: Reach,
     /// How far along the axis its flat sides are that go straight away from it
-    faces: Vec<(Option<FaceName>, Shift)>,
+    faces: Vec<(FaceName, Shift)>,
     /// The signed radial reach and initial direction from the axis to the sketch, where known
     wing: Option<(Shift, Direction)>,
 }
@@ -293,37 +295,10 @@ impl Translation<'_> {
         way: [Shift; 2],
         name: &str,
     ) -> Result<PointId> {
-        self.place_beyond(sketch, laid, from, way, name, false)
-    }
-
-    fn beyond_signed(
-        &mut self,
-        sketch: &mut Sketch,
-        laid: &Laid,
-        from: PointId,
-        way: [Shift; 2],
-        name: &str,
-    ) -> Result<PointId> {
-        self.place_beyond(sketch, laid, from, way, name, true)
-    }
-
-    fn place_beyond(
-        &mut self,
-        sketch: &mut Sketch,
-        laid: &Laid,
-        from: PointId,
-        way: [Shift; 2],
-        name: &str,
-        always_signed: bool,
-    ) -> Result<PointId> {
         let [x, y] = laid.offset(way)?;
         let [left, front] = sketch.place(from);
         let point = sketch.point(left + x.mm(&self.recipe)?, front + y.mm(&self.recipe)?);
-        if always_signed {
-            self.pinned_signed(sketch, Part::Point(from), point, [&x, &y], name)?;
-        } else {
-            self.pinned(sketch, Part::Point(from), point, [&x, &y], name)?;
-        }
+        self.pinned(sketch, Part::Point(from), point, [&x, &y], name)?;
         Ok(point)
     }
 
@@ -353,15 +328,15 @@ impl Translation<'_> {
         });
         let leaves = leaves.collect::<Result<Vec<_>>>()?;
         let own = FaceName::feature(name.as_str());
-        let faces = [
-            (Some(own.start()), Shift::default()),
-            (Some(own.end()), height.clone()),
-        ];
-        let is_back = height.mm(&self.recipe)? < 0.0;
-        let along = if is_back {
-            Span::downward(Shift::default(), height.times(-1.0)?)?
-        } else {
-            Span::upward(Shift::default(), height.clone())?
+        let faces = [(own.start(), Shift::default()), (own.end(), height.clone())];
+        let side = height.formula().map(|own| self.recipe.range(own).side());
+        let along = match side.flatten() {
+            Some(Side::Above) => Span::upward(Shift::default(), height.clone())?,
+            Some(Side::Below) => Span::downward(Shift::default(), height.times(-1.0)?)?,
+            None => Span::upward(
+                height.or(Extreme::Least, &Shift::default())?,
+                height.size()?,
+            )?,
         };
         let reach = Reach {
             along: Some(along),
@@ -592,7 +567,6 @@ impl Translation<'_> {
             "the turn by {angle} is a half one now, so its two ends lie in one plane"
         );
         let angle = self.expr(angle)?;
-        let is_signed = !signed.is_fixed();
         let far = signed.times(FAR)?;
         let mut sketch = Sketch::default();
         let label: Key = format!("{name}_turn").parse()?;
@@ -610,23 +584,18 @@ impl Translation<'_> {
                 far.scaled(&own.through(Function::Sin))?,
             ];
             let label = format!("{label}_{}", number + 1);
-            let corner = if is_signed {
-                self.beyond_signed(&mut sketch, &laid, middle, way, &label)?
-            } else {
-                self.beyond(&mut sketch, &laid, middle, way, &label)?
-            };
-            corners.push(corner);
+            corners.push(self.beyond(&mut sketch, &laid, middle, way, &label)?);
         }
         for (&start, &end) in corners.iter().zip(corners.iter().cycle().skip(1)) {
             sketch.curve(Curve::Line { start, end });
         }
         let tall = along_it.tall.plus(&room.times(2.0)?)?;
         let label = format!("{label}_height");
-        let (span, height) = self.reach(&laid, Travel::Along, tall, &label)?;
+        let Reached { span, tall, .. } = self.reach(&laid, Travel::Along, tall, &label)?;
         let start = span.low.formula().cloned();
         let start = start.map(|low| self.stated(low, Kind::Length, "level"));
         let drawn = self.recipe.sketch(sketch)?;
-        let body = self.recipe.extrude(drawn, start.transpose()?, height)?;
+        let body = self.recipe.extrude(drawn, start.transpose()?, tall)?;
         self.moved(body, turn.inverse().then(beside.turn))?;
         self.assumptions.push(
             super::super::evidence(
@@ -689,11 +658,25 @@ impl Translation<'_> {
                         }
                     }
                 }
-                for (a, b) in levels.iter().zip(levels.iter().cycle().skip(1)) {
-                    if let (Some(a), Some(b)) = (a, b)
-                        && a == b
-                    {
-                        faces.push((None, a.clone()));
+                let now = from.each_ref().map(|own| own.mm(&self.recipe));
+                let [u, v] = now;
+                let from = v2(u?, v?);
+                let beside = |name: &Key| {
+                    let mut all = drawn.state.places.iter();
+                    let (_, at) = all.find(|(own, _)| own == name)?;
+                    let way = *at - from;
+                    Some(v2(way.x * rx + way.y * ry, way.x * ax + way.y * ay))
+                };
+                let corners: Option<Vec<V2>> = names.iter().map(beside).collect();
+                let corners = corners.ok_or_eyre("a corner has no solved place")?;
+                if let Some(walls) = walls(drawn, &corners) {
+                    let next = levels.iter().cycle().skip(1);
+                    for ((a, b), wall) in levels.iter().zip(next).zip(walls) {
+                        if let (Some(a), Some(b), Some(wall)) = (a, b, wall)
+                            && a == b
+                        {
+                            faces.push((wall, a.clone()));
+                        }
                     }
                 }
                 if all_stated {
@@ -777,7 +760,7 @@ impl Translation<'_> {
         body: BodyId,
         spindle: &Spindle,
         reach: Reach,
-        faces: impl IntoIterator<Item = (Option<FaceName>, Shift)>,
+        faces: impl IntoIterator<Item = (FaceName, Shift)>,
         frame: Frame,
     ) -> Result<Grown> {
         let at = frame.place(&spindle.at)?;
@@ -802,6 +785,48 @@ impl Translation<'_> {
             Vec::new(),
         ))
     }
+}
+
+/// The walls that the source makes of the sides of an outline on their way around the axis, or
+/// nothing for a sketch with curves that it splits in its own way. The corners are given by how far
+/// from the axis and how far along it they are
+///
+/// The source counts the sides counterclockwise as seen with the sketch to the right of the axis, and
+/// leaves out those on the axis itself
+fn walls(drawn: Drawn<'_>, corners: &[V2]) -> Option<Vec<Option<FaceName>>> {
+    let mut inner = 0;
+    for hole in drawn.sketch.holes() {
+        inner += match plain(hole) {
+            PlannedLoop::Circle { .. } => 1,
+            PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => names.len(),
+            PlannedLoop::RoundedRectangle { .. } | PlannedLoop::Profile2d(_) => return None,
+        };
+    }
+    let across = corners.iter().map(|own| own.x);
+    let low = across.clone().fold(f64::INFINITY, f64::min);
+    let high = across.fold(f64::NEG_INFINITY, f64::max);
+    let is_turned_over = is_reversed(corners) != (low + high < 0.0);
+    let next = corners.iter().cycle().skip(1);
+    let mut sweeps: Vec<bool> = corners
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a.x.abs() > SPECK || b.x.abs() > SPECK)
+        .collect();
+    let of = sweeps.iter().filter(|sweeps| **sweeps).count() + inner;
+    if is_turned_over {
+        sweeps.reverse();
+    }
+    let own = FaceName::feature(drawn.step.as_str());
+    let mut number = 0;
+    let mut walls: Vec<Option<FaceName>> = Vec::new();
+    for sweeps in sweeps {
+        walls.push(sweeps.then(|| own.side(number, of)));
+        number += usize::from(sweeps);
+    }
+    if is_turned_over {
+        walls.reverse();
+    }
+    Some(walls)
 }
 
 /// The radius that holds both ends of a taper with any sizes

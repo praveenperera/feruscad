@@ -8,6 +8,7 @@ mod archive;
 mod assembly;
 mod build;
 mod formula;
+mod joint;
 mod losses;
 mod lower;
 mod model;
@@ -17,6 +18,7 @@ mod readback;
 mod recipe;
 mod solve;
 mod structure;
+mod tolerance;
 mod verify;
 mod write;
 
@@ -33,7 +35,7 @@ use formula::{Formula as Equation, Sign};
 use losses::Losses;
 use recipe::{Recipe, Step};
 use std::collections::BTreeSet;
-use structure::{package::Package, plain, segment::Segment};
+use structure::package::Package;
 use thiserror::Error;
 
 pub use assembly::{FusionAssembly, FusionOccurrence, write_fusion_assembly};
@@ -79,10 +81,24 @@ pub enum FusionExportError {
     /// Parts of an assembly that the file cannot have as asked
     #[error("Fusion cannot have {} of the parts as asked: {}", .0.len(), listed(.0))]
     AssemblyRefused(Vec<RefusedPart>),
-    /// No exact encoding is available
+    /// The model is in order, but Fusion or this writer has nothing for a part of it
+    #[error("Fusion export does not support this: {0}")]
+    Unsupported(String),
+    /// The caller asks about something that is not there
+    #[error("Fusion export needs other input: {0}")]
+    InvalidInput(String),
+    /// A fault of the writer. No simpler file may hide it
+    #[error(transparent)]
+    Internal(#[from] FusionFault),
+}
+
+/// Where the writer failed
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum FusionFault {
+    /// The steps give another solid, or their records cannot be made
     #[error("F3D encoding failed: {0}")]
     Encoding(String),
-    /// The written document or boundary did not match the source
+    /// The finished file does not hold what was written
     #[error("F3D readback failed: {0}")]
     Readback(String),
 }
@@ -113,7 +129,49 @@ use FusionEditability::{CheckedFixedSolid, CheckedIntermediateSolid, EditableHis
 use FusionExportError as Error;
 
 fn encoding(error: eyre::Report) -> Error {
-    Error::Encoding(format!("{error:#}"))
+    FusionFault::Encoding(format!("{error:#}")).into()
+}
+
+fn readback(error: eyre::Report) -> Error {
+    FusionFault::Readback(format!("{error:#}")).into()
+}
+
+/// Something that a step or a body asks for and this writer does not have, as opposed to a fault of
+/// the writer
+#[derive(Debug, Error)]
+#[error("{0}")]
+struct Unsupported(String);
+
+/// Why a part does not become a file with its steps
+#[derive(Debug)]
+enum Failure {
+    /// The steps ask for something that Fusion or this writer does not have. Fewer steps can do
+    Refused(eyre::Report),
+    /// The writer broke a promise of its own, which ends the export
+    Fault(Error),
+}
+
+impl Failure {
+    /// The records of a file fail by a fault unless a step names what it cannot have
+    fn of_records(error: eyre::Report) -> Self {
+        let is_refusal = error.downcast_ref::<Unsupported>().is_some()
+            || error.downcast_ref::<lower::Faceted>().is_some()
+            || error.downcast_ref::<formula::NameError>().is_some();
+        if is_refusal {
+            Self::Refused(error)
+        } else {
+            Self::Fault(encoding(error))
+        }
+    }
+}
+
+impl From<Failure> for Error {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Refused(why) => Self::Unsupported(format!("{why:#}")),
+            Failure::Fault(error) => error,
+        }
+    }
 }
 
 fn evidence(
@@ -148,51 +206,6 @@ fn renamed_parameter(name: &Key, own: &str) -> Transfer {
     ))
 }
 
-// keep the widths of length-prefixed UTF-16 fields and the offsets of later records
-fn neutral_assets(segment: &mut Segment) -> Result<()> {
-    // restrict edits to material owners and the lighting record. A user can
-    // also name a dimension Studio1 or PrismOpaque
-    let wide = |s: &str| {
-        s.encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>()
-    };
-    const MATERIAL: &str = "C1EEA57C-3F56-45FC-B8CB-A9EC46A9994C";
-    const LIGHTING: &str = "d9554b4f-2333-42c2-9495-2148d96f7437";
-    let library = wide(MATERIAL);
-    let replacements = [
-        ("PrismMaterial-022", "FerusCAD-Unstated"),
-        ("PrismOpaque", "FerusOpaque"),
-        (
-            "BA5EE55E-9982-449B-9D66-9F036540E140",
-            "00000000-0000-0000-0000-000000000000",
-        ),
-        (MATERIAL, "00000000-0000-0000-0000-000000000000"),
-        ("Sharp Highlights", "FerusCAD Neutral"),
-        ("Studio1", "Default"),
-    ];
-    let ids = segment
-        .records()
-        .iter()
-        .filter(|r| {
-            segment.type_of(r).guid.eq_ignore_ascii_case(LIGHTING)
-                || r.body.windows(library.len()).any(|bytes| bytes == library)
-        })
-        .map(|r| r.id)
-        .collect::<Vec<_>>();
-    for (old, new) in replacements {
-        let (old, new) = (wide(old), wide(new));
-        ensure!(old.len() == new.len(), "incompatible asset width");
-        for &id in &ids {
-            let body = &mut segment.get_mut(id)?.body;
-            while let Some(at) = body.windows(old.len()).position(|b| b == old) {
-                body[at..at + old.len()].copy_from_slice(&new);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn finish(
     written: write::Written,
     expected: &[Solid],
@@ -200,8 +213,7 @@ fn finish(
     editability: FusionEditability,
     mut transfers: Vec<Transfer>,
 ) -> Result<FusionExport, Error> {
-    verify::archive(&written.bytes, expected, recipe)
-        .map_err(|e| Error::Readback(format!("{e:#}")))?;
+    verify::archive(&written.bytes, expected, recipe).map_err(readback)?;
     for loss in written.losses {
         transfers.push(
             evidence(
@@ -237,7 +249,7 @@ pub fn write_fusion_fixed(
     solid: &Solid,
     world: Placement,
 ) -> Result<FusionExport, Error> {
-    let (solids, written) = fixed(name, solid, world).map_err(encoding)?;
+    let (solids, written) = fixed(name, solid, world).map_err(Failure::of_records)?;
     finish(
         written,
         &solids,
@@ -264,20 +276,20 @@ pub fn write_fusion_fixed(
 
 fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, write::Written)> {
     let solids = solid.moved(world.map())?.bodies()?;
-    ensure!(!solids.is_empty(), "no bodies");
+    ensure!(!solids.is_empty(), Unsupported("no bodies".into()));
     for body in &solids {
         ensure!(
             body.topology()?
                 .faces()
                 .iter()
                 .all(|f| f.is_exact() || f.spline().is_some()),
-            "missing exact face"
+            Unsupported("missing exact face".into())
         );
     }
     let step = lower::exchange(&solids, RoundFaces::Exact)?;
     ensure!(
         step.curved.facets == 0,
-        "curved surface would become facets"
+        Unsupported("curved surface would become facets".into())
     );
     let mut ir = lower::decode(step, solids.len())?;
     lower::as_written(&mut ir)?;
@@ -300,36 +312,14 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
     ir.design.scopes = vec![scope];
     ir.finalize();
     let (bytes, losses) = archive::library_file(&ir)?;
-    let mut package = Package::read(&bytes)?;
-    for (folder, migrators) in [
-        ("Design", write::DESIGN_MIGRATORS),
-        ("Browser", write::BROWSER_MIGRATORS),
-    ] {
-        let (path, mut segment) = Segment::of(&package, folder)?;
-        if folder == "Design" {
-            neutral_assets(&mut segment)?;
-        }
-        plain::rewrite(&mut segment, folder)?;
-        segment.ensure_migrators(migrators)?;
-        segment.put(&mut package, &path)?;
-    }
-    if let Ok((path, mut act)) = Segment::of(&package, "ACT") {
-        act.ensure_migrators(write::ACT_MIGRATORS)?;
-        act.put(&mut package, &path)?;
-    }
-    write::sign(&mut package)?;
-    Ok((
-        solids,
-        write::Written {
-            bytes: package.write()?,
-            losses,
-        },
-    ))
+    Ok((solids, write::finished(Package::read(&bytes)?, losses)?))
 }
 
 struct Part<'a> {
     model: &'a ParametricModel,
     key: &'a Key,
+    /// The body as it was written, which still asks for lengths above 0
+    source: &'a PlannedBody,
     plan: &'a PlannedBody,
     built: &'a RebuiltBody,
 }
@@ -427,10 +417,22 @@ fn write_part(
                     .collect(),
             });
         }
-        return Err(Error::Encoding(detail));
+        return Err(Error::Unsupported(detail));
     }
     if planned.wave2e_body().is_some() {
-        if mode == HistoryMode::Strict && !losses.is_empty() {
+        if mode == HistoryMode::Strict {
+            if losses.is_empty() {
+                losses.push(
+                    evidence(
+                        key.as_str(),
+                        "history",
+                        Origin::Authored,
+                        Outcome::Unsupported,
+                        "no_editable_recipe",
+                    )
+                    .detail("The part has no steps that Fusion can have"),
+                );
+            }
             return Err(Error::StrictHistoryRefused {
                 part: key.clone(),
                 reasons: losses,
@@ -464,16 +466,18 @@ fn write_part(
     let part = Part {
         model,
         key,
+        source,
         plan: &plan,
         built: &built,
     };
     let (first, attempt) = match model::preflight(model, &cuts, part.built) {
         Ok(()) => (1, part.history(0, "")),
-        Err((prefix, why)) => (prefix, Err(why)),
+        Err((prefix, why)) => (prefix, Err(Failure::Refused(why))),
     };
     let (mut out, recipe) = match attempt {
         Ok((out, recipe)) => (out, Some(recipe)),
-        Err(error) => {
+        Err(Failure::Fault(error)) => return Err(error),
+        Err(Failure::Refused(error)) => {
             let why = format!("{error:#}");
             let mut refusals: Vec<_> = name_refusal(&error).into_iter().collect();
             if mode == HistoryMode::Strict {
@@ -494,7 +498,8 @@ fn write_part(
                         replay = Some(history);
                         break;
                     }
-                    Err(failure) => {
+                    Err(Failure::Fault(error)) => return Err(error),
+                    Err(Failure::Refused(failure)) => {
                         prefix = next_prefix(&failure, tried);
                         if failure.downcast_ref::<model::NonBlockBase>().is_some() {
                             if !reported_non_block {
@@ -558,14 +563,17 @@ fn write_part(
 }
 
 impl Part<'_> {
-    fn history(&self, prefix: usize, why: &str) -> Result<(FusionExport, Recipe)> {
+    fn history(&self, prefix: usize, why: &str) -> Result<(FusionExport, Recipe), Failure> {
         let model::Translated {
             recipe,
             milestones,
             assumptions,
-        } = model::translate(self.model, self.plan, self.built, prefix)?;
+        } = model::translate(self.model, self.source, self.plan, self.built, prefix)
+            .map_err(Failure::Refused)?;
         let (written, body) = write::write(&recipe, &milestones)?;
-        let mut items = self.items(Some((&recipe, prefix)), why)?;
+        let mut items = self
+            .items(Some((&recipe, prefix)), why)
+            .map_err(Failure::Fault)?;
         items.extend(assumptions);
         for (id, size) in recipe.sizes() {
             if size.origin() == Source::Generated || !size.formula().is_fixed() {
@@ -680,7 +688,7 @@ impl Part<'_> {
             CheckedIntermediateSolid
         };
         let bodies = std::slice::from_ref(&body);
-        let out = finish(written, bodies, Some(&recipe), level, items)?;
+        let out = finish(written, bodies, Some(&recipe), level, items).map_err(Failure::Fault)?;
         Ok((out, recipe))
     }
 
@@ -706,7 +714,7 @@ impl Part<'_> {
                         property,
                         origin.into(),
                         Outcome::Unsupported,
-                        "stored_body",
+                        losses::STORED_BODY,
                     )
                     .detail(why)
                 } else {
@@ -758,7 +766,7 @@ impl Part<'_> {
                 let affected = self
                     .model
                     .affected_by(name)
-                    .map_err(|e| Error::Encoding(e.to_string()))?;
+                    .map_err(|e| FusionFault::Encoding(e.to_string()))?;
                 for (owner, owner_body, step) in affected.features {
                     if owner == *self.key && owner_body == part.name && fixed.contains(&step) {
                         lost = true;
@@ -804,7 +812,7 @@ mod tests {
         Boolean, CardinalAxis, Depth, FirstFeature, FirstWork, Formula, ModelParts, Operand,
         Parameters, ParametricModel, PlannedBody, PlannedDirection, PlannedDrillHead,
         PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule,
-        PlannedSketch, PlannedTransform, StepOrigin, Support, Work,
+        PlannedShape, PlannedSketch, PlannedTransform, StepOrigin, Support, Work,
     };
     use feruscad_kernel::{Direction, FaceName, PlaneName, RoundOptions, cylinder, v2, v3};
     use structure::kernel::{Entity, Stream, Token, name, values};
@@ -1114,6 +1122,101 @@ mod tests {
         );
     }
 
+    /// A ball around the origin whose radius is a size
+    fn ball(radius: f64) -> ParametricModel {
+        let shape = PlannedShape::Sphere {
+            center: [0.; 3].map(Formula::mm),
+            radius: Formula::of(&key("round")),
+        };
+        let first = FirstFeature {
+            name: key("ball"),
+            work: FirstWork::Shape(shape),
+        };
+        let sizes = vec![(key("round"), Formula::mm(radius))];
+        ParametricModel::new(
+            key("toy"),
+            ModelParts {
+                parameters: Parameters::new(sizes).unwrap(),
+                parts: vec![PlannedPart::single(key("ball"), first, vec![])],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    // with a seam in the place of the empty loop, Fusion 2707.1.38 opened a ball with a wrong volume
+    #[test]
+    fn whole_balls_have_no_loop() {
+        for radius in [9., 14.] {
+            let rebuilt = ball(radius).rebuild().unwrap();
+            let edited = write_fusion(&rebuilt, &key("ball"), HistoryMode::Strict).unwrap();
+            assert_eq!(edited.editability, EditableHistory);
+            let solid = &rebuilt.parts()[0].single_body().unwrap().solid;
+            let fixed = write_fusion_fixed("ball", solid, Placement::STILL).unwrap();
+            for out in [&edited, &fixed] {
+                for ending in [".smb", ".smbh"] {
+                    let records = body_records(out, ending);
+                    let faces: Vec<_> = records.iter().filter(|r| name(r) == "face").collect();
+                    assert_eq!(faces.len(), 1, "{ending}");
+                    assert_eq!(values(faces[0])[4], Token::Ref(-1), "{ending}");
+                    for gone in ["loop", "coedge", "edge", "vertex"] {
+                        assert!(records.iter().all(|r| name(r) != gone), "{ending}: {gone}");
+                    }
+                    let ball = records
+                        .iter()
+                        .find(|r| name(r) == "sphere-surface")
+                        .unwrap();
+                    let size = values(ball).iter().find_map(|value| match value {
+                        Token::Real(size) => Some(*size),
+                        _ => None,
+                    });
+                    assert_eq!(size, Some(radius / 10.), "{ending}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_without_a_material_names_one_that_fusion_knows() {
+        let rebuilt = ball(9.).rebuild().unwrap();
+        let out = write_fusion(&rebuilt, &key("ball"), HistoryMode::Strict).unwrap();
+        let package = Package::read(&out.bytes).unwrap();
+        let count = |text: &str| {
+            let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let members = package.members.iter().map(|own| {
+                let wide = own.bytes.windows(wide.len()).filter(|w| *w == wide).count();
+                let plain = own.bytes.windows(text.len());
+                wide + plain.filter(|w| *w == text.as_bytes()).count()
+            });
+            members.sum::<usize>()
+        };
+        // the component and both records of its body
+        assert_eq!(count("PrismMaterial-018"), 3);
+        for vendor in [
+            "PrismMaterial-022",
+            "PrismOpaque",
+            "FerusCAD-Unstated",
+            "C1EEA57C-3F56-45FC-B8CB-A9EC46A9994C",
+            "BA5EE55E-9982-449B-9D66-9F036540E140",
+        ] {
+            assert_eq!(count(vendor), 0, "{vendor}");
+        }
+    }
+
+    #[test]
+    fn only_a_named_limit_of_fusion_allows_a_fixed_solid() {
+        let limit = eyre::Report::from(Unsupported("no spiral".into())).wrap_err("step a");
+        let limit = Failure::of_records(limit);
+        assert!(matches!(limit, Failure::Refused(_)), "{limit:?}");
+        let faceted = Failure::of_records(lower::Faceted.into());
+        assert!(matches!(faceted, Failure::Refused(_)), "{faceted:?}");
+        let broken = Failure::of_records(eyre::eyre!("record 7 is cut off"));
+        let Failure::Fault(Error::Internal(FusionFault::Encoding(why))) = broken else {
+            panic!("{broken:?}");
+        };
+        assert_eq!(why, "record 7 is cut off");
+    }
+
     #[test]
     fn refuses_multi_body_part_without_merging() {
         let pair = PlannedPart::of_bodies(
@@ -1165,7 +1268,7 @@ mod tests {
                 if reasons.iter().any(|t| t.property == "bodies" && t.reason == "multiple_bodies")
         ));
         let fixed = write_fusion(&rebuilt, &key("pair"), HistoryMode::AllowFixed);
-        assert!(matches!(fixed, Err(Error::Encoding(msg)) if msg.contains("left, right")));
+        assert!(matches!(fixed, Err(Error::Unsupported(msg)) if msg.contains("left, right")));
     }
 
     #[test]

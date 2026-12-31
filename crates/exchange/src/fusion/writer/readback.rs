@@ -8,6 +8,7 @@ use super::{
     recipe::{
         Along, BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, Sketch, SketchId, Stated, Step,
     },
+    tolerance::SPECK,
 };
 use cadmpeg_ir::CadIr;
 use eyre::{OptionExt, Result, ensure};
@@ -383,8 +384,6 @@ fn decoded_steps(ir: &CadIr) -> Vec<ReadFeature<'_>> {
         })
         .collect()
 }
-
-const SPECK: f64 = 1e-6;
 
 // match the decoded geometry in its own sketch by both coordinates and curve
 // roles, so coincident centers of distinct curves remain distinguishable, then

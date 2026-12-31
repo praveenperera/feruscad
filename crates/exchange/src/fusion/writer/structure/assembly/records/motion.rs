@@ -11,8 +11,9 @@
 
 use eyre::{OptionExt, Result, bail, ensure};
 
+use super::super::super::super::joint::{Along, Freedom};
 use super::super::super::bytes::{Reader, Writer};
-use super::{Draft, Pose, RELATION, SLIDE_VALUE, TURN_VALUE, path, pose};
+use super::{Draft, Pose, RELATION, SLIDE_VALUE, TURN_VALUE, Way, pose};
 use crate::parametric::JointKind;
 
 /// How many motions a relation has room for
@@ -36,13 +37,15 @@ pub enum Motion {
 
 impl Motion {
     /// All motions that a joint leaves, in the order of their values
-    pub fn of(kind: JointKind) -> &'static [Self] {
-        match kind {
-            JointKind::Rigid => &[],
-            JointKind::Revolute => &[Self::TurnZ],
-            JointKind::Slider => &[Self::SlideZ],
-            JointKind::Cylindrical => &[Self::SlideZ, Self::TurnZ],
-            JointKind::Planar => &[Self::SlideX, Self::SlideY, Self::TurnZ],
+    pub fn of(freedom: Freedom) -> &'static [Self] {
+        match freedom {
+            Freedom::Rigid => &[],
+            Freedom::Revolute => &[Self::TurnZ],
+            Freedom::Slider(Along::X) => &[Self::SlideX],
+            Freedom::Slider(Along::Y) => &[Self::SlideY],
+            Freedom::Slider(Along::Z) => &[Self::SlideZ],
+            Freedom::Cylindrical => &[Self::SlideZ, Self::TurnZ],
+            Freedom::Planar => &[Self::SlideX, Self::SlideY, Self::TurnZ],
         }
     }
 
@@ -84,18 +87,28 @@ fn code(kind: JointKind) -> u32 {
     }
 }
 
-fn kind_of(number: u32) -> Result<JointKind> {
-    use JointKind::{Cylindrical, Planar, Revolute, Rigid, Slider};
-    let mut all = [Rigid, Revolute, Slider, Cylindrical, Planar].into_iter();
-    all.find(|own| code(*own) == number).ok_or_eyre(format!(
-        "{number} is no kind of joint that this crate writes"
+/// What a joint with this number and these motions leaves free
+fn freedom_of(number: u32, motions: [Option<u32>; SLOTS]) -> Result<Freedom> {
+    let all = [
+        Freedom::Rigid,
+        Freedom::Revolute,
+        Freedom::Slider(Along::X),
+        Freedom::Slider(Along::Y),
+        Freedom::Slider(Along::Z),
+        Freedom::Cylindrical,
+        Freedom::Planar,
+    ];
+    let mut all = all.into_iter().filter(|own| code(own.kind()) == number);
+    let has_these = |own: &Freedom| motions == slots(*own).map(|own| own.map(Motion::code));
+    all.find(has_these).ok_or_eyre(format!(
+        "this crate writes no joint of kind {number} with the motions {motions:?}"
     ))
 }
 
 /// The motion in each slot
-fn slots(kind: JointKind) -> [Option<Motion>; SLOTS] {
+fn slots(freedom: Freedom) -> [Option<Motion>; SLOTS] {
     let mut slots = [None; SLOTS];
-    for own in Motion::of(kind) {
+    for own in Motion::of(freedom) {
         slots[own.slot()] = Some(*own);
     }
     slots
@@ -125,7 +138,7 @@ pub struct Connector {
 #[derive(Clone, Copy, Debug)]
 pub struct Kept {
     /// What the joint leaves free
-    pub kind: JointKind,
+    pub freedom: Freedom,
     /// The number of the joint in the design
     pub ordinal: u32,
     /// The root in the table of components and in the design
@@ -143,7 +156,7 @@ pub fn relation(own: u64, of: Kept, sides: &[Connector; 2], list: u64) -> Result
         out.reference(partner.occurrence).u32(partner.run);
     }
     out.u8(0);
-    for slot in slots(of.kind) {
+    for slot in slots(of.freedom) {
         match slot {
             None => out.u32(0),
             Some(motion) => out
@@ -153,22 +166,26 @@ pub fn relation(own: u64, of: Kept, sides: &[Connector; 2], list: u64) -> Result
                 .u32(motion.code()),
         };
     }
-    out.u32(code(of.kind))
+    out.u32(code(of.freedom.kind()))
         .u8(0)
         .u32(of.ordinal)
         .u8(0)
         .count(sides.len())?;
     for side in sides {
         pose(out, &side.rest).u32(0);
-        path(out, side.partner.map(|own| own.number), of.links)?;
+        let way = Way {
+            number: side.partner.map(|own| own.number),
+            links: of.links,
+        };
+        way.write(out)?;
     }
     out.zeros(5).reference(list);
     Ok(draft)
 }
 
 /// The motions of a relation as its group and its use state them
-fn values(out: &mut Writer, kind: JointKind) {
-    for slot in slots(kind) {
+fn values(out: &mut Writer, freedom: Freedom) {
+    for slot in slots(freedom) {
         match slot {
             None => out.u32(0),
             Some(motion) => out
@@ -193,19 +210,23 @@ pub fn relation_group(relation: u64, of: Kept, children: &[u64], list: u64) -> R
         out.reference(*child);
     }
     out.zeros(4);
-    values(out, of.kind);
+    values(out, of.freedom);
     out.u8(0).u32(of.ordinal).u8(1).u32(0);
-    path(out, None, of.links)?;
+    let design = Way {
+        number: None,
+        links: of.links,
+    };
+    design.write(out)?;
     out.reference(relation).u8(0).reference(list);
     Ok(draft)
 }
 
 /// Ties a joint to the table of places of the design
-pub fn relation_use(kind: JointKind, joint: u64, group: u64, poses: u64) -> Draft {
+pub fn relation_use(freedom: Freedom, joint: u64, group: u64, poses: u64) -> Draft {
     let mut draft = Draft::blank(10);
     let out = &mut draft.values;
     out.u32(1).u8(1).zeros(7);
-    values(out, kind);
+    values(out, freedom);
     out.u8(0)
         .reference(joint)
         .reference(joint)
@@ -240,7 +261,7 @@ pub fn value(motion: Motion, group: u64, number: u32) -> Result<Draft> {
 #[derive(Clone, Debug)]
 pub struct Read {
     /// What it leaves free
-    pub kind: JointKind,
+    pub freedom: Freedom,
     /// The number of its joint
     pub ordinal: u32,
     /// The occurrences on its sides by their numbers in the table of components
@@ -274,30 +295,22 @@ pub fn read(kind: &str, body: &[u8]) -> Result<Read> {
             count => bail!("a relation has {count} motions in one slot"),
         }
     }
-    let kind = kind_of(r.u32()?)?;
-    ensure!(
-        motions == slots(kind).map(|own| own.map(Motion::code)),
-        "a {kind} joint has other motions"
-    );
+    let freedom = freedom_of(r.u32()?, motions)?;
     r.u8()?;
     let ordinal = r.u32()?;
     r.u8()?;
     ensure!(r.u32()? == 2, "a relation has no two sides");
     let mut side = || {
         let rest = super::read_pose(&mut r)?;
-        r.take(4 + 1)?;
-        let number = match r.u32()? {
-            0 => None,
-            1 => Some(r.u32()?),
-            count => bail!("the way to an occurrence has {count} steps"),
-        };
-        r.take(16)?;
-        r.reference()?;
-        Ok((number, rest))
+        ensure!(r.u32()? == 0, "a side of a relation has another form");
+        Ok((Way::read(&mut r)?.number, rest))
     };
     let (first, second) = (side()?, side()?);
+    ensure!(r.take(5)? == [0; 5], "a relation has another end");
+    r.reference()?.ok_or_eyre("a relation is in no list")?;
+    ensure!(r.left() == 0, "a relation goes on after its list");
     Ok(Read {
-        kind,
+        freedom,
         ordinal,
         numbers: [first.0, second.0],
         rests: [first.1, second.1],

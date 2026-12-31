@@ -101,7 +101,9 @@ pub fn lower(
             | Step::Chamfer { .. }
             | Step::Move { .. }
             | Step::Combine { .. } => {
-                bail!("the format library cannot write {step:?}")
+                bail!(super::Unsupported(format!(
+                    "the format library cannot write {step:?}"
+                )))
             }
         };
         members.push(Member::Feature(id.clone()));

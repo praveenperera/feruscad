@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use eyre::{Result, ensure};
+use eyre::{Result, bail, ensure};
 
 use super::super::names;
 use super::super::package::Package;
@@ -51,6 +51,47 @@ pub fn root(design: &Design) -> Result<u64> {
     design.read(numbers)?.link("component")
 }
 
+/// What frames of joints start from in a component
+#[derive(Clone, Copy, Debug)]
+pub struct Datums {
+    /// The origin
+    pub point: u64,
+    /// The x axis and the y axis
+    pub axes: [u64; 2],
+    /// The list of all frames that people can see
+    pub frames: u64,
+}
+
+impl Datums {
+    /// Finds the origin, the axes and the list of a component
+    pub fn of(design: &Design, component: u64) -> Result<Self> {
+        let own = design.read(component)?;
+        let geometry = design.read(own.link("origin-geometry")?)?.links("list")?;
+        let axis = |name: &str| {
+            for &id in &geometry {
+                if design.name(id)? == "axis" && design.read(id)?.text("name")? == name {
+                    return Ok(id);
+                }
+            }
+            bail!("a component has no {name} axis")
+        };
+        Ok(Self {
+            axes: [axis("X")?, axis("Y")?],
+            point: design.only_of(geometry.iter().copied(), "origin-point")?,
+            frames: own.link("frames")?,
+        })
+    }
+
+    /// The same records under other numbers
+    pub fn moved(self, by: impl Fn(u64) -> u64) -> Self {
+        Self {
+            point: by(self.point),
+            axes: self.axes.map(&by),
+            frames: by(self.frames),
+        }
+    }
+}
+
 /// The records of a design with one component that others lead to
 #[derive(Clone, Copy, Debug)]
 pub struct Host {
@@ -76,8 +117,10 @@ pub struct Host {
     pub view: u64,
     /// The scene
     pub scene: u64,
-    /// The origin as a point
-    pub point: u64,
+    /// The list of all sketches, which a design has once for all components and only if there are any
+    pub sketches: Option<u64>,
+    /// What frames of the component start from
+    pub datums: Datums,
     /// The origin as a step
     pub origin: u64,
     /// Where the component stood after each step
@@ -112,7 +155,6 @@ impl Host {
             "the design shows several scenes"
         );
 
-        let geometry = design.read(own.link("origin-geometry")?)?;
         let places = design.read(tables.context)?.links("places")?;
         Ok(Self {
             component,
@@ -126,7 +168,8 @@ impl Host {
             planes: own.link("planes")?,
             view,
             scene,
-            point: design.only_of(geometry.links("list")?, "origin-point")?,
+            sketches: design.only_if_any("sketches-root")?,
+            datums: Datums::of(design, component)?,
             origin: design.only_of(design.read(tables.owned)?.links("list")?, "origin")?,
             places: design.only_of(places, "places")?,
             tables,
@@ -217,7 +260,11 @@ fn without_solids(segment: &mut Segment, host: &Host) -> Result<()> {
     }
     let new = [("list", none), ("count", New::Word(0)), ("again", none)];
     set(segment, sketches, &new)?;
-    set(segment, host.solids, &[("list", none)])
+    set(segment, host.solids, &[("list", none)])?;
+    match host.sketches {
+        None => Ok(()),
+        Some(all) => set(segment, all, &[("list", none)]),
+    }
 }
 
 /// The records of a component that nothing leads to from it

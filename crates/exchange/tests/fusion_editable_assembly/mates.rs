@@ -45,7 +45,11 @@ impl Slab {
         let [x, y, bore_x, bore_y] = self.near;
         part(
             self.name,
-            pad("slab", rectangle(width, depth, [x, y]), height),
+            pad(
+                "slab",
+                rectangle(width, depth, [x, y]),
+                height.positive_length(),
+            ),
             vec![hole(
                 "bore",
                 "slab",
@@ -249,6 +253,73 @@ fn a_block_keeps_its_gap_over_a_plate() {
         ("width", 84., mm),
     ] {
         assert_follows("block_and_plate", &model, &file, edit, FACETS);
+    }
+}
+
+/// The plate and the block again, with the outline of the plate turned in its component by the angle
+/// of a triangle with sides of 3, 4 and 5. Its corners are fixed, and its bore follows the width
+fn askew_block_and_plate() -> ParametricModel {
+    let from = block_and_plate();
+    let corners = [
+        ("a", 0., 0.),
+        ("b", 48., 36.),
+        ("c", 30., 60.),
+        ("d", -18., 24.),
+    ];
+    let rules = corners.map(|(name, x, y)| PlannedRule::At {
+        point: key(name),
+        x: mm(x),
+        y: mm(y),
+    });
+    let outline = PlannedSketch::new(
+        corners.map(|(name, x, y)| point(name, x, y)).to_vec(),
+        rules.to_vec(),
+        PlannedLoop::Polygon(corners.map(|own| key(own.0)).to_vec()),
+        vec![],
+    );
+    let along = || of("width") / 3.;
+    let center = [along() * 0.8 - mm(12. * 0.6), along() * 0.6 + mm(12. * 0.8)];
+    let plate = part(
+        "plate",
+        pad("slab", outline.unwrap(), of("thickness").positive_length()),
+        vec![hole("bore", "slab", circle(center, [8.8, 21.6], mm(4.)))],
+        None,
+    );
+    let own = ModelParts {
+        parameters: from.parameters().clone(),
+        parts: vec![plate, from.parts()[1].clone()],
+        occurrences: from.occurrences().to_vec(),
+        mates: from.mates().to_vec(),
+        ..Default::default()
+    };
+    ParametricModel::new(key("askew_block_and_plate"), own).unwrap()
+}
+
+#[test]
+fn a_joint_keeps_a_frame_that_is_along_no_axis() {
+    let model = askew_block_and_plate();
+    let now = model.rebuild().unwrap();
+    let file = written("askew", &now, 2, 1);
+    let (kind, mates, driven) = joint(&file, "block");
+    assert_eq!(kind, JointKind::Rigid);
+    assert_eq!(mates, ["over_bore", "flush_front", "floats"]);
+    assert!(driven.iter().any(|own| own.1.contains("width")));
+    for (name, value, corner) in [
+        ("gap", 3., v3(8., 6., 12.)),
+        ("gap", 5., v3(8., 6., 16.)),
+        ("width", 84., v3(14.4, 10.8, 12.)),
+    ] {
+        let found = file.edited(name, value).unwrap();
+        let [x, y, z, at] = found[1].place.map().columns();
+        for (own, wanted) in [
+            (x, v3(0.8, 0.6, 0.)),
+            (y, v3(-0.6, 0.8, 0.)),
+            (z, v3(0., 0., 1.)),
+            (at, corner),
+        ] {
+            assert!(own.distance_to(wanted) < 1e-9, "{name} = {value}: {own:?}");
+        }
+        assert_follows("askew", &model, &file, (name, value, mm), FACETS);
     }
 }
 

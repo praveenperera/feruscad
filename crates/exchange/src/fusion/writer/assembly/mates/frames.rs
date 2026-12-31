@@ -3,6 +3,7 @@
 use feruscad_kernel::{Affine, Direction, Placement, V3, trig, v3};
 
 use super::super::super::formula::{Formula, Kind};
+use super::super::super::joint::Sides;
 use super::super::super::model::assembly::{
     Datum, Driven, Frame, Shift, Spin, Way, now, part_along,
 };
@@ -61,18 +62,6 @@ impl From<eyre::Report> for Refused {
 
 type Result<T, E = Refused> = std::result::Result<T, E>;
 
-/// A joint with its sizes as formulas
-#[derive(Clone, Debug)]
-pub(super) struct Found {
-    pub kind: JointKind,
-    /// The frame of the first side
-    pub seat: Placement,
-    /// The frame of the second side
-    pub base: Placement,
-    pub angle: Formula,
-    pub shift: Way,
-}
-
 /// What holds the turn between the two sides
 enum Turn<'a> {
     /// Nothing holds the turn around the axis of the frame
@@ -85,7 +74,7 @@ enum Turn<'a> {
 
 /// The joint that keeps some mates, where `between` leads from the space of the first side to that
 /// of the second one now
-pub(super) fn between(between: Placement, asked: &[Asked], recipe: &Recipe) -> Result<Found> {
+pub(super) fn between(between: Placement, asked: &[Asked], recipe: &Recipe) -> Result<Sides> {
     let mut leads = asked.iter().filter_map(|own| match own {
         Asked::Axes(faces) => Some(faces),
         Asked::Planes { .. } | Asked::Angle { .. } => None,
@@ -103,7 +92,7 @@ pub(super) fn between(between: Placement, asked: &[Asked], recipe: &Recipe) -> R
     let own_up = first.direction().vector();
     let is_against = between.map().vector(own_up).dot(up) < 0.0;
     let ups = [own_up * if is_against { -1.0 } else { 1.0 }, up];
-    let sides = Sides {
+    let sides = Between {
         between,
         asked,
         recipe,
@@ -114,7 +103,7 @@ pub(super) fn between(between: Placement, asked: &[Asked], recipe: &Recipe) -> R
     }
 }
 
-struct Sides<'a> {
+struct Between<'a> {
     between: Placement,
     asked: &'a [Asked],
     recipe: &'a Recipe,
@@ -156,7 +145,7 @@ impl Row {
     }
 }
 
-impl Sides<'_> {
+impl Between<'_> {
     /// Takes a direction of the second side to the first one
     fn back(&self, way: V3) -> V3 {
         self.between.inverse().map().vector(way)
@@ -259,7 +248,7 @@ impl Sides<'_> {
     }
 
     /// The joint of two sides that never turn against each other
-    fn still(&self) -> Result<Found> {
+    fn still(&self) -> Result<Sides> {
         let mut rows = Vec::new();
         for own in self.asked {
             match own {
@@ -349,10 +338,9 @@ impl Sides<'_> {
         let seat = frame([back[0], back[1]], origins[0])?;
         let mut shift = shift.into_iter();
         let mut next = || shift.next().unwrap_or_default();
-        Ok(Found {
+        Ok(Sides {
             kind,
-            seat,
-            base,
+            frames: [seat, base],
             angle: Formula::amount(0.0, Kind::Angle)?,
             shift: [next(), next(), next()],
         })
@@ -364,7 +352,7 @@ impl Sides<'_> {
         [own_up, up]: [V3; 2],
         axis: Option<&[Datum; 2]>,
         turn: &Turn<'_>,
-    ) -> Result<Found> {
+    ) -> Result<Sides> {
         let (own_x, x, angle) = match turn {
             Turn::Angle([first, second], angle) => {
                 let [own_x, x] = [
@@ -459,10 +447,12 @@ impl Sides<'_> {
             (true, false, _) => JointKind::Cylindrical,
             (false, ..) => JointKind::Planar,
         };
-        Ok(Found {
+        Ok(Sides {
             kind,
-            seat: frame([own_x, own_y], origins[0])?,
-            base: frame([x, y], origins[1])?,
+            frames: [
+                frame([own_x, own_y], origins[0])?,
+                frame([x, y], origins[1])?,
+            ],
             angle,
             shift,
         })

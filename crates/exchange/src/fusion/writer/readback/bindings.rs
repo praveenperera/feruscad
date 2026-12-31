@@ -19,11 +19,19 @@ use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{Placement, V3};
 use std::collections::BTreeMap;
 
+mod inputs;
+
 /// Each local parameter belongs to one dimension, even for a shared driving size
 pub(crate) type Dimensions = BTreeMap<String, (SketchId, Rule)>;
 
-/// The step in the file that made each body
-pub(crate) type Makers = BTreeMap<BodyId, u64>;
+/// The steps of the file so far that later ones refer to
+#[derive(Default)]
+pub(crate) struct Items {
+    /// The one that made each body
+    pub makers: BTreeMap<BodyId, u64>,
+    /// The one of each sketch
+    pub sketches: BTreeMap<SketchId, u64>,
+}
 
 fn link(reader: &mut Reader<'_>) -> Result<u64> {
     reader
@@ -39,7 +47,7 @@ struct Scope<'a> {
     recipe: &'a Recipe,
     segment: &'a Segment,
     feature: &'a Record,
-    makers: &'a Makers,
+    items: &'a Items,
 }
 
 impl<'a> Scope<'a> {
@@ -121,7 +129,7 @@ impl<'a> Scope<'a> {
         depth: SizeId,
         lean: Option<&Stated>,
         op: u32,
-    ) -> Result<()> {
+    ) -> Result<Reader<'a>> {
         let mut reader = Reader::at(&self.feature.body, 17);
         ensure!(reader.u32()? == op, "the extrusion has another operation");
         // a distance on one side, not reversed
@@ -152,13 +160,13 @@ impl<'a> Scope<'a> {
         ensure!(reader.reference()?.is_none(), "unexpected second side");
         let taper = link(&mut reader)?;
         match lean {
-            Some(lean) => self.stated(taper, "TaperAngle", lean, Kind::Angle),
+            Some(lean) => self.stated(taper, "TaperAngle", lean, Kind::Angle)?,
             None => {
                 let found = self.parameter(taper, "TaperAngle")?;
                 ensure!(found.value == 0., "unexpected taper {}", found.equation);
-                Ok(())
             }
         }
+        Ok(reader)
     }
 
     /// The turn that an owner holds, which is a full one
@@ -202,7 +210,7 @@ impl<'a> Scope<'a> {
     }
 
     /// A full turn to one side
-    fn revolution(&self, op: u32) -> Result<()> {
+    fn revolution(&self, op: u32) -> Result<Reader<'a>> {
         const BY_ANGLE: u32 = 2;
         let mut reader = Reader::at(&self.feature.body, 14);
         ensure!(
@@ -218,11 +226,12 @@ impl<'a> Scope<'a> {
             at(start, 10)? == self.feature.id,
             "the start belongs to another feature"
         );
-        self.record(at(axis, 14)?, item::PLACE.guid()).map(drop)
+        self.record(at(axis, 14)?, item::PLACE.guid())?;
+        Ok(reader)
     }
 
     /// A sweep along the whole of one edge that turns by an angle and joins what it makes
-    fn sweep(&self, twist: &Stated) -> Result<()> {
+    fn sweep(&self, twist: &Stated) -> Result<Reader<'a>> {
         let mut reader = Reader::at(&self.feature.body, 14);
         ensure!(
             reader.u32()? == joining(Boolean::Join).feature_word(),
@@ -253,7 +262,8 @@ impl<'a> Scope<'a> {
         );
         let taper = self.parameter(link(&mut reader)?, "TaperAngle")?;
         ensure!(taper.value == 0., "unexpected taper {}", taper.equation);
-        self.stated(link(&mut reader)?, "TwistAngle", twist, Kind::Angle)
+        self.stated(link(&mut reader)?, "TwistAngle", twist, Kind::Angle)?;
+        Ok(reader)
     }
 
     fn motion(&self, by: Placement) -> Result<()> {
@@ -275,7 +285,7 @@ impl<'a> Scope<'a> {
 
     fn combination(&self, op: Boolean, target: BodyId, tool: BodyId) -> Result<()> {
         let made_by = |body: BodyId| {
-            let own = self.makers.get(&body).copied();
+            let own = self.items.makers.get(&body).copied();
             own.ok_or_eyre("no step made a body of a combination")
         };
         let (target, tool) = (made_by(target)?, made_by(tool)?);
@@ -399,32 +409,53 @@ impl<'a> Scope<'a> {
             Step::Sketch(id) => self.sketch(id, targets),
             Step::Extrude {
                 ref start, height, ..
-            } => self.extrusion(start.as_ref(), height, None, item::NEW_BODY),
-            Step::Revolve { .. } => self.revolution(item::NEW_BODY),
-            Step::Turned { op, .. } => self.revolution(joining(op).feature_word()),
-            Step::Swept { ref twist, .. } => self.sweep(twist),
+            } => self
+                .extrusion(start.as_ref(), height, None, item::NEW_BODY)
+                .map(drop),
+            Step::Revolve { .. } => self.revolution(item::NEW_BODY).map(drop),
+            Step::Turned {
+                body, sketch, op, ..
+            } => {
+                let mut rest = self.revolution(joining(op).feature_word())?;
+                rest.take(1)?;
+                self.region(&mut rest, sketch, body)
+            }
+            Step::Swept {
+                body,
+                sketch,
+                ref twist,
+                ..
+            } => {
+                let mut rest = self.sweep(twist)?;
+                rest.take(4)?;
+                self.region(&mut rest, sketch, body)
+            }
             Step::Around {
                 ref count,
                 ref turn,
                 ..
             } => self.pattern(count, turn.as_ref()),
             Step::Raised {
+                body,
+                sketch,
                 ref start,
                 depth,
                 ref lean,
                 op,
-                ..
             } => {
                 let op = joining(op).feature_word();
-                self.extrusion(start.as_ref(), depth, lean.as_ref(), op)
+                let mut rest = self.extrusion(start.as_ref(), depth, lean.as_ref(), op)?;
+                rest.take(1 + 4 + 36)?;
+                self.region(&mut rest, sketch, body)
             }
             Step::Move { by, .. } => self.motion(by),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
-            Step::Hole { diameter, .. } => {
-                // the writer emits a simple through drill with no thread or counterbore
-                self.driver(at(self.feature, 182)?, "HoleDiameter", diameter)
-                    .map(drop)
-            }
+            Step::Hole {
+                body,
+                sketch,
+                center,
+                diameter,
+            } => self.hole(sketch, center, diameter, body),
             Step::Fillet { radius, .. } => {
                 let set = self.record(at(self.feature, 14)?, item::FILLET_SET.guid())?;
                 self.driver(at(set, 52)?, "Radius", radius).map(drop)
@@ -443,14 +474,14 @@ pub(crate) fn check(
     segment: &Segment,
     id: u64,
     step: &Step,
-    makers: &Makers,
+    items: &Items,
     targets: &mut Dimensions,
 ) -> Result<()> {
     Scope {
         recipe,
         segment,
         feature: segment.get(id)?,
-        makers,
+        items,
     }
     .check(step, targets)
     .wrap_err_with(|| format!("parameter binding of feature {id}"))

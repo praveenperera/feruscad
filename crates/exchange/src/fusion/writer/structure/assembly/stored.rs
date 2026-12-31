@@ -1,20 +1,24 @@
 //! Reads what holds the occurrences of a design from its records
 
+mod side;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 
+use super::super::super::joint::Joint as Terms;
 use super::super::bytes::Reader;
-use super::super::item;
 use super::super::parameter::{self, Parameter};
 use super::super::segment::Segment;
 use super::super::tables::{Needs, Table, Timeline};
 use super::base::{self, Tables};
 use super::graft;
+use super::joint::{NO_TILT, ROLES, TILTS};
 use super::layout::Design;
-use super::records::motion;
-use super::records::{OCCUPIED, OCCURRENCE, POSES, Pose, STILL, read_pose as pose};
-use crate::parametric::JointKind;
+use super::records::{
+    self, Into, OCCUPIED, OCCURRENCE, POSES, Pose, SIDE, motion, read_pose as pose,
+};
+use side::{Side, size};
 
 pub use super::records::{JOINT, PASTED, PLACED};
 
@@ -23,7 +27,7 @@ pub use super::records::{JOINT, PASTED, PLACED};
 pub struct Stored {
     /// All sizes
     pub sizes: Vec<Parameter>,
-    /// The kinds of all steps in their order
+    /// The kinds of all steps in their order, without the frames that belong to a joint
     pub steps: Vec<String>,
     /// The occurrences by their records
     pub occurrences: BTreeMap<u64, Occurrence>,
@@ -61,14 +65,12 @@ pub enum With {
 pub struct Joint {
     /// What it holds the occurrence to
     pub with: With,
-    /// What it leaves free
-    pub kind: JointKind,
-    /// The frames of its sides, each in the space of its component
+    /// What it leaves free and what computes it, with the names of its sizes
+    pub joint: Terms<String>,
+    /// Where the file says that the frames of its sides are now, each in the space of its component
     pub frames: [Pose; 2],
     /// Where the free motions start on both sides
     pub rests: [Pose; 2],
-    /// The names of its angle and of its offsets along x, y and z
-    pub sizes: [String; 4],
 }
 
 /// The record that lists the steps of a design
@@ -101,6 +103,51 @@ pub fn steps(design: &Segment) -> Result<Vec<String>> {
     timeline(design)?.iter().map(kind).collect()
 }
 
+/// The kinds of all steps without the frames of joints. Each of these is a step right before its
+/// joint
+fn without(design: &Segment, frames: &[(u64, Vec<u64>)]) -> Result<Vec<String>> {
+    let steps = timeline(design)?;
+    for (joint, own) in frames {
+        let at = steps.iter().position(|step| step == joint);
+        let before = &steps[..at.ok_or_eyre("a joint is no step")?];
+        ensure!(
+            before.ends_with(own),
+            "the frames of a joint do not come right before it"
+        );
+    }
+    let used = frames.iter().map(|own| own.1.len()).sum::<usize>();
+    let mut kinds = self::steps(design)?;
+    kinds.retain(|kind| kind != SIDE);
+    ensure!(
+        kinds.len() + used == steps.len(),
+        "a frame belongs to no joint"
+    );
+    Ok(kinds)
+}
+
+/// Checks that one list has the sketches of all components, as in files from Fusion. A design with a
+/// list per component makes Fusion report a fault of its own
+fn check_sketches(design: &Design) -> Result<()> {
+    let mut sketches = design.all_named("sketch-container")?;
+    let mut listed = match design.only_if_any("sketches-root")? {
+        Some(all) => design.read(all)?.links("list")?,
+        None => Vec::new(),
+    };
+    sketches.sort_unstable();
+    listed.sort_unstable();
+    ensure!(
+        listed == sketches,
+        "the design lists the sketches {listed:?} and has {sketches:?}"
+    );
+    Ok(())
+}
+
+/// The component of an occurrence
+fn component_of(design: &Design, occurrence: u64) -> Result<u64> {
+    let mut r = Reader::at(&design.record(occurrence)?.body, 8 + 5);
+    r.reference()?.ok_or_eyre("an occurrence has no component")
+}
+
 /// Whether two places are the same but for the rounding of a few steps
 fn is_same_pose(a: &Pose, b: &Pose) -> bool {
     const SPECK: f64 = 1e-9;
@@ -114,6 +161,7 @@ impl Stored {
         let records = Design::of(design)?;
         let root = base::root(&records)?;
         let own = records.read(root)?.link("occurrence")?;
+        check_sketches(&records)?;
         let needs = Tables::of(&records, root)?.needs;
         let needs = Needs::read(design.get(needs)?)?;
         ensure!(
@@ -121,9 +169,11 @@ impl Stored {
             "the halves of the table of needs differ"
         );
         let (places, uses) = Self::places(design)?;
-        let mut joints = Self::joints(design, &places)?;
+        let mut frames = Vec::new();
+        let mut joints = Self::joints(design, (&records, root), &places, &mut frames)?;
+        let steps = without(design, &frames)?;
         ensure!(
-            usize::try_from(uses)? == joints.len(),
+            uses == joints.len(),
             "the design uses {uses} of {} joints",
             joints.len()
         );
@@ -152,12 +202,19 @@ impl Stored {
                 .into_iter()
                 .map(|own| own.1)
                 .collect(),
-            steps: steps(design)?,
+            steps,
             occurrences,
         })
     }
 
-    fn joints(design: &Segment, places: &[Places]) -> Result<BTreeMap<u64, Joint>> {
+    /// Reads the joints by the occurrences that they move. `frames` gets the steps of their frames,
+    /// each before its joint
+    fn joints(
+        design: &Segment,
+        (records, root): (&Design, u64),
+        places: &[Places],
+        frames: &mut Vec<(u64, Vec<u64>)>,
+    ) -> Result<BTreeMap<u64, Joint>> {
         let by_number = |number: Option<u32>| {
             let Some(number) = number else {
                 return Ok(None);
@@ -170,33 +227,8 @@ impl Stored {
         let mut joints = BTreeMap::new();
         let mut ordinals = BTreeSet::new();
         for record in design.all_of(JOINT) {
-            let mut r = Reader::at(&record.body, 22);
-            let mut frames = [STILL; 2];
-            for frame in &mut frames {
-                r.reference()?.ok_or_eyre("a joint has no side")?;
-                r.take(6)?;
-                *frame = pose(&mut r)?;
-                r.utf16()?;
-            }
-            let size = |r: &mut Reader| {
-                let owner = r.reference()?.ok_or_eyre("a joint has no size")?;
-                let own = &design.get(owner)?.body;
-                let own = Reader::at(own, item::OWNED_SIZE).reference()?;
-                let own = Parameter::read(design, own.ok_or_eyre("an owner has no size")?)?;
-                ensure!(own.owner == Some(owner), "{} has another owner", own.name);
-                Ok::<_, eyre::Report>(own.name)
-            };
-            // the angle comes first, and the offset along z before the other two
-            r.u32()?;
-            let angle = size(&mut r)?;
-            r.take(2)?;
-            let [z, x, y] = [size(&mut r)?, size(&mut r)?, size(&mut r)?];
-            r.take(2 + 4)?;
-            for _ in 0..r.u32()? {
-                r.reference()?;
-            }
-            let relation = r.reference()?.ok_or_eyre("a joint keeps no relation")?;
-            let relation = design.get(relation)?;
+            let own = records::read_joint(&record.body)?;
+            let relation = design.get(own.relation)?;
             let relation = motion::read(&design.type_of(relation).guid, &relation.body)?;
             ensure!(
                 ordinals.insert(relation.ordinal),
@@ -227,12 +259,50 @@ impl Stored {
                 },
                 _ => bail!("a joint moves an occurrence that it does not hold"),
             };
+            let mut read = Vec::with_capacity(2);
+            for ((scope, side), at) in own.sides.into_iter().zip(sides).zip(&own.frames) {
+                let component = match side {
+                    Some(occurrence) => component_of(records, occurrence)?,
+                    None => root,
+                };
+                let side = Side::read(design, scope, component)?;
+                ensure!(
+                    is_same_pose(&side.at, at),
+                    "a joint has a frame elsewhere than its side"
+                );
+                read.push((scope, side));
+            }
+            let steps = read.iter().filter(|(_, own)| own.is_step());
+            frames.push((record.id, steps.map(|own| own.0).collect()));
+            let [(_, first), (_, second)] = read.as_slice() else {
+                bail!("a joint has two sides");
+            };
+            let name =
+                |owner, role| Ok::<_, eyre::Report>(size(design, owner, record.id, role)?.name);
+            let tilt = match own.sizes.tilts {
+                None => None,
+                Some([around_x, around_y]) => {
+                    let none = size(design, around_y, record.id, TILTS[1])?;
+                    ensure!(
+                        none.equation == NO_TILT && none.value == 0.0,
+                        "{} tilts a joint around another axis",
+                        none.name
+                    );
+                    Some(name(around_x, TILTS[0])?)
+                }
+            };
+            let [x, y, z] = own.sizes.shift;
             let made = Joint {
                 with,
-                kind: relation.kind,
-                frames,
+                joint: Terms {
+                    freedom: relation.freedom,
+                    frames: [first.frame.clone(), second.frame.clone()],
+                    tilt,
+                    angle: name(own.sizes.angle, ROLES[0])?,
+                    shift: [name(x, ROLES[1])?, name(y, ROLES[2])?, name(z, ROLES[3])?],
+                },
+                frames: own.frames,
                 rests: relation.rests,
-                sizes: [angle, x, y, z],
             };
             ensure!(
                 joints.insert(moved.record, made).is_none(),
@@ -244,7 +314,7 @@ impl Stored {
     }
 
     /// Reads the tables of places after each step, and how many joints that of the design uses
-    fn places(design: &Segment) -> Result<(Vec<Places>, u32)> {
+    fn places(design: &Segment) -> Result<(Vec<Places>, usize)> {
         // the step that placed an occurrence leads from its table to its record
         let mut placed = BTreeMap::new();
         for record in design.all_of(OCCUPIED) {
@@ -263,29 +333,20 @@ impl Stored {
         let mut all = Vec::with_capacity(placed.len());
         let mut uses = None;
         for record in design.all_of(POSES) {
-            let mut r = Reader::at(&record.body, 14);
-            let joints = r.u32()?;
-            for _ in 0..joints {
-                r.reference()?;
-            }
-            r.take(5)?;
-            if r.u32()? == 0 {
+            let records::Poses {
+                uses: joints,
+                way,
+                after,
+            } = records::read_poses(&record.body)?;
+            let Some(number) = way.number else {
                 ensure!(
-                    uses.replace(joints).is_none(),
+                    uses.replace(joints.len()).is_none(),
                     "the design has two tables of places"
                 );
                 continue;
-            }
-            let number = r.u32()?;
-            r.take(16)?;
-            r.reference()?;
-            r.u32()?;
-            let mut after = Vec::new();
-            for _ in 0..r.u32()? {
-                r.take(2)?;
-                let step = r.reference()?.ok_or_eyre("a place has no step")?;
-                ensure!(steps.contains(&step), "{step} is no step");
-                after.push((step, pose(&mut r)?));
+            };
+            for (step, _) in &after {
+                ensure!(steps.contains(step), "{step} is no step");
             }
             let (Some(first), Some(last)) = (after.first(), after.last()) else {
                 bail!("an occurrence was never placed");
@@ -305,18 +366,17 @@ impl Stored {
 
 impl Occurrence {
     fn read(design: &Design, id: u64, joint: Option<Joint>) -> Result<Self> {
-        let mut r = Reader::at(&design.record(id)?.body, 8);
-        r.take(5)?;
-        let aggregate = r
-            .reference()?
-            .ok_or_eyre("an occurrence has no component")?;
+        let aggregate = component_of(design, id)?;
+        let mut r = Reader::at(&design.record(id)?.body, 8 + 5);
+        r.reference()?;
         r.take(4 + 4 + 1)?;
         let is_grounded = r.u8()? == 1;
         r.take(1 + 4)?;
         pose(&mut r)?;
         r.utf16()?;
         r.utf16()?;
-        r.take(1 + 8 + 7)?;
+        records::read_across(&mut r, Into::Act)?;
+        r.take(1)?;
         r.reference()?;
         let at = pose(&mut r)?;
         Ok(Self {

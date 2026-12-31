@@ -2,15 +2,18 @@
 
 use std::sync::Arc;
 
-use eyre::{OptionExt, Result, WrapErr, bail, ensure};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::{
     Boolean, Depth, FirstWork, Formula, Key, Operand, Origin, PlannedBody, PlannedDirection,
     PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedRule, PlannedSketch,
     PlannedTransform, RebuiltBody, SketchState, Support, Work,
 };
-use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, v3};
+use feruscad_kernel::{
+    Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, Surface, v3,
+};
 
-use super::super::formula::{Formula as Expr, Function, Kind, Sign};
+use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
+use super::super::range::Side;
 use super::super::recipe::{BodyId, PointId, Source};
 use super::outline::{is_one_simple_loop, plain};
 use super::place::{
@@ -24,9 +27,8 @@ use crate::Outcome;
 pub(super) struct Grown {
     body: BodyId,
     frame: Frame,
-    /// The level faces that later sketches can lie on, by their names in the source. Those of a stored
-    /// block have none
-    levels: Vec<(Option<FaceName>, Shift)>,
+    /// The level faces that later sketches can lie on, by their names in the source
+    levels: Vec<(FaceName, Shift)>,
     /// Where its material is
     extents: Extents,
     /// The corners of its outline, whose upright edges can be finished until the body moves
@@ -124,6 +126,16 @@ impl<'a> Chain<'a> {
         let solid = self.built.stage_solid(stage);
         solid.ok_or_eyre("missing intermediate body")
     }
+}
+
+/// How far an extrusion goes
+pub(super) struct Reached {
+    /// The levels that it lies between
+    pub span: Span,
+    /// The level where it ends
+    pub far: Shift,
+    /// The size for how tall it is
+    pub tall: super::SizeId,
 }
 
 /// Which way an extrusion goes from its plane
@@ -314,11 +326,15 @@ impl<'a> Translation<'a> {
         let Some(lead) = parts.first().cloned() else {
             return Ok(true);
         };
-        let is_kept = Expr::are_multiples(parts)?;
-        if is_kept {
-            self.assumed_side(&lead);
+        if !Expr::are_multiples(parts)? {
+            return Ok(false);
         }
-        Ok(is_kept)
+        ensure!(
+            self.recipe.sided(&lead).is_some(),
+            "nothing in the source keeps {} on one side of 0, where the plane turns around",
+            self.recipe.words(&lead)
+        );
+        Ok(true)
     }
 
     /// The origin of a plane in the source. Its direction has to be a fixed one
@@ -367,14 +383,14 @@ impl<'a> Translation<'a> {
             Support::Face(face) | Support::FaceOffset { face, .. } => {
                 self.refuse_thread_wall(face)?;
                 let normal = frame.turn.map().vector(state.plane.normal().vector());
-                let Some(level) = grown.level(face, frame, state, on, self)? else {
-                    bail!("support must be a level cap of an earlier feature");
-                };
+                let level = grown.level(face).ok_or_else(|| {
+                    eyre!("support must be a level cap of an earlier feature, which {face} is not")
+                })?;
                 let level = match on {
                     Support::FaceOffset { offset, .. } => {
                         level.plus(&self.shift(offset)?.times(normal.z)?)?
                     }
-                    _ => level,
+                    _ => level.clone(),
                 };
                 // such a sketch counts from the place of the plane that is closest to the origin
                 let [x, y, _] = frame.place(&Way::default())?;
@@ -418,7 +434,8 @@ impl<'a> Translation<'a> {
         frame: Frame,
     ) -> Result<Grown> {
         let name = drawn.step;
-        let (span, height) = self.reach(laid, Travel::Along, height, &format!("{name}_height"))?;
+        let label = format!("{name}_height");
+        let Reached { span, far, tall } = self.reach(laid, Travel::Along, height, &label)?;
         let level = match span.low.formula() {
             Some(low) => Some(self.stated(low.clone(), Kind::Length, "level")?),
             None => None,
@@ -426,17 +443,13 @@ impl<'a> Translation<'a> {
         let drawing = self.drawing(drawn, laid, &Outline::AsPlanned)?;
         let corners = drawing.corners;
         let base = self.recipe.sketch(drawing.sketch)?;
-        let body = self.recipe.extrude(base, level, height)?;
+        let body = self.recipe.extrude(base, level, tall)?;
         let pad = FaceName::feature(name.as_str());
-        let far = span.far_from(&laid.level).clone();
         let [x, y] = self.outline_extent(drawn, laid)?;
         Ok(Grown {
             body,
             frame,
-            levels: vec![
-                (Some(pad.start()), laid.level.clone()),
-                (Some(pad.end()), far),
-            ],
+            levels: vec![(pad.start(), laid.level.clone()), (pad.end(), far)],
             extents: Extents::of(Extent([x, y, Some(span)])),
             corners,
             fit: Fit::Exact,
@@ -518,27 +531,42 @@ impl<'a> Translation<'a> {
             .map(Some)
     }
 
-    /// The levels that an extrusion reaches, and the size for how far it goes
+    /// The levels that an extrusion reaches
+    ///
+    /// One that can go to both sides of its plane starts at the lower end of the two
     pub(super) fn reach(
         &mut self,
         laid: &Laid,
         travel: Travel,
         far: Shift,
         name: &str,
-    ) -> Result<(Span, super::SizeId)> {
-        let is_back = far.mm(&self.recipe)? < 0.0;
-        let far = if is_back { far.times(-1.0)? } else { far };
+    ) -> Result<Reached> {
         let far = far.formula().ok_or_eyre("an extrusion goes nowhere")?;
-        let size = self.generated(far.clone(), name)?;
-        let tall = Shift::of(Expr::Size(size))?;
-        let is_up = (travel == Travel::Along) == (laid.axes.is_up != is_back);
+        let is_up = (travel == Travel::Along) == laid.axes.is_up;
         let level = laid.level.clone();
-        let span = if is_up {
-            Span::upward(level, tall)?
-        } else {
-            Span::downward(level, tall)?
+        let Some(own) = self.recipe.sided(far) else {
+            let tall = self.generated(far.clone().through(Function::Abs), name)?;
+            let way = Shift::of(far.clone())?.times(if is_up { 1.0 } else { -1.0 })?;
+            let low = level.plus(&way.or(Extreme::Least, &Shift::default())?)?;
+            return Ok(Reached {
+                span: Span::upward(low, Shift::of(Expr::Size(tall))?)?,
+                far: level.plus(&way)?,
+                tall,
+            });
         };
-        Ok((span, size))
+        let is_up = is_up == (own.side() == Side::Above);
+        let tall = self.generated(own.into_size(), name)?;
+        let long = Shift::of(Expr::Size(tall))?;
+        let (span, far) = if is_up {
+            let span = Span::upward(level, long)?;
+            let far = span.high.clone();
+            (span, far)
+        } else {
+            let span = Span::downward(level, long)?;
+            let far = span.low.clone();
+            (span, far)
+        };
+        Ok(Reached { span, far, tall })
     }
 
     /// A block of fixed sizes in place of some first steps. No size of the source drives it
@@ -552,16 +580,30 @@ impl<'a> Translation<'a> {
             "a stored block cannot follow a rotation that parameters drive"
         );
         let shift = frame.place(&Way::default())?;
+        let topology = base.topology()?;
         let (body, height, corners) = self.block(base, &shift)?;
         let tall = Shift::of(Expr::Size(height))?;
         let span = Span::upward(shift[2].clone(), tall)?;
+        let mut levels = Vec::new();
+        for face in topology.faces() {
+            let Surface::Flat { outward, .. } = face.surface() else {
+                continue;
+            };
+            let level = match outward.vector().z {
+                up if up > 0.5 => &span.high,
+                up if up < -0.5 => &span.low,
+                _ => continue,
+            };
+            let names = topology.names_of(face)?;
+            levels.extend(names.into_iter().map(|name| (name, level.clone())));
+        }
         let size = base.bounds().size();
         let [x, y] = [(&shift[0], size.x), (&shift[1], size.y)]
             .map(|(low, size)| Span::upward(low.clone(), Shift::fixed(size)?));
         Ok(Grown {
             body,
             frame,
-            levels: vec![(None, span.low.clone()), (None, span.high.clone())],
+            levels,
             extents: Extents::of(Extent([Some(x?), Some(y?), Some(span)])),
             corners,
             fit: Fit::Exact,
@@ -787,11 +829,10 @@ impl<'a> Translation<'a> {
         far: Shift,
     ) -> Result<()> {
         let name = format!("{}_depth", shaft.drawn.step);
-        let (span, depth) = self.reach(shaft.laid, travel, far, &name)?;
-        let end = span.far_from(&shaft.laid.level).clone();
-        self.cut(grown, shaft, &Outline::AsPlanned, &span.low, depth, None)?;
+        let Reached { span, far, tall } = self.reach(shaft.laid, travel, far, &name)?;
+        self.cut(grown, shaft, &Outline::AsPlanned, &span.low, tall, None)?;
         let floor = FaceName::feature(shaft.drawn.step.as_str()).end();
-        grown.levels.push((Some(floor), end));
+        grown.levels.push((floor, far));
         Ok(())
     }
 
@@ -834,7 +875,7 @@ impl<'a> Translation<'a> {
             return self.bored(grown, shaft);
         }
         let around = stack.around()?;
-        self.spanned(grown, shaft, &around)
+        self.spanned(grown, shaft, around, Held::Low)
     }
 
     /// Goes from the plane against its normal through everything, and leaves what is behind the plane
@@ -849,12 +890,12 @@ impl<'a> Translation<'a> {
         if is_round && is_on_end && stack.stays_above_ground() {
             return self.bored(grown, shaft);
         }
-        let ahead = if axes.is_up {
-            stack.below(level)?
+        let (ahead, held) = if axes.is_up {
+            (stack.below(level)?, Held::High)
         } else {
-            stack.above(level)?
+            (stack.above(level)?, Held::Low)
         };
-        self.spanned(grown, shaft, &ahead)
+        self.spanned(grown, shaft, ahead, held)
     }
 
     /// A native hole, which goes up from the ground through everything
@@ -869,8 +910,26 @@ impl<'a> Translation<'a> {
         self.recipe.hole(grown.body, drawn, point, diameter)
     }
 
-    /// Takes the region of a sketch away between two levels
-    fn spanned(&mut self, grown: &mut Grown, shaft: &Shaft<'_>, span: &Span) -> Result<()> {
+    /// Takes the region of a sketch away between two levels. A cut that sizes can bring to nothing
+    /// goes on from the end that is held over a little air
+    fn spanned(
+        &mut self,
+        grown: &mut Grown,
+        shaft: &Shaft<'_>,
+        span: Span,
+        held: Held,
+    ) -> Result<()> {
+        let tall = span.tall.formula().ok_or_eyre("the cut has no depth")?;
+        let is_kept = self.recipe.range(tall).side() == Some(Side::Above);
+        let span = if is_kept {
+            span
+        } else {
+            let tall = span.tall.or(Extreme::Most, &Shift::fixed(AIR)?)?;
+            match held {
+                Held::Low => Span::upward(span.low, tall)?,
+                Held::High => Span::downward(span.high, tall)?,
+            }
+        };
         let tall = span.tall.formula().ok_or_eyre("the cut has no depth")?;
         let depth = self.generated(tall.clone(), &format!("{}_depth", shaft.drawn.step))?;
         self.cut(grown, shaft, &Outline::AsPlanned, &span.low, depth, None)
@@ -900,15 +959,10 @@ impl<'a> Translation<'a> {
                 let radius = self.expr(radius)?;
                 let depth = self.shift(depth)?;
                 let name = format!("{step}_head_depth");
-                let (span, depth) = self.reach(shaft.laid, Travel::Against, depth, &name)?;
-                self.cut(
-                    grown,
-                    shaft,
-                    &Outline::Round(radius),
-                    &span.low,
-                    depth,
-                    None,
-                )?;
+                let Reached { span, tall, .. } =
+                    self.reach(shaft.laid, Travel::Against, depth, &name)?;
+                let outline = Outline::Round(radius);
+                self.cut(grown, shaft, &outline, &span.low, tall, None)?;
                 "The counterbore is a concentric cut"
             }
             PlannedDrillHead::Countersink { radius, angle } => {
@@ -927,14 +981,15 @@ impl<'a> Translation<'a> {
                     );
                 }
                 let name = format!("{step}_head_depth");
-                let (span, depth) = self.reach(shaft.laid, Travel::Against, deep, &name)?;
+                let Reached { span, tall, .. } =
+                    self.reach(shaft.laid, Travel::Against, deep, &name)?;
                 let (wide, lean) = if shaft.laid.axes.is_up {
                     (inner, lean)
                 } else {
                     (radius, lean.negated())
                 };
                 let outline = Outline::Round(wide);
-                self.cut(grown, shaft, &outline, &span.low, depth, Some(lean))?;
+                self.cut(grown, shaft, &outline, &span.low, tall, Some(lean))?;
                 "The countersink is a concentric cut with a taper"
             }
         };
@@ -952,6 +1007,16 @@ impl<'a> Translation<'a> {
     }
 }
 
+/// The least depth of a cut that has nothing left to take away, in mm
+const AIR: f64 = 1.0;
+
+/// The end of a cut that stays where it is for any depth
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Low,
+    High,
+}
+
 /// The region that a drill or pocket takes away, and where it starts
 struct Shaft<'a> {
     drawn: Drawn<'a>,
@@ -964,7 +1029,7 @@ impl Grown {
     pub(super) fn new(
         body: BodyId,
         frame: Frame,
-        levels: Vec<(Option<FaceName>, Shift)>,
+        levels: Vec<(FaceName, Shift)>,
         extents: Extents,
         corners: Vec<PointId>,
     ) -> Self {
@@ -992,11 +1057,14 @@ impl Grown {
         self.body
     }
 
-    /// Takes in material whose level faces have no names in the source
-    pub(super) fn gains(&mut self, own: Extent, levels: impl IntoIterator<Item = Shift>) {
+    /// Takes in material with its level faces
+    pub(super) fn gains(
+        &mut self,
+        own: Extent,
+        levels: impl IntoIterator<Item = (FaceName, Shift)>,
+    ) {
         self.extents.join(Extents::of(own));
-        self.levels
-            .extend(levels.into_iter().map(|own| (None, own)));
+        self.levels.extend(levels);
     }
 
     pub(super) fn frame(&self) -> &Frame {
@@ -1026,36 +1094,11 @@ impl Grown {
         Ok(())
     }
 
-    /// The level of a face, by its name or else by its place now
-    fn level(
-        &self,
-        face: &FaceName,
-        frame: &Frame,
-        state: &SketchState,
-        on: &Support,
-        work: &mut Translation<'_>,
-    ) -> Result<Option<Shift>> {
-        if let Some((_, level)) = self
-            .levels
-            .iter()
-            .find(|(name, _)| name.as_ref() == Some(face))
-        {
-            return Ok(Some(level.clone()));
-        }
-        let mut now = frame.map(&work.recipe)?.point(state.plane.origin()).z;
-        if let Support::FaceOffset { offset, .. } = on {
-            now -= work.value(offset)? * frame.turn.map().vector(state.plane.normal().vector()).z;
-        }
-        let mut found: Vec<Shift> = Vec::new();
-        for (_, level) in &self.levels {
-            if (level.mm(&work.recipe)? - now).abs() < SPECK && !found.contains(level) {
-                found.push(level.clone());
-            }
-        }
-        Ok(match found.as_slice() {
-            [one] => Some(one.clone()),
-            _ => None,
-        })
+    /// The level of a face of an earlier step
+    fn level(&self, face: &FaceName) -> Option<&Shift> {
+        let mut levels = self.levels.iter();
+        let found = levels.find(|(name, _)| name == face);
+        found.map(|(_, level)| level)
     }
 }
 

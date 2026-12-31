@@ -41,8 +41,8 @@ pub use feruscad_files::{FileUnit, SvgLook};
 pub use fusion::{
     FusionAngleSector, FusionArticulation, FusionAssembly, FusionConstraint, FusionCurve,
     FusionDependency, FusionDimension, FusionDistanceAxis, FusionEditability, FusionEntity,
-    FusionExport, FusionExportError, FusionExpression, FusionFeature, FusionHistory, FusionJoint,
-    FusionJointMember, FusionNode, FusionOccurrence, FusionOperand, FusionOperation,
+    FusionExport, FusionExportError, FusionExpression, FusionFault, FusionFeature, FusionHistory,
+    FusionJoint, FusionJointMember, FusionNode, FusionOccurrence, FusionOperand, FusionOperation,
     FusionParameter, FusionPatternAxis, FusionPatternDirection, FusionPatternInstance,
     FusionPatternLayout, FusionPatternSides, FusionPatternSpacing, FusionPrincipal, FusionRead,
     FusionReference, FusionRoot, FusionScalarValue, FusionSketch, FusionSketchPattern, FusionStep,
