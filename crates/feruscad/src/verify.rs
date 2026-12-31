@@ -283,6 +283,8 @@ impl Design {
             notes.push(Note { part: None, text });
         }
         notes.extend(self.tips(set, &answers));
+        // the last note stands right above the digest and the counts, where a reader looks first
+        notes.extend(self.insertion_note());
         let report = Report {
             answers: Answers::gather(answers),
             exceptions: exceptions.ids().to_vec(),
@@ -290,6 +292,35 @@ impl Design {
             digest: self.digest(),
         };
         (report, overlaps)
+    }
+
+    /// Says that nothing looked at how several parts get into their places, if no
+    /// [`AssemblyOrder`](crate::AssemblyOrder) asks for it
+    ///
+    /// Nothing was checked, so there is no answer with a verdict, and it changes no count. An order
+    /// that leaves parts out names them in its own answer
+    fn insertion_note(&self) -> Option<Note> {
+        let is_asked = self.requirements.iter().any(|r| r.order().is_some());
+        if self.parts.len() < 2 || is_asked {
+            return None;
+        }
+        let is_printed = |part: &&Part| part.role() == PartRole::Printed;
+        let printed = self.parts.iter().filter(is_printed).count();
+        let counted = |count: usize, kind: &str| {
+            let plural = if count == 1 { "" } else { "s" };
+            format!("{count} {kind} part{plural}")
+        };
+        let mut parts = counted(printed, "printed");
+        let references = self.parts.len() - printed;
+        if references > 0 {
+            parts += &format!(" and {}", counted(references, "reference"));
+        }
+        let text = format!(
+            "this design has {parts} with no `assembly_order`: FerusCAD checked the parts in their final places, not whether they can be put there. \
+             If they go together, add `assembly_order(base: [..], steps: [insert_step(..)?])?` to `requirements` (see `feruscad guide motion.md#the-order-of-assembly`). \
+             It covers straight moves of rigid parts. Use `check_fastener` for screw seats and tool access, and check snaps that flex, parts that tilt, and room for hands and eyes separately"
+        );
+        Some(Note { part: None, text })
     }
 }
 
