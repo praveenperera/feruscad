@@ -862,13 +862,13 @@ impl Part {
             .on(bodies[0].solid(), bodies[1..].iter().map(Body::solid))
             .with(&self.place())
             .finish(output)
-            .joinery(
-                crate::parametric::JoineryRecipe::Part {
-                    part: self.name().clone(),
-                    bodies: bodies.iter().map(|b| b.name().clone()).collect(),
-                    place: self.place().0,
-                },
-                &bodies.iter().map(Body::solid).collect::<Vec<_>>(),
+            .of_part(
+                self.name(),
+                &bodies
+                    .iter()
+                    .map(|own| (own.name(), own.solid()))
+                    .collect::<Vec<_>>(),
+                self.place().0,
             )
     }
 

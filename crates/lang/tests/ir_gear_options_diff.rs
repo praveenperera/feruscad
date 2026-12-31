@@ -257,7 +257,7 @@ fn every_member_of_a_planetary_train() {
         };
         use feruscad_files::parametric::PlannedTrainMember::{Planet, Ring, Sun};
         match (part, member, rim) {
-            ("sun", Sun, None) | ("first", Planet, None) => {}
+            ("sun", Sun { bore: None }, None) | ("first", Planet { bore: None }, None) => {}
             ("ring", Ring { rim }, Some(wide)) => assert_eq!(*rim, Formula::mm(wide)),
             other => panic!("{other:?}"),
         }

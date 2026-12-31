@@ -3,8 +3,9 @@ mod advanced;
 mod bounds;
 mod checks_extra;
 mod choices;
-mod curves_split;
+mod curves;
 mod expand;
+mod fallible;
 mod freeform_topo;
 mod gears;
 mod interval;
@@ -12,18 +13,19 @@ mod lattice;
 mod lists;
 mod mechanical;
 mod motion;
+mod numbers;
 pub(crate) mod pattern;
 mod printer;
 mod profiles2d;
 mod provenance;
+pub(crate) mod recipes;
 mod references;
+mod seams;
 mod shapes;
 mod sketch;
 mod solid;
 mod surface_detail;
-mod surfaces;
 mod text_inputs;
-pub(crate) mod wave2e;
 
 use bounds::Bounds;
 use std::cell::RefCell;
@@ -372,11 +374,11 @@ struct Guard {
 impl Guard {
     fn check(&self, captured: &BTreeMap<Site, Key>) -> Option<Check> {
         if self.left.call() == "gap"
-            && let Some(train) = self.left.arg(0)?.planned_train()
+            && let Some(mesh) = self.left.arg(0)?.train_mesh()
         {
             return Some(Check::Motion(Box::new(
                 feruscad_files::parametric::MotionCheck::GearGap {
-                    train,
+                    mesh: Box::new(mesh),
                     limit: self.limit,
                     size: self.right.length()?,
                 },
@@ -456,7 +458,8 @@ enum Kind {
     /// One part for each label of a choice
     Arms(Key, Vec<(String, Value)>),
     Text(String),
-    Font(Vec<u8>),
+    /// A font input
+    Font(Key),
     Given(freeform_topo::Given),
     Items(Vec<Value>),
     /// The rows of a height map that no input changes
@@ -1380,7 +1383,6 @@ impl Lower<'_> {
                 Resolved::unknown(e.span).value
             }
             "solid_length" => self.solid_length(&node).unwrap_or(node),
-            "moved" => self.bored_worm(&node).unwrap_or(node),
             "screw_places" => self.motor_seats(&node).unwrap_or(node),
             "solid" => self.whole_train(&node).unwrap_or(node),
             "planet_places" => self.planet_places(&node).unwrap_or(node),
@@ -1436,6 +1438,17 @@ impl Lower<'_> {
             }
             _ => node,
         }
+    }
+
+    /// A key that no input and no equation has
+    fn free_key(&mut self, name: &str) -> Key {
+        let is_input = |own: &Key| self.syntax.inputs.iter().any(|i| *i.name == *own.as_str());
+        let mut names = std::iter::once(key(name))
+            .chain((2..).map(|n| key(&format!("{name}_{n}"))))
+            .filter(|own| !is_input(own) && !self.parameter_names.contains(own));
+        let own = names.next().expect("there is always another number");
+        self.parameter_names.insert(own.clone());
+        own
     }
 
     fn parameter(&mut self, mut k: Key, name: Span, value: Span, formula: Formula) -> Key {
@@ -1715,25 +1728,16 @@ impl Lower<'_> {
                 );
                 continue;
             }
-            if let Ok(k) = &key
+            // a font has no field to edit, so its key does not have to be its name
+            let content = match (&key, &*input.ty) {
+                (Ok(k), _) => Some(k.clone()),
+                (Err(_), "Font") => Some(self.free_key("font")),
+                (Err(_), _) => None,
+            };
+            if let Some(k) = &content
                 && let Some(kind) = self.content_input(input, k, span)
             {
                 let value = self.node(span, kind);
-                self.definitions.insert(
-                    span,
-                    Resolved {
-                        written: span,
-                        value,
-                    },
-                );
-                continue;
-            }
-            if input.ty == "Font"
-                && let crate::check::InputKind::File(parse) = &input.kind
-                && let Ok(bytes) = (self.read)(crate::FileName::OfModel(&input.default))
-                && parse(&bytes).is_ok()
-            {
-                let value = self.node(span, Kind::Font(bytes));
                 self.definitions.insert(
                     span,
                     Resolved {

@@ -11,13 +11,13 @@ use crate::wire::{Hand, Wire};
 
 /// How far the coils of a closed end are apart, as a share of the height of the wire. They have to
 /// overlap
-const FUSE: f64 = 0.9;
+pub const SPRING_FUSE: f64 = 0.9;
 
 /// Turns over which a closed end goes over into the pitch of the spring
-const RAMP: f64 = 0.5;
+pub const SPRING_RAMP: f64 = 0.5;
 
 /// Turns that a closed end is cut flat over
-const FLAT: f64 = 0.75;
+pub const SPRING_FLAT: f64 = 0.75;
 
 /// Curves of three quarters of a turn, which never meet themselves
 const APART: usize = 9;
@@ -164,12 +164,12 @@ impl<'a> Coils<'a> {
             WireSize::wound(wire, other, turns)?;
         }
         let is_closed = spec.ends.are_closed();
-        if is_closed && turns < 2.0 * RAMP {
+        if is_closed && turns < 2.0 * SPRING_RAMP {
             return Err(SweepError::BadSize);
         }
-        let fused = FUSE * size.height;
+        let fused = SPRING_FUSE * size.height;
         let (fixed, moving) = if is_closed {
-            (2.0 * fused + RAMP * fused, turns - RAMP)
+            (2.0 * fused + SPRING_RAMP * fused, turns - SPRING_RAMP)
         } else {
             (0.0, turns)
         };
@@ -230,11 +230,11 @@ impl<'a> Coils<'a> {
         if !self.spec.ends.are_closed() {
             return Ok(vec![moving(turns)]);
         }
-        let fused = FUSE * self.wire.height;
+        let fused = SPRING_FUSE * self.wire.height;
         let mut rows = vec![
             CoilStretch::even(1.0, fused),
             CoilStretch {
-                turns: RAMP,
+                turns: SPRING_RAMP,
                 pitch: Change {
                     from: fused,
                     to: pitch,
@@ -245,14 +245,14 @@ impl<'a> Coils<'a> {
                 },
             },
         ];
-        if turns - 2.0 * RAMP > 1e-6 {
-            rows.push(moving(turns - 2.0 * RAMP));
+        if turns - 2.0 * SPRING_RAMP > 1e-6 {
+            rows.push(moving(turns - 2.0 * SPRING_RAMP));
         } else if from != to {
             // the wire of a barrel would have a corner here
             return Err(SweepError::BadSize);
         }
         rows.push(CoilStretch {
-            turns: RAMP,
+            turns: SPRING_RAMP,
             pitch: Change {
                 from: pitch,
                 to: fused,
@@ -282,8 +282,8 @@ impl<'a> Coils<'a> {
         match self.spec.ends {
             SpringEnds::Open => end_height(height, coil / 2.0, pitch, self.rate()),
             SpringEnds::OpenGround => 0.0,
-            SpringEnds::Closed => end_height(height, coil / 2.0, FUSE * height, 0.0),
-            SpringEnds::ClosedGround => height * (0.5 - FLAT * FUSE),
+            SpringEnds::Closed => end_height(height, coil / 2.0, SPRING_FUSE * height, 0.0),
+            SpringEnds::ClosedGround => height * (0.5 - SPRING_FLAT * SPRING_FUSE),
         }
     }
 
@@ -300,7 +300,7 @@ impl<'a> Coils<'a> {
             SpringShape::Even => 0.0,
             SpringShape::Cone { top } => {
                 let faded = if self.spec.ends.are_closed() {
-                    RAMP
+                    SPRING_RAMP
                 } else {
                     0.0
                 };

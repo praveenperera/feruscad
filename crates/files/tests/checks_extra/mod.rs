@@ -342,7 +342,9 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
         ),
         (
             "drawn",
-            nozzle(NozzleTest::Drawing(rectangle(0., of("stroke"), None))),
+            nozzle(NozzleTest::Drawing(
+                rectangle(0., of("stroke"), None).into(),
+            )),
             [("stroke", 0.1), ("stroke", 1.)],
         ),
         (

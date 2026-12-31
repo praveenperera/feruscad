@@ -1,16 +1,18 @@
 //! Skins, projected drawings, grips, textures and inlays.
-use super::wave::{Edit, applies};
-use super::*;
-use crate::parametric::{DrawingRecipe, Outline, RecipeNode, ScopeTag};
-use crate::{
-    Direction as Way, Grip, GripEnd, GripPattern, HeightMap, Inlay, InlayFit, OpenEnds, Skin,
-    Solid, Texture, TextureSpan,
-};
-use feruscad_files::parametric::SurfaceSolid;
+use feruscad_files::parametric::SolidEdit;
 use feruscad_files::parametric::surface_detail::{
-    AlongSkin, DetailSide, GripLean, GripSpec, GripStop, HeightScale, InlayHold, InlayPiece,
-    InlayPlace, PlannedDrawing, PlannedHeightMap, PlannedProjection, PlannedSkin, PlannedText,
-    SkinReach, SkinSource, SurfaceDetail, TextureOpen, TextureReach, TextureSide, TextureSpec,
+    self as detail, AlongSkin, DetailSide, GripLean, GripSpec, GripStop, Hold, InlayHold,
+    InlayPiece, InlayPlace, Projection as PlacedProjection, Skin as PlacedSkin, SkinReach,
+    SkinSource, SurfaceDetail, TextureOpen, TextureReach, TextureSide, TextureSpec,
+};
+use feruscad_files::parametric::terms::{Heights, Measure, Named, Outline, Point, Positive};
+
+use super::recorded::*;
+use super::*;
+use crate::parametric::{DrawingRecipe, RecipeNode};
+use crate::{
+    Angle, Direction as Way, Grip, GripEnd, GripPattern, HeightMap, Inlay, InlayFit, OpenEnds,
+    Skin, Solid, Texture, TextureSpan,
 };
 
 /// How a skin was found, to find it again
@@ -31,11 +33,6 @@ impl SkinOrigin {
             up,
             whole,
         }
-    }
-
-    /// Whether it is a place on the solid itself
-    pub fn is_face_of(&self, solid: &Solid) -> bool {
-        self.whole.is_none() && steps_back(solid.recipe(), self.of.root()) == Some(0)
     }
 }
 
@@ -59,108 +56,158 @@ fn steps_back(from: &Arc<Recipe>, to: &Arc<Recipe>) -> Option<usize> {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct SkinRecipe {
-    of: Arc<Recipe>,
-    /// The scope behind a solid that the detail does not go onto
-    tag: ScopeTag,
-    at: Point3,
-    up: Way,
-    whole: Option<Length>,
-}
-
-#[derive(Debug)]
-pub(crate) struct ProjectionRecipe {
-    from: Plane,
-    stretch: f64,
-}
-
-#[derive(Debug)]
+/// Where a detail goes
+#[derive(Clone, Debug)]
 pub(crate) enum DetailPlace {
-    On(SkinRecipe),
-    Along(ProjectionRecipe),
+    On(DetailSkin),
+    Along(PlacedProjection<Recorded>),
 }
 
-#[derive(Debug)]
-pub(crate) enum DetailWork {
-    Drawn(Arc<DrawingRecipe>, DetailSide, Length),
-    Pierced(Arc<DrawingRecipe>),
-    Grip(Grip),
-    Texture(HeightMap, Texture, TextureSide),
-    Inlay(Arc<DrawingRecipe>, Arc<Inlay>, InlayPiece),
-}
-
-#[derive(Debug)]
-pub(crate) struct DetailRecipe {
-    /// Both pieces of an inlay share it, and so their parameters
-    pub place: Arc<DetailPlace>,
-    pub work: DetailWork,
-}
-
-impl DetailRecipe {
-    pub(super) fn tag(&self) -> ScopeTag {
-        let place = match &*self.place {
-            DetailPlace::On(skin) => skin.tag,
-            DetailPlace::Along(_) => ScopeTag::Literal,
-        };
-        match &self.work {
-            DetailWork::Drawn(d, ..) | DetailWork::Pierced(d) | DetailWork::Inlay(d, ..) => {
-                place.with(d.tag())
-            }
-            DetailWork::Grip(_) | DetailWork::Texture(..) => place,
-        }
-    }
-
-    fn source(&self) -> Option<&Arc<Recipe>> {
-        match &*self.place {
-            DetailPlace::On(skin) => Some(&skin.of),
-            DetailPlace::Along(_) => None,
-        }
-    }
-}
-
-impl Edit {
-    /// The solid that a detail found its skin on, unless it is a state of the one it goes onto
-    pub(super) fn other_solid(&self, base: &Arc<Recipe>) -> Option<&Arc<Recipe>> {
-        let Self::Detail(detail) = self else {
-            return None;
-        };
-        detail.source().filter(|of| steps_back(base, of).is_none())
-    }
-
-    /// Lets go of the solid behind a skin, whose own steps can be many
-    pub(in crate::parametric) fn into_source(self) -> Option<Arc<Recipe>> {
-        match self {
-            Self::Detail(detail) => match Arc::into_inner(detail.place)? {
-                DetailPlace::On(skin) => Some(skin.of),
-                DetailPlace::Along(_) => None,
-            },
-            _ => None,
-        }
-    }
+#[derive(Clone, Debug)]
+pub(crate) struct DetailSkin {
+    skin: PlacedSkin<Recorded>,
+    /// From end to end, for a skin over a whole side
+    whole: Option<Length>,
+    /// The solid with the skin, unless it is a state of the one that the detail goes onto
+    apart: Option<Arc<Recipe>>,
 }
 
 impl DetailPlace {
     /// `None` for a skin that no solid in the construction has
-    pub fn on(skin: &Skin, base: &Solid) -> Option<Arc<Self>> {
+    pub fn on(skin: &Skin, base: &Solid) -> Option<Self> {
         let origin = skin.origin()?;
-        let of = origin.of.root().clone();
-        let tag = if steps_back(base.recipe(), &of).is_some() {
-            ScopeTag::Literal
-        } else {
-            of.tag()
+        let of = origin.of.root();
+        let steps = steps_back(base.recipe(), of);
+        let source = match steps {
+            Some(0) => SkinSource::Current {},
+            Some(steps) => SkinSource::Feature { name: Named(steps) },
+            None => SkinSource::Solid { solid: tool(0) },
         };
-        Some(Arc::new(Self::On(SkinRecipe {
-            of,
-            tag,
-            at: origin.at,
-            up: origin.up,
+        let size = |at: f64| {
+            if at == 0. {
+                Given::Fixed(0.)
+            } else {
+                given(at)
+            }
+        };
+        let V3 { x, y, z } = origin.at.into();
+        Some(Self::On(DetailSkin {
+            skin: PlacedSkin {
+                of: source,
+                at: Point([x, y, z].map(size)),
+                up: terms::Way(origin.up),
+                reach: match origin.whole {
+                    Some(_) => SkinReach::Whole,
+                    None => SkinReach::Face,
+                },
+            },
             whole: origin.whole,
-        })))
+            apart: steps.is_none().then(|| of.clone()),
+        }))
     }
 
-    pub fn along(from: Plane, stretch: f64) -> Option<Arc<Self>> {
-        Some(Arc::new(Self::Along(ProjectionRecipe { from, stretch })))
+    pub fn along(from: crate::Plane, stretch: f64) -> Option<Self> {
+        Some(Self::Along(PlacedProjection {
+            from: on(from),
+            stretch: number(stretch),
+        }))
+    }
+}
+
+/// What a detail does at its place
+#[derive(Clone, Debug)]
+pub(crate) enum DetailWork {
+    Drawn(Outline<Recorded>, DetailSide, Positive<Recorded>),
+    Pierced(Outline<Recorded>),
+    Grip(Grip),
+    Texture(HeightMap, Texture, TextureSide),
+    Inlay {
+        drawing: Outline<Recorded>,
+        depth: Positive<Recorded>,
+        hold: Hold<Recorded>,
+        piece: InlayPiece,
+    },
+}
+
+impl DetailWork {
+    pub fn drawn(drawing: &Arc<DrawingRecipe>, side: DetailSide, depth: Length) -> Self {
+        Self::Drawn(outline(drawing), side, long(depth))
+    }
+
+    pub fn pierced(drawing: &Arc<DrawingRecipe>) -> Self {
+        Self::Pierced(outline(drawing))
+    }
+
+    /// Both pieces of an inlay, which share their sizes
+    pub fn inlaid(drawing: &Arc<DrawingRecipe>, own: &Inlay) -> [Self; 2] {
+        let hold = match own.fit {
+            InlayFit::Bonded => InlayHold::Bonded,
+            InlayFit::Lip(lip) => InlayHold::Lip {
+                width: size("lip_width", lip.width),
+                below: size("lip_below", lip.below),
+            },
+            InlayFit::Gap(gap) => InlayHold::Gap(size("gap", gap)),
+        };
+        let (drawing, depth) = (outline(drawing), long(own.depth));
+        let hold = Hold(Box::new(hold));
+        [InlayPiece::Body, InlayPiece::Inlay].map(|piece| Self::Inlay {
+            drawing: drawing.clone(),
+            depth: depth.clone(),
+            hold: hold.clone(),
+            piece,
+        })
+    }
+
+    fn at(self, place: DetailPlace) -> Record<SurfaceDetail<Recorded>> {
+        Ok(match (self, place) {
+            (Self::Drawn(drawing, side, depth), DetailPlace::On(own)) => SurfaceDetail::Drawn {
+                drawing,
+                on: own.skin,
+                side,
+                depth,
+            },
+            (Self::Drawn(drawing, side, depth), DetailPlace::Along(by)) => SurfaceDetail::Along {
+                drawing,
+                by,
+                side,
+                depth,
+            },
+            (Self::Pierced(drawing), DetailPlace::On(own)) => SurfaceDetail::Pierced {
+                drawing,
+                on: own.skin,
+            },
+            (Self::Grip(own), DetailPlace::On(on)) => SurfaceDetail::Grip {
+                grip: grip(&own, &on),
+                on: on.skin,
+            },
+            (Self::Texture(map, own, side), DetailPlace::On(on)) => SurfaceDetail::Texture {
+                map: Heights(map),
+                texture: texture(&own, &on)?,
+                on: on.skin,
+                side,
+            },
+            (
+                Self::Inlay {
+                    drawing,
+                    depth,
+                    hold,
+                    piece,
+                },
+                place,
+            ) => SurfaceDetail::Inlay {
+                drawing,
+                place: match place {
+                    DetailPlace::On(own) => InlayPlace::On { on: own.skin },
+                    DetailPlace::Along(by) => InlayPlace::Along { by },
+                },
+                depth,
+                hold,
+                piece,
+            },
+            (Self::Pierced(_) | Self::Grip(_) | Self::Texture(..), DetailPlace::Along(_)) => {
+                return Err("this detail needs a skin");
+            }
+        })
     }
 }
 
@@ -170,255 +217,76 @@ impl Solid {
     pub(crate) fn detailed(
         self,
         base: &Solid,
-        place: Option<Arc<DetailPlace>>,
+        place: Option<DetailPlace>,
         work: DetailWork,
     ) -> Self {
-        match place {
-            Some(place) => {
-                self.wave_edit(base, Edit::Detail(Box::new(DetailRecipe { place, work })))
-            }
-            None => self,
-        }
+        let Some(place) = place else {
+            return self;
+        };
+        let apart = match &place {
+            DetailPlace::On(own) => own.apart.clone(),
+            DetailPlace::Along(_) => None,
+        };
+        let detail = work.at(place).map(|detail| SolidEdit::Detail { detail });
+        self.of_edit_with(base, Recording::new(detail), apart.into_iter().collect())
     }
 }
 
-fn mm(owner: &impl std::any::Any, label: &str, size: Length, sizes: &mut Dimensions) -> Formula {
-    sizes.size(owner, label, &Dim::fixed(size))
+fn size(label: &'static str, size: Length) -> Given {
+    Given::Named(label, Measure::Length, Arc::new(size.in_mm()))
 }
 
-fn many(count: usize) -> Result<Formula> {
+fn many(count: usize) -> Record<Given> {
     if i32::try_from(count).is_err() {
-        return Err(Error::unsupported(
-            "a count of a texture is beyond the counts that a model can hold",
-        ));
+        return Err("a count of a texture is beyond the counts that a model can hold");
     }
-    Ok(Formula::number(count as f64))
-}
-
-fn planned_drawing(own: &DrawingRecipe, sizes: &mut Dimensions) -> Result<PlannedDrawing> {
-    let (shift, drawing) = match &*own.outer.outline {
-        Outline::Text(text, font, size) if own.holes.is_empty() => {
-            let text = PlannedDrawing::Text(PlannedText {
-                text: text.clone(),
-                font: font.bytes().into(),
-                size: sizes.size(&*own.outer.outline, "text_size", size),
-                align: Default::default(),
-            });
-            (own.outer.shift.clone(), text)
-        }
-        _ => {
-            let (shift, drawing) = own.anchored()?;
-            let sketch = drawing.sketch(sizes)?;
-            (shift, PlannedDrawing::Sketch(Box::new(sketch)))
-        }
-    };
-    if shift == Point2::ORIGIN.into() {
-        return Ok(drawing);
-    }
-    Ok(PlannedDrawing::Moved {
-        drawing: Box::new(drawing),
-        by: [exact(&shift.x), exact(&shift.y)],
-    })
+    Ok(Given::Number(Dim::fixed(count as f64)))
 }
 
 /// The length of a band or a texture. One as long as its whole skin follows that
-fn along(size: Length, skin: &SkinRecipe, formula: Formula) -> AlongSkin<Formula> {
-    if skin.whole == Some(size) {
+fn along(label: &'static str, own: Length, skin: &DetailSkin) -> AlongSkin<Given> {
+    if skin.whole == Some(own) {
         AlongSkin::OfSkin {
-            share: Formula::number(1.),
-            plus: Formula::mm(0.),
+            share: Given::Number(Dim::fixed(1.)),
+            plus: Given::Length(Dim::fixed(Length::ZERO)),
         }
     } else {
-        AlongSkin::Length(formula)
+        AlongSkin::Length(size(label, own))
     }
 }
 
-impl Plan<'_> {
-    /// `earlier` has the names of the stock and of all edits before this one
-    pub(super) fn surface_detail(
-        &mut self,
-        own: &DetailRecipe,
-        base: &Arc<Recipe>,
-        earlier: &[Key],
-        name: &Key,
-    ) -> Result<SurfaceDetail> {
-        match &*own.place {
-            DetailPlace::On(skin) => {
-                let on = self.skin(skin, base, earlier, name)?;
-                let sizes = &mut *self.sizes;
-                Ok(match &own.work {
-                    DetailWork::Drawn(drawing, side, depth) => SurfaceDetail::Drawn {
-                        drawing: planned_drawing(drawing, sizes)?,
-                        on,
-                        side: *side,
-                        depth: mm(&own.work, "depth", *depth, sizes),
-                    },
-                    DetailWork::Pierced(drawing) => SurfaceDetail::Pierced {
-                        drawing: planned_drawing(drawing, sizes)?,
-                        on,
-                    },
-                    DetailWork::Grip(grip) => SurfaceDetail::Grip {
-                        on,
-                        grip: Box::new(planned_grip(grip, skin, sizes)),
-                    },
-                    DetailWork::Texture(map, texture, side) => SurfaceDetail::Texture {
-                        map: planned_map(map)?,
-                        on,
-                        side: *side,
-                        texture: Box::new(planned_texture(texture, skin, sizes)?),
-                    },
-                    DetailWork::Inlay(drawing, inlay, piece) => {
-                        planned_inlay(drawing, InlayPlace::On(Box::new(on)), inlay, *piece, sizes)?
-                    }
-                })
-            }
-            DetailPlace::Along(by) => {
-                let sizes = &mut *self.sizes;
-                let still = [Formula::mm(0.), Formula::mm(0.)];
-                let by = PlannedProjection {
-                    from: shapes::section_plane(&by.from, None, still, sizes),
-                    stretch: sizes.size(by, "stretch", &Dim::fixed(by.stretch)),
-                };
-                match &own.work {
-                    DetailWork::Drawn(drawing, side, depth) => Ok(SurfaceDetail::Along {
-                        drawing: planned_drawing(drawing, sizes)?,
-                        by,
-                        side: *side,
-                        depth: mm(&own.work, "depth", *depth, sizes),
-                    }),
-                    DetailWork::Inlay(drawing, inlay, piece) => {
-                        planned_inlay(drawing, InlayPlace::Along(by), inlay, *piece, sizes)
-                    }
-                    DetailWork::Pierced(_) | DetailWork::Grip(_) | DetailWork::Texture(..) => {
-                        Err(Error::unsupported("this detail needs a skin"))
-                    }
-                }
-            }
-        }
-    }
-
-    fn skin(
-        &mut self,
-        own: &SkinRecipe,
-        base: &Arc<Recipe>,
-        earlier: &[Key],
-        name: &Key,
-    ) -> Result<PlannedSkin> {
-        let stage = steps_back(base, &own.of).map(|back| (back, earlier.iter().rev().nth(back)));
-        let of = match stage {
-            Some((0, _)) => SkinSource::Current,
-            Some((_, Some(feature))) => SkinSource::Feature(feature.clone()),
-            Some((_, None)) => {
-                return Err(Error::unsupported("the solid of a skin is not a feature"));
-            }
-            None => SkinSource::Solid(Box::new(self.apart(&own.of, name)?)),
-        };
-        let at = [
-            ("skin_x", own.at.x),
-            ("skin_y", own.at.y),
-            ("skin_z", own.at.z),
-        ]
-        .map(|(label, at)| {
-            if at == Length::ZERO {
-                Formula::mm(0.)
-            } else {
-                mm(own, label, at, self.sizes)
-            }
-        });
-        Ok(PlannedSkin {
-            of,
-            at,
-            up: direction(own.up),
-            reach: match own.whole {
-                Some(_) => SkinReach::Whole,
-                None => SkinReach::Face,
-            },
-        })
-    }
-
-    /// A solid that only shows where a skin is. None of its faces are in the part, so a name that
-    /// repeats one of the part loses nothing
-    fn apart(&mut self, own: &Recipe, name: &Key) -> Result<SurfaceSolid> {
-        let known = self.omissions.len();
-        let solid = if applies(own) {
-            let part = self.wave(own, name.clone(), &mut Names::default())?;
-            let body = part
-                .wave2e_body()
-                .ok_or_else(|| Error::unsupported("the solid of a skin has no body"))?;
-            SurfaceSolid::Body(Box::new(body.clone()))
-        } else {
-            SurfaceSolid::Stock(Box::new(self.operand(own, name)?))
-        };
-        self.omissions.truncate(known);
-        Ok(solid)
-    }
-}
-
-fn planned_grip(own: &Grip, skin: &SkinRecipe, sizes: &mut Dimensions) -> GripSpec<Formula> {
-    let mut stop = |label, end| match end {
-        GripEnd::RunOut(run) => GripStop::RunOut(mm(own, label, run, sizes)),
+fn grip(own: &Grip, skin: &DetailSkin) -> detail::Grip<Recorded> {
+    let lean = |angle: Angle| Given::Named("lean", Measure::Angle, Arc::new(angle.in_degrees()));
+    let stop = |label, end| match end {
+        GripEnd::RunOut(run) => GripStop::RunOut(size(label, run)),
         GripEnd::Open => GripStop::Open,
     };
-    let (low, high) = (stop("low_run", own.low), stop("high_run", own.high));
-    GripSpec {
+    detail::Grip(Box::new(GripSpec {
         lean: match own.pattern {
             GripPattern::Straight => GripLean::Straight,
-            GripPattern::Diagonal(a) => GripLean::Diagonal(sizes.size(own, "lean", &Dim::fixed(a))),
-            GripPattern::Diamond(a) => GripLean::Diamond(sizes.size(own, "lean", &Dim::fixed(a))),
+            GripPattern::Diagonal(angle) => GripLean::Diagonal(lean(angle)),
+            GripPattern::Diamond(angle) => GripLean::Diamond(lean(angle)),
         },
-        pitch: mm(own, "pitch", own.pitch, sizes),
-        depth: mm(own, "depth", own.depth, sizes),
-        length: along(own.length, skin, mm(own, "length", own.length, sizes)),
-        low,
-        high,
-    }
+        pitch: size("pitch", own.pitch),
+        depth: size("depth", own.depth),
+        length: along("length", own.length, skin),
+        low: stop("low_run", own.low),
+        high: stop("high_run", own.high),
+    }))
 }
 
-fn planned_map(own: &HeightMap) -> Result<PlannedHeightMap> {
-    let rows: Vec<_> = (0..own.rows()).map(|row| own.0.row(row).to_vec()).collect();
-    PlannedHeightMap::fixed(&rows, HeightScale::Unit)
-        .map_err(|why| Error::unsupported(why.to_string()))
-}
-
-fn planned_texture(
-    own: &Texture,
-    skin: &SkinRecipe,
-    sizes: &mut Dimensions,
-) -> Result<TextureSpec<Formula>> {
-    Ok(TextureSpec {
+fn texture(own: &Texture, skin: &DetailSkin) -> Record<detail::Texture<Recorded>> {
+    Ok(detail::Texture(Box::new(TextureSpec {
         span: match own.span {
-            TextureSpan::Width(width) => TextureReach::Width(mm(own, "width", width, sizes)),
+            TextureSpan::Width(width) => TextureReach::Width(size("width", width)),
             TextureSpan::Around(copies) => TextureReach::Around(many(copies)?),
         },
-        height: along(own.height, skin, mm(own, "height", own.height, sizes)),
-        relief: mm(own, "relief", own.relief, sizes),
-        cell: mm(own, "cell", own.cell, sizes),
-        fade: mm(own, "fade", own.fade, sizes),
+        height: along("height", own.height, skin),
+        relief: size("relief", own.relief),
+        cell: size("cell", own.cell),
+        fade: size("fade", own.fade),
         most_triangles: many(own.most_triangles)?,
-    })
-}
-
-fn planned_inlay(
-    drawing: &DrawingRecipe,
-    place: InlayPlace,
-    own: &Inlay,
-    piece: InlayPiece,
-    sizes: &mut Dimensions,
-) -> Result<SurfaceDetail> {
-    Ok(SurfaceDetail::Inlay {
-        drawing: planned_drawing(drawing, sizes)?,
-        place,
-        depth: mm(own, "depth", own.depth, sizes),
-        hold: match own.fit {
-            InlayFit::Bonded => InlayHold::Bonded,
-            InlayFit::Lip(lip) => InlayHold::Lip {
-                width: mm(own, "lip_width", lip.width, sizes),
-                below: mm(own, "lip_below", lip.below, sizes),
-            },
-            InlayFit::Gap(gap) => InlayHold::Gap(mm(own, "gap", gap, sizes)),
-        },
-        piece,
-    })
+    })))
 }
 
 impl From<OpenEnds> for TextureOpen {

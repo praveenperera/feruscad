@@ -1047,13 +1047,10 @@ impl<D: Drive> Motion<D> {
         let placed = shape.kernel().moved(part.place().0);
         let placed = placed.map_err(|e| Fault::of_shape("place", e))?;
         let name = part.name().as_str();
-        let bent = Transform::Part.apply(shape, placed).joinery(
-            crate::parametric::JoineryRecipe::Part {
-                part: part.name().clone(),
-                bodies: vec![part.name().clone()],
-                place: part.place().0,
-            },
-            &[shape],
+        let bent = Transform::Part.apply(shape, placed).of_part(
+            part.name(),
+            &[(part.name(), shape)],
+            part.place().0,
         );
         let mut all = self.with_moving(name, &bent, moves)?;
         all.bent.push(Bent {

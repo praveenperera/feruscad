@@ -268,19 +268,3 @@ fn spring_button() {
 fn tube_clamp() {
     edited("models/tube-clamp.fcad", "tube", 35.);
 }
-
-#[test]
-fn a_changing_spring_section_count_keeps_the_omission() {
-    let text = include_str!("../../../models/ladder/spring-button.fcad")
-        .replace("14mm - 1.5mm * turns", "stop - 1.5mm * turns");
-    let partial = lower(&Source::new("spring", text), key("model"))
-        .unwrap()
-        .into_complete()
-        .unwrap_err();
-    assert!(
-        partial
-            .omissions()
-            .iter()
-            .any(|note| note.what == feruscad_files::parametric::IntentKind::Features)
-    );
-}

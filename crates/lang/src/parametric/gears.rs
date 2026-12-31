@@ -3,8 +3,8 @@ use super::{Kind, Node, key, sketch::Sketch, sketch::is_zero, solid::FeatureName
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, FirstWork, Formula, Operand, Parameters, PlannedFeature, PlannedGear,
     PlannedGearKind, PlannedLean, PlannedLoop, PlannedMechanical, PlannedPlane, PlannedSketch,
-    PlannedTooth, PlannedTrain, PlannedTrainMember, PlannedTransform, PlannedUndercut, StepOrigin,
-    Work,
+    PlannedTooth, PlannedTrain, PlannedTrainMember, PlannedTrainMesh, PlannedTransform,
+    PlannedUndercut, StepOrigin, Work,
 };
 use feruscad_kernel::{
     GearHand, GivesWay, PlanetaryLayout, PlanetarySpec, ToothPlane, planetary_layout,
@@ -169,11 +169,17 @@ impl Node {
             }
             "sun" => {
                 let train = self.arg(0)?.train()?;
-                (train.member(PlannedTrainMember::Sun), train.call.arg(8))
+                (
+                    train.member(PlannedTrainMember::Sun { bore: None }),
+                    train.call.arg(8),
+                )
             }
             "planet" => {
                 let train = self.arg(0)?.train()?;
-                (train.member(PlannedTrainMember::Planet), train.call.arg(9))
+                (
+                    train.member(PlannedTrainMember::Planet { bore: None }),
+                    train.call.arg(9),
+                )
             }
             "ring" => {
                 let train = self.arg(0)?.train()?;
@@ -271,34 +277,18 @@ impl Node {
         (!self.extra(7) && is_zero(&wall)).then_some(train)
     }
 
-    pub(super) fn planned_train(&self) -> Option<feruscad_files::parametric::PlannedMotionTrain> {
-        if self.call() != "planetary_gears"
-            || self.extra(17)
-            || [7, 10, 11, 12, 14]
-                .into_iter()
-                .any(|i| self.arg(i).is_some())
-            || self.arg(13).is_some_and(|p| p.call() != "Transverse")
-            || self.arg(15).is_some_and(|x| x.call() != "InnerFeet")
-            || self.arg(16).is_some_and(|x| x.call() != "Allowed")
-        {
-            return None;
-        }
-        let count = |i| self.arg(i)?.index().filter(|n| (2..=128).contains(n));
-        let bore = |i| match self.arg(i) {
-            Some(b) => Some(Some(b.length()?)),
-            None => Some(None),
-        };
-        Some(feruscad_files::parametric::PlannedMotionTrain {
-            sun: count(0)?,
-            planet: count(1)?,
-            planets: count(2)?,
-            module: self.arg(3)?.length()?,
-            backlash: self.arg(4)?.length()?,
-            thickness: self.arg(5)?.length()?,
-            rim: self.arg(6)?.length()?,
-            sun_bore: bore(8)?,
-            planet_bore: bore(9)?,
-            inner_feet: self.arg(15).is_some(),
+    /// The teeth of a whole train, which decide how much play it has
+    pub(super) fn train_mesh(&self) -> Option<PlannedTrainMesh> {
+        let Train {
+            thickness,
+            tooth,
+            train,
+            ..
+        } = self.train()?;
+        Some(PlannedTrainMesh {
+            tooth,
+            train,
+            thickness,
         })
     }
 

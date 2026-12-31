@@ -369,7 +369,7 @@ pub fn write_fusion(
         }
         return Err(Error::Encoding(detail));
     }
-    if planned.wave2e_body().is_some() {
+    if planned.first_recipe().is_some() {
         if mode == HistoryMode::Strict && !losses.is_empty() {
             return Err(Error::StrictHistoryRefused {
                 part: key.clone(),
@@ -380,7 +380,7 @@ pub fn write_fusion(
             .part(key)
             .and_then(|p| p.single_body())
             .ok_or_else(|| Error::UnknownPart(key.clone()))?;
-        let solid = crate::parametric::wave_boundary(planned, &built.solid, &mut losses);
+        let solid = crate::parametric::recipe_boundary(planned, &built.solid, &mut losses);
         let mut out = write_fusion_fixed(key.as_str(), &solid, Placement::STILL)?;
         out.transfers.extend(losses);
         crate::parametric::fixed_intent(

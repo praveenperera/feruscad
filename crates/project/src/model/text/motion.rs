@@ -1,62 +1,11 @@
 use super::checks_extra::AssemblyText;
+use super::gears::{ToothText, TrainText};
 use super::shapes::{point, point_text};
 use super::*;
 use feruscad_files::parametric::{
-    Drive, MotionCheck, MotionStock, MotionTest, PlannedMotionTrain, Travel,
+    Drive, MotionCheck, MotionStock, MotionTest, PlannedTrainMesh, Travel,
 };
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct TrainText {
-    sun: usize,
-    planet: usize,
-    planets: usize,
-    module: FormulaText,
-    thickness: FormulaText,
-    rim: FormulaText,
-    backlash: FormulaText,
-    sun_bore: Option<FormulaText>,
-    planet_bore: Option<FormulaText>,
-    inner_feet: bool,
-}
-impl TrainText {
-    pub(super) fn of(t: &PlannedMotionTrain) -> Written<Self> {
-        Ok(Self {
-            sun: t.sun,
-            planet: t.planet,
-            planets: t.planets,
-            module: FormulaText::of(&t.module)?,
-            thickness: FormulaText::of(&t.thickness)?,
-            rim: FormulaText::of(&t.rim)?,
-            backlash: FormulaText::of(&t.backlash)?,
-            sun_bore: t.sun_bore.as_ref().map(FormulaText::of).transpose()?,
-            planet_bore: t.planet_bore.as_ref().map(FormulaText::of).transpose()?,
-            inner_feet: t.inner_feet,
-        })
-    }
-    pub(super) fn train(self) -> Read<PlannedMotionTrain> {
-        Ok(PlannedMotionTrain {
-            sun: self.sun,
-            planet: self.planet,
-            planets: self.planets,
-            module: self.module.formula()?,
-            thickness: self.thickness.formula()?,
-            rim: self.rim.formula()?,
-            backlash: self.backlash.formula()?,
-            sun_bore: self
-                .sun_bore
-                .as_ref()
-                .map(FormulaText::formula)
-                .transpose()?,
-            planet_bore: self
-                .planet_bore
-                .as_ref()
-                .map(FormulaText::formula)
-                .transpose()?,
-            inner_feet: self.inner_feet,
-        })
-    }
-}
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum TravelText {
@@ -114,7 +63,9 @@ pub(super) enum MotionText {
         limit: FormulaText,
     },
     GearGap {
-        train: TrainText,
+        tooth: Box<ToothText>,
+        train: Box<TrainText>,
+        thickness: FormulaText,
         limit: LimitWord,
         size: FormulaText,
     },
@@ -174,8 +125,10 @@ impl MotionText {
                 way: TravelText::of(way)?,
                 limit: FormulaText::of(limit)?,
             },
-            MotionCheck::GearGap { train, limit, size } => Self::GearGap {
-                train: TrainText::of(train)?,
+            MotionCheck::GearGap { mesh, limit, size } => Self::GearGap {
+                tooth: Box::new(ToothText::of(&mesh.tooth)?),
+                train: Box::new(TrainText::of(&mesh.train)?),
+                thickness: FormulaText::of(&mesh.thickness)?,
                 limit: (*limit).into(),
                 size: FormulaText::of(size)?,
             },
@@ -233,8 +186,18 @@ impl MotionText {
                 way: way.travel()?,
                 limit: limit.formula()?,
             },
-            Self::GearGap { train, limit, size } => MotionCheck::GearGap {
-                train: train.train()?,
+            Self::GearGap {
+                tooth,
+                train,
+                thickness,
+                limit,
+                size,
+            } => MotionCheck::GearGap {
+                mesh: Box::new(PlannedTrainMesh {
+                    tooth: tooth.tooth()?,
+                    train: train.train()?,
+                    thickness: thickness.formula()?,
+                }),
                 limit: limit.into(),
                 size: size.formula()?,
             },

@@ -1,11 +1,12 @@
 //! Skins, grips, textures and inlays from `.fcad`, against fresh runs of the same source.
 use feruscad::{Design, Printer};
 use feruscad_files::parametric::surface_detail::{
-    AlongSkin, DetailSide, GripLean, GripStop, HeightRows, InlayHold, InlayPiece, PlannedDrawing,
-    SkinReach, SkinSource, SurfaceDetail, TextureOpen, TextureReach, TextureSide,
+    AlongSkin, DetailSide, GripLean, GripStop, HeightRows, InlayHold, InlayPiece, SkinReach,
+    SkinSource, SurfaceDetail, TextureOpen, TextureReach, TextureSide,
 };
 use feruscad_files::parametric::{
-    CurvedSolid, Formula, Key, Outcome, ParametricModel, Rebuilt, SurfaceSolid, Transfer,
+    DrawnRule, Formula, Key, Outcome, ParametricModel, PlannedDrawing, PlannedPart, Rebuilt,
+    SolidEdit, SolidOp, Transfer, terms::Planned,
 };
 use feruscad_lang::{
     BuildOutcome, FileName, Job, capture,
@@ -121,12 +122,43 @@ fn replays(source: &Source, edits: &[&[Edit<'_>]]) -> ParametricModel {
     model
 }
 
-fn details(model: &ParametricModel) -> Vec<&SurfaceDetail> {
-    let bodies = model.parts().iter().filter_map(|part| part.wave2e_body());
-    let steps = bodies.flat_map(|body| &body.then);
-    steps
-        .filter_map(|(_, op)| op.as_detail().map(|(detail,)| &**detail))
-        .collect()
+/// The details of a part in the order that they are made, and how many solids are taken away or added
+/// around them
+fn history(part: &PlannedPart) -> (Vec<&SurfaceDetail<Planned>>, usize) {
+    let recipe = part.first_recipe().unwrap();
+    let mut edits: Vec<_> = recipe.then.iter().rev().map(|(_, edit)| edit).collect();
+    let mut solid = &recipe.first;
+    let mut tools = 0;
+    loop {
+        solid = match solid {
+            SolidOp::Boolean {
+                base, tools: own, ..
+            } => {
+                tools += own.len();
+                &base.0
+            }
+            SolidOp::Edited { base, edit } => {
+                edits.push(edit);
+                &base.0
+            }
+            SolidOp::Steps { recipe } => {
+                edits.extend(recipe.0.then.iter().rev().map(|(_, edit)| edit));
+                &recipe.0.first
+            }
+            _ => break,
+        };
+    }
+    let details = edits.into_iter().rev().filter_map(|edit| match edit {
+        SolidEdit::Detail { detail } => Some(detail),
+        _ => None,
+    });
+    (details.collect(), tools)
+}
+
+fn details(model: &ParametricModel) -> Vec<&SurfaceDetail<Planned>> {
+    let parts = model.parts().iter();
+    let own = parts.filter(|part| part.first_recipe().is_some());
+    own.flat_map(|part| history(part).0).collect()
 }
 
 #[test]
@@ -166,9 +198,16 @@ fn front_at(up: Length) -> Point3 { (0mm, -radius, up) }
     else {
         panic!("{:?}", details(&model))
     };
-    assert_eq!(grip.of, SkinSource::Current);
-    assert!(matches!(on.of, SkinSource::Feature(_)));
-    assert!(matches!(drawing, PlannedDrawing::Centered(_)));
+    assert!(matches!(grip.of, SkinSource::Current {}));
+    assert!(matches!(on.of, SkinSource::Feature { .. }));
+    let PlannedDrawing::Named(letters) = &drawing.0 else {
+        panic!("{drawing:?}")
+    };
+    let letters = model.parameters().drawn_rule(letters.name()).unwrap();
+    assert!(matches!(
+        letters,
+        DrawnRule::Drawing(PlannedDrawing::Centered(_))
+    ));
 }
 
 #[test]
@@ -204,6 +243,7 @@ fn build() -> Result<Design> {
         .map(|detail| match detail {
             SurfaceDetail::Grip { on, grip } => {
                 assert_eq!(on.reach, SkinReach::Whole);
+                let grip = &*grip.0;
                 assert!(matches!(grip.length, AlongSkin::OfSkin { .. }));
                 (&grip.lean, &grip.low, &grip.high)
             }
@@ -275,13 +315,13 @@ fn a_picture_from_nested_loops_stays_numbers() {
     let [SurfaceDetail::Texture { map, texture, .. }] = details(&model)[..] else {
         panic!("{:?}", details(&model))
     };
-    let HeightRows::Fixed(map) = map.rows() else {
+    let HeightRows::Fixed(map) = map.0.rows() else {
         panic!("expected numbers")
     };
     assert_eq!((map.rows(), map.columns()), (200, 180));
-    assert!(matches!(texture.span, TextureReach::Around(_)));
-    let AlongSkin::OfSkin { plus, .. } = &texture.height else {
-        panic!("{:?}", texture.height)
+    assert!(matches!(texture.0.span, TextureReach::Around(_)));
+    let AlongSkin::OfSkin { plus, .. } = &texture.0.height else {
+        panic!("{:?}", texture.0.height)
     };
     let plus = model.parameters().value_of(plus).unwrap();
     assert_eq!(plus.value, -10.);
@@ -295,7 +335,7 @@ fn a_picture_that_an_input_changes_keeps_its_formulas() {
     let [SurfaceDetail::Texture { map, .. }] = details(&model)[..] else {
         panic!("{:?}", details(&model))
     };
-    assert!(matches!(map.rows(), HeightRows::Driven(rows, _) if rows.len() == 4));
+    assert!(matches!(map.0.rows(), HeightRows::Driven(rows, _) if rows.len() == 4));
 }
 
 #[test]
@@ -414,33 +454,6 @@ fn waves(count: Int) -> List<List<Number>> {
     same(&more, &run(&source, &edits));
 }
 
-/// How many cuts are on top of the details of a part, and how many details there are
-fn under_cuts(model: &ParametricModel) -> (usize, usize) {
-    let body = model.parts()[0].wave2e_body().unwrap();
-    let (solid,) = body.first.as_surface_solid().unwrap();
-    let mut solid = &**solid;
-    let mut cuts = 0;
-    let own = loop {
-        solid = match solid {
-            SurfaceSolid::Boolean { base, .. } => {
-                cuts += 1;
-                base
-            }
-            SurfaceSolid::Curved(own) => {
-                let CurvedSolid::Tools(list) = &**own else {
-                    panic!("{own:?}")
-                };
-                cuts += list.tools().len();
-                list.base()
-            }
-            SurfaceSolid::Body(own) => break own,
-            other => panic!("{other:?}"),
-        };
-    };
-    let is_detail = own.then.iter().filter(|(_, op)| op.as_detail().is_some());
-    (cuts, is_detail.count())
-}
-
 #[test]
 fn inlays_around_a_ring_under_grooves() {
     let source = source(
@@ -474,7 +487,8 @@ fn strokes() -> Result<List<Drawing>> {
             &[("outer", "21mm", Formula::mm(21.))],
         ],
     );
-    assert_eq!(under_cuts(&model), (12, 6));
+    let (details, cuts) = history(&model.parts()[0]);
+    assert_eq!((details.len(), cuts), (6, 12));
 }
 
 #[test]
@@ -510,7 +524,7 @@ fn build() -> Result<Design> {{
             .into_iter()
             .map(|detail| match detail {
                 SurfaceDetail::Inlay { hold, piece, .. } => {
-                    assert!(is_wanted(hold), "{hold:?}");
+                    assert!(is_wanted(&hold.0), "{hold:?}");
                     *piece
                 }
                 other => panic!("{other:?}"),
@@ -575,8 +589,8 @@ fn build() -> Result<Design> {
         panic!("{:?}", details(&model))
     };
     assert_eq!([*first, *other], [DetailSide::Raised, DetailSide::Engraved]);
-    assert_eq!(wide.stretch, Formula::number(1.4));
-    assert_eq!(usual.stretch, Formula::number(1.25));
+    assert_eq!(wide.stretch.0, Formula::number(1.4));
+    assert_eq!(usual.stretch.0, Formula::number(1.25));
 }
 
 #[test]
@@ -596,18 +610,11 @@ fn build() -> Result<Design> {
 "#,
     );
     let model = replays(&source, &[&[("radius", "11mm", Formula::mm(11.))]]);
-    let body = model.parts()[0].wave2e_body().unwrap();
-    let (solid,) = body.first.as_surface_solid().unwrap();
-    let SurfaceSolid::Boolean { base, .. } = &**solid else {
-        panic!("{solid:?}")
-    };
-    let SurfaceSolid::Body(own) = &**base else {
-        panic!("{base:?}")
-    };
-    let (detail,) = own.then[0].1.as_detail().unwrap();
+    let (details, cuts) = history(&model.parts()[0]);
+    assert_eq!((details.len(), cuts), (2, 1));
     assert!(matches!(
-        &**detail,
-        SurfaceDetail::Drawn { on, .. } if matches!(on.of, SkinSource::Solid(_))
+        details[0],
+        SurfaceDetail::Drawn { on, .. } if matches!(on.of, SkinSource::Solid { .. })
     ));
 }
 
@@ -657,22 +664,8 @@ fn ladder_scale_ring() {
         include_str!("../../../models/ladder/scale-ring.fcad"),
     );
     let model = replays(&source, &[&[("deep", "0.8mm", Formula::mm(0.8))]]);
-    assert_eq!(under_cuts(&model), (72, 36));
-}
-
-/// The model without its name as an input and its questions to a nozzle, which are no geometry
-#[test]
-fn knob_with_a_fixed_name() {
-    let text = include_str!("../../../models/knob.fcad").replace(
-        "input name: Text = \"VOLUME\" in 1..=16",
-        "let name = \"VOLUME\"",
-    );
-    let lines: Vec<_> = text
-        .lines()
-        .filter(|line| !line.contains("STANDARD_NOZZLE"))
-        .collect();
-    let source = model("knob.fcad", &lines.join("\n"));
-    replays(&source, &[&[("size", "8mm", Formula::mm(8.))]]);
+    let (details, cuts) = history(&model.parts()[0]);
+    assert_eq!((details.len(), cuts), (36, 72));
 }
 
 /// The model with straight lines in the place of its curves

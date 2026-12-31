@@ -12,7 +12,7 @@ use feruscad_kernel::Placement;
 use super::expr::{CheckName, ParamScope, Scope};
 use super::lower::{self, Lowered};
 use super::sketch::{Dimensions, exact};
-use super::{ParametricCapture, ParametricError as Error, SolidRecipe};
+use super::{ParametricCapture, ParametricError as Error, RecordedSolid};
 use super::{mates, rigid};
 use crate::assembly::{Mating, PlacedBy};
 use crate::group::RigidGroup;
@@ -41,7 +41,7 @@ impl Solid {
     }
 }
 
-fn capture(root: &SolidRecipe, name: &Name, scope: Option<&Scope>) -> Result<ParametricCapture> {
+fn capture(root: &RecordedSolid, name: &Name, scope: Option<&Scope>) -> Result<ParametricCapture> {
     let name = key_of(name)?;
     let mut draft = Draft::new(scope);
     root.tag().within(scope)?;
@@ -331,7 +331,7 @@ impl Draft {
             }
         }
         // classic features and kernel recipes do not mix in one part
-        let is_recipe = |own: &Lowered| own.part.wave2e_body().is_some();
+        let is_recipe = |own: &Lowered| own.part.first_recipe().is_some();
         let recipes = lowered.iter().filter(|own| is_recipe(own)).count();
         if recipes != 0 && recipes != lowered.len() {
             let mixed = lowered.iter().position(is_recipe).map(|n| told(&bodies[n]));
@@ -374,7 +374,7 @@ impl Draft {
             let (planned, faces) = lowered
                 .into_iter()
                 .filter_map(|own| {
-                    let body = own.part.wave2e_body()?.clone();
+                    let body = own.part.first_recipe()?.clone();
                     Some(((own.name, body), own.faces))
                 })
                 .unzip();

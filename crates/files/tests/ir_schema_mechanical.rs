@@ -421,8 +421,10 @@ fn members_of_a_train_mesh_after_an_edit() {
         )
     };
     let members = [
-        member(PlannedTrainMember::Sun),
-        member(PlannedTrainMember::Planet),
+        member(PlannedTrainMember::Sun {
+            bore: Some(var("module") * 6.),
+        }),
+        member(PlannedTrainMember::Planet { bore: None }),
         member(PlannedTrainMember::Ring { rim: mm(4.) }),
     ];
     for (sun, module, backlash) in [(24, 1., 1.5), (30, 1.5, 3.)] {
@@ -440,6 +442,7 @@ fn members_of_a_train_mesh_after_an_edit() {
         };
         let direct = k::planetary_gear(k::PlanetaryGearOptions {
             backlash: backlash / 10.,
+            sun_bore: Some(module * 6.),
             ring_wall: Some(k::RingWall::Rim(4.)),
             ..k::PlanetaryGearOptions::new(train, 3.)
         })

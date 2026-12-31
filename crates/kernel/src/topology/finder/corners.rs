@@ -17,7 +17,7 @@ use crate::vector::V3;
 pub type VertexFinder = Finder<VertexRule>;
 
 /// What a finder asks of a corner
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "the variants explain their fields")]
 pub enum VertexRule {
     /// Its place

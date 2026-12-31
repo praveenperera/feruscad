@@ -10,6 +10,7 @@ use feruscad_units::{Angle, Area, Length, Quantity, Volume};
 
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::operation::Transform;
+use crate::parametric::solid_recipe;
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -417,12 +418,9 @@ impl Solid {
                 .on(self, [])
                 .with(&(how.within, Angle::degrees(how.options.sharp)))
                 .named(made.solid, "a step of the kernel")
-                .wave_edit(
+                .of_edit(
                     self,
-                    crate::parametric::Edit::FewerTriangles(
-                        how.within,
-                        Angle::degrees(how.options.sharp),
-                    ),
+                    solid_recipe::fewer_triangles(how.within, Angle::degrees(how.options.sharp)),
                 ),
             removed: made.removed,
             farthest: Length::mm(made.farthest),
@@ -435,7 +433,7 @@ impl Solid {
             Transform::Simplify
                 .on(self, [])
                 .named(s, "a step of the kernel")
-                .wave_edit(self, crate::parametric::Edit::Simplify)
+                .of_edit(self, solid_recipe::simplify())
         })
     }
 }

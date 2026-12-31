@@ -251,17 +251,11 @@ impl Check {
         }
     }
 
-    pub(super) fn formulas(&self) -> Vec<&Formula> {
-        match self {
-            Self::Formula { left, right, .. } => vec![left, right],
-            _ => self.sizes().into_iter().map(|own| own.formula).collect(),
-        }
-    }
-
-    /// The parameters that its limits and directions name
+    /// The parameters and inputs that its limits, directions and drawings name
     pub fn parameters(&self) -> BTreeSet<Key> {
-        let formulas = self.formulas().into_iter();
-        formulas.flat_map(Formula::parameters).collect()
+        let mut own = self.clone();
+        let formulas = own.formulas_mut().into_iter();
+        formulas.flat_map(|own| own.parameters()).collect()
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {

@@ -15,7 +15,7 @@ use feruscad::{
     SweepGuides, SweepSize, SweepTwist, ThinParts, TwistAt, WallSide, Wire, degrees, edges,
     features, mm, write_stl_text,
 };
-use feruscad_files::parametric::{Key, Origin, Rebuilt};
+use feruscad_files::parametric::{Key, Origin, Rebuilt, SolidEdit, SolidOp};
 use feruscad_files::{FixedReason, Step};
 use feruscad_kernel as kernel;
 use feruscad_units::Dimension;
@@ -636,12 +636,22 @@ fn all_nine_operations_have_a_disposition() {
         assert_eq!(!cases.is_empty(), is_replayed, "{kind:?}");
         for case in cases {
             let model = captured(&(case.make)(case.values[0]));
-            let body = model.parts()[0].wave2e_body().unwrap();
-            let is_typed = body.first.as_freeform().is_some()
-                || body
-                    .then
-                    .iter()
-                    .any(|(_, op)| op.as_freeform_step().is_some());
+            let recipe = model.parts()[0].first_recipe().unwrap();
+            let is_typed = matches!(
+                recipe.first,
+                SolidOp::Extrude {
+                    shaping: Some(_),
+                    ..
+                } | SolidOp::Surface { .. }
+                    | SolidOp::Implicit { .. }
+                    | SolidOp::Frame { trim: Some(_), .. }
+                    | SolidOp::RepairedTriangles { .. }
+            ) || recipe.then.iter().any(|(_, edit)| {
+                matches!(
+                    edit,
+                    SolidEdit::Feature { .. } | SolidEdit::VoxelRepair { .. }
+                )
+            });
             assert!(is_typed, "{} has no typed recipe", case.name);
         }
     }

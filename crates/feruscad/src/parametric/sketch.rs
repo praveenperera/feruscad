@@ -2,15 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
-    Formula, Key, Parameters, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch,
+    ContentInput, FontInput, Formula, FormulaError, Key, Parameters, PlannedLoop, PlannedPoint,
+    PlannedRule, PlannedSketch, Reference,
 };
 use feruscad_kernel::{Direction, Plane, V2, V3};
 use feruscad_units::Length;
+use sha2::{Digest as _, Sha256};
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScalarDim, Scope, ScopeTag};
 use super::linear::{Equations, Ranges, least};
 use super::{DrawingRecipe, LoopRecipe, Outline, ParametricError, SketchRecipe};
-use crate::{DimSketchRule, Pin, Point2};
+use crate::{DimSketchRule, Font, Pin, Point2};
 
 type Result<T> = std::result::Result<T, ParametricError>;
 
@@ -69,6 +71,9 @@ impl DimPoint2 {
     }
 }
 
+/// How much of the digest of a font is in its name
+const FONT_DIGITS: usize = 8;
+
 /// The parameters of a model: those of its scope, and one for each literal size of the builder
 #[derive(Clone, Default)]
 pub(super) struct Dimensions {
@@ -78,6 +83,8 @@ pub(super) struct Dimensions {
     formulas: Vec<(Key, Formula)>,
     integers: Vec<(Key, std::ops::RangeInclusive<i32>)>,
     ranges: Ranges,
+    /// Each font once, whatever number of texts it has
+    fonts: Vec<(Key, FontInput)>,
 }
 
 impl Dimensions {
@@ -106,15 +113,39 @@ impl Dimensions {
         }
         let key = (self.keys.len() + 1..)
             .map(|n| format!("d{n}_{label}").parse().expect("dimension key"))
-            .find(|key| {
-                self.calibration.selected(key).is_none()
-                    && self.formulas.iter().all(|(own, _)| own != key)
-            })
+            .find(|key| self.is_free(key))
             .expect("a free number");
         self.formulas.push((key.clone(), formula));
         let named = Formula::of(&key);
         self.keys.insert(id, key);
         named
+    }
+
+    fn is_free(&self, key: &Key) -> bool {
+        self.calibration.selected(key).is_none()
+            && self.formulas.iter().all(|(own, _)| own != key)
+            && self.fonts.iter().all(|(own, _)| own != key)
+    }
+
+    /// The input with a font, whose name follows from what is in the file
+    pub fn font(&mut self, font: &Font) -> Result<Reference> {
+        let bytes = font.bytes();
+        if let Some((key, _)) = self.fonts.iter().find(|(_, own)| own.bytes() == bytes) {
+            return Ok(Reference::new(key));
+        }
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        let key: Key = (FONT_DIGITS..=digest.len())
+            .map(|digits| format!("font_{}", &digest[..digits]))
+            .map(|name| name.parse().expect("font key"))
+            .find(|key| self.is_free(key))
+            .ok_or_else(|| ParametricError::unsupported("no name is left for a font"))?;
+        let input = FontInput::new(bytes).map_err(|why| FormulaError::Content {
+            name: key.clone(),
+            why: Box::new(why),
+        })?;
+        let font = Reference::new(&key);
+        self.fonts.push((key, input));
+        Ok(font)
     }
 
     /// The sides of a rectangle, which has no outline when one of them is not above zero
@@ -156,10 +187,7 @@ impl Dimensions {
                     .parse()
                     .expect("fit key")
             })
-            .find(|key| {
-                self.calibration.selected(key).is_none()
-                    && self.formulas.iter().all(|(own, _)| own != key)
-            })
+            .find(|key| self.is_free(key))
             .expect("a free number");
         self.calibration = super::expr::solve(
             &self.calibration,
@@ -182,15 +210,20 @@ impl Dimensions {
     }
 
     pub fn parameters(&self) -> Result<Parameters> {
-        Ok(self.integers.iter().try_fold(
-            super::expr::solve(
-                &self.calibration,
-                self.formulas.clone(),
-                self.printer.as_ref(),
-                None,
-            )?,
-            |p, (key, bounds)| p.with_integer(key, bounds.clone()),
-        )?)
+        let solved = super::expr::solve(
+            &self.calibration,
+            self.formulas.clone(),
+            self.printer.as_ref(),
+            None,
+        )?;
+        let fonts = self.fonts.iter();
+        let whole = fonts
+            .map(|(key, font)| (key.clone(), ContentInput::Font(font.clone())))
+            .try_fold(solved, |all, (key, font)| all.with_content(key, font))?;
+        let mut integers = self.integers.iter();
+        Ok(integers.try_fold(whole, |all, (key, bounds)| {
+            all.with_integer(key, bounds.clone())
+        })?)
     }
 
     /// Whether every pair has the same length for every edit of the parameters of the scope

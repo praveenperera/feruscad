@@ -199,11 +199,11 @@ fn malformed_recipes_fail_during_load() {
     let index = |name: &str| cases().iter().position(|c| c.name == name).unwrap();
     let source = |name: &str, rest: &str| {
         let i = index(name);
-        format!("/parts/{i}/recipe/source/freeform/{rest}")
+        format!("/parts/{i}/recipes/0/steps/first/{rest}")
     };
     let edit = |name: &str, rest: &str| {
         let i = index(name);
-        format!("/parts/{i}/recipe/edits/0/1/freeform/{rest}")
+        format!("/parts/{i}/recipes/0/steps/then/0/1/{rest}")
     };
     let shape = "implicit/shape";
     let mut files = zipped::unzipped(&bytes);
@@ -211,32 +211,64 @@ fn malformed_recipes_fail_during_load() {
     zipped::relist(&mut files, "model.json");
     assert!(open_project_bytes(&zipped::zipped(&files)).is_err());
 
-    let changes: [(String, Value); 11] = [
+    let changes: [(String, Value, &str); 11] = [
         (
             source("blend", &format!("{shape}/3/smooth_join/a")),
             json!(3),
+            "implicit shape 3 refers to one that does not come before it",
         ),
-        (source("blend", shape), json!([])),
+        (
+            source("blend", shape),
+            json!([]),
+            "an implicit solid needs a shape",
+        ),
         (
             source("skin", &format!("{shape}/0/block/width")),
             json!([{"value": {"amount": -1.0, "length": 1}}]),
+            "width of stock has invalid value -1",
         ),
-        (source("sheet", "surface/surface/through/rows/1"), json!([])),
         (
-            source("scan", "voxel_repair/input/triangles/triangles"),
+            source("sheet", "surface/surface/through/rows/1"),
+            json!([]),
+            "a surface needs a rectangular grid",
+        ),
+        (
+            source("scan", "repaired_triangles/triangles"),
             json!("7ff0000000000000".repeat(9)),
+            "triangles need nine finite numbers",
         ),
         (
-            source("scan", "voxel_repair/input/triangles/triangles"),
+            source("scan", "repaired_triangles/triangles"),
             json!("00"),
+            "triangles need nine finite numbers",
         ),
-        (source("bar", "trim_frame/bars"), json!([])),
-        (source("twist", "shaped_extrude/eased"), json!("maybe")),
-        (edit("thick", "feature/pick/listed/index"), json!(2)),
-        (edit("thick", "feature/query/rules/0/any/of"), json!([])),
-        (edit("bore", "feature/change"), json!({"resize": {}})),
+        (
+            source("bar", "frame/bars"),
+            json!([]),
+            "a frame needs at least one bar",
+        ),
+        (
+            source("twist", "extrude/shaping/eased"),
+            json!("maybe"),
+            "expected a boolean",
+        ),
+        (
+            edit("thick", "feature/pick/listed/index"),
+            json!(2),
+            "the feature is past the end of its list",
+        ),
+        (
+            edit("thick", "feature/query/rules/0/any/of"),
+            json!([]),
+            "a choice between feature queries needs at least one",
+        ),
+        (
+            edit("bore", "feature/change"),
+            json!({"resize": {}}),
+            "missing field `radius`",
+        ),
     ];
-    for (path, invalid) in changes {
+    for (path, invalid, why) in changes {
         let mut files = zipped::unzipped(&bytes);
         let text = files.get_mut("model.json").unwrap();
         let mut json: Value = serde_json::from_slice(text).unwrap();
@@ -244,6 +276,7 @@ fn malformed_recipes_fail_during_load() {
         *text = serde_json::to_vec(&json).unwrap();
         zipped::relist(&mut files, "model.json");
         let opened = open_project_bytes(&zipped::zipped(&files));
-        assert!(opened.is_err(), "{path}");
+        let told = opened.expect_err(&path).to_string();
+        assert!(told.contains(why), "{path}: {told}");
     }
 }

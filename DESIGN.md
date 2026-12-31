@@ -13,6 +13,14 @@ and any manufacturing intent the author supplied. Genuine fixed imports must sta
 Opaque records, replay that needs the original source, and fixed solids substituted for editable
 features never count as complete.
 
+Each body has one of two forms. A `PlannedBody` is a chain of sketch features, which format writers
+can keep editable. Everything else is a `SolidRecipe`: a first `PlannedSolid` and named
+`PlannedSolidEdit` steps. A `PlannedSolid` can hold other solids, and its `Stock` holds a chain of
+sketch features. Text, drawing files and outlines are a `PlannedDrawing` in every operation and
+check, so an edit of a text reaches letters on a curved face and the nozzle check of the same
+letters. Each operation lists its fields once, and that list gives the check, the formulas, the
+archive form and the values for a rebuild.
+
 Check three questions separately.
 
 1. **Shared IR fidelity.** Can we capture the authored dependencies, change a driver, invalidate old

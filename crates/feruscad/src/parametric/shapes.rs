@@ -13,7 +13,7 @@ use super::advanced::{AdvancedOp, AdvancedShape};
 use super::design::direction;
 use super::lower::Names;
 use super::sketch::{Dimensions, exact};
-use super::{Dim, DimPoint3, DrawingRecipe, ParametricError as Error, ScopeTag, SolidRecipe};
+use super::{Dim, DimPoint3, DrawingRecipe, ParametricError as Error, RecordedSolid, ScopeTag};
 use crate::wire::WireRecipe;
 use crate::{Direction, PipeArm, Solid, Wire};
 
@@ -92,13 +92,13 @@ impl Solid {
         }
         let arm = Arc::new(arm.clone());
         let sweep = |passage| {
-            Arc::new(SolidRecipe::Shape(ShapeRecipe::Tube {
+            Arc::new(RecordedSolid::Shape(ShapeRecipe::Tube {
                 arm: arm.clone(),
                 wall: wall.clone(),
                 passage,
             }))
         };
-        self.with_recipe(SolidRecipe::Boolean {
+        self.with_recipe(RecordedSolid::Boolean {
             base: sweep(false),
             op: Boolean::Cut,
             tools: vec![sweep(true)],
@@ -106,11 +106,11 @@ impl Solid {
     }
 
     pub(crate) fn with_shape(self, shape: ShapeRecipe) -> Self {
-        self.with_recipe(SolidRecipe::Shape(shape))
+        self.with_recipe(RecordedSolid::Shape(shape))
     }
 
     pub(crate) fn with_shape_op(self, before: &Self, op: ShapeOpRecipe) -> Self {
-        self.with_recipe(SolidRecipe::ShapeOp {
+        self.with_recipe(RecordedSolid::ShapeOp {
             base: before.recipe().clone(),
             op,
         })
@@ -347,8 +347,8 @@ pub(super) fn operand(work: FirstWork) -> Result<Operand> {
 }
 
 pub(super) fn hull(
-    tools: &[Arc<SolidRecipe>],
-    mut build: impl FnMut(&SolidRecipe) -> Result<PlannedBody>,
+    tools: &[Arc<RecordedSolid>],
+    mut build: impl FnMut(&RecordedSolid) -> Result<PlannedBody>,
 ) -> Result<FirstWork> {
     if tools.len() < 2 {
         return Err(Error::unsupported("hull needs at least two operands"));
@@ -357,7 +357,7 @@ pub(super) fn hull(
         .iter()
         .map(|tool| {
             let body = build(tool)?;
-            if body.then.is_empty() && !matches!(**tool, SolidRecipe::Named { .. }) {
+            if body.then.is_empty() && !matches!(**tool, RecordedSolid::Named { .. }) {
                 operand(body.first.work)
             } else {
                 Ok(Operand::Construction(Box::new(body)))
@@ -408,7 +408,7 @@ impl ShapeOpRecipe {
 
     pub(super) fn lower(
         &self,
-        base: &SolidRecipe,
+        base: &RecordedSolid,
         sizes: &mut Dimensions,
         names: &Names,
     ) -> Result<PlannedShapeOp> {
@@ -434,11 +434,12 @@ impl ShapeOpRecipe {
                 // The existing resized API specifies final bounds. Dividing by
                 // measured bounds would freeze the scale after a stock edit.
                 let mut stock = base;
-                while let SolidRecipe::Named { base, .. } | SolidRecipe::Shift { base, .. } = stock
+                while let RecordedSolid::Named { base, .. } | RecordedSolid::Shift { base, .. } =
+                    stock
                 {
                     stock = base;
                 }
-                let SolidRecipe::Block { size, .. } = stock else {
+                let RecordedSolid::Block { size, .. } = stock else {
                     return Err(Error::unsupported(
                         "resize to bounds needs live stock dimensions",
                     ));

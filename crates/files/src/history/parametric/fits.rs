@@ -20,8 +20,8 @@ use super::{
 /// Parts that come free after a move this short only touch, in mm
 pub(super) const TOUCH: f64 = 0.001;
 
-/// Per-side fit tolerance in mm, shared with the SDK.
-pub(super) const GAP_WITHIN: f64 = 0.02;
+/// How far a measured gap may be off, in mm, which facets of curves take up
+pub const GAP_WITHIN: f64 = 0.02;
 
 /// How exactly a slide is measured, in mm
 const SLIDE_ERROR: f64 = 0.001;

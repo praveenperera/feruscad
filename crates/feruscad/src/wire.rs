@@ -7,8 +7,8 @@ use feruscad_kernel::{self as kernel, Hand, ShapeError, Tolerance, TurnOptions, 
 use feruscad_units::Length;
 
 use crate::fault::{Fault, InStep, Result};
-use crate::parametric::freeform_topo::{self as free, Recorded};
-use crate::parametric::{DimPoint3, ScopeTag};
+use crate::parametric::freeform_topo as free;
+use crate::parametric::{DimPoint3, Recorded, ScopeTag};
 use crate::place::{Axis, Direction, Move};
 use crate::point::Point3;
 

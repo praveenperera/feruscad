@@ -6,7 +6,7 @@ use feruscad_files::parametric::{
 use serde::{Deserialize, Serialize};
 
 use super::super::words::{GivesWayWord, HandWord, ToothPlaneWord, UndercutWord};
-use super::{FormulaText, PlaneText, Read, Written};
+use super::{FormulaText, ModelReadError, PlaneText, Read, Written};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +19,7 @@ pub(super) struct GearText {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ToothText {
+pub(super) struct ToothText {
     module: FormulaText,
     pressure_angle: FormulaText,
     backlash: FormulaText,
@@ -53,12 +53,15 @@ enum KindText {
     Planetary {
         train: TrainText,
         member: MemberText,
+        /// The hole along the axis of a sun or a planet
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bore: Option<FormulaText>,
     },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TrainText {
+pub(super) struct TrainText {
     sun_teeth: FormulaText,
     planet_teeth: FormulaText,
     planets: FormulaText,
@@ -102,7 +105,7 @@ impl GearText {
 }
 
 impl ToothText {
-    fn of(own: &PlannedTooth) -> Written<Self> {
+    pub(super) fn of(own: &PlannedTooth) -> Written<Self> {
         let PlannedTooth {
             module,
             pressure_angle,
@@ -135,7 +138,7 @@ impl ToothText {
         })
     }
 
-    fn tooth(self) -> Read<PlannedTooth> {
+    pub(super) fn tooth(self) -> Read<PlannedTooth> {
         Ok(PlannedTooth {
             module: self.module.formula()?,
             pressure_angle: self.pressure_angle.formula()?,
@@ -174,11 +177,17 @@ impl KindText {
             PlannedGearKind::Planetary { train, member } => Self::Planetary {
                 train: TrainText::of(train)?,
                 member: match member {
-                    PlannedTrainMember::Sun => MemberText::Sun,
-                    PlannedTrainMember::Planet => MemberText::Planet,
+                    PlannedTrainMember::Sun { .. } => MemberText::Sun,
+                    PlannedTrainMember::Planet { .. } => MemberText::Planet,
                     PlannedTrainMember::Ring { rim } => MemberText::Ring {
                         rim: FormulaText::of(rim)?,
                     },
+                },
+                bore: match member {
+                    PlannedTrainMember::Sun { bore } | PlannedTrainMember::Planet { bore } => {
+                        bore.as_ref().map(FormulaText::of).transpose()?
+                    }
+                    PlannedTrainMember::Ring { .. } => None,
                 },
             },
         })
@@ -195,22 +204,33 @@ impl KindText {
                 shift: shift.formula()?,
                 rim: rim.formula()?,
             },
-            Self::Planetary { train, member } => PlannedGearKind::Planetary {
-                train: train.train()?,
-                member: match member {
-                    MemberText::Sun => PlannedTrainMember::Sun,
-                    MemberText::Planet => PlannedTrainMember::Planet,
-                    MemberText::Ring { rim } => PlannedTrainMember::Ring {
+            Self::Planetary {
+                train,
+                member,
+                bore,
+            } => {
+                let bore = bore.map(|own| own.formula()).transpose()?;
+                let member = match (member, bore) {
+                    (MemberText::Sun, bore) => PlannedTrainMember::Sun { bore },
+                    (MemberText::Planet, bore) => PlannedTrainMember::Planet { bore },
+                    (MemberText::Ring { rim }, None) => PlannedTrainMember::Ring {
                         rim: rim.formula()?,
                     },
-                },
-            },
+                    (MemberText::Ring { .. }, Some(_)) => {
+                        return Err(ModelReadError::Text("a ring gear has no bore".into()));
+                    }
+                };
+                PlannedGearKind::Planetary {
+                    train: train.train()?,
+                    member,
+                }
+            }
         })
     }
 }
 
 impl TrainText {
-    fn of(own: &PlannedTrain) -> Written<Self> {
+    pub(super) fn of(own: &PlannedTrain) -> Written<Self> {
         let PlannedTrain {
             sun_teeth,
             planet_teeth,
@@ -229,7 +249,7 @@ impl TrainText {
         })
     }
 
-    fn train(self) -> Read<PlannedTrain> {
+    pub(super) fn train(self) -> Read<PlannedTrain> {
         Ok(PlannedTrain {
             sun_teeth: self.sun_teeth.formula()?,
             planet_teeth: self.planet_teeth.formula()?,

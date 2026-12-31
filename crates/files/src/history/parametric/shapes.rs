@@ -1,15 +1,21 @@
 //! Editable solid features. Only the numeric history handed to extrusion writers is fixed.
-#[path = "surfaces.rs"]
-pub(crate) mod surfaces;
-#[path = "wave2e.rs"]
-pub(crate) mod wave2e;
+pub mod freeform_topo;
+pub mod joinery;
+pub mod sampling;
+pub mod seams;
+pub mod solid_op;
+pub mod surface_detail;
+pub mod terms;
 
 #[path = "advanced.rs"]
 pub(crate) mod advanced;
-use super::rebuild::{Growing, Step, first_pad};
+use super::formula::text_inputs::drawing::DrawFault;
+use super::rebuild::{self, Growing, Step, first_pad};
+use super::sketch::SolvedPlan;
 use super::{
-    FirstWork, Formula, Key, ModelError, ModelParts, Operand, Parameters, PlannedBody,
-    PlannedPlane, PlannedSketch, RebuildError, Sized, SketchState, Work, formula_error,
+    ContentError, FirstWork, Formula, Key, ModelError, ModelParts, Operand, Parameters,
+    PlannedBody, PlannedDrawing, PlannedPlane, PlannedSketch, RebuildError, Sized, SketchState,
+    Work, formula_error,
 };
 use super::{Origin, PlannedRule, PlannedTransform};
 use crate::history::{FixedReason, History, graph::FeatureKind};

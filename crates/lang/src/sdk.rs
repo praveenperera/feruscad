@@ -527,7 +527,7 @@ macro_rules! part_call {
 pub(crate) fn sketch_registry() -> Registry {
     let mut all = registry();
     sketch::register(&mut all);
-    crate::parametric::wave2e::register(&mut all);
+    crate::parametric::recipes::register(&mut all);
     all.alias("fillet", "round");
     all.alias("stretched", "stretch");
     all.alias("extrude_beveled", "beveled_extrude");

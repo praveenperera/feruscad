@@ -9,7 +9,7 @@ use feruscad_units::{Angle, Length};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, SourceShape, Transform};
-use crate::parametric::{AdvancedShape, Dim, ScopeTag, ShapeRecipe, SolidRecipe};
+use crate::parametric::{AdvancedShape, Dim, RecordedSolid, ScopeTag, ShapeRecipe, solid_recipe};
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -197,10 +197,7 @@ impl Drawing {
                     .with(self)
                     .with(&(plane, into.value()))
                     .finish(s)
-                    .wave(
-                        crate::parametric::Wave::ExtrudeTo(plane.0, self.1.clone(), into),
-                        &[solid],
-                    )
+                    .of_op(solid_recipe::extrude_to(&self.1, plane, &into), &[solid])
             })
             .map_err(|e| Fault::of_sweep("extrude up to a solid", e, None))
     }
@@ -275,7 +272,7 @@ impl Solid {
                 vec![History::prism(prism)],
                 Transform::Punch.on(self, []).with(drawing).with(&arguments),
             )
-            .with_recipe(SolidRecipe::Punch {
+            .with_recipe(RecordedSolid::Punch {
                 base: self.recipe().clone(),
                 drawing: drawing.1.clone(),
                 plane: plane.0,

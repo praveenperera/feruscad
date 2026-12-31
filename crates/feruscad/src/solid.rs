@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::parametric::{Dim, DimPoint3, FinishRecipe, ScopeTag, ShapeRecipe, SolidRecipe};
+use crate::parametric::{Dim, DimPoint3, FinishRecipe, RecordedSolid, ScopeTag, ShapeRecipe};
 use feruscad_files::parametric::Boolean;
 use feruscad_files::{History, Primitive, PrimitiveKind, Similarity};
 use feruscad_kernel::{
@@ -132,7 +132,7 @@ impl Solid {
                     finish: finish.value(),
                 },
             )
-            .with_recipe(SolidRecipe::Finish {
+            .with_recipe(RecordedSolid::Finish {
                 base: self.recipe().clone(),
                 edges: edges.clone(),
                 finish,
@@ -187,7 +187,7 @@ impl Solid {
         };
         let made = kernel::block(stock.size.into(), BoxPosition::Center(stock.center.into()));
         let output = Arc::new(made.step("box")?);
-        Ok(Self::block_result(output, stock).with_recipe(SolidRecipe::Block { size, center }))
+        Ok(Self::block_result(output, stock).with_recipe(RecordedSolid::Block { size, center }))
     }
 
     /// An upright cylinder that stands on a point. Its facets stay within 0.01 mm of the true one
@@ -216,7 +216,7 @@ impl Solid {
         let made = kernel::cylinder(radius.value().in_mm(), height.value().in_mm(), options);
         Ok(
             Self::primitive(made, Source::Cylinder, kind, Placement::shift(options.at))?
-                .with_recipe(SolidRecipe::Cylinder {
+                .with_recipe(RecordedSolid::Cylinder {
                     radius,
                     height,
                     at,
@@ -258,14 +258,14 @@ impl Solid {
         let foot = kernel::Plane::facing(at, axis).step("cylinder")?;
         let solid = Self::primitive(made, Source::Cylinder, kind, Ok(Placement::onto(foot)))?;
         let recipe = if endpoints == ScopeTag::Literal {
-            SolidRecipe::Cylinder {
+            RecordedSolid::Cylinder {
                 radius,
                 height: Length::mm(height).into(),
                 at: from,
                 axis,
             }
         } else {
-            SolidRecipe::CylinderBetween { radius, from, to }
+            RecordedSolid::CylinderBetween { radius, from, to }
         };
         Ok(solid.with_recipe(recipe))
     }
@@ -379,7 +379,7 @@ impl Solid {
                 other.history().clone(),
                 Transform::Join.on(self, [other]),
             )
-            .with_recipe(SolidRecipe::boolean(
+            .with_recipe(RecordedSolid::boolean(
                 self,
                 Boolean::Join,
                 std::slice::from_ref(other),
@@ -395,7 +395,7 @@ impl Solid {
                 vec![other.history().clone()],
                 Transform::Cut.on(self, [other]),
             )
-            .with_recipe(SolidRecipe::boolean(
+            .with_recipe(RecordedSolid::boolean(
                 self,
                 Boolean::Cut,
                 std::slice::from_ref(other),
@@ -412,7 +412,7 @@ impl Solid {
         Ok(if let [only] = solids {
             joined.with_recipe(only.recipe().clone())
         } else {
-            joined.with_recipe(SolidRecipe::boolean(
+            joined.with_recipe(RecordedSolid::boolean(
                 &solids[0],
                 Boolean::Join,
                 &solids[1..],
@@ -427,13 +427,13 @@ impl Solid {
         let made = self.0.cut_all(&inner(tools)).step("cut")?;
         Ok(self
             .less(made, histories(tools), Transform::Cut.on(self, tools))
-            .with_recipe(SolidRecipe::boolean(self, Boolean::Cut, tools)))
+            .with_recipe(RecordedSolid::boolean(self, Boolean::Cut, tools)))
     }
 
     /// Everything that is in both
     pub fn common(&self, other: &Self) -> Result<Self> {
         let made = self.0.intersect(&other.0).step("common part")?;
-        Ok(self.shared(made, other).with_recipe(SolidRecipe::boolean(
+        Ok(self.shared(made, other).with_recipe(RecordedSolid::boolean(
             self,
             Boolean::Common,
             std::slice::from_ref(other),
@@ -449,7 +449,7 @@ impl Solid {
         let made = self.0.moved(by).step("move")?;
         let moved = self.after(by, made);
         Ok(match Placement::new(by) {
-            Ok(by) => moved.with_recipe(SolidRecipe::Placed {
+            Ok(by) => moved.with_recipe(RecordedSolid::Placed {
                 base: self.recipe().clone(),
                 by,
             }),
@@ -476,7 +476,7 @@ impl Solid {
         angle.tag().unmixed().step("turn")?;
         let by = Move::turn(angle.value(), around).0;
         let made = self.0.moved(by).step("turn")?;
-        Ok(self.after(by, made).with_recipe(SolidRecipe::Turn {
+        Ok(self.after(by, made).with_recipe(RecordedSolid::Turn {
             base: self.recipe().clone(),
             angle,
             around: around.into(),
@@ -495,7 +495,7 @@ impl Solid {
         } else {
             self.after(by, made)
         };
-        Ok(result.with_recipe(SolidRecipe::Shift {
+        Ok(result.with_recipe(RecordedSolid::Shift {
             base: self.recipe().clone(),
             by: along,
         }))

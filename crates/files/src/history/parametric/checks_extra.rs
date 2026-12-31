@@ -320,10 +320,19 @@ impl Check {
     /// Looks at what names and a list of sizes cannot tell, such as whether teeth are counted in whole
     /// numbers
     pub(super) fn check_values(&self, by: &Key, model: &ModelParts) -> Result<(), ModelError> {
+        if let Self::Motion(own) = self
+            && let MotionCheck::GearGap { mesh, .. } = own.as_ref()
+        {
+            return mesh.check(by.as_str(), &model.parameters);
+        }
         match self.assembly() {
             Some(AssemblyCheck::Mesh { mesh, .. } | AssemblyCheck::MeshClearance { mesh, .. }) => {
                 mesh.check(by, &model.parameters)
             }
+            Some(AssemblyCheck::Nozzle {
+                test: NozzleTest::Drawing(drawing),
+                ..
+            }) => drawing.check(by, model),
             Some(AssemblyCheck::Held {
                 between,
                 fit: HeldFit::Seat,

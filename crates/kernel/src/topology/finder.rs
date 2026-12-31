@@ -63,12 +63,12 @@ pub trait Rule: Sized {
 ///
 /// It holds no solid. [`Topology::find_faces`] and its relatives apply it, and refuse numbers that
 /// make no sense, wherever they stand in it
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Finder<R> {
     conditions: Vec<Condition<R>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Condition<R> {
     Is(R),
     Any(Vec<Finder<R>>),

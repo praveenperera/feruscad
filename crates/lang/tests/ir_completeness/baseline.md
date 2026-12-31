@@ -2,8 +2,8 @@
 
 | Scope | Total | Complete | Partial | Fixed only | Failed |
 |---|---:|---:|---:|---:|---:|
-| Whole models | 94 | 88 | 4 | 0 | 2 |
-| Part selections | 191 | 67 | 120 | 2 | 2 |
+| Whole models | 94 | 92 | 2 | 0 | 0 |
+| Part selections | 191 | 73 | 116 | 2 | 0 |
 
 14 of 16 files under `examples/` are byte-identical to files under `models/`. The 94 paths and 191 selections cover 80 distinct file contents and 169 distinct content and part pairs.
 
@@ -11,11 +11,11 @@ Each case counts once per missing intent kind. Categories overlap.
 
 | Missing intent | Models | Selections |
 |---|---:|---:|
-| features | 4 | 2 |
-| sketches | 4 | 2 |
-| equations | 4 | 2 |
+| features | 2 | 0 |
+| sketches | 2 | 0 |
+| equations | 2 | 0 |
 | choices | 2 | 0 |
-| requirements | 6 | 122 |
+| requirements | 2 | 116 |
 
 Omission numbers refer to the list for each file below. Repeated numbers retain multiplicity.
 
@@ -40,11 +40,11 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | examples/funnel.fcad | funnel | CompleteEditableIr |  |
 | examples/handle.fcad | (whole) | CompleteEditableIr |  |
 | examples/handle.fcad | grip | CompleteEditableIr |  |
-| examples/knob.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4 |
-| examples/knob.fcad | knob | CaptureFailed (Empty) | 1, 2, 3, 4 |
-| examples/label.fcad | (whole) | PartialEditableIr | 1 |
-| examples/label.fcad | label-engraved | PartialEditableIr | 1 |
-| examples/label.fcad | label-raised | PartialEditableIr | 1 |
+| examples/knob.fcad | (whole) | CompleteEditableIr |  |
+| examples/knob.fcad | knob | CompleteEditableIr |  |
+| examples/label.fcad | (whole) | CompleteEditableIr |  |
+| examples/label.fcad | label-engraved | CompleteEditableIr |  |
+| examples/label.fcad | label-raised | CompleteEditableIr |  |
 | examples/measure.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4, 5 |
 | examples/measure.fcad | part | GenuineFixedOnly |  |
 | examples/nameplate.fcad | (whole) | CompleteEditableIr |  |
@@ -129,11 +129,11 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/funnel.fcad | funnel | CompleteEditableIr |  |
 | models/handle.fcad | (whole) | CompleteEditableIr |  |
 | models/handle.fcad | grip | CompleteEditableIr |  |
-| models/knob.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4 |
-| models/knob.fcad | knob | CaptureFailed (Empty) | 1, 2, 3, 4 |
-| models/label.fcad | (whole) | PartialEditableIr | 1 |
-| models/label.fcad | label-engraved | PartialEditableIr | 1 |
-| models/label.fcad | label-raised | PartialEditableIr | 1 |
+| models/knob.fcad | (whole) | CompleteEditableIr |  |
+| models/knob.fcad | knob | CompleteEditableIr |  |
+| models/label.fcad | (whole) | CompleteEditableIr |  |
+| models/label.fcad | label-engraved | CompleteEditableIr |  |
+| models/label.fcad | label-raised | CompleteEditableIr |  |
 | models/ladder/ball-mount.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/ball-mount.fcad | ball | PartialEditableIr | 1, 2, 3 |
 | models/ladder/ball-mount.fcad | base | PartialEditableIr | 1, 2, 3 |
@@ -328,21 +328,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 5  L64  requirements  unsupported  "clearance(base, slider, gap: min(play, rail_from - slider_side))"
 ```
 
-### `examples/knob.fcad`
-
-```text
-1  L4  equations  unsupported  "name"
-2  L31  requirements  unsupported  "STANDARD_NOZZLE.check_drawing(letters)?"
-3  L37  sketches  unsupported  "grip.solid.raised(letters, on: blank.skin_at(at: front_at(name_at), up: Z)?, height: raised)"
-4  L38  features  unsupported  "part(\"knob\", knob)"
-```
-
-### `examples/label.fcad`
-
-```text
-1  L28  requirements  unsupported  "STANDARD_NOZZLE.check_drawing(letters)?"
-```
-
 ### `examples/measure.fcad`
 
 ```text
@@ -465,21 +450,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 3  L62  requirements  unsupported  "clearance(disc, rod, gap: around_pins)"
 4  L63  requirements  unsupported  "clearance(rod, slider, gap: around_pins)"
 5  L64  requirements  unsupported  "clearance(base, slider, gap: min(play, rail_from - slider_side))"
-```
-
-### `models/knob.fcad`
-
-```text
-1  L4  equations  unsupported  "name"
-2  L31  requirements  unsupported  "STANDARD_NOZZLE.check_drawing(letters)?"
-3  L37  sketches  unsupported  "grip.solid.raised(letters, on: blank.skin_at(at: front_at(name_at), up: Z)?, height: raised)"
-4  L38  features  unsupported  "part(\"knob\", knob)"
-```
-
-### `models/label.fcad`
-
-```text
-1  L28  requirements  unsupported  "STANDARD_NOZZLE.check_drawing(letters)?"
 ```
 
 ### `models/ladder/ball-mount.fcad`

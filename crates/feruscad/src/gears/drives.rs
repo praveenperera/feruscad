@@ -13,6 +13,7 @@ use crate::assembly::Assembly;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::motion::Motion;
 use crate::operation::{Source, Transform};
+use crate::parametric::solid_recipe;
 use crate::part::Part;
 use crate::place::{Axis, Direction, Move};
 use crate::solid::Solid;
@@ -400,8 +401,12 @@ impl WormOptions {
         if self.undercut == Undercut::Refused {
             check_undercut(step, &made.wheel)?;
         }
+        let mut drive = GearDrive::of(made.drive.clone(), step)?;
+        let [wheel, worm] = solid_recipe::worm_drive(self);
+        drive.first = drive.first.of_op(wheel, &[]);
+        drive.second = drive.second.of_op(worm, &[]);
         Ok(WormGears {
-            drive: GearDrive::of(made.drive.clone(), step)?,
+            drive,
             reduction: made.reduction(),
             lead_angle: Angle::degrees(made.lead_angle),
             made,

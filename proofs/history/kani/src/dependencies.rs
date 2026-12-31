@@ -297,7 +297,7 @@ mod assembly {
         Outside,
     }
     impl Check {
-        fn formulas(&self) -> Vec<&Formula> {
+        fn parameters(&self) -> BTreeSet {
             let limit = match self {
                 Self::Motion(m) => &m.limit,
                 Self::AssemblyOrder { steps, .. } => &steps[0].distance,
@@ -309,7 +309,7 @@ mod assembly {
                 | Self::Formula { limit } => limit,
                 Self::Outside => unreachable!(),
             };
-            vec![limit]
+            limit.parameters()
         }
     }
     struct Requirement {

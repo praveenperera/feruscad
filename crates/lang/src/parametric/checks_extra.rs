@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Check, Drive, Formula, GripRunOut, HeldFit, IntentKind, Key, Limit,
-    Measurement, MeshMeasure, MotionCheck, MotionStock, MotionTest, NozzleTest, Parameters,
-    PlannedBody, PlannedDirection, PlannedFeature, PlannedGrip, PlannedGripPattern, PlannedInstall,
-    PlannedMesh, PlannedNozzle, PlannedPart, PlannedPrintedFace, PlannedScrew, PlannedTransform,
-    PlayLimit, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool, SolidCompare,
-    SolidMeasure, SolidTerm, StepOrigin, Travel, Work,
+    AssemblyCheck, BoxAxis, Check, Drive, Formula, GAP_WITHIN, GripRunOut, HeldFit, IntentKind,
+    Key, Limit, Measurement, MeshMeasure, MotionCheck, MotionStock, MotionTest, NozzleTest,
+    Parameters, PlannedBody, PlannedDirection, PlannedFeature, PlannedGrip, PlannedGripPattern,
+    PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPart, PlannedPrintedFace, PlannedScrew,
+    PlannedTransform, PlayLimit, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread,
+    ScrewTool, SolidCompare, SolidMeasure, SolidTerm, StepOrigin, Travel, Work,
 };
 
 use super::choices::Clearance;
@@ -21,9 +21,6 @@ use super::{
     Statement, Value, bare, key,
 };
 use crate::syntax::For;
-
-/// Without a wish of its own, a fit may be off by this many mm, and parts that touch must not pass
-const GAP_WITHIN: f64 = 0.02;
 
 /// How far a clearance has to be from the size where it would pass for contact, in mm. The SDK rounds
 /// to the nearest 1e-6 mm
@@ -341,9 +338,7 @@ impl Node {
 
     fn nozzle_test(&self) -> Option<Check> {
         let test = match self.call() {
-            "check_drawing" if !self.extra(2) => {
-                NozzleTest::Drawing(self.arg(1)?.profile_sketch()?)
-            }
+            "check_drawing" if !self.extra(2) => NozzleTest::Drawing(self.arg(1)?.outline()?),
             "check_relief" if !self.extra(3) => NozzleTest::Relief {
                 depth: self.arg(1)?.length()?,
                 face: match self.arg(2)?.call() {

@@ -9,7 +9,7 @@ use crate::digest::{Digested, Digester};
 use crate::face::{Edges, Faces};
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::operation::Transform;
-use crate::parametric::{Dim, Edit, FinishRecipe};
+use crate::parametric::{Dim, FinishRecipe, solid_recipe};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -88,7 +88,7 @@ impl Solid {
     /// Two rounds that meet beside a sharp edge cross in a line, and at a corner of three a smooth
     /// patch joins them. An edge that goes on smoothly around a bend is one edge and has one radius
     pub fn fillet_each(&self, rounds: &[(Edges, Length)]) -> Result<Self> {
-        let recipe = Edit::FilletEach(rounds.iter().map(|(e, r)| (e.1.clone(), *r)).collect());
+        let recipe = solid_recipe::fillet_each(rounds.iter().map(|(e, r)| (&e.1, *r)));
         let rounds: Vec<kernel::EdgeRound> = rounds
             .iter()
             .map(|(edges, radius)| kernel::EdgeRound {
@@ -102,7 +102,7 @@ impl Solid {
             for round in &rounds {
                 op = op.edges(self, &round.edges).with(&Length::mm(round.radius));
             }
-            op.finish(s).wave_edit(self, recipe)
+            op.finish(s).of_edit(self, recipe)
         })
         .map_err(|e| Fault::of_edge("fillet each", &e))
     }
@@ -128,7 +128,7 @@ impl Solid {
                 .edges(self, &edges.0)
                 .with(stops)
                 .finish(s)
-                .wave_edit(self, Edit::Varying(edges.1.clone(), stops.to_vec()))
+                .of_edit(self, solid_recipe::varying_fillet(&edges.1, stops))
         })
         .map_err(|e| match e {
             EdgeError::Mismatch => Fault::new(
@@ -206,9 +206,9 @@ impl Solid {
             .with(&size)
             .finish(made);
         Ok(match across {
-            Across::Far(far) => result.wave_edit(
+            Across::Far(far) => result.of_edit(
                 self,
-                Edit::Uneven(edges.1.clone(), faces.1.clone(), Length::mm(on), far),
+                solid_recipe::uneven_chamfer(&edges.1, &faces.1, Length::mm(on), far),
             ),
             Across::Angle(_) => result,
         })
@@ -243,7 +243,7 @@ impl Solid {
                 .on(self, [])
                 .faces(self, faces)
                 .finish(s)
-                .wave_edit(self, Edit::Remove(faces.1.clone()))
+                .of_edit(self, solid_recipe::remove_faces(&faces.1))
         })
         .map_err(|e| Fault::of_removal("remove faces", &e))
     }

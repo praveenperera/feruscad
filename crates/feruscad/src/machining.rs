@@ -17,7 +17,7 @@ use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::feature::Feature;
 use crate::operation::{Source, Transform};
 use crate::parametric::{
-    AdvancedOp, Dim, DimPoint3, Edit, FaceWork, ScopeTag, ShapeOpRecipe, SolidRecipe, Wave,
+    AdvancedOp, Dim, DimPoint3, FaceWork, RecordedSolid, ScopeTag, ShapeOpRecipe, solid_recipe,
 };
 use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
@@ -362,7 +362,7 @@ impl Solid {
         let record = DrillRecord::new(self, hole, tool, &made, id);
         Ok(self
             .drilled(Arc::new(made), Arc::new(record))
-            .with_recipe(SolidRecipe::Drill {
+            .with_recipe(RecordedSolid::Drill {
                 base: self.recipe().clone(),
                 drill,
             }))
@@ -414,7 +414,7 @@ impl Solid {
                     .faces(self, &face)
                     .with(&depth),
             )
-            .with_recipe(SolidRecipe::OnFace {
+            .with_recipe(RecordedSolid::OnFace {
                 base: self.recipe().clone(),
                 face: face.1,
                 plane,
@@ -458,7 +458,7 @@ impl Solid {
                     .faces(self, &face)
                     .with(&height),
             )
-            .with_recipe(SolidRecipe::OnFace {
+            .with_recipe(RecordedSolid::OnFace {
                 base: self.recipe().clone(),
                 face: face.1,
                 plane,
@@ -501,7 +501,7 @@ impl Solid {
         let grid = ReliefGrid::new(heights, width, depth, base);
         Ok(Source::Relief
             .make(grid.build()?)
-            .wave(Wave::Relief(grid), &[]))
+            .of_op(solid_recipe::relief(&grid), &[]))
     }
 
     /// Cut a [relief](Self::relief) positioned on a datum plane.
@@ -527,7 +527,7 @@ impl Solid {
                 vec![taken.history().clone()],
                 Transform::ReliefCut.on(self, [&taken]),
             )
-            .wave_edit(self, Edit::ReliefCut(on, grid)))
+            .of_edit(self, solid_recipe::relief_cut(on, &grid)))
     }
 }
 

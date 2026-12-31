@@ -293,7 +293,7 @@ fn a_gear_reports_every_option_it_fixes() {
                 planet_shift: Formula::number(0.1),
                 gives_way: feruscad_kernel::GivesWay::RingTips,
             },
-            member: PlannedTrainMember::Planet,
+            member: PlannedTrainMember::Planet { bore: None },
         },
     ];
     for kind in kinds {
