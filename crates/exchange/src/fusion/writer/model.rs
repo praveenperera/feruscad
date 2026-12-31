@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use feruscad_files::parametric::{
-    Depth, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Origin, ParametricModel,
-    PlannedBody, PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedRule, RebuiltBody, Work,
+    Check, Depth, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Limit, Origin,
+    ParametricModel, PlannedBody, PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedRule,
+    RebuiltBody, Work,
 };
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
@@ -163,6 +164,7 @@ struct Translation<'a> {
     places: Vec<(Expr, SizeId)>,
     /// What the source guarantees about sizes that the recipe does not have yet
     promised: Vec<contract::Fact>,
+    declared: place::Declarations,
 }
 
 /// A drawn sketch with its points by their names
@@ -295,7 +297,7 @@ impl<'a> Translation<'a> {
         if self.model.parameters().is_zero(formula) {
             return Ok(Shift::default());
         }
-        Shift::of(self.expr(formula)?)
+        Ok(Shift::of(self.expr(formula)?)?.with_declarations(&self.declared))
     }
 
     /// The place in the file of coordinates that a sketch states
@@ -308,8 +310,8 @@ impl<'a> Translation<'a> {
         match far.view() {
             FormulaExpr::PositiveLength(own) => {
                 let own = self.lower_expr(own)?;
-                self.recipe.declare(own.clone(), Range::ABOVE_ZERO)?;
-                Shift::of(own)
+                self.declare(&own, Range::ABOVE_ZERO)?;
+                Ok(Shift::of(own)?.with_declarations(&self.declared))
             }
             _ => self.shift(far),
         }
@@ -728,6 +730,7 @@ impl<'a> Translation<'a> {
             threads: BTreeSet::new(),
             places: Vec::new(),
             promised,
+            declared: place::Declarations::default(),
         })
     }
 }
@@ -818,10 +821,15 @@ impl Translation<'_> {
                 let expr = self
                     .expr(hole.as_ref().unwrap_or(formula))
                     .wrap_err_with(|| k.to_string())?;
-                let own = Expr::Size(self.recipe.add_parameter(k.as_str(), expr)?);
+                let id = self.recipe.add_parameter(k.as_str(), expr)?;
+                let own = Expr::Size(id);
+                self.parameter_limits(k, id);
                 if let Some(bounds) = self.model.parameters().integer_bounds(k) {
                     let bounds = bounds.clone();
-                    self.recipe.declare(own.clone(), Range::from(&bounds))?;
+                    if self.recipe.declare(own.clone(), Range::from(&bounds))? {
+                        self.declared
+                            .restrict(id, f64::from(*bounds.start())..=f64::from(*bounds.end()));
+                    }
                     self.assumed_count(k, &bounds);
                 }
                 self.keep_promises()?;
@@ -830,7 +838,7 @@ impl Translation<'_> {
             FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),
             FormulaExpr::PositiveLength(of) => {
                 let own = self.lower_expr(of)?;
-                self.recipe.declare(own.clone(), Range::ABOVE_ZERO)?;
+                self.declare(&own, Range::ABOVE_ZERO)?;
                 self.assumed_positive(&own);
                 own
             }
@@ -861,6 +869,45 @@ impl Translation<'_> {
         })
     }
 
+    fn declare(&mut self, of: &Expr, bounds: Range) -> Result<bool> {
+        let accepted = self.recipe.declare(of.clone(), bounds)?;
+        if accepted
+            && let Expr::Size(id) = of
+            && bounds.is_never_below_zero()
+        {
+            self.declared.restrict(*id, 0.0..=f64::INFINITY);
+        }
+        Ok(accepted)
+    }
+
+    /// Exact comparisons against constants, excluding limits with measurement slack.
+    fn parameter_limits(&self, key: &Key, id: SizeId) {
+        for (requirement, _) in self.model.requirements() {
+            let Check::Formula { left, limit, right } = &requirement.check else {
+                continue;
+            };
+            let (end, reversed) = match (left.view(), right.view()) {
+                (FormulaExpr::Parameter(k), _) if k == key && right.is_fixed() => (right, false),
+                (_, FormulaExpr::Parameter(k)) if k == key && left.is_fixed() => (left, true),
+                _ => continue,
+            };
+            let lower = match limit {
+                Limit::Greater | Limit::GreaterOrEqual => !reversed,
+                Limit::Less | Limit::LessOrEqual => reversed,
+                Limit::Equal | Limit::NotEqual | Limit::AtLeast | Limit::AtMost => continue,
+            };
+            let Ok(value) = self.value(end) else { continue };
+            let bounds = if lower {
+                value..=f64::INFINITY
+            } else {
+                f64::NEG_INFINITY..=value
+            };
+            if bounds.contains(&self.recipe.named(id).value()) {
+                self.declared.restrict(id, bounds);
+            }
+        }
+    }
+
     /// Takes in what the source guarantees about sizes that the recipe now has
     fn keep_promises(&mut self) -> Result<()> {
         let recipe = &self.recipe;
@@ -875,7 +922,7 @@ impl Translation<'_> {
                 continue;
             };
             if self.recipe.kind_of(&of).is_ok() {
-                self.recipe.declare(of, bounds)?;
+                self.declare(&of, bounds)?;
             }
         }
         Ok(())
@@ -887,10 +934,7 @@ impl Translation<'_> {
             return Ok(());
         }
         let words = self.recipe.words(own);
-        ensure!(
-            self.recipe.declare(own.clone(), bounds)?,
-            "{words} is out of its bounds"
-        );
+        ensure!(self.declare(own, bounds)?, "{words} is out of its bounds");
         let note = super::evidence(
             item,
             "equation",
