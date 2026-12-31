@@ -1,9 +1,9 @@
 //! The widest ball inside of a solid
 
-use crate::bounds::Bounds;
+use crate::field::facets::{facet_gap2, near_first};
 use crate::ids::{Id, Triangle};
 use crate::solid::Solid;
-use crate::tree::{BoxTree, TreeKind, TreeNode};
+use crate::tree::{BoxTree, TreeNode};
 use crate::vector::V3;
 
 pub(crate) mod over;
@@ -155,67 +155,8 @@ impl NearSurface {
 
     /// Squared distance to the nearest triangle, or `limit` if none is nearer
     pub(crate) fn nearest2(&self, p: V3, limit: f64) -> f64 {
-        let probe = Bounds::point(p);
-        let mut best = limit;
-        let mut stack = vec![(0.0, 0u32)];
-        while let Some((gap, i)) = stack.pop() {
-            if gap >= best {
-                continue;
-            }
-            match self.nodes[i as usize].kind {
-                TreeKind::Leaf { first, count } => {
-                    for &t in &self.triangles[TreeKind::leaf(first, count)] {
-                        best = best.min(facet_gap2(p, t));
-                    }
-                }
-                TreeKind::Branch { right } => {
-                    let there = |k: u32| (self.nodes[k as usize].bounds.gap2(probe), k);
-                    let (a, b) = (there(i + 1), there(right));
-                    // the nearer half comes off the stack first, so the other one is often skipped
-                    let pair = if a.0 <= b.0 { [b, a] } else { [a, b] };
-                    stack.extend(pair.into_iter().filter(|x| x.0 < best));
-                }
-            }
-        }
-        best
+        near_first(&self.nodes, p, limit, &mut Vec::new(), |t, best| {
+            facet_gap2(p, self.triangles[t]).min(best)
+        })
     }
-}
-
-/// Squared distance from a point to a triangle, by the part of it that is nearest
-pub(crate) fn facet_gap2(p: V3, t: [V3; 3]) -> f64 {
-    let ab = t[1] - t[0];
-    let ac = t[2] - t[0];
-    let ap = p - t[0];
-    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return ap.dot(ap);
-    }
-    let bp = p - t[1];
-    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return bp.dot(bp);
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let e = ap - ab * (d1 / (d1 - d3));
-        return e.dot(e);
-    }
-    let cp = p - t[2];
-    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return cp.dot(cp);
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let e = ap - ac * (d2 / (d2 - d6));
-        return e.dot(e);
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
-        let e = bp - (ac - ab) * ((d4 - d3) / (d4 - d3 + d5 - d6));
-        return e.dot(e);
-    }
-    let n = ab.cross(ac);
-    let h = ap.dot(n);
-    h * h / n.dot(n)
 }

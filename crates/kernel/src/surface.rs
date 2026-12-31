@@ -276,7 +276,7 @@ impl Surface {
     }
 
     /// The same surface with the material on its other side, as a cut leaves it
-    pub(crate) fn flipped(self) -> Self {
+    pub fn flipped(self) -> Self {
         match self {
             Self::Flat { through, outward } => Self::Flat {
                 through,

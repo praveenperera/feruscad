@@ -6,7 +6,7 @@ use crate::field::grid::Grid;
 use crate::mesh::Mesh;
 use crate::solid::Solid;
 use crate::threads::fill_rows;
-use crate::tree::{BoxTree, TreeKind};
+use crate::tree::{BoxTree, TreeKind, TreeNode};
 use crate::vector::V3;
 use crate::winding::Surrounding;
 
@@ -74,6 +74,44 @@ pub(crate) fn facet_gap2(p: V3, [a, b, c]: [V3; 3]) -> f64 {
     h * h / n.dot(n)
 }
 
+/// Looks at the triangles near a place, those in the nearest boxes first, as long as their boxes
+/// are nearer than the best square of a distance so far
+///
+/// `look` takes a triangle and that best one, and returns the new one. The last of them comes
+/// back
+#[inline]
+pub(crate) fn near_first(
+    nodes: &[TreeNode],
+    p: V3,
+    limit: f64,
+    stack: &mut Vec<(f64, u32)>,
+    mut look: impl FnMut(usize, f64) -> f64,
+) -> f64 {
+    let mut best = limit;
+    stack.clear();
+    stack.push((0.0, 0));
+    while let Some((gap, i)) = stack.pop() {
+        if gap >= best {
+            continue;
+        }
+        match nodes[i as usize].kind {
+            TreeKind::Leaf { first, count } => {
+                for t in TreeKind::leaf(first, count) {
+                    best = look(t, best);
+                }
+            }
+            TreeKind::Branch { right } => {
+                let gap = |k: u32| (box_gap2(nodes[k as usize].bounds, p), k);
+                let (a, b) = (gap(i + 1), gap(right));
+                // the nearer half comes off the stack first, so the other one is often skipped
+                let (far, near) = if a.0 <= b.0 { (b, a) } else { (a, b) };
+                stack.extend([far, near].into_iter().filter(|half| half.0 < best));
+            }
+        }
+    }
+    best
+}
+
 impl Surrounding {
     /// Whether a triangle is less than `far` away from a place
     pub(crate) fn is_within(&self, p: V3, far: f64) -> bool {
@@ -87,42 +125,16 @@ impl Surrounding {
         })
     }
 
-    /// Looks at the triangles near a place, those in the nearest boxes first, as long as their boxes
-    /// are nearer than the best square of a distance so far
-    ///
-    /// `look` takes a triangle and that best one, and returns the new one. The last of them comes
-    /// back
+    /// The same as [`near_first`] for the triangles of the surface
     #[inline]
     pub(crate) fn near_first(
         &self,
         p: V3,
         limit: f64,
         stack: &mut Vec<(f64, u32)>,
-        mut look: impl FnMut(usize, f64) -> f64,
+        look: impl FnMut(usize, f64) -> f64,
     ) -> f64 {
-        let mut best = limit;
-        stack.clear();
-        stack.push((0.0, 0));
-        while let Some((gap, i)) = stack.pop() {
-            if gap >= best {
-                continue;
-            }
-            match self.nodes[i as usize].kind {
-                TreeKind::Leaf { first, count } => {
-                    for t in TreeKind::leaf(first, count) {
-                        best = look(t, best);
-                    }
-                }
-                TreeKind::Branch { right } => {
-                    let gap = |k: u32| (box_gap2(self.nodes[k as usize].bounds, p), k);
-                    let (a, b) = (gap(i + 1), gap(right));
-                    // the nearer half comes off the stack first, so the other one is often skipped
-                    let (far, near) = if a.0 <= b.0 { (b, a) } else { (a, b) };
-                    stack.extend([far, near].into_iter().filter(|half| half.0 < best));
-                }
-            }
-        }
-        best
+        near_first(&self.nodes, p, limit, stack, look)
     }
 
     /// Finds all triangles up to a squared distance of `limit`. Stops with `false` once there are

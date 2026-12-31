@@ -119,7 +119,7 @@ impl<'a> Finder<'a> {
         for (leaf, topology) in &self.leaves {
             for own in topology.faces() {
                 let surface = if leaf.is_tool {
-                    other_side(own.surface())
+                    own.surface().flipped()
                 } else {
                     own.surface()
                 };
@@ -162,60 +162,6 @@ fn is_same(a: Surface, b: Surface) -> bool {
     match (a, b) {
         (Surface::Free | Surface::Unknown { .. }, Surface::Free | Surface::Unknown { .. }) => true,
         _ => a.is_flush_with(b),
-    }
-}
-
-/// The surface that a tool leaves behind in the part
-fn other_side(surface: Surface) -> Surface {
-    match surface {
-        Surface::Flat { through, outward } => Surface::Flat {
-            through,
-            outward: outward.reversed(),
-        },
-        Surface::Cylinder {
-            axis,
-            radius,
-            hollow,
-        } => Surface::Cylinder {
-            axis,
-            radius,
-            hollow: !hollow,
-        },
-        Surface::Cone {
-            axis,
-            degrees,
-            hollow,
-        } => Surface::Cone {
-            axis,
-            degrees,
-            hollow: !hollow,
-        },
-        Surface::Sphere {
-            center,
-            radius,
-            hollow,
-        } => Surface::Sphere {
-            center,
-            radius,
-            hollow: !hollow,
-        },
-        Surface::Torus {
-            axis,
-            ring_radius,
-            tube_radius,
-            hollow,
-        } => Surface::Torus {
-            axis,
-            ring_radius,
-            tube_radius,
-            hollow: !hollow,
-        },
-        Surface::Turned { axis, curve, off } => Surface::Turned {
-            axis,
-            curve: curve.reversed(),
-            off: -off,
-        },
-        Surface::Free | Surface::Unknown { .. } => surface,
     }
 }
 

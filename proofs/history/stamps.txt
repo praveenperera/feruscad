@@ -28,15 +28,14 @@ history/graph.rs of_model 63352dffaff2ce90
 history/graph.rs to_json 9db575894dfd627d
 history/graph.rs feature c9dedf707007f202
 history/graph.rs nameless_faces be60b5cd8b1f7bcc
-history/graph/faces.rs module 93e7c860430fa0ae
+history/graph/faces.rs module 879165cc051012f4
 history/graph/faces.rs from ee658acd0446e994
 history/graph/faces.rs kind_of abaaf0b098c53025
 history/graph/faces.rs described c53d25268672be74
 history/graph/faces.rs new d022aa6bdf48f4e0
-history/graph/faces.rs names d25286722587b33c
+history/graph/faces.rs names 117320b354f2e066
 history/graph/faces.rs name_of 9c7e486544000a4a
 history/graph/faces.rs is_same 666dd8b890e602a6
-history/graph/faces.rs other_side 18a971c0b43eb6e7
 history/graph/faces.rs made 07d4e373d1b50e0f
 history/graph/overlap.rs module 740badbdec83a368
 history/graph/overlap.rs new 976925ba525df633

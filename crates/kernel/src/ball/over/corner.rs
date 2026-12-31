@@ -2,10 +2,10 @@
 
 use super::patch::Patch;
 use super::{Look, ROUNDING, Search};
-use crate::ball::facet_gap2;
 use crate::bounds::Bounds;
 use crate::budget::{Limit, step};
 use crate::bulge::across_line;
+use crate::field::facets::facet_gap2;
 use crate::ids::{Id, Triangle};
 use crate::vector::{ORIGIN, V3};
 

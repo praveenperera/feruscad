@@ -9,8 +9,9 @@ use std::f64::consts::PI;
 
 use super::search::Facets;
 use super::touch::square_to;
-use crate::ball::{NearSurface, facet_gap2};
+use crate::ball::NearSurface;
 use crate::bounds::Bounds;
+use crate::field::facets::facet_gap2;
 use crate::ids::{PointId, Table, Triangle};
 use crate::solid::Solid;
 use crate::tree::BoxTree;

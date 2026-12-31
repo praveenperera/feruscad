@@ -9,10 +9,12 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use crate::ball::{InnerBall, facet_gap2};
+use crate::ball::InnerBall;
 use crate::bounds::Bounds;
 use crate::budget::step;
 use crate::error::ShapeError;
+use crate::facet::part_above;
+use crate::field::facets::facet_gap2;
 use crate::ids::{Id, PointId, Side, Table, Triangle};
 use crate::solid::Solid;
 use crate::tree::BoxTree;
@@ -520,37 +522,15 @@ fn cut_away(patch: Vec<V2>, shade: &[V2], thin: f64, left: &mut Vec<Vec<V2>>) {
     for (i, &p) in shade.iter().enumerate() {
         let way = shade[(i + 1) % shade.len()] - p;
         let out = way.left() * (-1.0 / way.len());
-        let outside = beyond(&inside, |q| out.dot(q - p));
+        let outside = part_above(&inside, |q| out.dot(q - p));
         if is_wide(&outside, thin) {
             left.push(outside);
         }
-        inside = beyond(&inside, |q| -out.dot(q - p));
+        inside = part_above(&inside, |q| -out.dot(q - p));
         if inside.is_empty() {
             return;
         }
     }
-}
-
-/// The part of a convex outline where a distance is above zero
-fn beyond<T>(outline: &[T], distance: impl Fn(T) -> f64) -> Vec<T>
-where
-    T: Copy
-        + std::ops::Add<Output = T>
-        + std::ops::Sub<Output = T>
-        + std::ops::Mul<f64, Output = T>,
-{
-    let mut out = Vec::with_capacity(outline.len() + 1);
-    for (i, &p) in outline.iter().enumerate() {
-        let q = outline[(i + 1) % outline.len()];
-        let (x, y) = (distance(p), distance(q));
-        if x >= 0.0 {
-            out.push(p);
-        }
-        if (x > 0.0 && y < 0.0) || (x < 0.0 && y > 0.0) {
-            out.push(p + (q - p) * (x / (x - y)));
-        }
-    }
-    out
 }
 
 /// Whether a convex outline is wider than this in every direction, or almost
@@ -574,7 +554,7 @@ fn directions_away_from(ways: &[V3]) -> Vec<V3> {
             v3(0.0, 0.0, sign(4)),
         ];
         for way in ways {
-            cone = beyond(&cone, |p| -way.dot(p));
+            cone = part_above(&cone, |p| -way.dot(p));
         }
         let corners: Vec<V3> = cone.iter().map(|p| p.unit()).collect();
         if corners.len() < 3 {

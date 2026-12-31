@@ -140,6 +140,19 @@ impl Bounds {
         x * x + y * y + z * z
     }
 
+    /// The least product of any vector in one box with any in another
+    pub(crate) fn least_product(self, b: Self) -> f64 {
+        let least = |p: f64, q: f64, x: f64, y: f64| (p * x).min(p * y).min(q * x).min(q * y);
+        least(self.low.x, self.high.x, b.low.x, b.high.x)
+            + least(self.low.y, self.high.y, b.low.y, b.high.y)
+            + least(self.low.z, self.high.z, b.low.z, b.high.z)
+    }
+
+    /// The least product of any vector in the box with `v`
+    pub(crate) fn least_dot(self, v: V3) -> f64 {
+        self.least_product(Self::point(v))
+    }
+
     /// Whether a ray from `o` along `d` can come within `MEET` of the box, seen from above
     ///
     /// Also true for some boxes beside the start of the ray. This runs for every box of a tree, so

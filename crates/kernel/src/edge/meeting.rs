@@ -8,7 +8,7 @@
 use crate::edge::cut::{AROUND, EdgeCut};
 use crate::edge::error::Flaw;
 use crate::edge::miter::{End, Onward};
-use crate::edge::tool::{EdgePart, EdgeTool, TubeEnd};
+use crate::edge::tool::{EdgePart, EdgeTool};
 use crate::edge::work::Turn;
 use crate::ids::{Table, id};
 use crate::solid::Solid;
@@ -194,7 +194,7 @@ pub(super) fn corner_ends(
             .map(|other| way.depth_behind(other.rings.iter().flatten()))
             .fold(0.0, f64::max);
         ends.push(CornerEnd {
-            near: hidden_tube(&near.rings, surface)?,
+            near: EdgeTool::closed_tube(&near.rings, surface, EdgeTool::hidden_cap)?,
             wall: way.wall(near)?,
             other: way.walls.other,
             along: way.on.along,
@@ -503,22 +503,4 @@ impl Corners {
         }
         Ok(parts)
     }
-}
-
-/// A solid tube through rings of the same size. Neither its back nor its ends may show
-fn hidden_tube(rings: &[Vec<V3>], surface: Surface) -> Result<EdgePart, Flaw> {
-    let mut t = EdgeTool::default();
-    let round = t.name(surface);
-    let mut last = Vec::new();
-    for points in rings {
-        let ring = t.ring_after(points, &last, SPECK);
-        if last.is_empty() {
-            t.hidden_cap(&ring, TubeEnd::Start, round);
-        } else {
-            t.tube(&last, &ring, round);
-        }
-        last = ring;
-    }
-    t.hidden_cap(&last, TubeEnd::Finish, round);
-    t.finished()
 }
