@@ -3,16 +3,16 @@
   "sizes": {"width": "74mm", "thickness": "6mm", "tilt": "10deg", "incomplete": false},
   "part_counts": {"printed": 4, "reference": 6},
   "parts": [
-    {"name": "base", "role": "printed", "callout": 1, "offset_mm": [0, 0, -16], "print": {"axis": "X", "angle_deg": 0}},
-    {"name": "left-arm", "role": "printed", "callout": 2, "offset_mm": [-24.5, 0, 0], "print": {"axis": "Y", "angle_deg": 90}},
-    {"name": "right-arm", "role": "printed", "callout": 3, "offset_mm": [24.5, 0, 0], "print": {"axis": "Y", "angle_deg": -90}},
-    {"name": "clamp", "role": "printed", "callout": 4, "offset_mm": [0, 0, 0], "print": {"axis": "X", "angle_deg": -90}},
-    {"name": "bolt", "role": "reference", "callout": 5, "offset_mm": [-149, 0, 0]},
-    {"name": "left-flat-washer", "role": "reference", "callout": 6, "offset_mm": [-36.75, 0, 0]},
-    {"name": "left-friction-washer", "role": "reference", "callout": 7, "offset_mm": [-12.25, 0, 0]},
-    {"name": "right-friction-washer", "role": "reference", "callout": 8, "offset_mm": [12.25, 0, 0]},
-    {"name": "right-flat-washer", "role": "reference", "callout": 9, "offset_mm": [36.75, 0, 0]},
-    {"name": "m6-locknut", "role": "reference", "callout": 10, "offset_mm": [49, 0, 0]}
+    {"name": "base", "role": "printed", "callout": 1, "print": {"axis": "X", "angle_deg": 0}},
+    {"name": "left-arm", "role": "printed", "callout": 2, "print": {"axis": "Y", "angle_deg": 90}},
+    {"name": "right-arm", "role": "printed", "callout": 3, "print": {"axis": "Y", "angle_deg": -90}},
+    {"name": "clamp", "role": "printed", "callout": 4, "print": {"axis": "X", "angle_deg": -90}},
+    {"name": "bolt", "role": "reference", "callout": 5},
+    {"name": "left-flat-washer", "role": "reference", "callout": 6},
+    {"name": "left-friction-washer", "role": "reference", "callout": 7},
+    {"name": "right-friction-washer", "role": "reference", "callout": 8},
+    {"name": "right-flat-washer", "role": "reference", "callout": 9},
+    {"name": "m6-locknut", "role": "reference", "callout": 10}
   ],
   "report": {
     "procedure_coverage": {
@@ -44,20 +44,20 @@
     {
       "parts": ["left-flat-washer", "right-flat-washer"],
       "quantity": 2,
-      "supplied": {"kind": "flat_washer", "thickness_mm": 1.6},
-      "inferred": {"id_mm": 6.4, "od_mm": 12}
+      "supplied": {"kind": "flat_washer", "size": "M6", "id_mm": 6.4, "od_mm": 12, "thickness_mm": 1.6},
+      "inferred": {}
     },
     {
       "parts": ["left-friction-washer", "right-friction-washer"],
       "quantity": 2,
-      "supplied": {"kind": "friction_washer", "thickness_mm": 0.5},
-      "inferred": {"id_mm": 6.4, "od_mm": 16}
+      "supplied": {"kind": "friction_washer"},
+      "inferred": {"id_mm": 6.4, "od_mm": 16, "thickness_mm": 0.5}
     },
     {
       "parts": ["m6-locknut"],
       "quantity": 1,
-      "supplied": {"kind": "locknut", "thread": "M6", "across_flats_mm": 10, "height_mm": 6},
-      "inferred": {}
+      "supplied": {"kind": "locknut", "thread": "M6"},
+      "inferred": {"across_flats_mm": 10, "height_mm": 6}
     }
   ],
   "shopping_list": [0, 1, 2, 3],
@@ -70,60 +70,75 @@
       "part": "left-arm",
       "direction": "-Z",
       "distance_mm": 120,
-      "instruction": "Lower the 6 mm left arm into the left slot until its shoulders rest on the base."
+      "instruction": {"action": "insert", "rests_on": "base", "thickness_mm": 6}
     },
     {
       "part": "left-friction-washer",
       "direction": "-X",
       "distance_mm": 120,
-      "instruction": "Hold a 0.5 mm friction washer against the inside of the left arm. Align the holes."
+      "instruction": {"action": "insert", "seats_against": "left-arm", "hardware": 2, "quantity": 1}
     },
     {
       "part": "clamp",
       "direction": "-Z",
       "distance_mm": 120,
-      "instruction": "Lower the 74 mm clamp at 10° back from vertical with the shelf facing forward. Support it at the pivot."
+      "instruction": {"action": "insert", "seats_against": "left-friction-washer", "width_mm": 74, "tilt_deg": 10}
     },
     {
       "part": "right-friction-washer",
       "direction": "-X",
       "distance_mm": 120,
-      "instruction": "Hold the other 0.5 mm friction washer against the right side of the clamp."
+      "instruction": {"action": "insert", "seats_against": "clamp", "hardware": 2, "quantity": 1}
     },
     {
       "part": "right-arm",
       "direction": "-Z",
       "distance_mm": 120,
-      "instruction": "Lower the 6 mm right arm into the right slot. Keep both washers aligned."
+      "instruction": {"action": "insert", "rests_on": "base", "seats_against": "right-friction-washer", "thickness_mm": 6}
     },
     {
       "part": "left-flat-washer",
       "direction": "X",
       "distance_mm": 120,
-      "instruction": "Hold a 1.6 mm flat washer against the outside of the left arm."
+      "instruction": {"action": "insert", "seats_against": "left-arm", "hardware": 1, "quantity": 1}
     },
     {
       "part": "bolt",
       "direction": "X",
       "distance_mm": 110,
-      "instruction": "Slide the M6 × 100 mm socket head bolt through the left flat washer and the aligned hinge from the left."
+      "instruction": {"action": "insert", "seats_against": "left-flat-washer", "hardware": 0, "quantity": 1, "tools": [{"tool": 0, "use": "drive"}]}
     },
     {
       "part": "right-flat-washer",
       "direction": "-X",
       "distance_mm": 120,
-      "instruction": "Slide the second 1.6 mm flat washer over the exposed bolt against the right arm."
+      "instruction": {"action": "insert", "seats_against": "right-arm", "hardware": 1, "quantity": 1}
     },
     {
       "part": "m6-locknut",
       "direction": "-X",
       "distance_mm": 120,
-      "instruction": "Start the M6 locknut against the right flat washer. Confirm tool clearance, engagement and torque before tightening."
+      "instruction": {"action": "insert", "seats_against": "right-flat-washer", "hardware": 3, "quantity": 1, "tools": [{"tool": 0, "use": "hold"}, {"tool": 1, "use": "tighten"}]}
     }
   ],
   "provenance": {
-    "supplied": ["sizes", "parts.name", "parts.role", "parts.print", "report.procedure_coverage.base_parts", "steps.part", "steps.direction", "steps.distance_mm"],
-    "inferred": ["part_counts", "parts.callout", "parts.offset_mm", "stack", "hardware.parts", "hardware.quantity", "shopping_list", "steps.instruction"]
+    "supplied": [
+      "sizes", "parts.name", "parts.role", "parts.print",
+      "report.procedure_coverage.has_assembly_order", "report.procedure_coverage.ordered_parts",
+      "report.procedure_coverage.base_parts", "report.procedure_coverage.has_removal_order",
+      "report.procedure_coverage.motion_certificates_requested",
+      "steps.part", "steps.direction", "steps.distance_mm",
+      "steps.instruction.thickness_mm", "steps.instruction.width_mm", "steps.instruction.tilt_deg"
+    ],
+    "checked": [
+      "report.procedure_coverage.unlisted_parts", "report.procedure_coverage.short_stroke_steps",
+      "report.procedure_coverage.motion_certificates_verified", "report.answers"
+    ],
+    "inferred": [
+      "part_counts", "parts.callout", "stack", "hardware.parts", "hardware.quantity", "shopping_list",
+      "steps.instruction.action", "steps.instruction.rests_on", "steps.instruction.seats_against",
+      "steps.instruction.hardware", "steps.instruction.quantity", "steps.instruction.tools", "missing_information"
+    ]
   },
   "missing_information": [
     {"code": "torque", "parts": ["bolt", "m6-locknut"], "step": 9},

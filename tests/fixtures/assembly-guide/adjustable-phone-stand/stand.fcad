@@ -10,11 +10,11 @@ input tilt: Angle = 10deg in 0deg..=15deg
 input incomplete: Bool = false
 
 let friction = 0.5mm
-let flat = 1.6mm
+let flat = washer(.M6)
 let nut_height = 6mm
 let inner = width / 2 + friction
 let outer = inner + thickness
-let seat = outer + flat
+let seat = outer + flat.thickness()
 let pivot = 32mm
 
 fn build() -> Result<Design> {
@@ -44,8 +44,9 @@ fn build() -> Result<Design> {
 
     let lf = reference("left-friction-washer", ring(low: -inner, high: -width / 2, radius: 8mm)?)?
     let rf = reference("right-friction-washer", ring(low: width / 2, high: inner, radius: 8mm)?)?
-    let lw = reference("left-flat-washer", ring(low: -seat, high: -outer, radius: 6mm)?)?
-    let rw = reference("right-flat-washer", ring(low: outer, high: seat, radius: 6mm)?)?
+    let along_x = turn(90deg, around: Y)
+    let lw = reference("left-flat-washer", flat.solid()?, place: along_x.then((-seat, 0mm, pivot)))?
+    let rw = reference("right-flat-washer", flat.solid()?, place: along_x.then((outer, 0mm, pivot)))?
 
     // Stock lengths allow at least 2 mm past the nominal retainer envelope.
     let needed = 2 * seat + nut_height + 2mm
