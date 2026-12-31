@@ -2,8 +2,8 @@
 
 use super::formula::{Formula, Name, Operator, Term};
 use super::graph::{
-    Axis, Count, Cut, EdgeFinish, FinishKind, Outline, Owner, Part, Reach, Repeat, Row, Shape,
-    Size, Solved,
+    Axis, Count, Cut, EdgeFinish, FinishKind, Outline, Owner, Part, Reach, Relations, Repeat, Row,
+    Shape, Size, Solved,
 };
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{
@@ -13,7 +13,7 @@ use feruscad_files::parametric::{
     Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, ORIGIN, PlaneName, Solid, Surface};
-use feruscad_units::Dimension;
+use feruscad_units::{Dimension, Quantity};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Plan {
@@ -58,11 +58,7 @@ pub(super) fn lower(
     prefix: usize,
 ) -> Result<Plan> {
     let parameters = model.parameters();
-    let mut compiler = Compiler {
-        parameters,
-        intermediates: vec![],
-        referenced: BTreeSet::new(),
-    };
+    let mut compiler = Compiler::new(parameters, Scope::Part);
     // bound the short object and text fields of the archive before allocating rollback states
     ensure!(part.then.len() <= 100, "history exceeds archive limits");
     let before = |index| {
@@ -289,21 +285,7 @@ pub(super) fn lower(
     }
     target.parameters = compiler.equations()?;
     let solved = target.solve()?;
-    for name in &compiler.referenced {
-        let actual = solved
-            .value(&Name::Parameter(name.clone()))
-            .ok_or_eyre("missing equation")?;
-        ensure!(
-            (actual - parameters.value(name)?.value).abs() < 1e-8,
-            "wrong equation for {name}"
-        );
-    }
-    for (name, formula) in solved.equations() {
-        ensure!(
-            name.to_string().len() + formula.text().len() + 5 < 255,
-            "equation is too long"
-        );
-    }
+    compiler.check(solved.relations())?;
     ensure!(
         (solved.volume() - built.solid.volume()).abs()
             <= super::verify::volume_allowance(&built.solid)?,
@@ -378,13 +360,92 @@ fn pin<'a>(s: &'a PlannedSketch, key: &Key) -> Option<(&'a Shared, &'a Shared)> 
     })
 }
 
+/// Translates the values of mates, and every parameter that they read
+pub(super) fn mate_relations(
+    parameters: &Parameters,
+    mates: &[(Name, &Shared)],
+) -> Result<Relations> {
+    let mut compiler = Compiler::new(parameters, Scope::Assembly);
+    let mut sizes = Vec::with_capacity(mates.len());
+    for (name, formula) in mates {
+        sizes.push((name.clone(), compiler.size(formula)?));
+    }
+    let variables = compiler.equations()?.into_iter();
+    let mut named: Vec<_> = variables
+        .map(|(key, size)| (Name::Parameter(key), size))
+        .collect();
+    named.append(&mut sizes);
+    let borrowed: Vec<_> = named
+        .iter()
+        .map(|(name, size)| (name.clone(), size))
+        .collect();
+    let relations = Relations::solve(&borrowed)?;
+    compiler.check(&relations)?;
+    for (name, formula) in mates {
+        let value = relations.value(name).ok_or_eyre("missing mate value")?;
+        ensure!(
+            (value - parameters.value_of(formula)?.value).abs() < 1e-8,
+            "wrong equation for {name}"
+        );
+    }
+    Ok(relations)
+}
+
+/// The document that the equations stand in
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Part,
+    /// Only mates have angles
+    Assembly,
+}
+
 struct Compiler<'a> {
+    scope: Scope,
     parameters: &'a Parameters,
     intermediates: Vec<(Key, Size)>,
     referenced: BTreeSet<Key>,
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
+    fn new(parameters: &'a Parameters, scope: Scope) -> Self {
+        Self {
+            scope,
+            parameters,
+            intermediates: vec![],
+            referenced: BTreeSet::new(),
+        }
+    }
+
+    /// The native equations give every parameter the value of the model
+    fn check(&self, relations: &Relations) -> Result<()> {
+        for name in &self.referenced {
+            let actual = relations
+                .value(&Name::Parameter(name.clone()))
+                .ok_or_eyre("missing equation")?;
+            ensure!(
+                (actual - self.parameters.value(name)?.value).abs() < 1e-8,
+                "wrong equation for {name}"
+            );
+        }
+        for (name, formula) in relations.equations() {
+            ensure!(
+                name.to_string().len() + formula.text().len() + 5 < 255,
+                "equation is too long"
+            );
+        }
+        Ok(())
+    }
+
+    /// A number as the native equations write it, or `None` for a unit without a native form
+    fn literal(&self, q: Quantity) -> Option<Term> {
+        match q.dimension {
+            Dimension::LENGTH => Some(Term::Length(q.value)),
+            Dimension::NONE => Some(Term::Number(q.value)),
+            Dimension::ANGLE if self.scope == Scope::Assembly => Some(Term::Angle(q.value)),
+            _ => None,
+        }
+    }
+
     // start with the dimensions that survived lowering, including only the editable suffix on replay
     fn equations(&mut self) -> Result<Vec<(Key, Size)>> {
         let formulas = self.parameters.formulas();
@@ -404,18 +465,15 @@ impl Compiler<'_> {
                 continue;
             }
             let q = self.parameters.value(name)?;
-            ensure!(
-                q.dimension == Dimension::LENGTH || q.dimension == Dimension::NONE,
-                "unsupported units for {name}"
-            );
+            let literal = self
+                .literal(q)
+                .ok_or_else(|| eyre::eyre!("unsupported units for {name}"))?;
             let hole = crate::parametric::printer_hole(self.parameters, name);
             let f = hole.as_ref().unwrap_or(f);
             let rhs = if !f.is_fixed() {
                 self.expression(f.view())?
-            } else if q.dimension == Dimension::LENGTH {
-                Formula::mm(q.value)
             } else {
-                Term::Number(q.value).into()
+                literal.into()
             };
             equations.push((name.clone(), Size::Driven(rhs)));
         }
@@ -498,9 +556,7 @@ impl Compiler<'_> {
     // intermediate variables preserve grouping in the flat token stream
     fn term(&mut self, e: &Expr) -> Result<Term> {
         Ok(match e {
-            Expr::Value(q) if q.dimension == Dimension::LENGTH => Term::Length(q.value),
-            Expr::Value(q) if q.dimension == Dimension::NONE => Term::Number(q.value),
-            Expr::Value(_) => bail!("unsupported literal"),
+            Expr::Value(q) => self.literal(*q).ok_or_eyre("unsupported literal")?,
             Expr::Parameter(k) => {
                 self.referenced.insert(k.clone());
                 Term::parameter(k)

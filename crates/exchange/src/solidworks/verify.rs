@@ -25,7 +25,7 @@ fn word(data: &[u8]) -> Result<usize> {
     ) as usize)
 }
 
-fn section(input: &mut &[u8], kind: &str) -> Result<Vec<u8>> {
+pub(super) fn section(input: &mut &[u8], kind: &str) -> Result<Vec<u8>> {
     let len = word(input)?;
     let (frame, rest) = input[4..]
         .split_at_checked(len)

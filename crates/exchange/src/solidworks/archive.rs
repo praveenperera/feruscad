@@ -21,6 +21,8 @@ pub struct Object(u16);
 pub enum Value {
     /// A length
     Metres(f64),
+    /// An angle
+    Radians(f64),
     /// A whole number of things
     Count(u32),
 }
@@ -152,12 +154,13 @@ impl Archive {
     pub fn parameter(&mut self, name: &str, value: Value, id: u32) {
         self.open(match value {
             Value::Metres(_) => "moLengthParameter_c",
+            Value::Radians(_) => "moAngleParameter_c",
             Value::Count(_) => "moIntegerParameter_c",
         });
         self.named(name, 0x4000_0000, u32::MAX, 0);
         self.u16(0);
         match value {
-            Value::Metres(metres) => self.f64s([metres]),
+            Value::Metres(number) | Value::Radians(number) => self.f64s([number]),
             Value::Count(count) => self.u32(count),
         }
         self.zeros(3);

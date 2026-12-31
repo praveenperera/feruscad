@@ -166,7 +166,11 @@ fn configuration(
             .collect();
         a.words(&[VERSION.number, 10_000, 0]);
         if let Some(tree) = tree {
-            equation::manager(a, tree.solved)
+            equation::manager(a, tree.solved.relations(), &|a, size, metres| {
+                let id = tree.dimension(size);
+                let id = id.expect("`Relations::solve` checks every name");
+                feature::link(a, size, metres, id);
+            })
         } else {
             a.u16(0)
         }

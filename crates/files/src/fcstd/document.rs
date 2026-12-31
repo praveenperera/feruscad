@@ -6,6 +6,7 @@ use std::fmt::Write;
 use feruscad_kernel::{Color, Placement, V3};
 
 use super::brep;
+use super::joint::{Connector, FcstdJointType, JointClass};
 use super::object::{Coordinate, Depth, Ellipse, Id, Kind, Object, Objects, Ride, Seams};
 use crate::PartName;
 use crate::history::sketch::{Drawn, Element, Rule, Ruled, SketchAxis, Spot, Subject};
@@ -52,16 +53,35 @@ enum Value<'a> {
     Ride(Ride),
     Cells(&'a [(String, String)]),
     Variable(f64),
+    /// One of the families of joints
+    Family(FcstdJointType),
+    /// An element of a body, from its assembly down
+    Element(Id, &'a Connector),
+    Python(JointClass),
     Expressions(&'a [(String, String)]),
 }
 
 struct Property<'a> {
     name: &'a str,
     value: Value<'a>,
+    /// The group of a property that the type does not have by itself
+    added_to: Option<&'static str>,
 }
 
 fn with<'a>(name: &'a str, value: Value<'a>) -> Property<'a> {
-    Property { name, value }
+    Property {
+        name,
+        value,
+        added_to: None,
+    }
+}
+
+fn added<'a>(group: &'static str, name: &'a str, value: Value<'a>) -> Property<'a> {
+    Property {
+        name,
+        value,
+        added_to: Some(group),
+    }
 }
 
 impl Kind {
@@ -74,6 +94,10 @@ impl Kind {
             Self::Variables(_) => ("App::VarSet", "Parameters"),
             Self::Base(_) => ("PartDesign::Feature", "BaseFeature"),
             Self::Group { .. } => ("App::Part", "Part"),
+            Self::Assembly { .. } => ("Assembly::AssemblyObject", "Assembly"),
+            Self::JointGroup(_) => ("Assembly::JointGroup", "Joints"),
+            Self::Joint(_) => ("App::FeaturePython", "Joint"),
+            Self::Ground(_) => ("App::FeaturePython", "GroundedJoint"),
             Self::Body { .. } => ("PartDesign::Body", "Body"),
             Self::Origin(_) => ("App::Origin", "Origin"),
             Self::Datum(own) if own.is_plane() => ("App::Plane", own.role()),
@@ -110,7 +134,10 @@ impl Kind {
     /// The part of FreeCAD that adds properties of its own to this type
     fn extension(&self) -> Option<&'static str> {
         match self {
-            Self::Group { .. } | Self::Body { .. } => Some("App::OriginGroupExtension"),
+            Self::Group { .. } | Self::Assembly { .. } | Self::Body { .. } => {
+                Some("App::OriginGroupExtension")
+            }
+            Self::JointGroup(_) => Some("App::GroupExtension"),
             Self::Origin(_) => Some("App::GeoFeatureGroupExtension"),
             Self::Sketch { .. } | Self::Primitive(_) => Some("Part::AttachExtension"),
             Self::Pad { .. }
@@ -130,6 +157,8 @@ impl Kind {
             | Self::Loft(_)
             | Self::Mirror { .. }
             | Self::Variables(_)
+            | Self::Joint(_)
+            | Self::Ground(_)
             | Self::Fixed(_) => None,
         }
     }
@@ -141,9 +170,35 @@ impl Kind {
             Self::Sheet(_)
                 | Self::Variables(_)
                 | Self::Group { .. }
+                | Self::Assembly { .. }
+                | Self::JointGroup(_)
+                | Self::Joint(_)
+                | Self::Ground(_)
                 | Self::Origin(_)
                 | Self::Datum(_)
         )
+    }
+
+    /// Whether the type has a place of its own
+    fn has_place(&self) -> bool {
+        !matches!(
+            self,
+            Self::Origin(_)
+                | Self::Variables(_)
+                | Self::Sheet(_)
+                | Self::JointGroup(_)
+                | Self::Joint(_)
+                | Self::Ground(_)
+        )
+    }
+
+    /// The script behind the object and its look
+    fn script(&self) -> Option<JointClass> {
+        match self {
+            Self::Joint(_) => Some(JointClass::Joint),
+            Self::Ground(_) => Some(JointClass::Grounded),
+            _ => None,
+        }
     }
 
     fn properties<'a>(&'a self, file: Option<&'a str>) -> Vec<Property<'a>> {
@@ -155,7 +210,7 @@ impl Kind {
         let refine = || with("Refine", Value::Bool(true));
         let merged = |seams: Seams| with("Refine", Value::Bool(seams == Seams::Merged));
         match self {
-            Self::Group { origin, children } => vec![
+            Self::Group { origin, children } | Self::Assembly { origin, children } => vec![
                 with("Origin", Value::Link(Some(*origin))),
                 with("Group", Value::Links(children.clone())),
             ],
@@ -170,6 +225,37 @@ impl Kind {
                 // a sketch may have areas that no later feature joins
                 with("AllowCompound", Value::Bool(true)),
             ],
+            Self::JointGroup(joints) => vec![with("Group", Value::Links(joints.clone()))],
+            Self::Joint(own) => {
+                let [first, second] = &*own.connectors;
+                let (one, two) = ("Joint Connector 1", "Joint Connector 2");
+                let angle = own.relation.angle();
+                let mut all = vec![
+                    added("Joint", "Activated", Value::Bool(true)),
+                    added("Joint", "JointType", Value::Family(own.relation.family())),
+                    added("Joint", "Distance", Value::Length(own.relation.distance())),
+                ];
+                all.extend(angle.map(|own| added("Joint", "Angle", Value::Angle(own))));
+                // detached frames stay on the faces of the model, whatever number a face gets
+                all.extend([
+                    added(one, "Detach1", Value::Bool(true)),
+                    added(one, "Offset1", Value::Place(Placement::STILL)),
+                    added(one, "Placement1", Value::Place(first.place)),
+                    added(one, "Reference1", Value::Element(own.assembly, first)),
+                    added(two, "Detach2", Value::Bool(true)),
+                    added(two, "Offset2", Value::Place(Placement::STILL)),
+                    added(two, "Placement2", Value::Place(second.place)),
+                    added(two, "Reference2", Value::Element(own.assembly, second)),
+                ]);
+                all
+            }
+            Self::Ground(object) => {
+                vec![added(
+                    "Ground",
+                    "ObjectToGround",
+                    Value::Link(Some(*object)),
+                )]
+            }
             Self::Origin(all) => vec![with("OriginFeatures", Value::Links(all.to_vec()))],
             Self::Datum(datum) => vec![with("Role", Value::Text(datum.role()))],
             Self::Sketch {
@@ -316,7 +402,7 @@ impl Kind {
             ],
             Self::Variables(values) => values
                 .iter()
-                .map(|(name, value)| with(name, Value::Variable(*value)))
+                .map(|(name, value)| added("Design", name, Value::Variable(*value)))
                 .collect(),
             Self::Base(_) | Self::Fixed(_) => Vec::new(),
         }
@@ -384,6 +470,9 @@ impl Value<'_> {
             Self::Rules(..) => "Sketcher::PropertyConstraintList",
             Self::Cells(_) => "Spreadsheet::PropertySheet",
             Self::Variable(_) => "App::PropertyFloat",
+            Self::Family(_) => "App::PropertyEnumeration",
+            Self::Element(..) => "App::PropertyXLinkSubHidden",
+            Self::Python(_) => "App::PropertyPythonObject",
             Self::Expressions(_) | Self::Ride(_) => "App::PropertyExpressionEngine",
         }
     }
@@ -407,10 +496,10 @@ fn escaped(text: &str) -> String {
 }
 
 /// The names of all objects: what each one is, with a number from the second one on
-struct Names(Vec<String>);
+pub(super) struct Names(Vec<String>);
 
 impl Names {
-    fn of(objects: &Objects) -> Self {
+    pub(super) fn of(objects: &Objects) -> Self {
         let mut counts: HashMap<&str, usize> = HashMap::new();
         let names = objects.all().map(|(_, own)| {
             let (_, name) = own.kind.names();
@@ -424,7 +513,7 @@ impl Names {
         Self(names.collect())
     }
 
-    fn get(&self, id: Id) -> &str {
+    pub(super) fn get(&self, id: Id) -> &str {
         &self.0[id.row()]
     }
 }
@@ -443,11 +532,9 @@ impl Xml<'_> {
 
     fn property(&mut self, own: &Property) {
         let (name, kind) = (own.name, own.value.type_name());
-        let extra = if matches!(own.value, Value::Variable(_)) {
-            r#" group="Design" doc="" attr="0" ro="0" hide="0""#
-        } else {
-            ""
-        };
+        let extra = own.added_to.map_or(String::new(), |group| {
+            format!(r#" group="{group}" doc="" attr="0" ro="0" hide="0""#)
+        });
         let _ = writeln!(
             self.out,
             "<Property name=\"{name}\" type=\"{kind}\"{extra}>"
@@ -538,6 +625,29 @@ impl Xml<'_> {
                     own.start
                 )
             }
+            Value::Family(own) => {
+                let all = FcstdJointType::ALL;
+                let row = *own as usize;
+                let mut text = format!(
+                    "<Integer value=\"{row}\" CustomEnum=\"true\"/>\n\
+                     <CustomEnumList count=\"{}\">\n",
+                    all.len()
+                );
+                for family in all {
+                    let _ = writeln!(text, "<Enum value=\"{family}\"/>");
+                }
+                text + "</CustomEnumList>"
+            }
+            Value::Element(assembly, connector) => {
+                let name = self.names.get(*assembly);
+                let sub = connector.sub(|id| self.names.get(id).to_owned());
+                // FreeCAD keeps the element and the point on it that the frame snaps to
+                format!(
+                    "<XLink file=\"\" stamp=\"\" name=\"{name}\" count=\"2\">\n\
+                     <Sub value=\"{sub}\"/>\n<Sub value=\"{sub}\"/>\n</XLink>"
+                )
+            }
+            Value::Python(class) => script(class.object()),
             Value::Shape(None) => "<Part/>".into(),
             Value::Shape(Some(file)) => format!("<Part file=\"{file}\"/>"),
             Value::Edges(file) => format!("<FilletEdges file=\"{file}\"/>"),
@@ -625,8 +735,15 @@ impl Xml<'_> {
     }
 }
 
+/// A scripted object without any state of its own
+fn script(class: &str) -> String {
+    let module = JointClass::MODULE;
+    // the state is the word null in Base64
+    format!("<Python value=\"bnVsbA==\" encoded=\"yes\" module=\"{module}\" class=\"{class}\"/>")
+}
+
 /// The turn of a placement as x, y, z and w
-fn quaternion(place: Placement) -> [f64; 4] {
+pub(super) fn quaternion(place: Placement) -> [f64; 4] {
     let map = place.map();
     let (x, y, z) = (map.x, map.y, map.z);
     // twice each of the four numbers squared, of which the largest one is safe to divide by
@@ -855,12 +972,17 @@ fn properties<'a>(
             Value::Expressions(&own.expressions),
         ));
     }
-    if !matches!(
-        own.kind,
-        Kind::Origin(_) | Kind::Variables(_) | Kind::Sheet(_)
-    ) {
+    if own.kind.has_place() {
         all.push(with("Placement", Value::Place(own.place)));
     }
+    if let Kind::Ground(_) = own.kind {
+        all.push(added("Ground", "Placement", Value::Place(own.place)));
+    }
+    all.extend(
+        own.kind
+            .script()
+            .map(|class| with("Proxy", Value::Python(class))),
+    );
     if own.kind.has_shape() {
         // FreeCAD builds all others itself
         let surface = file.filter(|_| !matches!(own.kind, Kind::Finished { .. }));
@@ -966,7 +1088,8 @@ fn gui(objects: &Objects, names: &Names) -> String {
     for (id, own) in objects.all() {
         let name = names.get(id);
         let color = own.color.filter(|_| own.kind.has_shape());
-        let count = 1 + usize::from(color.is_some());
+        let class = own.kind.script();
+        let count = 1 + usize::from(color.is_some()) + usize::from(class.is_some());
         let _ = write!(
             out,
             "<ViewProvider name=\"{name}\" expanded=\"0\">\n\
@@ -978,6 +1101,13 @@ fn gui(objects: &Objects, names: &Names) -> String {
                 out,
                 "<Property name=\"ShapeColor\" type=\"App::PropertyColor\">\n\
                  <PropertyColor value=\"{value}\"/>\n</Property>\n"
+            );
+        }
+        if let Some(class) = class {
+            let _ = writeln!(
+                out,
+                "<Property name=\"Proxy\" type=\"App::PropertyPythonObject\">\n{}\n</Property>",
+                script(class.view())
             );
         }
         let shown = own.is_shown;

@@ -12,8 +12,9 @@ use super::{
 use crate::fcstd::authored;
 use crate::history::{Origin, Outcome, Transfer};
 use crate::{
-    BadStepId, FcstdFile, FcstdModel, FcstdWriteError, KeptPart, NameError, PartName, RoundFaces,
-    StepChild, StepCopy, StepGroup, StepId, StepPart, StepSchema, StepWriteError, write_step,
+    BadStepId, FcstdAssemblyReport, FcstdFile, FcstdModel, FcstdRelationshipSource,
+    FcstdWriteError, KeptPart, NameError, PartName, RoundFaces, StepChild, StepCopy, StepGroup,
+    StepId, StepPart, StepSchema, StepWriteError, write_step,
 };
 
 /// A file that a model gives
@@ -58,6 +59,8 @@ pub struct WrittenOutput {
     pub bytes: Vec<u8>,
     /// What became of every part, step, sketch, parameter, occurrence, mate and requirement
     pub transfers: Vec<Transfer>,
+    /// What holds the parts of a FreeCAD document at their places. None for other formats
+    pub assembly: Option<FcstdAssemblyReport>,
 }
 
 /// How to handle an unrepresentable construction step
@@ -121,7 +124,7 @@ impl Told<'_> {
     }
 
     /// What is about the whole model, and what no format here has
-    fn common(&mut self, format: OutputFormat) {
+    fn common(&mut self, format: OutputFormat, assembly: Option<&FcstdAssemblyReport>) {
         let model = self.model;
         for (name, _) in model.parameters().formulas() {
             let of = model.param_id(name).map(ItemId::Param);
@@ -167,9 +170,17 @@ impl Told<'_> {
         }
         for own in model.mates() {
             let of = model.mate_id(&own.name).map(ItemId::Mate);
-            let why = "the parts are at the places that it gave, and nothing holds them there";
-            let (what, outcome) = (IntentKind::Mates, Outcome::Fixed);
-            self.say(what, of, Origin::Authored, outcome, why);
+            let source = FcstdRelationshipSource::Mate(own.name.clone());
+            let fixed = "the parts are at the places that it gave, and nothing holds them there";
+            let (outcome, why) = match assembly.map(|own| own.why_unsupported(&source)) {
+                None => (Outcome::Fixed, fixed.to_owned()),
+                Some(Some(why)) => (Outcome::Fixed, format!("{fixed}: {why}")),
+                Some(None) => (
+                    Outcome::Translated,
+                    "a native joint that the assembly solver of FreeCAD keeps".to_owned(),
+                ),
+            };
+            self.say(IntentKind::Mates, of, Origin::Authored, outcome, &why);
         }
         for (own, status) in model.requirements() {
             let of = model.requirement_id(&own.name).map(ItemId::Requirement);
@@ -347,7 +358,7 @@ impl Rebuilt {
                 told.place(&own.name, Outcome::Translated, position);
             }
         }
-        told.common(OutputFormat::FreeCad);
+        told.common(OutputFormat::FreeCad, Some(&file.assembly));
         told.all.extend(model.noted.iter().cloned());
         Ok((file, told.all))
     }
@@ -361,18 +372,10 @@ impl Rebuilt {
                 authored::WAVE_LOSS
             )));
         }
-        if !model.mates().is_empty() {
+        if matches!(scope, ConstructionScope::Definition) && !model.mates().is_empty() {
             return Err(OutputError::History(
                 "mates would become fixed placements".into(),
             ));
-        }
-        if matches!(scope, ConstructionScope::Assembly)
-            && let Some(part) = model.parts().iter().find(|p| has_driven_placement(p))
-        {
-            return Err(OutputError::History(format!(
-                "{}: places driven by parameters would become fixed placements",
-                part.name
-            )));
         }
         if let Some(loss) = model.noted.iter().find(|note| {
             note.outcome.is_loss()
@@ -421,17 +424,21 @@ impl Rebuilt {
             }
             self.require_editable(ConstructionScope::Assembly)?;
         }
-        let bytes = match planned.format {
-            OutputFormat::Step(schema) => self.step_file(schema, &mut told)?,
-            OutputFormat::FreeCad => self.freecad_file(&mut told, mode)?,
+        let (bytes, assembly) = match planned.format {
+            OutputFormat::Step(schema) => (self.step_file(schema, &mut told)?, None),
+            OutputFormat::FreeCad => {
+                let (bytes, assembly) = self.freecad_file(&mut told, mode)?;
+                (bytes, Some(assembly))
+            }
         };
-        told.common(planned.format);
+        told.common(planned.format, assembly.as_ref());
         told.all.extend(model.noted.iter().cloned());
         Ok(WrittenOutput {
             id,
             planned: planned.clone(),
             bytes,
             transfers: told.all,
+            assembly,
         })
     }
 
@@ -555,9 +562,14 @@ impl Rebuilt {
         Ok(file.into_text().into_bytes())
     }
 
-    fn freecad_file(&self, told: &mut Told, mode: HistoryMode) -> Result<Vec<u8>, OutputError> {
-        let (bytes, reports) = authored::write(self, mode)?;
-        for ((plan, part), report) in self.model().parts().iter().zip(self.parts()).zip(reports) {
+    fn freecad_file(
+        &self,
+        told: &mut Told,
+        mode: HistoryMode,
+    ) -> Result<(Vec<u8>, FcstdAssemblyReport), OutputError> {
+        let written = authored::write(self, mode)?;
+        let parts = self.model().parts().iter().zip(self.parts());
+        for ((plan, part), report) in parts.zip(written.parts) {
             if let Some(wave) = plan.wave2e_body() {
                 // Kernel recipes don't yet have individual body or feature IDs.
                 let name = &plan.name;
@@ -607,11 +619,18 @@ impl Rebuilt {
                 .iter()
                 .find(|p| p.name == own.part)
                 .is_some_and(has_driven_placement);
-            if driven {
+            let source = FcstdRelationshipSource::Placement(own.name.clone());
+            if let Some(why) = written.assembly.why_unsupported(&source) {
                 told.place(
                     &own.name,
                     Outcome::Fixed,
-                    "parametric placement written as a fixed position",
+                    &format!("parametric placement written as a fixed position: {why}"),
+                );
+            } else if driven {
+                told.place(
+                    &own.name,
+                    Outcome::Translated,
+                    "FreeCAD computes the place from the shared parameters",
                 );
             } else {
                 told.place(
@@ -621,7 +640,7 @@ impl Rebuilt {
                 );
             }
         }
-        Ok(bytes)
+        Ok((written.bytes, written.assembly))
     }
 }
 

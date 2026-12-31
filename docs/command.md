@@ -825,9 +825,11 @@ FreeCAD gets shared sizes in `Parameters` and expressions on sketch constraints,
 features. A part with constant dimensions needs no variable set. If any part in the document
 cannot keep its history, the command writes the verified bodies with numeric features or fixed
 surfaces. This keeps separate body names, body colors and reference parts. Individual face colors
-can be lost. Strict mode refuses this fallback. For the whole design, mates and part options that
-leave the placement unknown also require the fallback. With `--cad-part`, assembly mates and
-placements are outside the selected definition.
+can be lost. Strict mode refuses this fallback. For the whole design, mates become native
+[assembly joints](freecad.md#assemblies-and-joints), and places that depend on inputs become
+expressions. A mate that FreeCAD cannot keep and part options that leave the placement unknown
+require the fallback. With `--cad-part`, assembly mates and placements are outside the selected
+definition.
 
 With `--json`, `export.fcstd` reports the bodies, features, constraints and fixed surfaces.
 `export.fcstd_history` gives the transfers and the editability of the document. The values are

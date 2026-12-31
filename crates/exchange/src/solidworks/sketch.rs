@@ -539,6 +539,20 @@ pub enum Datum {
     Front,
     /// The plane of a level face through this point, in metres
     Face([f64; 3]),
+    /// The plane of any face, with its outward normal and a direction in it. Both have the length 1
+    Turned {
+        through: [f64; 3],
+        normal: [f64; 3],
+        x: [f64; 3],
+    },
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
 /// The fields of all reference geometry up to its shape. A plane has the kind 5, and the notes name no others
@@ -558,19 +572,30 @@ pub fn geometry_head(a: &mut Archive, owner: &Head<'_>, kind: u32) {
 pub fn reference_plane(a: &mut Archive, owner: &Head<'_>, datum: Datum) {
     a.open("moRefPlane_c");
     geometry_head(a, owner, 5);
-    let [x, y, z] = match datum {
-        Datum::Front => [0.0; 3],
-        Datum::Face(point) => point,
+    const UP: [f64; 3] = [0.0, 0.0, 1.0];
+    const ALONG: [f64; 3] = [1.0, 0.0, 0.0];
+    let (through, normal, along) = match datum {
+        Datum::Front => ([0.0; 3], UP, ALONG),
+        Datum::Face(point) => (point, UP, ALONG),
+        Datum::Turned { through, normal, x } => (through, normal, x),
     };
     a.open(match datum {
         Datum::Front => "moDefaultRefPlnData_c",
-        Datum::Face(..) => "moFaceRefPlnData_c",
+        Datum::Face(..) | Datum::Turned { .. } => "moFaceRefPlnData_c",
     });
-    a.f64s([x, y, z]);
+    a.f64s(through);
     // the frame takes a point of the document to the plane, so its origin is the point against the axes of the plane
-    a.f64s([0.0, 0.0, 1.0]);
-    a.byte(0);
-    a.f64s([0.0 - x, 0.0 - y, 0.0 - z]);
+    a.f64s(normal);
+    let axes = [along, cross(normal, along), normal];
+    if (normal, along) == (UP, ALONG) {
+        a.byte(0);
+    } else {
+        a.byte(1);
+        for row in 0..3 {
+            a.f64s(axes.map(|axis| axis[row] + 0.0));
+        }
+    }
+    a.f64s(axes.map(|axis| 0.0 - dot(axis, through)));
     a.f64s([1.0]);
     a.byte(0);
     a.f64s([HALF, -HALF, HALF, -HALF]);

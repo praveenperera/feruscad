@@ -49,6 +49,8 @@ pub(super) struct Planned {
     /// What the group of the part holds. FreeCAD warns of a Boolean whose parts are not in the
     /// group of the Boolean
     pub(super) members: Vec<Id>,
+    /// The object that stands for the whole body
+    pub(super) root: Id,
     /// Why surfaces in it have no description
     pub(super) fixed: Vec<FixedReason>,
 }
@@ -87,7 +89,11 @@ impl Planner {
             self.paint(root, color);
         }
         let members = self.members(first, root);
-        Planned { members, fixed }
+        Planned {
+            members,
+            root,
+            fixed,
+        }
     }
 
     /// Standalone Part features need their sources in the same App::Part.
@@ -324,11 +330,21 @@ impl Planner {
     /// Puts parts under one name to one place
     pub(super) fn group(&mut self, name: String, place: Placement, children: Vec<Id>) -> Id {
         let origin = self.objects.add_origin();
+        self.container(name, place, Kind::Group { origin, children })
+    }
+
+    /// Puts parts under one name, where joints can relate them
+    pub(super) fn assembly(&mut self, name: String, children: Vec<Id>) -> Id {
+        let origin = self.objects.add_origin();
+        self.container(name, Placement::STILL, Kind::Assembly { origin, children })
+    }
+
+    fn container(&mut self, name: String, place: Placement, kind: Kind) -> Id {
         self.objects.add(Object {
             label: Some(name),
             cache: None,
             expressions: Vec::new(),
-            kind: Kind::Group { origin, children },
+            kind,
             place,
             is_shown: true,
             color: None,

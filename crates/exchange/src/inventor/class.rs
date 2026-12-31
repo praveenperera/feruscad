@@ -195,6 +195,20 @@ classes! {
     ASSEMBLY_OCCURRENCE = "604d8790d011f8d10008cabc0663dc09";
     /// Occurrence state flags in AmDc
     OCCURRENCE_STATE = "614d8790d011f8d10008cabc0663dc09";
+    /// The record above everything in an assembly
+    BROWSER_ROOT = "464d8790d011f8d10008cabc0663dc09";
+    /// The place of an occurrence in AmGraphics
+    PLACEMENT = "a26371cad011b2d30008bfbb21eddc09";
+    /// A constraint between two occurrences
+    CONSTRAINT = "47f0864ed111c36c00085cbb0feddc09";
+    /// All constraints of an assembly
+    CONSTRAINTS = "7cbc2d57d111be6c00085cbb0feddc09";
+    /// What a constraint takes from one occurrence
+    SIDE = "52ce1fb9514f5091de31edb420f04d7f";
+    /// The occurrence that a copy of geometry comes from
+    CONTEXT = "e5ae5e37d111e6f46000e5b1f1bc87b0";
+    /// The parameter of a constraint
+    HOLDER = "e1c68e253d4f5330cc0627af509ee444";
     /// A straight line in space
     AXIS = "896cf08ed1113c0460007cb801f31bb0";
     /// A plane

@@ -410,7 +410,7 @@ pub(super) fn read(
             .detail("Could not read assembly occurrence suppression flags from AmDc."),
         );
     }
-    let members = assembly::read(&links, &graphics, &suppressed, inv)?;
+    let members = assembly::read(&links, &graphics, &suppressed, &mut inv.transfers)?;
     Ok((document_id, File::Assembly(members)))
 }
 

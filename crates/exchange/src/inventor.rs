@@ -1,5 +1,6 @@
 //! Exact Inventor parts with optional editable history
 
+mod assembly;
 mod audit;
 mod browser;
 mod bytes;
@@ -34,6 +35,8 @@ mod sab;
 /// first sketches can fall back to a fixed solid. 0 native Autodesk
 /// Inventor runs
 pub use history::{InventorEditability, InventorExport, InventorExportError, export_inventor};
+
+pub use assembly::{export_inventor_assembly, read_inventor_assembly};
 
 use crate::{ExactBody, Origin, Outcome, Transfer};
 use eyre::{Result, ensure};

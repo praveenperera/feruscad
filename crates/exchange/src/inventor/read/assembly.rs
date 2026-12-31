@@ -1,7 +1,7 @@
 //! Schema 12 document links and saved graphics transforms
 
 use super::{Reader, basename, text};
-use crate::{Inventory, Outcome, Refusal, Transfer};
+use crate::{Outcome, Refusal, Transfer};
 use eyre::{Result, ensure, eyre};
 use feruscad_kernel::{Affine, Placement, check_budget, v3};
 use std::{
@@ -213,7 +213,7 @@ pub(super) fn read(
     links: &[u8],
     graphics: &[u8],
     suppressed: &HashSet<u32>,
-    inv: &mut Inventory,
+    transfers: &mut Vec<Transfer>,
 ) -> Result<Vec<Occurrence>> {
     let mut r = Reader::new(links);
     let targets = targets(&mut r)?;
@@ -257,7 +257,7 @@ pub(super) fn read(
         let label = format!("{display}[{id}]");
         if suppressed.contains(&id) {
             places.remove(&id);
-            inv.transfers.push(
+            transfers.push(
                 Transfer::imported(
                     &label,
                     "occurrence",

@@ -3,6 +3,7 @@
 //! Every output is untested in SOLIDWORKS
 
 mod archive;
+mod assembly;
 mod author;
 mod equation;
 mod feature;
@@ -12,6 +13,7 @@ mod graph;
 mod ir;
 mod kernel;
 mod lower;
+mod mates;
 mod property;
 pub(super) mod read;
 mod sketch;
@@ -32,6 +34,8 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 use thiserror::Error;
 use web_time::{Duration, UNIX_EPOCH};
+
+pub use assembly::{export_solidworks_assembly, read_solidworks_assembly};
 
 /// Refuses names that would need escapes in a path or in XML
 fn plain(name: &str) -> Result<()> {
@@ -280,6 +284,16 @@ pub fn write_solidworks(
     key: &Key,
     mode: HistoryMode,
 ) -> Result<SolidworksExport, Error> {
+    write_part(rebuilt, key, mode).map(|written| written.export)
+}
+
+/// A part document with the tree that names its faces, which a fixed body doesn't have
+struct WrittenPart {
+    export: SolidworksExport,
+    solved: Option<graph::Solved>,
+}
+
+fn write_part(rebuilt: &Rebuilt, key: &Key, mode: HistoryMode) -> Result<WrittenPart, Error> {
     let model = rebuilt.model();
     let planned = model
         .part(key)
@@ -331,13 +345,16 @@ pub fn write_solidworks(
             crate::ParametricTarget::Solidworks,
             &mut out.transfers,
         );
-        return Ok(out);
+        return Ok(WrittenPart {
+            export: out,
+            solved: None,
+        });
     }
     let (part, built) = rebuilt
         .extrusions(key)
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
     let (part, built) = (part.as_ref(), built.as_ref());
-    let write = |prefix: usize, why: &str| -> Result<SolidworksExport> {
+    let write = |prefix: usize, why: &str| -> Result<WrittenPart> {
         let plan = lower::lower(model, part, built, prefix)?;
         let mut items = history_items(part, Some(&plan), why);
         // Only a verified repeat can supersede a pattern loss. Keep every
@@ -420,11 +437,11 @@ pub fn write_solidworks(
                 );
             }
         }
-        Ok(finish(
-            &built.solid,
-            Construction::History(&plan.solved),
-            items,
-        )?)
+        let export = finish(&built.solid, Construction::History(&plan.solved), items)?;
+        Ok(WrittenPart {
+            export,
+            solved: Some(plan.solved),
+        })
     };
     let mut out = match write(0, "") {
         Ok(out) => out,
@@ -456,7 +473,10 @@ pub fn write_solidworks(
                 out.transfers.extend(losses);
                 out.transfers
                     .extend(parameter_items(model, key, part, None)?);
-                out
+                WrittenPart {
+                    export: out,
+                    solved: None,
+                }
             }
         }
     };
@@ -464,7 +484,7 @@ pub fn write_solidworks(
         model,
         planned,
         crate::ParametricTarget::Solidworks,
-        &mut out.transfers,
+        &mut out.export.transfers,
     );
     Ok(out)
 }
