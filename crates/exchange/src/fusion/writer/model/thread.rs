@@ -11,7 +11,7 @@ use feruscad_kernel::{FaceName, FacePart};
 
 use super::super::formula::{Formula as Expr, Kind};
 use super::super::recipe::{Along, Curve, Part, PointId, Rule, SizeId, Sketch, Stated};
-use super::gear::FIT;
+use super::super::verify::{Merge, REDRAWN};
 use super::grow::{Grown, Travel};
 use super::outline::arc_through;
 use super::place::{Extent, Extents, Frame, Laid, Shift, Span};
@@ -185,7 +185,7 @@ impl Translation<'_> {
             (own.end(), span.high.clone()),
         ];
         let extents = Extents::of(Extent([Some(x?), Some(y?), Some(span)]));
-        Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))
+        Ok(Grown::new(body, frame, levels, extents, Vec::new()).redrawn(Merge::THREAD))
     }
 
     fn level(&mut self, own: &Shift) -> Result<Option<Stated>> {
@@ -433,7 +433,7 @@ impl Translation<'_> {
                 "flanks_as_arcs",
             )
             .detail(format!(
-                "Arcs follow the flanks in the section of the thread. The thread is within {FIT} mm of the source now"
+                "Arcs follow the flanks in the section of the thread. The thread is within {REDRAWN} mm of the source now"
             )),
         );
         self.assumptions.push(

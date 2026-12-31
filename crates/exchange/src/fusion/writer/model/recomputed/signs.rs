@@ -106,7 +106,7 @@ fn a_plane_crosses_zero() {
 
 /// A slanted way of 12 mm from the middle, with a hole at its end
 fn polar(start: f64) -> PlannedSketch {
-    let (sin, cos) = start.to_radians().sin_cos();
+    let (sin, cos) = feruscad_kernel::trig::sin_cos(start.to_radians());
     let at = |name: &str, x| PlannedRule::At {
         point: key(name),
         x: mm(x),

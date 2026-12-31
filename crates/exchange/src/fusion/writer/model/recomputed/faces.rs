@@ -140,7 +140,7 @@ fn walls_of_a_turned_sketch_have_the_names_of_the_source() {
     for side in [1., -1.] {
         for is_backwards in [false, true] {
             // counterclockwise on either side of the axis
-            let mut corners = vec![
+            let mut corners = [
                 ("a", 0., mm(0.)),
                 ("b", 14., mm(0.)),
                 ("c", 14., of("low")),

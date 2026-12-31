@@ -574,7 +574,6 @@ impl Translation<'_> {
             "the turn by {angle} is a half one now, so its two ends lie in one plane"
         );
         let angle = self.expr(angle)?;
-        let is_signed = !signed.is_fixed();
         let far = signed.times(FAR)?;
         let mut sketch = Sketch::default();
         let label: Key = format!("{name}_turn").parse()?;
@@ -592,11 +591,7 @@ impl Translation<'_> {
                 far.scaled(&own.through(Function::Sin))?,
             ];
             let label = format!("{label}_{}", number + 1);
-            let corner = if is_signed {
-                self.beyond(&mut sketch, &laid, middle, way, &label)?
-            } else {
-                self.beyond(&mut sketch, &laid, middle, way, &label)?
-            };
+            let corner = self.beyond(&mut sketch, &laid, middle, way, &label)?;
             corners.push(corner);
         }
         for (&start, &end) in corners.iter().zip(corners.iter().cycle().skip(1)) {

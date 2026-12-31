@@ -136,7 +136,7 @@ fn apart(
     };
     let base_outline = || match &part.first.work {
         FirstWork::Pad { sketch, .. } => outline(&part.first.name, sketch.outline()),
-        _ => return Err(defect("the first step is no pad")),
+        _ => Err(defect("the first step is no pad")),
     };
     let mut base = None;
     let mut later: Vec<Cut> = Vec::new();

@@ -37,7 +37,7 @@ use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
 
 use super::structure::measure::SPECK;
-pub(super) use grow::{Fit, Milestone};
+pub(super) use grow::Milestone;
 pub(super) use preflight::preflight;
 
 const HALF: f64 = 180.0;

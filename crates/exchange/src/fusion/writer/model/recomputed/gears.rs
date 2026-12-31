@@ -1,7 +1,6 @@
 //! Gears, as a blank with one space between two teeth that the file repeats
 
-use super::super::super::verify::close;
-use super::super::gear::FIT;
+use super::super::super::verify::{Merge, redrawn};
 use super::*;
 use feruscad_files::parametric::{
     PlannedGear, PlannedGearKind, PlannedLean, PlannedMechanical, PlannedTooth, PlannedTrain,
@@ -59,7 +58,7 @@ fn assert_gear(label: &str, model: &ParametricModel, edits: &[(&str, &[f64])]) {
     for (name, values) in edits {
         for &value in *values {
             let [source, file] = after(model, name, value);
-            close(&source, &file, FIT)
+            redrawn(&source, &file, Merge::TEETH)
                 .unwrap_or_else(|why| panic!("{label}, {name} = {value}: {why:#}"));
         }
     }

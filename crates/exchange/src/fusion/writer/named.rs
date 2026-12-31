@@ -371,7 +371,7 @@ mod tests {
             .filter(|own| matches!(own, Surface::Cone { .. } | Surface::Torus { .. }))
             .peekable();
         ensure!(round.peek().is_some(), "no round face in {surfaces:?}");
-        Ok(round.all(|own| skins.iter().any(|skin| is_on(own, skin.clone()))))
+        Ok(round.all(|own| skins.iter().any(|skin| is_on(own, *skin))))
     }
 
     #[test]

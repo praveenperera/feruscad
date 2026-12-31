@@ -26,12 +26,11 @@ use super::archive;
 use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
 use super::formula::{Formula, Kind};
 use super::lower::{Faceted, bodies_of, lower};
-use super::model::{Fit, Milestone};
+use super::model::Milestone;
 use super::named::Names;
 use super::recipe::{
     BodyId, Curve, CurveId, Part, PointId, Recipe, Rule, SizeId, Sketch, SketchId, Stated, Step,
 };
-use super::verify::Likeness;
 
 /// How far a corner of a face may be off, in cm. The engine places corners between faces, so they
 /// are less exact than the faces
@@ -115,14 +114,14 @@ fn drawn(recipe: &Recipe, milestones: &[Milestone], facets: Tolerance) -> Result
         let solid = state.and_then(|bodies| bodies.get(milestone.body.index()));
         let solid = solid.ok_or_eyre("missing stage")?;
         let source = &milestone.solid;
-        let likeness = match milestone.fit {
-            Fit::Exact => super::verify::likeness(source, solid),
-            Fit::Within(mm) => super::verify::close(source, solid, mm).map(|()| Likeness::Facets),
+        let likeness = match milestone.fit.merges() {
+            [] => super::verify::likeness(source, solid),
+            merges => super::verify::redrawn(source, solid, merges),
         };
-        last = Some(match likeness.wrap_err(Stage(milestone.stage))? {
-            Likeness::Same if facets == Tolerance::STANDARD => source,
-            Likeness::Same | Likeness::Facets => solid,
-        });
+        likeness.wrap_err(Stage(milestone.stage))?;
+        // the file is compared with the source itself wherever it states the same faces
+        let is_same = milestone.fit.merges().is_empty() && facets == Tolerance::STANDARD;
+        last = Some(if is_same { source } else { solid });
     }
     let last = last.ok_or_eyre("no body to compare")?.clone();
     Ok((encode(recipe, &built)?, last))

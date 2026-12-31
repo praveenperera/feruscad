@@ -15,6 +15,7 @@ use feruscad_kernel::{
 use super::super::defect;
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{BodyId, PointId, Source};
+use super::super::verify::Merge;
 use super::outline::{is_one_simple_loop, plain};
 use super::place::{
     Driven, Extent, Extents, Frame, LEANS, Laid, Shift, Span, Spin, Stack, Way, is_same_turn,
@@ -37,23 +38,24 @@ pub(super) struct Grown {
     fit: Fit,
 }
 
-/// How close the body of the file is to that of the source
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(in super::super) enum Fit {
-    /// Both have the same faces and edges
-    #[default]
-    Exact,
-    /// No place of either surface is farther than this from the other one, in mm
-    Within(f64),
-}
+/// Which faces of the source the file draws in another way. Without any, both bodies have the same
+/// faces and edges
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in super::super) struct Fit(Vec<Merge>);
 
 impl Fit {
-    /// The fit of a body that both parts make
-    fn with(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Exact, own) | (own, Self::Exact) => own,
-            (Self::Within(a), Self::Within(b)) => Self::Within(a.max(b)),
+    /// Lets more faces differ
+    fn add(&mut self, other: &[Merge]) {
+        for merge in other {
+            if !self.0.contains(merge) {
+                self.0.push(*merge);
+            }
         }
+    }
+
+    /// The faces that may differ
+    pub(in super::super) fn merges(&self) -> &[Merge] {
+        &self.0
     }
 }
 
@@ -241,7 +243,7 @@ impl<'a> Translation<'a> {
             body: grown.body,
             stage: chain.stage.unwrap_or(own),
             solid,
-            fit: grown.fit,
+            fit: grown.fit.clone(),
         });
         Ok(())
     }
@@ -439,7 +441,7 @@ impl<'a> Translation<'a> {
             levels: vec![(pad.start(), laid.level.clone()), (pad.end(), far)],
             extents: Extents::of(Extent([x, y, Some(span)])),
             corners,
-            fit: Fit::Exact,
+            fit: Fit::default(),
         })
     }
 
@@ -580,7 +582,7 @@ impl<'a> Translation<'a> {
             levels: named_ends(base, &span)?,
             extents: Extents::of(Extent([Some(x?), Some(y?), Some(span)])),
             corners,
-            fit: Fit::Exact,
+            fit: Fit::default(),
         })
     }
 
@@ -703,7 +705,7 @@ impl<'a> Translation<'a> {
             grown.extents.join(tool.extents);
         }
         grown.levels.extend(tool.levels);
-        grown.fit = grown.fit.with(tool.fit);
+        grown.fit.add(tool.fit.merges());
         Ok(())
     }
 
@@ -992,18 +994,18 @@ impl Grown {
             levels,
             extents,
             corners,
-            fit: Fit::Exact,
+            fit: Fit::default(),
         }
     }
 
-    /// The same body as one that only comes close to the source
-    pub(super) fn within(mut self, mm: f64) -> Self {
-        self.fit = self.fit.with(Fit::Within(mm));
+    /// The same body with faces that the file draws in another way
+    pub(super) fn redrawn(mut self, merges: &[Merge]) -> Self {
+        self.fit.add(merges);
         self
     }
 
     pub(super) fn fit(&self) -> Fit {
-        self.fit
+        self.fit.clone()
     }
 
     pub(super) fn body(&self) -> BodyId {

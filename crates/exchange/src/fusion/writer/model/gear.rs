@@ -19,16 +19,13 @@ use feruscad_kernel::{
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind};
 use super::super::range::Side as Beyond;
 use super::super::recipe::{Along, Curve, CurveId, Part, PointId, Rule, SizeId, Sketch};
+use super::super::verify::{Merge, REDRAWN};
 use super::grow::{Grown, Travel};
 use super::outline::arc_through;
 use super::place::{Extent, Extents, Frame, Laid, Shift, Span};
 use super::{SPECK, Translation};
 use crate::Outcome;
 use tooth::{Reach, Sizes, Space, Spot, Wheel, angle, number};
-
-/// How far a gear of the file may be from the one of the engine, in mm. Both are drawn with facets,
-/// which are up to 0.01 mm away from the surface
-pub(super) const FIT: f64 = 0.03;
 
 /// How far the ends of a tooth in the ring may be cut before it counts, in modules
 const TRIMMED: f64 = 1e-9;
@@ -104,7 +101,7 @@ impl Translation<'_> {
         let space = self.space(&format!("{name}_tooth"), &wheel)?;
         let flank = self.length_now(&space.flank)?;
         ensure!(
-            (flank - now.flank_radius()).abs() < FIT,
+            (flank - now.flank_radius()).abs() < REDRAWN,
             "the flanks end at {flank} mm and not at {} mm",
             now.flank_radius()
         );
@@ -164,7 +161,7 @@ impl Translation<'_> {
             (own.end(), span.far_from(&laid.level).clone()),
         ];
         let extents = Extents::of(Extent([Some(x?), Some(y?), Some(span)]));
-        Ok(Grown::new(body, frame, levels, extents, Vec::new()).within(FIT))
+        Ok(Grown::new(body, frame, levels, extents, Vec::new()).redrawn(Merge::TEETH))
     }
 
     /// The place of an axis in a sketch
@@ -518,7 +515,7 @@ impl Translation<'_> {
                 "flanks_as_arcs",
             )
             .detail(format!(
-                "Arcs follow the involutes and the feet of the teeth. The gear is within {FIT} mm of the source now"
+                "Arcs follow the involutes and the feet of the teeth. The gear is within {REDRAWN} mm of the source now"
             )),
         );
         self.assumed_form(
@@ -626,7 +623,7 @@ impl Outliner<'_, '_> {
             .stated(angle(spot.turn.clone())?, Kind::Angle)?;
         let radius = self.work.length_now(&spot.radius)?;
         let bulge = radius * (1.0 - cos(turn.value().to_radians()));
-        if bulge < FIT / 10.0 {
+        if bulge < REDRAWN / 10.0 {
             self.sketch.curve(Curve::Line {
                 start: from,
                 end: to,

@@ -310,7 +310,8 @@ impl Range {
     fn sine(self) -> Self {
         const TURN: f64 = 360.0;
         let [low, high] = [self.low, self.high];
-        if !(high.at - low.at < TURN) {
+        // two ends without a limit have no distance, which is no number
+        if (high.at - low.at).is_nan() || high.at - low.at >= TURN {
             return Self::between([-1.0, 1.0]);
         }
         let value = |at: f64| {
@@ -341,7 +342,7 @@ impl Range {
         const HALF: f64 = 180.0;
         const POLE: f64 = 90.0;
         let [low, high] = [self.low, self.high];
-        if !(high.at - low.at <= HALF) {
+        if (high.at - low.at).is_nan() || high.at - low.at > HALF {
             return Self::ANY;
         }
         let from = ((low.at + POLE) / HALF).floor() * HALF - POLE;
@@ -414,6 +415,10 @@ impl Mul for Range {
 impl Div for Range {
     type Output = Self;
 
+    #[expect(
+        clippy::suspicious_arithmetic_impl,
+        reason = "a share is the product with the inverse"
+    )]
     fn div(self, other: Self) -> Self {
         if other.holds(0.0) {
             return Self::ANY;

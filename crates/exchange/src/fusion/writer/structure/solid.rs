@@ -517,7 +517,7 @@ impl Solid {
                 Surface::Cone {
                     tip: std::array::from_fn(|i| at[i] + to_tip * axis[i]),
                     axis: axis.map(|x| grows * x),
-                    degrees: slope.abs().atan().to_degrees(),
+                    degrees: feruscad_kernel::trig::atan(slope.abs()).to_degrees(),
                     is_hollow: is_turned ^ (*radius < 0.0) ^ (*cosine < 0.0),
                 }
             }

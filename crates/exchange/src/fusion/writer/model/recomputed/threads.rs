@@ -1,7 +1,6 @@
 //! Screw threads, as a region that a sweep turns on its way up
 
-use super::super::super::verify::close;
-use super::super::gear::FIT;
+use super::super::super::verify::{Merge, redrawn};
 use super::super::grow::Chain;
 use super::super::place::Frame;
 use super::super::{EdgeName, Translation};
@@ -86,7 +85,7 @@ fn assert_thread(label: &str, model: &ParametricModel, edits: &[(&str, &[f64])])
     for (name, values) in edits {
         for &value in *values {
             let [source, file] = after(model, name, value);
-            close(&source, &file, FIT)
+            redrawn(&source, &file, Merge::THREAD)
                 .unwrap_or_else(|why| panic!("{label}, {name} = {value}: {why:#}"));
         }
     }
