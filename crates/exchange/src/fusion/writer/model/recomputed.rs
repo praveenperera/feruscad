@@ -4,6 +4,7 @@
 mod axial;
 mod gears;
 mod outlines;
+mod reserved;
 mod rings;
 mod rounds;
 mod signs;
@@ -265,6 +266,86 @@ fn through_cuts_pass_a_pad_that_outgrows_the_base() {
 }
 
 #[test]
+fn native_holes_report_only_the_limits_that_keep_the_plate_above_ground() {
+    let bounds = || {
+        vec![
+            (of("margin"), Limit::GreaterOrEqual, mm(0.)),
+            (of("margin"), Limit::LessOrEqual, mm(8.)),
+        ]
+    };
+    let plate = |from, limits, opening| {
+        let first = FirstFeature {
+            name: key("stock"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::xy_offset(from),
+                sketch: square(60.),
+                height: mm(6.),
+                origin: StepOrigin::Authored,
+            },
+        };
+        limited((first, vec![opening]), vec![("margin", mm(2.))], limits)
+    };
+    let drill = || pocket(PlannedPlane::xy_offset(mm(20.)), circle(4.), plain_drill());
+    let check = |model: &ParametricModel, native: bool, edits: &[f64]| {
+        let recipe = written(model);
+        let hole = recipe.steps().any(|step| matches!(step, Step::Hole { .. }));
+        let cut = recipe.steps().any(|step| {
+            matches!(
+                step,
+                Step::Raised {
+                    op: Boolean::Cut,
+                    ..
+                }
+            )
+        });
+        assert_eq!((hole, cut), (native, !native));
+        assert_same("drilled plate", model, "margin", edits);
+        let rebuilt = model.rebuild().unwrap();
+        let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+        file.transfers
+            .into_iter()
+            .filter(|own| own.reason == "source_limits")
+            .collect::<Vec<_>>()
+    };
+
+    let drilled = plate(of("margin"), bounds(), drill());
+    let notes = check(&drilled, true, &[0., 8.]);
+    let [note] = notes.as_slice() else {
+        panic!("expected one source limit, got {notes:?}");
+    };
+    assert_eq!(note.item, "margin");
+    assert_eq!(note.property, "equation");
+    assert_eq!(note.origin, crate::Origin::Inferred);
+    assert_eq!(note.outcome, crate::Outcome::Translated);
+    assert_eq!(
+        note.consequence.as_deref(),
+        Some(
+            "The equations rely on a limit of the source: 0 mm <= margin <= 8 mm keeps the stock at or above the ground for the Hole"
+        )
+    );
+    assert_eq!(note.remedy, None);
+
+    let through = step(
+        "opening",
+        Work::Pocket {
+            on: Support::Face(feruscad_kernel::FaceName::feature("stock").end()),
+            sketch: circle(4.),
+            depth: Depth::Through,
+        },
+    );
+    let pocketed = plate(of("margin"), bounds(), through);
+    let limits = check(&pocketed, true, &[0., 8.]);
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0].item, note.item);
+    assert_eq!(limits[0].consequence, note.consequence);
+
+    let free = plate(of("margin"), vec![], drill());
+    assert!(check(&free, false, &[-5., 8.]).is_empty());
+    let clamped = plate(of("margin").max(mm(0.)) + mm(1.), bounds(), drill());
+    assert!(check(&clamped, true, &[0., 8.]).is_empty());
+}
+
+#[test]
 fn drills_pass_a_plate_that_sinks_below_the_ground() {
     let on = PlannedPlane::xy_offset(of("lift") + of("thick"));
     let model = plate(
@@ -329,8 +410,9 @@ fn drills_pass_bodies_that_stand_on_a_side() {
         vec![turned(90., [10., 40.]), drill()],
     );
     assert!(!is_hole(&driven));
-    let wanted = 60. * 100. * 30. - BORE * 100.;
-    assert_follows("driven", &driven, "half", 50., wanted);
+    let half = 50.;
+    let wanted = (60. * 30. - BORE) * (2. * half);
+    assert_follows("driven", &driven, "half", half, wanted);
     let round = grown(
         circle(30.),
         mm(0.),
@@ -607,28 +689,17 @@ fn turned_sketches_keep_their_relations() {
     assert_same("relations", &model, "wide", &[25., 14.]);
 }
 
-#[test]
-fn equations_follow_reserved_names_and_functions() {
-    let height = |own: Formula| {
-        let mut first = slab([mm(1.), mm(3.)], mm(0.));
-        let FirstWork::Pad { height, .. } = &mut first.work else {
-            unreachable!()
-        };
-        *height = own;
-        first
+fn with_height(own: Formula) -> FirstFeature {
+    let mut first = slab([mm(1.), mm(3.)], mm(0.));
+    let FirstWork::Pad { height, .. } = &mut first.work else {
+        unreachable!()
     };
-    let model = part(
-        height(of("floor") + of("floor_value")),
-        vec![],
-        vec![("floor", mm(4.)), ("floor_value", of("floor") * 2.)],
-    );
-    let recipe = written(&model);
-    let own = recipe.named(recipe.parameter("floor").unwrap()).name();
-    assert_eq!(own, "floor_value_2");
-    let other = recipe.parameter("floor_value").unwrap();
-    assert_eq!(recipe.equation(other), "floor_value_2 * 2");
-    assert_same("reserved", &model, "floor", &[4., 7.]);
+    *height = own;
+    first
+}
 
+#[test]
+fn equations_follow_functions() {
     let (a, b) = (of("left"), of("right"));
     for (label, own, text) in [
         ("least", a.clone().min(b.clone()), "min(left; right)"),
@@ -640,7 +711,7 @@ fn equations_follow_reserved_names_and_functions() {
         ),
     ] {
         let model = part(
-            height(of("tall")),
+            with_height(of("tall")),
             vec![],
             vec![("left", mm(3.)), ("right", mm(4.)), ("tall", own)],
         );

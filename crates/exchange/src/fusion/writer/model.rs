@@ -153,6 +153,8 @@ pub(super) fn translate(
     })
 }
 
+type Declarations = BTreeMap<SizeId, RangeInclusive<f64>>;
+
 struct Translation<'a> {
     model: &'a ParametricModel,
     recipe: Recipe,
@@ -164,7 +166,7 @@ struct Translation<'a> {
     places: Vec<(Expr, SizeId)>,
     /// What the source guarantees about sizes that the recipe does not have yet
     promised: Vec<contract::Fact>,
-    declared: place::Declarations,
+    declared: Declarations,
 }
 
 /// A drawn sketch with its points by their names
@@ -297,7 +299,7 @@ impl<'a> Translation<'a> {
         if self.model.parameters().is_zero(formula) {
             return Ok(Shift::default());
         }
-        Ok(Shift::of(self.expr(formula)?)?.with_declarations(&self.declared))
+        Shift::of(self.expr(formula)?)
     }
 
     /// The place in the file of coordinates that a sketch states
@@ -311,7 +313,7 @@ impl<'a> Translation<'a> {
             FormulaExpr::PositiveLength(own) => {
                 let own = self.lower_expr(own)?;
                 self.declare(&own, Range::ABOVE_ZERO)?;
-                Ok(Shift::of(own)?.with_declarations(&self.declared))
+                Shift::of(own)
             }
             _ => self.shift(far),
         }
@@ -730,7 +732,7 @@ impl<'a> Translation<'a> {
             threads: BTreeSet::new(),
             places: Vec::new(),
             promised,
-            declared: place::Declarations::default(),
+            declared: Declarations::default(),
         })
     }
 }
@@ -827,8 +829,7 @@ impl Translation<'_> {
                 if let Some(bounds) = self.model.parameters().integer_bounds(k) {
                     let bounds = bounds.clone();
                     if self.recipe.declare(own.clone(), Range::from(&bounds))? {
-                        self.declared
-                            .restrict(id, f64::from(*bounds.start())..=f64::from(*bounds.end()));
+                        self.restrict(id, f64::from(*bounds.start())..=f64::from(*bounds.end()));
                     }
                     self.assumed_count(k, &bounds);
                 }
@@ -869,20 +870,30 @@ impl Translation<'_> {
         })
     }
 
+    fn restrict(&mut self, id: SizeId, bounds: RangeInclusive<f64>) {
+        self.declared
+            .entry(id)
+            .and_modify(|old| {
+                *old = old.start().max(*bounds.start())..=old.end().min(*bounds.end());
+            })
+            .or_insert(bounds);
+    }
+
     fn declare(&mut self, of: &Expr, bounds: Range) -> Result<bool> {
         let accepted = self.recipe.declare(of.clone(), bounds)?;
         if accepted
             && let Expr::Size(id) = of
             && bounds.is_never_below_zero()
         {
-            self.declared.restrict(*id, 0.0..=f64::INFINITY);
+            self.restrict(*id, 0.0..=f64::INFINITY);
         }
         Ok(accepted)
     }
 
     /// Exact comparisons against constants, excluding limits with measurement slack.
-    fn parameter_limits(&self, key: &Key, id: SizeId) {
-        for (requirement, _) in self.model.requirements() {
+    fn parameter_limits(&mut self, key: &Key, id: SizeId) {
+        let model = self.model;
+        for (requirement, _) in model.requirements() {
             let Check::Formula { left, limit, right } = &requirement.check else {
                 continue;
             };
@@ -903,7 +914,7 @@ impl Translation<'_> {
                 f64::NEG_INFINITY..=value
             };
             if bounds.contains(&self.recipe.named(id).value()) {
-                self.declared.restrict(id, bounds);
+                self.restrict(id, bounds);
             }
         }
     }
@@ -935,6 +946,34 @@ impl Translation<'_> {
         }
         let words = self.recipe.words(own);
         ensure!(self.declare(own, bounds)?, "{words} is out of its bounds");
+        self.source_limit(item, why);
+        Ok(())
+    }
+
+    fn hole_limit(&mut self, id: SizeId) {
+        let size = self.recipe.named(id);
+        let name = size.name().to_owned();
+        let unit = match size.kind() {
+            Kind::Length => " mm",
+            Kind::Angle => " deg",
+            Kind::Number => "",
+        };
+        let range = &self.declared[&id];
+        let (lo, hi) = (range.start(), range.end());
+        let limit = if !hi.is_finite() {
+            format!("{name} >= {lo}{unit}")
+        } else if !lo.is_finite() {
+            format!("{name} <= {hi}{unit}")
+        } else {
+            format!("{lo}{unit} <= {name} <= {hi}{unit}")
+        };
+        self.source_limit(
+            &name,
+            &format!("{limit} keeps the stock at or above the ground for the Hole"),
+        );
+    }
+
+    fn source_limit(&mut self, item: &str, why: &str) {
         let note = super::evidence(
             item,
             "equation",
@@ -950,7 +989,6 @@ impl Translation<'_> {
         if !self.assumptions.iter().any(is_noted) {
             self.assumptions.push(note);
         }
-        Ok(())
     }
 
     /// Notes that no equation of Fusion refuses a number that is not whole or out of its limits

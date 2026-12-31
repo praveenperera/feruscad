@@ -2,6 +2,7 @@
 
 mod bounds;
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use eyre::{Result, bail, ensure};
@@ -10,23 +11,15 @@ use feruscad_kernel::{Affine, Axis, Direction, Placement, Plane, V2, V3, trig, v
 use super::super::formula::{Extreme, Formula, Function, Kind, Sign};
 use super::super::recipe::{Recipe, SizeId};
 use super::super::tolerance::SPECK;
-
-pub(super) use bounds::Declarations;
+use super::Declarations;
 
 /// What counts as nothing between two directions
 pub const LEANS: f64 = 1e-9;
 
 /// A signed length that follows from sizes, or one that is 0 whatever they are
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shift {
     formula: Option<Formula>,
-    declared: Option<Declarations>,
-}
-
-impl PartialEq for Shift {
-    fn eq(&self, other: &Self) -> bool {
-        self.formula == other.formula
-    }
 }
 
 impl Shift {
@@ -37,13 +30,7 @@ impl Shift {
         }
         Ok(Self {
             formula: Some(formula),
-            declared: None,
         })
-    }
-
-    pub(super) fn with_declarations(mut self, declared: &Declarations) -> Self {
-        self.declared = Some(declared.clone());
-        self
     }
 
     /// A length that no size changes
@@ -54,7 +41,6 @@ impl Shift {
         let amount = Formula::amount(mm.abs(), Kind::Length)?;
         Ok(Self {
             formula: Some(if mm < 0.0 { amount.negated() } else { amount }),
-            declared: None,
         })
     }
 
@@ -74,7 +60,7 @@ impl Shift {
         self.formula.as_ref().is_none_or(Formula::is_fixed)
     }
 
-    /// Whether the formula itself ensures that the length cannot go below 0
+    #[cfg(test)]
     fn is_never_negative(&self) -> bool {
         self.is_never_negative_in(|_| None)
     }
@@ -102,7 +88,6 @@ impl Shift {
         };
         Ok(Self {
             formula: Some(formula),
-            declared: self.declared.clone(),
         })
     }
 
@@ -126,22 +111,17 @@ impl Shift {
         };
         Ok(Self {
             formula: Some(formula),
-            declared: self.declared.as_ref().or(other.declared.as_ref()).cloned(),
         })
     }
 
     /// The least or most of some lengths, whatever the sizes are
     fn outermost(all: &[&Self], which: Extreme) -> Result<Self> {
         let zero = Formula::amount(0.0, Kind::Length)?;
-        let declared = all.iter().find_map(|own| own.declared.clone());
         let all = all
             .iter()
             .map(|own| own.formula.clone().unwrap_or(zero.clone()));
-        let mut shift = all
-            .reduce(|a, b| a.or(which, b))
-            .map_or_else(|| Ok(Self::default()), Self::of)?;
-        shift.declared = declared;
-        Ok(shift)
+        all.reduce(|a, b| a.or(which, b))
+            .map_or_else(|| Ok(Self::default()), Self::of)
     }
 
     /// The smaller or larger one of two lengths, whatever the sizes are
@@ -172,7 +152,6 @@ impl Shift {
         };
         Ok(Self {
             formula: Some(if factor < 0.0 { own.negated() } else { own }),
-            declared: self.declared.clone(),
         })
     }
 }
@@ -188,7 +167,6 @@ impl Shift {
                 Formula::Negative(own) => own.both(Sign::Times, by.clone()).negated(),
                 own => own.both(Sign::Times, by.clone()),
             }),
-            declared: self.declared.clone(),
         })
     }
 }
@@ -924,20 +902,44 @@ impl Stack {
         Ok(Span { low, high, tall })
     }
 
-    /// Whether no size can bring material below the ground. Each extrusion starts at a nonnegative
-    /// level or where another one that stays above the ground ends
-    pub fn stays_above_ground(&self) -> bool {
+    /// The size limits needed to keep all material at or above ground, if possible.
+    pub(super) fn stays_above_ground(&self, declared: &Declarations) -> Option<Vec<SizeId>> {
+        if self.above_ground_in(|_| None) {
+            return Some(Vec::new());
+        }
+        if declared.is_empty() || !self.above_ground_in(|id| declared.get(&id).cloned()) {
+            return None;
+        }
+
+        // A size can occur in a floor without its limits contributing to the proof.
+        let mut needed: BTreeSet<_> = std::iter::once(&self.first)
+            .chain(&self.joined)
+            .filter_map(|span| span.low.formula())
+            .flat_map(Formula::sizes)
+            .filter(|id| declared.contains_key(id))
+            .collect();
+        for id in needed.clone() {
+            if needed.len() == 1 {
+                break;
+            }
+            needed.remove(&id);
+            if !self
+                .above_ground_in(|id| declared.get(&id).filter(|_| needed.contains(&id)).cloned())
+            {
+                needed.insert(id);
+            }
+        }
+        Some(needed.into_iter().collect())
+    }
+
+    fn above_ground_in(&self, bounds: impl Fn(SizeId) -> Option<RangeInclusive<f64>>) -> bool {
         let mut left: Vec<&Span> = std::iter::once(&self.first).chain(&self.joined).collect();
         let mut ends: Vec<&Shift> = Vec::new();
         while !left.is_empty() {
             let count = left.len();
             left.retain(|own| {
                 let low = &own.low;
-                let stays = ends.contains(&low)
-                    || match &low.declared {
-                        Some(limits) => low.is_never_negative_in(|id| limits.get(id)),
-                        None => low.is_never_negative(),
-                    };
+                let stays = ends.contains(&low) || low.is_never_negative_in(&bounds);
                 if stays {
                     ends.push(&own.high);
                 }
@@ -1026,7 +1028,8 @@ mod tests {
                 first: Span::upward(low, Shift::fixed(1.0)?)?,
                 joined: vec![],
             }
-            .stays_above_ground())
+            .stays_above_ground(&work.declared)
+            .is_some())
         };
         assert!(stays(of("width").max(mm(0.0)) + mm(1.0))?);
         let half = of("width") / 2.0;
@@ -1049,7 +1052,7 @@ mod tests {
     fn sizes() -> Result<[Formula; 3]> {
         let mut recipe = Recipe::default();
         let mut size = |name: &str| recipe.add_size(name, length(10.0)).map(Formula::Size);
-        Ok([size("Alpha")?, size("Beta")?, size("Gamma")?])
+        Ok([size("Alpha")?, size("Beta")?, size("Third")?])
     }
 
     fn difference() -> Result<Shift> {
@@ -1113,7 +1116,7 @@ mod tests {
         let [a, _, _] = sizes()?;
         let sum = a.clone().both(Sign::Plus, length(1e-16));
         let shift = Shift::of(sum.both(Sign::Minus, a))?;
-        assert!(!shift.is_never_negative());
+        assert!(shift.is_never_negative());
         let [lo, hi] = shift.bounds(|_| Some(1e12..=1e16)).unwrap();
         assert!(lo <= 0.0 && hi >= 0.0);
         Ok(())
@@ -1153,6 +1156,34 @@ mod tests {
         assert!(bounds(-2.0..=-1.0).unwrap()[1] < 0.0);
         assert!(bounds(0.0..=2.0).is_none());
         assert!(bounds(-1.0..=2.0).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn ordered_differences_report_only_the_limits_they_need() -> Result<()> {
+        let [Formula::Size(w), Formula::Size(m), Formula::Size(g)] = sizes()? else {
+            unreachable!()
+        };
+        let declared =
+            Declarations::from([(w, 1.0..=20.0), (m, 0.0..=6.0), (g, 0.0..=f64::INFINITY)]);
+        let proof = |low| -> Result<_> {
+            Ok(Stack {
+                first: Span::upward(low, Shift::fixed(1.0)?)?,
+                joined: vec![],
+            }
+            .stays_above_ground(&declared))
+        };
+        let width = Shift::of(Formula::Size(w))?;
+        let margin = Shift::of(Formula::Size(m))?;
+        let gap = Shift::of(Formula::Size(g))?;
+        let sum = width.plus(&margin)?;
+        assert_eq!(proof(width.minus(&width)?)?, Some(vec![]));
+        assert_eq!(
+            proof(width.plus(&gap.times(2.0)?)?.minus(&width)?)?,
+            Some(vec![g])
+        );
+        assert_eq!(proof(sum.minus(&sum.minus(&gap)?)?)?, Some(vec![m, g]));
+        assert_eq!(proof(sum.minus(&width.minus(&gap)?)?)?, Some(vec![m, g]));
         Ok(())
     }
 
@@ -1211,8 +1242,10 @@ mod tests {
                 joined: Vec::new(),
             })
         };
-        assert!(stack(bounded)?.stays_above_ground());
-        assert!(!stack(a)?.stays_above_ground());
+        let declared = Declarations::new();
+        for base in [bounded, a] {
+            assert_eq!(stack(base)?.stays_above_ground(&declared), Some(vec![]));
+        }
         Ok(())
     }
 }

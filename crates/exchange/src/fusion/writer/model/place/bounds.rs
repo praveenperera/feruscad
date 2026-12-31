@@ -1,27 +1,7 @@
 //! Bounds for a formula, preserving correlations between repeated terms.
 
 use super::{Extreme, Formula, Function, Shift, Sign, SizeId};
-use std::{cell::RefCell, collections::BTreeMap, ops::RangeInclusive, rc::Rc};
-
-/// All placements in a translation share the declarations as parameters are lowered.
-#[derive(Clone, Debug, Default)]
-pub(in super::super) struct Declarations(Rc<RefCell<BTreeMap<SizeId, RangeInclusive<f64>>>>);
-
-impl Declarations {
-    pub(in super::super) fn restrict(&self, id: SizeId, bounds: RangeInclusive<f64>) {
-        self.0
-            .borrow_mut()
-            .entry(id)
-            .and_modify(|old| {
-                *old = old.start().max(*bounds.start())..=old.end().min(*bounds.end());
-            })
-            .or_insert(bounds);
-    }
-
-    pub(super) fn get(&self, id: SizeId) -> Option<RangeInclusive<f64>> {
-        self.0.borrow().get(&id).cloned()
-    }
-}
+use std::ops::RangeInclusive;
 
 impl Shift {
     /// Bounds enclose real arithmetic and this crate's `f64` evaluation in mm.
@@ -53,11 +33,10 @@ impl Shift {
         };
         let raised = base_before_offset(left, Sign::Plus, declared);
         let lowered = base_before_offset(right, Sign::Minus, declared);
-        if raised.is_none() && lowered.is_none() {
-            return false;
-        }
-        let (a, b) = (raised.unwrap_or(left), lowered.unwrap_or(right));
-        a == b && Linear::of(a, declared).is_some()
+        let defined = |base| Linear::of(base, declared).is_some();
+        (raised == Some(right.as_ref()) && defined(right))
+            || (lowered == Some(left.as_ref()) && defined(left))
+            || matches!((raised, lowered), (Some(a), Some(b)) if a == b && defined(a))
     }
 }
 
@@ -72,11 +51,11 @@ fn base_before_offset<'a>(
     if *op != sign {
         return None;
     }
-    let Formula::Size(id) = by.as_ref() else {
-        return None;
-    };
-    let range = Interval::declared(declared(*id)?)?;
-    (range.0 >= 0.0).then_some(base)
+    let nonnegative = |part| Linear::of(part, declared).is_some_and(|own| own.range.0 >= 0.0);
+    // A product can overflow toward positive infinity without reversing the order.
+    let positive_product = matches!(by.as_ref(), Formula::Both(a, Sign::Times, b)
+        if nonnegative(a) && nonnegative(b));
+    (positive_product || nonnegative(by)).then_some(base)
 }
 
 #[derive(Clone, Copy)]
