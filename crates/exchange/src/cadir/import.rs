@@ -1,7 +1,7 @@
-use super::{Result, geometry_error, invalid, losses::*, scale};
+use super::{Result, invalid, losses::*, scale};
 use crate::{Outcome, Transfer, geometry};
 use cadmpeg_ir::{
-    CadIr, Storage,
+    CadIr, ProductDefinition, ProductDefinitionKind, Storage,
     design::{
         dimension::{Dimension, ParameterRef},
         expr::{AddOp, BinaryOp, Expression, Function, MulOp, Neutral, Node, UnaryOp},
@@ -15,17 +15,17 @@ use cadmpeg_ir::{
         options::{BodyForm, Boolean},
         parameter::{DesignParameter, ParameterValue},
         refs::{Member, Position},
-        selection::{PickContext, PickTarget, Picks, StepRef},
+        selection::{Anchor, PathStep, PickContext, PickTarget, Picked, Picks, Selection, StepRef},
         units::{Quantity, ValueKind},
     },
-    ids::OccurrenceId,
+    ids::{OccurrenceId, ProductDefinitionId},
     index::ModelIndex,
     scalar::{NonNegativeLength, PositiveLength},
-    tessellation::Meshed,
+    tessellation::{MeshProperty, Meshed, TessellationMesh},
     topology::BodyKind,
 };
 use feruscad_files::parametric::{self as p, Formula, Key};
-use feruscad_kernel::{FaceName, Mesh, Tolerance, v2, v3};
+use feruscad_kernel::{FaceName, Mesh, Placement, Tolerance, v2, v3};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -68,8 +68,24 @@ impl Names {
 }
 
 pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::ModelParts)> {
+    let mut report = cadmpeg_ir::validate::validate_neutral(ir).map_err(invalid)?;
+    let mut mismatches = BTreeSet::new();
+    report.findings.retain(|finding| {
+        if finding.rule.as_str() == "design.expression-root-does-not-parameter-kind"
+            && let Some(id) = finding.entity.as_deref()
+            && let Some(param) = ir.design.parameters.iter().find(|p| p.id.as_str() == id)
+            && cached(param).is_some()
+        {
+            mismatches.insert(param.id.clone());
+            return false;
+        }
+        true
+    });
+    if !report.is_ok() {
+        return Err(invalid(report.findings));
+    }
     other_arenas(ir, out);
-    let (parameters, ids) = parameters(ir, out)?;
+    let (parameters, ids) = parameters(ir, &mismatches, out)?;
     let mut parts = p::ModelParts {
         parameters,
         ..Default::default()
@@ -80,20 +96,41 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
     let mut used = BTreeSet::new();
     let mut root = None;
     for product in &ir.model.product_definitions {
-        let id = product.id.as_str();
+        let ProductDefinition {
+            id,
+            kind,
+            source_name,
+            label,
+            description,
+            part_number,
+            title,
+            bom_properties,
+            generated_from,
+            storage,
+            bodies: body_ids,
+            occurrences: children,
+            instance_bodies,
+            representations,
+            default_representation,
+            units,
+            general_tolerance,
+            unstated,
+            active,
+            native_ref,
+        } = product;
+        let id = id.as_str();
         if product.is_root() {
-            root = product.title.as_deref().or(product.source_name.as_deref());
+            root = title.as_deref().or(source_name.as_deref());
         }
-        if matches!(product.storage, Storage::External(_)) {
+        if unstated.is_some() {
             out.push(Transfer::imported(
                 id,
                 "product",
                 Outcome::Missing,
-                "external_document_unresolved",
+                "incomplete_product",
             ));
-            continue;
         }
-        for instance in &product.instance_bodies {
+        for instance in instance_bodies {
             for body in &instance.bodies {
                 out.push(unsupported(
                     body.as_str(),
@@ -102,23 +139,43 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
                 ));
             }
         }
-        if !product.instance_bodies.is_empty()
-            || product.representations.is_some()
-            || !product.bom_properties.is_empty()
-            || product.general_tolerance.is_some()
-            || product.description.is_some()
-            || product.part_number.is_some()
-            || product.generated_from.is_some()
-            || product.active == Some(false)
+        if !instance_bodies.is_empty()
+            || representations.is_some()
+            || default_representation.is_some()
+            || units.is_some()
+            || native_ref.is_some()
+            || !bom_properties.is_empty()
+            || general_tolerance.is_some()
+            || description.is_some()
+            || part_number.is_some()
+            || generated_from.is_some()
+            || active.is_some()
+            || label.is_some() && source_name.is_some() && label != source_name
+            || title.is_some() && !product.is_root()
+            || matches!(
+                kind,
+                Some(
+                    ProductDefinitionKind::Group
+                        | ProductDefinitionKind::LinkGroup
+                        | ProductDefinitionKind::Object
+                )
+            )
+            || matches!(storage, Storage::File {document, source} if source.is_some() || *document != Default::default())
         {
             out.push(unsupported(id, "product", "product_metadata_unsupported"));
         }
-        if !product.is_root() && !product.occurrences.is_empty() {
-            out.push(unsupported(id, "assembly", "nested_assembly_unsupported"));
+        if matches!(storage, Storage::External(_)) {
+            out.push(Transfer::imported(
+                id,
+                "product",
+                Outcome::Missing,
+                "external_document_unresolved",
+            ));
+            continue;
         }
         let mut bodies = Vec::new();
         let mut body_names = Names::default();
-        for body_id in &product.bodies {
+        for body_id in body_ids {
             let item = body_id.as_str();
             let Some(body) = ir.geometry.bodies.iter().find(|b| b.id == *body_id) else {
                 out.push(Transfer::imported(
@@ -129,15 +186,23 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
                 ));
                 continue;
             };
-            if body.color.is_some() || body.visible == Some(false) {
+            let cadmpeg_ir::topology::Body {
+                id: _,
+                kind,
+                transform,
+                name: body_name,
+                color,
+                visible,
+                unstated,
+            } = body;
+            if color.is_some() || *visible == Some(false) {
                 out.push(unsupported(item, "appearance", "body_display_unsupported"));
             }
-            if body.kind != BodyKind::Solid || body.unstated.is_some() {
+            if *kind != BodyKind::Solid || unstated.is_some() {
                 out.push(unsupported(item, "body", "incomplete_or_non_solid"));
                 continue;
             }
-            let Some(place) = placement(body.transform.unwrap_or_default().affine_rows()).ok()
-            else {
+            let Some(place) = placement(transform.unwrap_or_default().affine_rows()).ok() else {
                 out.push(unsupported(item, "placement", "non_rigid_body"));
                 continue;
             };
@@ -150,17 +215,26 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
                     continue;
                 }
             };
-            let solid = if body.transform.is_some() {
-                Arc::new(exact.solid.moved(place.map()).map_err(geometry_error)?)
+            let solid = if transform.is_some() {
+                match exact.solid.moved(place.map()) {
+                    Ok(solid) => Arc::new(solid),
+                    Err(e) => {
+                        out.push(
+                            unsupported(item, "placement", "body_transform_failed")
+                                .detail(e.to_string()),
+                        );
+                        continue;
+                    }
+                }
             } else {
                 exact.solid
             };
-            let name = body_names.key(body.name.as_deref(), item, out)?;
+            let name = body_names.key(body_name.as_deref(), item, out)?;
             let mut first = p::FirstFeature {
                 name: "Imported".parse().map_err(invalid)?,
                 work: p::FirstWork::Imported(Arc::clone(&solid)),
             };
-            if body.transform.is_none()
+            if transform.is_none()
                 && product.bodies.len() == 1
                 && let Some(scope) = ir.design.scopes.iter().find(|s| s.definition == product.id)
                 && let [state] = scope.current.as_slice()
@@ -194,7 +268,10 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
         }
         for mesh in &ir.model.tessellations {
             let Meshed::Definition {
-                definition, name, ..
+                definition,
+                name,
+                color,
+                visible,
             } = &mesh.of
             else {
                 continue;
@@ -203,16 +280,49 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
                 continue;
             }
             let item = mesh.id.as_str();
-            if mesh.colors().is_some()
-                || !mesh.channels().is_empty()
-                || !mesh.texture_coordinates().is_empty()
-                || !mesh.triangle_groups().is_empty()
-            {
-                out.push(unsupported(
+            if mesh.state.is_some() {
+                out.push(unsupported(item, "state", "non_current_mesh"));
+                continue;
+            }
+            if color.is_some() || visible.is_some() {
+                out.push(unsupported(item, "appearance", "mesh_display_unsupported"));
+            }
+            for property in mesh.stated_properties() {
+                let field = match property {
+                    MeshProperty::ChordalDeflection
+                    | MeshProperty::Strips
+                    | MeshProperty::FeatureEdges
+                    | MeshProperty::TriangleGroups => "mesh",
+                    MeshProperty::SourceObject => "source",
+                    MeshProperty::CornerNormals
+                    | MeshProperty::TextureAssignments
+                    | MeshProperty::TextureCoordinates
+                    | MeshProperty::Channels
+                    | MeshProperty::Colors => "appearance",
+                };
+                out.push(
+                    unsupported(item, field, "mesh_attributes_unsupported").detail(property.name()),
+                );
+            }
+            match mesh.mesh() {
+                TessellationMesh::ShadedList {
+                    vertices: _,
+                    triangles: _,
+                }
+                | TessellationMesh::ShadedStrips { strips: _ } => out.push(unsupported(
                     item,
                     "appearance",
-                    "mesh_attributes_unsupported",
-                ));
+                    "vertex_normals_unsupported",
+                )),
+                TessellationMesh::List {
+                    vertices: _,
+                    triangles: _,
+                }
+                | TessellationMesh::CornerShadedList {
+                    vertices: _,
+                    triangles: _,
+                }
+                | TessellationMesh::Strips { strips: _ } => {}
             }
             let points = mesh
                 .vertices()
@@ -243,7 +353,7 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
             }
         }
         if bodies.is_empty() {
-            if product.occurrences.is_empty() {
+            if children.is_empty() {
                 out.push(Transfer::imported(
                     id,
                     "product",
@@ -268,7 +378,15 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
         ));
     }
     for mesh in &ir.model.tessellations {
-        if !matches!(mesh.of, Meshed::Definition { .. }) {
+        if !matches!(
+            mesh.of,
+            Meshed::Definition {
+                definition: _,
+                name: _,
+                color: _,
+                visible: _
+            }
+        ) {
             out.push(unsupported(
                 mesh.id.as_str(),
                 "tessellation",
@@ -277,79 +395,7 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
         }
     }
     let model_name = Names::default().key(root, "document", out)?;
-    let mut occurrences = BTreeMap::new();
-    let mut names = Names::default();
-    for o in &ir.model.occurrences {
-        let id = o.id.as_str();
-        if o.suppressed == Some(true) {
-            out.push(unsupported(id, "occurrence", "suppressed_occurrence"));
-            continue;
-        }
-        if !o.overrides.is_empty()
-            || o.visible == Some(false)
-            || o.excluded_from_bom == Some(true)
-            || o.representation.is_some()
-        {
-            out.push(unsupported(
-                id,
-                "occurrence",
-                "occurrence_overrides_unsupported",
-            ));
-        }
-        let Some(part) = prototypes.get(&o.prototype) else {
-            out.push(Transfer::imported(
-                id,
-                "occurrence",
-                Outcome::Missing,
-                "prototype_unavailable",
-            ));
-            continue;
-        };
-        let Some(transform) = o.transform else {
-            out.push(Transfer::imported(
-                id,
-                "occurrence",
-                Outcome::Missing,
-                "placement_unknown",
-            ));
-            continue;
-        };
-        let Ok(place) = placement(transform.affine_rows()) else {
-            out.push(unsupported(id, "placement", "non_rigid_occurrence"));
-            continue;
-        };
-        let design = ir
-            .design
-            .scopes
-            .iter()
-            .find_map(|s| s.occurrences.get(&o.id));
-        if design.is_some_and(|d| {
-            !d.parameters.is_empty()
-                || !d.arrangements.is_empty()
-                || d.flexible.is_some()
-                || d.configuration.is_some()
-        }) {
-            out.push(unsupported(
-                id,
-                "occurrence",
-                "occurrence_design_unsupported",
-            ));
-        }
-        let name = names.key(o.name.as_deref(), id, out)?;
-        occurrences.insert(o.id.clone(), name.clone());
-        parts.occurrences.push(p::Occurrence {
-            name,
-            part: part.clone(),
-            place,
-            is_held: design.and_then(|d| d.grounded).unwrap_or(true),
-        });
-        out.push(Transfer::imported(
-            id,
-            "placement",
-            Outcome::Preserved,
-            "rigid_placement",
-        ));
-    }
+    let occurrences = assemble(ir, &prototypes, &mut parts, out)?;
     for f in &ir.design.features {
         if used.contains(&f.id) {
             continue;
@@ -397,32 +443,266 @@ pub(super) fn translate(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(Key, p::
     Ok((model_name, parts))
 }
 
-fn quantity(n: f64, kind: Quantity) -> Option<Formula> {
-    use feruscad_units::Dimension as D;
-    let mut dimension = D::NONE;
-    for (unit, power) in [
-        (D::LENGTH, kind.length),
-        (D::ANGLE, kind.angle),
-        (D::MASS, kind.mass),
-        (D::TIME, kind.time),
-    ] {
-        dimension = dimension.times(unit.power(power).ok()?).ok()?;
+struct Assembly<'a> {
+    products: BTreeMap<ProductDefinitionId, &'a ProductDefinition>,
+    instances: BTreeMap<OccurrenceId, &'a cadmpeg_ir::Occurrence>,
+    scopes: BTreeMap<ProductDefinitionId, &'a cadmpeg_ir::design::scope::DesignScope>,
+    prototypes: &'a BTreeMap<ProductDefinitionId, Key>,
+    path: BTreeSet<ProductDefinitionId>,
+    visited: BTreeSet<ProductDefinitionId>,
+    direct: BTreeMap<OccurrenceId, Key>,
+    names: Names,
+    placed: Vec<p::Occurrence>,
+    remaining: u64,
+}
+
+fn assemble(
+    ir: &CadIr,
+    prototypes: &BTreeMap<ProductDefinitionId, Key>,
+    parts: &mut p::ModelParts,
+    out: &mut Vec<Transfer>,
+) -> Result<BTreeMap<OccurrenceId, Key>> {
+    if ir.model.occurrences.is_empty() {
+        return Ok(BTreeMap::new());
     }
-    Some(Formula::value(feruscad_units::Quantity::new(
-        n / scale(kind),
-        dimension,
-    )))
+    let mut assembly = Assembly {
+        products: ir
+            .model
+            .product_definitions
+            .iter()
+            .map(|p| (p.id.clone(), p))
+            .collect(),
+        instances: ir
+            .model
+            .occurrences
+            .iter()
+            .map(|o| (o.id.clone(), o))
+            .collect(),
+        scopes: ir
+            .design
+            .scopes
+            .iter()
+            .map(|s| (s.definition.clone(), s))
+            .collect(),
+        prototypes,
+        path: BTreeSet::new(),
+        visited: BTreeSet::new(),
+        direct: BTreeMap::new(),
+        names: Names::default(),
+        placed: vec![],
+        remaining: geometry::decode_options().policy.limits.max_entities,
+    };
+    for root in ir.model.product_definitions.iter().filter(|p| p.is_root()) {
+        if let Some(part) = prototypes.get(&root.id) {
+            assembly.placed.push(p::Occurrence {
+                name: assembly
+                    .names
+                    .key(Some(part.as_str()), root.id.as_str(), out)?,
+                part: part.clone(),
+                place: Placement::STILL,
+                is_held: true,
+            });
+        }
+        assembly.visit(root, Placement::STILL, out)?;
+    }
+    for product in &ir.model.product_definitions {
+        if !assembly.visited.contains(&product.id) {
+            out.push(unsupported(
+                product.id.as_str(),
+                "assembly",
+                "unreachable_product",
+            ));
+        }
+    }
+    parts.occurrences = assembly.placed;
+    let placed: BTreeSet<_> = parts.occurrences.iter().map(|o| &o.part).collect();
+    parts.parts.retain(|p| placed.contains(&p.name));
+    Ok(assembly.direct)
+}
+
+impl Assembly<'_> {
+    fn visit(
+        &mut self,
+        product: &ProductDefinition,
+        world: Placement,
+        out: &mut Vec<Transfer>,
+    ) -> Result<()> {
+        self.path.insert(product.id.clone());
+        self.visited.insert(product.id.clone());
+        for key in &product.occurrences {
+            let id = key.as_str();
+            if self.remaining == 0 || self.path.len() > 64 {
+                out.push(unsupported(id, "assembly", "assembly_expansion_limit"));
+                break;
+            }
+            self.remaining -= 1;
+            let Some(&instance) = self.instances.get(key) else {
+                out.push(unsupported(id, "occurrence", "occurrence_unavailable"));
+                continue;
+            };
+            let cadmpeg_ir::Occurrence {
+                id: _,
+                prototype,
+                transform,
+                suppressed,
+                visible,
+                excluded_from_bom,
+                representation,
+                overrides,
+                name,
+                native_ref,
+            } = instance;
+            if *suppressed == Some(true) {
+                out.push(unsupported(id, "occurrence", "suppressed_occurrence"));
+                continue;
+            }
+            if !overrides.is_empty()
+                || *visible == Some(false)
+                || *excluded_from_bom == Some(true)
+                || representation.is_some()
+                || native_ref.is_some()
+            {
+                out.push(unsupported(
+                    id,
+                    "occurrence",
+                    "occurrence_overrides_unsupported",
+                ));
+            }
+            let Some(&child) = self.products.get(prototype) else {
+                out.push(Transfer::imported(
+                    id,
+                    "occurrence",
+                    Outcome::Missing,
+                    "prototype_unavailable",
+                ));
+                continue;
+            };
+            if self.path.contains(prototype) {
+                out.push(unsupported(id, "assembly", "assembly_cycle"));
+                continue;
+            }
+            if !child.occurrences.is_empty() {
+                out.push(unsupported(id, "assembly", "nested_assembly_flattened"));
+            }
+            let Some(transform) = transform else {
+                out.push(Transfer::imported(
+                    id,
+                    "occurrence",
+                    Outcome::Missing,
+                    "placement_unknown",
+                ));
+                continue;
+            };
+            let Ok(local) = placement(transform.affine_rows()) else {
+                out.push(unsupported(id, "placement", "non_rigid_occurrence"));
+                continue;
+            };
+            let Ok(place) = Placement::new(local.then(world).map()) else {
+                out.push(unsupported(id, "placement", "world_placement_unavailable"));
+                continue;
+            };
+            let grounded = self
+                .scopes
+                .get(&product.id)
+                .and_then(|s| s.occurrences.get(key))
+                .and_then(|d| d.grounded);
+            if grounded.is_none() {
+                out.push(Transfer::imported(
+                    id,
+                    "grounded",
+                    Outcome::Fixed,
+                    "grounding_unknown",
+                ));
+            }
+            if let Some(part) = self.prototypes.get(prototype) {
+                let name = self.names.key(name.as_deref(), id, out)?;
+                let direct = self.path.len() == 1;
+                if direct {
+                    self.direct.insert(key.clone(), name.clone());
+                }
+                self.placed.push(p::Occurrence {
+                    name,
+                    part: part.clone(),
+                    place,
+                    is_held: grounded.unwrap_or(true),
+                });
+                if direct {
+                    out.push(Transfer::imported(
+                        id,
+                        "placement",
+                        Outcome::Preserved,
+                        "rigid_placement",
+                    ));
+                } else {
+                    out.push(Transfer::imported(
+                        id,
+                        "placement",
+                        Outcome::Translated,
+                        "composed_world_placement",
+                    ));
+                }
+            } else if child.occurrences.is_empty() {
+                out.push(Transfer::imported(
+                    id,
+                    "occurrence",
+                    Outcome::Missing,
+                    "prototype_unavailable",
+                ));
+            }
+            self.visit(child, place, out)?;
+        }
+        self.path.remove(&product.id);
+        Ok(())
+    }
+}
+
+fn quantity(n: f64, kind: Quantity) -> Option<Formula> {
+    let value = n / scale(kind);
+    if !value.is_finite() {
+        return None;
+    }
+    Some(match kind {
+        Quantity::REAL => Formula::number(value),
+        Quantity::LENGTH => Formula::mm(value),
+        Quantity::ANGLE => Formula::degrees(value),
+        _ => {
+            let p::FormulaExpr::Value(mut amount) = *Formula::number(value).view() else {
+                return None;
+            };
+            for (unit, exponent) in [
+                (Formula::mm(1.), kind.length),
+                (Formula::degrees(1.), kind.angle),
+                (Formula::value("1t".parse().ok()?), kind.mass),
+                (Formula::value("1s".parse().ok()?), kind.time),
+            ] {
+                let p::FormulaExpr::Value(base) = unit.view() else {
+                    return None;
+                };
+                amount.dimension = amount
+                    .dimension
+                    .times(base.dimension.power(exponent).ok()?)
+                    .ok()?;
+            }
+            Formula::value(amount)
+        }
+    })
 }
 
 fn cached(param: &DesignParameter) -> Option<Formula> {
     match (&param.value, &param.kind) {
         (Some(ParameterValue::Number(n)), Some(ValueKind::Quantity(q))) => quantity(n.get(), *q),
-        (Some(ParameterValue::Integer(n)), _) => Some(Formula::number(*n as f64)),
+        (Some(ParameterValue::Integer(n)), Some(ValueKind::Integer)) => {
+            Some(Formula::number(*n as f64))
+        }
         _ => None,
     }
 }
 
-fn parameters(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(p::Parameters, Params)> {
+fn parameters(
+    ir: &CadIr,
+    mismatches: &BTreeSet<ParameterId>,
+    out: &mut Vec<Transfer>,
+) -> Result<(p::Parameters, Params)> {
     let mut names = Names::default();
     let mut ids = Params::new();
     for param in &ir.design.parameters {
@@ -436,15 +716,40 @@ fn parameters(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(p::Parameters, Par
     let mut pending = Vec::new();
     let mut rows = Vec::new();
     for param in &ir.design.parameters {
-        let id = param.id.as_str();
-        if param.owner.is_some()
-            || param.decimals.is_some()
-            || param.tolerance.is_some()
-            || param.display.is_some()
-            || param.comment.is_some()
-            || !param.source_settings.is_empty()
-            || !param.native_options.is_empty()
-            || matches!(param.kind, Some(ValueKind::Integer))
+        let DesignParameter {
+            id,
+            scope,
+            owner,
+            position,
+            name: _,
+            kind,
+            unit,
+            definition,
+            value: _,
+            display,
+            tolerance,
+            decimals,
+            comment,
+            native_options,
+            source_settings,
+            native_ref,
+        } = param;
+        let id = id.as_str();
+        if owner.is_some()
+            || !ir
+                .model
+                .product_definitions
+                .iter()
+                .any(|p| p.is_root() && p.id == *scope)
+            || position.is_some()
+            || native_ref.is_some()
+            || decimals.is_some()
+            || tolerance.is_some()
+            || display.is_some()
+            || comment.is_some()
+            || !source_settings.is_empty()
+            || !native_options.is_empty()
+            || matches!(kind, Some(ValueKind::Integer))
         {
             out.push(unsupported(
                 id,
@@ -452,7 +757,17 @@ fn parameters(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(p::Parameters, Par
                 "parameter_metadata_unsupported",
             ));
         }
-        let expr = match param.definition.expression() {
+        if let Some(unit) = unit
+            && !matches!((unit.canonical(),kind), (Some((_,actual)),Some(ValueKind::Quantity(expected))) if actual == *expected)
+        {
+            out.push(unsupported(id, "unit", "parameter_unit_mismatch"));
+        }
+        if mismatches.contains(&param.id) {
+            out.push(unsupported(id, "expression", "parameter_formula_mismatch"));
+            fallback(param, &ids, &mut rows, out);
+            continue;
+        }
+        let expr = match definition.expression() {
             Some(Expression::Neutral(Neutral(node))) => formula(node, &ids),
             _ => None,
         };
@@ -462,13 +777,25 @@ fn parameters(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(p::Parameters, Par
             fallback(param, &ids, &mut rows, out);
         }
     }
-    // Resolve forward references without freezing independent equations when a dependency is absent.
     let mut parameters = p::Parameters::new(rows.clone()).map_err(invalid)?;
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|(param, expr)| {
-            if parameters.value_of(expr).is_err() {
+            let Ok(actual) = parameters.value_of(expr) else {
                 return true;
+            };
+            let expected = cached(param).and_then(|f| parameters.value_of(&f).ok());
+            if !expected.is_some_and(|v| {
+                v.dimension == actual.dimension
+                    && (v.value - actual.value).abs() <= 1e-9 * v.value.abs().max(1.)
+            }) {
+                out.push(unsupported(
+                    param.id.as_str(),
+                    "expression",
+                    "parameter_formula_mismatch",
+                ));
+                fallback(param, &ids, &mut rows, out);
+                return false;
             }
             rows.push((ids[&param.id].clone(), expr.clone()));
             out.push(Transfer::imported(
@@ -481,6 +808,11 @@ fn parameters(ir: &CadIr, out: &mut Vec<Transfer>) -> Result<(p::Parameters, Par
         });
         if pending.len() == before {
             for (param, _) in pending.drain(..) {
+                out.push(unsupported(
+                    param.id.as_str(),
+                    "expression",
+                    "parameter_formula_mismatch",
+                ));
                 fallback(param, &ids, &mut rows, out);
             }
         }
@@ -567,7 +899,8 @@ fn dimension<T>(
 }
 
 fn plain(f: &Feature) -> bool {
-    f.placement.is_none()
+    f.native_ref.is_none()
+        && f.placement.is_none()
         && f.suppressed.is_none()
         && f.driven_by.is_none()
         && f.definition.assembly.is_none()
@@ -601,12 +934,7 @@ fn agrees(
     let Some(body) = rebuilt.part(name).and_then(p::RebuiltPart::single_body) else {
         return false;
     };
-    let a = body.solid.bounds();
-    let b = solid.bounds();
-    let tolerance = 0.02;
-    a.low.distance_to(b.low) <= tolerance
-        && a.high.distance_to(b.high) <= tolerance
-        && crate::exact::check_volume(&body.solid, solid, tolerance).is_ok()
+    super::same_geometry(&body.solid, solid)
 }
 
 fn primitive(f: &Feature, ids: &Params) -> Option<p::FirstFeature> {
@@ -753,31 +1081,47 @@ fn mate(
         let JointConnector::Entity(selection) = c else {
             return None;
         };
-        let Picks::Named(picks) = &selection.picks else {
+        let Selection {
+            at: Anchor::Current,
+            picks: Picks::Named(picks),
+            native: None,
+        } = selection
+        else {
             return None;
         };
-        let [pick] = picks.as_slice() else {
+        let [
+            Picked {
+                target: PickTarget::Native { within: None },
+                context: Some(PickContext::Occurrence(path)),
+                native: Some(native),
+                domain: None,
+                witness: None,
+                resolved: None,
+                resolution: None,
+            },
+        ] = picks.as_slice()
+        else {
             return None;
         };
-        if !matches!(pick.target, PickTarget::Native { within: None }) {
+        let [
+            PathStep {
+                occurrence: StepRef::Occurrence(id),
+                configuration: None,
+            },
+        ] = path.0.as_slice()
+        else {
+            return None;
+        };
+        let cadmpeg_ir::design::names::NativeName {
+            codec,
+            value: NativeNameValue::Text(text),
+        } = native
+        else {
+            return None;
+        };
+        if *codec != cadmpeg_ir::codec_id!("feruscad") {
             return None;
         }
-        let PickContext::Occurrence(path) = pick.context.as_ref()? else {
-            return None;
-        };
-        let [step] = path.0.as_slice() else {
-            return None;
-        };
-        let StepRef::Occurrence(id) = &step.occurrence else {
-            return None;
-        };
-        let native = pick.native.as_ref()?;
-        if native.codec != cadmpeg_ir::codec_id!("feruscad") {
-            return None;
-        }
-        let NativeNameValue::Text(text) = &native.value else {
-            return None;
-        };
         let face = face_name(text.as_str())?;
         Some(p::OccurrenceFace {
             of: occurrences.get(id)?.clone(),

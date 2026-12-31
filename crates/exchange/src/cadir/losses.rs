@@ -67,27 +67,51 @@ pub(super) fn origin(o: p::Origin) -> Origin {
 }
 
 pub(super) fn intent(model: &p::ParametricModel, rebuilt: &p::Rebuilt, out: &mut Vec<Transfer>) {
+    for p::Transfer {
+        what,
+        of,
+        origin: source,
+        outcome,
+        why,
+    } in model.transfers()
+    {
+        let outcome = match outcome {
+            p::Outcome::Translated | p::Outcome::Preserved => continue,
+            p::Outcome::Fixed => Outcome::Fixed,
+            p::Outcome::Approximated => Outcome::Approximated,
+            p::Outcome::Missing => Outcome::Missing,
+            p::Outcome::Invalidated => Outcome::Invalidated,
+            p::Outcome::Unsupported => Outcome::Unsupported,
+        };
+        out.push(
+            record(
+                of,
+                what.as_str(),
+                origin(source),
+                outcome,
+                "source_model_loss",
+            )
+            .detail(why),
+        );
+    }
     for (r, status) in model.requirements() {
         out.push(omit(&r.name, "requirement", "requirement_unsupported"));
         let current = rebuilt.model().status(&r.name).unwrap_or(status);
         for verdict in std::iter::once(status).chain((current != status).then_some(current)) {
-            let source = match verdict {
-                p::Status::Declared | p::Status::Unchecked => continue,
-                p::Status::Claimed { .. }
-                | p::Status::Failed {
-                    by: p::Checker::Outside(_),
-                    ..
-                }
-                | p::Status::Invalidated {
-                    by: p::Checker::Outside(_),
-                    ..
-                } => Origin::Imported,
-                _ => Origin::Generated,
+            let checked_by = |by: &p::Checker| match by {
+                p::Checker::Outside(_) => Origin::Imported,
+                p::Checker::Rebuild => Origin::Generated,
             };
-            let outcome = if matches!(verdict, p::Status::Invalidated { .. }) {
-                Outcome::Invalidated
-            } else {
-                Outcome::Unsupported
+            let (source, outcome) = match verdict {
+                p::Status::Declared | p::Status::Unchecked => continue,
+                p::Status::Claimed { by: _ } => (Origin::Imported, Outcome::Unsupported),
+                p::Status::Measured => (Origin::Generated, Outcome::Unsupported),
+                p::Status::Failed { by, reason: _ } => (checked_by(by), Outcome::Unsupported),
+                p::Status::Invalidated {
+                    by,
+                    held_before: _,
+                    by_change: _,
+                } => (checked_by(by), Outcome::Invalidated),
             };
             out.push(record(
                 &r.name,
@@ -188,6 +212,49 @@ pub(super) fn intent(model: &p::ParametricModel, rebuilt: &p::Rebuilt, out: &mut
 }
 
 pub(super) fn other_arenas(ir: &CadIr, out: &mut Vec<Transfer>) {
+    let cadmpeg_core::decode::ContentScope {
+        model,
+        design,
+        process,
+    } = ir.scope();
+    for (missing, field) in [
+        (!model, "model"),
+        (!design, "design"),
+        (!process, "process"),
+    ] {
+        if missing {
+            out.push(Transfer::imported(
+                "document",
+                field,
+                Outcome::Missing,
+                "partial_content_scope",
+            ));
+        }
+    }
+    for omission in ir.omitted().iter() {
+        out.push(
+            Transfer::imported("document", "omitted", Outcome::Missing, "document_omission")
+                .detail(format!("{omission:?}")),
+        );
+    }
+    for (present, field, reason) in [
+        (ir.fragment, "fragment", "partial_document"),
+        (ir.source.is_some(), "source", "document_source_unsupported"),
+        (
+            ir.up_axis.is_some(),
+            "up_axis",
+            "document_up_axis_unsupported",
+        ),
+        (
+            ir.tolerances != Default::default(),
+            "tolerances",
+            "document_tolerances_unsupported",
+        ),
+    ] {
+        if present {
+            out.push(unsupported("document", field, reason));
+        }
+    }
     macro_rules! omitted {
         ($home:ident, $($field:ident),+ $(,)?) => {
             $(
@@ -242,9 +309,76 @@ pub(super) fn other_arenas(ir: &CadIr, out: &mut Vec<Transfer>) {
         parameters, toolpaths, states
     );
     for scope in &ir.design.scopes {
-        for (i, state) in scope.current.iter().enumerate() {
+        let cadmpeg_ir::design::scope::DesignScope {
+            definition,
+            roots,
+            active_configuration,
+            active_arrangements,
+            occurrences,
+            current,
+            unproduced,
+            unstated,
+        } = scope;
+        let id = definition.as_str();
+        for (present, field) in [
+            (active_configuration.is_some(), "active_configuration"),
+            (!active_arrangements.is_empty(), "active_arrangements"),
+            (roots.len() > 1, "history_roots"),
+            (current.len() > 1, "current_states"),
+        ] {
+            if present {
+                out.push(unsupported(id, field, "scope_metadata_unsupported"));
+            }
+        }
+        let product = ir
+            .model
+            .product_definitions
+            .iter()
+            .find(|p| p.id == *definition);
+        if !unproduced
+            .iter()
+            .all(|body| product.is_some_and(|p| p.bodies.contains(body)))
+        {
+            out.push(unsupported(id, "unproduced", "unplaced_scope_geometry"));
+        }
+        for (occurrence, design) in occurrences {
+            let cadmpeg_ir::design::scope::OccurrenceDesign {
+                configuration,
+                arrangements,
+                grounded: _,
+                flexible,
+                parameters,
+            } = design;
+            if configuration.is_some()
+                || !arrangements.is_empty()
+                || flexible.is_some()
+                || !parameters.is_empty()
+                || !product.is_some_and(|p| p.occurrences.contains(occurrence))
+            {
+                out.push(unsupported(
+                    occurrence.as_str(),
+                    "occurrence",
+                    "occurrence_design_unsupported",
+                ));
+            }
+        }
+        for (i, state) in current.iter().enumerate() {
             let item = format!("{}/state{i}", scope.definition.as_str());
-            if state.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+            let cadmpeg_ir::design::evaluation::CurrentState {
+                at: _,
+                bodies,
+                poses,
+                status,
+                native_ref,
+            } = state;
+            if native_ref.is_some() || !product.is_some_and(|p| p.bodies == *bodies) {
+                out.push(unsupported(
+                    &item,
+                    "evaluation",
+                    "state_metadata_unsupported",
+                ));
+            }
+            if *status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
                 out.push(Transfer::imported(
                     &item,
                     "evaluation",
@@ -252,7 +386,7 @@ pub(super) fn other_arenas(ir: &CadIr, out: &mut Vec<Transfer>) {
                     "evaluation_not_current",
                 ));
             }
-            for path in state.poses.keys() {
+            for path in poses.keys() {
                 out.push(unsupported(
                     format!("{item}/{path:?}"),
                     "pose",
@@ -260,7 +394,7 @@ pub(super) fn other_arenas(ir: &CadIr, out: &mut Vec<Transfer>) {
                 ));
             }
         }
-        if scope.unstated.is_some() {
+        if unstated.is_some() {
             out.push(Transfer::imported(
                 scope.definition.as_str(),
                 "scope",
@@ -357,7 +491,13 @@ pub(super) fn history(body: &p::PlannedBody, item: &str, out: &mut Vec<Transfer>
                 }
             }
             p::PlannedShape::Advanced(shape) => {
-                if let p::PlannedAdvancedShape::SweepBetween { stops, .. } = shape.as_ref() {
+                if let p::PlannedAdvancedShape::SweepBetween {
+                    stops,
+                    path: _,
+                    straight: _,
+                    up: _,
+                } = shape.as_ref()
+                {
                     for (i, (_, sketch)) in stops.iter().enumerate().skip(1) {
                         extra_sketch(item, i, sketch, out);
                     }

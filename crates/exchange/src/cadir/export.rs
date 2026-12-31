@@ -2,7 +2,6 @@ use super::{Error, Result, geometry_error, invalid, losses::*, scale};
 use crate::{Origin, Outcome, Transfer, geometry};
 use cadmpeg_codec_step::StepCodec;
 use cadmpeg_core::{
-    CodecError,
     decode::{DecodeArena, DecodeContext},
     text::NonBlankString,
 };
@@ -29,16 +28,18 @@ use cadmpeg_ir::{
         },
         units::{Quantity, Unit, UnitFactor, UnitSymbol, ValueKind},
     },
-    document::EntityRewrite,
     ids::{IdentityKeyTail, OccurrenceId, ProductDefinitionId},
+    index::ModelIndex,
+    report::{Severity, decode::TransferOutcome},
     scalar::{Angle, FiniteReal, Length, NonNegativeLength, PositiveLength},
     schema::rewrite::typed::{IdentityMap, RewriteIdentities},
+    tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh},
     transform::Transform,
 };
 use feruscad_files::{
     PartName, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, parametric as p, write_step,
 };
-use feruscad_kernel::Placement;
+use feruscad_kernel::{Id, Placement, Tolerance};
 use std::{collections::BTreeMap, io::Cursor, num::NonZeroI8};
 
 type Params = BTreeMap<p::Key, ParameterId>;
@@ -86,34 +87,50 @@ pub(super) fn translate(
             .ok_or_else(|| geometry_error(&part.name))?;
         for body in made.bodies() {
             let item = format!("{}/{}", part.name, body.name);
-            let (id, quality) = append_body(&mut ir, body)?;
-            if !assembly && part.place.is_some() {
-                let place = rebuilt
-                    .place(&part.name)
-                    .ok_or_else(|| geometry_error(&part.name))?;
-                ir.geometry
-                    .bodies
-                    .last_mut()
-                    .ok_or_else(|| geometry_error(&body.name))?
-                    .transform = Some(transform(place)?);
-            }
-            product.bodies.push(id);
+            let place = if !assembly && part.place.is_some() {
+                Some(
+                    rebuilt
+                        .place(&part.name)
+                        .ok_or_else(|| geometry_error(&part.name))?,
+                )
+            } else {
+                None
+            };
             let source = part
                 .body(&body.name)
                 .map_or(Origin::Authored, |b| origin(b.first.origin()));
-            out.push(record(
-                &item,
-                "geometry",
-                source,
-                quality,
-                if quality == Outcome::Preserved {
-                    "exact_brep"
-                } else {
-                    "faceted_brep"
-                },
-            ));
+            match append_body(&mut ir, body, &item, source, out) {
+                Ok((id, quality, reason)) => {
+                    if let Some(place) = place {
+                        ir.geometry
+                            .bodies
+                            .last_mut()
+                            .ok_or_else(|| geometry_error(&body.name))?
+                            .transform = Some(transform(place)?);
+                    }
+                    product.bodies.push(id);
+                    out.push(record(&item, "geometry", source, quality, reason));
+                }
+                Err(error) => {
+                    append_mesh(
+                        &mut ir,
+                        &product.id,
+                        body,
+                        place.unwrap_or(Placement::STILL),
+                    )?;
+                    out.push(
+                        record(
+                            &item,
+                            "geometry",
+                            source,
+                            Outcome::Approximated,
+                            "tessellated_fallback",
+                        )
+                        .detail(error.to_string()),
+                    );
+                }
+            }
         }
-        // Install child scopes before computing the assembly's unproduced bodies.
         let mut scope = DesignScope::new(product.id.clone());
         scope.unproduced.extend(product.bodies.iter().cloned());
         ir.design.scopes.push(scope);
@@ -153,7 +170,10 @@ pub(super) fn translate(
                 occurrences[&o.name].clone(),
                 OccurrenceDesign {
                     grounded: Some(o.is_held),
-                    ..Default::default()
+                    flexible: None,
+                    configuration: None,
+                    arrangements: Vec::new(),
+                    parameters: BTreeMap::new(),
                 },
             );
         }
@@ -165,7 +185,12 @@ pub(super) fn translate(
         let bindings = if *id == root { &params } else { &local };
         for body in part.bodies() {
             let item = format!("{}/{}", part.name, body.name);
-            if part.body_count() == 1
+            if ir
+                .model
+                .product_definitions
+                .iter()
+                .any(|p| p.id == *id && p.bodies.len() == 1)
+                && part.body_count() == 1
                 && part.place.is_none()
                 && let Some(shape) = primitive(body, bindings)
             {
@@ -192,7 +217,13 @@ pub(super) fn translate(
                     Outcome::Translated,
                     "editable_primitive",
                 ));
-                if let p::FirstWork::Pad { sketch, .. } = &body.first.work {
+                if let p::FirstWork::Pad {
+                    sketch,
+                    on: _,
+                    height: _,
+                    origin: _,
+                } = &body.first.work
+                {
                     out.push(record(
                         &item,
                         "sketch",
@@ -293,22 +324,58 @@ fn transform(place: Placement) -> Result<Transform> {
     .ok_or_else(|| geometry_error("invalid placement"))
 }
 
-// Each independent STEP decode starts its own identity space.
-struct LocalGeometry<'a, 'b> {
-    ctx: &'a DecodeContext<'b>,
-    map: IdentityMap<'a>,
-}
-impl EntityRewrite for LocalGeometry<'_, '_> {
-    type Error = CodecError;
-    fn rewrite<T: RewriteIdentities>(&mut self, entity: T) -> std::result::Result<T, CodecError> {
-        entity.rewrite_identities(self.ctx, &mut self.map)
-    }
+fn append_mesh(
+    ir: &mut CadIr,
+    definition: &ProductDefinitionId,
+    body: &p::RebuiltBody,
+    place: Placement,
+) -> Result<()> {
+    let mesh = body.solid.to_mesh();
+    let vertices = mesh
+        .points()
+        .iter()
+        .map(|&point| {
+            let p = place.point(point);
+            cadmpeg_ir::math::Point3::new(p.x, p.y, p.z)
+        })
+        .collect();
+    let triangles = mesh
+        .triangles()
+        .iter()
+        .map(|tri| tri.map(|point| point.row() as u32))
+        .collect();
+    let index = ir.model.tessellations.len();
+    let id =
+        TessellationId::mint(format!("feruscad:mesh:tessellation#{index}")).map_err(invalid)?;
+    let mesh = Tessellation::new(
+        id,
+        TessellationMesh::List {
+            vertices,
+            triangles,
+        },
+        vec![],
+    )
+    .map_err(geometry_error)?
+    .with_of(Meshed::Definition {
+        definition: definition.clone(),
+        name: NonBlankString::new(body.name.to_string()),
+        color: None,
+        visible: None,
+    });
+    ir.model.tessellations.push(mesh);
+    Ok(())
 }
 
 fn append_body(
     ir: &mut CadIr,
     body: &p::RebuiltBody,
-) -> Result<(cadmpeg_ir::ids::BodyId, Outcome)> {
+    item: &str,
+    source: Origin,
+    out: &mut Vec<Transfer>,
+) -> Result<(cadmpeg_ir::ids::BodyId, Outcome, &'static str)> {
+    if body.solid.shell_count() > 1 && body.solid.bodies().map_err(geometry_error)?.len() != 1 {
+        return Err(geometry_error("separate solids in one body"));
+    }
     let shape = body.solid.painted();
     let group = StepGroup {
         name: PartName::default(),
@@ -319,44 +386,114 @@ fn append_body(
         })],
     };
     let step = write_step(&group, RoundFaces::Exact, StepSchema::Ap242).map_err(geometry_error)?;
-    let quality = if step.curved.facets == 0 {
-        Outcome::Preserved
-    } else {
-        Outcome::Approximated
-    };
     let options = geometry::decode_options();
     let decoded = StepCodec::default()
         .decode(&mut Cursor::new(step.text().as_bytes()), &options)
         .map_err(geometry_error)?;
-    let g = decoded.into_parts().0.geometry;
+    let (decoded, report, _) = decoded.into_parts();
+    let before = out.len();
+    for loss in report.losses {
+        let outcome = if loss.severity == Severity::Info {
+            Outcome::Translated
+        } else {
+            Outcome::Unsupported
+        };
+        out.push(
+            record(item, "step", Origin::Generated, outcome, "step_decode_loss")
+                .detail(loss.message),
+        );
+    }
+    for note in report.notes {
+        let outcome = if note.starts_with("byte accounting:") || note.starts_with("schema ") {
+            Outcome::Translated
+        } else {
+            Outcome::Unsupported
+        };
+        out.push(record(item, "step", Origin::Generated, outcome, "step_decode_note").detail(note));
+    }
+    for entry in report.transfer_ledger.entries {
+        let (outcome, note) = match entry.outcome {
+            TransferOutcome::Emitted { target: _ }
+            | TransferOutcome::Retained { target: _, note: _ } => continue,
+            TransferOutcome::Omitted { note } => (Outcome::Missing, note),
+            TransferOutcome::Approximated { target: _, note } => (Outcome::Approximated, note),
+        };
+        let mut transfer = record(
+            format!("{item}/{}", entry.source),
+            "step",
+            Origin::Generated,
+            outcome,
+            "step_decode_transfer",
+        );
+        transfer.consequence = note;
+        out.push(transfer);
+    }
+    let g = &decoded.geometry;
     if g.bodies.len() != 1
         || g.bodies[0].kind != cadmpeg_ir::topology::BodyKind::Solid
         || g.bodies[0].unstated.is_some()
+        || g.bodies[0].transform.unwrap_or_default() != Transform::identity()
     {
         return Err(geometry_error("expected one solid per rebuilt body"));
     }
+    let solid = geometry::build(
+        g,
+        &ModelIndex::new_model_only(&decoded),
+        &g.bodies[0].id,
+        Tolerance::STANDARD,
+    )
+    .map_err(geometry_error)?;
+    let (quality, reason) = if step.curved.facets != 0
+        || body
+            .solid
+            .face_numbers()
+            .iter()
+            .any(|&face| match body.solid.smooth_patch(face) {
+                Some(patch) => patch.accuracy.max_error() > 0.,
+                None => matches!(
+                    body.solid.surface(face),
+                    None | Some(feruscad_kernel::Surface::Unknown {
+                        degrees: _,
+                        within: _,
+                        flat: _
+                    })
+                ),
+            }) {
+        (Outcome::Approximated, "faceted_brep")
+    } else if !super::same_geometry(&body.solid, &solid.solid) {
+        (Outcome::Approximated, "step_geometry_mismatch")
+    } else if source == Origin::Imported {
+        (Outcome::Fixed, "fixed_source_brep")
+    } else if !partition_losses(&out[before..]).is_empty() {
+        (Outcome::Fixed, "step_decode_inexact")
+    } else {
+        (Outcome::Preserved, "exact_brep")
+    };
     let arena = DecodeArena::new();
     let (ctx, _) = DecodeContext::from_root_bytes(step.text().as_bytes(), &arena, &options.policy)
         .map_err(geometry_error)?;
     let index = ir.geometry.bodies.len();
     let tail = IdentityKeyTail::try_new(format!("_body{index}")).map_err(invalid)?;
-    let mut rewrite = LocalGeometry {
-        ctx: &ctx,
-        map: IdentityMap::key_tail(&tail),
-    };
-    ir.geometry
-        .extend_rewritten(g, &mut rewrite)
+    let mut map = IdentityMap::key_tail(&tail);
+    let mut geometry = decoded
+        .geometry
+        .rewrite_identities(&ctx, &mut map)
         .map_err(geometry_error)?;
-    rewrite.map.finish().map_err(geometry_error)?;
-    drop(rewrite);
+    map.finish().map_err(geometry_error)?;
+    drop(map);
     ctx.finish_session().map_err(geometry_error)?;
-    let saved = &mut ir.geometry.bodies[index];
+    let saved = &mut geometry.bodies[0];
     saved.name = Some(body.name.to_string());
-    Ok((saved.id.clone(), quality))
+    let id = saved.id.clone();
+    ir.try_append(geometry, Default::default(), Default::default(), |_| {
+        Ok(Ok::<_, Error>(()))
+    })
+    .map_err(geometry_error)??;
+    Ok((id, quality, reason))
 }
 
-fn units(value: feruscad_units::Quantity) -> Option<(Unit, Quantity, f64)> {
-    let [l, m, t, 0, a] = value.dimension.exponents() else {
+fn units(value: f64, exponents: [i8; 5]) -> Option<(Unit, Quantity, f64)> {
+    let [l, m, t, 0, a] = exponents else {
         return None;
     };
     let q = Quantity::of(l, m, a, t);
@@ -379,7 +516,7 @@ fn units(value: feruscad_units::Quantity) -> Option<(Unit, Quantity, f64)> {
                 .collect(),
         ),
         q,
-        value.value * scale(q),
+        value * scale(q),
     ))
 }
 
@@ -393,7 +530,7 @@ fn parameters(
     let mut values = Vec::new();
     for (name, f) in params.formulas() {
         let value = params.value(name).map_err(invalid)?;
-        let Some((unit, kind, n)) = units(value) else {
+        let Some((unit, kind, n)) = units(value.value, value.dimension.exponents()) else {
             out.push(omit(name, "parameter", "unit_unsupported"));
             continue;
         };
@@ -458,7 +595,7 @@ fn expression(f: &p::FormulaExpr, ids: &Params) -> Option<Node<ParameterRef>> {
     };
     Some(match f {
         E::Value(v) => {
-            let (unit, _, n) = units(*v)?;
+            let (unit, _, n) = units(v.value, v.dimension.exponents())?;
             Node::stored(n, unit)?
         }
         E::Parameter(k) => Node::Reference(ParameterRef {
@@ -560,7 +697,10 @@ fn primitive(body: &p::PlannedBody, ids: &Params) -> Option<PrimitiveShape> {
             })
         }
         p::FirstWork::Pad {
-            on, sketch, height, ..
+            on,
+            sketch,
+            height,
+            origin: _,
         } if *on == p::PlannedPlane::xy()
             && sketch.holes().is_empty()
             && sketch.points().len() == 4 =>
@@ -612,7 +752,10 @@ fn primitive(body: &p::PlannedBody, ids: &Params) -> Option<PrimitiveShape> {
             })
         }
         p::FirstWork::Pad {
-            on, sketch, height, ..
+            on,
+            sketch,
+            height,
+            origin: _,
         } if *on == p::PlannedPlane::xy()
             && sketch.holes().is_empty()
             && sketch.points().len() == 1 =>

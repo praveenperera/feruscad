@@ -98,6 +98,15 @@ fn scale(kind: Quantity) -> f64 {
     kind.factor(1., 1e3, std::f64::consts::PI / 180., 1.)
 }
 
+fn same_geometry(a: &feruscad_kernel::Solid, b: &feruscad_kernel::Solid) -> bool {
+    let first = a.bounds();
+    let second = b.bounds();
+    let tolerance = 0.02;
+    first.low.distance_to(second.low) <= tolerance
+        && first.high.distance_to(second.high) <= tolerance
+        && crate::exact::check_volume(a, b, tolerance).is_ok()
+}
+
 /// Write the supplied rebuild, retaining explicit evidence of each fallback.
 pub fn export_parametric_to_cadir(
     model: &ParametricModel,
@@ -146,7 +155,6 @@ fn read(
     mode: CadirTranslationMode,
     mut transfers: Vec<Transfer>,
 ) -> Result<CadirImport> {
-    validate(ir)?;
     let parts = import::translate(ir, &mut transfers)?;
     enforce(mode, &transfers)?;
     let model = ParametricModel::new(parts.0, parts.1)?;
