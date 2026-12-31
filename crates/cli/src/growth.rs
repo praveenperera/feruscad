@@ -10,10 +10,10 @@ use crate::show::point;
 /// What nobody may read out of a rough mass
 const MEANING: &str = "no sliced print mass, which depends on walls, infill and supports";
 
-/// All parts together
+/// All printed parts together
 pub fn total_text(out: &mut String, design: &Design) {
     let own = design.solid_estimate();
-    let _ = writeln!(out, "all parts: {own} ({}). It is {MEANING}", own.basis());
+    let _ = writeln!(out, "printed parts: {own} ({}). It is {MEANING}", own.basis());
 }
 
 /// Grams of a full part, behind a name that nobody takes for the mass of a print
@@ -22,7 +22,7 @@ pub fn mass_field(own: &SolidEstimate) -> (&'static str, Json) {
     ("rough_solid_mass_g", Json::Number(tidy(grams)))
 }
 
-/// All parts together, or nothing without a design
+/// All printed parts together, or nothing without a design
 pub fn total_json(design: Option<&Design>) -> Json {
     let Some(own) = design.map(Design::solid_estimate) else {
         return Json::Null;

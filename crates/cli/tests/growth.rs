@@ -52,7 +52,7 @@ fn a_check_tells_the_rough_mass_and_never_that_of_a_print() {
         &[
             "volume 43360mm3, rough solid mass 55.1g\n",
             "volume 1000mm3, rough solid mass 1.2g\n",
-            "all parts: solid volume 44.4cm3, rough solid mass 56.3g (100% solid, PETG 1.27g/cm3 and PLA 1.24g/cm3, PLA assumed where nobody chose a filament). It is no sliced print mass, which depends on walls, infill and supports\n",
+            "printed parts: solid volume 44.4cm3, rough solid mass 56.3g (100% solid, PETG 1.27g/cm3 and PLA 1.24g/cm3, PLA assumed where nobody chose a filament). It is no sliced print mass, which depends on walls, infill and supports\n",
         ],
     );
     for before in masses(&text) {
@@ -77,6 +77,41 @@ fn a_check_tells_the_rough_mass_and_never_that_of_a_print() {
             .1,
     );
     assert_eq!(refused["solid"], Value::Null);
+}
+
+#[test]
+fn a_check_excludes_the_reference_desk_from_printed_volume_and_mass() {
+    let model = r#"fn build() -> Result<Design> {
+    let petg = filament(1, "White PETG", color: rgb(255, 255, 255))?
+    let pin = box(width: 10mm, depth: 10mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let top = box(width: 1200mm, depth: 600mm, height: 30mm, center: (0mm, 0mm, -20mm))?
+    design(parts: [part("pin", pin, filament: petg)?, reference("desk", top)?])
+}
+"#;
+    let folder = Folder::new("desk-mass", &[("desk.fcad", model)]);
+    let (code, text) = folder.told(&["check", "desk.fcad"]);
+    assert_eq!(code, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "reference part desk: size",
+            "volume 21600000mm3\n",
+            "printed parts: solid volume 1cm3, rough solid mass 1.3g (100% solid, PETG 1.27g/cm3)",
+        ],
+    );
+
+    let (code, text) = folder.told(&["check", "desk.fcad", "--json"]);
+    assert_eq!(code, 0, "{text}");
+    let made = json(&text);
+    let solid = &made["solid"];
+    assert_eq!(solid["volume_mm3"], 1000);
+    assert_eq!(solid["rough_solid_mass_g"], 1.27);
+    assert_eq!(solid["is_assumed"], false);
+    let desk = &made["parts"][1];
+    assert_eq!(desk["role"], "reference");
+    let volume = desk["bodies"][0]["volume_mm3"].as_f64().unwrap();
+    assert!((volume - 21_600_000.0).abs() < 1e-6);
+    assert!(desk.get("rough_solid_mass_g").is_none());
 }
 
 #[test]

@@ -196,10 +196,15 @@ impl Part {
 }
 
 impl Design {
-    /// The volume of all of its parts as they are modeled, and roughly what they would weigh full of
-    /// plastic
+    /// The volume of all printed parts as they are modeled, and roughly what they would weigh full of
+    /// plastic (reference parts are excluded).
     pub fn solid_estimate(&self) -> SolidEstimate {
-        let bodies: Vec<Body> = self.parts().iter().flat_map(Part::bodies).collect();
+        let bodies: Vec<Body> = self
+            .parts()
+            .iter()
+            .filter(|part| !part.is_reference())
+            .flat_map(Part::bodies)
+            .collect();
         SolidEstimate::from_bodies(&bodies)
     }
 }
@@ -207,6 +212,28 @@ impl Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Point3, Printer, Solid, mm};
+
+    #[test]
+    fn only_printed_parts_contribute_to_the_design_estimate() {
+        let cube = Solid::block(mm(10.0), mm(10.0), mm(10.0), Point3::ORIGIN).unwrap();
+        let pin = Part::new("pin", &cube).unwrap();
+        let top = Solid::block(mm(1200.0), mm(600.0), mm(30.0), Point3::ORIGIN).unwrap();
+        let desk = Part::reference("desk", &top).unwrap();
+        assert_eq!(desk.solid_estimate().volume, top.volume());
+
+        let printer = Printer::unmeasured();
+        let mut design = Design::new(&printer, vec![pin], vec![], vec![]).unwrap();
+        let printed = design.solid_estimate();
+        design.parts.push(desk);
+        assert_eq!(design.solid_estimate(), printed);
+
+        // Design::new requires a printed part, so exercise the empty sum here.
+        design.parts.retain(Part::is_reference);
+        let empty = design.solid_estimate();
+        assert_eq!(empty.volume, Volume::ZERO);
+        assert_eq!(empty.rough_solid_mass, Mass::ZERO);
+    }
 
     #[test]
     fn the_name_of_a_filament_tells_its_plastic_only_by_whole_words() {

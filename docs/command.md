@@ -657,18 +657,19 @@ Exit code 0 means every region is proven or sampled. Exit code 1 means a region 
 Both commands list every part with its size, position and volume. For a split part they also list each piece and pin, with its size and plate, in
 print orientation. In the JSON, `pieces` lists everything that prints.
 
-The volume of each part is followed by its **rough solid mass**, and the `all parts` line has both for the whole design:
+Each printed part shows its **rough solid mass** after its volume. The `printed parts` line totals both values for printed parts only.
+Reference parts show their volume but contribute nothing to either total.
 
 ```text
-all parts: solid volume 33.8cm3, rough solid mass 41.9g (100% solid, PLA 1.24g/cm3 assumed). It is no sliced print mass, ..
+printed parts: solid volume 33.8cm3, rough solid mass 41.9g (100% solid, PLA 1.24g/cm3 assumed). It is no sliced print mass, ..
 ```
 
 This is the mass of the shapes at 100% infill. The mass of a real print depends on walls, infill, supports and a brim, so take that
 number from `slice` or from `ready`. The density comes from the plastic in the name of the filament, such as PETG in `"White PETG"`: PLA, PETG,
 PCTG, ABS, ASA, HIPS, TPU, PC, PA or nylon, PP and PVA. If a part has no filament, or its name contains no known plastic, the command uses PLA and
 the line says `assumed`. Fiber, wood or metal content in a filament is not counted. To enforce a limit, use
-`mass_at_most(part, limit, density)?` with your own density. In the JSON, each of `parts` has `rough_solid_mass_g`, and `solid` has `volume_mm3`,
-`rough_solid_mass_g`, `plastics`, `is_assumed` and `meaning`, or is `null` without a design.
+`mass_at_most(part, limit, density)?` with your own density. In the JSON, only printed entries in `parts` have `rough_solid_mass_g`.
+The printed total `solid` has `volume_mm3`, `rough_solid_mass_g`, `plastics`, `is_assumed` and `meaning`, or is `null` without a design.
 
 A line that begins with `warns` flags something to look at before the print. The last line can say `ok, with 2 warnings, ..` and
 still exit 0. JSON marks warnings with `is_warning`. The `report.counts` fields are `holds`, `warnings` (holds with a warning),
