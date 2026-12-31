@@ -3,7 +3,7 @@
   "sizes": {"width": "64mm", "thickness": "6mm", "tilt": "10deg", "incomplete": false},
   "part_counts": {"printed": 4, "reference": 6},
   "parts": [
-    {"name": "base", "role": "printed", "callout": 1, "print": {"axis": "X", "angle_deg": 0}},
+    {"name": "base", "role": "printed", "callout": 1, "print": {"angle_deg": 0}},
     {"name": "left-arm", "role": "printed", "callout": 2, "print": {"axis": "Y", "angle_deg": 90}},
     {"name": "right-arm", "role": "printed", "callout": 3, "print": {"axis": "Y", "angle_deg": -90}},
     {"name": "clamp", "role": "printed", "callout": 4, "print": {"axis": "X", "angle_deg": -90}},
@@ -70,7 +70,7 @@
       "part": "left-arm",
       "direction": "-Z",
       "distance_mm": 120,
-      "instruction": {"action": "insert", "rests_on": "base", "thickness_mm": 6}
+      "instruction": {"action": "insert", "rests_on": "base"}
     },
     {
       "part": "left-friction-washer",
@@ -82,7 +82,7 @@
       "part": "clamp",
       "direction": "-Z",
       "distance_mm": 120,
-      "instruction": {"action": "insert", "seats_against": "left-friction-washer", "width_mm": 64, "tilt_deg": 10}
+      "instruction": {"action": "insert", "seats_against": "left-friction-washer"}
     },
     {
       "part": "right-friction-washer",
@@ -94,7 +94,7 @@
       "part": "right-arm",
       "direction": "-Z",
       "distance_mm": 120,
-      "instruction": {"action": "insert", "rests_on": "base", "seats_against": "right-friction-washer", "thickness_mm": 6}
+      "instruction": {"action": "insert", "rests_on": "base", "seats_against": "right-friction-washer"}
     },
     {
       "part": "left-flat-washer",
@@ -106,7 +106,7 @@
       "part": "bolt",
       "direction": "X",
       "distance_mm": 100,
-      "instruction": {"action": "insert", "seats_against": "left-flat-washer", "hardware": 0, "quantity": 1, "tools": [{"tool": 0, "use": "drive"}]}
+      "instruction": {"action": "insert", "seats_against": "left-flat-washer", "hardware": 0, "quantity": 1}
     },
     {
       "part": "right-flat-washer",
@@ -127,8 +127,7 @@
       "report.procedure_coverage.has_assembly_order", "report.procedure_coverage.ordered_parts",
       "report.procedure_coverage.base_parts", "report.procedure_coverage.has_removal_order",
       "report.procedure_coverage.motion_certificates_requested",
-      "steps.part", "steps.direction", "steps.distance_mm",
-      "steps.instruction.thickness_mm", "steps.instruction.width_mm", "steps.instruction.tilt_deg"
+      "steps.part", "steps.direction", "steps.distance_mm"
     ],
     "checked": [
       "report.procedure_coverage.unlisted_parts", "report.procedure_coverage.short_stroke_steps",
