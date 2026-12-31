@@ -1201,8 +1201,9 @@ if (PART === "models") {
 
 /* ---- the page */
 
-const PAGE_FILES = ["index.html", "app.js", "arrangement.js", "edits.js", "editor.js", "layout.js", "config.js", "plan.js", "checks.js", "viewer.js", "fcad.js", "prompt.js", "state.js", "style.css"];
+const PAGE_FILES = ["index.html", "app.js", "arrangement.js", "edits.js", "editor.js", "layout.js", "config.js", "plan.js", "checks.js", "fcad.js", "prompt.js", "state.js", "style.css"];
 for (const name of PAGE_FILES) assert.ok(existsSync(join(SITE_DIR, "tools", "organizer", name)), `site/tools/organizer/${name}`);
+for (const name of ["generator.js", "viewer.js", "verdicts.js"]) assert.ok(existsSync(join(SITE_DIR, "tools", name)), `site/tools/${name}`);
 assert.match(readFileSync(join(SITE_DIR, "sitemap.xml"), "utf8"), /<loc>https:\/\/feruscad\.com\/tools\/organizer\/<\/loc>/);
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");

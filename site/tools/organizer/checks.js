@@ -1,16 +1,7 @@
 import { measure, units } from "./config.js";
 import { partTitle } from "./layout.js";
+import { readVerdicts } from "../verdicts.js";
 
-const EVIDENCE = /\s*\[evidence:[^\]]*\]/g;
-
-function readLines(text) {
-  return text.split("\n").flatMap((line) => {
-    const found = /^(holds|warns|fails|not_clear)\s+([a-z-]+)(?::([^:]+))?:\s*(.*)$/.exec(line.trim());
-    return found ? [{ verdict: found[1], kind: found[2], part: found[3] ?? "", detail: found[4].replace(EVIDENCE, "") }] : [];
-  });
-}
-
-/** A check that needs attention, for somebody who prints and does not read logs */
 function inWords({ kind, part, detail }, plan) {
   const { bed, unit } = plan;
   const { length, size } = measure(unit);
@@ -40,14 +31,7 @@ function depthsInWords({ parts, unit }) {
 
 /** What the checks of a build found: first what is wrong, then what was measured */
 export function readChecks(summary, plan) {
-  const lines = readLines(summary.check_text ?? "");
-  const holds = (kind) => {
-    const own = lines.filter((line) => line.kind === kind);
-    return own.length > 0 && own.every((line) => line.verdict === "holds");
-  };
-  const failed = lines.filter((line) => line.verdict === "fails" || line.verdict === "not_clear").map((line) => inWords(line, plan));
-  const problems = failed.length > 0 ? failed : (summary.errors ?? []).filter(Boolean).map((error) => error.split("\n")[0].replace(/^error(?:\[\w+\])?:\s*/, ""));
-  const warnings = lines.filter((line) => line.verdict === "warns").map((line) => inWords(line, plan));
+  const { holds, problems, warnings } = readVerdicts(summary, (line) => inWords(line, plan));
   const isOne = plan.parts.length === 1;
   const thing = plan.mode === "grid" ? "bin" : "tray";
   const each = isOne ? `The ${thing}` : `Each ${thing}`;

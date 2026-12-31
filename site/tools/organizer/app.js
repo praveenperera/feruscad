@@ -1,7 +1,5 @@
-import { createModelClient, SupersededError } from "../../demos/model-client.js";
-import { copyOnPress } from "../copy.js";
-import { connectDock } from "../dock.js";
 import { emptyHistory, historyWithout, remember, stepBack, stepForward, withoutObject } from "./arrangement.js";
+import { byId, createGenerator, redrawWithRoom, setText, wide } from "../generator.js";
 import { readChecks } from "./checks.js";
 import { BEDS, CUSTOM_BED_ID, MAX_NAME_LENGTH, MAX_ROWS, PRESETS, entryText, formFor, inUnit, measure, mm, newObject, parseConfig, units } from "./config.js";
 import { createEditor } from "./editor.js";
@@ -11,22 +9,11 @@ import { planLayout } from "./layout.js";
 import { drawLegend, drawPlan, marginText, tintOf } from "./plan.js";
 import { promptFor } from "./prompt.js";
 import { START_STATE, encodeForm, keep, keptText, loadKept, presetOf, readHash } from "./state.js";
-import { createViewer } from "./viewer.js";
 
-const BUILD_DELAY_MS = 120;
-const PROGRESS_DELAY_MS = 320;
-const BUILD_TIMEOUT_MS = 60_000;
+const FILE_NAME = "drawer-organizer";
 const KEEP_DELAY_MS = 250;
 const COPIED_MS = 1600;
 
-const byId = (id) => document.getElementById(id);
-const wide = matchMedia("(min-width: 78rem)");
-const viewer = createViewer(byId("model-view"));
-const client = createModelClient({
-  workerUrl: new URL("../../demos/model-worker.js", import.meta.url),
-  wasmUrl: new URL("../../demos/feruscad_model.wasm.gz", import.meta.url).href,
-  timeoutMs: BUILD_TIMEOUT_MS,
-});
 
 /* ---- the form. `form` holds the sizes as typed, and only `parseConfig` reads them as lengths */
 
@@ -247,190 +234,47 @@ function showLinkNote(text) {
   byId("link-note").textContent = text;
 }
 
-/* ---- the build, as one of these states. Only `ready` has files to download
- *   blocked   the layout has a problem, so there is nothing to build
- *   building  the shape or its checks are on the way
- *   ready     `checked` holds the files of the shape on screen
- *   failed    the shape was refused or could not be built
- */
-let build = { kind: "blocked" };
-/** The last build that passed, which returns to the 3D view when a newer one does not */
-let checked = null;
+/* ---- the build */
+
 /** The layout of the form, or null while `inputProblems` has a reason why there is none */
 let layout = null;
 /** The same layout as something to edit by hand, or null while there is none */
 let board = null;
 let inputProblems = [];
-let request = 0;
-let buildTimer = null;
-let progressTimer = null;
 
-function setLink(link, url) {
-  if (url) {
-    link.href = url;
-    link.removeAttribute("aria-disabled");
-    return;
-  }
-  link.removeAttribute("href");
-  link.setAttribute("aria-disabled", "true");
-}
+const generator = createGenerator({
+  name: FILE_NAME,
+  drawing: "plan",
+  blocked: {
+    view: "The 3D view appears when everything fits.",
+    checks: "The checks run when everything fits.",
+    code: "the code appears when everything fits",
+  },
+  staleLabel: (kind) => (kind === "failed" ? "Last model that passed its checks" : "Last layout that fits"),
+  outcome,
+  readChecks,
+  checkOrder: ["facts", "parts"],
+  fileName: () => FILE_NAME,
+  errorText: (message) => {
+    if (/too large/.test(message)) return "This organizer is too large to build in the browser. Use fewer objects.";
+    if (/too long/.test(message)) return "This organizer took too long to build. Use fewer objects or try again.";
+    return "The model could not be built. Check your connection, then try again or reload the page.";
+  },
+  retry: startBuild,
+});
 
-function setProgress(isShown) {
-  byId("build-progress").dataset.active = String(isShown);
-  byId("results").dataset.busy = String(isShown);
-}
-
-function drawBuild() {
-  const isBuilding = build.kind === "building";
-  drawFit();
-  byId("results").dataset.build = build.kind;
-  byId("results").setAttribute("aria-busy", String(isBuilding));
-  setLink(byId("get-3mf"), build.kind === "ready" ? checked.files.threemf : null);
-  setLink(byId("get-fcad"), build.kind === "ready" ? checked.files.fcad : null);
-
-  if (!isBuilding) {
-    clearTimeout(progressTimer);
-    progressTimer = null;
-    setProgress(false);
-    byId("build-status").textContent = build.kind === "failed" ? "Update failed" : "";
-  } else if (progressTimer === null) {
-    // a quick update shows no sign of work at all
-    progressTimer = setTimeout(() => {
-      setProgress(true);
-      byId("build-status").textContent = "Updating…";
-      drawChecks();
-    }, PROGRESS_DELAY_MS);
-  }
-  byId("retry").hidden = build.kind !== "failed";
-  byId("build-status").dataset.state = build.kind === "failed" ? "error" : "idle";
-
-  const stale = byId("model-stale");
-  const isStale = (build.kind === "blocked" || build.kind === "failed") && checked !== null;
-  stale.hidden = !isStale;
-  stale.textContent = build.kind === "failed" ? "Last model that passed its checks" : "Last layout that fits";
-  const empty = byId("model-empty");
-  empty.hidden = checked !== null || build.kind === "ready" || build.hasPreview === true;
-  empty.textContent = {
-    blocked: "The 3D view appears when everything fits.",
-    building: "Building the 3D view…",
-    failed: "The 3D view could not be built.",
-  }[build.kind] ?? "";
-}
-
-function restoreChecked() {
-  if (build.hasPreview && checked) viewer.show(checked.viewerHtml, { isChecked: true });
-  else if (build.hasPreview) byId("model-view").dataset.empty = "true";
-}
-
-function stopBuild() {
-  clearTimeout(buildTimer);
-  request += 1;
-  client.cancelPending();
-  restoreChecked();
-}
-
-/** An error here is one of the page or the network. A refused model comes back as a result */
-function publicError(error) {
-  const text = error instanceof Error ? error.message : "";
-  if (/too large/.test(text)) return "This organizer is too large to build in the browser. Use fewer objects.";
-  if (/too long/.test(text)) return "This organizer took too long to build. Use fewer objects or try again.";
-  return "The model could not be built. Check your connection, then try again or reload the page.";
-}
-
-function filesOf(result, source) {
-  return {
-    threemf: URL.createObjectURL(new Blob([result.threemfBytes], { type: "model/3mf" })),
-    fcad: URL.createObjectURL(new Blob([source], { type: "text/plain;charset=utf-8" })),
-  };
-}
-
-function bedMmOf({ bed }) {
-  return [Number(mm(bed.width)), Number(mm(bed.depth)), Number(mm(bed.height))];
-}
-
-function accept(result, source, viewerHtml, plan, bedKey) {
-  if (checked) Object.values(checked.files).forEach((url) => URL.revokeObjectURL(url));
-  checked = { source, bedKey, viewerHtml, files: filesOf(result, source), summary: result.summary, plan };
-  viewer.accept();
-  build = { kind: "ready" };
-  drawBuild();
-  drawChecks();
-}
-
-function fail(messages, log) {
-  restoreChecked();
-  build = { kind: "failed", messages, log };
-  drawBuild();
-  drawChecks();
-}
-
-async function runBuild(source, plan, bedMm, bedKey) {
-  const own = request;
-  let viewerHtml = "";
-  try {
-    const result = await client.rebuild({
-      name: "drawer-organizer",
-      source,
-      bedMm,
-      onPreview: (preview) => {
-        if (own !== request) return;
-        viewerHtml = preview.viewerHtml;
-        viewer.show(viewerHtml, { isChecked: false });
-        build = { kind: "building", hasPreview: true };
-        drawBuild();
-      },
-    });
-    if (own !== request) return;
-    if (result.ok) accept(result, source, viewerHtml, plan, bedKey);
-    else fail(readChecks(result.summary, plan).problems, result.summary.check_text);
-  } catch (error) {
-    if (error instanceof SupersededError || own !== request) return;
-    fail([publicError(error)], "");
-  }
-}
-
-/** Builds the layout that is on screen, or takes back the files of the same one */
+/** Builds the layout that is on screen */
 function startBuild() {
-  stopBuild();
   if (!layout?.fits) {
-    build = { kind: "blocked" };
-    drawBuild();
-    drawChecks();
+    generator.start(null);
     return;
   }
   const { plan } = layout;
-  const source = fcadSource(plan);
-  const bedMm = bedMmOf(plan);
-  const bedKey = bedMm.join(",");
-  drawCode(source);
-  if (checked?.source === source && checked?.bedKey === bedKey) {
-    // the same shape can come with another unit
-    checked.plan = plan;
-    build = { kind: "ready" };
-    drawBuild();
-    drawChecks();
-    return;
-  }
-  build = { kind: "building", hasPreview: false };
-  drawBuild();
-  buildTimer = setTimeout(() => void runBuild(source, plan, bedMm, bedKey), BUILD_DELAY_MS);
+  const { width, depth, height } = plan.bed;
+  generator.start({ plan, source: fcadSource(plan), bedMm: [width, depth, height].map((side) => Number(mm(side))) });
 }
 
 /* ---- results */
-
-function listItems(messages, className = "") {
-  return messages.map((message) => {
-    const item = document.createElement("li");
-    if (className) item.className = className;
-    item.textContent = message;
-    return item;
-  });
-}
-
-function fillList(list, messages) {
-  list.hidden = messages.length === 0;
-  list.replaceChildren(...listItems(messages));
-}
 
 function sizeSummary({ parts, mode, height, unit }) {
   const { length, size } = measure(unit);
@@ -446,30 +290,14 @@ function sizeSummary({ parts, mode, height, unit }) {
   };
 }
 
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
-}
-
 /** The headline, from the input, then the layout, then the build */
-function outcome() {
-  if (!layout) return { word: "Check the sizes", size: "", count: "", problems: inputProblems, notes: [] };
-  if (!layout.fits) return { word: "Does not fit", size: "", count: "", problems: layout.problems.map((own) => own.message), notes: layout.notes };
+function outcome(failure) {
+  const headline = (word, problems, notes, { size, count } = { size: "", count: "" }) =>
+    ({ word, size, problems, notes: notes.map((own) => own.message), detail: { id: "fit-count", text: count } });
+  if (!layout) return headline("Check the sizes", inputProblems, []);
+  if (!layout.fits) return headline("Does not fit", layout.problems.map((own) => own.message), layout.notes);
   const summary = sizeSummary(layout.plan);
-  return build.kind === "failed"
-    ? { word: "Not ready to print", ...summary, problems: build.messages, notes: layout.notes }
-    : { word: "Everything fits", ...summary, problems: [], notes: layout.notes };
-}
-
-function drawFit() {
-  const { word, size, count, problems, notes } = outcome();
-  for (const place of ["fit", "dock"]) {
-    byId(place).dataset.state = problems.length > 0 ? "blocked" : "fits";
-    setText(byId(`${place}-word`), word);
-    setText(byId(`${place}-size`), size);
-  }
-  setText(byId("fit-count"), count);
-  fillList(byId("fit-problems"), problems);
-  fillList(byId("fit-notes"), notes.map((own) => own.message));
+  return failure ? headline("Not ready to print", failure, layout.notes, summary) : headline("Everything fits", [], layout.notes, summary);
 }
 
 function planRoom() {
@@ -518,96 +346,10 @@ const redoLayout = () => takeStep(stepForward, "Redone.");
 
 const editor = createEditor({ onChange: arrange, redraw: drawPlanView });
 
-function drawChecks() {
-  const host = byId("checks");
-  // a quick update leaves the last checks in place until the new ones replace them
-  const isOwn = build.kind === "ready" || (build.kind === "building" && byId("results").dataset.busy !== "true");
-  const found = build.kind === "failed"
-    ? { problems: build.messages, warnings: [], facts: [], parts: [] }
-    : isOwn && checked ? readChecks(checked.summary, checked.plan) : null;
-  const log = build.kind === "failed" ? build.log : checked?.summary.check_text;
-  const tab = byId("checks-tab");
-  if (found?.problems.length || found?.warnings.length) tab.dataset.alert = "true";
-  else delete tab.dataset.alert;
-  byId("check-details").hidden = !found || !log;
-  byId("check-log").textContent = (log ?? "").replace(/^ok, checked in .*$/gm, "ok");
-  if (!found) {
-    const words = document.createElement("p");
-    words.className = "check-loading";
-    words.textContent = build.kind === "blocked" ? "The checks run when everything fits." : "Checking…";
-    host.replaceChildren(words);
-    return;
-  }
-
-  const badge = document.createElement("span");
-  const amount = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-  badge.className = `check-badge${found.problems.length ? " is-problem" : found.warnings.length ? " is-warn" : ""}`;
-  badge.textContent = found.problems.length
-    ? amount(found.problems.length, "problem")
-    : found.warnings.length ? amount(found.warnings.length, "warning") : "All checks passed";
-  const head = document.createElement("div");
-  head.className = "check-head";
-  head.append(badge);
-  const blocks = [head];
-  if (found.problems.length + found.warnings.length > 0) {
-    const issues = document.createElement("ul");
-    issues.className = "check-issues";
-    issues.append(...listItems(found.problems), ...listItems(found.warnings, "is-warn"));
-    blocks.push(issues);
-  }
-  if (found.facts.length > 0) {
-    const facts = document.createElement("ul");
-    facts.className = "check-facts";
-    facts.append(...listItems(found.facts));
-    blocks.push(facts);
-  }
-  if (found.parts.length > 0) {
-    const parts = document.createElement("ul");
-    parts.className = "check-parts";
-    parts.append(...found.parts.map((part) => {
-      const item = document.createElement("li");
-      const name = document.createElement("span");
-      name.className = "check-part-name";
-      name.textContent = part.title;
-      const size = document.createElement("span");
-      size.className = "check-part-dims";
-      size.textContent = `${part.size} · ${part.volume}`;
-      item.append(name, size);
-      return item;
-    }));
-    blocks.push(parts);
-  }
-  host.replaceChildren(...blocks);
-}
-
-const TOKENS = /(\/\/.*)|("(?:[^"\\]|\\.)*")|\b(\d+(?:\.\d+)?(?:[a-z]+\d*)?)\b|\b(input|let|fn|for|in|struct|test|holds)\b|\b([A-Z][A-Za-z0-9]*)\b/g;
-const TOKEN_CLASSES = ["c", "s", "n", "w", "t"];
-
-/** Every piece goes in as text, so a name can never become markup */
-function drawCode(source) {
-  const nodes = [];
-  let at = 0;
-  for (const found of source.matchAll(TOKENS)) {
-    nodes.push(source.slice(at, found.index));
-    const node = document.createElement("span");
-    node.className = TOKEN_CLASSES[found.slice(1).findIndex((group) => group !== undefined)];
-    node.textContent = found[0];
-    nodes.push(node);
-    at = found.index + found[0].length;
-  }
-  byId("code").replaceChildren(...nodes, source.slice(at));
-  byId("copy-code").hidden = false;
-}
-
-function drawNoCode() {
-  byId("code").textContent = "// the code appears when everything fits";
-  byId("copy-code").hidden = true;
-}
-
 const startPrompt = byId("prompt").textContent;
 
 function drawPrompt() {
-  const { problems } = outcome();
+  const { problems } = outcome(null);
   const design = layout?.fits
     ? { kind: "fits", plan: layout.plan, source: fcadSource(layout.plan) }
     : { kind: "blocked", problems };
@@ -639,7 +381,6 @@ function update() {
   const unfit = new Set((layout?.problems ?? []).flatMap((own) => own.objects));
   for (const row of byId("objects").children) row.classList.toggle("is-unfit", unfit.has(Number(row.dataset.object)));
   byId("plan-panel").dataset.stale = String(!layout);
-  if (!layout?.fits) drawNoCode();
   // the files of the last design go first, whatever comes after
   startBuild();
   drawPrompt();
@@ -651,17 +392,6 @@ function edited() {
   showLinkNote("");
   drawStart();
   keepSoon();
-}
-
-/* ---- tabs */
-
-function selectView(next) {
-  byId("results").dataset.view = next;
-  for (const tab of document.querySelectorAll(".gen-tabs-row [role=tab]")) {
-    const isShown = tab.dataset.view === next;
-    tab.setAttribute("aria-selected", String(isShown));
-    tab.tabIndex = isShown ? 0 : -1;
-  }
 }
 
 /* ---- start */
@@ -724,27 +454,6 @@ byId("add-object").addEventListener("click", () => {
   byId("objects").lastElementChild.querySelector("input").focus();
 });
 
-const tabs = [...document.querySelectorAll(".gen-tabs-row [role=tab]")];
-for (const tab of tabs) {
-  tab.addEventListener("click", () => selectView(tab.dataset.view));
-  tab.addEventListener("keydown", (event) => {
-    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
-    selectView(next.dataset.view);
-    next.focus();
-  });
-}
-
-for (const id of ["get-3mf", "get-fcad"]) {
-  byId(id).addEventListener("click", (event) => {
-    if (byId(id).getAttribute("aria-disabled") === "true") event.preventDefault();
-  });
-}
-
-byId("retry").addEventListener("click", startBuild);
-
 byId("layout-undo").addEventListener("click", undoLayout);
 byId("layout-redo").addEventListener("click", redoLayout);
 byId("layout-reset").addEventListener("click", () => {
@@ -762,9 +471,6 @@ addEventListener("keydown", (event) => {
   else undoLayout();
 });
 
-copyOnPress(byId("copy-code"), byId("code"));
-copyOnPress(byId("copy-prompt"), byId("prompt"));
-
 let copiedTimer = null;
 byId("copy-link").addEventListener("click", async () => {
   const words = byId("copy-link").lastElementChild;
@@ -781,18 +487,7 @@ byId("copy-link").addEventListener("click", async () => {
   copiedTimer = setTimeout(() => { words.textContent = "Copy link"; }, COPIED_MS);
 });
 
-connectDock(() => selectView("plan"));
-
-wide.addEventListener("change", drawPlanView);
-let drawnRoom = "";
-new ResizeObserver(([{ contentRect: { width, height } }]) => {
-  // on a narrow window the drawing sets its own height
-  const room = wide.matches ? `${width} ${height}` : String(width);
-  if (room === drawnRoom) return;
-  drawnRoom = room;
-  drawPlanView();
-}).observe(byId("plan"));
-document.fonts.ready.then(drawPlanView);
+redrawWithRoom(byId("plan"), drawPlanView);
 
 addEventListener("pagehide", keepNow);
 addEventListener("hashchange", () => {
@@ -823,7 +518,6 @@ function start() {
   drawForm();
   drawStart();
   drawAddress();
-  selectView("plan");
   update();
 }
 
