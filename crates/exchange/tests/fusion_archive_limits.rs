@@ -4,8 +4,8 @@
 use std::io::{Cursor, Read, Write};
 
 use feruscad_exchange::{
-    Exchange, ExchangeError, FusionEditability::CheckedFixedSolid, Inputs, Limits, Outcome, Refusal,
-    write_fusion,
+    Exchange, ExchangeError, FusionEditability::CheckedFixedSolid, Inputs, Limits, Outcome,
+    Refusal, write_fusion,
 };
 use feruscad_files::parametric::{
     Formula, HistoryMode, Key, ModelParts, Parameters, ParametricModel, PlannedPart, SurfaceSolid,

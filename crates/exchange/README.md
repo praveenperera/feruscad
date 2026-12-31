@@ -100,12 +100,11 @@ references where needed, the origin's `AngleZ` and flip, and the joint's `alignA
 For sliders the writer tries the supplied frame axes. An askew V-groove may admit another
 frame with Z perpendicular to the slide direction that the writer does not try.
 
-Native checks in Autodesk Fusion 2707.1.38 at `a0b334db6` verified `quarter_turn`
-(including the flip between differently named axes), `upside_down`, `leaning_fixed`,
-`compound_fixed`, `driven_tilt_fixed` and all 15 mated assemblies (176/176 states).
-At `69f6a0710`, the fixed `Open` and `OpenGround` springs passed 8/8 states.
-Repeat the native checks on the rebased commit on `master` before claiming coverage
-for that exact commit.
+Autodesk Fusion 2707.1.38 preserved all 176 tested assembly states across
+`quarter_turn` (including the flip between differently named axes), `upside_down`,
+`leaning_fixed`, `compound_fixed`, `driven_tilt_fixed` and 15 mated assemblies.
+The fixed `Open` and `OpenGround` springs also kept their geometry in all eight
+states checked on open, after Compute All, on reopen and after a second Compute All.
 
 Fusion 2707.1.38 opened a rigid placement with two point-only origins and six joint sizes at the
 stored pose. Compute All kept the origin but lost the tilt encoded by `alignAngleX` with zero

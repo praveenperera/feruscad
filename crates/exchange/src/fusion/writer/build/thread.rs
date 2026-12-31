@@ -13,15 +13,11 @@ use feruscad_kernel::{
     Tolerance, Triangle, V3, threaded_rod, v3,
 };
 
-use super::super::recipe::{Arc, Curve, Sketch};
+use super::super::recipe::{Arc, Curve, PointId, Sketch};
 use super::{END, FIRST_SWEPT_WALL, MadeBy, Numbered, SPECK, START, pocket_loop};
 
 /// How far an arc of the section may be from the thread that stands for the sweep, in mm
 const THREAD_CHORD: f64 = 0.02;
-
-/// How far the center of an arc over the crest or the root may be from the axis, in mm. The arcs of a
-/// flank bend around places that are much farther away
-const AROUND: f64 = 1e-3;
 
 /// How many parts of each arc are compared with the thread
 const PARTS: usize = 8;
@@ -51,33 +47,22 @@ struct Section {
 }
 
 impl Section {
-    fn of(sketch: &Sketch, axis: [f64; 2]) -> Result<Self> {
+    fn of(sketch: &Sketch) -> Result<Self> {
         let outline = pocket_loop(sketch)?;
         let arcs = outline.iter().enumerate().map(|(place, &id)| {
             let Curve::Arc { center, start, end } = sketch.curve_of(id) else {
                 bail!("the section of a thread has only arcs");
             };
             let arc = sketch.arc([center, start, end]);
-            Ok(Band { place, arc })
+            Ok((center, Band { place, arc }))
         });
-        let arcs: Vec<Band> = arcs.collect::<Result<_>>()?;
-        // the center of an arc through three places is a little off the axis
-        let round = arcs.iter().filter_map(|&Band { place, arc }| {
-            let far = |[x, y]: [f64; 2]| hypot(x - axis[0], y - axis[1]);
-            let radius = far(on_arc(&arc, arc.from));
-            let arc_around = Arc {
-                center: axis,
-                radius,
-                ..arc
-            };
-            (far(arc.center) < AROUND).then_some(Band {
-                place,
-                arc: arc_around,
-            })
-        });
-        let round: Vec<Band> = round.collect();
-        let [a, b] = round[..] else {
-            bail!("a thread has one crest and one root around its path");
+        let arcs: Vec<(PointId, Band)> = arcs.collect::<Result<_>>()?;
+        let has_twin = |&&(center, _): &&(PointId, Band)| {
+            arcs.iter().filter(|(other, _)| *other == center).count() == 2
+        };
+        let bands: Vec<Band> = arcs.iter().filter(has_twin).map(|own| own.1).collect();
+        let [a, b] = bands[..] else {
+            bail!("a thread has one crest and one root");
         };
         let (crest, root) = if a.arc.radius > b.arc.radius {
             (a, b)
@@ -85,14 +70,14 @@ impl Section {
             (b, a)
         };
         let mut section = Self {
-            middle: axis,
+            middle: crest.arc.center,
             crest,
             root,
-            arcs,
+            arcs: arcs.iter().map(|own| own.1).collect(),
             flanks: [0; 2],
         };
         let mut nearest = [PI; 2];
-        for band in &section.arcs {
+        for (_, band) in &arcs {
             if [crest.place, root.place].contains(&band.place) {
                 continue;
             }
@@ -193,7 +178,12 @@ pub(super) fn swept(
     feature: &str,
     facets: Tolerance,
 ) -> Result<(Solid, Vec<Numbered>)> {
-    let section = Section::of(sketch, [from.x, from.y])?;
+    let section = Section::of(sketch)?;
+    let [x, y] = section.middle;
+    ensure!(
+        hypot(x - from.x, y - from.y) < SPECK,
+        "a thread winds around another line than its path"
+    );
     let height = to.z - from.z;
     let hand = if degrees < 0.0 {
         Hand::Left

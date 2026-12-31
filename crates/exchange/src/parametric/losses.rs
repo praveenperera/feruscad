@@ -14,8 +14,8 @@ use feruscad_files::parametric::{
     PlannedAdvancedShape as AdvancedShape, PlannedBody, PlannedDrillHead, PlannedEdgeFilter,
     PlannedGear, PlannedGearKind, PlannedLoop, PlannedMechanical, PlannedPart,
     PlannedProfile2d as Profile, PlannedShape as Shape, PlannedShapeOp as Op, PlannedSketch,
-    PlannedSurface, PlannedTooth, PlannedTrainMember, PlannedTransform,
-    SurfaceSolid, SweepOutline, Wave2EBody, Work, WormMember,
+    PlannedSurface, PlannedTooth, PlannedTrainMember, PlannedTransform, SurfaceSolid, SweepOutline,
+    Wave2EBody, Work, WormMember,
 };
 use feruscad_kernel::GivesWay;
 
