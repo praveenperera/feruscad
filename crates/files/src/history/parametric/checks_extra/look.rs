@@ -374,9 +374,10 @@ impl<'a> Look<'a> {
         // everything around the rim of a recess
         let far = screw.recess() / 2. + 2. * head;
         let past = match screw.hold {
+            Hold::Anchor { depth, .. } => screw.length + depth,
             Hold::Nut { nut, grip } => grip + nut.height,
             Hold::Insert { insert, grip } => grip + insert.length,
-            Hold::Plastic | Hold::Metal => 0.,
+            Hold::Plastic | Hold::Metal | Hold::Wood => 0.,
         };
         let mut parts = Vec::new();
         for (row, name) in own.stack.iter().chain(&own.around).enumerate() {
@@ -387,8 +388,16 @@ impl<'a> Look<'a> {
                 let up = |p: &V3| (*p - frame.origin()).dot(frame.normal().vector());
                 high = solid.points().iter().map(up).fold(high, f64::max);
             }
-            let lines = Lines::new(&solid, frame, [tip.min(-past) - 1., high], far);
-            let layers = if row < own.stack.len() {
+            // A blind anchor bore has material near the axis only at its floor.
+            let anchor = match screw.hold {
+                Hold::Anchor { hole, .. } if row + 1 == own.stack.len() => Some(hole / 2.),
+                _ => None,
+            };
+            let reach = anchor.map_or(far, |radius| far.max(radius + 1.));
+            let lines = Lines::new(&solid, frame, [tip.min(-past) - 1., high], reach);
+            let layers = if let Some(radius) = anchor {
+                lines.layers_at(std::iter::once(radius + SKIN))
+            } else if row < own.stack.len() {
                 lines.layers(near_of(radius, screw.pitch), far)
             } else {
                 Vec::new()
@@ -624,7 +633,8 @@ impl<'a> Look<'a> {
                 let layers = last.layers_in(-grip, self.neck);
                 (!layers.is_empty()).then_some((last, layers))
             }
-            Hold::Nut { .. } | Hold::Plastic | Hold::Metal => None,
+            Hold::Anchor { .. } | Hold::Nut { .. } => None,
+            Hold::Plastic | Hold::Metal | Hold::Wood => None,
         };
         let through = self.clamped().iter();
         let through = through.map(|part| (part, part.layers_in(self.tip, self.neck)));
@@ -652,6 +662,8 @@ impl<'a> Look<'a> {
         match self.screw.hold {
             Hold::Plastic => self.cut_thread_holds(1.5),
             Hold::Metal => self.cut_thread_holds(1.),
+            Hold::Wood => self.cut_thread_holds(2.),
+            Hold::Anchor { hole, depth } => self.anchor_holds(hole, depth),
             Hold::Insert { insert, grip } => {
                 self.insert_holds([-grip - insert.length, -grip], insert)
             }
@@ -701,6 +713,44 @@ impl<'a> Look<'a> {
         let [from, to] = self.threaded();
         let own = Stretch { from, to }.within(low, high);
         own.map_or(0., Stretch::length)
+    }
+
+    fn anchor_zone(&self, depth: f64) -> Result<Stretch, String> {
+        let entry = self.last().layers.last().ok_or("no entry for the anchor")?;
+        let to = entry.to.min(self.neck);
+        Ok(Stretch {
+            from: to - depth,
+            to,
+        })
+    }
+
+    fn anchor_holds(&self, hole: f64, depth: f64) -> Verdict {
+        let part = self.last();
+        let zone = self.anchor_zone(depth)?;
+        let radius = hole / 2.;
+        let inset = GAP_WITHIN.min(zone.length() / 4.);
+        let ends = [zone.from + inset, zone.to - inset];
+        for height in zone.heights().chain(ends) {
+            for way in ways(AROUND) {
+                let wall = part.lines.wall(way, height);
+                if wall.is_none_or(|own| (own.from - radius).abs() > GAP_WITHIN) {
+                    return Err(format!(
+                        "the anchor needs a plain hole of {}, {} deep in {}",
+                        mm(hole),
+                        mm(depth),
+                        part.name
+                    ));
+                }
+            }
+        }
+        let least = self.screw.least_thread.unwrap_or(depth);
+        let reach = self.overlap([zone.from, zone.to]);
+        if reach <= 0. {
+            return Err(format!("no thread reaches the anchor in {}", part.name));
+        }
+        at_least(reach, least, || {
+            format!("thread reaching into the anchor in {}", part.name)
+        })
     }
 
     fn insert_holds(&self, zone: [f64; 2], insert: Insert) -> Verdict {
@@ -950,12 +1000,18 @@ impl<'a> Look<'a> {
         }
         let last = self.last();
         match self.screw.hold {
-            Hold::Plastic | Hold::Metal => {
+            Hold::Plastic | Hold::Metal | Hold::Wood => {
                 let layers = last.layers_in(end, self.neck);
                 let found = self.thinnest(&last.lines, &layers, [0., near]);
                 add(found, last.name, "thread", least);
                 let is_open = self.is_open(&last.lines, &layers, near);
                 add(is_open.then_some(0.), last.name, "thread", least);
+            }
+            Hold::Anchor { hole, depth } => {
+                let zone = self.anchor_zone(depth)?;
+                let bounds = [hole / 2., hole / 2. + GAP_WITHIN];
+                let found = self.thinnest(&last.lines, &[zone], bounds);
+                add(found, last.name, "anchor", least);
             }
             Hold::Insert { insert, grip } => {
                 let zone = Stretch {
@@ -1034,7 +1090,8 @@ impl<'a> Look<'a> {
     /// around right above it. Else the hole goes through, and that is another wall somewhere below
     fn is_closed_at(&self, end: f64) -> bool {
         let widest = match self.screw.hold {
-            Hold::Plastic | Hold::Metal => 0.,
+            Hold::Plastic | Hold::Metal | Hold::Wood => 0.,
+            Hold::Anchor { hole, .. } => hole / 2.,
             Hold::Insert { insert, .. } => insert.diameter / 2.,
             Hold::Nut { nut, .. } => corners(nut.flats) / 2.,
         };

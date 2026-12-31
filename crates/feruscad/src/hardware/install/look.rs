@@ -393,7 +393,8 @@ impl<'a> Look<'a> {
         let past = match install.medium {
             Medium::Nut { nut, grip } => (grip + nut.height()).in_mm(),
             Medium::HeatSetInsert { insert, grip } => (grip + insert.length()).in_mm(),
-            Medium::Plastic | Medium::Metal => 0.0,
+            Medium::Anchor { depth, .. } => screw.length().in_mm() + depth.in_mm(),
+            Medium::Plastic | Medium::Metal | Medium::Wood => 0.0,
         };
         let mut around = Vec::new();
         for part in parts {
@@ -407,8 +408,19 @@ impl<'a> Look<'a> {
                 let up = |p: &V3| (*p - frame.origin()).dot(frame.normal().vector());
                 high = solid.points().iter().map(up).fold(high, f64::max);
             }
-            let lines = Lines::new(&solid, frame, [tip.min(-past) - 1.0, high], far);
-            let layers = if install.stack.contains(part.name()) {
+            // Sample just outside the anchor bore. Near the axis a blind bore would
+            // give us the floor instead of the entry face.
+            let anchor = match install.medium {
+                Medium::Anchor { hole, .. } if install.stack.last() == Some(part.name()) => {
+                    Some(hole.in_mm() / 2.0)
+                }
+                _ => None,
+            };
+            let reach = anchor.map_or(far, |radius| far.max(radius + 1.0));
+            let lines = Lines::new(&solid, frame, [tip.min(-past) - 1.0, high], reach);
+            let layers = if let Some(radius) = anchor {
+                layers_at(&lines, std::iter::once(radius + SKIN))
+            } else if install.stack.contains(part.name()) {
                 layers_of(&lines, near_of(thread, pitch), far)
             } else {
                 Vec::new()
@@ -772,6 +784,8 @@ impl<'a> Look<'a> {
         match self.install.medium {
             Medium::Plastic => self.cut_thread(1.5, "in plastic"),
             Medium::Metal => self.cut_thread(1.0, "in metal"),
+            Medium::Wood => self.cut_thread(2.0, "in wood"),
+            Medium::Anchor { hole, depth } => self.in_anchor(hole, depth),
             Medium::HeatSetInsert { insert, grip } => {
                 let high = -grip.in_mm();
                 let low = high - insert.length().in_mm();
@@ -842,6 +856,50 @@ impl<'a> Look<'a> {
         let [from, to] = self.threaded();
         let own = Stretch { from, to }.within(low, high);
         own.map_or(0.0, Stretch::length)
+    }
+
+    fn anchor_zone(&self, depth: Length) -> Option<Stretch> {
+        let entry = self.last().layers.last()?;
+        let to = entry.to.min(self.neck);
+        Some(Stretch {
+            from: to - depth.in_mm(),
+            to,
+        })
+    }
+
+    fn in_anchor(&self, hole: Length, depth: Length) -> Found {
+        let part = self.last();
+        let missing = || {
+            let text = format!(
+                "the anchor needs a plain hole of {hole}, {depth} deep in {}",
+                part.name
+            );
+            Found::says(false, text)
+        };
+        let Some(zone) = self.anchor_zone(depth) else {
+            return missing();
+        };
+        let radius = hole.in_mm() / 2.0;
+        let inset = GAP_WITHIN.min(zone.length() / 4.0);
+        let ends = [zone.from + inset, zone.to - inset];
+        for height in heights(zone).chain(ends) {
+            for way in ways(AROUND) {
+                let wall = wall_of(&part.lines, way, height);
+                if wall.is_none_or(|own| (own.from - radius).abs() > GAP_WITHIN) {
+                    return missing().at(beside(way, radius, height));
+                }
+            }
+        }
+        let least = self.install.rules.engagement.unwrap_or(depth);
+        let text = format!(
+            "of screw thread reach into the anchor in {}. Pull-out strength depends on the anchor rating and substrate",
+            part.name
+        );
+        let reach = self.overlap([zone.from, zone.to]);
+        let mut found = Found::least(reach, least.in_mm(), text);
+        // Even a requested overlap smaller than the sampling tolerance needs thread.
+        found.is_right &= reach > 0.0;
+        found.at(v3(0.0, 0.0, zone.to))
     }
 
     fn in_insert(&self, zone: [f64; 2], insert: crate::hardware::HeatSetInsert) -> Found {
@@ -1174,7 +1232,7 @@ impl<'a> Look<'a> {
         }
         let last = self.last();
         match self.install.medium {
-            Medium::Plastic | Medium::Metal => {
+            Medium::Plastic | Medium::Metal | Medium::Wood => {
                 let layers = last.layers_in(end, self.neck);
                 let found = self.thinnest(&last.lines, &layers, [0.0, near], least);
                 add(found, last.name, "thread");
@@ -1183,6 +1241,14 @@ impl<'a> Look<'a> {
                     last.name,
                     "thread",
                 );
+            }
+            Medium::Anchor { hole, depth } => {
+                let radius = hole.in_mm() / 2.0;
+                let bounds = [radius, radius + GAP_WITHIN];
+                if let Some(zone) = self.anchor_zone(depth) {
+                    let found = self.thinnest(&last.lines, &[zone], bounds, least);
+                    add(found, last.name, "anchor");
+                }
             }
             Medium::HeatSetInsert { insert, grip } => {
                 let own = self.install.rules.wall.unwrap_or_else(|| insert.wall());
@@ -1269,7 +1335,8 @@ impl<'a> Look<'a> {
     /// around right above it. Else the hole goes through, and that is another wall somewhere below
     fn is_closed_at(&self, end: f64) -> bool {
         let widest = match self.install.medium {
-            Medium::Plastic | Medium::Metal => 0.0,
+            Medium::Plastic | Medium::Metal | Medium::Wood => 0.0,
+            Medium::Anchor { hole, .. } => hole.in_mm() / 2.0,
             Medium::HeatSetInsert { insert, .. } => insert.diameter().in_mm() / 2.0,
             Medium::Nut { nut, .. } => nut.sharp_corners().in_mm() / 2.0,
         };

@@ -115,6 +115,41 @@ fn check_benchmark(name: &str, text: &str, edits: &[Edit]) {
 }
 
 #[test]
+fn wood_and_anchor_mounts_rebuild_after_opening() {
+    let mount = |medium: &str, radius: &str| {
+        format!(
+            r#"//! A plate on a panel
+let reach = 12mm
+let bore = 6mm
+let embed = 8mm
+fn build() -> Result<Design> {{
+    let s = screw(.SocketHeadCap, .M3, reach)?
+    let plate = part("plate", box(width: 24mm, depth: 24mm, height: 4mm, center: (0mm, 0mm, 2mm))?
+        .cut(cylinder(radius: 1.7mm, height: 6mm, at: (0mm, 0mm, -1mm))?)?)?
+    let panel = reference("panel", box(width: 24mm, depth: 24mm, height: 20mm, center: (0mm, 0mm, -10mm))?
+        .cut(cylinder(radius: {radius}, height: 13mm, at: (0mm, 0mm, -12mm))?)?)?
+    let held = check_fastener(s, at: (0mm, 0mm, 4mm), into: -Z, under: plate, last: panel, medium: {medium})?
+    design(parts: [plate, panel], requirements: [held])
+}}"#
+        )
+    };
+    check_benchmark(
+        "wood",
+        &mount(".Wood", "1.25mm"),
+        &[("reach", 10., &[]), ("reach", 9., &["thread"])],
+    );
+    check_benchmark(
+        "anchor",
+        &mount(".Anchor(hole: bore, depth: embed)", "3mm"),
+        &[
+            ("embed", 7., &[]),
+            ("embed", 9., &["anchor"]),
+            ("bore", 5., &["anchor"]),
+        ],
+    );
+}
+
+#[test]
 fn filter_wheel() {
     check_benchmark(
         "filter-wheel",

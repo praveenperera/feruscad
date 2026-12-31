@@ -447,7 +447,7 @@ fn plays_along_and_around() {
 }
 
 #[test]
-fn fasteners_in_plastic_and_in_an_insert() {
+fn fasteners_in_plastic_wood_anchors_and_inserts() {
     let screwed = |before: &str, base: &str, medium: &str| {
         format!(
             r#"let deep = 12mm
@@ -472,7 +472,19 @@ fn build() -> Result<Design> {{
         Edit("deep", 8.),
         vec![about("screw", ["cover"])],
     );
+    check_design(
+        &screwed("", plastic, ".Wood"),
+        Edit("thick", 6.),
+        Edit("thick", 7.),
+        vec![about("screw", ["cover"])],
+    );
     let insert = "block.cut(cylinder(radius: 2mm, height: deep, at: (0mm, 0mm, 20mm - deep))?)?";
+    check_design(
+        &screwed("", insert, ".Anchor(hole: 4mm, depth: thick + 3mm)"),
+        Edit("thick", 3.),
+        Edit("thick", 5.),
+        vec![about("screw", ["cover"])],
+    );
     check_design(
         &screwed(
             "    let insert = heat_set_insert(.M3)?\n",

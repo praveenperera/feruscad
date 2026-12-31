@@ -968,6 +968,8 @@ DriveTool.Socket
 DriveTool.Round(diameter: Length)
 Medium.Plastic
 Medium.Metal
+Medium.Wood
+Medium.Anchor(hole: Length, depth: Length)
 Medium.HeatSetInsert(insert: HeatSetInsert, grip: Length)
 Medium.Nut(nut: HexNut, grip: Length)
 FileUnit.Micron

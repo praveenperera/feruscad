@@ -1306,6 +1306,13 @@ impl Requirement {
         }
     }
 
+    pub(crate) fn fastener(&self) -> Option<&FastenerInstall> {
+        match &self.0 {
+            Asked::Fastener(install) => Some(install),
+            _ => None,
+        }
+    }
+
     pub(crate) fn independent(&self) -> Option<&IndependentParts> {
         match &self.0 {
             Asked::Independent(own) => Some(own),

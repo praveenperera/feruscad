@@ -88,6 +88,15 @@ pub enum ScrewHold {
     Plastic,
     /// The part itself, which is hard
     Metal,
+    /// A pilot hole in wood
+    Wood,
+    /// An anchor at the entry face of the last part
+    Anchor {
+        /// Diameter of the plain bore
+        hole: Formula,
+        /// Required embedment
+        depth: Formula,
+    },
     /// A heat-set insert
     Insert {
         /// From where the screw is measured to the top of the insert
@@ -180,8 +189,15 @@ impl PlannedInstall {
         }
         all.extend(at.iter().map(|own| Sized::length("place", own)));
         all.extend(into.sizes());
-        if let Some(ScrewHold::Insert { grip } | ScrewHold::Nut { grip }) = hold {
-            all.push(Sized::length("grip", grip));
+        match hold {
+            Some(ScrewHold::Insert { grip } | ScrewHold::Nut { grip }) => {
+                all.push(Sized::length("grip", grip));
+            }
+            Some(ScrewHold::Anchor { hole, depth }) => {
+                all.push(Sized::positive("anchor hole", hole));
+                all.push(Sized::positive("anchor depth", depth));
+            }
+            Some(ScrewHold::Plastic | ScrewHold::Metal | ScrewHold::Wood) | None => {}
         }
         let limits = [
             ("least thread", thread),
@@ -221,8 +237,10 @@ impl PlannedInstall {
         }
         all.extend(at);
         all.extend(into.formulas_mut());
-        if let Some(ScrewHold::Insert { grip } | ScrewHold::Nut { grip }) = hold {
-            all.push(grip);
+        match hold {
+            Some(ScrewHold::Insert { grip } | ScrewHold::Nut { grip }) => all.push(grip),
+            Some(ScrewHold::Anchor { hole, depth }) => all.extend([hole, depth]),
+            Some(ScrewHold::Plastic | ScrewHold::Metal | ScrewHold::Wood) | None => {}
         }
         let limits = [
             &mut rules.thread,
@@ -280,6 +298,8 @@ pub(super) struct Nut {
 pub(super) enum Hold {
     Plastic,
     Metal,
+    Wood,
+    Anchor { hole: f64, depth: f64 },
     Insert { insert: Insert, grip: f64 },
     Nut { nut: Nut, grip: f64 },
 }
@@ -418,6 +438,17 @@ impl Screw {
         let hold = match &own.hold {
             ScrewHold::Plastic => Hold::Plastic,
             ScrewHold::Metal => Hold::Metal,
+            ScrewHold::Wood => Hold::Wood,
+            ScrewHold::Anchor { hole, depth } => {
+                let (hole, depth) = (mm(hole)?, mm(depth)?);
+                if hole < diameter {
+                    return Err("the anchor hole is narrower than the screw".into());
+                }
+                if depth <= 0. {
+                    return Err("the anchor depth must be positive".into());
+                }
+                Hold::Anchor { hole, depth }
+            }
             ScrewHold::Insert { grip } => {
                 let [diameter, length, hole, wall] = row(
                     size,

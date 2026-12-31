@@ -589,6 +589,8 @@ SweepSize.Guides(right: Option<Wire>, left: Option<Wire>, top: Option<Wire>, bot
 SweepSize.Guides(right: Option<Wire>, left: Option<Wire>, top: Option<Wire>, bottom: Option<Wire>) :: 3 bottom
 SpringTip.Loop(across: Option<Length>, opening: Option<Length>) :: 0 across
 SpringTip.Loop(across: Option<Length>, opening: Option<Length>) :: 1 opening
+Medium.Anchor(hole: Length, depth: Length) :: 0 hole
+Medium.Anchor(hole: Length, depth: Length) :: 1 depth
 Medium.HeatSetInsert(insert: HeatSetInsert, grip: Length) :: 1 grip
 Medium.Nut(nut: HexNut, grip: Length) :: 1 grip
 Tolerance.Unilateral(plus: Length, minus: Length) :: 0 plus

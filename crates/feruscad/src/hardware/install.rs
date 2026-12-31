@@ -24,6 +24,16 @@ pub enum Medium {
     Plastic,
     /// A tapped hole in metal
     Metal,
+    /// A pilot hole in wood. The default engagement is twice the nominal diameter.
+    Wood,
+    /// An anchor at the entry face of the last part. Pull-out strength depends on the
+    /// anchor rating and substrate.
+    Anchor {
+        /// Diameter of the plain bore, at least the nominal screw diameter
+        hole: Length,
+        /// Required embedment and default threaded reach
+        depth: Length,
+    },
     /// A brass insert in the last part. `grip` is the way from where the screw is measured to the top
     /// of the insert
     HeatSetInsert {
@@ -46,7 +56,7 @@ pub enum Medium {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FastenerRules {
     /// The least length of thread that holds. When left out it is 1.5 times the diameter in plastic,
-    /// 1 time in metal, and all of an insert or a nut
+    /// 1 time in metal, 2 times in wood, and the full depth of an anchor, insert or nut
     pub engagement: Option<Length>,
     /// The least material around the hole and its recess, and below both. When left out it is 1.6 mm,
     /// and around an insert as much as its maker asks for
@@ -129,8 +139,8 @@ impl FastenerInstall {
     /// A screw that is measured from a point and goes `into` the object. The point is under its head,
     /// or at the top of a countersunk one, see [`Fastener::seat_below`]
     ///
-    /// `under_head` is the part that the head rests on and `last` the one with the thread, the insert
-    /// or the nut, which may be the same
+    /// The head rests on `under_head`. The thread, anchor, insert or nut is in `last`,
+    /// which may be the same part.
     pub fn new(
         fastener: Fastener,
         at: impl Into<Point3>,
@@ -141,7 +151,17 @@ impl FastenerInstall {
     ) -> Result<Self> {
         let size = fastener.size();
         let held_by = match medium {
-            Medium::Plastic | Medium::Metal => None,
+            Medium::Plastic | Medium::Metal | Medium::Wood => None,
+            Medium::Anchor { hole, depth } => {
+                checked("anchor hole diameter", hole)?;
+                checked("anchor depth", depth)?;
+                if hole < size.diameter() {
+                    let reason = "the anchor hole is narrower than the screw";
+                    let fault = Fault::new(FaultCode::OutOfRange, "anchor", reason);
+                    return Err(fault.measured(hole, size.diameter()));
+                }
+                None
+            }
             Medium::HeatSetInsert { insert, grip } => Some(("insert", insert.size(), grip)),
             Medium::Nut { nut, grip } => Some(("nut", nut.size(), grip)),
         };
@@ -285,13 +305,13 @@ impl FastenerInstall {
     /// The part whose own material engages the screw in an ordered installation
     pub(crate) fn thread_owner(&self) -> Result<&Name> {
         self.check_no_exclusions()?;
-        if matches!(self.medium, Medium::Plastic | Medium::Metal) {
+        if matches!(self.medium, Medium::Plastic | Medium::Metal | Medium::Wood) {
             return Ok(self.stack.last().expect("an installation has a last part"));
         }
         Err(Fault::new(
             FaultCode::BadOptions,
             self.fastener.to_string(),
-            "a nut or insert carries its own thread, so the stack has no direct thread fit",
+            "a nut, insert or anchor carries its own thread, so the stack has no direct thread fit",
         ))
     }
 
@@ -312,6 +332,11 @@ impl Digested for Medium {
         match self {
             Self::Plastic => d.text("plastic"),
             Self::Metal => d.text("metal"),
+            Self::Wood => d.text("wood"),
+            Self::Anchor { hole, depth } => {
+                d.text("anchor");
+                d.all(&[hole, depth]);
+            }
             Self::HeatSetInsert { insert, grip } => {
                 d.text("heat-set insert");
                 d.all(&[insert, grip]);

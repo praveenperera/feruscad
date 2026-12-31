@@ -263,6 +263,13 @@ impl Node {
         let own = match self.call() {
             "Plastic" => return Some(ScrewHold::Plastic),
             "Metal" => return Some(ScrewHold::Metal),
+            "Wood" => return Some(ScrewHold::Wood),
+            "Anchor" if !self.extra(2) => {
+                return Some(ScrewHold::Anchor {
+                    hole: self.arg(0)?.length()?,
+                    depth: self.arg(1)?.length()?,
+                });
+            }
             "HeatSetInsert" => "heat_set_insert",
             "Nut" => "nut",
             _ => return None,

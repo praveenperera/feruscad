@@ -142,7 +142,7 @@ impl Design {
             }
         }
         for requirement in requirements {
-            draft.requirement(requirement, fits)?;
+            draft.requirement(requirement, fits, parts)?;
         }
         for fit in fits {
             fit.tag().within(scope)?;
@@ -429,7 +429,12 @@ impl Draft {
         }
     }
 
-    fn requirement(&mut self, requirement: &Requirement, fits: &[PartFit]) -> Result<()> {
+    fn requirement(
+        &mut self,
+        requirement: &Requirement,
+        fits: &[PartFit],
+        parts: &[Part],
+    ) -> Result<()> {
         let Some(PartRule { part, rule }) = requirement.rule() else {
             if let Some(([fixed, moving], travel, gap)) = requirement
                 .motion()
@@ -457,6 +462,13 @@ impl Draft {
                     independent.reason().to_owned(),
                     Check::IndependentParts,
                 );
+                return Ok(());
+            }
+            if let Some(install) = requirement.fastener() {
+                let head = install.stack()[0].as_str();
+                let reason = format!("{} seated on {head}", install.fastener());
+                let check = self.fastener(install, parts);
+                self.placed_check(head, requirement.kind(), reason, check);
                 return Ok(());
             }
             let kind = requirement.kind();
