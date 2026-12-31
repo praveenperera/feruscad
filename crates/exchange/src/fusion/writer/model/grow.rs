@@ -405,7 +405,7 @@ impl<'a> Translation<'a> {
                 self.refuse_thread_wall(face)?;
                 let normal = frame.turn.map().vector(state.plane.normal().vector());
                 let level = grown.level(face).ok_or_else(|| {
-                    eyre!("support must be a level cap of an earlier feature, which {face} is not")
+                    eyre!("support must be a level cap with a fixed normal, which {face} is not")
                 })?;
                 let level = match on {
                     Support::FaceOffset { offset, .. } => {
@@ -1079,6 +1079,12 @@ struct Shaft<'a> {
 }
 
 impl Grown {
+    /// An endpoint gives a level but no fixed outward normal when the rod can reverse.
+    pub(super) fn with_reversing_caps(mut self) -> Self {
+        self.levels.clear();
+        self
+    }
+
     pub(super) fn new(
         body: BodyId,
         frame: Frame,

@@ -7,12 +7,12 @@ mod replay;
 use cadmpeg_ir::design::edit::EvalError;
 use feruscad_exchange::{FusionEditability::EditableHistory, FusionExportError, write_fusion};
 use feruscad_files::parametric::{
-    Boolean, Check, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit, ModelParts, Operand,
-    Parameters, ParametricModel, PlannedDirection, PlannedFeature, PlannedLoop, PlannedPart,
-    PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedShape, PlannedSketch,
-    Purpose, StepOrigin, Work,
+    Boolean, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit, ModelParts,
+    Operand, Parameters, ParametricModel, PlannedDirection, PlannedFeature, PlannedLoop,
+    PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedShape,
+    PlannedSketch, Purpose, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{Solid, v2};
+use feruscad_kernel::{FaceName, Solid, v2};
 use replay::Archive as Design;
 
 /// Three coordinates along x, y and z
@@ -352,4 +352,39 @@ fn a_rod_follows_its_ends_when_the_axis_reverses() {
     assert_follows(&file, &model, ("reach", "8 mm", mm(8.)));
     assert_follows(&file, &model, ("reach", "-9 mm", mm(-9.)));
     assert_follows(&file, &model, ("lift", "-12 mm", mm(-12.)));
+}
+
+#[test]
+fn a_reversible_rod_cannot_support_a_blind_pocket() {
+    let Operand::Prism { on, sketch, height } = rod(
+        [mm(0.), mm(0.), mm(0.)],
+        &[mm(0.), mm(0.), of("reach")],
+        mm(3.),
+    ) else {
+        unreachable!()
+    };
+    let pocket = PlannedFeature {
+        name: key("seat"),
+        work: Work::Pocket {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch: circle(mm(1.)),
+            depth: Depth::Blind(mm(2.)),
+        },
+        origin: StepOrigin::Authored,
+    };
+    let stock = model(
+        FirstWork::Pad {
+            on,
+            sketch,
+            height,
+            origin: StepOrigin::Authored,
+        },
+        vec![pocket],
+        &[("reach", mm(10.))],
+    );
+    let reversed = stock.with_parameter(&key("reach"), mm(-10.)).unwrap();
+    assert!(solid(&stock).centroid().z < 5.);
+    assert!(solid(&reversed).centroid().z > -5.);
+    let why = refusal(&stock);
+    assert!(why.contains("support must be a level cap"), "{why}");
 }

@@ -64,7 +64,8 @@ impl Translation<'_> {
                 .times(n.x)?
                 .plus(&way[1].times(n.y)?)?
                 .plus(&way[2].times(n.z)?)?;
-            return self.straight(drawn, from, signed, beside.clone()).map(Some);
+            let rod = self.straight(drawn, from, signed, beside.clone())?;
+            return Ok(Some(rod.with_reversing_caps()));
         }
         let chord = chord(&from, &way, beside)?.ok_or_eyre(LEAVES_EVERY_PLANE)?;
         self.rod(drawn, chord, (&radius, height, is_whole), beside)

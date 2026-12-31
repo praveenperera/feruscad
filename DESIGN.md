@@ -577,7 +577,8 @@ The same feature writes F3D parts.
 - A vector whose components keep their ratio and whose leading component stays on one side of zero gives a
   fixed plane normal. For a centered circular pad spanning the vector, the endpoints can also trade places.
   The disc stays in the same plane and the signed projection onto its original normal drives the extrusion.
-  Other sketches on a plane that can reverse still need a proof of orientation
+  Neither cap can support another sketch when the rod can reverse. A pocket or pad on a face needs
+  an outward normal that keeps its direction through edits
 - A `Recipe` holds what the file states. All sketches of the file lie on the ground, except for those of a Revolve or
   a Sweep on an offset plane, and an extrusion starts at a stated distance from it (`ProfileOffset`), so later pads,
   pockets and prisms can start on any level plane. A body on a tilted or upright plane is drawn lying down, and a
