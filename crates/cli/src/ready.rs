@@ -539,7 +539,8 @@ fn look(
     let slots = bodies.flat_map(|own| own.paint.iter().chain([&own.slot]));
     let filaments = slots.copied().max().unwrap_or(1);
     let folder = file.parent().unwrap_or(Path::new(""));
-    let slice = |fill: Fill, name: &str| orca.slice(file, bed, blocked, fill, &folder.join(name));
+    let machine = orca::machine(bed, blocked, &plates);
+    let slice = |fill: Fill, name: &str| orca.slice(file, &machine, fill, &folder.join(name));
     let (usual, solid) = thread::scope(|scope| {
         let solid = scope.spawn(|| slice(Fill::Solid { filaments }, "solid"));
         let usual = slice(Fill::Usual { walls }, "usual");

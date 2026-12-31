@@ -18,6 +18,8 @@ use sha2::{Digest as _, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use super::same::Part;
+
 /// The version of OrcaSlicer in the image
 const VERSION: &str = "2.5.4";
 pub(super) const NOZZLE_MM: f64 = 0.4;
@@ -139,8 +141,7 @@ impl Orca {
     pub fn slice(
         &self,
         file: &Path,
-        bed: Bed,
-        blocked: &[BlockedArea],
+        machine: &Value,
         fill: Fill,
         folder: &Path,
     ) -> Result<Sliced, Trouble> {
@@ -154,22 +155,17 @@ impl Orca {
             .and_then(|own| fill.project(own))
             .map_err(failed)?;
         fs::write(given.join("parts.3mf"), parts).map_err(failed)?;
+        fs::write(given.join("machine.json"), machine.to_string()).map_err(failed)?;
+        fs::write(given.join("process.json"), fill.settings().to_string()).map_err(failed)?;
         let mut spools = Vec::new();
-        let settings = [
-            ("machine.json".to_string(), machine(bed, blocked)),
-            ("process.json".to_string(), fill.settings()),
-        ];
         let filaments = match fill {
             Fill::Usual { .. } => 0,
             Fill::Solid { filaments } => filaments,
         };
-        let filaments = (1..=filaments).map(|slot| {
+        for slot in 1..=filaments {
             let name = format!("filament-{slot}.json");
             spools.push(format!("/in/{name}"));
-            (name, filament(slot))
-        });
-        for (name, own) in settings.into_iter().chain(filaments) {
-            fs::write(given.join(name), own.to_string()).map_err(failed)?;
+            fs::write(given.join(name), filament(slot).to_string()).map_err(failed)?;
         }
         // a run that takes too long is ended by this name
         let name = format!("feruscad-{}-{}", std::process::id(), unique(folder));
@@ -280,8 +276,34 @@ fn without_own_fill(file: Vec<u8>) -> io::Result<Vec<u8>> {
     Ok(out.finish()?.into_inner())
 }
 
-/// A printer of our own instead of the ones that OrcaSlicer ships. No skirt or brim, so parts may fill the bed
-fn machine(bed: Bed, blocked: &[BlockedArea]) -> Value {
+/// Orca clips brims by line spacing, but also rejects bodies touching the exclusion polygon.
+fn exclude_pad(area: BlockedArea, plates: &[Vec<Part>]) -> f64 {
+    const BODY_CLEARANCE_MM: f64 = 0.05;
+    let parts = plates.iter().flatten();
+    if !parts.clone().any(|part| part.wants_brim) {
+        return 0.;
+    }
+    let [x0, x1] = area.x().map(|v| v.in_mm());
+    let [y0, y1] = area.y().map(|v| v.in_mm());
+    let gaps = parts.flat_map(|part| &part.bodies).map(|body| {
+        let (mut left, mut front) = (f64::INFINITY, f64::INFINITY);
+        let (mut right, mut back) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in body.triangles.iter().flatten() {
+            left = left.min(p.x);
+            right = right.max(p.x);
+            front = front.min(p.y);
+            back = back.max(p.y);
+        }
+        let dx = (x0 - right).max(left - x1);
+        let dy = (y0 - back).max(front - y1);
+        dx.max(dy).max(0.)
+    });
+    let min_gap = gaps.fold(f64::INFINITY, f64::min);
+    (min_gap - BODY_CLEARANCE_MM).clamp(0., SOLID_FIRST_WIDTH_MM / 2.)
+}
+
+/// The printer profile shared by both slicings of every plate.
+pub(super) fn machine(bed: Bed, blocked: &[BlockedArea], plates: &[Vec<Part>]) -> Value {
     let [width, depth, height] = [bed.width, bed.depth, bed.height].map(|own| own.in_mm());
     let mut own = json!({
         "type": "machine", "name": "check printer", "from": "User", "instantiation": "true", "version": "2.5.4.0",
@@ -293,8 +315,7 @@ fn machine(bed: Bed, blocked: &[BlockedArea]) -> Value {
     // encoded without creating diagonal bridges across the bed. Multiple blocked areas are checked
     // directly against the sliced G-code.
     if let [area] = blocked {
-        // Orca clips at half the line spacing, which is less than half the bead width.
-        let pad = SOLID_FIRST_WIDTH_MM / 2.;
+        let pad = exclude_pad(*area, plates);
         let padded = |[lo, hi]: [f64; 2], edge: f64| [(lo - pad).max(0.), (hi + pad).min(edge)];
         let [x0, x1] = padded(area.x().map(|v| v.in_mm()), width);
         let [y0, y1] = padded(area.y().map(|v| v.in_mm()), depth);
@@ -528,7 +549,11 @@ fn read_all(mut from: Box<dyn io::Read + Send>) -> thread::JoinHandle<String> {
 mod tests {
     use std::fs;
 
-    use super::{Ran, Sliced, Trouble};
+    use feruscad::{Bed, BlockedArea, mm};
+    use feruscad_check::{Point, Settings};
+
+    use super::super::cover::Placed;
+    use super::{Part, Ran, Sliced, Trouble, exclude_pad, machine};
 
     fn ran(code: i32) -> Ran {
         Ran {
@@ -581,26 +606,72 @@ mod tests {
         assert!(matches!(own, Trouble::Refused(_)), "{own:?}");
     }
 
+    fn cutter() -> BlockedArea {
+        BlockedArea::new([mm(0.), mm(18.)], [mm(0.), mm(28.)]).unwrap()
+    }
+
+    fn part(x: f64, y: f64, brim: Option<&str>) -> Part {
+        let mut settings = Settings::new();
+        if let Some(kind) = brim {
+            settings.insert("brim_type".into(), kind.into());
+        }
+        let body = Placed {
+            name: "block".into(),
+            slot: 1,
+            paint: Vec::new(),
+            triangles: vec![[
+                Point::new(x + 10., y, 0.),
+                Point::new(x, y + 10., 0.),
+                Point::new(x, y, 0.),
+            ]],
+        };
+        Part::new("block".into(), &settings, vec![body])
+    }
+
+    #[test]
+    fn brim_padding_stops_short_of_the_body() {
+        for (brim, x, expected) in [
+            (None, 20., 0.),
+            (Some("no_brim"), 20., 0.),
+            (Some("auto_brim"), 20., 0.25),
+            (Some("outer_only"), 18.3, 0.25),
+            (Some("outer_only"), 18.1, 0.05),
+            (Some("outer_only"), 18., 0.),
+        ] {
+            let pad = exclude_pad(cutter(), &[vec![part(x, 5., brim)]]);
+            assert!((pad - expected).abs() < 1e-9, "{brim:?} at {x}: {pad}");
+        }
+    }
+
+    #[test]
+    fn even_a_part_without_a_brim_on_another_plate_limits_the_padding() {
+        let plates = [
+            vec![part(20., 5., Some("outer_only"))],
+            vec![part(50., 50., None), part(18.1, 28.2, None)],
+        ];
+        let pad = exclude_pad(cutter(), &plates);
+        assert!((pad - 0.15).abs() < 1e-9, "{pad}");
+    }
+
     #[test]
     fn machine_profile_includes_single_blocked_area_and_omits_multiple() {
-        use feruscad::{Bed, BlockedArea, mm};
-
         let bed = Bed {
             width: mm(256.0),
             depth: mm(256.0),
             height: mm(256.0),
         };
-        let cutter = BlockedArea::new([mm(0.0), mm(18.0)], [mm(0.0), mm(28.0)]).unwrap();
+        let cutter = cutter();
         let rear = BlockedArea::new([mm(200.0), mm(256.0)], [mm(240.0), mm(256.0)]).unwrap();
 
-        assert!(super::machine(bed, &[]).get("bed_exclude_area").is_none());
-        let one = super::machine(bed, &[cutter]);
+        let plates = [vec![part(20., 5., Some("outer_only"))]];
+        assert!(machine(bed, &[], &plates).get("bed_exclude_area").is_none());
+        let one = machine(bed, &[cutter], &plates);
         assert_eq!(
             one["bed_exclude_area"],
             serde_json::json!(["0x0", "18.25x0", "18.25x28.25", "0x28.25"])
         );
         assert!(
-            super::machine(bed, &[cutter, rear])
+            machine(bed, &[cutter, rear], &plates)
                 .get("bed_exclude_area")
                 .is_none()
         );

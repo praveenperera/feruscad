@@ -994,6 +994,8 @@ own settings for the bed of the selected printer and never reads your projects o
 - Every part must keep its name, size, position, filament, paint and supports. Printed with walls and infill throughout, no region of it may
   be left without plastic
 - With one [blocked bed area](printers.md#blocked-areas-of-the-bed), OrcaSlicer can trim a brim at its edge.
+  Leave a gap between the part and the area. OrcaSlicer rejects a part that touches the edge, even without a brim.
+  If no part asks for a brim, `ready` uses the exact area in the printer profile.
   With multiple areas, leave room for the full brim. In either case, `ready` checks the full width of each G-code
   extrusion, including brims and supports. It uses the nozzle diameter until the slicer reports a width.
   Plastic that reaches inside a blocked area fails the check

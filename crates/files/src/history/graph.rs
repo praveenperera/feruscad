@@ -343,7 +343,7 @@ pub struct GraphRequirement {
     pub reason: String,
     /// What is measured, or that somebody outside has to say it
     pub check: String,
-    /// `unchecked`, `measured`, `claimed`, `failed` or `invalidated`. None of them verifies a design
+    /// `unchecked`, `measured`, `declared`, `claimed`, `failed` or `invalidated`. None of them verifies a design
     pub status: &'static str,
     /// Who said so, what is wrong, or which change took the verdict away
     #[serde(skip_serializing_if = "Option::is_none")]

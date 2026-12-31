@@ -223,12 +223,11 @@ pub fn placed(project: &Project, plate: usize, bed: [f64; 2]) -> Result<Vec<Part
                 name,
             })
         });
-        let setting = |key: &str| item.settings.get(key).map(String::as_str);
-        Ok(Part {
-            name: item.name.clone(),
-            has_raft: setting("raft_layers").is_some_and(|own| own != "0"),
-            bodies: bodies.collect::<Result<_, String>>()?,
-        })
+        Ok(Part::new(
+            item.name.clone(),
+            &item.settings,
+            bodies.collect::<Result<_, String>>()?,
+        ))
     });
     parts.collect()
 }
@@ -237,7 +236,21 @@ pub fn placed(project: &Project, plate: usize, bed: [f64; 2]) -> Result<Vec<Part
 pub struct Part {
     pub name: String,
     pub has_raft: bool,
+    pub wants_brim: bool,
     pub bodies: Vec<Placed>,
+}
+
+impl Part {
+    pub fn new(name: String, settings: &Settings, bodies: Vec<Placed>) -> Self {
+        Self {
+            name,
+            has_raft: settings.get("raft_layers").is_some_and(|own| own != "0"),
+            wants_brim: settings
+                .get("brim_type")
+                .is_some_and(|own| own != "no_brim"),
+            bodies,
+        }
+    }
 }
 
 #[cfg(test)]

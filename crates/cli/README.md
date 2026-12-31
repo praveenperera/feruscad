@@ -48,6 +48,7 @@ Supported inputs include Fusion 360 (`.f3d`, `.f3z`), Autodesk Inventor (`.ipt`,
 ## Slicing, optimization, and toolpath checks
 
 - `feruscad ready model.fcad` runs verification checks, declared model tests, range ends, and OrcaSlicer inside **Docker** (pass `--no-slicer` without Docker).
+  With one blocked bed area, leave a gap between the part and the area even if you print without a brim.
 - `feruscad slice` runs a **local `orca-slicer`** binary with three flattened JSON presets (`--printer-profile`, `--filament-profile`, `--process-profile`).
 - `feruscad optimize` runs **standalone** without OrcaSlicer or profiles for volume, rough mass, cost, height, and orientation search, and optionally takes the three local `orca-slicer` presets for sliced mass, cost, and print-time scoring:
 
