@@ -13,6 +13,8 @@ use crate::error::{
 const MOST_STEPS: usize = 8;
 /// Degrees of the angle whose arc is as long as its radius
 const RADIAN: f64 = 180.0 / PI;
+/// Allow decimal rounding well below the 2e-6 gap between international and US survey feet.
+const SCALE_REL_TOLERANCE: f64 = 1e-8;
 
 /// What turns the numbers of a file into millimeters and degrees
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,14 +59,26 @@ impl Book<'_> {
                     Unit::Angle(size) => (&mut angle, size),
                     Unit::Other => continue,
                 };
-                if *declared.get_or_insert(size) != size {
+                // min and max would silently discard a NaN from a conversion chain.
+                if size.is_nan() {
+                    return Err(self.no_unit(context));
+                }
+                // Adjacent scales may agree even when the extremes disagree.
+                let (low, high) = declared.get_or_insert((size, size));
+                *low = low.min(size);
+                *high = high.max(size);
+                let tolerance = SCALE_REL_TOLERANCE * *high;
+                if *low < *high && (!high.is_finite() || *high - *low > tolerance) {
                     return Err(self.no_unit(context));
                 }
             }
         }
-        let Some(scale) = length else { return Ok(None) };
-        let angle = angle.unwrap_or(RADIAN);
-        if scale > 1e-9 && scale < 1e9 && angle > 0.0 && angle < 1e9 {
+        // Use the smallest declared scale regardless of order, but check both ends.
+        let Some((scale, max_scale)) = length else {
+            return Ok(None);
+        };
+        let (angle, max_angle) = angle.unwrap_or((RADIAN, RADIAN));
+        if scale > 1e-9 && max_scale < 1e9 && angle > 0.0 && max_angle < 1e9 {
             Ok(Some(Units { scale, angle }))
         } else {
             Err(self.no_unit(context))

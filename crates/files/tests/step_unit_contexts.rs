@@ -1,10 +1,13 @@
 //! Lengths and plane angles in a STEP representation context
 
+#[path = "files/step_sample.rs"]
+pub mod step_sample;
+
 use feruscad_files::{ImportError, ImportErrorKind::BadUnit, StepFault, StepModel, read_step};
-use feruscad_kernel::{ORIGIN, Tolerance};
+use feruscad_kernel::{FaceNumber, Id, ORIGIN, Surface, Tolerance};
 
 /// A ball of radius one. The assembly, if present, places representation #30.
-fn ball(units: &str, assembly: &str) -> Result<StepModel, ImportError> {
+fn ball(units: &str, extra: &str) -> Result<StepModel, ImportError> {
     let text = format!(
         "ISO-10303-21;
 HEADER;
@@ -37,7 +40,7 @@ DATA;
 #28=CLOSED_SHELL('',(#27));
 #29=MANIFOLD_SOLID_BREP('ball',#28);
 #30=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#29),#12);
-{assembly}
+{extra}
 ENDSEC;
 END-ISO-10303-21;"
     );
@@ -68,6 +71,96 @@ fn equivalent_units_keep_the_same_radius_in_millimeters() {
         let solid = model.bodies[0].solid().unwrap();
         let radius = solid.points().iter().map(|p| p.len()).fold(0.0, f64::max);
         assert!((radius - 10.0).abs() < 1e-9, "{units}: {radius}");
+    }
+}
+
+#[test]
+fn feet_in_inches_and_meters_give_the_same_scale_in_either_order() {
+    let feet = "#40=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));
+#41=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);
+#42=(CONVERSION_BASED_UNIT('INCH',#41)LENGTH_UNIT()NAMED_UNIT(#10));
+#43=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#42);
+#44=(CONVERSION_BASED_UNIT('FOOT',#43)LENGTH_UNIT()NAMED_UNIT(#10));
+#45=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.3048),#40);
+#46=(CONVERSION_BASED_UNIT('FOOT',#45)LENGTH_UNIT()NAMED_UNIT(#10));
+#47=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.3048006096012192),#40);
+#48=(CONVERSION_BASED_UNIT('US SURVEY FOOT',#47)LENGTH_UNIT()NAMED_UNIT(#10));";
+    for units in ["#44,#46", "#46,#44"] {
+        assert_eq!(ball(units, feet).unwrap().unit, Some(12.0 * 25.4));
+    }
+    for units in ["#46,#48", "#48,#46"] {
+        assert_eq!(ball(units, feet).unwrap_err().kind, BadUnit);
+    }
+}
+
+#[test]
+fn rounded_degrees_keep_the_cone_angle_in_either_order() {
+    let full = "0.017453292519943295";
+    let rounded = "0.0174532926";
+    for sizes in [[full, rounded], [rounded, full]] {
+        let mut sample = step_sample::Sample::default();
+        // The first frame in any_bar is the axis at the lower rim.
+        let side = "CONICAL_SURFACE('',#8,5.,45.)";
+        let cone = sample.any_bar("cone", [5.0, 10.0], [0.0, 5.0], Some(side));
+        let mm = sample.add(step_sample::MILLI);
+        let rad = sample.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+        let [a, b] = sizes.map(|size| {
+            let measure = sample.add(format!(
+                "PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE({size}),{rad})"
+            ));
+            sample.add(format!(
+                "(CONVERSION_BASED_UNIT('DEGREE',{measure})NAMED_UNIT(*)PLANE_ANGLE_UNIT())"
+            ))
+        });
+        let context = sample.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT(({mm},{a},{b}))\
+             REPRESENTATION_CONTEXT('',''))"
+        ));
+        sample.part("Cone", &[cone], context);
+        let model = sample.read();
+        let solid = model.bodies[0].solid().unwrap();
+        let mut faces = (0..solid.face_count()).map(FaceNumber::new);
+        let angle = faces.find_map(|f| match solid.surface(f)? {
+            Surface::Cone { degrees, .. } => Some(degrees),
+            _ => None,
+        });
+        assert!((angle.unwrap() - 45.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn adjacent_agreement_cannot_hide_conflicting_extremes() {
+    let lengths = "#40=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.000000007),#1);
+#41=(CONVERSION_BASED_UNIT('MIDDLE',#40)LENGTH_UNIT()NAMED_UNIT(#10));
+#42=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.000000014),#1);
+#43=(CONVERSION_BASED_UNIT('HIGH',#42)LENGTH_UNIT()NAMED_UNIT(#10));
+#44=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.000000003),#1);
+#45=(CONVERSION_BASED_UNIT('LOW',#44)LENGTH_UNIT()NAMED_UNIT(#10));";
+    assert_eq!(ball("#1,#41", lengths).unwrap().unit, Some(1.0));
+    assert_eq!(ball("#41,#43", lengths).unwrap().unit, Some(1.000000007));
+    for units in ["#1,#45,#41", "#41,#1,#45", "#45,#41,#1"] {
+        assert_eq!(ball(units, lengths).unwrap().unit, Some(1.0));
+    }
+    for units in [
+        "#1,#41,#43",
+        "#1,#43,#41",
+        "#41,#1,#43",
+        "#41,#43,#1",
+        "#43,#1,#41",
+        "#43,#41,#1",
+    ] {
+        assert_eq!(ball(units, lengths).unwrap_err().kind, BadUnit, "{units}");
+    }
+}
+
+#[test]
+fn rounding_cannot_hide_an_out_of_range_scale() {
+    let lengths = "#40=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(999999999.),#1);
+#41=(CONVERSION_BASED_UNIT('INSIDE',#40)LENGTH_UNIT()NAMED_UNIT(#10));
+#42=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1000000000.),#1);
+#43=(CONVERSION_BASED_UNIT('LIMIT',#42)LENGTH_UNIT()NAMED_UNIT(#10));";
+    for units in ["#41,#43", "#43,#41"] {
+        assert_eq!(ball(units, lengths).unwrap_err().kind, BadUnit);
     }
 }
 
