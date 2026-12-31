@@ -341,7 +341,6 @@ fn unsupported_rules_are_attached_to_the_unchecked_requirement() {
             fit().on_sides(Sides::Around(Direction::Z)).unwrap(),
             "on_sides",
         ),
-        (PartFit::press_by(&a, &b, mm(0.1)).unwrap(), "press"),
     ] {
         outside(design(pair(), rule), why);
     }
@@ -350,6 +349,11 @@ fn unsupported_rules_are_attached_to_the_unchecked_requirement() {
     let bought = Part::reference("pin", b.bodies()[0].solid()).unwrap();
     let seat = PartFit::seats(&a, &bought).unwrap();
     outside(design([a.clone(), bought], seat), "seats");
+}
+
+#[test]
+fn removal_replays_and_a_wrong_screw_cannot_pass() {
+    let [a, b] = pair();
     let order = |step| AssemblyOrder::new(&[&a], vec![step]).unwrap();
     let removal = order(InsertStep::new(&b, -Direction::Z, mm(8.)).unwrap())
         .with_removal(&[&b])
@@ -365,8 +369,8 @@ fn unsupported_rules_are_attached_to_the_unchecked_requirement() {
     )
     .unwrap();
     let tool = order(InsertStep::driven(&b, install, mm(8.)).unwrap());
-    for (order, reason) in [(removal, "removal"), (tool, "tool clearance")] {
-        outside(
+    for (order, pass) in [(removal, true), (tool, false)] {
+        let model = capture(
             Design::new(
                 &Printer::unmeasured(),
                 pair().into(),
@@ -374,8 +378,16 @@ fn unsupported_rules_are_attached_to_the_unchecked_requirement() {
                 vec![order.into()],
             )
             .unwrap(),
-            reason,
         );
+        let built = model.rebuild().unwrap();
+        let (_, status) = built.model().requirements().next().unwrap();
+        assert_eq!(matches!(status, Status::Measured), pass, "{status:?}");
+        if !pass {
+            assert!(
+                matches!(status, Status::Failed { reason, .. } if reason.contains("differs")),
+                "{status:?}"
+            );
+        }
     }
 }
 
@@ -619,4 +631,74 @@ fn sdk_independent_parts_captures_completely_with_its_authored_reason() {
         &Status::Declared
     );
     assert!(built.model().open_requirements().next().is_none());
+}
+
+#[test]
+fn a_handle_dimension_changes_the_middle_of_the_swing_after_capture() {
+    let make = |reach| {
+        let mut scope = ParamScope::new();
+        let arm = scope.declare("reach", mm(reach), mm(3.)..=mm(16.)).unwrap();
+        let handle = Solid::block_dim(&arm, mm(2.), mm(2.), (&arm / 2., Z, mm(11.))).unwrap();
+        let post = Solid::block(mm(3.), mm(3.), mm(8.), (mm(8.), mm(8.), mm(11.))).unwrap();
+        let post = Part::reference("post", &post).unwrap();
+        let stock = Solid::block(mm(28.), mm(28.), mm(10.), (Z, Z, mm(-5.))).unwrap();
+        let hole = Solid::cylinder(mm(1.25), mm(14.), (Z, Z, mm(-12.))).unwrap();
+        let base = Part::new("base", &stock.cut(&hole).unwrap()).unwrap();
+        let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(12.)).unwrap();
+        let bolt = Part::reference("screw", &screw.solid().unwrap()).unwrap();
+        let install = FastenerInstall::new(
+            screw,
+            Point3::ORIGIN,
+            -Direction::Z,
+            &base,
+            &base,
+            Medium::Plastic,
+        )
+        .unwrap();
+        let (step, fit) = InsertStep::threaded(&bolt, install, mm(1.)).unwrap();
+        let step = step.with_handle(&handle, degrees(90.)).unwrap();
+        let order = AssemblyOrder::new(&[&base, &post], vec![step])
+            .unwrap()
+            .with_removal(&[&bolt])
+            .unwrap();
+        Design::new(
+            &Printer::unmeasured(),
+            vec![base, post, bolt],
+            vec![fit],
+            vec![order.into()],
+        )
+        .unwrap()
+        .with_parameters(&scope)
+        .unwrap()
+    };
+    let plan = capture(make(5.));
+    for (reach, pass) in [(5., true), (15., false)] {
+        let rebuilt = edit(&plan, "reach", reach).rebuild().unwrap();
+        let (req, state) = rebuilt
+            .model()
+            .requirements()
+            .find(|(r, _)| {
+                matches!(r.check, Check::Motion(_)) && r.check.parameters().contains(&key("reach"))
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(state, Status::Measured),
+            pass,
+            "{} {state:?}",
+            req.reason
+        );
+        let report = match make(reach).verify(&Exceptions::none()) {
+            Ok(v) => v.report().clone(),
+            Err(refused) => refused.report,
+        };
+        let answer = report
+            .answers
+            .iter()
+            .find(|a| a.subject == Subject::AssemblyOrder)
+            .unwrap();
+        assert_eq!(answer.verdict.is_holds(), pass, "{answer:?}");
+        if !pass {
+            assert!(answer.text.contains("handle swing"));
+        }
+    }
 }

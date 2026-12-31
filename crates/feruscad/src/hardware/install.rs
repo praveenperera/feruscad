@@ -122,6 +122,10 @@ pub struct FastenerInstall {
 }
 
 impl FastenerInstall {
+    pub(crate) fn specification(&self) -> (Point3, Direction, &Medium, &FastenerRules) {
+        (self.at, self.into, &self.medium, &self.rules)
+    }
+
     /// A screw that is measured from a point and goes `into` the object. The point is under its head,
     /// or at the top of a countersunk one, see [`Fastener::seat_below`]
     ///

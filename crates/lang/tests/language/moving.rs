@@ -309,3 +309,43 @@ dbg(not_in_design(\"screw\", box(width, depth: 1mm, height: 1mm, center: (0mm, 0
         shown[4]
     );
 }
+
+#[test]
+fn an_insertion_alone_cannot_discharge_a_service_order() {
+    let parts = format!("{ENCLOSURE}
+    let order = assembly_order(base: [base], steps: [insert_step(inner, -Z, 40mm)?, insert_step(lid, -Z, 40mm)?])?
+    let rules = [order, order.with_removal(order: [lid, inner])?]
+    ");
+    let told = refusal(&parts, "rules[0]");
+    assert!(
+        told.contains("lost_requirement") && told.contains("lacks the assembly order"),
+        "{told}"
+    );
+    assert!(answer(&parts, "rules[1]").verdict.is_holds());
+    let wrong = refusal(
+        ENCLOSURE,
+        "assembly_order(base: [base, inner], steps: [insert_step(lid, -Z, 1mm)?.with_handle(box(width: 2mm, depth: 2mm, height: 2mm, center: (0mm, 0mm, 0mm))?, turn: 90deg)?])?",
+    );
+    assert!(wrong.contains("bad_options"), "{wrong}");
+}
+
+#[test]
+fn a_plain_order_on_a_new_shape_cannot_replace_removal_or_driving() {
+    let plain = "assembly_order(base: [base, inner], steps: [insert_step(lid, -Z, 40mm)?])?";
+    for old in [
+        "assembly_order(base: [base, inner], steps: [insert_step(old, -Z, 40mm)?])?.with_removal(order: [old])?",
+        "assembly_order(base: [base, inner], steps: [insert_step_driven(old, screw(.SocketHeadCap, .M3, 12mm)?, 40mm, at: (0mm, 0mm, 0mm), into: -Z, under: base, last: base, medium: .Plastic)?])?",
+    ] {
+        let parts = format!(
+            r#"{ENCLOSURE}
+    let old = part("lid", box(width: 36mm, depth: 36mm, height: 2mm, center: (0mm, 0mm, 21mm))?)?
+    let rules = [{old}, {plain}]
+    "#
+        );
+        let told = refusal(&parts, "rules[1]");
+        assert!(
+            told.contains("lost_requirement") && told.contains("earlier shape"),
+            "{told}"
+        );
+    }
+}

@@ -1298,7 +1298,8 @@ impl Requirement {
         }
     }
 
-    pub(crate) fn order(&self) -> Option<&AssemblyOrder> {
+    /// The assembly procedure when this requirement specifies one.
+    pub fn order(&self) -> Option<&AssemblyOrder> {
         match &self.0 {
             Asked::Order(order) => Some(order),
             _ => None,

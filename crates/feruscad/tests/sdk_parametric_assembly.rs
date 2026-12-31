@@ -1176,10 +1176,10 @@ fn volume_that_bought_bodies_share_leaves_the_limits_on_it_open() {
 
     let open = ["nested_volume_at_least", "nested_volume_at_most"];
     let (lost, model) = losses(&design);
-    let (roles, lost): (Vec<_>, Vec<_>) = lost
-        .into_iter()
-        .partition(|own| own.why.contains("nobody prints it"));
-    assert_eq!((roles.len(), lost.len()), (2, open.len()), "{lost:#?}");
+    assert_eq!(lost.len(), open.len(), "{lost:#?}");
+    for part in model.parts() {
+        assert_eq!(part.reference, part.name != key("stand"));
+    }
     for (own, name) in lost.iter().zip(open) {
         let of = ItemId::Requirement(model.requirement_id(&key(name)).unwrap());
         assert_eq!((own.of, own.what), (of, IntentKind::Requirements));

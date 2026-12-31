@@ -1,6 +1,8 @@
 //! What the checks found
 
+mod coverage;
 mod value;
+pub use coverage::ProcedureCoverage;
 
 pub use value::ReportValue;
 
@@ -726,6 +728,8 @@ impl Note {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Report {
+    /// Scope of assembly checks, independent of their verdicts
+    pub procedure_coverage: ProcedureCoverage,
     /// One for each requirement
     pub answers: Answers,
     /// The names of answers that the caller goes on without
@@ -743,6 +747,7 @@ impl Report {
         let is_other = |a: &&Answer| Group::of(a.subject) != Group::Layout;
         let others = self.answers.iter().filter(is_other).cloned();
         Self {
+            procedure_coverage: self.procedure_coverage.clone(),
             answers: Answers::gather(others.chain(found)),
             exceptions: self.exceptions.clone(),
             notes: self.notes.clone(),
@@ -838,6 +843,14 @@ impl fmt::Display for Report {
                 a.verdict.as_str()
             };
             writeln!(f, "{word}{excepted} {a}")?;
+        }
+        let coverage = &self.procedure_coverage;
+        if coverage.has_assembly_order
+            || coverage.unlisted_parts.len() > 1
+            || coverage.motion_certificates_requested > 0
+            || self.answers.iter().any(|a| a.subject == Subject::Motion)
+        {
+            writeln!(f, "{coverage}")?;
         }
         for note in &self.notes {
             let part = note

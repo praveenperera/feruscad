@@ -1026,7 +1026,7 @@ impl Session {
     fn judge(&self, mut outcome: Outcome, time: Duration, exceptions: &Exceptions) -> Build {
         let start = Instant::now();
         // the design moves on, so nothing can look at it beside its report
-        let judged = match take_design(&mut outcome) {
+        let mut judged = match take_design(&mut outcome) {
             Err(reason) => reason,
             Ok(design) => {
                 match self
@@ -1041,16 +1041,21 @@ impl Session {
             }
         };
         let motion_certificates = if self.certify_motion {
-            judged.design().map(|design| {
-                let budget = feruscad_kernel::Budget {
-                    time: Some(self.limits.time),
-                    triangles: Some(self.limits.triangles),
-                    ..feruscad_kernel::Budget::default()
-                };
-                Certifications(budget.run(|| {
-                    design.certify_motion(feruscad::motion_certificate::Options::default())
-                }))
-            })
+            let budget = feruscad_kernel::Budget {
+                time: Some(self.limits.time),
+                triangles: Some(self.limits.triangles),
+                ..feruscad_kernel::Budget::default()
+            };
+            let options = feruscad::motion_certificate::Options::default();
+            match &mut judged {
+                Judged::Verified(own) => {
+                    Some(Certifications(budget.run(|| own.certify_motion(options))))
+                }
+                Judged::Refused(own) => {
+                    Some(Certifications(budget.run(|| own.certify_motion(options))))
+                }
+                _ => None,
+            }
         } else {
             None
         };

@@ -96,7 +96,7 @@ These calls move one part, or a few, while all others stay fixed:
 
 ## The order of assembly
 
-A part can fit in its final position and still be impossible to insert. `assembly_order` starts from a base and puts one part in place per step:
+A part can fit in its final position and still be impossible to insert. For an assembly check, use `assembly_order` to start from a base and put one part in place per step.
 
 ```fcad
 //! A box with a block that is retained by the lid
@@ -124,7 +124,34 @@ fn build() -> Result<Design> {
 - Parts that no step names are listed in the answer as `Not in the order`, and their insertion is not checked. A step is a single straight move, so
   a part that must tilt or turn on its way cannot be expressed as a step. A straight way at [an angle](#insert-a-part-from-above-or-at-an-angle) can
 - Parts are rigid, so a snap that has to flex on its way in is refused as a collision
-- A step moves the part alone. [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver) checks the seat of a screw and the way of its tool
+- A plain step moves the part alone. For a modeled screw use [a driven step](hardware.md#tool-access-and-room-for-a-screwdriver) so the same order also checks the driver.
+  Use `check_fastener` separately to check seating and engagement
+
+### Service order and how to remove a screw
+
+To remove a screw after taking off a cover, use
+`assembly_order(base: [plate], steps: [drive, close])?.with_removal(order: [cover, bolt])?`.
+Name each inserted part exactly once. The base stays in place. At each removal the driver
+must reach the screw past everything still installed. The part then slides back along
+its insertion line. A driven step or a removal order requires all parts in the design,
+including fixed references, and extends each stroke to start or end outside their span.
+
+### Procedure coverage
+
+`feruscad check model.fcad --json` records scope in `report.procedure_coverage`.
+`has_assembly_order` and `has_removal_order` say which procedures the author requested.
+`base_parts` are already installed and `ordered_parts` lists the insertions in sequence.
+`unlisted_parts` names omissions, including every part when there is no order.
+`short_stroke_steps` lists insertions that start inside the projected span of the
+obstacles, even when the specified stroke is clear. If placement fails during this
+check, the field is `null` and the text report says `unknown`. An empty list means
+no short strokes were found. A passing answer applies only
+to the path checked. For multiple orders the lists follow requirement order and a
+part omitted from any order appears in the omissions.
+
+`--certify-motion` counts separate motion claims in `motion_certificates_requested`
+and verified proofs in `motion_certificates_verified`. Zero requested means no
+proofs were sought. Assembly answers use bounded checks and have no motion certificate.
 
 ### Insert a part from above or at an angle
 

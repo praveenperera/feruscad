@@ -233,28 +233,32 @@ fn is_flat(solid: &Solid) -> Result<bool, InspectError> {
 impl RebuiltBody {
     /// Checks the rebuilt geometry against a nominal solid in the same local coordinates
     pub fn matches_solid(&self, verified: &Solid) -> bool {
-        let actual = self.solid.as_ref();
-        if actual.is_same_as(verified) {
-            return true;
-        }
-        let (a, b) = (actual.bounds(), verified.bounds());
-        let (ap, bp) = (actual.volume_props(), verified.volume_props());
-        let tol = 1e-6 * bp.volume.abs().max(1.0);
-        if a.low.distance_to(b.low) > 1e-6
-            || a.high.distance_to(b.high) > 1e-6
-            || (ap.volume - bp.volume).abs() > tol
-            || ap.center.distance_to(bp.center) > 1e-5
-        {
-            return false;
-        }
-        // symmetric difference catches equal-volume, equal-center rearrangements
-        let excess = |left: &Solid, right: &Solid| match left.cut(right) {
-            Ok(diff) => diff.volume() <= tol,
-            Err(err) if err.kind == ShapeErrorKind::Nothing => true,
-            Err(_) => false,
-        };
-        excess(actual, verified) && excess(verified, actual)
+        matches_solid(&self.solid, verified)
     }
+}
+
+/// Replayed constructions may choose a different triangulation for the same solid.
+pub(super) fn matches_solid(actual: &Solid, verified: &Solid) -> bool {
+    if actual.is_same_as(verified) {
+        return true;
+    }
+    let (a, b) = (actual.bounds(), verified.bounds());
+    let (ap, bp) = (actual.volume_props(), verified.volume_props());
+    let tol = 1e-6 * bp.volume.abs().max(1.0);
+    if a.low.distance_to(b.low) > 1e-6
+        || a.high.distance_to(b.high) > 1e-6
+        || (ap.volume - bp.volume).abs() > tol
+        || ap.center.distance_to(bp.center) > 1e-5
+    {
+        return false;
+    }
+    // symmetric difference catches equal-volume, equal-center rearrangements
+    let excess = |left: &Solid, right: &Solid| match left.cut(right) {
+        Ok(diff) => diff.volume() <= tol,
+        Err(err) if err.kind == ShapeErrorKind::Nothing => true,
+        Err(_) => false,
+    };
+    excess(actual, verified) && excess(verified, actual)
 }
 
 impl RebuiltPart {

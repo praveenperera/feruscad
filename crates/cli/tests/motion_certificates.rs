@@ -42,6 +42,11 @@ fn cli_proofs_round_trip_through_json() {
         let folder = Folder::new(name, &[("motion.fcad", &model)]);
         let (exit, output) = folder.told(&["check", "motion.fcad", "--certify-motion", "--json"]);
         assert_eq!(exit, 0, "{output}");
+        let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+        let coverage = &json["report"]["procedure_coverage"];
+        assert_eq!(coverage["motion_certificates_requested"], 1);
+        assert_eq!(coverage["motion_certificates_verified"], 1);
+        assert_eq!(coverage["has_assembly_order"], false);
         let output: Output<'_> = serde_json::from_str(&output).unwrap();
         let [motion] = output.motion_certificates.as_slice() else {
             panic!("expected one motion");
@@ -61,7 +66,12 @@ fn clearance_certification_is_opt_in_and_refuses_an_unproven_gap() {
     let folder = Folder::new("certify-limit", &[("motion.fcad", &model)]);
     let (exit, output) = folder.told(&["check", "motion.fcad", "--json"]);
     assert_eq!(exit, 0, "{output}");
-    assert!(!output.contains("motion_certificates"));
+    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert!(json.get("motion_certificates").is_none());
+    assert_eq!(
+        json["report"]["procedure_coverage"]["motion_certificates_requested"],
+        0
+    );
     let (exit, output) = folder.told(&["check", "motion.fcad", "--certify-motion"]);
     assert_eq!(exit, 1, "{output}");
     assert_has(

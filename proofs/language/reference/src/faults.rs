@@ -195,9 +195,11 @@ pub const CHANGES: &[Change] = &[
     Change {
         faults: &[21],
         file: "crates/lang/src/asks.rs",
-        old: r#"Ask::Requirement(own) => requirements.has(own, &mut pace)?,"#,
+        old: r#"Ask::Requirement(own) => {
+                    requirements.has(own, &mut pace)?"#,
         new: r#"Ask::Requirement(_) if feruscad_units::fault(21) => !design.requirements().is_empty(),
-                Ask::Requirement(own) => requirements.has(own, &mut pace)?,"#,
+                Ask::Requirement(own) => {
+                    requirements.has(own, &mut pace)?"#,
     },
     Change {
         faults: &[22],

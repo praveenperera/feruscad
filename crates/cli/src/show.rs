@@ -1533,6 +1533,30 @@ pub fn counts_json(report: &Report) -> Json {
     Json::Object(counts.map(|(name, count)| (name, count.into())).into())
 }
 
+fn coverage_json(own: &feruscad::ProcedureCoverage) -> Json {
+    let list =
+        |names: &[String]| Json::List(names.iter().map(|name| name.as_str().into()).collect());
+    Json::Object(vec![
+        ("has_assembly_order", Json::Bool(own.has_assembly_order)),
+        ("ordered_parts", list(&own.ordered_parts)),
+        ("base_parts", list(&own.base_parts)),
+        ("unlisted_parts", list(&own.unlisted_parts)),
+        (
+            "short_stroke_steps",
+            own.short_stroke_steps.as_deref().map_or(Json::Null, list),
+        ),
+        ("has_removal_order", Json::Bool(own.has_removal_order)),
+        (
+            "motion_certificates_requested",
+            own.motion_certificates_requested.into(),
+        ),
+        (
+            "motion_certificates_verified",
+            own.motion_certificates_verified.into(),
+        ),
+    ])
+}
+
 pub fn report_json(report: &Report) -> Json {
     let answers = report.answers.iter().map(|own| {
         let is_excepted = report.is_excepted(own);
@@ -1553,6 +1577,10 @@ pub fn report_json(report: &Report) -> Json {
     Json::Object(vec![
         ("answers", Json::List(answers.collect())),
         ("counts", counts_json(report)),
+        (
+            "procedure_coverage",
+            coverage_json(&report.procedure_coverage),
+        ),
         ("notes", Json::List(notes.collect())),
         ("digest", report.digest.to_string().into()),
     ])
@@ -1664,6 +1692,20 @@ mod tests {
     use serde_json::Value;
 
     use super::{answer_fields, line, parts_json};
+
+    #[test]
+    fn failed_placement_is_distinct_from_no_short_strokes() {
+        let mut coverage = feruscad::ProcedureCoverage::default();
+        let json = |c: &feruscad::ProcedureCoverage| super::from_report(super::coverage_json(c));
+        assert_eq!(
+            json(&coverage).get("short_stroke_steps"),
+            Some(&Value::Null)
+        );
+        assert!(coverage.to_string().contains("short strokes [unknown]"));
+        coverage.short_stroke_steps = Some(Vec::new());
+        assert_eq!(json(&coverage)["short_stroke_steps"], serde_json::json!([]));
+        assert!(coverage.to_string().contains("short strokes [none]"));
+    }
 
     fn block(name: &str, size: [f64; 3], middle: [f64; 3]) -> Part {
         let [x, y, z] = size.map(mm);

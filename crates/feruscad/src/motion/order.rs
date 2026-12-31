@@ -220,24 +220,55 @@ impl AssemblyOrder {
         &self.steps
     }
 
-    /// What the shared insertion check cannot judge.
-    pub(crate) fn unsupported_check(&self, fits: &[PartFit]) -> Option<&'static str> {
-        if self.removal.is_some() {
-            return Some("the order also requires removal");
+    /// The original insertion requirement before adding a removal order.
+    pub fn insertion_only(&self) -> Self {
+        Self {
+            removal: None,
+            ..self.clone()
         }
-        if self.steps.iter().any(|step| step.tool.is_some()) {
-            return Some("the order also requires tool clearance");
+    }
+
+    /// Inserted parts in their requested service order, if any.
+    pub fn removal(&self) -> Option<impl Iterator<Item = &Name>> {
+        self.removal
+            .as_ref()
+            .map(|order| order.iter().map(|&i| self.steps[i].part_name()))
+    }
+
+    fn full_strokes(&self) -> bool {
+        self.removal.is_some() || self.steps.iter().any(|s| s.tool.is_some())
+    }
+
+    fn placed<'a>(&self, parts: &'a [Part]) -> Result<Vec<Placed<'a>>> {
+        self.names()
+            .map(|name| {
+                let part = parts.iter().find(|p| p.name() == name).ok_or_else(|| {
+                    bad(FaultCode::UnknownPart, name, "the design has no such part")
+                })?;
+                Ok(Placed {
+                    name: part.name(),
+                    solid: part.placed_whole()?,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn short_strokes(&self, parts: &[Part]) -> Option<Vec<String>> {
+        if self.full_strokes() {
+            return Some(Vec::new());
         }
-        for (i, step) in self.steps.iter().enumerate() {
-            if self
-                .names()
-                .take(self.base.len() + i)
-                .any(|other| is_pressed(fits, [other, step.part_name()]))
-            {
-                return Some("insertion allows a press fit");
-            }
-        }
-        None
+        let all = self.placed(parts).ok()?;
+        Some(
+            self.steps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, step)| {
+                    let (there, coming) = all.split_at(self.base.len() + i);
+                    (step.outside(&coming[0], there) > step.distance.in_mm())
+                        .then(|| step.part_name.to_string())
+                })
+                .collect(),
+        )
     }
 
     /// All parts that it names, in the order in which they are there
@@ -301,7 +332,7 @@ impl AssemblyOrder {
             .filter(is_left_out)
             .map(|p| p.name().as_str())
             .collect();
-        let complete = self.removal.is_some() || self.steps.iter().any(|s| s.tool.is_some());
+        let complete = self.full_strokes();
         if complete && !left_out.is_empty() {
             return self.key().apply(Answer::new(
                 Subject::AssemblyOrder,
@@ -341,17 +372,7 @@ impl AssemblyOrder {
 
     fn judged(&self, parts: &[Part], fits: &[PartFit], complete: bool) -> Answer {
         let unclear = |text: String| Answer::new(Subject::AssemblyOrder, Verdict::NotClear, text);
-        let placed = |name: &Name| {
-            let part = parts.iter().find(|p| p.name() == name);
-            let part = part
-                .ok_or_else(|| bad(FaultCode::UnknownPart, name, "the design has no such part"))?;
-            Ok(Placed {
-                name: part.name(),
-                solid: part.placed_whole()?,
-            })
-        };
-        let all: Result<Vec<Placed<'_>>> = self.names().map(placed).collect();
-        let all = match all {
+        let all = match self.placed(parts) {
             Ok(all) => all,
             Err(e) => return unclear(e.to_string()),
         };
@@ -381,6 +402,21 @@ impl AssemblyOrder {
             ) {
                 Ok(None) => {}
                 Ok(Some(hit)) => {
+                    let advice = if self.base.contains(hit.by)
+                        && parts
+                            .iter()
+                            .any(|p| p.name() == hit.by && p.role() == crate::PartRole::Reference)
+                    {
+                        format!(
+                            "It hits the fixed reference obstacle {}. Try another approach direction",
+                            hit.by
+                        )
+                    } else {
+                        format!(
+                            "Put {name} in before {}, or let it come another way",
+                            hit.by
+                        )
+                    };
                     return Answer {
                         measured: Some(Length::mm(tidy(rough(-hit.at))).into()),
                         place: Some(hit.place.into()),
@@ -388,9 +424,8 @@ impl AssemblyOrder {
                             Subject::AssemblyOrder,
                             Verdict::Fails(Basis::Bounded),
                             format!(
-                                "step {number} does not work: {name} goes toward {} and meets {} that far before its place. Put {name} in before {}, or let it come another way",
+                                "step {number} does not work: {name} goes toward {} and meets {} that far before its place. {advice}",
                                 way_text(step.approach_direction.0),
-                                hit.by,
                                 hit.by
                             ),
                         )
@@ -676,6 +711,22 @@ impl From<AssemblyOrder> for Requirement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_placement_leaves_short_strokes_unknown() {
+        let solid = crate::Solid::block(
+            crate::mm(1.),
+            crate::mm(1.),
+            crate::mm(1.),
+            crate::Point3::ORIGIN,
+        )
+        .unwrap();
+        let base = Part::new("base", &solid).unwrap();
+        let pin = Part::new("pin", &solid).unwrap();
+        let step = InsertStep::new(&pin, Direction::Z, crate::mm(5.)).unwrap();
+        let order = AssemblyOrder::new(&[&base], vec![step]).unwrap();
+        assert_eq!(order.short_strokes(&[base]), None);
+    }
 
     #[test]
     fn parts_pressed_at_the_size_of_the_world_go_no_deeper_than_the_engine_takes() {

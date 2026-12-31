@@ -92,7 +92,12 @@ pub struct Asked<T> {
 pub struct About<T> {
     ask: T,
     sort: Sort,
-    parts: Vec<Shape>,
+    parts: Subjects,
+}
+
+enum Subjects {
+    Named(Vec<Shape>),
+    SameAs(usize),
 }
 
 impl<T> About<T> {
@@ -101,7 +106,7 @@ impl<T> About<T> {
         Self {
             ask,
             sort,
-            parts: parts.into_iter().map(Shape::of).collect(),
+            parts: Subjects::Named(parts.into_iter().map(Shape::of).collect()),
         }
     }
 
@@ -110,7 +115,7 @@ impl<T> About<T> {
         Self {
             ask,
             sort,
-            parts: parts.iter().map(|part| Shape::of(part)).collect(),
+            parts: Subjects::Named(parts.iter().map(|part| Shape::of(part)).collect()),
         }
     }
 
@@ -119,7 +124,7 @@ impl<T> About<T> {
         Self {
             ask,
             sort,
-            parts: parts.iter().map(|part| Shape::of(part)).collect(),
+            parts: Subjects::Named(parts.iter().map(|part| Shape::of(part)).collect()),
         }
     }
 }
@@ -197,7 +202,10 @@ where
         machine.asks.0.push(Made {
             ask: self.ask.clone().into(),
             sort: self.sort,
-            parts: self.parts,
+            parts: match self.parts {
+                Subjects::Named(parts) => parts,
+                Subjects::SameAs(index) => machine.asks.0[index].parts.clone(),
+            },
             span,
             given_up: false,
         });
@@ -206,6 +214,17 @@ where
             number,
         };
         Ok(asked.keep())
+    }
+}
+
+impl Asked<Requirement> {
+    /// Track a stronger order on the original parts, preserving both obligations.
+    pub fn with_removal(&self, order: feruscad::AssemblyOrder) -> About<Requirement> {
+        About {
+            ask: order.into(),
+            sort: Sort::AssemblyOrder,
+            parts: Subjects::SameAs(self.number),
+        }
     }
 }
 
@@ -252,9 +271,19 @@ struct Made {
     given_up: bool,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct CallKey<'a> {
+    sort: Sort,
+    stack: Option<&'a Name>,
+    names: Vec<&'a Name>,
+    removal: bool,
+    // Keep the position of each driven step and any additional handle obligation.
+    drivers: Vec<(usize, bool)>,
+}
+
 impl Made {
     /// What it is about, whatever its limit is and whatever shape the parts had
-    fn about(&self) -> (Sort, Option<&Name>, Vec<&Name>) {
+    fn about(&self) -> CallKey<'_> {
         let mut names: Vec<&Name> = self.parts.iter().map(|part| &part.name).collect();
         // which one lies on the other, goes in first, or moves matters, and a gap is the same from both sides
         if !matches!(
@@ -272,7 +301,25 @@ impl Made {
             Ask::Requirement(own) => own.stack().map(ToleranceStack::name),
             Ask::Fit(_) => None,
         };
-        (self.sort, stack, names)
+        let mut key = CallKey {
+            sort: self.sort,
+            stack,
+            names,
+            removal: false,
+            drivers: Vec::new(),
+        };
+        if let Ask::Requirement(own) = &self.ask
+            && let Some(order) = own.order()
+        {
+            key.removal = order.removal().is_some();
+            for (i, step) in order.steps().iter().enumerate() {
+                if step.installation().is_some() {
+                    key.drivers
+                        .push((order.base().len() + i, step.handle().is_some()));
+                }
+            }
+        }
+        key
     }
 }
 
@@ -399,13 +446,26 @@ impl Asks {
         };
         let fits = Known::new(design.fits(), &mut pace)?;
         let requirements = Known::new(design.requirements(), &mut pace)?;
+        // An order with removal also checks its entire insertion procedure.
+        // Retain both obligations until the stronger one reaches the design.
+        let insertions: Vec<Requirement> = design
+            .requirements()
+            .iter()
+            .filter_map(Requirement::order)
+            .filter(|order| order.removal().is_some())
+            .map(|order| order.insertion_only().into())
+            .collect();
+        let insertions = Known::new(&insertions, &mut pace)?;
         let mut lacking = Vec::new();
         let mut asked = HashSet::new();
         for own in &self.0 {
             pace.one()?;
             let is_there = match &own.ask {
                 Ask::Fit(own) => fits.has(own, &mut pace)?,
-                Ask::Requirement(own) => requirements.has(own, &mut pace)?,
+                Ask::Requirement(own) => {
+                    requirements.has(own, &mut pace)?
+                        || (own.order().is_some() && insertions.has(own, &mut pace)?)
+                }
             };
             if is_there {
                 asked.insert(own.about());

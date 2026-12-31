@@ -195,7 +195,7 @@ const ASSEMBLY: SdkStatus = SdkStatus::TrackedSdkGap {
 };
 const CHECK: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,
-    reason: "chosen overlaps, side measurements, tool access and removal still need shared checks",
+    reason: "directional measurements and calibrated round holes still need shared checks",
 };
 const PRINT: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,

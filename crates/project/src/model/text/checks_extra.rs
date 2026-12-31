@@ -1,9 +1,10 @@
 //! Checks of finished assemblies in JSON
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Formula, GripRunOut, HeldFit, MeshMeasure, NozzleTest, PlannedGrip,
-    PlannedGripPattern, PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace,
-    PlannedScrew, PlayLimit, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool,
+    AssemblyCheck, BoxAxis, DriverInstall, Engagement, Formula, GripRunOut, HeldFit, Insertion,
+    MeshMeasure, NozzleTest, PlannedDriver, PlannedGrip, PlannedGripPattern, PlannedHandle,
+    PlannedInstall, PlannedMesh, PlannedNozzle, PlannedPrintedFace, PlannedProcedure, PlannedScrew,
+    PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread, ScrewTool,
     SolidCompare, SolidMeasure, SolidTerm,
 };
 
@@ -64,6 +65,12 @@ pub(super) enum AssemblyText {
         motion: Box<MotionText>,
         pressed: Vec<[Name; 2]>,
     },
+    Procedure {
+        base: Vec<Name>,
+        steps: Vec<ProcedureStepText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removal: Option<Vec<Name>>,
+    },
     Fastener(Box<InstallText>),
     ClearanceAll {
         members: Vec<Name>,
@@ -116,6 +123,7 @@ pub(super) struct InstallText {
     at: [FormulaText; 3],
     into: DirectionText,
     stack: Vec<Name>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     around: Vec<Name>,
     hold: HoldText,
     #[serde(default, skip_serializing_if = "RulesText::is_usual")]
@@ -133,6 +141,8 @@ enum ThreadText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum HoldText {
+    ThreadedPlastic,
+    ThreadedMetal,
     Plastic,
     Metal,
     Insert { grip: FormulaText },
@@ -318,6 +328,14 @@ impl AssemblyText {
                 motion: Box::new(MotionText::of(motion)?),
                 pressed: names_of_pairs(pressed),
             },
+            AssemblyCheck::Procedure(own) => Self::Procedure {
+                base: own.base.iter().map(Name::from).collect(),
+                steps: each(&own.steps, ProcedureStepText::of)?,
+                removal: own
+                    .removal
+                    .as_ref()
+                    .map(|names| names.iter().map(Name::from).collect()),
+            },
             AssemblyCheck::Fastener(own) => Self::Fastener(Box::new(InstallText::of(own)?)),
             AssemblyCheck::ClearanceAll {
                 members,
@@ -407,6 +425,15 @@ impl AssemblyText {
                 motion: Box::new(motion.check()?),
                 pressed: pairs_of_keys(pressed),
             },
+            Self::Procedure {
+                base,
+                steps,
+                removal,
+            } => AssemblyCheck::Procedure(Box::new(PlannedProcedure {
+                base: base.into_iter().map(|name| name.0).collect(),
+                steps: each(steps, ProcedureStepText::step)?,
+                removal: removal.map(|names| names.into_iter().map(|name| name.0).collect()),
+            })),
             Self::Fastener(own) => AssemblyCheck::Fastener(Box::new(own.install()?)),
             Self::ClearanceAll {
                 members,
@@ -504,6 +531,62 @@ impl InstallText {
         })
     }
 
+    fn of_driver(install: &DriverInstall) -> Written<Self> {
+        let mut text = Self::of(&install.standalone())?;
+        match install.engagement {
+            Engagement::Plastic => text.hold = HoldText::ThreadedPlastic,
+            Engagement::Metal => text.hold = HoldText::ThreadedMetal,
+            Engagement::Clear(_) => {}
+        }
+        Ok(text)
+    }
+
+    // Older projects stored the allowance separately from the hold.
+    fn driver(mut self, legacy: Option<bool>) -> Read<DriverInstall> {
+        let direct = match self.hold {
+            HoldText::ThreadedPlastic => Some(HoldText::Plastic),
+            HoldText::ThreadedMetal => Some(HoldText::Metal),
+            _ => None,
+        };
+        let threaded = direct.is_some() || legacy == Some(true);
+        if let Some(hold) = direct {
+            if legacy.is_some() {
+                return Err(ModelReadError::Text(
+                    "two thread allowances for one driver".into(),
+                ));
+            }
+            self.hold = hold;
+        }
+        let PlannedInstall {
+            screw,
+            at,
+            into,
+            stack,
+            around,
+            hold,
+            rules,
+        } = self.install()?;
+        if !around.is_empty() {
+            return Err(ModelReadError::Text(
+                "the order alone supplies obstacles".into(),
+            ));
+        }
+        let mut engagement = Engagement::Clear(hold);
+        if threaded {
+            engagement
+                .engage()
+                .map_err(|why| ModelReadError::Text(why.into()))?;
+        }
+        Ok(DriverInstall {
+            screw,
+            at,
+            into,
+            stack,
+            engagement,
+            rules,
+        })
+    }
+
     fn install(self) -> Read<PlannedInstall> {
         Ok(PlannedInstall {
             screw: PlannedScrew {
@@ -521,6 +604,11 @@ impl InstallText {
             stack: keys(self.stack),
             around: keys(self.around),
             hold: match self.hold {
+                HoldText::ThreadedPlastic | HoldText::ThreadedMetal => {
+                    return Err(ModelReadError::Text(
+                        "thread engagement requires a driven step".into(),
+                    ));
+                }
                 HoldText::Plastic => ScrewHold::Plastic,
                 HoldText::Metal => ScrewHold::Metal,
                 HoldText::Insert { grip } => ScrewHold::Insert {
@@ -753,6 +841,98 @@ impl GripText {
             length: self.length.formula()?,
             low: end(self.low)?,
             high: end(self.high)?,
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProcedureStepText {
+    part: Name,
+    distance: FormulaText,
+    insertion: InsertionText,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum InsertionText {
+    Slide(DirectionText),
+    PressedSlide {
+        way: DirectionText,
+        pressed: Vec<Name>,
+    },
+    Driven {
+        install: Box<InstallText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threaded: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handle: Option<Box<HandleText>>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandleText {
+    shape: BodyText,
+    turn: FormulaText,
+}
+
+impl ProcedureStepText {
+    fn of(step: &ProcedureStep) -> Written<Self> {
+        Ok(Self {
+            part: (&step.part).into(),
+            distance: FormulaText::of(&step.distance)?,
+            insertion: match &step.insertion {
+                Insertion::Slide { way, pressed } if pressed.is_empty() => {
+                    InsertionText::Slide(DirectionText::of(way)?)
+                }
+                Insertion::Slide { way, pressed } => InsertionText::PressedSlide {
+                    way: DirectionText::of(way)?,
+                    pressed: names(pressed),
+                },
+                Insertion::Driven(driver) => InsertionText::Driven {
+                    install: Box::new(InstallText::of_driver(&driver.install)?),
+                    threaded: None,
+                    handle: match &driver.handle {
+                        Some(h) => Some(Box::new(HandleText {
+                            shape: tool_text(&h.shape)?,
+                            turn: FormulaText::of(&h.turn)?,
+                        })),
+                        None => None,
+                    },
+                },
+            },
+        })
+    }
+
+    fn step(self) -> Read<ProcedureStep> {
+        Ok(ProcedureStep {
+            part: self.part.0,
+            distance: self.distance.formula()?,
+            insertion: match self.insertion {
+                InsertionText::Slide(way) => Insertion::Slide {
+                    way: way.direction()?,
+                    pressed: Vec::new(),
+                },
+                InsertionText::PressedSlide { way, pressed } => Insertion::Slide {
+                    way: way.direction()?,
+                    pressed: keys(pressed),
+                },
+                InsertionText::Driven {
+                    install,
+                    threaded,
+                    handle,
+                } => Insertion::Driven(Box::new(PlannedDriver {
+                    install: install.driver(threaded)?,
+                    handle: match handle {
+                        Some(h) => Some(PlannedHandle {
+                            shape: tool(h.shape)?,
+                            turn: h.turn.formula()?,
+                        }),
+                        None => None,
+                    },
+                })),
+            },
         })
     }
 }

@@ -692,6 +692,8 @@ solid(spring: StandardSpring) -> Result<Solid>
 solid_length(spring: StandardSpring) -> Length
 slenderness(spring: StandardSpring) -> Number
 needs_guide(spring: StandardSpring) -> Bool
+insert_step_driven(part: Part, screw: Fastener, distance: Length, at: Point3, into: Direction, under: Part, last: Part, medium: Medium, through: Option<List<Part>>, tool: Option<DriveTool>, access: Option<Length>) -> Result<InsertStep>
+insert_step_threaded(part: Part, screw: Fastener, distance: Length, at: Point3, into: Direction, under: Part, last: Part, medium: Medium, through: Option<List<Part>>, tool: Option<DriveTool>, access: Option<Length>) -> Result<InsertStep>
 check_fastener(screw: Fastener, at: Point3, into: Direction, under: Part, last: Part, medium: Medium, through: Option<List<Part>>, without: Option<List<Part>>, thread: Option<Length>, wall: Option<Length>, tip_room: Option<Length>, tool: Option<DriveTool>, access: Option<Length>, may_stand_out: Option<Bool>) -> Result<Requirement>
 check_spring(spring: StandardSpring, at: Point3, on: Part, up: Option<Direction>, play: Option<Length>, without: Option<List<Part>>) -> Result<Requirement>
 thread_flank_clearance(gap: Length, half_angle: Option<Angle>) -> Result<Length>
@@ -821,6 +823,9 @@ slides_free(part: Part, along: Direction, together_with: Option<List<Part>>, wit
 stops_at(part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>
 part_play(part: Part, along: Option<Direction>, around: Option<Axis>, at_most: Option<PlayLimit>, at_least: Option<PlayLimit>, locked: Option<PlayLimit>, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>
 insert_step(part: Part, approach_direction: Direction, distance: Length) -> Result<InsertStep>
+with_handle(step: InsertStep, solid: Solid, turn: Angle) -> Result<InsertStep>
+thread_fit(step: InsertStep) -> Result<PartFit>
+with_removal(assembly: Requirement, order: List<Part>) -> Result<Requirement>
 assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>
 independent_parts(reason: Text) -> Result<Requirement>
 design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>

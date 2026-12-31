@@ -85,7 +85,9 @@ fn fault(check: &Check, reason: &str) -> Fault {
                 AssemblyCheck::MassAtMost { part, .. } => on("mass", std::slice::from_ref(part)),
                 AssemblyCheck::Nozzle { .. } => Fault::Unprintable,
                 AssemblyCheck::ClearanceAll { .. } => Fault::Crowded,
-                AssemblyCheck::Solids(_) | AssemblyCheck::Mesh { .. } => refused(),
+                AssemblyCheck::Procedure(_)
+                | AssemblyCheck::Solids(_)
+                | AssemblyCheck::Mesh { .. } => refused(),
             },
         },
         _ => refused(),
@@ -1171,4 +1173,22 @@ fn build() -> Result<Design> {
     let told = &choices.next().expect("the switch is fixed").why;
     assert!(told.contains("line 10"), "{told}");
     assert!(choices.next().is_none(), "{own:#?}");
+}
+
+#[test]
+fn a_nut_cannot_grant_a_direct_thread_allowance() {
+    let text = include_str!("ir_completeness/procedure.fcad")
+        .replace("medium: .Metal", "medium: .Nut(nut(.M3), grip: 9mm)")
+        .replace(
+            "fits: [drive",
+            "fits: [press(plate, pin, overlap: 0.2mm)?, drive",
+        );
+    let source = Source::new("nut.fcad", text);
+    let lost = partial(&source);
+    assert!(
+        lost.omissions()
+            .iter()
+            .any(|loss| loss.what == IntentKind::Requirements)
+    );
+    assert!(kept_checks(&source).contains(&Check::Outside));
 }

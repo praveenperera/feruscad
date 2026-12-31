@@ -122,6 +122,28 @@ fn main() -> feruscad::Result<()> {
   Inserting one member alone gives `torn`
 - `RigidGroup::of` takes all parts and groups at once, and `RigidGroup::new` starts empty so that you can add them. A group without a part is refused wherever it is used
 
+## Insertion, tool access and removal in .fcad
+
+Use the same named parts for the [driven step](hardware.md#tool-access-and-room-for-a-screwdriver)
+and the [service order](motion.md#service-order-and-how-to-remove-a-screw).
+For a plate tapped at the origin, a modeled screw and a cover, the end of
+`build` can read as follows.
+
+```text
+let drive = insert_step_threaded(bolt, screw_type, 24mm, at: (0mm, 0mm, 0mm),
+    into: -Z, under: plate, last: plate, medium: .Plastic, tool: .Round(4mm))?
+let tighten = drive.with_handle(bar, turn: -90deg)?
+let close = insert_step(cover, -Z, 32mm)?
+let order = assembly_order(base: [plate], steps: [tighten, close])?
+    .with_removal(order: [cover, bolt])?
+design(parts: [plate, bolt, cover], fits: [drive.thread_fit()?], requirements: [order])
+```
+
+Removing the bolt first leaves the cover in the driver's path. Change the removal
+order to test that alternative. An exclusion on a separate `check_fastener`
+cannot change either path. The project stores the handle geometry, signed turn,
+driver dimensions and part sequence for the next rebuild.
+
 ## Insertion, tool access and removal in Rust
 
 Use `AssemblyOrder` as a design requirement. Put the parts that stay in place in the base.

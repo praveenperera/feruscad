@@ -22,6 +22,7 @@ enum Fixture {
     MovingPlate,
     Patterns,
     Cover,
+    Procedure,
     Shapes,
     Mechanical,
     KernelShapes,
@@ -58,6 +59,7 @@ impl Fixture {
             Self::Profiles => fixtures::profiles(),
             Self::MovingPlate => fixtures::moving_plate(),
             Self::Cover => fixtures::cover(),
+            Self::Procedure => fixtures::features(include_str!("procedure.fcad"), "driver", 5.),
             Self::Shapes => fixtures::features(include_str!("shapes.fcad"), "r", 2.5),
             Self::KernelShapes => fixtures::features(include_str!("wave2e.fcad"), "h", 9.),
             Self::SurfaceEdits => fixtures::features(include_str!("edits.fcad"), "h", 9.),
@@ -216,8 +218,8 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1143, 30));
-    assert_eq!(verified.len(), 20);
+    assert_eq!(counts, (1148, 30));
+    assert_eq!(verified.len(), 21);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -446,6 +448,16 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "with_fixed(motion: SlideMotion, part: MotionPart) -> Result<SlideMotion>",
             "with_moving(motion: SlideMotion, part: MotionPart, moves: List<SlideMove>) -> Result<SlideMotion>",
             "with_part(motion: SlideMotion, part: Part, moves: Option<List<SlideMove>>) -> Result<SlideMotion>",
+        ],
+    ),
+    (
+        Captured(Fixture::Procedure),
+        &[
+            "insert_step_driven(part: Part, screw: Fastener, distance: Length, at: Point3, into: Direction, under: Part, last: Part, medium: Medium, through: Option<List<Part>>, tool: Option<DriveTool>, access: Option<Length>) -> Result<InsertStep>",
+            "insert_step_threaded(part: Part, screw: Fastener, distance: Length, at: Point3, into: Direction, under: Part, last: Part, medium: Medium, through: Option<List<Part>>, tool: Option<DriveTool>, access: Option<Length>) -> Result<InsertStep>",
+            "with_handle(step: InsertStep, solid: Solid, turn: Angle) -> Result<InsertStep>",
+            "thread_fit(step: InsertStep) -> Result<PartFit>",
+            "with_removal(assembly: Requirement, order: List<Part>) -> Result<Requirement>",
         ],
     ),
     (

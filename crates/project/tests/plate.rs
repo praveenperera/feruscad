@@ -966,3 +966,192 @@ fn build() -> Result<Design> {
     assert!(saved.model().with_choice(&key("tall"), "false").is_ok());
     assert!(saved.model().with_choice(&key("tall"), "true").is_err());
 }
+
+const PROCEDURE: &str = include_str!("../../lang/tests/ir_completeness/procedure.fcad");
+
+fn procedure_design(text: &str) -> Design {
+    let source = Source::new("order.fcad", text);
+    let run = capture::run(&Job {
+        source: &source,
+        sizes: &[],
+        printer: Printer::unmeasured(),
+        limits: Default::default(),
+        read: &|_| unreachable!(),
+    })
+    .unwrap();
+    run.design.unwrap_or_else(|| {
+        panic!(
+            "{}",
+            run.checked
+                .problems
+                .iter()
+                .map(|d| d.render(&source))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    })
+}
+
+fn procedure_model(text: &str) -> ParametricModel {
+    let source = Source::new("order.fcad", text);
+    lower(&source, key("order"))
+        .unwrap()
+        .into_complete()
+        .unwrap()
+}
+
+fn procedure_project(model: ParametricModel, text: &str) -> Project {
+    let entry: FileName = "order.fcad".parse().unwrap();
+    reopen(
+        &Project::new(ProjectParts {
+            sources: Sources::new(entry.clone(), [(entry, text.as_bytes().to_vec())]).unwrap(),
+            model,
+            imports: Default::default(),
+            metadata: Default::default(),
+        })
+        .unwrap(),
+    )
+}
+
+fn procedure_result(model: &ParametricModel, expected: Option<&str>) {
+    use feruscad_files::parametric::{AssemblyCheck, MotionCheck};
+    let built = model.rebuild().unwrap();
+    let mut count = 0;
+    for (r, status) in built.model().requirements() {
+        if matches!(&r.check, Check::Motion(m) if matches!(m.as_ref(), MotionCheck::Assembly(a) if matches!(a.as_ref(),AssemblyCheck::Procedure(_))))
+        {
+            count += 1;
+            match expected {
+                Some(why) => assert!(
+                    matches!(status, Status::Failed { reason, .. } if reason.contains(why)),
+                    "{status:?}"
+                ),
+                None => assert_eq!(status, &Status::Measured),
+            }
+        } else {
+            assert_eq!(status, &Status::Measured);
+        }
+    }
+    assert_eq!(count, 1);
+}
+
+fn procedure_answer(design: Design, expected: Option<&str>) {
+    let report = match design.verify(&Exceptions::none()) {
+        Ok(v) => v.report().clone(),
+        Err(e) => e.report,
+    };
+    let answer = report
+        .answers
+        .iter()
+        .find(|a| a.subject == Subject::AssemblyOrder)
+        .unwrap();
+    assert!(report.procedure_coverage.has_removal_order);
+    assert!(
+        report
+            .procedure_coverage
+            .short_stroke_steps
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+    match expected {
+        Some(why) => assert!(
+            matches!(answer.verdict, feruscad::Verdict::Fails(_)) && answer.text.contains(why),
+            "{answer:?}"
+        ),
+        None => assert!(answer.verdict.is_holds(), "{answer:?}"),
+    }
+}
+
+#[test]
+fn procedure_survives_edits_and_project_reopen() {
+    procedure_answer(procedure_design(PROCEDURE), None);
+    let project = procedure_project(procedure_model(PROCEDURE), PROCEDURE);
+    let saved = model_text(&project);
+    assert!(saved.contains("threaded_plastic"));
+    assert!(!saved.contains("\"threaded\":"));
+    procedure_result(project.model(), None);
+    for (name, formula, text, why) in [
+        (
+            "driver",
+            Formula::mm(12.),
+            PROCEDURE.replace("= 4mm in", "= 12mm in"),
+            "stop blocks the tool approach",
+        ),
+        (
+            "swing",
+            Formula::degrees(90.),
+            PROCEDURE.replace("= -90deg", "= 90deg"),
+            "post blocks the handle swing",
+        ),
+    ] {
+        let edited = project
+            .model()
+            .rebuild()
+            .unwrap()
+            .model()
+            .with_parameter_renamed(&key(name), &key("changed"))
+            .unwrap()
+            .with_parameter(&key("changed"), formula)
+            .unwrap();
+        assert!(
+            edited
+                .requirements()
+                .any(|(r, s)| matches!(r.check, Check::Motion(_))
+                    && r.check.parameters().contains(&key("changed"))
+                    && matches!(
+                        s,
+                        Status::Invalidated {
+                            held_before: true,
+                            ..
+                        }
+                    ))
+        );
+        procedure_result(procedure_project(edited, &text).model(), Some(why));
+        procedure_answer(procedure_design(&text), Some(why));
+    }
+}
+
+fn compare_procedures(text: &str, expected: Option<&str>) {
+    let design = procedure_design(text);
+    // Capture the equivalent SDK calls at these literal dimensions. The
+    // source inputs belong to the language capture below.
+    let sdk = Design::new(
+        design.printer(),
+        design.parts().to_vec(),
+        design.fits().to_vec(),
+        design.requirements().to_vec(),
+    )
+    .unwrap()
+    .to_parametric()
+    .unwrap()
+    .into_complete()
+    .unwrap();
+    procedure_answer(design, expected);
+    for model in [sdk, procedure_model(text)] {
+        procedure_result(procedure_project(model, text).model(), expected);
+    }
+}
+
+#[test]
+fn procedure_service_order_changes_access() {
+    let wide = PROCEDURE
+        .replace("= 4mm in", "= 12mm in")
+        .replace("[block, tighten, slide]", "[tighten, block, slide]");
+    let trapped = wide.replace("[pin, stop, bolt]", "[bolt, stop, pin]");
+    for (text, expected) in [(&wide, None), (&trapped, Some("removal step 1"))] {
+        compare_procedures(text, expected);
+    }
+}
+
+#[test]
+fn a_pressed_dowel_and_driven_screw_replay_through_removal() {
+    let text = PROCEDURE
+        .replace("let plate =", "let hole = cylinder(radius: 2mm, height: 14mm, at: (10mm, 0mm, -12mm))?\n    let dowel = part(\"dowel\", cylinder(radius: 2.2mm, height: 10mm, at: (10mm, 0mm, -10mm))?)?\n    let plate =")
+        .replace("stock.cut(tapped)", "stock.cut(hole)?.cut(tapped)")
+        .replace("steps: [block", "steps: [insert_step(dowel, -Z, 1mm)?, block")
+        .replace("pin, stop, bolt]", "pin, stop, bolt, dowel]")
+        .replace("bolt, pin]", "bolt, pin, dowel]")
+        .replace("fits: [drive", "fits: [press(plate, dowel, overlap: 0.2mm)?, drive");
+    compare_procedures(&text, None);
+}
