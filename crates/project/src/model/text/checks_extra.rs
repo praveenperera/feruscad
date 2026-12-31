@@ -147,9 +147,16 @@ enum HoldText {
     Plastic,
     Metal,
     Wood,
-    Anchor { hole: FormulaText, depth: FormulaText },
-    Insert { grip: FormulaText },
-    Nut { grip: FormulaText },
+    Anchor {
+        hole: FormulaText,
+        depth: FormulaText,
+    },
+    Insert {
+        grip: FormulaText,
+    },
+    Nut {
+        grip: FormulaText,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

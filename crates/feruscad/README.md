@@ -86,14 +86,15 @@ let capture = design.with_parameters(&scope)?.to_parametric()?;
 `Design::to_parametric()` puts the parameters, the parts with each of their
 bodies, their places, the mates between them, and the limits on size and volume
 into one model. Ranges and guards become requirements. A rebuild checks whole
-parts at their final places for closest clearance, contact and straight insertion
-orders. Use `PartFit::clearance_dim(&a, &b, gap)`, `.within_dim(error)` and
+parts at their final places for closest clearance and contact. It also checks
+standalone fastener installations, insertion orders, driver access and removal.
+Use `PartFit::clearance_dim(&a, &b, gap)`, `.within_dim(error)` and
 `.pulled_dim((x, y, z))` to drive the gap, tolerance and offset with formulas.
 `PartFit::rests_on_dim(&upper, &lower, down, within)` accepts a travel formula.
 Class gaps use the design's printer. An exact gap must clear the SDK's default
 0.02 mm tolerance before a tighter one can apply. Capture reports an omission
 if the declared ranges can make this matter. Press fits, seats, directional and round-hole
-checks, filament-dependent gaps, tool access and removal remain explicit omissions.
+checks and filament-dependent gaps remain explicit omissions.
 
 `into_complete()` refuses a design with omissions. Other losses include motions, weights,
 filaments, split parts and options for printing except the turn from

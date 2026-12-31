@@ -69,7 +69,8 @@ impl Design {
     ///
     /// Choices retain their lookup tables and calibrated printer gaps. At the solved places
     /// the model checks closest clearances, calibrated fits (including pulls), contact,
-    /// ordered insertions, driver access, removal and two-part clearance sweeps along a straight slide from rest.
+    /// standalone fastener installations, ordered insertions, driver access, removal and
+    /// two-part clearance sweeps along a straight slide from rest.
     /// Print orientation, supports, brim policy, piece count, plate and spot, overhang,
     /// contact, reach and body gap limits and explicit relief go with the part. Other motions,
     /// filaments and unsupported print options stay outside the model.

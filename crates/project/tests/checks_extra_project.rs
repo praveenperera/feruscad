@@ -150,6 +150,41 @@ fn build() -> Result<Design> {{
 }
 
 #[test]
+fn a_wood_thread_fit_survives_a_project_round_trip() {
+    let source = Source::new(
+        "wood.fcad",
+        r#"//! A screw driven into wood
+fn build() -> Result<Design> {
+    let stock = box(width: 24mm, depth: 24mm, height: 10mm, center: (0mm, 0mm, -5mm))?
+    let pilot = cylinder(radius: 1.25mm, height: 14mm, at: (0mm, 0mm, -12mm))?
+    let panel = part("panel", stock.cut(pilot)?)?
+    let s = screw(.SocketHeadCap, .M3, 12mm)?
+    let bolt = reference("bolt", s.solid()?)?
+    let drive = insert_step_threaded(bolt, s, 1mm, at: (0mm, 0mm, 0mm), into: -Z, under: panel, last: panel, medium: .Wood)?
+    let order = assembly_order(base: [panel], steps: [drive])?
+    design(parts: [panel, bolt], fits: [drive.thread_fit()?], requirements: [order])
+}"#,
+    );
+    let model = lower(&source, key("wood"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let (_, text) = taken_apart(model.clone());
+    let steps = "/check/motion/assembly/procedure/steps/0/insertion/driven/install/hold";
+    assert!(
+        text["requirements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.pointer(steps) == Some(&json!("threaded_wood")))
+    );
+    let saved = reopened(model);
+    for (name, status) in verdicts(&saved) {
+        assert_eq!(status, Status::Measured, "{name:?}");
+    }
+}
+
+#[test]
 fn filter_wheel() {
     check_benchmark(
         "filter-wheel",

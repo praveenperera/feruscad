@@ -497,6 +497,43 @@ fn build() -> Result<Design> {{
     );
 }
 
+#[test]
+fn wood_pilots_and_anchor_entry_faces_replay_after_edits() {
+    let mount = |stock: &str, radius: f64, medium: &str| {
+        format!(
+            r#"let bore = {radius}mm
+fn build() -> Result<Design> {{
+    let s = screw(.SocketHeadCap, .M4, 14mm)?
+    let cover = part("cover", box(width: 24mm, depth: 24mm, height: 4mm, center: (0mm, 0mm, 2mm))?
+        .cut(cylinder(radius: 2.25mm, height: 6mm, at: (0mm, 0mm, -1mm))?)?)?
+    let stock = {stock}
+    let wall = reference("wall", stock.cut(cylinder(radius: bore, height: 15mm, at: (0mm, 0mm, -14mm))?)?)?
+    let held = check_fastener(s, at: (0mm, 0mm, 4mm), into: -Z, under: cover, last: wall, medium: {medium})?
+    design(parts: [cover, wall], requirements: [held])
+}}"#
+        )
+    };
+    let flat = "box(width: 24mm, depth: 24mm, height: 20mm, center: (0mm, 0mm, -10mm))?";
+    check_design(
+        &mount(flat, 1.25, ".Wood"),
+        Edit("bore", 1.65),
+        Edit("bore", 2.1),
+        vec![about("screw", ["cover"])],
+    );
+    let chamfer = format!(
+        "{flat}.cut(cone(bottom: 2.8mm, top: 3.8mm, height: 1mm, at: (0mm, 0mm, -0.4mm))?)?"
+    );
+    let curved = "cylinder(radius: 100mm, height: 24mm, at: (0mm, -100mm, -12mm))?.moved(turn(90deg, around: X))?";
+    for stock in [chamfer.as_str(), curved] {
+        let source = design(&mount(stock, 3., ".Anchor(hole: 6mm, depth: 8mm)"));
+        let own = built(&source);
+        assert_eq!(
+            edited(&source, &own, Edit("bore", 2.9)),
+            BTreeSet::from([about("screw", ["cover"])])
+        );
+    }
+}
+
 /// Every screw is looked at from the head to the tip, and each size can spoil another part of that
 #[test]
 fn screws_of_all_kinds_with_every_size_changed() {
@@ -515,6 +552,15 @@ fn screws_of_all_kinds_with_every_size_changed() {
     let insert = ".HeatSetInsert(heat_set_insert(.M3)?, grip: thick)";
     let kinds = [
         (cap, ".Plastic", "wall: 1.5mm", 1.25, BLIND, STEPPED),
+        (cap, ".Wood", "wall: 1.5mm", 1.1, BLIND, STEPPED),
+        (
+            cap,
+            ".Anchor(hole: 6mm, depth: 8mm)",
+            "wall: 1.5mm",
+            3.,
+            BLIND,
+            STEPPED,
+        ),
         (
             cap,
             ".Metal",

@@ -1167,6 +1167,110 @@ fn wood_needs_two_diameters_of_thread_in_the_pilot_hole() {
 }
 
 #[test]
+fn wood_pilots_allow_softwood_but_need_material_for_the_thread() {
+    let lid = bored(&slab(24.0, 0.0, 4.0), 4.5, -1.0, 5.0);
+    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M4, mm(14.0)).unwrap();
+    let mount = |diameter| {
+        let panel = bored(&slab(24.0, -20.0, 0.0), diameter, -14.0, 1.0);
+        fixed(screw, 4.0, &[&lid, &panel], Medium::Wood)
+    };
+    for diameter in [2.4, 2.5, 3.0, 3.3] {
+        assert_holds(&mount(diameter));
+    }
+    let m5 = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M5, mm(14.0)).unwrap();
+    let cover = bored(&slab(24.0, 0.0, 4.0), 5.5, -1.0, 5.0);
+    let panel = bored(&slab(24.0, -20.0, 0.0), 3.0, -14.0, 1.0);
+    assert_holds(&fixed(m5, 4.0, &[&cover, &panel], Medium::Wood));
+
+    for diameter in [2.2, 3.5, 4.2] {
+        let found = mount(diameter);
+        assert_fails(&found, &["thread"]);
+        let (_, text) = told(&found, Subject::Fastener, "/thread");
+        assert!(
+            text.contains("wood pilot hole") && !text.contains("3.3mm"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn anchor_bores_allow_a_chamfer_or_a_curved_entry_face() {
+    let lid = bored(&slab(24.0, 0.0, 4.0), 3.4, -1.0, 5.0);
+    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(12.0)).unwrap();
+    let anchor = Medium::Anchor {
+        hole: mm(6.0),
+        depth: mm(8.0),
+    };
+    let chamfer = Solid::cone(mm(2.8), mm(3.8), mm(1.0), at(0.0, 0.0, -0.4)).unwrap();
+    let flat = slab(24.0, -20.0, 0.0).cut(&chamfer).unwrap();
+    let curved = Solid::cylinder(mm(100.0), mm(24.0), at(0.0, -100.0, -12.0))
+        .unwrap()
+        .moved(Move::turn(degrees(90.0), Direction::X))
+        .unwrap();
+    for stock in [flat, curved] {
+        let wall = bored(&stock, 6.0, -14.0, 1.0);
+        assert_holds(&fixed(screw, 4.0, &[&lid, &wall], anchor));
+    }
+}
+
+#[test]
+fn a_countersunk_head_does_not_move_the_anchor_below_the_plate() {
+    let screw = Fastener::new(FastenerKind::Countersunk, MetricSize::M4, mm(16.0)).unwrap();
+    let hole = screw
+        .hole(&HoleOptions::default())
+        .unwrap()
+        .moved(at(0.0, 0.0, 2.0))
+        .unwrap();
+    let lid = slab(24.0, 0.0, 2.0).cut(&hole).unwrap();
+    // The 2.48 mm head enters the bore. Both wall and tip end 14 mm below the face.
+    let wall = bored(&slab(24.0, -14.0, 0.0), 6.0, -15.0, 1.0);
+    let anchor = Medium::Anchor {
+        hole: mm(6.0),
+        depth: mm(14.0),
+    };
+    let lid = part("lid", &lid);
+    let wall = Part::reference("wall", &wall).unwrap();
+    let mount = |screw, engagement, pass| {
+        let install =
+            FastenerInstall::new(screw, at(0.0, 0.0, 2.0), -Direction::Z, &lid, &wall, anchor)
+                .unwrap()
+                .with_rules(FastenerRules {
+                    // The thin countersink tapers to a feather edge.
+                    wall: Some(mm(0.05)),
+                    engagement,
+                    ..FastenerRules::default()
+                })
+                .unwrap();
+        let parts = vec![lid.clone(), wall.clone()];
+        let rules = vec![Requirement::from(install)];
+        let found = report(&parts, rules.clone());
+        let design = Design::new(&Printer::unmeasured(), parts, vec![], rules).unwrap();
+        let built = design
+            .to_parametric()
+            .unwrap()
+            .into_complete()
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let (_, status) = built.model().requirements().next().unwrap();
+        assert_eq!(matches!(status, Status::Measured), pass, "{status:?}");
+        if pass {
+            assert_holds(&found);
+        } else {
+            assert_fails(&found, &["thread"]);
+        }
+        found
+    };
+    assert_measured(&mount(screw, None, true), "/thread", 14.0, 0.03);
+    let short = Fastener::new(FastenerKind::Countersunk, MetricSize::M4, mm(15.0)).unwrap();
+    assert_measured(&mount(short, None, false), "/thread", 13.0, 0.03);
+    let partial = screw.with_thread(mm(12.0)).unwrap();
+    assert_measured(&mount(partial, None, false), "/thread", 12.0, 0.03);
+    // Explicit overlap excludes the 0.48 mm occupied by the cone.
+    assert_measured(&mount(screw, Some(mm(14.0)), false), "/thread", 13.52, 0.03);
+}
+
+#[test]
 fn an_anchor_needs_a_matching_plain_bore_and_enough_threaded_reach() {
     let lid = part("lid", &bored(&slab(24.0, 0.0, 4.0), 3.4, -1.0, 5.0));
     let wall = |thickness: f64| {
@@ -1200,10 +1304,13 @@ fn an_anchor_needs_a_matching_plain_bore_and_enough_threaded_reach() {
         assert_fails(&report(&parts, vec![mount.into()]), &["thread"]);
     }
     // A shallow substrate still fails when the screw has plenty of reach.
-    let shallow = wall(6.0);
-    let mount = install(&shallow, 12.0, 4.2, 8.0).unwrap();
-    let found = report(&[lid.clone(), shallow], vec![mount.into()]);
-    assert_fails(&found, &["thread"]);
+    // Only the bottom probe can detect the last 0.1 mm missing.
+    for thickness in [6.0, 7.9] {
+        let shallow = wall(thickness);
+        let mount = install(&shallow, 12.0, 4.2, 8.0).unwrap();
+        let found = report(&[lid.clone(), shallow], vec![mount.into()]);
+        assert_fails(&found, &["thread"]);
+    }
     let mount = install(&base, 11.0, 4.2, 8.0)
         .unwrap()
         .with_rules(FastenerRules {

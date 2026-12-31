@@ -167,8 +167,9 @@ fn service(plate: &Part, bolt: &Part, cover: &Part, install: FastenerInstall,
 }
 ```
 
-- Use the placed screw from `install.solid()?` for the bolt. For a thread in plastic
-  or metal, cut the plate with `screw.hole(&options)?` at the seat. Set
+- Use the placed screw from `install.solid()?` for the bolt. For a direct thread
+  in plastic, metal or wood, cut the standard thread hole with
+  `screw.hole(&options)?` at the seat. Set
   `options.grip` to the length of the clearance section, for example
   `Some(mm(8.0))` for an M3 × 16 screw with 8 mm of thread engagement.
 - `InsertStep::threaded` returns the step and a `PartFit::press_by` for the bolt
@@ -177,8 +178,8 @@ fn service(plate: &Part, bolt: &Part, cover: &Part, install: FastenerInstall,
   hole, 0.25 mm for M3. The static overlap check uses this fit for the pair.
   During insertion and removal, only the threaded length gets the allowance
   against the thread owner. The head and any plain shank keep the usual
-  0.02 mm limit, even at a ledge on that same part. For a nut, insert or
-  clearance hole, use `InsertStep::driven` without a direct thread fit.
+  0.02 mm limit, even at a ledge on that same part. For a nut, insert,
+  anchor or clearance hole, use `InsertStep::driven` without a direct thread fit.
 - Supply the step with the installation without exclusions. The order determines
   which parts are present. For the separate seat, engagement, wall and tool checks,
   use a copy that excludes the bolt itself and parts fitted later, here the cover.

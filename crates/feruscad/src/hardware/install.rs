@@ -24,7 +24,8 @@ pub enum Medium {
     Plastic,
     /// A tapped hole in metal
     Metal,
-    /// A pilot hole in wood. The default engagement is twice the nominal diameter.
+    /// A wood pilot hole from 60% of the nominal diameter up to the nominal diameter
+    /// minus one pitch. The default engagement is twice the nominal diameter.
     Wood,
     /// An anchor at the entry face of the last part. Pull-out strength depends on the
     /// anchor rating and substrate.
