@@ -679,8 +679,8 @@ Sizes, `--file`, `--variant`, `--printer` and `--seconds` work as in `check`.
 | `--hide PART` | Hides a part. Repeat it for each part. The others keep their positions and colors |
 | `--out FILE.png` | The output path. The default is `out/NAME-look.png`. An existing file is replaced |
 
-If the build or render fails, `look` tries to remove any stale PNG at the output path. It leaves symbolic links, directories
-and files without a PNG signature alone.
+If the build or render fails, `look` tries to remove any stale PNG at the output path. It leaves symbolic links, directories,
+read-only files and files without a PNG signature alone.
 
 The cut applies to the parts as displayed, so with `--explode` it uses their moved positions. A view direction that lies in the cut
 plane, such as `--view front --cut z=5`, shows the height of the remaining half but not the cut face, and `notes` says so.
