@@ -127,18 +127,21 @@ func uniqueFields(d *json.Decoder) error {
 	if tok != json.Delim('{') && tok != json.Delim('[') {
 		return nil
 	}
-	seen := map[string]bool{}
+	var seen []string
 	for d.More() {
 		if tok == json.Delim('{') {
 			key, err := d.Token()
 			if err != nil {
 				return err
 			}
-			name := strings.ToLower(key.(string))
-			if seen[name] {
-				return fmt.Errorf("duplicate native field %q", key)
+			name := key.(string)
+			// Match encoding/json's Unicode case folding for struct fields.
+			for _, prev := range seen {
+				if strings.EqualFold(prev, name) {
+					return fmt.Errorf("duplicate native field %q", name)
+				}
 			}
-			seen[name] = true
+			seen = append(seen, name)
 		}
 		if err := uniqueFields(d); err != nil {
 			return err

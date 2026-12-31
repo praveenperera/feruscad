@@ -155,8 +155,11 @@ Use the restored R3 copy for the accepted state.
   cylinders and circular edges from FerusCAD's normalized STEP. It expects a 40 mm depth,
   Ø6 through bore at (width / 2, 20), Ø4 bottom bore at (12, 20) to 4 mm, and a single
   corner round at maximum X and Y. Each checked surface must belong to one face and
-  the closed shell must list every face exactly once. The `analytic.faces` count must
-  match the oracle when requested. Coordinates are relative to the lower edges.
+  the closed shell must list every face exactly once. When the oracle reads the
+  normalized STEP converted from a saved part, its face count must match
+  `analytic.faces`. For an original vendor STEP export, the verifier skips this
+  comparison because normalization can merge split cylindrical faces.
+  Coordinates are relative to the lower edges.
   SOLIDWORKS starts at (0, 0, 0). The other packs start at (1, 1, 0).
 * Length tolerance is 0.000001 mm. The analytic volume is calculated from the same
   matched bounds, radii and heights using the plate formula. This consistency check

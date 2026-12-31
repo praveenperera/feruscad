@@ -255,7 +255,8 @@ func (r runner) measure(s state, input, output, ext string) (measurement, error)
 		if err := command(&o, false, r.python, r.oracle, path, "plate"); err != nil {
 			return m, err
 		}
-		if o.Faces != g.Faces {
+		// Normalization can merge split cylindrical faces in vendor exports.
+		if path == output && o.Faces != g.Faces {
 			return m, fmt.Errorf("OCP reports %d faces, STEP has %d", o.Faces, g.Faces)
 		}
 		if !o.Valid || o.Solids != 1 || o.Shells != 1 || o.Open == nil || *o.Open != 0 || o.Loose == nil || *o.Loose != 0 {
