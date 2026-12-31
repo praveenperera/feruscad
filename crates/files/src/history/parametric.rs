@@ -45,7 +45,7 @@ pub use super::ids::{
 };
 pub use super::origin::{IntentKind, Origin, Outcome, Transfer};
 
-pub use assembly::{Occurrence, OccurrenceFace, PlannedMate, PlannedMateRule};
+pub use assembly::*;
 pub use feature::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
     PlannedDrillHead, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
@@ -67,7 +67,8 @@ pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenO
 pub use profiles2d::{PlannedCornerJoin, PlannedProfile2d, PlannedSegment2d, ProfileBoolOp};
 pub use rebuild::pattern::{MAX_PATTERN_INSTANCES, PatternLayout, PatternOp, PlannedPattern};
 pub use rebuild::{
-    PlacedPart, RebuildError, RebuildReport, Rebuilt, RebuiltBody, RebuiltPart, SketchState,
+    PlacedPart, RebuildError, RebuildReport, Rebuilt, RebuiltBody, RebuiltPart, ResolvedAssembly,
+    ResolvedOccurrence, SketchState,
 };
 pub use shapes::{PlannedPath3D, PlannedSection, PlannedShape, PlannedShapeOp};
 pub(crate) use sketch::Sized;
@@ -83,6 +84,9 @@ pub use topo_ref::{
 /// Why something is no parametric model
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum ModelError {
+    /// Invalid assembly graph or mechanical relation.
+    #[error(transparent)]
+    Assembly(#[from] SubassemblyError),
     /// A mechanical size or printing instruction outside its domain.
     #[error("{label} of {of} has invalid value {value}")]
     InvalidSize {
@@ -208,6 +212,7 @@ pub struct ModelParts {
 pub struct ParametricModel {
     name: Key,
     own: ModelParts,
+    assembly: AssemblyPlan,
     ids: Ids,
     /// One for each requirement
     status: Vec<Status>,
@@ -522,6 +527,7 @@ impl ParametricModel {
         let status = vec![Status::Unchecked; own.requirements.len()];
         Ok(Self {
             name,
+            assembly: AssemblyPlan::default(),
             ids: Ids::default().with(&own),
             own,
             status,
@@ -681,6 +687,7 @@ impl ParametricModel {
     /// The model after a change, which has no verdict of the model before it
     fn changed(&self, own: ModelParts, change: &str) -> Result<Self, ModelError> {
         own.check()?;
+        self.assembly.check(&own)?;
         let known: BTreeMap<&Key, &Status> = self
             .requirements()
             .map(|(own, status)| (&own.name, status))
@@ -699,6 +706,7 @@ impl ParametricModel {
         Ok(Self {
             name: self.name.clone(),
             status,
+            assembly: self.assembly.clone(),
             noted: noted.cloned().collect(),
             own,
             ids,
@@ -753,16 +761,16 @@ impl ParametricModel {
         let mut own = self.own.clone();
         let parameters = own.parameters.renamed(from, to);
         own.parameters = parameters.map_err(|why| formula_error(from.as_str(), why))?;
-        for formula in own.formulas_mut() {
-            *formula = formula.renamed(from, to);
-        }
-        let known = Self {
+        let mut known = Self {
             ids: Ids {
                 params: self.ids.params.clone().renamed(from, to.clone()),
                 ..self.ids.clone()
             },
             ..self.clone()
         };
+        for formula in own.formulas_mut().chain(known.assembly.formulas_mut()) {
+            *formula = formula.renamed(from, to);
+        }
         known.changed(own, &format!("{from} renamed to {to}"))
     }
 
@@ -1017,8 +1025,11 @@ impl ParametricModel {
             let part = part_of(name).unwrap_or(name);
             placed_parts.contains(part) || displaced.contains(name) || is_reshaped(part)
         };
+        let assembly_changed = self.assembly.driven_by(&parameters);
         let requirements = own.requirements.iter().filter(|own| {
-            is_driven(own.check.formulas())
+            (assembly_changed
+                && (matches!(own.check, Check::Outside) || !own.check.placed().is_empty()))
+                || is_driven(own.check.formulas())
                 || own.check.geometry().is_some_and(|(part, faces)| {
                     if faces.is_empty() {
                         is_reshaped(part)
