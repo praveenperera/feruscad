@@ -492,7 +492,10 @@ impl<'a> Translation<'a> {
                 [x, y, level]
             }
         };
-        let mut laid = Laid::new(state.plane, frame, at, &self.recipe)?;
+        let mut laid = match on {
+            Support::Plane(_) => Laid::new(state.plane, frame, at, &self.recipe)?,
+            _ => Laid::on_cap(state.plane, frame, at, &self.recipe)?,
+        };
         if let Some(laid) = &mut laid {
             laid.flip = flip;
         }

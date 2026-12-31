@@ -429,6 +429,21 @@ impl Frame {
 
 /// An angle that sizes turn a sketch by, counterclockwise in the file, if any do
 pub type Spun = Option<Formula>;
+/// An angle after a fixed one
+pub(super) fn turned_ahead(angle: Option<Formula>, degrees: f64) -> Result<Formula> {
+    let fixed = Formula::amount(degrees.abs(), Kind::Angle)?;
+    let sign = if degrees < 0.0 {
+        Sign::Minus
+    } else {
+        Sign::Plus
+    };
+    Ok(match angle {
+        None if degrees < 0.0 => fixed.negated(),
+        None => fixed,
+        Some(own) if degrees == 0.0 => own,
+        Some(own) => own.both(sign, fixed),
+    })
+}
 
 /// The middle of a body that looks the same after any turn around its axis
 #[derive(Clone, Debug)]
@@ -597,6 +612,26 @@ impl Laid {
             self.at[0].mm(recipe)? + x * cos - y * sin,
             self.at[1].mm(recipe)? + x * sin + y * cos,
         ])
+    }
+
+    /// The source projects a world axis onto the cap independently of the pad's sketch axes.
+    pub fn on_cap(plane: Plane, frame: &Frame, at: Way, recipe: &Recipe) -> Result<Option<Self>> {
+        if Axes::of(plane, frame.turn).is_some() {
+            return Self::new(plane, frame, at, recipe);
+        }
+        let normal = frame.turn.map().vector(plane.normal().vector());
+        if trig::hypot(normal.x, normal.y) > LEANS {
+            return Ok(None);
+        }
+        let x = frame.turn.map().vector(plane.x().vector());
+        let angle = trig::atan2(x.y, x.x).to_degrees();
+        let along = frame.turn.inverse().map().vector(Direction::X.vector());
+        let flat = Plane::new(plane.origin(), Direction::new(along)?, plane.normal())?;
+        let Some(mut laid) = Self::new(flat, frame, at, recipe)? else {
+            return Ok(None);
+        };
+        laid.spin = Some(turned_ahead(laid.spin, angle)?);
+        Ok(Some(laid))
     }
 
     /// A plane with its origin in the file as formulas, which have to agree with the solved plane

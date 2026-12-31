@@ -69,7 +69,25 @@ fn an_off_center_cut_follows_a_reversing_cap() {
     ) else {
         unreachable!()
     };
-    for (plane, height) in [(on, height), (PlannedPlane::xy(), of("reach"))] {
+    let Operand::Prism {
+        on: diagonal,
+        height: length,
+        ..
+    } = rod(
+        [
+            [mm(0.), mm(0.), mm(0.)],
+            [of("reach") * 3., of("reach"), of("reach") * 2.],
+        ],
+        None,
+    )
+    else {
+        unreachable!()
+    };
+    for (plane, height) in [
+        (on, height),
+        (PlannedPlane::xy(), of("reach")),
+        (diagonal, length),
+    ] {
         let stock = FirstFeature {
             name: key("stock"),
             work: FirstWork::Pad {

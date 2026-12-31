@@ -10,12 +10,12 @@ use feruscad_kernel::{
     Affine, Axis, Direction, FaceName, FacePart, MateGeometry, Placement, Plane, V3, trig, v3,
 };
 
-use super::super::formula::{Formula as Expr, Kind, Sign};
+use super::super::formula::Formula as Expr;
 use super::super::joint::{Joint, Sides, Stands, fitted};
 use super::super::recipe::{Recipe, Stated};
 use super::grow::{Drawn, Motion};
 use super::outline::{loops, plain};
-use super::place::{Laid, is_same_turn, turn_of};
+use super::place::{Laid, is_same_turn, turn_of, turned_ahead};
 use super::{Translation, contract};
 use crate::parametric::JointKind;
 
@@ -216,22 +216,6 @@ fn level_turn(turn: Placement) -> Option<f64> {
     const STEPS: f64 = 1e9;
     let degrees = trig::atan2(x.y, x.x).to_degrees();
     Some((degrees * STEPS).round() / STEPS)
-}
-
-/// An angle after a fixed one
-fn turned_ahead(angle: Option<Expr>, degrees: f64) -> Result<Expr> {
-    let fixed = Expr::amount(degrees.abs(), Kind::Angle)?;
-    let sign = if degrees < 0.0 {
-        Sign::Minus
-    } else {
-        Sign::Plus
-    };
-    Ok(match angle {
-        None if degrees < 0.0 => fixed.negated(),
-        None => fixed,
-        Some(own) if degrees == 0.0 => own,
-        Some(own) => own.both(sign, fixed),
-    })
 }
 
 /// A frame with the axis of a turn as its z, and the angle around that. A turn around an axis of

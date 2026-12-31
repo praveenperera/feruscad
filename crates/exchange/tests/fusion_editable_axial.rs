@@ -4,7 +4,7 @@
 #[path = "shared/fusion_replay.rs"]
 mod replay;
 
-use cadmpeg_ir::design::edit::{EvalError, Value};
+use cadmpeg_ir::design::edit::EvalError;
 use feruscad_exchange::{FusionEditability::EditableHistory, FusionExportError, write_fusion};
 use feruscad_files::parametric::{
     Boolean, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit, ModelParts,
@@ -12,7 +12,7 @@ use feruscad_files::parametric::{
     PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedShape,
     PlannedSketch, Purpose, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{FaceName, Solid, v2};
+use feruscad_kernel::{FaceName, Solid, v2, v3};
 use replay::Archive as Design;
 
 /// Three coordinates along x, y and z
@@ -375,7 +375,22 @@ fn a_blind_pocket_follows_a_signed_pad() {
     check_reversing_pad(PlannedPlane::xy(), circle(mm(3.)), of("reach"));
 }
 
-fn check_reversing_pad(on: PlannedPlane, sketch: PlannedSketch, height: Formula) {
+#[test]
+fn a_blind_pocket_uses_the_face_axes_of_a_diagonal_rod() {
+    let Operand::Prism { on, sketch, height } = rod(
+        [mm(0.), mm(0.), mm(0.)],
+        &[of("reach") * 3., of("reach"), of("reach") * 2.],
+        mm(3.),
+    ) else {
+        unreachable!()
+    };
+    let stock = recessed(on, sketch, height);
+    let file = exported("diagonal", &stock);
+    assert_follows(&file, &stock, ("reach", "-8 mm", mm(-8.)));
+    assert_follows(&file, &stock, ("reach", "6 mm", mm(6.)));
+}
+
+fn recessed(on: PlannedPlane, sketch: PlannedSketch, height: Formula) -> ParametricModel {
     let pocket = PlannedFeature {
         name: key("seat"),
         work: Work::Pocket {
@@ -385,7 +400,7 @@ fn check_reversing_pad(on: PlannedPlane, sketch: PlannedSketch, height: Formula)
         },
         origin: StepOrigin::Authored,
     };
-    let stock = model(
+    model(
         FirstWork::Pad {
             on,
             sketch,
@@ -394,7 +409,11 @@ fn check_reversing_pad(on: PlannedPlane, sketch: PlannedSketch, height: Formula)
         },
         vec![pocket],
         &[("reach", mm(10.))],
-    );
+    )
+}
+
+fn check_reversing_pad(on: PlannedPlane, sketch: PlannedSketch, height: Formula) {
+    let stock = recessed(on, sketch, height);
     let reversed = stock.with_parameter(&key("reach"), mm(-10.)).unwrap();
     assert!(solid(&stock).centroid().z < 5.);
     assert!(solid(&reversed).centroid().z > -5.);
@@ -405,13 +424,11 @@ fn check_reversing_pad(on: PlannedPlane, sketch: PlannedSketch, height: Formula)
         ("cap-reversed", &reversed, 10.),
     ] {
         let file = exported(label, source);
-        let before = file.values(&[]).unwrap();
-        let after = file.values(&[("reach", edit)]).unwrap();
-        let is = |value: &Value, expected| matches!(value, Value::Number { value, .. } if value.get() == expected);
-        assert!(
-            before
-                .iter()
-                .any(|(id, value)| is(value, 1.) && is(&after[id], -1.))
-        );
+        let cut = file.solid(&[("reach", edit)]);
+        let sign = edit.signum();
+        assert!(!cut.contains(v3(0., sign * 1.5, sign * 9.)));
+        assert!(cut.contains(v3(0., sign * 1.5, sign * 7.9)));
+        assert!(cut.contains(v3(0., -sign * 1.5, sign * 9.)));
+        assert_follows(&file, source, ("reach", label, mm(edit)));
     }
 }

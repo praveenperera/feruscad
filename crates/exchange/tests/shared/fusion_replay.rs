@@ -699,7 +699,6 @@ impl Archive {
                 FeatureOperation::Datum(datum) => planes.push(plane(datum, &values)),
                 FeatureOperation::Sketch(_) => {}
                 FeatureOperation::Extrude(extrude) => {
-                    assert_eq!(extrude.output.boolean, Some(Boolean::NewBody));
                     let Some(Span::Between { start, end }) = &extrude.span else {
                         panic!("{:?}", extrude.span);
                     };
@@ -715,6 +714,13 @@ impl Archive {
                     let levels = [low, low + own(height)];
                     let shape = self.drawn(sketch, &values);
                     let block = raised(&shape.outline(region), v2(0., 0.), levels, 0.);
+                    if extrude.output.boolean != Some(Boolean::NewBody) {
+                        let (op, target) = applied(&extrude.output);
+                        assert_eq!(*op, BooleanOp::Cut);
+                        let cut = combined(&solids[target], op, &block);
+                        solids.insert(target.clone(), cut);
+                        continue;
+                    }
                     let made = self
                         .bodies_after(id)
                         .into_iter()
