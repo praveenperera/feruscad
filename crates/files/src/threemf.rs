@@ -59,7 +59,7 @@ pub struct ThreeMfPart {
     /// The number of its filament, from 1 to 32, if a slicer of the Orca and Bambu family can read
     /// one
     pub slot: Option<NonZeroU8>,
-    /// Its triangles
+    /// Its triangles, each with the RGB of its first corner when that paint resolves
     pub mesh: ColoredMesh,
 }
 
@@ -76,7 +76,10 @@ pub fn read_threemf(data: &[u8]) -> Result<ThreeMf, ImportError> {
 /// The shared definitions and transforms of a 3MF build
 #[derive(Debug)]
 pub struct ThreeMfScene {
-    /// Model meshes in build order
+    /// Model meshes in build order. Each triangle takes its first corner's RGB, or no color
+    /// if that paint is missing or unsupported. [MeshAppearance](crate::MeshAppearance) reports
+    /// differing corner RGBs separately from transparency, material labels and properties
+    /// without plain colors
     pub instances: Vec<crate::MeshInstance>,
     /// Non-model, modifier or empty occurrences
     pub skipped: usize,

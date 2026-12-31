@@ -89,13 +89,16 @@ pub(super) struct Surface {
     pub(super) triangles: Vec<Corners>,
     /// The places in color lists that triangles name
     pub(super) paints: Vec<PaintPlace>,
+    /// First and other corners that name different entries, to compare once all lists are read
+    comparisons: Vec<[PaintNumber; 2]>,
+    /// A triangle names a property without enough information to locate it
+    incomplete_paint: bool,
 }
 
 /// A triangle by the numbers of its points, which exist
 pub(super) struct Corners {
     pub(super) points: [u32; 3],
     pub(super) paint: Option<PaintNumber>,
-    varying: bool,
 }
 
 /// A place in the paints of a surface
@@ -151,7 +154,10 @@ impl Model {
     /// Only plain color and base material entries resolve to paints. Other properties
     /// can carry texture coordinates, so unequal indices alone do not imply a gradient
     pub(super) fn appearance(&self, surface: &Surface) -> MeshAppearance {
-        let mut changes = MeshAppearance::default();
+        let mut changes = MeshAppearance {
+            non_plain: surface.incomplete_paint,
+            ..MeshAppearance::default()
+        };
         // add_triangle already resolves an inherited default and records all referenced corners
         for &place in &surface.paints {
             if let Some(paint) = self.paint(place) {
@@ -162,10 +168,11 @@ impl Model {
                 changes.non_plain = true;
             }
         }
-        changes.gradients = surface.triangles.iter().any(|t| {
-            t.varying
-                && t.paint
-                    .is_some_and(|p| self.paint(surface.paints[p.row()]).is_some())
+        let paint = |number: PaintNumber| self.paint(surface.paints[number.row()]);
+        changes.gradients = surface.comparisons.iter().any(|&[first, other]| {
+            paint(first)
+                .zip(paint(other))
+                .is_some_and(|(a, b)| a.color != b.color)
         });
         changes
     }
@@ -413,33 +420,30 @@ impl OpenObject {
             }
             None => self.surface.default_paint,
         };
-        let mut varying = false;
-        if let Some(first) = paint {
-            for index in [e.count("p2")?, e.count("p3")?].into_iter().flatten() {
-                if index != first.index {
-                    varying = true;
-                    // other corners can also reference transparent or named materials
-                    self.number_of(PaintPlace { index, ..first })
-                        .ok_or_else(|| {
-                            e.fault(ImportErrorKind::TooMany {
-                                most: MOST_TRIANGLES,
-                            })
-                        })?;
-                }
-            }
-        }
-        let paint = match paint {
-            Some(place) => Some(self.number_of(place).ok_or_else(|| {
+        let paint = if let Some(first) = paint {
+            let too_many = || {
                 let most = MOST_TRIANGLES;
                 e.fault(ImportErrorKind::TooMany { most })
-            })?),
-            None => None,
+            };
+            let mut others = [None; 2];
+            for (other, key) in others.iter_mut().zip(["p2", "p3"]) {
+                if let Some(index) = e.count(key)?
+                    && index != first.index
+                {
+                    let place = PaintPlace { index, ..first };
+                    *other = Some(self.number_of(place).ok_or_else(too_many)?);
+                }
+            }
+            let number = self.number_of(first).ok_or_else(too_many)?;
+            for other in others.into_iter().flatten() {
+                self.surface.comparisons.push([number, other]);
+            }
+            Some(number)
+        } else {
+            self.surface.incomplete_paint |= e.has_any(&["pid", "p1", "p2", "p3"]);
+            None
         };
-        self.surface.triangles.push(Corners {
-            points,
-            paint,
-            varying,
-        });
+        self.surface.triangles.push(Corners { points, paint });
         Ok(())
     }
 
