@@ -410,41 +410,54 @@ impl OpenObject {
             u32::try_from(number).map_err(|_| e.fault(ImportErrorKind::Missing))
         };
         let points = [corner("v1")?, corner("v2")?, corner("v3")?];
-        // without a `p1` the color of the object counts, also when the triangle names a list
-        let paint = match e.count("p1")? {
-            Some(index) => {
-                let list = e
-                    .count("pid")?
-                    .or(self.surface.default_paint.map(|p| p.list));
-                list.map(|list| PaintPlace { list, index })
-            }
-            None => self.surface.default_paint,
-        };
-        let paint = if let Some(first) = paint {
-            let too_many = || {
-                let most = MOST_TRIANGLES;
-                e.fault(ImportErrorKind::TooMany { most })
-            };
-            let mut others = [None; 2];
-            for (other, key) in others.iter_mut().zip(["p2", "p3"]) {
-                if let Some(index) = e.count(key)?
-                    && index != first.index
-                {
-                    let place = PaintPlace { index, ..first };
-                    *other = Some(self.number_of(place).ok_or_else(too_many)?);
-                }
-            }
-            let number = self.number_of(first).ok_or_else(too_many)?;
-            for other in others.into_iter().flatten() {
-                self.surface.comparisons.push([number, other]);
-            }
-            Some(number)
-        } else {
-            self.surface.incomplete_paint |= e.has_any(&["pid", "p1", "p2", "p3"]);
-            None
-        };
+        let paint = self.triangle_paint(e)?;
         self.surface.triangles.push(Corners { points, paint });
         Ok(())
+    }
+
+    fn triangle_paint(&mut self, e: &Element<'_>) -> Result<Option<PaintNumber>, ImportError> {
+        let default = self.surface.default_paint;
+        let pid = e.count("pid")?;
+        let p1 = e.count("p1")?;
+        let indices = [e.count("p2")?, e.count("p3")?];
+        let Some(list) = pid.or(default.map(|p| p.list)) else {
+            // No properties at all is a valid unpainted triangle.
+            self.surface.incomplete_paint |= p1.is_some() || indices != [None; 2];
+            return Ok(None);
+        };
+
+        let too_many = || {
+            let most = MOST_TRIANGLES;
+            e.fault(ImportErrorKind::TooMany { most })
+        };
+        // Explicit corners belong to the triangle's list even when only the object
+        // supplies a display color. Keep their opacity and material labels.
+        let mut others = [None; 2];
+        for (other, index) in others.iter_mut().zip(indices) {
+            if let Some(index) = index {
+                let place = PaintPlace { list, index };
+                *other = Some(self.number_of(place).ok_or_else(too_many)?);
+            }
+        }
+        let first = match (p1, default) {
+            (Some(index), _) => PaintPlace { list, index },
+            (None, Some(paint)) if paint.list == list => paint,
+            (None, fallback) => {
+                // The object index cannot be transferred to a different list or
+                // compared with its entries to infer a gradient.
+                self.surface.incomplete_paint = true;
+                return fallback
+                    .map(|p| self.number_of(p).ok_or_else(too_many))
+                    .transpose();
+            }
+        };
+        let number = self.number_of(first).ok_or_else(too_many)?;
+        for other in others.into_iter().flatten() {
+            if other != number {
+                self.surface.comparisons.push([number, other]);
+            }
+        }
+        Ok(Some(number))
     }
 
     fn number_of(&mut self, place: PaintPlace) -> Option<PaintNumber> {

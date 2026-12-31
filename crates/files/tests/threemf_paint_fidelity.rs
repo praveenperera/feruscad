@@ -51,7 +51,7 @@ fn different_entries_with_the_same_rgb_are_flat() {
     for (object, corners) in [
         ("", r#"pid="2" p1="0" p2="1" p3="1""#),
         (r#"pid="2" pindex="1""#, r#"p2="0""#),
-        (r#"pid="2" pindex="1""#, r#"pid="7" p3="0""#),
+        (r#"pid="2" pindex="1""#, r#"pid="2" p3="0""#),
     ] {
         let a = triangle(COLORS, object, corners, Some("#AABBCC"));
         assert!(!a.gradients && !a.transparent && !a.named_material && !a.non_plain);
@@ -65,8 +65,37 @@ fn either_other_corner_can_differ_from_the_first() {
         let a = triangle(COLORS, object, corners, Some("#AABBCC"));
         assert!(a.gradients && !a.transparent && !a.named_material && !a.non_plain);
     }
+    let a = triangle(COLORS, object, r#"pid="2" p3="0""#, Some("#AABBCD"));
+    assert!(a.gradients && !a.non_plain);
     let a = triangle(COLORS, object, r#"pid="7" p3="0""#, Some("#AABBCD"));
-    assert!(a.gradients);
+    assert!(!a.gradients && a.non_plain);
+}
+
+#[test]
+fn a_conflicting_list_keeps_only_the_object_color_for_display() {
+    let bases = r##"<basematerials id="3">
+        <base name="#112233" displaycolor="#112233"/>
+        <base name="Clay" displaycolor="#44556680"/>
+    </basematerials>"##;
+    let resources = format!("{COLORS}{bases}");
+    let object = r#"pid="2" pindex="1""#;
+    for corners in [
+        r#"pid="7""#,
+        r#"pid="7" p3="0""#,
+        r#"pid="7" p2="3""#,
+        r#"pid="3""#,
+        r#"pid="3" p2="0""#,
+    ] {
+        let a = triangle(&resources, object, corners, Some("#AABBCC"));
+        assert!(a.non_plain && !a.gradients && !a.transparent && !a.named_material);
+    }
+
+    // Even the same index as the object refers to the other list here.
+    let a = triangle(&resources, object, r#"pid="3" p3="1""#, Some("#AABBCC"));
+    assert!(a.non_plain && !a.gradients && a.transparent && a.named_material);
+
+    let a = triangle(&resources, object, r#"pid="3" p1="0""#, Some("#112233"));
+    assert!(!a.non_plain && !a.gradients && !a.transparent && !a.named_material);
 }
 
 #[test]
@@ -111,6 +140,8 @@ fn texture_coordinates_are_not_colors() {
 fn a_list_alone_does_not_select_its_first_entry() {
     let a = triangle(COLORS, "", r#"pid="2""#, None);
     assert!(a.non_plain && !a.gradients);
+    let a = triangle(COLORS, "", r#"pid="2" p2="3""#, None);
+    assert!(a.non_plain && !a.gradients && a.transparent);
     let a = triangle(COLORS, "", "", None);
     assert!(!a.non_plain && !a.gradients);
 }
