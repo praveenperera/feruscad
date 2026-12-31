@@ -115,6 +115,7 @@ fn a_cut_goes_through_the_place_that_it_names() {
             "(-30mm, -20mm, 0mm) to (30mm, 20mm, 27mm)",
         ],
     );
+    assert!(!folder.0.join("out/box-look.png").exists());
     for wrong in ["12", "z", "w=3", "z=", "z=12cm", "z=NaN", "z=1e99"] {
         let (exit, text) = folder.told(&["look", "box.fcad", "--json", "--cut", wrong]);
         assert_eq!(
@@ -159,6 +160,28 @@ fn parts_move_apart_and_go_away() {
     let (exit, _) = folder.told(&["look", "box.fcad", "--explode", "2", "--json"]);
     assert_eq!(exit, 2);
     assert!(!folder.0.join("out/box-look.png.tmp").exists());
+}
+
+#[test]
+fn references_can_be_shown_or_hidden_like_printed_parts() {
+    let model = r#"fn build() -> Result<Design> {
+    let solid = box(width: 10mm, depth: 10mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let wall = reference("wall", solid, place: (20mm, 0mm, 0mm))?
+    design(parts: [part("base", solid)?, wall])
+}
+"#;
+    let folder = Folder::new("look-reference", &[("box.fcad", model)]);
+    let (both, _) = drawn(&folder, &["--explode", "0.5"]);
+    assert_eq!(both["parts"][1]["name"], "wall");
+    assert_eq!(both["parts"][1]["role"], "reference");
+    let (only, _) = drawn(&folder, &["--explode", "0.5", "--hide", "base"]);
+    assert_eq!(only["parts"], json!([both["parts"][1]]));
+    let (base, _) = drawn(&folder, &["--hide", "wall"]);
+    assert_eq!(base["hidden"], json!(["wall"]));
+    assert_eq!(base["parts"].as_array().unwrap().len(), 1);
+    let (exit, text) = folder.told(&["look", "box.fcad", "--hide", "missing"]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &["the parts are base, wall"]);
 }
 
 #[test]
@@ -231,6 +254,56 @@ fn a_model_that_a_check_refuses_shows_and_one_with_errors_says_what_check_says()
     let (told, _) = drawn(&folder, &["--file", "sizes.json", "--variant", "large"]);
     assert_eq!(told["picture"], "out/box-large-look.png");
     assert_eq!(told["parts"][0]["high_mm"][0], 45);
+
+    fs::remove_file(folder.0.join("sizes.json")).unwrap();
+    let args = [
+        "look", "box.fcad", "--file", "sizes.json", "--variant", "large",
+    ];
+    let (exit, _) = folder.told(&args);
+    assert_ne!(exit, 0);
+    assert!(!folder.0.join("out/box-large-look.png").exists());
+}
+
+#[test]
+fn a_failed_build_removes_the_previous_picture_at_the_named_path() {
+    let folder = Folder::new("look-stale", &[("box.fcad", BOX)]);
+    drawn(&folder, &["--out", "view.png"]);
+    let broken = "fn build() -> Result<Design> { nothing }\n";
+    fs::write(folder.0.join("box.fcad"), broken).unwrap();
+    let (exit, text) = folder.told(&["look", "box.fcad", "--out", "view.png"]);
+    assert_eq!(exit, 1, "{text}");
+    assert!(!folder.0.join("view.png").exists());
+}
+
+#[test]
+fn a_refusal_preserves_non_png_files_and_directories() {
+    let folder = Folder::new("look-preserve", &[("box.fcad", BOX)]);
+    let path = folder.0.join("view.png");
+    let args = ["look", "box.fcad", "--hide", "missing", "--out", "view.png"];
+    let fail = || folder.told(&args);
+    for bytes in [b"plain text".as_slice(), b"\x89PNG", b"\x89PNG\r\n\x1a!"] {
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(fail().0, 2);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(fail().0, 2);
+    assert!(path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refusal_leaves_a_symlink_to_a_picture_alone() {
+    let folder = Folder::new("look-symlink", &[("box.fcad", BOX)]);
+    let target = folder.0.join("original.png");
+    let link = folder.0.join("view.png");
+    fs::write(&target, b"\x89PNG\r\n\x1a\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (exit, _) = folder.told(&["look", "missing.fcad", "--out", "view.png"]);
+    assert_ne!(exit, 0);
+    assert!(link.is_symlink());
+    assert!(target.is_file());
 }
 
 #[test]
