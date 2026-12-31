@@ -20,6 +20,7 @@ mod outline;
 pub mod parasolid;
 mod part_name;
 mod picture;
+mod relationships;
 mod skipped;
 mod step;
 mod stl;
@@ -68,6 +69,7 @@ pub use parasolid::{
 };
 pub use part_name::{NameError, PartName};
 pub use picture::{MOST_PIXELS, PictureChannel, PictureError, PictureHeights, read_height_picture};
+pub use relationships::{RelationshipLoss, RelationshipSource};
 pub use step::{
     BadStepId, BodyNumber, CurvedFaces, FacetReason, Incomplete, KeptPart, LostBody, MOST_EDGE_GAP,
     NoSuchBody, PatchExport, ReadBody, ReferenceKind, RoundFaces, StepBody, StepChild, StepCopy,

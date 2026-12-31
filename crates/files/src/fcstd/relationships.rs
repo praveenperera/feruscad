@@ -1,6 +1,8 @@
 //! What holds the parts of a FreeCAD document at their places
 
-use std::fmt;
+pub use crate::{
+    RelationshipLoss as FcstdUnsupportedRelationship, RelationshipSource as FcstdRelationshipSource,
+};
 
 use super::joint::FcstdJointType;
 use crate::PartName;
@@ -8,12 +10,14 @@ use crate::parametric::Key;
 
 /// The relationships that FreeCAD solves or computes again, apart from places that are only numbers
 ///
-/// The three lists never share an entry: a mate or a place that FreeCAD cannot follow is not among
+/// A mate or placement expression that FreeCAD cannot follow is not among
 /// the functioning ones, even where the parts are at the right places in the file
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FcstdAssemblyReport {
     /// What FreeCAD follows again after a change of a size
     pub functioning_relationships: Vec<FcstdRelationship>,
+    /// Occurrences moved by the solver through the surviving joints
+    pub joint_driven_placements: Vec<Key>,
     /// Parts at a place that nothing in the document computes
     pub fixed_placements: Vec<PartName>,
     /// What the model asks for and the document does not have
@@ -51,39 +55,6 @@ pub enum FcstdRelationshipKind {
         /// The occurrence at that place
         occurrence: Key,
     },
-}
-
-/// A relationship that the document lacks
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FcstdUnsupportedRelationship {
-    /// What the model asks for
-    pub of: FcstdRelationshipSource,
-    /// Why FreeCAD cannot keep it
-    pub why: String,
-}
-
-/// What a relationship of a model comes from
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FcstdRelationshipSource {
-    /// A mate
-    Mate(Key),
-    /// The formulas for the place of an occurrence
-    Placement(Key),
-}
-
-impl fmt::Display for FcstdRelationshipSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mate(name) => write!(f, "mate {name}"),
-            Self::Placement(name) => write!(f, "place of {name}"),
-        }
-    }
-}
-
-impl fmt::Display for FcstdUnsupportedRelationship {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.of, self.why)
-    }
 }
 
 impl FcstdAssemblyReport {

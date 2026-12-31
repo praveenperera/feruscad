@@ -757,6 +757,48 @@ fn the_writer_for_checked_parts_relates_them_too() {
     let mut parts = parts();
     parts.occurrences.retain(|own| own.name != key("block"));
     parts.parts.retain(|own| own.name != key("block"));
+    let (file, transfers) = checked_assembly(parts, HistoryMode::Strict).unwrap();
+    assert_eq!(joints(&file.assembly).len(), 6);
+    assert_eq!(file.assembly.fixed_placements, []);
+    assert_eq!(file.assembly.functioning_relationships.len(), 8);
+    let is_mate = |own: &&Transfer| own.what == IntentKind::Mates;
+    assert_eq!(transfers.iter().filter(is_mate).count(), 6);
+    assert!(
+        transfers
+            .iter()
+            .filter(is_mate)
+            .all(|own| own.outcome == Outcome::Translated)
+    );
+    assert_eq!(
+        stored(&file.bytes)["whole"].kind,
+        "Assembly::AssemblyObject"
+    );
+}
+
+#[test]
+fn a_checked_assembly_keeps_other_joints_when_one_is_unsupported() {
+    let mut parts = parts();
+    parts.mates[5].rule = PlannedMateRule::Angle(Formula::degrees(180.));
+    assert!(checked_assembly(parts.clone(), HistoryMode::Strict).is_err());
+    let (file, transfers) = checked_assembly(parts, HistoryMode::AllowFixed).unwrap();
+    assert_eq!(joints(&file.assembly).len(), 5);
+    assert_eq!(labels(&file.assembly), ["flap", "block"]);
+    assert_eq!(file.assembly.unsupported_relationships.len(), 1);
+    assert!(!file.assembly.joint_driven_placements.contains(&key("flap")));
+    assert!(file.assembly.joint_driven_placements.contains(&key("lid")));
+    assert_eq!(
+        transfers
+            .iter()
+            .filter(|t| t.what == IntentKind::Mates && t.outcome == Outcome::Fixed)
+            .count(),
+        1
+    );
+}
+
+fn checked_assembly(
+    parts: ModelParts,
+    mode: HistoryMode,
+) -> Result<(feruscad_files::FcstdFile, Vec<Transfer>), OutputError> {
     let model = model(parts);
     let built = model.rebuild().unwrap();
     let document = FcstdModel {
@@ -780,22 +822,10 @@ fn the_writer_for_checked_parts_relates_them_too() {
     let keys = (document.parts.iter())
         .map(|own| (own.name.clone(), key(&own.name.to_string())))
         .collect();
-    let (file, transfers) = built.write_editable_freecad(&document, &keys).unwrap();
-    assert_eq!(joints(&file.assembly).len(), 6);
-    assert_eq!(file.assembly.fixed_placements, []);
-    assert_eq!(file.assembly.functioning_relationships.len(), 8);
-    let is_mate = |own: &&Transfer| own.what == IntentKind::Mates;
-    assert_eq!(transfers.iter().filter(is_mate).count(), 6);
-    assert!(
-        transfers
-            .iter()
-            .filter(is_mate)
-            .all(|own| own.outcome == Outcome::Translated)
-    );
-    assert_eq!(
-        stored(&file.bytes)["whole"].kind,
-        "Assembly::AssemblyObject"
-    );
+    match mode {
+        HistoryMode::Strict => built.write_editable_freecad(&document, &keys),
+        HistoryMode::AllowFixed => built.write_editable_freecad_assembly(&document, &keys, mode),
+    }
 }
 
 const NATIVE: &str = r#"

@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Assembly record layouts adapted from cadmpeg/cadmpeg @ 71c68fb86c24df517affbbd4332b94ee3fc9c56c
+// Modified for FerusCAD to emit FreeCAD joint and ground properties in the document XML.
+// Upstream codec: cadmpeg-codec-freecad by the cadmpeg contributors.
+
 //! The two XML files of a FreeCAD document: what the objects are, and how they look
 
 use std::collections::HashMap;

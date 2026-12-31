@@ -43,7 +43,7 @@ pub enum Command {
     Test(TestArgs),
     /// The same, and write files for a slicer if all of it holds
     #[command(group(clap::ArgGroup::new("flat").args(["dxf", "svg"]).multiple(true)))]
-    #[command(group(clap::ArgGroup::new("cad_files").args(["fcstd", "ipt", "sldprt", "f3d"]).multiple(true)))]
+    #[command(group(clap::ArgGroup::new("cad_files").args(["fcstd", "ipt", "sldprt", "iam", "sldasm", "f3d"]).multiple(true)))]
     Export(Box<ExportArgs>),
     /// Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
     Ready(ReadyArgs),
@@ -599,7 +599,7 @@ pub struct ExportArgs {
     pub certificate: Option<PathBuf>,
     /// Write only `viewer.html` and `report.json`, for a quick look while a design still changes. There are no files for a slicer and
     /// no pictures, and places in the files of an earlier export do not count
-    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "ipt", "sldprt", "f3d", "cad_part", "cad_history", "history", "glb", "dxf", "svg", "certificate"])]
+    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "ipt", "sldprt", "iam", "sldasm", "f3d", "cad_part", "cad_history", "history", "glb", "dxf", "svg", "certificate"])]
     pub viewer_only: bool,
 }
 
@@ -611,6 +611,12 @@ pub struct CadArgs {
     /// Write a SOLIDWORKS part (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::Sldprt.output(s))]
     pub sldprt: Option<CadOutput>,
+    /// Write an Inventor assembly and its adjacent .ipt files
+    #[arg(long, value_name = "FILE", conflicts_with = "cad_part", value_parser = |s: &str| CadFormat::Ipt.with_extension(s, "iam"))]
+    pub iam: Option<CadOutput>,
+    /// Write a SOLIDWORKS assembly and its adjacent .SLDPRT files
+    #[arg(long, value_name = "FILE", conflicts_with = "cad_part", value_parser = |s: &str| CadFormat::Sldprt.with_extension(s, "sldasm"))]
+    pub sldasm: Option<CadOutput>,
     /// Write an Autodesk Fusion archive (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::F3d.output(s))]
     pub f3d: Option<CadOutput>,

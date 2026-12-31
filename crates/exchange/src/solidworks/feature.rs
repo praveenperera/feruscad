@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Assembly record layouts adapted from cadmpeg/cadmpeg @ 71c68fb86c24df517affbbd4332b94ee3fc9c56c
+// Modified for FerusCAD to resolve SOLIDWORKS mate face names against generated part features.
+// Upstream codec: cadmpeg-codec-sldprt by the cadmpeg contributors.
+
 //! Writes the boss, cuts, patterns, fillets and chamfers, and the names of the faces and edges that they use
 
 use eyre::{Result, ensure};

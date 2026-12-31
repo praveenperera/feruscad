@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Assembly record layouts adapted from cadmpeg/cadmpeg @ 71c68fb86c24df517affbbd4332b94ee3fc9c56c
+// Modified for FerusCAD to encode angular mate parameters in the SOLIDWORKS archive.
+// Upstream codec: cadmpeg-codec-sldprt by the cadmpeg contributors.
+
 //! Writes an MFC `CArchive`, the object stream that holds the feature tree
 //!
 //! A class is written by name once and by number after that. Objects refer to earlier objects by number, and classes and

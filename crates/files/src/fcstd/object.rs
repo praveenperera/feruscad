@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Assembly record layouts adapted from cadmpeg/cadmpeg @ 71c68fb86c24df517affbbd4332b94ee3fc9c56c
+// Modified for FerusCAD to represent FreeCAD assembly and joint objects in the local object graph.
+// Upstream codec: cadmpeg-codec-freecad by the cadmpeg contributors.
+
 //! The objects of a FreeCAD document, each with what it is made from
 
 use feruscad_kernel::{Affine, Color, Placement, V3, v3};

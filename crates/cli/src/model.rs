@@ -529,12 +529,11 @@ impl ReadyFiles {
         };
         let mut cad = Vec::new();
         if let Some(wanted) = &wanted.cad {
-            let part = wanted.prepare(verified)?;
-            for output in wanted.outputs() {
+            for (path, contents) in wanted.files(verified)? {
                 cad.push(Sidecar {
-                    path: output.path.clone(),
-                    target: reserve(output.format.application(), &output.path)?,
-                    contents: part.write(output.format)?,
+                    target: reserve(contents.application, &path)?,
+                    path,
+                    contents,
                 });
             }
         }
@@ -653,7 +652,7 @@ impl ReadyFiles {
         }
         for file in &cad {
             beside(
-                file.contents.format.application(),
+                file.contents.application,
                 &file.path,
                 &file.target,
                 &file.contents.bytes,
@@ -1456,7 +1455,7 @@ pub fn export_of(
     let request = CadRequest::of(&args.cad, &session.source);
     let cad = CadExportWanted::of(&args.cad, request);
     if let Some(cad) = &cad {
-        session.only_one(&format!("--{}", cad.first.format.extension()), json)?;
+        session.only_one(&format!("--{}", cad.first.extension), json)?;
     }
     if args.history.is_some() {
         session.only_one("--history", json)?;

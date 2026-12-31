@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Assembly record layouts adapted from cadmpeg/cadmpeg @ 71c68fb86c24df517affbbd4332b94ee3fc9c56c
+// Modified for FerusCAD to map Inventor assembly record identifiers into the local class table.
+// Upstream codec: cadmpeg-codec-inventor by the cadmpeg contributors.
+
 //! Classes of the records that FerusCAD writes, in stored byte order
 
 use super::bytes::Id;

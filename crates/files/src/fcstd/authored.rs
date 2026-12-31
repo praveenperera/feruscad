@@ -934,6 +934,7 @@ pub(crate) fn editable(
     assembly: &FcstdModel,
     keys: &HashMap<PartName, Key>,
     scope: ConstructionScope,
+    mode: HistoryMode,
 ) -> Result<FcstdFile, OutputError> {
     let model = built.model();
     let mut planner = Planner::default();
@@ -1038,7 +1039,7 @@ pub(crate) fn editable(
             let rows = rows.collect::<Result<Vec<_>, _>>()?;
             let relating = Relating {
                 built,
-                mode: HistoryMode::Strict,
+                mode,
                 sources,
             };
             let parts: Vec<(usize, &Grouped)> = rows.into_iter().zip(&assembled.parts).collect();

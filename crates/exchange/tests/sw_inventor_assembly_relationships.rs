@@ -582,6 +582,11 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
         let unsupported = out.account.unsupported().iter();
         let unsupported: Vec<_> = unsupported.map(|own| own.mate.as_str()).collect();
         assert_eq!(unsupported, lost);
+        let report = feruscad_exchange::AssemblyReport::from(&out.account);
+        assert_eq!(report.functioning_joints.len(), 2);
+        assert_eq!(report.driven_placements, [key("lever")]);
+        assert_eq!(report.fixed_placements, ["ground", "cover", "spare"]);
+        assert_eq!(report.unsupported_relationships.len(), lost.len());
         for name in lost {
             assert_eq!(out.outcome(name, "mate").0, Outcome::Unsupported);
         }
@@ -599,6 +604,38 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
         assert!(fixed.iter().any(|own| own.0 == "cover" && own.1 == gone));
         assert_eq!(out.outcome("cover", "placement").0, Outcome::Invalidated);
         same_geometry(&out, &rebuilt);
+    }
+}
+
+#[test]
+fn a_lost_placement_expression_does_not_drop_the_mates_on_the_same_part() {
+    let mut own = two_parts();
+    own.parts[0].place = Some(feruscad_files::parametric::PlannedTransform::Translate([
+        of("gap"),
+        mm(0.),
+        mm(0.),
+    ]));
+    let rebuilt = rebuilt(own);
+    for cad in BOTH {
+        assert_eq!(
+            cad.export(&rebuilt, HistoryMode::Strict).err(),
+            Some(vec![("ground".to_owned(), UnsupportedReason::Placement)])
+        );
+        let out = cad.export(&rebuilt, HistoryMode::AllowFixed).unwrap();
+        let report = feruscad_exchange::AssemblyReport::from(&out.account);
+        assert_eq!(report.functioning_joints.len(), 3);
+        assert_eq!(report.driven_placements, [key("lever")]);
+        assert_eq!(report.fixed_placements, ["ground"]);
+        assert_eq!(report.unsupported_relationships.len(), 1);
+        assert_eq!(
+            report.unsupported_relationships[0].of,
+            feruscad_exchange::RelationshipSource::Placement(key("ground"))
+        );
+        assert_eq!(
+            out.outcome("ground", "placement_formula").0,
+            Outcome::Unsupported
+        );
+        assert_eq!(out.account.check(&cad.reopened(&out)), Ok(()));
     }
 }
 

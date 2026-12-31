@@ -1750,6 +1750,195 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn all_three_assembly_exports_report_native_records_and_check_sibling_files() {
+    let source = r#"//! Two spaced panels
+/// Separation
+input space: Length = 2mm in 1mm..=5mm
+fn build() -> Result<Design> {
+    let a = rectangle(width: 24mm, height: 16mm, at: (12mm, 8mm))?.extrude(6mm)?.named("stock")?
+    let b = rectangle(width: 18mm, height: 12mm, at: (9mm, 6mm))?.extrude(4mm)?.named("cover")?
+    let base = part("base", a)?
+    let lid = part("lid", b)?
+    let top = a.named_face("stock".end())?.seat(of: base)?
+    let bottom = b.named_face("cover".start())?.seat(of: lid)?
+    let rests = top.distance(bottom, gap: space)?
+    let pair = assembly("pair", parts: [base,lid])?.mated([rests], held: [base])?
+    design(parts: pair.parts()?)
+}"#;
+    let folder = Folder::new("cad-assembly-reports", &[("model.fcad", source)]);
+    let flags = [
+        "--fcstd",
+        "pair.FCStd",
+        "--iam",
+        "pair.iam",
+        "--sldasm",
+        "pair.SLDASM",
+        "--cad-history",
+        "strict",
+    ];
+    let report = export(&folder, &flags);
+    let output = &report["export"];
+    let freecad = &output["fcstd_history"]["assembly"];
+    let joints = freecad["functioning_joints"].as_array().unwrap();
+    assert_eq!(joints.len(), 2);
+    assert_eq!(joints[0]["kind"], "GroundedJoint");
+    assert_eq!(joints[1]["kind"], "Distance");
+    assert_eq!(joints[1]["is_driven"], true);
+    assert_eq!(freecad["fixed_placements"], serde_json::json!([]));
+    assert_eq!(freecad["driven_placements"], serde_json::json!(["lid"]));
+    let cad = output["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 6);
+    for (format, path, suffix) in [
+        ("iam", "pair.iam", "ipt"),
+        ("sldasm", "pair.SLDASM", "SLDPRT"),
+    ] {
+        let entry = cad.iter().find(|file| file["format"] == format).unwrap();
+        assert_eq!(entry["native_verified"], false);
+        let account = &entry["assembly"];
+        let joints = account["functioning_joints"].as_array().unwrap();
+        assert_eq!(joints.len(), 1);
+        assert_eq!(joints[0]["name"], "mate_1");
+        assert_eq!(joints[0]["kind"], "Distance");
+        assert_eq!(joints[0]["is_driven"], true);
+        assert_eq!(account["driven_placements"], freecad["driven_placements"]);
+        assert_eq!(account["fixed_placements"], serde_json::json!(["base"]));
+        assert_eq!(account["unsupported_relationships"], serde_json::json!([]));
+        let bytes = fs::read(folder.0.join(path)).unwrap();
+        let parts = ["base", "lid"].map(|part| {
+            let name = format!("{part}.{suffix}");
+            let bytes = fs::read(folder.0.join(&name)).unwrap();
+            (name, bytes)
+        });
+        let files = parts
+            .each_ref()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()));
+        let read = if format == "iam" {
+            feruscad_exchange::read_inventor_assembly(&bytes, &files)
+        } else {
+            feruscad_exchange::read_solidworks_assembly(&bytes, &files)
+        }
+        .unwrap();
+        assert_eq!(read.mates.len(), 1);
+        assert_eq!(read.components.len(), 2);
+    }
+    let args = [&["export", "model.fcad"][..], &flags].concat();
+    let (exit, text) = folder.told(&args);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["native GroundedJoint base", "fixed placement base"],
+    );
+    assert_eq!(text.matches("driven placement lid").count(), 3, "{text}");
+    assert_eq!(text.matches("native Distance mate_1").count(), 3, "{text}");
+}
+
+#[test]
+fn freecad_reports_an_unsupported_angle_without_losing_editable_bodies() {
+    let source = r#"//! Parallel panels
+fn build() -> Result<Design> {
+    let a = rectangle(width: 26mm, height: 14mm)?.extrude(4mm)?.named("stock")?
+    let b = rectangle(width: 16mm, height: 12mm)?.extrude(3mm)?.named("cover")?
+    let base = part("base", a)?
+    let lid = part("lid", b, place: (0mm, 0mm, 9mm))?
+    let top = a.named_face("stock".end())?.seat(of: base)?
+    let bottom = b.named_face("cover".start())?.seat(of: lid)?
+    let parallel = top.angle(bottom, angle: 180deg)?
+    let pair = assembly("pair", parts: [base,lid])?.mated([parallel], held: [base])?
+    design(parts: pair.parts()?)
+}"#;
+    let folder = Folder::new(
+        "cad-assembly-angle",
+        &[("model.fcad", source), ("pair.FCStd", "keep")],
+    );
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--fcstd",
+        "pair.FCStd",
+        "--cad-history",
+        "strict",
+    ]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["cad_history_refused", "180 degrees"]);
+    assert_eq!(fs::read(folder.0.join("pair.FCStd")).unwrap(), b"keep");
+    let out = export(
+        &folder,
+        &["--fcstd", "pair.FCStd", "--cad-history", "allow-fixed"],
+    );
+    let history = &out["export"]["fcstd_history"];
+    assert_eq!(history["editability"], "editable_history");
+    let report = &history["assembly"];
+    let joints = report["functioning_joints"].as_array().unwrap();
+    assert_eq!(joints.len(), 1);
+    assert_eq!(joints[0]["kind"], "GroundedJoint");
+    assert_eq!(report["driven_placements"], serde_json::json!([]));
+    assert_eq!(report["fixed_placements"], serde_json::json!(["lid"]));
+    let lost = report["unsupported_relationships"].as_array().unwrap();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0]["kind"], "mate");
+    assert_eq!(lost[0]["name"], "mate_1");
+    let (exit, text) = folder.told(&["export", "model.fcad", "--fcstd", "pair.FCStd"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["dropped mate mate_1", "180 degrees", "fixed placement lid"],
+    );
+}
+
+#[test]
+fn a_placement_formula_is_live_in_freecad_and_an_explicit_loss_in_commercial_assemblies() {
+    let source = r#"//! Sliding block
+/// Offset
+input shift: Length = 7mm in 1mm..=12mm
+fn build() -> Result<Design> {
+    let s = rectangle(width: 16mm, height: 10mm, at: (8mm, 5mm))?.extrude(4mm)?
+    design(parts: [part("slider", s, place: (shift, 0mm, 0mm))?])
+}"#;
+    let folder = Folder::new("cad-assembly-places", &[("model.fcad", source)]);
+    let freecad = export(
+        &folder,
+        &["--fcstd", "live.FCStd", "--cad-history", "strict"],
+    );
+    let report = &freecad["export"]["fcstd_history"]["assembly"];
+    assert_eq!(report["driven_placements"], serde_json::json!(["slider"]));
+    assert_eq!(report["functioning_joints"], serde_json::json!([]));
+    assert_eq!(report["fixed_placements"], serde_json::json!([]));
+    for (flag, path, part) in [
+        ("--iam", "fixed.iam", "slider.ipt"),
+        ("--sldasm", "fixed.sldasm", "slider.SLDPRT"),
+    ] {
+        fs::write(folder.0.join(path), "keep").unwrap();
+        let (exit, text) = folder.told(&[
+            "export",
+            "model.fcad",
+            flag,
+            path,
+            "--cad-history",
+            "strict",
+        ]);
+        assert_eq!(exit, 1, "{text}");
+        assert_has(&text, &["cad_history_refused", "placement formula"]);
+        assert_eq!(fs::read(folder.0.join(path)).unwrap(), b"keep");
+        assert!(!folder.0.join(part).exists());
+        let report = export(&folder, &[flag, path, "--cad-history", "allow-fixed"]);
+        let assembly = &report["export"]["cad"][0]["assembly"];
+        assert_eq!(assembly["functioning_joints"], serde_json::json!([]));
+        assert_eq!(assembly["driven_placements"], serde_json::json!([]));
+        assert_eq!(assembly["fixed_placements"], serde_json::json!(["slider"]));
+        let lost = assembly["unsupported_relationships"].as_array().unwrap();
+        assert_eq!(lost.len(), 1);
+        assert_eq!(lost[0]["kind"], "placement");
+        assert_eq!(lost[0]["name"], "slider");
+        assert!(
+            lost[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("placement formula")
+        );
+    }
+}
+
+#[test]
 fn freecad_keeps_an_assembly_mate_as_a_joint_and_a_local_definition_without_it() {
     let model = r#"//! Mated plates
 fn build() -> Result<Design> {

@@ -40,6 +40,11 @@ impl WrittenFcstd {
         self.0.bytes
     }
 
+    /// Native joints, placement expressions, saved transforms and omitted relationships
+    pub fn assembly(&self) -> &files::FcstdAssemblyReport {
+        &self.0.assembly
+    }
+
     /// What became of each body, in the order of the file
     pub fn bodies(&self) -> &[FcstdBodyReport] {
         &self.0.bodies

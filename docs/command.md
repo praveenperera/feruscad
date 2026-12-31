@@ -165,7 +165,7 @@ result against the original assembly before you use it.
 Use `inspect --json` to see the read-only `solidworks_history` inventory of
 available features, sketches, dimensions and equations. Conversion does not
 rebuild this history. To write a SOLIDWORKS part from a FerusCAD design,
-use `feruscad export --sldprt`. Assembly tests used synthetic files only.
+use `feruscad export --sldprt`. Use `--sldasm` for a [native assembly](#native-assemblies). Assembly tests used synthetic files only.
 **0 native SOLIDWORKS runs**.
 
 ### Fusion and Inventor solids
@@ -745,7 +745,7 @@ modified file. Such a file has the parts in their old positions, so do not use i
 
 `--viewer-only` runs the usual checks and then writes only `viewer.html` and `report.json`, without slicer files or
 pictures. It ignores earlier part positions, and it cannot be combined with `--layout`, `--anew`, `--step`, `--fcstd`,
-`--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`, `--glb`, `--dxf`, `--svg`
+`--ipt`, `--sldprt`, `--iam`, `--sldasm`, `--f3d`, `--cad-part`, `--cad-history`, `--history`, `--glb`, `--dxf`, `--svg`
 or `--certificate`. `is_preview` in `report.json`
 is then true, and `check` reports older files in the folder as stale until the next export, or as changed if they were modified by hand. See
 [motion.md](motion.md#a-quick-look).
@@ -766,7 +766,7 @@ If the design reads a STEP file with a body that FerusCAD cannot read, `--step`,
 `export.bought` has the names and reasons.
 
 `--glb FILE.glb` writes the assembled object as binary glTF 2.0, for a web page, a phone or a renderer. It has every part in its assembled position
-with its name and filament color, including the [reference parts](reference-parts.md). One export can combine `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate`.
+with its name and filament color, including the [reference parts](reference-parts.md). One export can combine `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--iam`, `--sldasm`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate`.
 They all use one build, so choose a `--variant` if there are several. The folders for these files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
 one wrote into the output folder, or to an input of the design: the model, its sizes, its printer or a file that it reads. The
@@ -779,7 +779,7 @@ triangles, and [files.md](files.md#a-glb-file-for-a-page-or-a-phone) describes i
 In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
 `AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
 
-## Editable FreeCAD documents and CAD parts
+## Editable CAD documents and assemblies
 
 Use `--fcstd FILE.FCStd` for a [FreeCAD document](freecad.md), `--ipt FILE.ipt` for an Autodesk Inventor part,
 `--sldprt FILE.sldprt` for a SOLIDWORKS part and
@@ -794,10 +794,29 @@ feruscad export models/ladder/marble-track.fcad --cad-part pin --fcstd pin.FCStd
 ```
 
 FreeCAD gets the full design by default. Use `--cad-part PART` to write only that part in its own
-coordinates to all requested CAD files. For a design with several parts, Inventor, SOLIDWORKS and
-Fusion require this selection. If a selection is missing or unknown, the command lists the available
+coordinates to all requested CAD files. For a design with several parts, `--ipt`, `--sldprt` and `--f3d` require this selection. If a selection is missing or unknown, the command lists the available
 parts and stops. The print files still include the full design. Use `--cad-part` and `--cad-history`
-with at least one of the four CAD options.
+with a CAD output option.
+
+### Native assemblies
+
+Use `--iam pair.iam` or `--sldasm pair.sldasm` for a whole assembly. Each
+option writes **all referenced part files beside the assembly**, using the
+model keys and the extensions `.ipt` or `.SLDPRT`. Existing files at those
+paths can be replaced. Keep the files together. These options conflict with
+`--cad-part` and require a verified rebuild with one single-body occurrence
+per part. They can be combined with `--fcstd pair.FCStd`.
+
+In JSON, read `export.fcstd_history.assembly` for FreeCAD or the `assembly`
+object of the matching `export.cad` entry for Inventor or SOLIDWORKS.
+`functioning_joints` lists native records with their model names, object
+names, types and formula status. FreeCAD ground joints have their own
+records. `driven_placements` lists parts moved by a solver or expression.
+`fixed_placements` lists saved positions, including Inventor grounding
+flags. `unsupported_relationships` identifies missing mates and placement
+formulas and gives the reason for each loss. Strict export refuses these
+losses. The default keeps the other records. Offline readback cannot
+establish native application behavior. Each part has its own transfer report.
 
 The command rebuilds the history with the selected sizes and checks that the rebuilt solid matches the
 verified part in bounds, volume, center of mass and symmetric difference. Omitted filaments, print turns,
@@ -827,8 +846,8 @@ cannot keep its history, the command writes the verified bodies with numeric fea
 surfaces. This keeps separate body names, body colors and reference parts. Individual face colors
 can be lost. Strict mode refuses this fallback. For the whole design, mates become native
 [assembly joints](freecad.md#assemblies-and-joints), and places that depend on inputs become
-expressions. A mate that FreeCAD cannot keep and part options that leave the placement unknown
-require the fallback. With `--cad-part`, assembly mates and placements are outside the selected
+expressions. An unsupported mate is reported separately. Part options that leave the placement unknown
+require the numeric fallback. With `--cad-part`, assembly mates and placements are outside the selected
 definition.
 
 With `--json`, `export.fcstd` reports the bodies, features, constraints and fixed surfaces.
@@ -892,7 +911,7 @@ Fusion strict mode refuses:
 - patterns, threads, gears, sweeps, lofts and shells
 - parts with several bodies, and assemblies
 
-With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
+With `--json`, each part entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.
 `editable_history` means editable construction, `checked_intermediate_solid` means a fixed base with
 editable steps, and `fixed_solid` means only the final shape. All checks are offline.

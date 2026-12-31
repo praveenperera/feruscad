@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use feruscad::{Body, Design, Fault, FaultCode, InputValue, Part, Verified, WrittenFcstd};
 use feruscad_exchange::{
-    Exchange, Inputs, Limits, Origin, Outcome, ParametricEditability, ParametricExportError,
-    ParametricTarget, Policy, Selection, Target, Transfer, export_parametric, write_fusion_fixed,
-    write_solidworks_fixed,
+    AssemblyExport, AssemblyReport, Exchange, Inputs, Limits, Origin, Outcome,
+    ParametricEditability, ParametricExport, ParametricExportError, ParametricTarget, Policy,
+    Selection, Target, Transfer, export_inventor_assembly, export_parametric,
+    export_solidworks_assembly, write_fusion_fixed, write_solidworks_fixed,
 };
 use feruscad_files::parametric::{
     self, Edit, Formula, HistoryMode, IntentKind, Key, ModelError, Parameters, Rebuilt,
@@ -33,6 +34,7 @@ pub enum CadFormat {
 pub struct CadOutput {
     pub format: CadFormat,
     pub path: PathBuf,
+    pub extension: &'static str,
 }
 
 impl CadFormat {
@@ -61,13 +63,20 @@ impl CadFormat {
     }
 
     pub fn output(self, text: &str) -> Result<CadOutput, String> {
+        self.with_extension(text, self.extension())
+    }
+
+    pub fn with_extension(self, text: &str, ext: &'static str) -> Result<CadOutput, String> {
         let path = PathBuf::from(text);
-        let ext = self.extension();
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(ext))
         {
-            Ok(CadOutput { format: self, path })
+            Ok(CadOutput {
+                format: self,
+                path,
+                extension: ext,
+            })
         } else {
             Err(format!("a {} file ends in .{ext}", self.application()))
         }
@@ -117,7 +126,8 @@ impl<'a> CadRequest<'a> {
         let selected = self.part.map(|_| self.select(design)).transpose()?;
         let assembly = verified.fcstd_model(selected.map(Part::name))?;
         let name = self.part.unwrap_or(design.name().as_str());
-        match editable_freecad(self.source, design, self.part, &assembly) {
+        let captured = capture(self.source, design, self.part).map(|(rebuilt, _)| rebuilt);
+        match editable_freecad(&captured, design, self.part, &assembly, self.mode) {
             Ok(file) => Ok(file),
             Err(losses) if self.mode == HistoryMode::Strict => {
                 let hint = if self.part.is_none() {
@@ -133,10 +143,20 @@ impl<'a> CadRequest<'a> {
                     hint,
                 ))
             }
-            Err(losses) => Ok(FreeCadFile::Numeric {
-                document: WrittenFcstd::write(&assembly)?,
-                losses,
-            }),
+            Err(losses) => {
+                let document = WrittenFcstd::write(&assembly)?;
+                let mut report = AssemblyReport::from(document.assembly());
+                if self.part.is_none()
+                    && let Ok(rebuilt) = captured
+                {
+                    report.record_numeric_fallback(&rebuilt);
+                }
+                Ok(FreeCadFile::Numeric {
+                    document,
+                    losses,
+                    report,
+                })
+            }
         }
     }
 
@@ -201,26 +221,146 @@ impl<'a> CadRequest<'a> {
 pub struct CadExportWanted<'a> {
     request: CadRequest<'a>,
     pub first: &'a CadOutput,
-    rest: Vec<&'a CadOutput>,
+    parts: Vec<&'a CadOutput>,
+    assemblies: Vec<&'a CadOutput>,
 }
 
 impl<'a> CadExportWanted<'a> {
     pub fn of(args: &'a CadArgs, request: CadRequest<'a>) -> Option<Self> {
-        let mut outputs = [&args.ipt, &args.sldprt, &args.f3d].into_iter().flatten();
+        let parts: Vec<_> = [&args.ipt, &args.sldprt, &args.f3d]
+            .into_iter()
+            .flatten()
+            .collect();
+        let assemblies: Vec<_> = [&args.iam, &args.sldasm].into_iter().flatten().collect();
+        let first = *parts.first().or_else(|| assemblies.first())?;
         Some(Self {
             request,
-            first: outputs.next()?,
-            rest: outputs.collect(),
+            first,
+            parts,
+            assemblies,
         })
     }
 
-    pub fn outputs(&self) -> impl Iterator<Item = &'a CadOutput> + '_ {
-        std::iter::once(self.first).chain(self.rest.iter().copied())
+    pub fn files(&self, verified: &Verified) -> Result<Vec<(PathBuf, CadFile)>, ExportFailure> {
+        let mut files = Vec::new();
+        if !self.parts.is_empty() {
+            let formats: Vec<_> = self.parts.iter().map(|out| out.format).collect();
+            let part = self.request.prepare(verified, &formats)?;
+            for output in &self.parts {
+                files.push((output.path.clone(), part.write(output.format)?));
+            }
+        }
+        if !self.assemblies.is_empty() {
+            let (model, notes) = self.request.assembly(verified)?;
+            let mode = self.request.mode;
+            for output in &self.assemblies {
+                let failed = |why: String| {
+                    let detail = format!("{} assembly: {why}", output.format.application());
+                    if mode == HistoryMode::Strict {
+                        ExportFailure::cad_history_refused(
+                            detail,
+                            "Pass --cad-history allow-fixed to permit reported losses.",
+                        )
+                    } else {
+                        fault(detail).into()
+                    }
+                };
+                match output.format {
+                    CadFormat::Ipt => {
+                        let export = export_inventor_assembly(&model, mode)
+                            .map_err(|e| failed(e.to_string()))?;
+                        output.add_assembly(&mut files, export, &notes);
+                    }
+                    CadFormat::Sldprt => {
+                        let export = export_solidworks_assembly(&model, mode)
+                            .map_err(|e| failed(e.to_string()))?;
+                        output.add_assembly(&mut files, export, &notes);
+                    }
+                    CadFormat::F3d => unreachable!("only --iam and --sldasm request an assembly"),
+                }
+            }
+        }
+        Ok(files)
     }
+}
 
-    pub fn prepare(&self, verified: &Verified) -> Result<CadPart, ExportFailure> {
-        let formats: Vec<_> = self.outputs().map(|output| output.format).collect();
-        self.request.prepare(verified, &formats)
+impl CadRequest<'_> {
+    fn assembly(self, verified: &Verified) -> Result<(Rebuilt, Vec<Transfer>), ExportFailure> {
+        let design = verified.design();
+        let (model, notes) = capture(self.source, design, None).map_err(|losses| {
+            ExportFailure::cad_history_refused(
+                refusal("cannot capture the assembly", &losses),
+                "Export --step for verified geometry without native relationships.",
+            )
+        })?;
+        // Compare the very same nominal bodies and placements as the verified STEP/FCStd export.
+        let nominal = verified.fcstd_model(None)?;
+        let mut placed = HashMap::new();
+        for occurrence in model.placed() {
+            let part = &model.parts()[occurrence.part];
+            if placed
+                .insert(&part.name, (part, occurrence.place))
+                .is_some()
+            {
+                return Err(fault(format!(
+                    "{}: expected one occurrence per verified part",
+                    part.name
+                ))
+                .into());
+            }
+        }
+        for part in nominal.parts {
+            let label = part.name.to_string();
+            let key = part_key(&label).map_err(|e| fault(e.to_string()))?;
+            let matches = placed.remove(&key).is_some_and(|(definition, place)| {
+                place == part.place && matches!(part.bodies.as_slice(), [body] if definition.matches_solid(body.solid))
+            });
+            if !matches {
+                return Err(fault(format!(
+                    "{label}: rebuilt placement or geometry differs from the verified body"
+                ))
+                .into());
+            }
+        }
+        if !placed.is_empty() {
+            return Err(fault("the rebuild has extra occurrences".into()).into());
+        }
+        Ok((model, notes))
+    }
+}
+
+impl CadOutput {
+    fn add_assembly<P: Into<ParametricExport>>(
+        &self,
+        files: &mut Vec<(PathBuf, CadFile)>,
+        mut export: AssemblyExport<P>,
+        notes: &[Transfer],
+    ) {
+        export.transfers.extend_from_slice(notes);
+        files.push((
+            self.path.clone(),
+            CadFile {
+                format: self.extension,
+                application: self.format.application(),
+                document: CadDocument::Assembly((&export.relationships).into()),
+                bytes: export.bytes,
+                transfers: export.transfers,
+            },
+        ));
+        for part in export.parts {
+            let file = part.export.into();
+            let path = self.path.with_file_name(part.file_name);
+            files.push((
+                path,
+                CadFile::part(
+                    self.format,
+                    part.part.to_string(),
+                    file.bytes,
+                    Editability::Parametric(file.editability),
+                    file.transfers,
+                ),
+            ));
+        }
     }
 }
 
@@ -228,10 +368,12 @@ pub enum FreeCadFile {
     Authored {
         document: WrittenFcstd,
         transfers: Vec<Transfer>,
+        report: AssemblyReport,
     },
     Numeric {
         document: WrittenFcstd,
         losses: Vec<Transfer>,
+        report: AssemblyReport,
     },
 }
 
@@ -239,6 +381,12 @@ impl FreeCadFile {
     pub fn document(&self) -> &WrittenFcstd {
         match self {
             Self::Authored { document, .. } | Self::Numeric { document, .. } => document,
+        }
+    }
+
+    pub fn assembly(&self) -> &AssemblyReport {
+        match self {
+            Self::Authored { report, .. } | Self::Numeric { report, .. } => report,
         }
     }
 
@@ -560,10 +708,11 @@ fn rebuild(
 }
 
 fn editable_freecad(
-    source: &Source,
+    captured: &Result<Rebuilt, Vec<Transfer>>,
     design: &Design,
     selected: Option<&str>,
     assembly: &FcstdModel,
+    mode: HistoryMode,
 ) -> Result<FreeCadFile, Vec<Transfer>> {
     let name = selected.unwrap_or(design.name().as_str());
     for part in &assembly.parts {
@@ -580,12 +729,12 @@ fn editable_freecad(
             ));
         }
     }
-    let (rebuilt, _) = capture(source, design, selected)?;
+    let rebuilt = captured.as_ref().map_err(Clone::clone)?;
     let key = |label: &str| {
         part_key(label).map_err(|e| history_loss(label, "rebuild_failed", e.to_string()))
     };
-    // request complete history even for allow-fixed. The SDK handles any fallback
-    // in the same scope, retaining the original bodies, paint and numeric features
+    // Keep construction strict so numeric fallback retains the verified bodies and paint.
+    // A missing joint alone need not discard the remaining editable history.
     let (file, report) = match selected {
         Some(label) => rebuilt.write_editable_freecad_part(assembly, key(label)?),
         None => {
@@ -593,7 +742,7 @@ fn editable_freecad(
             for part in &assembly.parts {
                 keys.insert(part.name.clone(), key(&part.name.to_string())?);
             }
-            rebuilt.write_editable_freecad(assembly, &keys)
+            rebuilt.write_editable_freecad_assembly(assembly, &keys, mode)
         }
     }
     .map_err(|e| history_loss(name, "history_writer_failed", e.to_string()))?;
@@ -608,6 +757,7 @@ fn editable_freecad(
         })
         .collect();
     Ok(FreeCadFile::Authored {
+        report: (&file.assembly).into(),
         document: file.into(),
         transfers,
     })
@@ -634,11 +784,37 @@ enum Construction {
 }
 
 pub struct CadFile {
-    pub format: CadFormat,
-    pub part: String,
+    pub format: &'static str,
+    pub application: &'static str,
     pub bytes: Vec<u8>,
-    pub editability: Editability,
+    pub document: CadDocument,
     pub transfers: Vec<Transfer>,
+}
+
+pub enum CadDocument {
+    Part {
+        name: String,
+        editability: Editability,
+    },
+    Assembly(AssemblyReport),
+}
+
+impl CadFile {
+    fn part(
+        format: CadFormat,
+        name: String,
+        bytes: Vec<u8>,
+        editability: Editability,
+        transfers: Vec<Transfer>,
+    ) -> Self {
+        Self {
+            format: format.extension(),
+            application: format.application(),
+            bytes,
+            transfers,
+            document: CadDocument::Part { name, editability },
+        }
+    }
 }
 
 pub enum Editability {
@@ -709,13 +885,13 @@ impl CadPart {
             }
         }
         transfers.extend_from_slice(losses);
-        Ok(CadFile {
+        Ok(CadFile::part(
             format,
-            part: part.clone(),
+            part.clone(),
             bytes,
-            editability: Editability::FixedSolid,
+            Editability::FixedSolid,
             transfers,
-        })
+        ))
     }
 
     pub fn write(&self, format: CadFormat) -> Result<CadFile, ExportFailure> {
@@ -774,18 +950,18 @@ impl CadPart {
                 remedy: None,
             });
         }
-        Ok(CadFile {
+        Ok(CadFile::part(
             format,
-            part: part.clone(),
-            bytes: file.bytes,
-            editability: match file.editability {
+            part.clone(),
+            file.bytes,
+            match file.editability {
                 ParametricEditability::CheckedFixedSolid if self.pieces.is_some_and(|n| n > 1) => {
                     Editability::FixedSolid
                 }
                 state => Editability::Parametric(state),
             },
-            transfers: file.transfers,
-        })
+            file.transfers,
+        ))
     }
 }
 
@@ -959,7 +1135,10 @@ fn build() -> Result<Design> {
             mode: HistoryMode::AllowFixed,
             ..request
         };
-        let FreeCadFile::Numeric { document, losses } = fallback.freecad(&verified).unwrap() else {
+        let FreeCadFile::Numeric {
+            document, losses, ..
+        } = fallback.freecad(&verified).unwrap()
+        else {
             panic!("a shifted body cannot use the captured history");
         };
         assert_eq!(document.bodies().len(), 2);

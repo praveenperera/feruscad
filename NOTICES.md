@@ -24,3 +24,18 @@ The records and property names for FreeCAD joints adapt the `cadmpeg-codec-freec
 [cadmpeg](https://github.com/cadmpeg/cadmpeg/tree/71c68fb86c24df517affbbd4332b94ee3fc9c56c)
 by the cadmpeg contributors under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 FerusCAD changed them to also write joints, to read them from a stream and to refuse incomplete ones.
+
+## SOLIDWORKS and Inventor assembly records
+
+The assembly codecs adapt Apache-2.0 code from the cadmpeg contributors in
+[cadmpeg/cadmpeg at 71c68fb86c24df517affbbd4332b94ee3fc9c56c](https://github.com/cadmpeg/cadmpeg/tree/71c68fb86c24df517affbbd4332b94ee3fc9c56c).
+The workspace uses cadmpeg dependencies at version 0.7.17.
+
+- FerusCAD adapts the `cadmpeg-codec-sldprt` component, mate and face records
+  to write assemblies and equations from rebuilt parts and check each saved face reference.
+- FerusCAD adapts the `cadmpeg-codec-inventor` document links, occurrence matrices
+  and constraint records to write matching assembly and part documents and check
+  their identities, geometry and parameters on readback.
+
+See the [Apache License 2.0](LICENSE). The SOLIDWORKS and Inventor names
+identify the target applications. No vendor validation is implied.

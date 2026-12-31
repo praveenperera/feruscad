@@ -19,7 +19,7 @@ use feruscad_lang::{
 
 use crate::blame::Blame;
 use crate::bought::Bought;
-use crate::cad_export::{CadFile, FreeCadFile};
+use crate::cad_export::{CadDocument, CadFile, FreeCadFile};
 use crate::certificate::Certified;
 use crate::features;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
@@ -31,6 +31,7 @@ use crate::model::{
 use crate::printer::Chosen;
 use crate::values::Values;
 use crate::{Answer, End};
+use feruscad_exchange::{AssemblyReport, RelationshipSource};
 
 /// Keep the report representation when including it with serialized SDK measurements
 pub fn from_report(json: Json) -> serde_json::Value {
@@ -476,6 +477,7 @@ impl Shown<'_> {
                         Json::Object(vec![
                             ("editability", file.contents.editability().into()),
                             ("transfers", transfers_json(file.contents.transfers())),
+                            ("assembly", assembly_json(file.contents.assembly())),
                             ("native_verified", Json::Bool(false)),
                         ])
                     }),
@@ -559,15 +561,29 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     for file in &files.cad {
         let cad = &file.contents;
-        let _ = writeln!(
-            out,
-            "wrote {} ({}, part {}): {}, 0 native {} runs",
-            file.path.display(),
-            cad.format.extension(),
-            cad.part,
-            cad.editability.as_str(),
-            cad.format.application()
-        );
+        match &cad.document {
+            CadDocument::Part { name, editability } => {
+                let _ = writeln!(
+                    out,
+                    "wrote {} ({}, part {}): {}, 0 native {} runs",
+                    file.path.display(),
+                    cad.format,
+                    name,
+                    editability.as_str(),
+                    cad.application
+                );
+            }
+            CadDocument::Assembly(report) => {
+                let _ = writeln!(
+                    out,
+                    "wrote {} ({} assembly), 0 native {} runs",
+                    file.path.display(),
+                    cad.format,
+                    cad.application
+                );
+                assembly_text(out, report);
+            }
+        }
         let mut encoder_notices = 0usize;
         for t in &cad.transfers {
             if t.reason == "fusion_encoder_notice" {
@@ -913,14 +929,77 @@ fn transfers_json(entries: &[feruscad_exchange::Transfer]) -> Json {
 
 fn cad_json(file: &Sidecar<CadFile>) -> Json {
     let cad = &file.contents;
-    Json::Object(vec![
+    let mut fields = vec![
         ("path", file.path.display().to_string().into()),
-        ("format", cad.format.extension().into()),
-        ("part", cad.part.clone().into()),
-        ("editability", cad.editability.as_str().into()),
-        ("transfers", transfers_json(&cad.transfers)),
-        ("native_verified", Json::Bool(false)),
+        ("format", cad.format.into()),
+    ];
+    match &cad.document {
+        CadDocument::Part { name, editability } => {
+            fields.push(("part", name.clone().into()));
+            fields.push(("editability", editability.as_str().into()));
+        }
+        CadDocument::Assembly(report) => fields.push(("assembly", assembly_json(report))),
+    }
+    fields.push(("transfers", transfers_json(&cad.transfers)));
+    fields.push(("native_verified", Json::Bool(false)));
+    Json::Object(fields)
+}
+
+fn assembly_json(report: &AssemblyReport) -> Json {
+    let joints = report.functioning_joints.iter().map(|joint| {
+        Json::Object(vec![
+            ("name", joint.name.to_string().into()),
+            ("kind", joint.kind.into()),
+            ("object", joint.object.clone().into()),
+            ("is_driven", Json::Bool(joint.is_driven)),
+        ])
+    });
+    let driven = report
+        .driven_placements
+        .iter()
+        .map(|name| name.to_string().into());
+    let fixed = report.fixed_placements.iter().cloned().map(Json::Text);
+    let lost = report.unsupported_relationships.iter().map(|loss| {
+        let (kind, name) = match &loss.of {
+            RelationshipSource::Mate(name) => ("mate", name),
+            RelationshipSource::Placement(name) => ("placement", name),
+        };
+        Json::Object(vec![
+            ("kind", kind.into()),
+            ("name", name.to_string().into()),
+            ("reason", loss.why.clone().into()),
+        ])
+    });
+    Json::Object(vec![
+        ("functioning_joints", Json::List(joints.collect())),
+        ("driven_placements", Json::List(driven.collect())),
+        ("fixed_placements", Json::List(fixed.collect())),
+        ("unsupported_relationships", Json::List(lost.collect())),
     ])
+}
+
+fn assembly_text(out: &mut String, report: &AssemblyReport) {
+    for joint in &report.functioning_joints {
+        let link = if joint.is_driven {
+            ", formula-driven"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "  native {} {} ({}{link})",
+            joint.kind, joint.name, joint.object
+        );
+    }
+    for name in &report.driven_placements {
+        let _ = writeln!(out, "  driven placement {name}");
+    }
+    for name in &report.fixed_placements {
+        let _ = writeln!(out, "  fixed placement {name}");
+    }
+    for loss in &report.unsupported_relationships {
+        let _ = writeln!(out, "  dropped {} ({})", loss.of, one_line(&loss.why));
+    }
 }
 
 fn one_line(detail: &str) -> String {
@@ -980,6 +1059,7 @@ fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
             );
         }
     }
+    assembly_text(out, fcstd.contents.assembly());
     let mut recheck = false;
     for transfer in fcstd.contents.transfers() {
         if !matches!(

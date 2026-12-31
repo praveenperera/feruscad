@@ -54,7 +54,9 @@ fn encoding(error: eyre::Report) -> Error {
 
 /// Write every placed part and one assembly document with native constraints and parameters
 ///
-/// Strict mode refuses a part that loses history and a mate without a native constraint. AllowFixed
+/// A component transform is numeric. A placement formula is a reported loss in AllowFixed
+/// and is refused in Strict mode.
+/// Strict mode also refuses a part that loses history and a mate without a native constraint. AllowFixed
 /// leaves such a mate out, grounds a component that no other mate places, and reports both
 ///
 /// Coincident and distance mates become Mate or Flush, a concentric mate becomes a Mate of two axes,
@@ -92,7 +94,7 @@ pub fn export_inventor_assembly(
 
     let mut sizes = Sizes::new(model.parameters());
     let mut mates = Vec::new();
-    let mut refused = Vec::new();
+    let mut refused = crate::relationships::placement_losses(rebuilt);
     for candidate in candidates(rebuilt) {
         let checked = candidate.and_then(|own| {
             if let Some(formula) = own.formula() {

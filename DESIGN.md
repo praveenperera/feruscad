@@ -617,6 +617,27 @@ sketch, a finish or a cut after a Combine, or a body that several Combines chang
 tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD kernel and
 compare it with a rebuild of the source.
 
+## Native assembly export
+
+`export_solidworks_assembly` and `export_inventor_assembly` take a rebuilt assembly and a history
+policy. They write each referenced definition once, then check the assembly against those exact
+part bytes using `read_solidworks_assembly` or `read_inventor_assembly`. These readers check the
+subset emitted by the writers. The general importers below accept other layouts and flatten them.
+
+The writers encode coincident, concentric, distance and angle rules where the native records
+can identify the faces or axes. Supported distances and angles can refer to assembly parameters.
+Part and assembly parameters are separate copies. A formula for the component transform itself
+is a loss. Inventor can ground a component. In SOLIDWORKS a saved transform alone still permits
+dragging. Neither a saved transform nor a fixed flag counts as a functioning mate.
+
+`feruscad_exchange::AssemblyReport` presents a common view of `RelationshipAccount` and
+`FcstdAssemblyReport`. Each dropped mate or placement formula has its own source and reason.
+A part can lose one constraint and remain driven by others. Strict mode refuses any such loss.
+Allow-fixed mode reports the surviving records and the losses separately. The CLI reserves the
+assembly and every sibling document before writing. Native Windows validation still needs to
+open the files together, resolve references, edit dimensions, drag and rebuild components,
+and save and reopen the result in each application.
+
 ## SOLIDWORKS parts and assemblies
 
 The optional `solidworks` reader accepts host-supplied bytes. It detects SLDPRT
@@ -749,7 +770,8 @@ Autodesk Inventor runs**. Opening and rebuilding the files in Inventor remain un
 body. The two FreeCAD writers share the verified assembly tree, labels, colors and body reports.
 The editable writer checks the saved object types, variable values, expressions and sketch constraint
 counts before the command stages any file. Editable solids need a recompute in FreeCAD.
-With `--cad-history strict` a loss stops the export. With `allow-fixed` the SDK writes numeric
+With `--cad-history strict` a loss stops the export. With `allow-fixed` a dropped joint leaves
+the remaining editable relationships intact. A construction failure falls back to numeric
 features and fixed surfaces for the same selection. The CLI keeps the body counts in `export.fcstd`
 and reports editability, transfers and native verification separately in `export.fcstd_history`.
 

@@ -6,8 +6,8 @@ use feruscad_kernel::{InspectError, Painted, Placement, ShapeErrorKind, Solid, S
 use thiserror::Error;
 
 use super::{
-    IntentKind, ItemId, Key, Member, OutputId, ParametricModel, PlannedBody, PlannedPart, Rebuilt,
-    RebuiltBody, RebuiltPart,
+    IntentKind, ItemId, Key, Member, OutputId, ParametricModel, PlannedBody, PlannedPart,
+    PlannedTransform, Rebuilt, RebuiltBody, RebuiltPart,
 };
 use crate::fcstd::authored;
 use crate::history::{Origin, Outcome, Transfer};
@@ -298,7 +298,18 @@ impl Rebuilt {
         assembly: &FcstdModel,
         keys: &HashMap<PartName, Key>,
     ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
-        self.checked_freecad(assembly, keys, ConstructionScope::Assembly)
+        self.write_editable_freecad_assembly(assembly, keys, HistoryMode::Strict)
+    }
+
+    /// Checks all bodies against the verified assembly and applies the requested
+    /// policy to its joints and placement expressions. Construction stays editable.
+    pub fn write_editable_freecad_assembly(
+        &self,
+        assembly: &FcstdModel,
+        keys: &HashMap<PartName, Key>,
+        mode: HistoryMode,
+    ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
+        self.checked_freecad(assembly, keys, ConstructionScope::Assembly, mode)
     }
 
     /// Writes one editable definition in local coordinates, outside its assembly mates
@@ -316,7 +327,12 @@ impl Rebuilt {
             )));
         }
         let keys = HashMap::from([(part.name.clone(), key)]);
-        self.checked_freecad(document, &keys, ConstructionScope::Definition)
+        self.checked_freecad(
+            document,
+            &keys,
+            ConstructionScope::Definition,
+            HistoryMode::Strict,
+        )
     }
 
     fn checked_freecad(
@@ -324,10 +340,11 @@ impl Rebuilt {
         assembly: &FcstdModel,
         keys: &HashMap<PartName, Key>,
         scope: ConstructionScope,
+        mode: HistoryMode,
     ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
         let model = self.model();
         self.require_editable(scope)?;
-        let file = authored::editable(self, assembly, keys, scope)?;
+        let file = authored::editable(self, assembly, keys, scope, mode)?;
         let mut told = Told {
             model,
             all: Vec::new(),
@@ -347,8 +364,11 @@ impl Rebuilt {
                     .parts()
                     .iter()
                     .find(|p| p.name == own.part)
-                    .is_some_and(has_driven_placement);
-            if driven {
+                    .is_some_and(PlannedPart::has_driven_placement);
+            let source = FcstdRelationshipSource::Placement(own.name.clone());
+            if let Some(why) = file.assembly.why_unsupported(&source) {
+                told.place(&own.name, Outcome::Fixed, why);
+            } else if driven {
                 told.place(
                     &own.name,
                     Outcome::Unsupported,
@@ -618,7 +638,7 @@ impl Rebuilt {
                 .parts()
                 .iter()
                 .find(|p| p.name == own.part)
-                .is_some_and(has_driven_placement);
+                .is_some_and(PlannedPart::has_driven_placement);
             let source = FcstdRelationshipSource::Placement(own.name.clone());
             if let Some(why) = written.assembly.why_unsupported(&source) {
                 told.place(
@@ -644,10 +664,19 @@ impl Rebuilt {
     }
 }
 
-fn has_driven_placement(part: &PlannedPart) -> bool {
-    part.place
-        .as_ref()
-        .is_some_and(|motion| motion.sizes().iter().any(|size| !size.formula.is_fixed()))
+impl PlannedPart {
+    /// Whether the assembly place depends on a formula in this definition.
+    pub fn has_driven_placement(&self) -> bool {
+        fn is_driven(motion: &PlannedTransform) -> bool {
+            match motion {
+                PlannedTransform::ShapeOp(_) => true,
+                PlannedTransform::Translate(by) => by.iter().any(|own| !own.is_fixed()),
+                PlannedTransform::RotateAxis { angle, .. } => !angle.is_fixed(),
+                PlannedTransform::Compose(all) => all.iter().any(is_driven),
+            }
+        }
+        self.place.as_ref().is_some_and(is_driven)
+    }
 }
 
 /// Whether a body alone has facets for curved faces in a STEP file

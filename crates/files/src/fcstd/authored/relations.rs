@@ -83,12 +83,16 @@ impl Relating<'_> {
         let joints = self.joints(parts, &planner.objects, &mut lost)?;
         let holds = self.holds(&joints, &mut lost)?;
         let mut found = Vec::new();
+        let mut joint_driven_placements = Vec::new();
         let mut fixed_placements = Vec::new();
         for (row, part) in parts {
             let objects = &mut planner.objects;
             match &holds[*row] {
                 Hold::Fixed => fixed_placements.push(label(objects, part.group)?),
-                Hold::Joined | Hold::Grounded(None) => {}
+                Hold::Joined => {
+                    joint_driven_placements.push(self.built.placed()[*row].name.clone())
+                }
+                Hold::Grounded(None) => {}
                 Hold::Grounded(Some(formula)) => objects.bind(part.group, at(formula)),
                 Hold::Driven(formula) => {
                     objects.bind(part.group, at(formula));
@@ -106,6 +110,7 @@ impl Relating<'_> {
         Ok(Related {
             report: FcstdAssemblyReport {
                 functioning_relationships: told(&planner.objects, found),
+                joint_driven_placements,
                 fixed_placements,
                 unsupported_relationships: lost,
             },
@@ -313,8 +318,8 @@ impl Relating<'_> {
         let model = self.built.model();
         let mut holds = Vec::with_capacity(self.built.placed().len());
         for (row, placed) in self.built.placed().iter().enumerate() {
-            let motion = model.parts()[placed.part].place.as_ref();
-            let motion = motion.filter(|own| is_driven(own));
+            let part = &model.parts()[placed.part];
+            let motion = part.place.as_ref().filter(|_| part.has_driven_placement());
             let occurrence = model.occurrences().get(row);
             let start = occurrence.map_or(Placement::STILL, |own| own.place);
             let is_mated = |own: &PlannedMate| {
@@ -376,15 +381,6 @@ fn told(
         is_driven,
     };
     found.into_iter().map(own).collect()
-}
-
-fn is_driven(motion: &PlannedTransform) -> bool {
-    match motion {
-        PlannedTransform::ShapeOp(_) => true,
-        PlannedTransform::Translate(by) => by.iter().any(|own| !own.is_fixed()),
-        PlannedTransform::RotateAxis { angle, .. } => !angle.is_fixed(),
-        PlannedTransform::Compose(all) => all.iter().any(is_driven),
-    }
 }
 
 /// The formula for a place that a motion gives, and `next` after it

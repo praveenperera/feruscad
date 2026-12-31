@@ -4,6 +4,7 @@
 //! unsupported, and an occurrence is either driven by functioning mates or fixed, so a saved
 //! transform never counts as a working relationship
 
+use super::{AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource};
 use crate::{Origin, Outcome, Transfer};
 use feruscad_files::parametric::{
     Formula, Key, OccurrenceFace, PlannedMate, PlannedMateRule, Rebuilt,
@@ -175,6 +176,8 @@ pub enum UnsupportedReason {
     Formula,
     /// The native part has no single persistent name for a face
     Face,
+    /// The component transform has no native placement expression
+    Placement,
 }
 
 impl UnsupportedReason {
@@ -184,19 +187,44 @@ impl UnsupportedReason {
             Self::Value => "mate_value",
             Self::Formula => "mate_formula",
             Self::Face => "mate_face_name",
+            Self::Placement => "placement_formula",
         }
     }
 }
 
-/// A mate that the native document doesn't have
+/// A mate or placement expression that the native document lacks
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnsupportedRelationship {
-    /// The mate in the model
+    /// The model mate, or occurrence for a lost placement formula
     pub mate: Key,
     /// The property that keeps it out
     pub reason: UnsupportedReason,
     /// What was found
     pub detail: String,
+}
+
+impl UnsupportedRelationship {
+    /// Identify the affected relationship even when a mate and a part share a name.
+    pub fn source(&self) -> RelationshipSource {
+        match self.reason {
+            UnsupportedReason::Placement => RelationshipSource::Placement(self.mate.clone()),
+            _ => RelationshipSource::Mate(self.mate.clone()),
+        }
+    }
+}
+
+/// Both commercial writers store a transform without a placement equation.
+pub(crate) fn placement_losses(rebuilt: &Rebuilt) -> Vec<UnsupportedRelationship> {
+    rebuilt
+        .placed()
+        .iter()
+        .filter(|p| rebuilt.model().parts()[p.part].has_driven_placement())
+        .map(|p| UnsupportedRelationship {
+            mate: p.name.clone(),
+            reason: UnsupportedReason::Placement,
+            detail: "the saved component transform loses its placement formula".into(),
+        })
+        .collect()
 }
 
 impl fmt::Display for UnsupportedRelationship {
@@ -388,7 +416,11 @@ impl RelationshipAccount {
             }
         }
         let model = rebuilt.model();
-        let lost: BTreeSet<_> = unsupported.iter().map(|own| own.mate.clone()).collect();
+        let lost: BTreeSet<_> = unsupported
+            .iter()
+            .filter(|own| own.reason != UnsupportedReason::Placement)
+            .map(|own| own.mate.clone())
+            .collect();
         let mut fixed = Vec::new();
         let mut driven = Vec::new();
         for (placed, component) in rebuilt.placed().iter().zip(components) {
@@ -445,7 +477,7 @@ impl RelationshipAccount {
         &self.fixed
     }
 
-    /// The mates that the document doesn't have
+    /// The mates and placement formulas that the document lacks
     pub fn unsupported(&self) -> &[UnsupportedRelationship] {
         &self.unsupported
     }
@@ -510,7 +542,12 @@ impl RelationshipAccount {
             }
         });
         let unsupported = self.unsupported.iter().map(|own| {
-            item(&own.mate, "mate", Outcome::Unsupported, own.reason.code())
+            let property = if own.reason == UnsupportedReason::Placement {
+                "placement_formula"
+            } else {
+                "mate"
+            };
+            item(&own.mate, property, Outcome::Unsupported, own.reason.code())
                 .detail(own.detail.clone())
         });
         functioning.chain(fixed).chain(unsupported).collect()
@@ -600,6 +637,48 @@ impl RelationshipAccount {
             }
         }
         Ok(())
+    }
+}
+
+impl From<&RelationshipAccount> for AssemblyReport {
+    fn from(account: &RelationshipAccount) -> Self {
+        let mut report = Self::default();
+        for item in account.functioning() {
+            use FunctioningRelationship::*;
+            let (mate, kind) = match item {
+                Coincident(mate) => (mate, "Coincident"),
+                Concentric(mate) => (mate, "Concentric"),
+                Distance(mate, _) => (mate, "Distance"),
+                Angle(mate, _) => (mate, "Angle"),
+                DrivenPlacement(placed) => {
+                    report.driven_placements.push(placed.occurrence.clone());
+                    continue;
+                }
+            };
+            report.functioning_joints.push(NativeJoint {
+                name: mate.mate.clone(),
+                object: mate.native_name.clone(),
+                kind,
+                is_driven: matches!(
+                    item.value().map(|v| &v.link),
+                    Some(ValueLink::Formula { .. })
+                ),
+            });
+        }
+        report.fixed_placements = account
+            .fixed()
+            .iter()
+            .map(|p| p.occurrence.to_string())
+            .collect();
+        report.unsupported_relationships = account
+            .unsupported()
+            .iter()
+            .map(|lost| RelationshipLoss {
+                of: lost.source(),
+                why: lost.detail.clone(),
+            })
+            .collect();
+        report
     }
 }
 
@@ -936,7 +1015,7 @@ pub enum AssemblyExportError<E: std::error::Error + 'static> {
         /// Why
         source: E,
     },
-    /// The user requires every mate to stay live
+    /// The user requires every mate and placement expression to stay live
     #[error("the assembly can't keep {}", list(.0))]
     StrictRelationshipsRefused(Vec<UnsupportedRelationship>),
     /// A name or a record has no known encoding

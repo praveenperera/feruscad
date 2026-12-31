@@ -48,7 +48,9 @@ fn encoding(error: eyre::Report) -> Error {
 
 /// Write every placed part and one assembly document with native components, mates and equations
 ///
-/// Strict mode refuses a part that loses history and a mate without a native record. AllowFixed
+/// A component transform is numeric. A placement formula is a reported loss in AllowFixed
+/// and is refused in Strict mode.
+/// Strict mode also refuses a part that loses history and a mate without a native record. AllowFixed
 /// leaves such a mate out, keeps the saved place of its component and reports both
 ///
 /// Coincident and distance mates need flat faces, a concentric mate needs round ones, and a distance
@@ -77,7 +79,7 @@ pub fn export_solidworks_assembly(
     let copies = copies(rebuilt).map_err(encoding)?;
 
     let mut mates = Vec::new();
-    let mut refused = Vec::new();
+    let mut refused = crate::relationships::placement_losses(rebuilt);
     for candidate in candidates(rebuilt) {
         match candidate.and_then(|own| {
             let mate = native_mate(rebuilt, &written, &own)?;

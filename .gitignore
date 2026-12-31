@@ -1,4 +1,5 @@
 target/
+__pycache__/
 /out/
 _scratch/
 node_modules/

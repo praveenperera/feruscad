@@ -22,8 +22,6 @@ mod parametric;
 #[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
 mod placed;
 mod plan;
-#[cfg(any(feature = "inventor", feature = "solidworks"))]
-#[path = "solidworks/relationships.rs"]
 mod relationships;
 mod report;
 mod select;
@@ -76,6 +74,7 @@ pub use relationships::{
     ReadGeometry, ReadMate, ReadRule, ReadSide, RelationshipAccount, RelationshipError, Sense,
     UnsupportedReason, UnsupportedRelationship, ValueLink,
 };
+pub use relationships::{AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
 pub use select::{Selected, Selection};
 #[cfg(feature = "solidworks")]

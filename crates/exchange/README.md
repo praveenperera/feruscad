@@ -12,6 +12,19 @@ Portable, offline inspection and conversion of CAD solids, meshes, and 2D drawin
   - `inventor`: Autodesk Inventor (`.ipt`, `.iam`) reader with `InventorHistory` inspection, plus fixed and editable `export_inventor` writers.
   - `solidworks`: SOLIDWORKS (`.sldprt`, `.sldasm`) reader with `SolidworksHistory` inspection, plus `write_solidworks` and `write_solidworks_fixed` writers.
 
+## Exporting an assembly
+
+Call `export_solidworks_assembly` or `export_inventor_assembly` with a rebuilt
+model and a history mode. Save each part with its returned file name beside
+the assembly. Pass those same names and bytes to `read_solidworks_assembly`
+or `read_inventor_assembly` for offline readback.
+
+Use `AssemblyReport::from(&export.relationships)` or
+`AssemblyReport::from(&fcstd.assembly)` for the common account of native
+joints, driven placements, fixed placements and losses. Strict mode refuses
+a dropped mate or placement formula. Allow-fixed mode lists each loss.
+The commercial exports list the remaining Windows checks in `native_checks`.
+
 ## Exporting a parametric part
 
 Call `export_parametric(&rebuilt, &part_key, target, mode)` after
@@ -72,4 +85,4 @@ All verification is offline (no native Fusion 360, Inventor, or SOLIDWORKS binar
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE) · [Third-party notices](NOTICES.md)

@@ -16,13 +16,15 @@ Prebuilt installers (Bash, PowerShell, npm) and source-build instructions are in
 
 ## Editable CAD export
 
-`feruscad export` writes verified FreeCAD (`.FCStd`), Autodesk Inventor (`.ipt`), SOLIDWORKS (`.sldprt`), and Fusion 360 (`.f3d`) files alongside slicer output:
+`feruscad export` writes verified FreeCAD (`.FCStd`), Autodesk Inventor (`.ipt`, `.iam`), SOLIDWORKS (`.sldprt`, `.sldasm`), and Fusion 360 (`.f3d`) files alongside slicer output:
 
 ```sh
 feruscad export part.fcad --fcstd part.FCStd --cad-history strict
+feruscad export pair.fcad --fcstd pair.FCStd --iam pair.iam --sldasm pair.sldasm --json
 feruscad export box.fcad --cad-part base --ipt base.ipt --sldprt base.sldprt --f3d base.f3d
 ```
 
+- `--iam` and `--sldasm` write the whole assembly and its sibling part files. Keep them together. The [assembly report](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#native-assemblies) separates native joints, driven placements, fixed placements and lost relationships.
 - `--cad-part NAME` selects one part in its own coordinates (required for multi-part `--ipt`, `--sldprt`, and `--f3d`; optional for `--fcstd`).
 - `--cad-history allow-fixed` (default) preserves editable parameters, constrained sketches, and features where supported, falling back to numeric features or fixed surfaces in `--fcstd`, and to a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` only when every curved face is supported. Parts with unsupported curved faces stop `--ipt`/`--sldprt`/`--f3d` export with exit code 2 and write no files (use `--step` or `--fcstd` instead).
 - `--cad-history strict` stops before replacing any file if editable history cannot be kept.

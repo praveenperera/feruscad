@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Assembly record layouts adapted from cadmpeg/cadmpeg @ 71c68fb86c24df517affbbd4332b94ee3fc9c56c
+// Modified for FerusCAD to connect streamed FreeCAD joint properties to checked document objects.
+// Upstream codec: cadmpeg-codec-freecad by the cadmpeg contributors.
+
 //! Static geometry in a FreeCAD archive
 
 mod geometry;

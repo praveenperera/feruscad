@@ -69,6 +69,10 @@ Strict export refuses an assembly if FreeCAD cannot keep one of its mates or dri
 - a mate without a chain of joints to a held part
 - a place that depends on an input, on a part that its mates leave free to move
 
+With `--cad-history allow-fixed`, the writer keeps the remaining joints and expressions
+and lists the lost relationships in `export.fcstd_history.assembly.unsupported_relationships`.
+The same [assembly report](command.md#native-assemblies) lists fixed placements separately.
+
 ## Numeric features and fixed surfaces
 
 If editable history is unavailable, the default `--cad-history allow-fixed` keeps the
