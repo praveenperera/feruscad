@@ -117,7 +117,7 @@ are names. An `offset` is a signed length formula and a `radius` is a positive l
 | `midpoint` | `point`, `a`, `b` | Point halfway between a and b |
 | `symmetric` | `a`, `b`, `axis_a`, `axis_b` | Reflection of a across the named axis gives b |
 | `point_on_circle` | `point`, `center`, `radius` | Point on the circle |
-| `tangent_line_circle` | `a`, `b`, `center`, `radius` | The infinite line ab touches the circle. The initial center selects the side, defaulting to the left of directed ab when on the line. |
+| `tangent_line_circle` | `a`, `b`, `center`, `radius` | The infinite line ab touches the circle. The saved `near` positions of a, b and the center select the side across parameter edits. A center on the line selects the left of directed ab. |
 
 Plane and face offsets are
 stored on the support itself (legacy `sketch.offset` fields are still accepted on read and migrated

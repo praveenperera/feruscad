@@ -127,6 +127,7 @@ pub(super) fn translate(
     built: &RebuiltBody,
     prefix: usize,
 ) -> Result<Translated> {
+    preflight::sketch_rules(source, prefix)?;
     let mut work = Translation::new(model, contract::facts(model, source))?;
     let chain = Chain {
         plan: part,
@@ -585,10 +586,7 @@ impl<'a> Translation<'a> {
             | PlannedRule::Midpoint { .. }
             | PlannedRule::Symmetric { .. }
             | PlannedRule::PointOnCircle { .. }
-            | PlannedRule::TangentLineCircle { .. } => bail!(Unsupported(format!(
-                "unsupported Fusion sketch constraint {}",
-                rule.kind()
-            ))),
+            | PlannedRule::TangentLineCircle { .. } => bail!(preflight::unsupported_rule(rule)),
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
                 let [x, y] = self.in_file(laid, [x, y])?;
                 let at = drawing.point(point)?;

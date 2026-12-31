@@ -59,7 +59,8 @@ pub enum PlannedRule {
         center: Key,
         radius: Formula,
     },
-    /// The line through `a,b` touches the circle of positive radius around `center`
+    /// The line through `a,b` touches the circle of positive radius around `center`.
+    /// The three authored point guesses select the tangent side across edits.
     TangentLineCircle {
         a: Key,
         b: Key,
@@ -631,48 +632,30 @@ impl PlannedSketch {
     }
 }
 
-fn constrained<'a>(
-    points: impl Iterator<Item = (&'a Key, V2)>,
-    rules: impl Iterator<Item = &'a PlannedRule>,
-    parameters: &Parameters,
-) -> Result<(Sketch, BTreeMap<&'a Key, Pin>), FormulaError> {
-    let mut sketch = Sketch::new();
-    let pins = points
-        .map(|(name, place)| (name, sketch.pin(place)))
-        .collect();
-    for rule in rules {
-        sketch.require(rule.solvable(&pins, parameters)?);
-    }
-    Ok((sketch, pins))
-}
-
 impl<'a> Group<'a> {
     fn solve(
         &self,
         parameters: &Parameters,
         places: &mut BTreeMap<&'a Key, V2>,
     ) -> Result<ConstraintStatus, NoDrawing> {
-        // primitive corners must not start collapsed, but a pin constraint
-        // must leave the author's guess intact to select the same solution
-        let mut fixed = BTreeMap::new();
-        for rule in &self.rules {
-            if let PlannedRule::Coordinates { point, x, y } = rule {
-                fixed.insert(
-                    point,
-                    v2(
-                        parameters.as_kind(x, Dimension::LENGTH)?,
-                        parameters.as_kind(y, Dimension::LENGTH)?,
-                    ),
-                );
-            }
-        }
-        let initial = self
+        let mut sketch = Sketch::new();
+        let pins = self
             .points
             .iter()
-            .map(|own| (&own.name, fixed.get(&own.name).copied().unwrap_or(own.near)));
-        let (sketch, pins) = constrained(initial, self.rules.iter().copied(), parameters)?;
+            .map(|p| (&p.name, sketch.pin(p.near)))
+            .collect();
+        let mut starts = Vec::new();
+        for rule in &self.rules {
+            let constraint = rule.solvable(&pins, parameters)?;
+            if let PlannedRule::Coordinates { .. } = rule
+                && let SketchRule::At { pin, place } = constraint
+            {
+                starts.push((pin, place));
+            }
+            sketch.require(constraint);
+        }
         let refused = |e: feruscad_kernel::SketchError| NoDrawing::Rules(e.to_string());
-        let solved = sketch.solve().map_err(refused)?;
+        let solved = sketch.solve_from(starts).map_err(refused)?;
         for (name, pin) in &pins {
             places.insert(*name, solved.place(*pin).map_err(refused)?);
         }

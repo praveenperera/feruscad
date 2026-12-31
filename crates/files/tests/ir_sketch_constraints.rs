@@ -160,6 +160,70 @@ fn check(rebuilt: &Rebuilt, width: f64, depth: f64, radius: f64) {
 }
 
 #[test]
+fn moving_a_coordinate_line_preserves_the_authored_tangent_side() {
+    for side in [-1., 1.] {
+        let points =
+            [("a", 0., 0.), ("b", 10., 0.), ("center", 5., 3. * side)].map(|(name, x, y)| {
+                PlannedPoint {
+                    name: key(name),
+                    near: v2(x, y),
+                }
+            });
+        let end = |name, x| PlannedRule::Coordinates {
+            point: key(name),
+            x: Formula::mm(x),
+            y: of("base"),
+        };
+        let sketch = PlannedSketch::new(
+            points.to_vec(),
+            vec![
+                end("a", 0.),
+                end("b", 10.),
+                PlannedRule::DistanceX {
+                    a: key("a"),
+                    b: key("center"),
+                    offset: Formula::mm(5.),
+                },
+                PlannedRule::TangentLineCircle {
+                    a: key("a"),
+                    b: key("b"),
+                    center: key("center"),
+                    radius: Formula::mm(2.),
+                },
+            ],
+            PlannedLoop::Circle {
+                center: key("center"),
+                radius: Formula::mm(2.),
+            },
+            vec![],
+        )
+        .unwrap();
+        let model = ParametricModel::new(
+            key("design"),
+            ModelParts {
+                parameters: Parameters::new(vec![(key("base"), Formula::mm(0.))]).unwrap(),
+                parts: vec![PlannedPart::single(key("disc"), pad(sketch), vec![])],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let prior = model.rebuild().unwrap();
+        let edited = model
+            .with_parameter(&key("base"), Formula::mm(side * 10.))
+            .unwrap();
+        let (next, _) = edited.rebuild_from(&prior).unwrap();
+        let full = edited.rebuild().unwrap();
+        for (built, height) in [(&prior, 2.), (&next, 12.), (&full, 12.)] {
+            let body = built.parts()[0].single_body().unwrap();
+            let state = &body.sketches[0];
+            assert_eq!(state.status(), ConstraintStatus::FullyConstrained);
+            assert!(state.places[2].1.distance_to(v2(5., side * height)) < 1e-8);
+            assert!((body.solid.bounds().high.y - (side * height + 2.)).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
 fn edit_each_driver_and_remeasure() {
     let prior = bracket().rebuild().unwrap();
     check(&prior, 12., 8., 2.);

@@ -1039,7 +1039,7 @@ history/parametric/shapes.rs apply a17aa61f26d6a58a
 history/parametric/shapes.rs ShapeOp e16937496f182d95
 history/parametric/shapes.rs shape_op 9acc121c2aa95c3e
 history/parametric/shapes.rs check_rigid c22c063523edc116
-history/parametric/sketch.rs module b6b02c45e3495567
+history/parametric/sketch.rs module 7564d83a6dbc9112
 history/parametric/sketch.rs length 7397dd75ab4431c2
 history/parametric/sketch.rs positive 1fe8cc78e878c3db
 history/parametric/sketch.rs angle 8c49c7cdcaa0323c
@@ -1062,8 +1062,7 @@ history/parametric/sketch.rs sizes 257e33a93cfb9cae
 history/parametric/sketch.rs formulas_mut 64f4592eb86ceafe
 history/parametric/sketch.rs groups bde4f4317726d895
 history/parametric/sketch.rs solved 10d4b199e5fa597b
-history/parametric/sketch.rs constrained a62a8ab632bdcc49
-history/parametric/sketch.rs solve 15290a6cf9b5eee3
+history/parametric/sketch.rs solve 75c088c4ea0a3a14
 history/parametric/split.rs module 633be48f12beff1e
 history/parametric/split.rs new 9e324a856307e750
 history/parametric/split.rs row b8afb22f9c2d1ed5

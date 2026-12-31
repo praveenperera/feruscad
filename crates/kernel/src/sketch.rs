@@ -85,7 +85,7 @@ pub enum SketchRule {
     #[expect(missing_docs, reason = "the variant explains its fields")]
     PointOnCircle { pin: Pin, center: Pin, radius: f64 },
     /// The line through `a,b` touches the circle of positive radius around `center`.
-    /// The center keeps its initial side of the directed line, defaulting to the left on the line.
+    /// The original pin guesses select the side of the directed line, defaulting to the left.
     #[expect(missing_docs, reason = "the variant explains its fields")]
     TangentLineCircle {
         a: Pin,
@@ -261,10 +261,26 @@ impl Sketch {
     /// Damped least squares. With several solutions it finds one near the guess. Built for sketches
     /// of up to a few dozen points, as each step solves a dense system
     pub fn solve(&self) -> Result<Solved, SketchError> {
-        let guesses = &self.pins.places;
-        if !guesses.iter().all(|p| p.is_in_reach()) {
+        self.solve_from([])
+    }
+
+    /// Start selected points at new coordinates while retaining the tangent sides
+    /// defined by the original pin guesses.
+    pub fn solve_from(
+        &self,
+        starts: impl IntoIterator<Item = (Pin, V2)>,
+    ) -> Result<Solved, SketchError> {
+        if !self.pins.places.iter().all(|p| p.is_in_reach()) {
             return Err(SketchError::OutOfReach);
         }
+        let mut initial = std::borrow::Cow::Borrowed(self.pins.places.as_slice());
+        for (pin, start) in starts {
+            if !start.is_in_reach() {
+                return Err(SketchError::OutOfReach);
+            }
+            initial.to_mut()[self.pins.row_of(pin)?] = start;
+        }
+        let guesses = initial.as_ref();
         let rules = self
             .rules
             .iter()
