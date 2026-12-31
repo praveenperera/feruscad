@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use feruscad::{
     Body, Budget, Color, Design, Direction, Exceptions, FaultCode, Filament, Look, LookFrom,
-    Looked, Move, Part, Pictures, Plane, Printer, Solid, Verified, degrees, mm,
+    Looked, Move, Part, PartRole, Pictures, Plane, Printer, Solid, Verified, degrees, mm,
 };
 use png::{ColorType, Decoder};
 use tempfile::TempDir;
@@ -331,6 +331,36 @@ fn a_look_shows_a_design_that_a_check_refuses() {
     let (out, seen) = looked(&Look { hide, ..front });
     assert!(seen.green() == 0 && seen.blue() > 10_000);
     assert_eq!((out.parts.len(), out.hidden[0].as_str()), (1, "shell"));
+}
+
+#[test]
+fn a_look_shows_reference_parts_in_their_own_colors() {
+    let green = Filament::new(1, "PLA", Color::rgb(0, 200, 0)).unwrap();
+    let base = cube("base", 10.0, 0.0).with_filament(&green).unwrap();
+    let wall = cube("wall", 10.0, 15.0)
+        .as_reference()
+        .unwrap()
+        .with_color(Color::rgb(0, 0, 200))
+        .unwrap();
+    let parts = vec![base, wall];
+    let design = Design::new(&Printer::unmeasured(), parts, vec![], vec![]).unwrap();
+    let mut look = Look {
+        from: LookFrom::Front,
+        ..Look::default()
+    };
+    let both = design.look(&look).unwrap();
+    assert_eq!(both.parts.len(), 2);
+    assert_eq!(both.parts[0].role, PartRole::Printed);
+    assert_eq!(both.parts[1].name.as_str(), "wall");
+    assert_eq!(both.parts[1].role, PartRole::Reference);
+    let seen = Seen::of_bytes(&both.png);
+    assert!(seen.green() > 10_000 && seen.blue() > 10_000);
+
+    look.hide.push("wall".into());
+    let only = design.look(&look).unwrap();
+    assert_eq!(only.parts, both.parts[..1]);
+    assert_eq!(only.hidden[0].as_str(), "wall");
+    assert!(Seen::of_bytes(&only.png).blue() < FEW);
 }
 
 #[test]

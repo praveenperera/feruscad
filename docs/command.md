@@ -667,6 +667,8 @@ check yet, and `--except ID` continues without it, as in `--except clearance:lid
 ## A picture without a browser
 
 `look` builds a model and renders it as one PNG. It runs no checks, so it also renders a design that `check` refuses, which helps to find the cause.
+The picture shows printed parts and reference parts. References use their chosen color or a metal finish, as in the overview.
+Use `--hide` with the name of either kind of part.
 Sizes, `--file`, `--variant`, `--printer` and `--seconds` work as in `check`.
 
 | Option | What it does |
@@ -677,12 +679,16 @@ Sizes, `--file`, `--variant`, `--printer` and `--seconds` work as in `check`.
 | `--hide PART` | Hides a part. Repeat it for each part. The others keep their positions and colors |
 | `--out FILE.png` | The output path. The default is `out/NAME-look.png`. An existing file is replaced |
 
+If the build or render fails, `look` tries to remove any stale PNG at the output path. It leaves symbolic links, directories
+and files without a PNG signature alone.
+
 The cut applies to the parts as displayed, so with `--explode` it uses their moved positions. A view direction that lies in the cut
 plane, such as `--view front --cut z=5`, shows the height of the remaining half but not the cut face, and `notes` says so.
 
 The JSON has `ok`, `file`, `printer`, `picture` with the path, `width`, `height`, `view`, `cut` with `axis` and `at_mm` or `null`,
-`explode`, `parts`, `hidden`, `notes`, `problems` and `log`. Each part has `name`, and `low_mm` and `high_mm` as displayed. `notes` has the
-problems listed in the heading of the picture. An unknown part, a cut that misses, and hiding every part exit with 2.
+`explode`, `parts`, `hidden`, `notes`, `problems` and `log`. Each part has `name`, and `low_mm` and `high_mm` as displayed.
+Reference parts also have `"role": "reference"`. `notes` has the problems listed in the heading of the picture.
+An unknown part, a cut that misses, and hiding every part exit with 2.
 A model with no drawable geometry exits with 1. If building the model produces no design, the command exits with 1 and prints the output of `check`.
 
 ## Exit codes and JSON

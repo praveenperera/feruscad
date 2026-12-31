@@ -10,7 +10,8 @@ use crate::bounds::Bounds3;
 use crate::design::Design;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::name::Name;
-use crate::piece::Piece;
+use crate::part::PartRole;
+use crate::piece::{AssemblyPiece, Piece};
 use crate::place::Plane;
 
 /// Where a [`Look`] looks from
@@ -88,6 +89,8 @@ pub struct Look {
 pub struct LookedPart {
     /// Its name in the files
     pub name: Name,
+    /// Whether it prints or is a reference
+    pub role: PartRole,
     /// The box around it where the picture shows it, before a cut
     pub bounds: Bounds3,
 }
@@ -114,7 +117,7 @@ pub struct Looked {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum LookError {
-    /// The hide list left no pieces to draw
+    /// The hide list left no parts to draw
     AllHidden(Fault),
     /// Any other fault while preparing or drawing the picture
     Fault(Fault),
@@ -186,7 +189,8 @@ impl Design {
             .iter()
             .map(|own| format!("there is no picture of {own}"))
             .collect();
-        if set.pieces.is_empty() {
+        let entries: Vec<_> = set.assembly().collect();
+        if entries.is_empty() {
             let fault = Fault::new(
                 FaultCode::NothingLeft,
                 "picture",
@@ -198,10 +202,12 @@ impl Design {
             }
             .into());
         }
+        let matches = |piece: &Piece, name: &str| {
+            name == piece.name.as_str() || name == piece.item.part().as_str()
+        };
         for name in &look.hide {
-            let is_it = |p: &Piece| *name == p.name.as_str() || *name == *p.item.part().as_str();
-            if !set.pieces.iter().any(is_it) {
-                let names: Vec<&str> = set.pieces.iter().map(|p| p.name.as_str()).collect();
+            if !entries.iter().any(|entry| matches(entry.piece(), name)) {
+                let names: Vec<_> = entries.iter().map(|e| e.piece().name.as_str()).collect();
                 let reason = "there is no part of this name to hide";
                 let fault = Fault::new(FaultCode::UnknownPart, format!("part {name}"), reason);
                 return Err(fault
@@ -209,19 +215,23 @@ impl Design {
                     .into());
             }
         }
-        let is_hidden = |p: &Piece| {
-            let mut names = look.hide.iter();
-            names.any(|own| *own == p.name.as_str() || *own == *p.item.part().as_str())
-        };
-        let shown: Vec<usize> = (0..set.pieces.len())
-            .filter(|&i| !is_hidden(&set.pieces[i]))
-            .collect();
+        let mut shown = Vec::new();
+        let mut hidden = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let piece = entry.piece();
+            if look.hide.iter().any(|name| matches(piece, name)) {
+                hidden.push(piece.name.clone());
+            } else {
+                shown.push(i);
+            }
+        }
         if shown.is_empty() {
             let fault = Fault::new(FaultCode::NothingLeft, "picture", "no part is left to draw");
             return Err(LookError::AllHidden(fault.hint("hide fewer parts")));
         }
 
-        let bounds: Vec<Bounds> = set.pieces.iter().map(|p| p.placed.bounds()).collect();
+        // Keep the same offsets when a part is hidden.
+        let bounds: Vec<_> = entries.iter().map(|e| e.piece().placed.bounds()).collect();
         if look.explode > 0.0 && bounds.len() == 1 {
             notes.push("there is only one part, so nothing moves apart".into());
         }
@@ -234,7 +244,8 @@ impl Design {
         };
         let parts = in_parallel(&shown, |&i| {
             let by = Affine::shift(ways[i] * look.explode);
-            let piece = &set.pieces[i];
+            let piece = entries[i].piece();
+            // As in the assembled overview, references already carry their own color.
             let part = album.part(piece, &piece.placed, by)?;
             // a part keeps its color when another one is hidden
             Ok(match part.color() {
@@ -244,7 +255,11 @@ impl Design {
         });
         let parts = parts.into_iter().collect::<Result<Vec<_>>>()?;
         let listed = shown.iter().zip(&parts).map(|(&i, part)| LookedPart {
-            name: set.pieces[i].name.clone(),
+            name: entries[i].piece().name.clone(),
+            role: match entries[i] {
+                AssemblyPiece::Printed(_) => PartRole::Printed,
+                AssemblyPiece::Reference(_) => PartRole::Reference,
+            },
             bounds: Bounds3(part.bounds()),
         });
         let listed: Vec<LookedPart> = listed.collect();
@@ -290,12 +305,7 @@ impl Design {
             width: drawing.picture.width(),
             height: drawing.picture.height(),
             parts: listed,
-            hidden: set
-                .pieces
-                .iter()
-                .filter(|p| is_hidden(p))
-                .map(|p| p.name.clone())
-                .collect(),
+            hidden,
             notes,
         })
     }

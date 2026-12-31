@@ -2,10 +2,11 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum as _;
-use feruscad::{Direction, FaultCode, Look, LookError, LookFrom, Looked, Plane, mm};
+use feruscad::{Direction, FaultCode, Look, LookError, LookFrom, Looked, PartRole, Plane, mm};
 use feruscad_lang::diagnostic::Code;
 use feruscad_lang::json::Json;
 
@@ -22,7 +23,14 @@ use crate::{Answer, End};
 const FOLDER: &str = "out";
 
 pub fn look(args: &LookArgs) -> Answer {
-    draw(args).unwrap_or_else(|refusal| refusal)
+    draw(args).unwrap_or_else(|refusal| {
+        let path = output_path(args);
+        // A failed build may not have validated the variant as a file name.
+        if args.out.is_some() || path.parent() == Some(Path::new(FOLDER)) {
+            let _ = remove_stale_png(&path);
+        }
+        refusal
+    })
 }
 
 fn draw(args: &LookArgs) -> Result<Answer, Answer> {
@@ -43,7 +51,7 @@ fn draw(args: &LookArgs) -> Result<Answer, Answer> {
     let drawn = session.look(&wanted, args.json)?;
     let looked = match &drawn.looked {
         Ok(looked) => looked,
-        Err(error) => return Ok(refused(&drawn, error, args.json)),
+        Err(error) => return Err(refused(&drawn, error, args.json)),
     };
     let path = write(args, &looked.png)?;
     let text = if args.json {
@@ -57,18 +65,37 @@ fn draw(args: &LookArgs) -> Result<Answer, Answer> {
     })
 }
 
+fn output_path(args: &LookArgs) -> PathBuf {
+    if let Some(path) = &args.out {
+        return path.clone();
+    }
+    let mut name = args.file.file_stem().unwrap_or_default().to_os_string();
+    if let Some(variant) = &args.variant {
+        name.push(format!("-{variant}"));
+    }
+    name.push("-look.png");
+    Path::new(FOLDER).join(name)
+}
+
+/// A failed look must not leave an older picture looking current.
+fn remove_stale_png(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_file() {
+        let mut signature = [0; 8];
+        fs::File::open(path)?.read_exact(&mut signature)?;
+        if &signature == b"\x89PNG\r\n\x1a\n" {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes the picture where the caller wants it
 fn write(args: &LookArgs, png: &[u8]) -> Result<PathBuf, Answer> {
-    let (path, made) = match &args.out {
-        Some(path) => (path.clone(), Ok(())),
-        None => {
-            let mut name = args.file.file_stem().unwrap_or_default().to_os_string();
-            if let Some(variant) = &args.variant {
-                name.push(format!("-{variant}"));
-            }
-            name.push("-look.png");
-            (Path::new(FOLDER).join(name), fs::create_dir_all(FOLDER))
-        }
+    let path = output_path(args);
+    let made = if args.out.is_none() {
+        fs::create_dir_all(FOLDER)
+    } else {
+        Ok(())
     };
     made.and_then(|()| put(&path, png)).map_err(|error| {
         let message = format!("{} cannot be written: {error}", path.display());
@@ -107,10 +134,14 @@ fn text(args: &LookArgs, drawn: &Drawn<'_>, looked: &Looked, path: &Path) -> Str
     let mut out = format!("{}\n", drawn.printer.text());
     outcome_text(&mut out, drawn.source, &drawn.outcome);
     for part in &looked.parts {
+        let label = match part.role {
+            PartRole::Printed => "",
+            PartRole::Reference => " (reference)",
+        };
         let (low, high) = (part.bounds.low(), part.bounds.high());
         let _ = writeln!(
             out,
-            "shows {}: {} to {}",
+            "shows {}{label}: {} to {}",
             part.name,
             corner(low),
             corner(high)
@@ -143,11 +174,15 @@ fn text(args: &LookArgs, drawn: &Drawn<'_>, looked: &Looked, path: &Path) -> Str
 fn json(args: &LookArgs, drawn: &Drawn<'_>, looked: &Looked, path: &Path) -> String {
     let list = |all: Vec<Json>| Json::List(all);
     let parts = looked.parts.iter().map(|part| {
-        Json::Object(vec![
+        let mut fields = vec![
             ("name", part.name.as_str().into()),
             ("low_mm", point(part.bounds.low())),
             ("high_mm", point(part.bounds.high())),
-        ])
+        ];
+        if part.role == PartRole::Reference {
+            fields.push(("role", part.role.as_str().into()));
+        }
+        Json::Object(fields)
     });
     let cut = args.cut.map(|cut| {
         Json::Object(vec![
