@@ -1,8 +1,9 @@
 //! Check the operations and edge selections returned by the independent decoder
 //!
 //! A Move requires explicit Move mode, one named body and a resolved matrix.
-//! The evaluated states independently establish that the selected body came
-//! from the expected step and that the Move introduced no new body.
+//! Stored states identify the step that created the selected body and reveal
+//! any new body identity introduced by an intermediate Move. The final Move
+//! has no stored state, so the archive inventory check catches extra bodies.
 
 pub(super) mod bindings;
 

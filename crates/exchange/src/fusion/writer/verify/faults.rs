@@ -11,10 +11,11 @@ use super::super::{
 use cadmpeg_codec_f3d::F3dCodec;
 use cadmpeg_ir::design::{
     dimension::Dimension,
+    evaluation::StateBase,
     feature::FeatureOperation,
     ops::body::{TransformBodies, TransformMode},
     ops::swept::ExtrudeDirection,
-    refs::{Evaluated, Member, Position},
+    refs::{Evaluated, Member, Position, RecordRef},
     selection::{Picks, RuleTerm, SelectionRule},
 };
 use cadmpeg_ir::ids::BodyId;
@@ -573,16 +574,32 @@ fn a_decoded_move_cannot_make_a_new_body() -> Result<()> {
         })
         .map(|id| Evaluated::State(Position::After(Member::Feature(id))))
         .collect();
-    let state = ir
-        .design
-        .evaluations
+    let evaluations = &mut ir.design.evaluations;
+    let (move_index, move_id, state) = evaluations
         .iter_mut()
-        .filter(|own| after_moves.contains(&own.of))
-        .find_map(|own| own.content.as_mut())
+        .enumerate()
+        .filter(|(_, own)| after_moves.contains(&own.of))
+        .find_map(|(index, own)| Some((index, own.id.clone(), own.content.as_mut()?)))
         .ok_or_eyre("missing stored state after a Move")?;
     let mut extra = ir.geometry.bodies[0].clone();
-    extra.id = BodyId::mint("test:geometry:body#copy")?;
+    let extra_id = BodyId::mint("test:geometry:body#copy")?;
+    extra.id = extra_id.clone();
     state.delta.records.bodies.push(extra);
+
+    let base = StateBase::Evaluation(move_id);
+    let (before_index, before) = evaluations
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, own)| Some((index, own.content.as_mut()?)))
+        .find(|(_, state)| state.base == base)
+        .ok_or_eyre("missing stored state before the Move")?;
+    before.delta.removed.push(RecordRef::Body(extra_id.clone()));
+
+    let limits = super::fusion::archive::own_options().policy.limits;
+    let mut states = ir.state_bodies();
+    assert!(states.at(move_index, &limits)?.contains(extra_id.as_str()));
+    assert!(!states.at(before_index, &limits)?.contains(extra_id.as_str()));
+
     let error = readback::features(&recipe, &ir, targets).unwrap_err();
     assert_eq!(error.to_string(), "decoded Move made a new body");
     Ok(())
