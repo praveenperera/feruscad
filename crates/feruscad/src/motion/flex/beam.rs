@@ -95,6 +95,7 @@ impl CantileverBeam {
     }
 
     /// Conservative envelope of the beam and rotated hook during entry.
+    /// For y / L <= 0.20, this covers tip shortening up to 0.65 y² / L.
     pub fn pinched(&self) -> &Solid {
         &self.pinched
     }
@@ -145,7 +146,8 @@ impl CantileverBeam {
 }
 
 pub(super) fn peak_strain(length: Length, thickness: Length, travel: Length) -> f64 {
-    1.5 * thickness.in_mm() * travel.in_mm() / length.in_mm().powi(2)
+    let length = length.in_mm();
+    1.5 * thickness.in_mm() * travel.in_mm() / (length * length)
 }
 
 impl CantileverSizes {
@@ -164,7 +166,10 @@ impl CantileverSizes {
         let nose = self.grip * 2.0;
         let inward = self.tip_angle((-low).max(zero));
         let outward = self.tip_angle(high.max(zero));
-        let start = self.length - (half * inward).max(height * outward);
+        // Extend only the near edge so the box still reaches the unshortened tip.
+        let y = low.abs().max(high.abs()).in_mm();
+        let shortening = mm(0.65 * y * y / self.length.in_mm());
+        let start = self.length - (half * inward).max(height * outward) - shortening;
         let tip = self.length + nose + (height * inward).max(half * outward);
         if start <= zero {
             return Err(FlexError::MismatchedBounds);

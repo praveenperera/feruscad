@@ -129,7 +129,7 @@ impl FlexEvidence {
 
     pub(super) fn check(&self, sizes: CantileverSizes) -> FlexStrain {
         let peak = peak_strain(sizes.length, sizes.thickness, sizes.deflection);
-        let (allowable, basis, note) = match self {
+        let (limit, allowable, basis, note) = match self {
             Self::CouponCalibrated {
                 max_safe_strain,
                 coupon_length,
@@ -151,12 +151,14 @@ impl FlexEvidence {
                 let allowable = max_safe_strain.min(measured);
                 if covered {
                     (
+                        *max_safe_strain,
                         allowable,
                         StrainBasis::CouponCalibrated,
                         "Limited to the coupon material, print orientation and tested cycles.",
                     )
                 } else {
                     (
+                        *max_safe_strain,
                         allowable,
                         StrainBasis::OutsideMeasuredRange,
                         "Coupon geometry, strain, travel or cycle count does not cover this beam.",
@@ -164,6 +166,7 @@ impl FlexEvidence {
                 }
             }
             Self::AnalyticScreening { material } => (
+                material.allowed_strain,
                 material.allowed_strain,
                 StrainBasis::AnalyticScreening,
                 "Screening only. Printed-layer adhesion, creep and repeated-cycle fatigue \
@@ -173,9 +176,10 @@ impl FlexEvidence {
         let (basis, note) =
             model_limit(sizes.length, sizes.thickness, sizes.deflection).unwrap_or((basis, note));
         let verdict = match basis {
-            StrainBasis::CouponCalibrated | StrainBasis::AnalyticScreening if peak > allowable => {
-                Verdict::Fails(Basis::Bounded)
-            }
+            StrainBasis::BeamTooStubby => Verdict::NotClear,
+            // Linear strain underestimates large-deflection strain. Missing
+            // coverage cannot undo a failure against the material limit.
+            _ if peak > limit => Verdict::Fails(Basis::Bounded),
             StrainBasis::CouponCalibrated => Verdict::Holds(Basis::Bounded),
             _ => Verdict::NotClear,
         };

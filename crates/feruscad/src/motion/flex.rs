@@ -4,8 +4,9 @@
 //! point load at its free end with zero end moment. For tip travel y, length L
 //! and thickness t, the linear model gives root strain 1.5 t y / L² and tip
 //! rotation 1.5 y / L radians. It requires L >= 3 t and y / L <= 0.20.
-//! The faceted arm neglects axial shortening. Pinched and swept profiles
-//! bound the rotating nose with a box, which can flag tight clearances.
+//! For y / L <= 0.20, `pinched()` and `spring_room()` conservatively cover
+//! tip shortening up to 0.65 y² / L. Their bounding box for the rotating
+//! nose can flag tight clearances.
 //! Allow positive separation at a flush seat. A zero-gap stroke can report
 //! contact even where a static overlap check permits touching faces.
 

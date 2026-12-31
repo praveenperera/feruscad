@@ -150,8 +150,29 @@ fn coupon_range_is_inclusive_and_safe_strain_caps_the_pass() {
         outside.beams[0].strain.basis,
         StrainBasis::OutsideMeasuredRange
     );
-    assert_eq!(run(0.005, 1.49).verdict(), Verdict::NotClear);
+    assert_eq!(run(0.005, 1.49).verdict(), FAIL);
     assert_eq!(run(0.005, 1.5).verdict(), FAIL);
+}
+
+#[test]
+fn strain_above_coupon_measurement_but_below_safe_limit_is_inconclusive() {
+    let mut evidence = coupon(0.005, 2.4);
+    if let FlexEvidence::CouponCalibrated { coupon_length, .. } = &mut evidence {
+        *coupon_length = mm(30.0);
+    }
+    let sizes = CantileverSizes {
+        deflection: mm(1.2),
+        ..sizes()
+    };
+    let beam = CantileverBeam::new(root(1.0), sizes, -Direction::Y).unwrap();
+    let report = clip(core(), vec![beam], evidence)
+        .check(&[("remote", &block(30.0, 20.0, 1.0, 1.0))])
+        .unwrap();
+    let strain = &report.beams[0].strain;
+    assert!((strain.allowable - 0.004).abs() < 1e-12);
+    assert!((strain.peak - 0.0045).abs() < 1e-12);
+    assert_eq!(strain.basis, StrainBasis::OutsideMeasuredRange);
+    assert_eq!(strain.verdict, Verdict::NotClear);
 }
 
 #[test]
@@ -388,6 +409,25 @@ fn invalid_geometry_evidence_and_empty_scenes_are_rejected() {
         install.check(&[("lip", &lip()), ("lip", &lip())]),
         Err(FlexError::ObstacleName)
     ));
+}
+
+#[test]
+fn tip_shortening_brings_the_nose_into_a_narrow_rib() {
+    let sizes = CantileverSizes {
+        deflection: mm(4.0),
+        ..sizes()
+    };
+    let beam = CantileverBeam::new(root(1.0), sizes, -Direction::Y).unwrap();
+    // Rotation alone starts the nose at x = 19.85. Shortening brings it
+    // back to x = 19.33, below the cubic arm's lower edge at the rib.
+    let rib = block(19.4, 0.59, 0.04, 0.06);
+    let report = clip(core(), vec![beam], screening())
+        .check(&[("rib", &rib)])
+        .unwrap();
+    assert_eq!(
+        report.beams[0].spring_room,
+        FlexCheck::SpringRoomBlocked("rib".into())
+    );
 }
 
 #[test]
