@@ -17,7 +17,7 @@ Use `feruscad calls shell` to inspect any call's signature and arguments, or `fe
 - **Round and bent shapes:** [turned from half of a section](#turned-from-half-of-a-section), [a round at the top, a bevel at the foot](#a-round-at-the-top-a-bevel-at-the-foot), [from square to round](#from-square-to-round), [a bent tube](#a-bent-tube), [a spring](#a-spring)
 - **Strong, light, and easy to print:** [a bracket with a round inside](#a-bracket-with-a-round-inside), [a large hole from the side](#a-large-hole-from-the-side), [a slot below a bridge](#a-slot-below-a-bridge), [a light panel](#a-light-panel), [a limit for weight and size](#a-limit-for-weight-and-size), [longer than the bed](#longer-than-the-bed)
 - **Letters, pictures and colors:** [a sign](#a-sign), [letters around a cup](#letters-around-a-cup), [a picture from an SVG file](#a-picture-from-an-svg-file), [two colors](#two-colors)
-- **Parts that go together:** [a rail and a slide](#a-rail-and-a-slide), [a hinge with a pin](#a-hinge-with-a-pin), [two gears](#two-gears)
+- **Parts that go together:** [a rail and a slide, put in place past a cabinet](#a-rail-and-a-slide), [a hinge with a pin](#a-hinge-with-a-pin), [two gears](#two-gears)
 - **More from one file:** [two kinds of one part](#two-kinds-of-one-part), [a knob with a grip](#a-knob-with-a-grip), [change a part from a file](#change-a-part-from-a-file)
 
 ## Boxes and lids
@@ -746,10 +746,11 @@ fn build() -> Result<Design> {
 
 ### A rail and a slide
 
-Draw the rail once, and the slot is the same drawing offset by the gap on every side.
+Draw the rail once, and the slot is the same drawing offset by the gap on every side. The rail goes into a cabinet that is there already, so the
+cabinet is a `reference`, and `assembly_order` proves that both parts can be put in place through its open front.
 
 ```fcad dovetail.fcad
-//! A holder that slides onto a rail from the end
+//! A holder that slides onto a rail from the end, inside of a cabinet
 
 /// Length of the rail
 input length: Length = 40mm in 20mm..=100mm
@@ -765,7 +766,15 @@ fn build() -> Result<Design> {
 
     let rail = part("rail", rail)?
     let holder = part("holder", holder, print: turn(180deg, around: X))?
-    design(parts: [rail, holder], fits: [clearance(rail, holder, .Sliding)?])
+
+    // the back and the top of the cabinet. Nobody prints it, and it is open toward -y
+    let back = box(width: 70mm, depth: 4mm, height: 30mm, center: (0mm, length / 2 + 4mm, 15mm))?
+    let top = box(width: 70mm, depth: length + 6mm, height: 4mm, center: (0mm, 3mm, 30mm))?
+    let cabinet = reference("cabinet", back.join(top)?)?
+    // each part starts in front of the cabinet and goes straight along y
+    let far = length + 20mm
+    let order = assembly_order(base: [cabinet], steps: [insert_step(rail, Y, far)?, insert_step(holder, Y, far)?])?
+    design(parts: [rail, holder, cabinet], fits: [clearance(rail, holder, .Sliding)?], requirements: [order])
 }
 
 /// Extrudes a drawing seen from the front into a bar along y, centered on the origin
@@ -773,6 +782,10 @@ fn along(drawing: Drawing, by: Length) -> Result<Solid> {
     drawing.extrude(by, on: FRONT.moved((0mm, by / 2, 0mm))?)
 }
 ```
+
+A base must have what is there before the first step. With `insert_step(holder, -Z, far)?` the design is refused, as the holder meets the cabinet on its way
+down. Steps are straight moves of rigid parts. For screws, add [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver), and see
+[how parts go together](motion.md#how-parts-go-together) for what no order can tell.
 
 ### A hinge with a pin
 

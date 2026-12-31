@@ -1,7 +1,21 @@
 # Motion and assembly
 
-Turning parts, sliding parts and assembly sequences, with proofs in the model and playback in `viewer.html`. The same checks are available in Rust, see
-[mechanisms.md](mechanisms.md).
+Can this part be put in place, and do the parts move without a collision? This page covers assembly sequences, turning parts and sliding parts, with
+proofs in the model and playback in `viewer.html`. The same checks are available in Rust, see [mechanisms.md](mechanisms.md).
+
+## How parts go together
+
+Every fit can hold in the finished object although nobody can assemble it: a wall blocks the way in, or a screw sits where no screwdriver reaches.
+`check` looks at the parts in their final places, so ask for the way there separately. It prints a note when a design has several parts and no
+`assembly_order`.
+
+| Question | What answers it |
+|---|---|
+| Can this part be put in place, past the parts that are there already? | `assembly_order` with one `insert_step` per part, see [the order of assembly](#the-order-of-assembly) |
+| Does a screw seat and hold, and does a screwdriver or a hex key reach its head? | `check_fastener`, see [tool access](hardware.md#tool-access-and-room-for-a-screwdriver) |
+| Can a part come out again, or is it held? | `part.slides_free(Z)?` and `part.stops_at(1mm, along: X)?`, see [whether one part is free](#whether-one-part-is-free) |
+| Does a snap flex far enough, or can a part tilt on its way into place? | No order can tell, as its steps are straight moves of rigid parts. Measure the bend, and print a test piece |
+| Is there room for a hand, and can anyone see the screw? | No check can tell. Look at the parts with `feruscad look --cut` and in the viewer |
 
 ## Parts that one drive moves
 
@@ -81,7 +95,7 @@ These calls move one part, or a few, while all others stay fixed:
 
 ## The order of assembly
 
-A part can fit in its final position and still be impossible to insert. `assembly_order` starts from a base and inserts one part per step:
+A part can fit in its final position and still be impossible to insert. `assembly_order` starts from a base and puts one part in place per step:
 
 ```fcad
 //! A box with a block that is retained by the lid
@@ -108,6 +122,52 @@ fn build() -> Result<Design> {
 - If the start position is blocked by something farther out, the step still holds, with a warning. Use a longer `distance` in that case
 - Parts that no step names are listed in the answer as `Not in the order`, and their insertion is not checked. A step is a single straight move, so
   a part that must tilt or turn into position cannot be expressed as a step
+- Parts are rigid, so a snap that has to flex on its way in is refused as a collision
+- A step moves the part alone. [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver) checks the seat of a screw and the way of its tool
+
+### Install or assemble a part among existing ones
+
+One printed part needs an order too when it goes into something that is there already, such as a housing, a wall or a machine:
+
+1. Model the surroundings as [reference parts](reference-parts.md) in their real places, with everything that the new part has to pass on its way in
+2. Put them into the `base`, with the parts that you install first
+3. Add one `insert_step` per part that you install, in the order in which a person would do it, and start each one outside of all other parts
+
+```fcad insert.fcad
+//! A bracket with a removable insert, inside of a housing that is open at the front
+
+/// Width of the insert
+input width: Length = 40mm in 20mm..=60mm
+
+fn build() -> Result<Design> {
+    let gap = printer.gap(.Sliding)
+    let outer = width + 2 * gap + 8mm
+    // a floor, a wall at the back and a roof. The housing exists already, so nobody prints it
+    let shell = box(width: outer + 20mm, depth: 60mm, height: 50mm, center: (0mm, 0mm, 21mm))?
+    let room = box(width: outer + 30mm, depth: 60mm, height: 42mm, center: (0mm, -4mm, 21mm))?
+    let housing = reference("housing", shell.cut(room)?)?
+
+    let block = box(width: outer, depth: 40mm, height: 20mm, center: (0mm, 0mm, 10mm))?
+    let pocket = box(width: width + 2 * gap, depth: 40mm, height: 20mm, center: (0mm, -4mm, 14mm))?
+    let bracket = part("bracket", block.cut(pocket)?)?
+    let insert = part("insert", box(width, depth: 34mm, height: 14mm, center: (0mm, -2mm, 11mm))?)?
+
+    let order = assembly_order(base: [housing], steps: [insert_step(bracket, Y, 80mm)?, insert_step(insert, Y, 80mm)?])?
+    design(
+        parts: [bracket, insert, housing],
+        fits: [
+            rests_on(bracket, housing)?,
+            rests_on(insert, bracket)?,
+            clearance(bracket, insert, .Sliding, pulled: Z * 1mm)?,
+        ],
+        requirements: [order],
+    )
+}
+```
+
+All fits hold here whichever way the insert comes. Only the order tells that it has to come from the front: with `insert_step(insert, -Z, 80mm)?` the
+answer is `step 2 does not work: insert goes toward -z and meets housing`. A recipe with a rail in a cabinet is in
+[a rail and a slide](recipes.md#a-rail-and-a-slide).
 
 ## Playback in the viewer
 

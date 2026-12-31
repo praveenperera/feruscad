@@ -130,6 +130,9 @@ ok, ..
 - `fails` and `not_clear` block the export. Fix the model instead of working around the check
 - An `error` gives the line, the value it found and the value it expected. Most errors include a hint you can copy
 
+- A `note` tells what nobody checked. This design has two parts and no `assembly_order`, so nothing proves that the lid can be put in place.
+  See [how parts go together](motion.md#how-parts-go-together) for `insert_step`, `reference` parts around a mount, and `check_fastener`
+
 No check knows whether a part is strong, or whether a hole is where you wanted it. Look at the picture to catch both.
 
 ## Traps
@@ -209,6 +212,8 @@ part(name: Text, solid: Solid, print: Option<Move>, ..
 clearance(first: FitSide, second: FitSide, gap: Gap, pulled: Option<Point3>, ..
 rests_on(upper: FitSide, lower: FitSide, down: Option<Direction>, within: Option<Length>) -> Result<PartFit>
 mass_at_most(part: Part, limit: Mass, density: Density) -> Result<Requirement>
+assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>
+insert_step(part: Part, approach_direction: Direction, distance: Length) -> Result<InsertStep>
 design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>
 ```
 
@@ -224,6 +229,7 @@ design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List
 
 ```sh
 feruscad guide round edges      # search these docs for a task, a call or an error
+feruscad guide how parts go together   # whether each part can be put in place
 feruscad calls Drawing          # constructors and methods of a type
 feruscad calls thread           # calls with this word in their name, then calls that mention it
 feruscad explain no_edge_room   # what an error code means
