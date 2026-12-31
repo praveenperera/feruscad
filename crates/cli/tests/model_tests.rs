@@ -485,4 +485,15 @@ test "short" {
         assert_eq!(problem["code"], code, "{result}");
         assert_has(&problem.to_string(), &has);
     }
+
+    // no test has to run for that, as each command reads the names
+    assert_eq!(folder.told(&["check", "right.fcad"]).0, 0);
+    let (exit, result) = parsed(&folder, &["check", "other.fcad", "--json"]);
+    assert_eq!(exit, 1, "{result}");
+    let problem = &result["problems"][0];
+    assert_eq!(problem["code"], "unreadable_size", "{result}");
+    assert_has(
+        &problem.to_string(),
+        &["`mode` takes a case of `Mode`, not of `Other`"],
+    );
 }
