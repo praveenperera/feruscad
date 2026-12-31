@@ -1,5 +1,6 @@
 use super::pages::{About, Pages};
-use super::{Found, Guide, MOST_NAMED, Told, calls_of};
+use super::words::Words;
+use super::{Found, Guide, MOST_NAMED, Told, calls_of, focus};
 
 fn guide(more: &[(&'static str, &'static str)]) -> Guide {
     let mut pages = Vec::from(include!(concat!(env!("OUT_DIR"), "/pages.rs")));
@@ -156,4 +157,51 @@ fn guide_finds_onboarding_conversion_and_cad_export_topics() {
             "{query:?} did not include {expected_section:?}: {all:?}"
         );
     }
+}
+
+#[test]
+fn plain_questions_about_assembly_lead_to_its_checks() {
+    let guide = guide(&[]);
+    let together = "motion.md#how-parts-go-together";
+    let order = "motion.md#the-order-of-assembly";
+    let install = "motion.md#install-or-assemble-a-part-among-existing-ones";
+    let tool = "hardware.md#tool-access-and-room-for-a-screwdriver";
+    for (query, first) in [
+        ("can this part be put in place", together),
+        ("how parts go together", together),
+        ("how do parts go together", together),
+        ("put parts together", together),
+        ("assembly order", order),
+        ("assembly check", order),
+        ("install part", install),
+        ("assemble", install),
+        ("tool access", tool),
+        ("screwdriver", tool),
+        ("screwdriver room", tool),
+        ("can a screwdriver reach the screw", tool),
+    ] {
+        let told = asked(&guide, query);
+        let [told] = &told[..] else {
+            panic!("{query}: {} answers", told.len());
+        };
+        let names = names(told);
+        assert_eq!(names[0], first, "{query}: {names:?}");
+    }
+    let text = |name: &str| &guide.pages.named(name).expect("a section").text;
+    for name in [together, order] {
+        assert!(text(name).contains("`assembly_order`"), "{name}");
+    }
+    assert!(text(tool).contains("`check_fastener`"));
+}
+
+#[test]
+fn a_title_counts_by_how_much_of_it_a_question_asks_for() {
+    let asked = Words::key("tool access");
+    assert_eq!(focus("Access of the tools", &asked), 1.0);
+    assert_eq!(focus("Limits", &asked), 0.0);
+    let (narrow, wide) = (
+        focus("Tool access", &asked),
+        focus("Insertion, tool access and removal", &asked),
+    );
+    assert!(narrow > wide && wide > 0.0, "{narrow} {wide}");
 }
