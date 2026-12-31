@@ -303,31 +303,30 @@ impl Relating<'_> {
     ) -> Result<Vec<Hold>, OutputError> {
         let model = self.built.model();
         let kept: HashSet<_> = joints.iter().map(|joint| joint.mate).collect();
+        let stationary = model.stationary();
+        // Freedom was measured across each moving group before any mates were lost.
+        let missing = model
+            .mates()
+            .iter()
+            .filter(|m| !kept.contains(&m.name))
+            .map(|m| m.name.clone())
+            .collect();
+        let affected = model.displaced_by(&missing);
         let mut holds = Vec::with_capacity(self.built.placed().len());
         for (row, placed) in self.built.placed().iter().enumerate() {
             let part = &model.parts()[placed.part];
             let motion = part.place.as_ref().filter(|_| part.has_driven_placement());
             let occurrence = model.occurrences().get(row);
             let start = occurrence.map_or(Placement::STILL, |own| own.place);
-            let is_mated = |own: &PlannedMate| {
-                [&own.stays, &own.moves]
-                    .iter()
-                    .any(|side| side.of == placed.name)
-            };
-            let is_joined = (joints.iter()).any(|own| own.sides.iter().any(|side| side.row == row));
-            let is_held = !model.mates().is_empty() && occurrence.is_some_and(|own| own.is_held);
-            let is_moved = !is_held && model.mates().iter().any(is_mated);
-            // Freedom was measured with the original mates, before any losses.
-            let missing = || {
-                model
-                    .mates()
-                    .iter()
-                    .any(|m| is_mated(m) && !kept.contains(&m.name))
-            };
+            let is_joined = joints
+                .iter()
+                .any(|own| own.sides.iter().any(|side| side.row == row));
+            let is_held = !model.mates().is_empty() && stationary.contains(&placed.name);
+            let is_moved = !model.mates().is_empty() && !is_held;
             let hold = match motion {
-                Some(_) if is_moved && (placed.freedom != 0 || missing()) => {
+                Some(_) if is_moved && (placed.freedom != 0 || affected.contains(&placed.name)) => {
                     let why = if placed.freedom == 0 {
-                        "a determining mate was lost, so the starting placement formula cannot be discarded as redundant"
+                        "a mate in its connected group was lost, so the starting placement formula cannot be discarded as redundant"
                     } else {
                         "its mates leave it free to move, and FreeCAD does not start again from the place that a parameter gives"
                     };

@@ -639,14 +639,26 @@ impl ReadyFiles {
             will_write(&folder.join(file.path()), file.bytes());
         }
         let mut staged = Vec::new();
+        let mut siblings = Vec::new();
         let mut beside = |kind: &str, path: &Path, target: &Destination, contents: &[u8]| {
+            let sibling = matches!(target, Destination::Sibling(_));
             let what = format!("{kind} {}", path.display());
             let failed = move |error: io::Error| {
+                if sibling {
+                    let reason = if error.kind() == ErrorKind::AlreadyExists {
+                        "assembly sibling already exists".to_owned()
+                    } else {
+                        format!("cannot write assembly sibling: {error}")
+                    };
+                    return Fault::new(FaultCode::File, what.clone(), reason)
+                        .hint("choose a fresh writable directory for the assembly");
+                }
                 Fault::new(FaultCode::File, what.clone(), error.to_string())
                     .hint("name a file in a folder that is there")
             };
             let file = target.stage(path, contents).map_err(&failed)?;
-            staged.push((file, failed));
+            let queue = if sibling { &mut siblings } else { &mut staged };
+            queue.push((file, failed));
             Ok::<_, Fault>(())
         };
         if let Some(step) = &step {
@@ -695,7 +707,8 @@ impl ReadyFiles {
             }
         }
         let export = export.write_with(move || {
-            for (file, failed) in staged {
+            // Until every sibling is written, dropping the queue rolls back the entire set.
+            for (file, failed) in siblings.into_iter().chain(staged) {
                 commit(file).map_err(failed)?;
             }
             if let Some((path, file)) = proofs {
@@ -1660,9 +1673,80 @@ pub fn write_all(
 mod tests {
     use std::fs;
 
+    use crate::cad_export::AssemblyFormat;
     use feruscad::{Part, Printer, Solid, mm};
 
     use super::*;
+
+    #[test]
+    fn sibling_collision_after_reservation_rolls_back_before_assembly_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let iam = root.path().join("pair.iam");
+        let sldasm = root.path().join("pair.sldasm");
+        let first = root.path().join("block.ipt");
+        let second = root.path().join("block.SLDPRT");
+        for path in [&iam, &sldasm] {
+            fs::write(path, "previous").unwrap();
+        }
+        let args = crate::args::CadArgs {
+            iam: Some(AssemblyFormat::Iam.output(iam.to_str().unwrap()).unwrap()),
+            sldasm: Some(
+                AssemblyFormat::Sldasm
+                    .output(sldasm.to_str().unwrap())
+                    .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let source = Source::new(
+            "block.fcad",
+            r#"//! Block
+fn build() -> Result<Design> {
+    design(parts: [part("block", rectangle(width: 10mm, height: 10mm)?.extrude(10mm)?)?])
+}"#,
+        );
+        let solid = Solid::block(mm(10.), mm(10.), mm(10.), (mm(0.), mm(0.), mm(5.))).unwrap();
+        let part = Part::new("block", &solid).unwrap();
+        let verified = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![])
+            .unwrap()
+            .verify(&Exceptions::none())
+            .unwrap();
+        let wanted = Wanted {
+            scope: Scope::Export(LayoutPolicy::Preserve),
+            step: None,
+            fcstd: None,
+            cad: CadExportWanted::of(&args, CadRequest::of(&args, &source)),
+            history: None,
+            glb: None,
+            flat: None,
+        };
+        let prepare = || ReadyFiles::of(&verified, &root.path().join("out"), &wanted, &[]).unwrap();
+        let ready = prepare();
+        fs::write(&second, "mine").unwrap();
+        let failed = ready.write_with(|_| panic!("committed despite a sibling collision"));
+        assert!(matches!(failed, Err(e) if e.reason.contains("sibling already exists")));
+        assert_eq!(fs::read(&iam).unwrap(), b"previous");
+        assert_eq!(fs::read(&sldasm).unwrap(), b"previous");
+        assert!(!first.exists());
+        assert_eq!(fs::read(&second).unwrap(), b"mine");
+
+        fs::remove_file(&second).unwrap();
+        let mut commits = 0;
+        prepare()
+            .write_with(|file| {
+                assert!(first.is_file() && second.is_file());
+                if commits < 2 {
+                    assert_eq!(fs::read(&iam).unwrap(), b"previous");
+                    assert_eq!(fs::read(&sldasm).unwrap(), b"previous");
+                }
+                file.commit()?;
+                commits += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(commits, 4);
+        assert_ne!(fs::read(&iam).unwrap(), b"previous");
+        assert_ne!(fs::read(&sldasm).unwrap(), b"previous");
+    }
 
     #[test]
     fn sidecar_commits_keep_the_folder_locked() {

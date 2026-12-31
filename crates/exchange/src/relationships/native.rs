@@ -4,7 +4,9 @@
 //! unsupported, and an occurrence is either driven by functioning mates or fixed, so a saved
 //! transform never counts as a working relationship
 
-use super::{Anchor, AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource};
+use super::{
+    Anchor, AssemblyReport, NativeJoint, RelationshipLoss, RelationshipLosses, RelationshipSource,
+};
 use crate::{Origin, Outcome, Transfer};
 use feruscad_files::parametric::{
     Formula, Key, OccurrenceFace, PlannedMate, PlannedMateRule, Rebuilt,
@@ -135,7 +137,7 @@ impl FunctioningRelationship {
 /// Why no live mate places an occurrence
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FixedReason {
-    /// The designer holds it still
+    /// The solver holds it still
     Held,
     /// No mate names it
     NoRelationship,
@@ -169,7 +171,7 @@ pub enum UnsupportedReason {
     Formula,
     /// The native part has no single persistent name for a face
     Face,
-    /// No surviving path to a held occurrence
+    /// No surviving path to a stationary occurrence
     Unanchored,
     /// No native hold flag
     Held,
@@ -232,7 +234,7 @@ pub(crate) fn retain_anchored<T>(
         refused.push(refuse(
             mate,
             UnsupportedReason::Unanchored,
-            "no surviving mate path to a held occurrence",
+            "no surviving mate path to a stationary occurrence",
         ));
         false
     });
@@ -450,6 +452,7 @@ impl RelationshipAccount {
                 _ => None,
             })
             .collect();
+        let stationary = model.stationary();
         let mut fixed = Vec::new();
         let mut driven = Vec::new();
         for (placed, component) in rebuilt.placed().iter().zip(components) {
@@ -460,10 +463,7 @@ impl RelationshipAccount {
                 .filter(|mate| mate.stays.of == *name || mate.moves.of == *name)
                 .map(|mate| mate.name.clone())
                 .partition(|mate| lost.contains(mate));
-            let is_held = model
-                .occurrences()
-                .iter()
-                .any(|own| own.name == *name && own.is_held);
+            let is_held = stationary.contains(name);
             let reason = match (is_held, by.is_empty(), gone.is_empty()) {
                 (true, ..) => FixedReason::Held,
                 (false, false, _) => {
@@ -709,14 +709,16 @@ impl From<&RelationshipAccount> for AssemblyReport {
             .iter()
             .map(|p| p.occurrence.to_string())
             .collect();
-        report.unsupported_relationships = account
-            .unsupported()
-            .iter()
-            .map(|lost| RelationshipLoss {
-                of: lost.source.clone(),
-                why: lost.detail.clone(),
-            })
-            .collect();
+        report.relationships = RelationshipLosses::Known(
+            account
+                .unsupported()
+                .iter()
+                .map(|lost| RelationshipLoss {
+                    of: lost.source.clone(),
+                    why: lost.detail.clone(),
+                })
+                .collect(),
+        );
         report
     }
 }

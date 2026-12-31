@@ -427,22 +427,29 @@ fn every_mate_hold_and_driven_place_is_a_native_relationship() {
         others,
         [
             (
-                "Part004",
-                FcstdRelationshipKind::Placement {
-                    occurrence: occurrence("post")
-                },
-                true
-            ),
-            (
                 "GroundedJoint",
                 FcstdRelationshipKind::Grounded {
                     occurrence: occurrence("plate")
                 },
                 false
             ),
+            (
+                "GroundedJoint001",
+                FcstdRelationshipKind::Grounded {
+                    occurrence: occurrence("post")
+                },
+                true
+            ),
+            (
+                "GroundedJoint002",
+                FcstdRelationshipKind::Grounded {
+                    occurrence: occurrence("block")
+                },
+                false
+            ),
         ]
     );
-    assert_eq!(labels(report), ["block"]);
+    assert!(labels(report).is_empty());
     assert_eq!(report.unsupported_relationships, []);
     for name in [
         "in_hole",
@@ -652,7 +659,7 @@ fn what_freecad_cannot_keep_is_refused_or_reported_apart() {
     let loose = written(&only_angle, HistoryMode::AllowFixed).unwrap();
     let report = report(&loose);
     assert_eq!(joints(report).len(), 5);
-    assert_eq!(labels(report), ["flap", "block"]);
+    assert_eq!(labels(report), ["flap"]);
     let [lost] = report.unsupported_relationships.as_slice() else {
         panic!("{report:?}");
     };
@@ -686,8 +693,7 @@ fn a_joint_that_no_longer_reaches_a_grounded_part_does_not_count() {
     assert_eq!(joints(report).len(), 5);
 }
 
-#[test]
-fn a_lost_determining_joint_also_loses_the_start_formula() {
+fn with_lost_lid_mate() -> ModelParts {
     let mut parts = parts();
     // At the nominal width the right edge is vertical, but an edit turns it.
     let corners = [
@@ -717,6 +723,12 @@ fn a_lost_determining_joint_also_loses_the_start_formula() {
     )
     .unwrap();
     parts.parts[2] = part("lid", "cover", sketch, mm(4.));
+    parts
+}
+
+#[test]
+fn a_lost_determining_joint_also_loses_the_start_formula() {
+    let mut parts = with_lost_lid_mate();
     parts.parts[2].place = Some(PlannedTransform::Translate([of("gap"), mm(0.), mm(0.)]));
     let model = model(parts);
     assert_eq!(model.rebuild().unwrap().placed()[2].freedom, 0);
@@ -731,6 +743,68 @@ fn a_lost_determining_joint_also_loses_the_start_formula() {
     }
     let id = ItemId::Occurrence(model.occurrence_id(&key("lid")).unwrap());
     assert_eq!(outcome(&written, id, IntentKind::Places), Outcome::Fixed);
+}
+
+#[test]
+fn a_lost_lid_mate_also_loses_the_start_formula_of_a_block_on_the_lid() {
+    let mut parts = with_lost_lid_mate();
+    parts.parts[5].place = Some(PlannedTransform::Translate([of("gap"), mm(0.), mm(0.)]));
+    parts.occurrences[5].place = at(0., 0., 14.);
+    for (name, lid, block) in [
+        ("above", face("cover").end(), face("cube").start()),
+        ("left", face("cover").side(3, 4), face("cube").side(3, 4)),
+        ("front", face("cover").side(0, 4), face("cube").side(0, 4)),
+    ] {
+        parts.mates.push(mate(
+            name,
+            ["lid"],
+            lid,
+            ["block"],
+            block,
+            PlannedMateRule::Coincident,
+        ));
+    }
+    let model = model(parts);
+    assert_eq!(model.rebuild().unwrap().placed()[5].freedom, 0);
+    let written = written(&model, HistoryMode::AllowFixed).unwrap();
+    let report = report(&written);
+    assert_eq!(joints(report).len(), 8);
+    let losses: Vec<_> = report
+        .unsupported_relationships
+        .iter()
+        .map(|loss| &loss.of)
+        .collect();
+    assert_eq!(
+        losses,
+        [
+            &FcstdRelationshipSource::Mate(key("lid_right")),
+            &FcstdRelationshipSource::Placement(key("block")),
+        ]
+    );
+    let id = ItemId::Occurrence(model.occurrence_id(&key("block")).unwrap());
+    assert_eq!(outcome(&written, id, IntentKind::Places), Outcome::Fixed);
+}
+
+#[test]
+fn a_lost_mate_does_not_affect_another_group_on_the_same_stationary_plate() {
+    let mut parts = parts();
+    parts.occurrences[0].is_held = false;
+    parts.mates[5].rule = PlannedMateRule::Angle(Formula::degrees(180.));
+    parts.parts[2].place = Some(PlannedTransform::Translate([of("gap"), mm(0.), mm(0.)]));
+    let model = model(parts);
+    let written = written(&model, HistoryMode::AllowFixed).unwrap();
+    let report = report(&written);
+    assert_eq!(joints(report).len(), 5);
+    assert_eq!(report.unsupported_relationships.len(), 1);
+    assert_eq!(
+        report.unsupported_relationships[0].of,
+        FcstdRelationshipSource::Mate(key("leans"))
+    );
+    let id = ItemId::Occurrence(model.occurrence_id(&key("lid")).unwrap());
+    assert_eq!(
+        outcome(&written, id, IntentKind::Places),
+        Outcome::Translated
+    );
 }
 
 #[test]
@@ -829,7 +903,7 @@ fn a_checked_assembly_keeps_other_joints_when_one_is_unsupported() {
     assert!(checked_assembly(parts.clone(), HistoryMode::Strict).is_err());
     let (file, transfers) = checked_assembly(parts, HistoryMode::AllowFixed).unwrap();
     assert_eq!(joints(&file.assembly).len(), 5);
-    assert_eq!(labels(&file.assembly), ["flap", "block"]);
+    assert_eq!(labels(&file.assembly), ["flap"]);
     assert_eq!(file.assembly.unsupported_relationships.len(), 1);
     assert!(!file.assembly.joint_driven_placements.contains(&key("flap")));
     assert!(file.assembly.joint_driven_placements.contains(&key("lid")));

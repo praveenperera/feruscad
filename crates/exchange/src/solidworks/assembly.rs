@@ -92,13 +92,16 @@ pub fn export_solidworks_assembly(
         }
     }
     crate::relationships::retain_anchored(rebuilt, &mut mates, |m| m.0.planned, &mut refused);
-    refused.extend(model.occurrences().iter().filter(|p| p.is_held).map(|p| {
-        UnsupportedRelationship {
-            source: crate::RelationshipSource::Held(p.name.clone()),
-            reason: UnsupportedReason::Held,
-            detail: "SOLIDWORKS stores only the transform without a component fix flag".into(),
-        }
-    }));
+    refused.extend(
+        model
+            .stationary()
+            .into_iter()
+            .map(|name| UnsupportedRelationship {
+                source: crate::RelationshipSource::Held(name.clone()),
+                reason: UnsupportedReason::Held,
+                detail: "SOLIDWORKS stores only the transform without a component fix flag".into(),
+            }),
+    );
     if mode == HistoryMode::Strict && !refused.is_empty() {
         return Err(Error::StrictRelationshipsRefused(refused));
     }

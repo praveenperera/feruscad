@@ -31,7 +31,7 @@ use crate::model::{
 use crate::printer::Chosen;
 use crate::values::Values;
 use crate::{Answer, End};
-use feruscad_exchange::{Anchor, AssemblyReport, RelationshipSource, RelationshipStatus};
+use feruscad_exchange::{Anchor, AssemblyReport, RelationshipLosses, RelationshipSource};
 
 /// Keep the report representation when including it with serialized SDK measurements
 pub fn from_report(json: Json) -> serde_json::Value {
@@ -976,7 +976,7 @@ fn assembly_json(report: &AssemblyReport) -> Json {
         .iter()
         .map(|name| name.to_string().into());
     let fixed = report.fixed_placements.iter().cloned().map(Json::Text);
-    let lost = report.unsupported_relationships.iter().map(|loss| {
+    let lost = |loss: &feruscad_exchange::RelationshipLoss| {
         let (kind, name) = match &loss.of {
             RelationshipSource::Held(name) => ("held", name),
             RelationshipSource::Mate(name) => ("mate", name),
@@ -987,7 +987,11 @@ fn assembly_json(report: &AssemblyReport) -> Json {
             ("name", name.to_string().into()),
             ("reason", loss.why.clone().into()),
         ])
-    });
+    };
+    let (status, losses) = match &report.relationships {
+        RelationshipLosses::Known(items) => ("known", Json::List(items.iter().map(lost).collect())),
+        RelationshipLosses::Unknown => ("unknown", Json::Null),
+    };
     Json::Object(vec![
         ("functioning_joints", Json::List(joints.collect())),
         ("driven_placements", Json::List(driven.collect())),
@@ -1014,21 +1018,8 @@ fn assembly_json(report: &AssemblyReport) -> Json {
                     .collect(),
             ),
         ),
-        (
-            "relationship_status",
-            match report.relationship_status {
-                RelationshipStatus::Known => "known",
-                RelationshipStatus::Unknown => "unknown",
-            }
-            .into(),
-        ),
-        (
-            "unsupported_relationships",
-            match report.relationship_status {
-                RelationshipStatus::Known => Json::List(lost.collect()),
-                RelationshipStatus::Unknown => Json::Null,
-            },
-        ),
+        ("relationship_status", status.into()),
+        ("unsupported_relationships", losses),
     ])
 }
 
@@ -1058,13 +1049,14 @@ fn assembly_text(out: &mut String, report: &AssemblyReport) {
         };
         let _ = writeln!(out, "  {name}: {kind}");
     }
-    if report.relationship_status == RelationshipStatus::Unknown {
+    let RelationshipLosses::Known(losses) = &report.relationships else {
         let _ = writeln!(
             out,
             "  lost relationships unknown because model capture failed"
         );
-    }
-    for loss in &report.unsupported_relationships {
+        return;
+    };
+    for loss in losses {
         let _ = writeln!(out, "  dropped {} ({})", loss.of, one_line(&loss.why));
     }
 }

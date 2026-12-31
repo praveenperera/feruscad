@@ -67,7 +67,7 @@ pub use parametric::{
 };
 pub use plan::{Artifact, Plan, Progress, export_parametric};
 pub use relationships::{
-    Anchor, AssemblyReport, NativeJoint, RelationshipLoss, RelationshipSource, RelationshipStatus,
+    Anchor, AssemblyReport, NativeJoint, RelationshipLoss, RelationshipLosses, RelationshipSource,
 };
 /// Editable assemblies for SOLIDWORKS and Inventor with their live mates kept apart from fixed places
 #[cfg(any(feature = "inventor", feature = "solidworks"))]

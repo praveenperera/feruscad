@@ -1756,9 +1756,7 @@ fn build() -> Result<Design> {
     assert_eq!(output["fcstd"]["features"], 2);
 }
 
-#[test]
-fn all_three_assembly_exports_report_native_records_and_check_sibling_files() {
-    let source = r#"//! Two spaced panels
+const PANELS: &str = r#"//! Two spaced panels
 /// Separation
 input space: Length = 2mm in 1mm..=5mm
 fn build() -> Result<Design> {
@@ -1772,7 +1770,23 @@ fn build() -> Result<Design> {
     let pair = assembly("pair", parts: [base,lid])?.mated([rests], held: [base])?
     design(parts: pair.parts()?)
 }"#;
-    let folder = Folder::new("cad-assembly-reports", &[("model.fcad", source)]);
+
+#[test]
+fn all_three_formats_anchor_the_stationary_side_without_an_explicit_hold() {
+    let source = PANELS.replace(", held: [base]", "");
+    check_panel_exports("implicit", &source);
+}
+
+#[test]
+fn all_three_assembly_exports_report_native_records_and_check_sibling_files() {
+    check_panel_exports("explicit", PANELS);
+}
+
+fn check_panel_exports(case: &str, source: &str) {
+    let folder = Folder::new(
+        &format!("cad-assembly-reports-{case}"),
+        &[("model.fcad", source)],
+    );
     let flags = [
         "--fcstd",
         "pair.FCStd",
@@ -1854,7 +1868,10 @@ fn build() -> Result<Design> {
         assert_eq!(read.mates.len(), 1);
         assert_eq!(read.components.len(), 2);
     }
-    let folder = Folder::new("cad-assembly-text", &[("model.fcad", source)]);
+    let folder = Folder::new(
+        &format!("cad-assembly-text-{case}"),
+        &[("model.fcad", source)],
+    );
     let args = [&["export", "model.fcad"][..], &flags].concat();
     let (exit, text) = folder.told(&args);
     assert_eq!(exit, 0, "{text}");
@@ -1872,6 +1889,58 @@ fn build() -> Result<Design> {
     );
     assert_eq!(text.matches("driven placement lid").count(), 3, "{text}");
     assert_eq!(text.matches("native Distance mate_1").count(), 3, "{text}");
+}
+
+#[test]
+fn numeric_freecad_fallback_reports_known_relationship_losses() {
+    let source = r#"//! Spaced panels and spacers
+/// Offset
+input shift: Length = 2mm in 1mm..=4mm
+fn build() -> Result<Design> {
+    let a = rectangle(width: 24mm, height: 16mm)?.extrude(6mm)?.named("stock")?
+    let b = rectangle(width: 18mm, height: 12mm)?.extrude(4mm)?.named("cover")?
+    let base = part("base", a)?
+    let lid = part("lid", b, place: (shift, 0mm, 0mm))?
+    let top = a.named_face("stock".end())?.seat(of: base)?
+    let bottom = b.named_face("cover".start())?.seat(of: lid)?
+    let rests = top.distance(bottom, gap: 2mm)?
+    let left = box(width: 5mm, depth: 5mm, height: 2mm, center: (-30mm, 0mm, 1mm))?
+    let right = box(width: 5mm, depth: 5mm, height: 2mm, center: (30mm, 0mm, 1mm))?
+    let spacers = part_of_bodies("spacers", [body("left", left)?, body("right", right)?], pieces: 2)?
+    let group = assembly("panels", parts: [base,lid,spacers])?.mated([rests], held: [base])?
+    design(parts: group.parts()?)
+}"#;
+    let folder = Folder::new("cad-assembly-numeric", &[("model.fcad", source)]);
+    let flags = ["--fcstd", "panels.FCStd", "--cad-history", "allow-fixed"];
+    let report = export(&folder, &flags);
+    let history = &report["export"]["fcstd_history"];
+    assert_eq!(history["editability"], "numeric_features", "{history}");
+    let assembly = &history["assembly"];
+    assert_eq!(assembly["relationship_status"], "known", "{history}");
+    let lost = assembly["unsupported_relationships"].as_array().unwrap();
+    for (kind, name) in [
+        ("held", "base"),
+        ("mate", "mate_1"),
+        ("placement", "lid"),
+        ("held", "spacers"),
+    ] {
+        assert!(
+            lost.iter()
+                .any(|loss| loss["kind"] == kind && loss["name"] == name),
+            "{assembly}"
+        );
+    }
+    let (exit, text) = folder.told(&[&["export", "model.fcad"][..], &flags].concat());
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "dropped held base",
+            "dropped mate mate_1",
+            "dropped place of lid",
+            "dropped held spacers",
+        ],
+    );
 }
 
 #[test]
@@ -1989,7 +2058,13 @@ fn build() -> Result<Design> {
         assert_eq!(assembly["driven_placements"], serde_json::json!([]));
         assert_eq!(assembly["fixed_placements"], serde_json::json!(["slider"]));
         let lost = assembly["unsupported_relationships"].as_array().unwrap();
-        assert_eq!(lost.len(), 1);
+        if flag == "--sldasm" {
+            assert_eq!(lost.len(), 2);
+            assert_eq!(lost[1]["kind"], "held");
+            assert_eq!(lost[1]["name"], "slider");
+        } else {
+            assert_eq!(lost.len(), 1);
+        }
         assert_eq!(lost[0]["kind"], "placement");
         assert_eq!(lost[0]["name"], "slider");
         assert!(

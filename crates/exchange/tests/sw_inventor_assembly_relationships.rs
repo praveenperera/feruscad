@@ -5,9 +5,9 @@ use cfb::CompoundFile;
 use feruscad_exchange::{
     Anchor, AssemblyExport, AssemblyExportError, Exchange, FixedReason, FunctioningRelationship,
     Input, Inputs, Limits, Outcome, Policy, ReadAssembly, ReadRule, RelationshipAccount,
-    RelationshipError, RelationshipSource, Selection, Sense, Target, Transfer, UnsupportedReason,
-    ValueLink, export_inventor_assembly, export_solidworks_assembly, read_inventor_assembly,
-    read_solidworks_assembly,
+    RelationshipError, RelationshipLosses, RelationshipSource, Selection, Sense, Target, Transfer,
+    UnsupportedReason, ValueLink, export_inventor_assembly, export_solidworks_assembly,
+    read_inventor_assembly, read_solidworks_assembly,
 };
 use feruscad_files::{
     FileUnit,
@@ -545,9 +545,11 @@ fn two_parts_keep_every_mate_and_formula() {
         }
         let mut numeric = feruscad_exchange::AssemblyReport::default();
         numeric.record_numeric_fallback(&rebuilt);
+        let RelationshipLosses::Known(losses) = numeric.relationships else {
+            panic!("missing numeric losses")
+        };
         assert!(
-            numeric
-                .unsupported_relationships
+            losses
                 .iter()
                 .any(|loss| loss.of == RelationshipSource::Held(key("ground")))
         );
@@ -587,13 +589,20 @@ fn three_parts_separate_driven_places_from_fixed_ones() {
             fixed(&out.account),
             [
                 ("ground", FixedReason::Held, anchor),
-                ("spare", FixedReason::NoRelationship, anchor),
+                ("spare", FixedReason::Held, anchor),
             ]
         );
         let grounded: Vec<_> = read.components.iter().map(|own| own.grounded).collect();
         let is_grounded = cad == Cad::Inventor;
         assert_eq!(grounded, [is_grounded, false, false, is_grounded]);
-        assert_eq!(out.outcome("spare", "placement").1, "fixed_transform");
+        assert_eq!(
+            out.outcome("spare", "placement").1,
+            if is_grounded {
+                "held_occurrence"
+            } else {
+                "fixed_transform"
+            }
+        );
         assert_eq!(out.outcome("cover", "placement").1, "mate_driven_placement");
         same_geometry(&out, &rebuilt);
     }
@@ -611,7 +620,7 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
         }
         let rebuilt = rebuilt(own);
         let lost = ["swing", "on_arm", "reach"];
-        let wanted = cad.with_held(
+        let mut wanted = cad.with_held(
             lost.map(|name| {
                 (
                     RelationshipSource::Mate(key(name)),
@@ -620,6 +629,12 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
             })
             .to_vec(),
         );
+        if cad == Cad::Solidworks {
+            wanted.push((
+                RelationshipSource::Held(key("spare")),
+                UnsupportedReason::Held,
+            ));
+        }
         assert_eq!(
             cad.export(&rebuilt, HistoryMode::Strict).err(),
             Some(wanted.clone())
@@ -639,7 +654,10 @@ fn strict_refuses_a_lost_mate_and_allow_fixed_reports_it() {
         assert_eq!(report.functioning_joints.len(), 2);
         assert_eq!(report.driven_placements, [key("lever")]);
         assert_eq!(report.fixed_placements, ["ground", "cover", "spare"]);
-        assert_eq!(report.unsupported_relationships.len(), wanted.len());
+        let RelationshipLosses::Known(losses) = report.relationships else {
+            panic!("missing mate losses")
+        };
+        assert_eq!(losses.len(), wanted.len());
         for name in lost {
             assert_eq!(out.outcome(name, "mate").0, Outcome::Unsupported);
         }
@@ -700,12 +718,12 @@ fn a_lost_placement_expression_does_not_drop_the_mates_on_the_same_part() {
         assert_eq!(report.functioning_joints.len(), 3);
         assert_eq!(report.driven_placements, [key("lever")]);
         assert_eq!(report.fixed_placements, ["ground"]);
+        let RelationshipLosses::Known(losses) = report.relationships else {
+            panic!("missing placement losses")
+        };
+        assert_eq!(losses.len(), 1 + usize::from(cad == Cad::Solidworks));
         assert_eq!(
-            report.unsupported_relationships.len(),
-            1 + usize::from(cad == Cad::Solidworks)
-        );
-        assert_eq!(
-            report.unsupported_relationships[0].of,
+            losses[0].of,
             feruscad_exchange::RelationshipSource::Placement(key("ground"))
         );
         assert_eq!(

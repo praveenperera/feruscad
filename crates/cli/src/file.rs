@@ -216,7 +216,7 @@ pub enum Destination {
 }
 
 impl Destination {
-    /// Prepares the whole file beside its destination without replacing it
+    /// Stages replacements beside their targets and creates siblings exclusively in place.
     pub fn stage(&self, path: &Path, contents: &[u8]) -> io::Result<Staged> {
         let staged = match self {
             Self::Existing(target) => {
@@ -229,9 +229,16 @@ impl Destination {
                 staged
             }
             Self::Sibling(target) => {
-                let mut file = Staged::new(target.clone())?;
-                file.create_only = true;
-                file
+                let file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)?;
+                Staged {
+                    target: None,
+                    path: target.clone(),
+                    file,
+                    remove_on_drop: true,
+                }
             }
             Self::New(target) => Staged::new(target.clone())?,
         };
@@ -250,11 +257,11 @@ pub fn create(path: &Path, text: &str) -> io::Result<()> {
     })
 }
 
-/// A file beside the one it is going to replace. It goes away unless it takes that place
+/// An uncommitted file. Siblings already occupy their final names and need no rename.
 #[must_use = "the file goes away unless committed"]
 pub struct Staged {
-    create_only: bool,
-    target: PathBuf,
+    remove_on_drop: bool,
+    target: Option<PathBuf>,
     path: PathBuf,
     file: File,
 }
@@ -266,10 +273,10 @@ impl Staged {
         let path = target.with_file_name(name);
         let file = File::create_new(&path)?;
         Ok(Self {
-            target,
+            target: Some(target),
             path,
             file,
-            create_only: false,
+            remove_on_drop: true,
         })
     }
 
@@ -278,19 +285,20 @@ impl Staged {
         self.file.sync_all()
     }
 
-    /// Moves the complete file into place
-    pub fn commit(self) -> io::Result<()> {
-        if self.create_only {
-            // Publish atomically without clobbering a file created since reservation.
-            return fs::hard_link(&self.path, &self.target);
+    /// Publish a replacement or keep a successfully written sibling.
+    pub fn commit(mut self) -> io::Result<()> {
+        if let Some(target) = &self.target {
+            fs::rename(&self.path, target)?;
         }
-        fs::rename(&self.path, &self.target)
+        self.remove_on_drop = false;
+        Ok(())
     }
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        // after the rename there is nothing of this name
-        let _ = fs::remove_file(&self.path);
+        if self.remove_on_drop {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }

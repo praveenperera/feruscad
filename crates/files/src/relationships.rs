@@ -1,6 +1,7 @@
-//! Relationships omitted from a native assembly, independent of its file format.
+//! Assembly connectivity and lost relationships shared by the native formats.
 
-use crate::parametric::Key;
+use crate::parametric::{Key, ParametricModel, PlannedMate};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// A relationship that the document lacks
@@ -15,7 +16,7 @@ pub struct RelationshipLoss {
 /// What a relationship of a model comes from
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RelationshipSource {
-    /// An occurrence the designer holds still
+    /// An occurrence the solver holds still
     Held(Key),
     /// A mate
     Mate(Key),
@@ -39,40 +40,70 @@ impl fmt::Display for RelationshipLoss {
     }
 }
 
+impl ParametricModel {
+    /// The solver holds explicit anchors and occurrences no original mate moves.
+    /// Losing a mate on export must never create a new anchor.
+    pub fn stationary(&self) -> BTreeSet<&Key> {
+        let moved: BTreeSet<_> = self.mates().iter().map(|m| &m.moves.of).collect();
+        self.occurrences()
+            .iter()
+            .filter(|p| p.is_held || !moved.contains(&p.name))
+            .map(|p| &p.name)
+            .collect()
+    }
+
+    /// A changed or missing mate affects its entire moving group. Two groups
+    /// joined only through a stationary occurrence remain independent.
+    pub(crate) fn displaced_by(&self, changed: &BTreeSet<Key>) -> BTreeSet<Key> {
+        if changed.is_empty() {
+            return BTreeSet::new();
+        }
+        let stationary = self.stationary();
+        let affected = self
+            .mates()
+            .iter()
+            .filter(|m| changed.contains(&m.name))
+            .flat_map(|m| [&m.stays.of, &m.moves.of])
+            .filter(|name| !stationary.contains(*name));
+        let links = self
+            .mates()
+            .iter()
+            .filter(|m| !stationary.contains(&m.stays.of) && !stationary.contains(&m.moves.of));
+        connected(affected, links)
+    }
+}
+
 impl crate::parametric::Rebuilt {
-    /// Occurrences connected to an authored hold through the surviving mate records.
-    pub fn reached_from_holds<'a>(
-        &self,
-        kept: impl IntoIterator<Item = &'a Key>,
-    ) -> std::collections::BTreeSet<Key> {
-        use std::collections::{BTreeMap, BTreeSet};
+    /// Occurrences connected to a stationary occurrence through the surviving mate records.
+    pub fn reached_from_holds<'a>(&self, kept: impl IntoIterator<Item = &'a Key>) -> BTreeSet<Key> {
         let kept: BTreeSet<_> = kept.into_iter().collect();
-        let mut edges = BTreeMap::new();
-        for mate in self
+        let links = self
             .model()
             .mates()
             .iter()
-            .filter(|m| kept.contains(&m.name))
-        {
-            let (a, b) = (&mate.stays.of, &mate.moves.of);
-            edges.entry(a).or_insert_with(Vec::new).push(b);
-            edges.entry(b).or_insert_with(Vec::new).push(a);
-        }
-        let mut pending: Vec<_> = self
-            .model()
-            .occurrences()
-            .iter()
-            .filter(|p| p.is_held)
-            .map(|p| &p.name)
-            .collect();
-        let mut reached = BTreeSet::new();
-        while let Some(name) = pending.pop() {
-            if reached.insert(name.clone())
-                && let Some(next) = edges.get(name)
-            {
-                pending.extend(next);
-            }
-        }
-        reached
+            .filter(|m| kept.contains(&m.name));
+        connected(self.model().stationary(), links)
     }
+}
+
+fn connected<'a>(
+    start: impl IntoIterator<Item = &'a Key>,
+    mates: impl IntoIterator<Item = &'a PlannedMate>,
+) -> BTreeSet<Key> {
+    let mut edges = BTreeMap::new();
+    for mate in mates {
+        let (a, b) = (&mate.stays.of, &mate.moves.of);
+        edges.entry(a).or_insert_with(Vec::new).push(b);
+        edges.entry(b).or_insert_with(Vec::new).push(a);
+    }
+    let mut pending: Vec<_> = start.into_iter().collect();
+    let mut reached = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if reached.insert(name.clone())
+            && let Some(next) = edges.get(name)
+        {
+            pending.extend(next);
+        }
+    }
+    reached
 }

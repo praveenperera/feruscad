@@ -177,8 +177,7 @@ impl<'a> CadRequest<'a> {
                     match captured {
                         Ok(rebuilt) => report.record_numeric_fallback(&rebuilt),
                         Err(_) => {
-                            report.relationship_status =
-                                feruscad_exchange::RelationshipStatus::Unknown
+                            report.relationships = feruscad_exchange::RelationshipLosses::Unknown
                         }
                     }
                 }
