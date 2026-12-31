@@ -4,7 +4,7 @@ use feruscad::{Design, Exceptions, Part, PrintedPiece, Printer, Solid, Supports,
 
 use feruscad_lang::source::Source;
 
-use super::orca::PlateTold;
+use super::orca::{PlateTold, SpeedClass};
 use super::{Checked, FilesTold, Hanging, Look, Looked, Pass, Slicing, in_the_air};
 use crate::model_tests::ModelTests;
 
@@ -22,6 +22,7 @@ fn checked(slicing: Slicing) -> Checked<'static> {
 
 fn look() -> Look {
     Look {
+        speed: SpeedClass::Standard,
         walls: 2,
         has_own_fill: false,
         plates: vec![PlateTold {
@@ -173,15 +174,25 @@ fn only_a_piece_that_settles_its_supports_may_hang_in_the_air() {
 }
 
 #[test]
-fn a_plate_tells_its_grams_and_its_time() {
-    let mut text = String::new();
-    checked(Slicing::Done(look())).text(&mut text, &Source::new("clip.fcad", ""));
-    assert!(
-        text.contains(
-            "plate 1: 22.4 g of PLA in 125 layers, 2 h 40 min at slow made-up speeds, with 2 walls and 15% infill\n"
-        ),
-        "{text}"
-    );
+fn a_plate_tells_its_grams_time_and_speed_class() {
+    let source = Source::new("clip.fcad", "");
+    for (speed, class) in [
+        (SpeedClass::Fast, "fast"),
+        (SpeedClass::Standard, "standard"),
+    ] {
+        let own = checked(Slicing::Done(Look { speed, ..look() }));
+        let mut text = String::new();
+        own.text(&mut text, &source);
+        assert!(
+            text.contains(&format!(
+                "plate 1: 22.4 g of PLA in 125 layers, 2 h 40 min at approximate {class} baseline speeds, with 2 walls and 15% infill\n"
+            )),
+            "{text}"
+        );
+        let json = own.json(own.pass(), &source).to_string();
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(report["slicer"]["speed_class"], class);
+    }
 }
 
 #[test]

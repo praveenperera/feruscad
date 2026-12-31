@@ -12,12 +12,12 @@ use std::panic::resume_unwind;
 use std::path::Path;
 use std::thread;
 
-use feruscad::{Bed, File, PrintedPiece, Verified};
+use feruscad::{File, PrintedPiece, Printer, Verified};
 use feruscad_check::{Limits, check_parts, read_project};
 use feruscad_lang::json::Json;
 use feruscad_lang::source::Source;
 
-use self::orca::{Fill, Orca, PlateTold, Sliced, Trouble};
+use self::orca::{Fill, Orca, PlateTold, Sliced, SpeedClass, Trouble};
 use crate::args::ReadyArgs;
 use crate::certificate::Certified;
 use crate::ends::MOST_BUILDS;
@@ -70,6 +70,7 @@ enum Slicing {
 
 /// What came of a file that OrcaSlicer sliced
 struct Look {
+    speed: SpeedClass,
     walls: u8,
     /// A part asks for walls or infill of its own, which beat those of this check
     has_own_fill: bool,
@@ -244,6 +245,7 @@ impl Look {
             );
         }
         let walls = self.walls;
+        let speed = self.speed.name();
         let own_fill = if self.has_own_fill {
             ", apart from what a part asks for itself"
         } else {
@@ -253,7 +255,7 @@ impl Look {
             let minutes = (own.time.as_secs_f64() / 60.0).round() as u64;
             let _ = writeln!(
                 out,
-                "plate {}: {:.1} g of PLA in {} {}, {} h {} min at slow made-up speeds, with {walls} {} and 15% infill{own_fill}",
+                "plate {}: {:.1} g of PLA in {} {}, {} h {} min at approximate {speed} baseline speeds, with {walls} {} and 15% infill{own_fill}",
                 at + 1,
                 own.grams,
                 own.layers,
@@ -271,7 +273,10 @@ impl Look {
     fn no_fields() -> Vec<(&'static str, Json)> {
         let names = ["plates", "problems", "in_the_air", "notes"];
         let none = names.map(|own| (own, Json::List(Vec::new())));
-        [("walls", Json::Null)].into_iter().chain(none).collect()
+        [("walls", Json::Null), ("speed_class", Json::Null)]
+            .into_iter()
+            .chain(none)
+            .collect()
     }
 
     fn fields(&self) -> Vec<(&'static str, Json)> {
@@ -294,6 +299,7 @@ impl Look {
         });
         vec![
             ("walls", Json::Number(f64::from(self.walls))),
+            ("speed_class", self.speed.name().into()),
             ("plates", Json::List(plates.collect())),
             ("problems", texts(&self.problems)),
             ("in_the_air", Json::List(hanging.collect())),
@@ -480,10 +486,8 @@ impl<'a> Checked<'a> {
                 Slicing::NotDone(why.clone())
             }
             Some(Ok(orca)) => {
-                let bed = design.printer().bed();
-                let blocked: Vec<_> = design.printer().blocked_areas().collect();
                 let project = folder.path().join(&own.project);
-                match look(orca, &project, bed, &blocked, walls, verified.pieces()) {
+                match look(orca, &project, design.printer(), walls, verified.pieces()) {
                     Ok(look) => Slicing::Done(look),
                     Err(Trouble::NotDone(why)) => Slicing::NotDone(why),
                     Err(Trouble::Refused(why)) => Slicing::Refused(why),
@@ -523,13 +527,15 @@ impl FilesTold {
 fn look(
     orca: &Orca,
     file: &Path,
-    bed: Bed,
-    blocked: &[feruscad::BlockedArea],
+    printer: &Printer,
     walls: u8,
     pieces: &[PrintedPiece],
 ) -> Result<Look, Trouble> {
     let refused = |error: String| Trouble::Refused(format!("the file for OrcaSlicer: {error}"));
     let given = read_project(file, &Limits::USUAL).map_err(|own| refused(own.to_string()))?;
+    let bed = printer.bed();
+    let blocked: Vec<_> = printer.blocked_areas().collect();
+    let speed = SpeedClass::for_name(printer.name());
     let size = [bed.width, bed.depth].map(|own| own.in_mm());
     let plates: Vec<Vec<same::Part>> = (0..given.plates.len())
         .map(|plate| same::placed(&given, plate, size))
@@ -539,11 +545,18 @@ fn look(
     let slots = bodies.flat_map(|own| own.paint.iter().chain([&own.slot]));
     let filaments = slots.copied().max().unwrap_or(1);
     let folder = file.parent().unwrap_or(Path::new(""));
-    let machine = orca::machine(bed, blocked, &plates);
+    let machine = orca::machine(bed, &blocked, &plates);
     let slice = |fill: Fill, name: &str| orca.slice(file, &machine, fill, &folder.join(name));
     let (usual, solid) = thread::scope(|scope| {
         let solid = scope.spawn(|| slice(Fill::Solid { filaments }, "solid"));
-        let usual = slice(Fill::Usual { walls }, "usual");
+        let usual = slice(
+            Fill::Usual {
+                walls,
+                speed,
+                filaments,
+            },
+            "usual",
+        );
         // a fault of this program stays one, and is not told as one of the slicer
         (usual, solid.join().unwrap_or_else(|own| resume_unwind(own)))
     });
@@ -551,6 +564,7 @@ fn look(
     let opened = read_project(&usual.project(), &Limits::USUAL)
         .map_err(|own| Trouble::Refused(format!("the project that OrcaSlicer saved: {own}")))?;
     let mut out = Look {
+        speed,
         walls,
         has_own_fill: pieces
             .iter()
@@ -571,7 +585,7 @@ fn look(
     }
     for (at, parts) in plates.iter().enumerate() {
         out.cover(&solid, at, parts);
-        out.blocked(&usual, at, blocked);
+        out.blocked(&usual, at, &blocked);
     }
     out.warn(&usual.warnings, pieces);
     Ok(out)

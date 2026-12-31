@@ -72,6 +72,7 @@ fn without_docker_nothing_is_ready_and_nothing_is_written() {
     let ready = &answer["ready"];
     assert_eq!(ready["verdict"], "not_ready");
     assert_eq!(ready["slicer"]["state"], "not_done");
+    assert_eq!(ready["slicer"].get("speed_class"), Some(&Value::Null));
     assert_eq!(ready["slicer"]["plates"], Value::Array(Vec::new()));
 }
 
@@ -396,19 +397,21 @@ fn build() -> Result<Design> {
 }
 "#;
     let folder = Folder::new("ready-speeds", &[("plate.fcad", model)]);
-    let slice = || {
+    let slice = |class: &str| {
         let (exit, text) = folder.told(&["ready", "plate.fcad", "--no-ends", "--json"]);
         assert_eq!(exit, 0, "{text}");
         let answer: Value = serde_json::from_str(&text).unwrap();
-        let plate = &answer["ready"]["slicer"]["plates"][0];
+        let slicer = &answer["ready"]["slicer"];
+        assert_eq!(slicer["speed_class"], class);
+        let plate = &slicer["plates"][0];
         assert_eq!(plate["layers"].as_f64(), Some(20.0));
         plate["seconds"].as_f64().unwrap()
     };
-    let standard = slice();
+    let standard = slice("standard");
     let (exit, text) = folder.told(&["init", "--printer", "bambu-p1s", "--printer-only"]);
     assert_eq!(exit, 0, "{text}");
-    let fast = slice();
-    assert!(fast > 0.0 && fast < standard, "{fast} vs {standard}");
+    let fast = slice("fast");
+    assert!(fast > 0.0 && fast * 1.3 < standard, "{fast} vs {standard}");
 }
 
 #[test]
@@ -435,6 +438,7 @@ fn orca_slicer_judges_the_files_that_are_written() {
         &[
             "ok   OrcaSlicer opens and slices it, with every part whole and in its place\n",
             " g of PLA in 20 layers, ",
+            "at approximate standard baseline speeds",
             "with 3 walls and 15% infill\n",
             "READY: open out/plate/plate.3mf in OrcaSlicer, ",
         ],
