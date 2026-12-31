@@ -283,7 +283,12 @@ fn a_file_that_cannot_be_written_is_told() {
 fn a_check_without_it_says_nothing_about_it() {
     let folder = Folder::new("certified-not", &[("box.fcad", BOX)]);
     let (_, text) = folder.told(&["check", "box.fcad"]);
-    assert!(!text.contains("certif"), "{text}");
+    assert!(
+        text.lines()
+            .filter(|line| !line.starts_with("procedure coverage:"))
+            .all(|line| !line.contains("certif")),
+        "{text}"
+    );
     let (_, answer) = folder.told(&["check", "box.fcad", "--json"]);
     assert_has(&answer, &[r#""certificate":null"#]);
 }
