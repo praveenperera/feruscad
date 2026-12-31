@@ -41,6 +41,19 @@ fn main() -> feruscad::Result<()> {
 A face keeps its name when a size changes or a later step cuts into it. Its index in the list can change, so refer to the name. An edge
 is identified by its two adjacent faces.
 
+## Nested assemblies in history
+
+A project stores reusable `subassemblies`, root `nested_occurrences` and mechanical `couplings`.
+Each instance solves its local mates before composing its pose with its parent. Use
+`Rebuilt::resolved_assembly` for world poses and evaluated rules. Flat occurrences and mates have
+persistent IDs. A nested instance uses an `OccurrencePath` such as `drive/stage/pinion`, which
+changes when a component is renamed. A path may enter 32 definitions. The combined budget is
+65,536 expanded occurrences, local mates and couplings, counting repeated instances separately.
+
+The history graph, STEP and FreeCAD use flat placements. Their transfer lists flag
+`nested_assembly_omitted` and `couplings_omitted` as unsupported when applicable. Strict export
+refuses these losses. Placed checks require flat occurrences when a model has nested instances.
+
 ## Origins and outcomes
 
 Every step and every sketch constraint has an `origin`:
@@ -73,8 +86,8 @@ It is meant for programs that read or write CAD files. For your own parts, a [`.
 - Steps refer to the faces they work on by name, never by index. With `with_parameter` and `rebuild`, a hole in the middle of a plate stays there,
   a fillet stays on its edge, and a pin that is mated to the hole moves with it
 - `with_edits` changes several parameters and choices at once and solves the equations only for the final values
-- Each parameter, part, body, sketch, step, occurrence, mate, requirement and output has an ID in addition to its name. The ID survives edits, renames
-  and [projects](project-format.md#ids), and is never reused. STEP files include the IDs of the parts and occurrences
+- Each parameter, part, body, sketch, step, flat occurrence, flat mate, requirement and output has an ID in addition to its name. The ID survives edits, renames
+  and [projects](project-format.md#ids), and is never reused. STEP files include the IDs of the parts and flat occurrences
 - `with_part_renamed`, `with_body_renamed`, `with_feature_renamed` and `with_occurrence_renamed` give a new name to one thing and to everything
   that refers to it. A taken name is refused
 - `capture_face_ref` and `capture_edge_ref` make a reference to a face or an edge that survives renames, edits and storage as JSON.

@@ -1025,10 +1025,11 @@ impl ParametricModel {
             let part = part_of(name).unwrap_or(name);
             placed_parts.contains(part) || displaced.contains(name) || is_reshaped(part)
         };
-        let assembly_changed = self.assembly.driven_by(&parameters);
+        let assembly_changed = self.assembly.driven_by(&parameters, |part| {
+            placed_parts.contains(part) || is_reshaped(part)
+        });
         let requirements = own.requirements.iter().filter(|own| {
-            (assembly_changed
-                && (matches!(own.check, Check::Outside) || !own.check.placed().is_empty()))
+            (assembly_changed && matches!(own.check, Check::Outside))
                 || is_driven(own.check.formulas())
                 || own.check.geometry().is_some_and(|(part, faces)| {
                     if faces.is_empty() {

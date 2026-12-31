@@ -53,7 +53,6 @@ fn child(name: &str, target: OccurrenceTarget) -> NestedOccurrence {
         name: key(name),
         target,
         place: PlannedPlacement::Static(Placement::STILL),
-        is_held: true,
     }
 }
 fn branch(name: &str, target: &str) -> NestedOccurrence {
@@ -133,8 +132,8 @@ fn repeated_stages_compose_in_parent_coordinates() {
             path("chassis/gearbox/stage/stop")
         );
         assert_eq!(resolved.couplings[1].path, path("spare/stop"));
-        assert!(resolved.couplings[0].within_limit(90.));
-        assert!(!resolved.couplings[0].within_limit(91.));
+        assert_eq!(resolved.couplings[0].within_limit(90.), Some(true));
+        assert_eq!(resolved.couplings[0].within_limit(91.), Some(false));
     };
     check(&built, 4.);
     let edited = model
@@ -155,7 +154,10 @@ fn repeated_stages_compose_in_parent_coordinates() {
             .origin,
         v3(19., 0., 0.)
     );
-    assert!(!rebuilt.evaluated_couplings().unwrap()[0].within_limit(1.));
+    assert_eq!(
+        rebuilt.evaluated_couplings().unwrap()[0].within_limit(1.),
+        Some(false)
+    );
 }
 
 #[test]
@@ -279,7 +281,11 @@ fn all_couplings_follow_edits_and_renames() {
     assert!((rules[1].driven_displacement(180.).unwrap() - 5. * std::f64::consts::PI).abs() < 1e-9);
     assert_eq!(rules[2].driven_displacement(720.).unwrap(), -6.);
     assert!(rules[3].driven_displacement(1.).is_err());
-    assert!(rules[4].within_limit(-1.) && rules[4].within_limit(8.) && !rules[4].within_limit(9.));
+    assert_eq!(rules[0].within_limit(0.), None);
+    assert_eq!(
+        [-1., 8., 9.].map(|v| rules[4].within_limit(v)),
+        [Some(true), Some(true), Some(false)]
+    );
     for (name, value) in [
         ("gear_ratio", Formula::number(0.)),
         ("gear_ratio", Formula::number(-1.)),
@@ -328,5 +334,358 @@ fn all_couplings_follow_edits_and_renames() {
     let rules = eval(&edited);
     assert_eq!(rules[0].driven_displacement(45.).unwrap(), -135.);
     assert_eq!(rules[2].driven_displacement(720.).unwrap(), -8.);
-    assert!(rules[4].within_limit(12.));
+    assert_eq!(rules[4].within_limit(12.), Some(true));
+}
+
+#[test]
+fn expansion_counts_instances_and_repeated_rules() {
+    for (levels, limits) in [(16, 0), (7, 1000)] {
+        let mut leaf = def("D0", vec![part("pin")]);
+        leaf.couplings = (0..limits)
+            .map(|i| {
+                coupling(
+                    &format!("limit{i}"),
+                    CouplingRule::MotionLimit {
+                        occurrence: path("pin"),
+                        kind: MotionLimitKind::Linear,
+                        min: Formula::mm(0.),
+                        max: Formula::mm(1.),
+                    },
+                )
+            })
+            .collect();
+        let mut defs = vec![leaf];
+        for i in 1..=levels {
+            let prev = format!("D{}", i - 1);
+            defs.push(def(
+                &format!("D{i}"),
+                vec![branch("l", &prev), branch("r", &prev)],
+            ));
+        }
+        let result = base().with_assembly(AssemblyPlan {
+            subassemblies: defs,
+            occurrences: vec![branch("root", &format!("D{levels}"))],
+            couplings: vec![],
+        });
+        assert!(matches!(
+            result,
+            Err(ModelError::Assembly(SubassemblyError::TooManyInstances))
+        ));
+    }
+}
+
+#[test]
+fn long_cycle_precedes_depth_error() {
+    let n = MAX_SUBASSEMBLY_DEPTH + 1;
+    let result = base().with_assembly(AssemblyPlan {
+        subassemblies: (0..n)
+            .map(|i| {
+                def(
+                    &format!("D{i}"),
+                    vec![branch("next", &format!("D{}", (i + 1) % n))],
+                )
+            })
+            .collect(),
+        ..Default::default()
+    });
+    assert!(
+        matches!(result, Err(ModelError::Assembly(SubassemblyError::Cycle(keys))) if keys.len() == n+1)
+    );
+}
+
+#[test]
+fn exports_and_graph_report_assembly_loss() {
+    use feruscad_files::{StepSchema, graph::FeatureGraph};
+    let model = ParametricModel::new(
+        key("machine"),
+        ModelParts {
+            parts: vec![padded_blank()],
+            parameters: base().parameters().clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .with_assembly(AssemblyPlan {
+        occurrences: vec![part("pin")],
+        couplings: vec![coupling(
+            "stop",
+            CouplingRule::MotionLimit {
+                occurrence: path("pin"),
+                kind: MotionLimitKind::Linear,
+                min: Formula::mm(0.),
+                max: of("travel_max"),
+            },
+        )],
+        ..Default::default()
+    })
+    .unwrap();
+    let losses = ["nested_assembly_omitted", "couplings_omitted"];
+    for format in [OutputFormat::Step(StepSchema::Ap242), OutputFormat::FreeCad] {
+        let name = key("export");
+        let built = model
+            .with_output(PlannedOutput {
+                name: name.clone(),
+                format,
+            })
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let Err(OutputError::History(why)) = built.write_with_history(&name, HistoryMode::Strict)
+        else {
+            panic!("expected strict export refusal");
+        };
+        if format == OutputFormat::FreeCad {
+            assert_eq!(why, "nested_assembly_omitted");
+        }
+        let output = built
+            .write_with_history(&name, HistoryMode::AllowFixed)
+            .unwrap();
+        let graph = FeatureGraph::of_model(&built, &[]).unwrap();
+        for why in losses {
+            assert!(
+                output
+                    .transfers
+                    .iter()
+                    .any(|t| t.outcome == Outcome::Unsupported && t.why == why)
+            );
+            assert!(
+                graph
+                    .transfers
+                    .iter()
+                    .any(|t| t.outcome == "unsupported" && t.why == why)
+            );
+        }
+    }
+}
+
+fn requirement(name: &str, check: Check) -> PlannedRequirement {
+    PlannedRequirement {
+        name: key(name),
+        check,
+        purpose: Purpose::Functional,
+        reason: "Check placement".into(),
+    }
+}
+
+fn clearance() -> Check {
+    Check::Clearance {
+        between: [key("blank"), key("other")],
+        gap: Formula::mm(1.),
+        within: Formula::mm(0.1),
+        pulled: None,
+    }
+}
+
+#[test]
+fn nested_only_checks_cannot_use_definition_poses() {
+    for check in [
+        clearance(),
+        Check::RestsOn {
+            upper: key("blank"),
+            lower: key("other"),
+            down: PlannedDirection::Cardinal(CardinalAxis::NegZ),
+            within: Formula::mm(0.1),
+        },
+    ] {
+        let blank = base().parts()[0].clone();
+        let mut other = blank.clone();
+        other.name = key("other");
+        let model = ParametricModel::new(
+            key("pair"),
+            ModelParts {
+                parts: vec![blank, other],
+                requirements: vec![requirement("fit", check)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let before = model.rebuild().unwrap();
+        let nested = model
+            .with_assembly(AssemblyPlan {
+                occurrences: vec![part("a"), child("b", OccurrenceTarget::Part(key("other")))],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            nested.rebuild().unwrap_err(),
+            RebuildError::NestedCheck(key("fit"))
+        );
+        assert_eq!(
+            nested.rebuild_from(&before).unwrap_err(),
+            RebuildError::NestedCheck(key("fit"))
+        );
+    }
+}
+
+fn padded_blank() -> PlannedPart {
+    use feruscad_kernel::v2;
+    let sketch = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: key("center"),
+            near: v2(0., 0.),
+        }],
+        vec![PlannedRule::Coordinates {
+            point: key("center"),
+            x: Formula::mm(0.),
+            y: Formula::mm(0.),
+        }],
+        PlannedLoop::Circle {
+            center: key("center"),
+            radius: Formula::mm(2.),
+        },
+        vec![],
+    )
+    .unwrap();
+    PlannedPart::single(
+        key("blank"),
+        FirstFeature {
+            name: key("pad"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::xy(),
+                sketch,
+                height: of("offset"),
+                origin: StepOrigin::Authored,
+            },
+        },
+        vec![],
+    )
+}
+
+#[test]
+fn local_mates_are_solved_before_reusing_verdicts() {
+    use feruscad_kernel::FaceName;
+    let mut blank = padded_blank();
+    blank.place = Some(PlannedTransform::Translate([
+        of("radius"),
+        Formula::mm(0.),
+        Formula::mm(0.),
+    ]));
+    let flat = |name: &str| Occurrence {
+        name: key(name),
+        part: key("blank"),
+        place: Placement::STILL,
+        is_held: true,
+    };
+    let model = ParametricModel::new(
+        key("pair"),
+        ModelParts {
+            parts: vec![blank],
+            parameters: base().parameters().clone(),
+            occurrences: vec![flat("blank"), flat("other")],
+            requirements: vec![
+                requirement("fit", clearance()),
+                requirement("motion", Check::Outside),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = model.rebuild().unwrap();
+    let mut stage = def(
+        "Stage",
+        vec![
+            part("base"),
+            child("top", OccurrenceTarget::MovingPart(key("blank"))),
+        ],
+    );
+    let face = FaceName::feature("pad");
+    stage.mates.push(PlannedMate {
+        name: key("lift"),
+        stays: OccurrenceFace {
+            of: key("base"),
+            face: face.end(),
+        },
+        moves: OccurrenceFace {
+            of: key("top"),
+            face: face.start(),
+        },
+        rule: PlannedMateRule::Distance(of("lead")),
+    });
+    let nested = model
+        .with_assembly(AssemblyPlan {
+            subassemblies: vec![stage],
+            occurrences: vec![branch("unit", "Stage")],
+            ..Default::default()
+        })
+        .unwrap();
+    for name in ["offset", "radius", "lead"] {
+        let affected = nested.affected_by(&key(name)).unwrap();
+        assert!(affected.requirements.contains(&key("motion")));
+        if name == "lead" {
+            assert!(!affected.requirements.contains(&key("fit")));
+        }
+    }
+    let (built, report) = nested.rebuild_from(&before).unwrap();
+    assert!(report.solved_mates);
+    assert_eq!(
+        built.resolved_assembly().unwrap(),
+        nested.rebuild().unwrap().resolved_assembly().unwrap()
+    );
+    let mut plan = nested.assembly().clone();
+    plan.subassemblies[0].couplings.push(coupling(
+        "lock",
+        CouplingRule::RigidGroup {
+            members: vec![path("base"), path("top")],
+        },
+    ));
+    let broken = nested.with_assembly(plan).unwrap();
+    let error = broken.rebuild().unwrap_err();
+    assert!(matches!(
+        error,
+        RebuildError::Assembly(SubassemblyError::Coupling(CouplingError::NotRigid(_)))
+    ));
+    assert_eq!(broken.rebuild_from(&built).unwrap_err(), error);
+}
+
+#[test]
+fn repeated_mates_consume_the_same_budget_as_occurrences() {
+    use feruscad_kernel::FaceName;
+    let mut defs = vec![def("D0", vec![part("base"), part("top")])];
+    for i in 1..=14 {
+        let prev = format!("D{}", i - 1);
+        defs.push(def(
+            &format!("D{i}"),
+            vec![branch("l", &prev), branch("r", &prev)],
+        ));
+    }
+    let model = ParametricModel::new(
+        key("machine"),
+        ModelParts {
+            parts: vec![padded_blank()],
+            parameters: base().parameters().clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut plan = AssemblyPlan {
+        subassemblies: defs,
+        occurrences: vec![branch("root", "D14")],
+        couplings: vec![coupling(
+            "stop",
+            CouplingRule::MotionLimit {
+                occurrence: path("root"),
+                kind: MotionLimitKind::Linear,
+                min: Formula::mm(0.),
+                max: Formula::mm(1.),
+            },
+        )],
+    };
+    assert_eq!((1 << 15) - 1 + 2 * (1 << 14) + 1, MAX_EXPANDED_ITEMS);
+    model.with_assembly(plan.clone()).unwrap();
+    plan.subassemblies[0].mates.push(PlannedMate {
+        name: key("seat"),
+        stays: OccurrenceFace {
+            of: key("base"),
+            face: FaceName::feature("pad").end(),
+        },
+        moves: OccurrenceFace {
+            of: key("top"),
+            face: FaceName::feature("pad").start(),
+        },
+        rule: PlannedMateRule::Coincident,
+    });
+    assert!(matches!(
+        model.with_assembly(plan),
+        Err(ModelError::Assembly(SubassemblyError::TooManyInstances))
+    ));
 }

@@ -1,24 +1,9 @@
 //! Kinematic relations in a single assembly scope.
 
 use super::super::{FormulaError, Parameters};
-use super::{Formula, Key, OccurrenceFace, OccurrencePath, Sized};
-use feruscad_kernel::Axis;
+use super::{Formula, Key, OccurrencePath, Sized};
 use feruscad_units::Dimension;
 use thiserror::Error;
-
-/// An occurrence-local anchor for a mechanism.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CouplingAxis {
-    /// Axis supplied by a named face.
-    Face(OccurrenceFace),
-    /// Origin and direction in the occurrence frame.
-    Local {
-        /// Occurrence in this scope.
-        occurrence: OccurrencePath,
-        /// Axis in its local frame.
-        axis: Axis,
-    },
-}
 
 /// Units of the bounded coordinate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +130,29 @@ impl PlannedCoupling {
             Screw { shaft, nut, .. } => vec![shaft, nut],
             RigidGroup { members } => members.iter().collect(),
             MotionLimit { occurrence, .. } => vec![occurrence],
+        }
+    }
+
+    pub(in super::super) fn rename_root(&mut self, from: &Key, to: &Key) {
+        use CouplingRule::*;
+        let rename = |path: &mut OccurrencePath| path.rename_root(from, to);
+        match &mut self.rule {
+            GearRatio {
+                driver: a,
+                driven: b,
+                ..
+            }
+            | RackAndPinion {
+                pinion: a, rack: b, ..
+            }
+            | Screw {
+                shaft: a, nut: b, ..
+            } => {
+                rename(a);
+                rename(b);
+            }
+            RigidGroup { members } => members.iter_mut().for_each(rename),
+            MotionLimit { occurrence, .. } => rename(occurrence),
         }
     }
 
@@ -285,8 +293,11 @@ impl EvaluatedCoupling {
         }
         Ok(if reverse { -amount } else { amount })
     }
-    /// Whether this is a limit containing the given coordinate.
-    pub fn within_limit(&self, value: f64) -> bool {
-        matches!(self.rule, CouplingRule::MotionLimit { min, max, .. } if min <= value && value <= max)
+    /// Inclusive containment, or None for rules without a limit.
+    pub fn within_limit(&self, value: f64) -> Option<bool> {
+        match self.rule {
+            CouplingRule::MotionLimit { min, max, .. } => Some(min <= value && value <= max),
+            _ => None,
+        }
     }
 }

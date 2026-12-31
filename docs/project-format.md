@@ -93,7 +93,7 @@ A role has to match its folder. The other roles are `ledger`, `verifications`, `
 ## The model
 
 `model.json` has all of a `ParametricModel` except its verdicts: `parameters`, `parts` with their steps, `occurrences`, `mates`,
-`requirements`, `outputs` and the `ids` of all of them. A formula is a list in postfix order, so `width / 2` is
+`requirements`, `outputs`, their `ids` and optional assembly fields. A formula is a list in postfix order, so `width / 2` is
 
 ```json
 [{ "parameter": "width" }, { "value": { "amount": 2.0 } }, "over"]
@@ -152,6 +152,21 @@ that changes only its orientation and position for printing. Both use `translate
 length formulas, `rotate_axis` with a signed cardinal axis and angle formula, or `compose`
 with a list of transforms applied in order.
 
+### Nested assemblies
+
+Empty `subassemblies`, `nested_occurrences` and `couplings` lists are omitted. Each definition in
+`subassemblies` has a name, local occurrences and optional mates and couplings. A root instance in
+`nested_occurrences` or a child in a definition targets a part or another definition. Its placement
+is static or uses translation formulas and an optional cardinal-axis rotation. Only immediate part
+children named by local mates may set `is_held` to false. Root instances and subassembly instances
+always keep their authored pose.
+
+A coupling names occurrences relative to its scope with slash-separated paths such as
+`drive/stage/pinion`. Rules include gear ratios, rack and pinion, screws, rigid groups and
+linear or angular motion limits. Cycles are refused. A path can enter at most 32 definitions.
+Expansion permits 65,536 items in total, counting occurrences (including subassembly instances),
+local mates and couplings. Every use of a definition counts its contents again.
+
 ### Requirements between parts
 
 Three checks of a requirement compare whole parts at their final positions, with all of their bodies:
@@ -170,7 +185,8 @@ Three checks of a requirement compare whole parts at their final positions, with
 - `assembly_order` starts with the parts in `base`. Each step moves its part in a straight line
   along `approach` over `distance` to its final position, past the parts that are already there
 
-The names are those of the occurrences. In a model without any, they are the names of the parts. An
+Checks use flat occurrence names. With no occurrences they use part names. A rebuild refuses
+placed checks when there are only nested occurrences. An
 unknown name, or one that a check lists twice, is refused, as is an order without a base or without
 steps. A meaningless value, such as a negative `within`, fails the requirement when the
 model is rebuilt.
@@ -192,8 +208,9 @@ refused with `NotPortable`, and never saved with something missing.
 
 ### IDs
 
-Every parameter, part, body, step (`features`), sketch, occurrence, mate, requirement and output has an ID such as `param-2`. It stays through every
-change and every new name. `ids` has a table for each of the nine kinds:
+Every parameter, part, body, step (`features`), sketch, flat occurrence, flat mate, requirement and output has an ID such as `param-2`. It stays through every
+change and every new name. Nested instances use `OccurrencePath` addresses. Definitions, nested
+instances, local mates and couplings have no persistent IDs. `ids` has a table for each of the nine kinds:
 
 ```json
 {

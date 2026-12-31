@@ -18,6 +18,8 @@ pub const FILES: &[&str] = &[
     "history/parametric.rs",
     "history/parametric/advanced.rs",
     "history/parametric/assembly.rs",
+    "history/parametric/assembly/nested.rs",
+    "history/parametric/assembly/couplings.rs",
     "history/parametric/choices.rs",
     "history/parametric/feature.rs",
     "history/parametric/fits.rs",

@@ -6,7 +6,7 @@ use super::{
 };
 use feruscad_files::parametric::{
     CouplingRule, MotionLimitKind, NestedOccurrence, OccurrencePath, OccurrenceTarget,
-    PlannedCoupling, PlannedPlacement, Subassembly,
+    PlannedCoupling, PlannedPlacement, Subassembly, SubassemblyError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,7 +70,9 @@ enum PlacementText {
 impl NestedText {
     pub(super) fn of(own: &NestedOccurrence) -> Written<Self> {
         let target = match &own.target {
-            OccurrenceTarget::Part(key) => TargetText::Part(key.into()),
+            OccurrenceTarget::Part(key) | OccurrenceTarget::MovingPart(key) => {
+                TargetText::Part(key.into())
+            }
             OccurrenceTarget::Subassembly(key) => TargetText::Subassembly(key.into()),
         };
         let place = match &own.place {
@@ -90,11 +92,15 @@ impl NestedText {
             name: (&own.name).into(),
             target,
             place,
-            is_held: own.is_held,
+            is_held: !matches!(own.target, OccurrenceTarget::MovingPart(_)),
         })
     }
     pub(super) fn occurrence(self) -> Read<NestedOccurrence> {
         let target = match self.target {
+            TargetText::Part(name) if !self.is_held => OccurrenceTarget::MovingPart(name.0),
+            TargetText::Subassembly(_) if !self.is_held => {
+                return Err(ModelError::Assembly(SubassemblyError::Unmated(self.name.0)).into());
+            }
             TargetText::Part(name) => OccurrenceTarget::Part(name.0),
             TargetText::Subassembly(name) => OccurrenceTarget::Subassembly(name.0),
         };
@@ -117,7 +123,6 @@ impl NestedText {
             name: self.name.0,
             target,
             place,
-            is_held: self.is_held,
         })
     }
 }

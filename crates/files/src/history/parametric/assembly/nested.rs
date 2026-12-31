@@ -12,15 +12,27 @@ use thiserror::Error;
 
 /// Maximum number of nested definition instances along a path.
 pub const MAX_SUBASSEMBLY_DEPTH: usize = 32;
-const MAX_INSTANCES: usize = 65_536;
+/// Maximum total occurrences, local mates and couplings after expansion.
+pub const MAX_EXPANDED_ITEMS: usize = 65_536;
 
 /// A part or an instance of another definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OccurrenceTarget {
-    /// A model part.
+    /// A part held in its authored pose.
     Part(Key),
+    /// A part free to move in a local mate solve.
+    MovingPart(Key),
     /// A reusable assembly.
     Subassembly(Key),
+}
+
+impl OccurrenceTarget {
+    pub(in super::super) fn part(&self) -> Option<&Key> {
+        match self {
+            Self::Part(key) | Self::MovingPart(key) => Some(key),
+            Self::Subassembly(_) => None,
+        }
+    }
 }
 
 /// Nonempty path relative to an assembly scope.
@@ -42,6 +54,11 @@ impl OccurrencePath {
     }
     pub(in super::super) fn child(prefix: &[Key], key: &Key) -> Self {
         Self(prefix.iter().chain([key]).cloned().collect())
+    }
+    pub(super) fn rename_root(&mut self, from: &Key, to: &Key) {
+        if &self.0[0] == from {
+            self.0[0] = to.clone();
+        }
     }
     pub(super) fn prefixed(&self, prefix: &[Key]) -> Self {
         Self(prefix.iter().chain(&self.0).cloned().collect())
@@ -134,7 +151,14 @@ impl PlannedPlacement {
                 motions.push(PlannedTransform::Translate(translation.clone()));
                 PlannedTransform::Compose(motions)
                     .resolve(p)
-                    .map_err(|_| SubassemblyError::Placement(name.clone()))
+                    .map_err(|error| match error {
+                        super::super::frame::FrameError::Formula(e) => {
+                            SubassemblyError::Placement(name.clone(), e)
+                        }
+                        super::super::frame::FrameError::Shape(e) => {
+                            SubassemblyError::Reach(name.clone(), e)
+                        }
+                    })
             }
         }
     }
@@ -149,8 +173,6 @@ pub struct NestedOccurrence {
     pub target: OccurrenceTarget,
     /// Starting pose.
     pub place: PlannedPlacement,
-    /// Fixed during local mate solving.
-    pub is_held: bool,
 }
 
 /// A reusable assembly with its own local namespace.
@@ -193,7 +215,7 @@ pub enum SubassemblyError {
     #[error("assembly exceeds {MAX_SUBASSEMBLY_DEPTH} levels")]
     Depth,
     /// Instantiating the tree would exceed the expansion limit.
-    #[error("assembly exceeds {MAX_INSTANCES} instances")]
+    #[error("assembly exceeds {MAX_EXPANDED_ITEMS} expanded items")]
     TooManyInstances,
     /// Missing part or definition.
     #[error("unknown target {0:?}")]
@@ -202,8 +224,14 @@ pub enum SubassemblyError {
     #[error("unknown occurrence path {0}")]
     Path(OccurrencePath),
     /// A driven transform cannot be represented.
-    #[error("invalid placement of {0}")]
-    Placement(Key),
+    #[error("invalid placement of {0}: {1}")]
+    Placement(Key, #[source] super::super::FormulaError),
+    /// The resolved transform exceeds the kernel's reach.
+    #[error("invalid placement of {0}: {1}")]
+    Reach(Key, #[source] feruscad_kernel::ShapeError),
+    /// Only parts participating in local mates can move.
+    #[error("{0} must be held without a local mate")]
+    Unmated(Key),
     /// A mechanical rule failed.
     #[error(transparent)]
     Coupling(#[from] CouplingError),
@@ -211,47 +239,76 @@ pub enum SubassemblyError {
 
 type Definitions<'a> = BTreeMap<&'a Key, &'a Subassembly>;
 
-fn visit(
-    def: &Subassembly,
-    defs: &Definitions<'_>,
-    stack: &mut Vec<Key>,
-    done: &mut BTreeMap<Key, (usize, usize)>,
-) -> Result<(usize, usize), SubassemblyError> {
-    if let Some(&result) = done.get(&def.name) {
-        return Ok(result);
+#[derive(Default, Clone, Copy)]
+pub(in super::super) struct Expansion(usize);
+
+impl Expansion {
+    pub(in super::super) fn add(&mut self, count: usize) -> Result<(), SubassemblyError> {
+        self.0 = self
+            .0
+            .checked_add(count)
+            .filter(|&n| n <= MAX_EXPANDED_ITEMS)
+            .ok_or(SubassemblyError::TooManyInstances)?;
+        Ok(())
     }
-    if let Some(start) = stack.iter().position(|name| *name == def.name) {
-        let mut cycle = stack[start..].to_vec();
-        cycle.push(def.name.clone());
-        return Err(SubassemblyError::Cycle(cycle));
+}
+
+fn postorder<'a>(defs: &Definitions<'a>) -> Result<Vec<&'a Subassembly>, SubassemblyError> {
+    let mut order = Vec::new();
+    let mut done = BTreeSet::new();
+    let mut active = BTreeMap::new();
+    let mut path = Vec::new();
+    for &start in defs.values() {
+        let mut pending = vec![(start, false)];
+        while let Some((def, exiting)) = pending.pop() {
+            if exiting {
+                path.pop();
+                active.remove(&def.name);
+                done.insert(&def.name);
+                order.push(def);
+            } else if !done.contains(&def.name) {
+                if let Some(start) = active.insert(&def.name, path.len()) {
+                    let mut cycle = path[start..].to_vec();
+                    cycle.push(def.name.clone());
+                    return Err(SubassemblyError::Cycle(cycle));
+                }
+                path.push(def.name.clone());
+                pending.push((def, true));
+                for child in def.occurrences.iter().rev() {
+                    if let OccurrenceTarget::Subassembly(key) = &child.target {
+                        let next = defs
+                            .get(key)
+                            .ok_or_else(|| SubassemblyError::Unknown(child.target.clone()))?;
+                        pending.push((*next, false));
+                    }
+                }
+            }
+        }
     }
-    if stack.len() >= MAX_SUBASSEMBLY_DEPTH {
-        return Err(SubassemblyError::Depth);
-    }
-    stack.push(def.name.clone());
-    let mut depth = 1;
-    let mut count = 1;
-    for child in &def.occurrences {
+    Ok(order)
+}
+
+fn expansion(
+    children: &[NestedOccurrence],
+    mates: usize,
+    rules: usize,
+    known: &BTreeMap<&Key, (usize, Expansion)>,
+) -> Result<(usize, Expansion), SubassemblyError> {
+    let mut items = Expansion::default();
+    items.add(children.len())?;
+    items.add(mates)?;
+    items.add(rules)?;
+    let mut depth = 0;
+    for child in children {
         if let OccurrenceTarget::Subassembly(key) = &child.target {
-            let next = defs
+            let &(levels, count) = known
                 .get(key)
                 .ok_or_else(|| SubassemblyError::Unknown(child.target.clone()))?;
-            let (levels, instances) = visit(next, defs, stack, done)?;
-            depth = depth.max(levels + 1);
-            count += instances;
-        } else {
-            count += 1;
-        }
-        if depth > MAX_SUBASSEMBLY_DEPTH {
-            return Err(SubassemblyError::Depth);
-        }
-        if count > MAX_INSTANCES {
-            return Err(SubassemblyError::TooManyInstances);
+            depth = depth.max(levels);
+            items.add(count.0)?;
         }
     }
-    stack.pop();
-    done.insert(def.name.clone(), (depth, count));
-    Ok((depth, count))
+    Ok((depth, items))
 }
 
 impl AssemblyPlan {
@@ -266,47 +323,53 @@ impl AssemblyPlan {
                 .chain(self.subassemblies.iter().map(|d| &d.name)),
         )?;
         let defs: Definitions<'_> = self.subassemblies.iter().map(|d| (&d.name, d)).collect();
-        let mut done = BTreeMap::new();
-        for def in &self.subassemblies {
-            visit(def, &defs, &mut vec![], &mut done)?;
-        }
-        let mut total = 0;
-        for root in &self.occurrences {
-            total += match &root.target {
-                OccurrenceTarget::Part(_) => 1,
-                OccurrenceTarget::Subassembly(key) => {
-                    done.get(key)
-                        .ok_or_else(|| SubassemblyError::Unknown(root.target.clone()))?
-                        .1
-                }
-            };
-            if total > MAX_INSTANCES {
-                return Err(SubassemblyError::TooManyInstances.into());
+        let mut known = BTreeMap::new();
+        for def in postorder(&defs)? {
+            let (depth, count) = expansion(
+                &def.occurrences,
+                def.mates.len(),
+                def.couplings.len(),
+                &known,
+            )?;
+            if depth >= MAX_SUBASSEMBLY_DEPTH {
+                return Err(SubassemblyError::Depth.into());
             }
+            known.insert(&def.name, (depth + 1, count));
         }
+        let (_, mut total) = expansion(&self.occurrences, 0, self.couplings.len(), &known)?;
         let flat: BTreeSet<_> = if own.occurrences.is_empty() && self.occurrences.is_empty() {
             own.parts.iter().map(|p| &p.name).collect()
         } else {
             own.occurrences.iter().map(|o| &o.name).collect()
         };
+        total.add(flat.len())?;
         unique(
             flat.iter()
                 .copied()
                 .chain(self.occurrences.iter().map(|o| &o.name)),
         )?;
-        let scopes = std::iter::once((&self.occurrences, &self.couplings, true)).chain(
+        let scopes = std::iter::once((&self.occurrences, &self.couplings, None)).chain(
             self.subassemblies
                 .iter()
-                .map(|d| (&d.occurrences, &d.couplings, false)),
+                .map(|d| (&d.occurrences, &d.couplings, Some(d))),
         );
-        for (children, rules, root) in scopes {
+        for (children, rules, definition) in scopes {
             unique(children.iter().map(|o| &o.name))?;
             unique(rules.iter().map(|r| &r.name))?;
             for child in children {
-                if let OccurrenceTarget::Part(part) = &child.target
+                if let Some(part) = child.target.part()
                     && !own.parts.iter().any(|p| p.name == *part)
                 {
                     return Err(SubassemblyError::Unknown(child.target.clone()).into());
+                }
+                if matches!(child.target, OccurrenceTarget::MovingPart(_))
+                    && !definition.is_some_and(|d| {
+                        d.mates
+                            .iter()
+                            .any(|m| m.moves.of == child.name || m.stays.of == child.name)
+                    })
+                {
+                    return Err(SubassemblyError::Unmated(child.name.clone()).into());
                 }
                 own.check_sizes(child.name.as_str(), child.place.sizes())?;
                 child.place.resolve(&own.parameters, &child.name)?;
@@ -322,7 +385,7 @@ impl AssemblyPlan {
                     .into());
                 }
                 for path in paths {
-                    if root && path.0.len() == 1 && flat.contains(&path.0[0]) {
+                    if definition.is_none() && path.0.len() == 1 && flat.contains(&path.0[0]) {
                         continue;
                     }
                     let mut scope = children.as_slice();
@@ -332,7 +395,7 @@ impl AssemblyPlan {
                             .find(|o| o.name == *key)
                             .ok_or_else(|| SubassemblyError::Path(path.clone()))?;
                         scope = match &child.target {
-                            OccurrenceTarget::Part(_) => &[],
+                            OccurrenceTarget::Part(_) | OccurrenceTarget::MovingPart(_) => &[],
                             OccurrenceTarget::Subassembly(k) => &defs[k].occurrences,
                         };
                     }
@@ -349,8 +412,8 @@ impl AssemblyPlan {
                         .occurrences
                         .iter()
                         .find(|o| o.name == side.of)
-                        .map(|o| &o.target);
-                    let Some(OccurrenceTarget::Part(part)) = target else {
+                        .and_then(|o| o.target.part());
+                    let Some(part) = target else {
                         return Err(
                             SubassemblyError::Path(OccurrencePath::child(&[], &side.of)).into()
                         );
@@ -388,10 +451,18 @@ impl AssemblyPlan {
             )
     }
 
-    pub(in super::super) fn driven_by(&self, parameters: &BTreeSet<Key>) -> bool {
+    pub(in super::super) fn driven_by(
+        &self,
+        parameters: &BTreeSet<Key>,
+        changed: impl Fn(&Key) -> bool,
+    ) -> bool {
         let driven = |s: Sized<'_>| !s.formula.parameters().is_disjoint(parameters);
         let scope = |children: &[NestedOccurrence], rules: &[PlannedCoupling]| {
-            children.iter().flat_map(|o| o.place.sizes()).any(driven)
+            children
+                .iter()
+                .filter_map(|child| child.target.part())
+                .any(&changed)
+                || children.iter().flat_map(|o| o.place.sizes()).any(driven)
                 || rules.iter().flat_map(PlannedCoupling::sizes).any(driven)
         };
         scope(&self.occurrences, &self.couplings)

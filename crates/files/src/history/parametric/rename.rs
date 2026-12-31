@@ -11,9 +11,9 @@ use super::shapes::surfaces::SurfaceSolid;
 use super::shapes::wave2e::joinery::{Change, Joinery, Wall};
 use super::shapes::wave2e::{Wave2EBody, Wave2EOp, Wave2EShape};
 use super::{
-    Check, EdgeName, Ids, Key, ModelError, MotionCheck, MotionStock, MotionTest, Operand,
-    ParametricModel, PatternOp, PlannedAdvancedOp, PlannedBody, PlannedPart, PlannedShapeOp,
-    PlannedTransform, Support, Work,
+    AssemblyPlan, Check, EdgeName, Ids, Key, ModelError, MotionCheck, MotionStock, MotionTest,
+    OccurrenceTarget, Operand, ParametricModel, PatternOp, PlannedAdvancedOp, PlannedBody,
+    PlannedPart, PlannedShapeOp, PlannedTransform, Support, Work,
 };
 
 /// The face with this selection of the feature with this name
@@ -463,7 +463,25 @@ impl ParametricModel {
             |_, _, step| step,
         );
         ids.parts = ids.parts.renamed(from, to.clone());
-        self.renamed(ids, own, by)
+        self.renamed_in_assembly(ids, own, by, |plan| {
+            for child in plan.occurrences.iter_mut().chain(
+                plan.subassemblies
+                    .iter_mut()
+                    .flat_map(|d| &mut d.occurrences),
+            ) {
+                match &mut child.target {
+                    OccurrenceTarget::Part(part) | OccurrenceTarget::MovingPart(part) => {
+                        by.key(part)
+                    }
+                    OccurrenceTarget::Subassembly(_) => {}
+                }
+            }
+            if is_placed_by_name && plan.occurrences.is_empty() {
+                for rule in &mut plan.couplings {
+                    rule.rename_root(from, to);
+                }
+            }
+        })
     }
 
     /// The model with another name for a body of a part. The body, its steps and sketches keep their
@@ -652,7 +670,23 @@ impl ParametricModel {
                 }
             },
         );
-        self.renamed(ids, own, by)
+        self.renamed_in_assembly(ids, own, by, |plan| {
+            for def in &mut plan.subassemblies {
+                let local: BTreeSet<_> = def
+                    .occurrences
+                    .iter()
+                    .filter(|o| o.target.part() == Some(part))
+                    .map(|o| &o.name)
+                    .collect();
+                for mate in &mut def.mates {
+                    for side in [&mut mate.stays, &mut mate.moves] {
+                        if local.contains(&side.of) {
+                            by.face(&mut side.face);
+                        }
+                    }
+                }
+            }
+        })
     }
 
     /// The same as [`with_feature_renamed`](Self::with_feature_renamed) for a part with a single body
@@ -668,10 +702,22 @@ impl ParametricModel {
         self.with_feature_renamed(part, body, from, to)
     }
 
-    /// The model with another name for an occurrence, which mates and requirements follow. It keeps
-    /// its id
+    /// Rename a flat or nested root occurrence and its references. Flat occurrences keep their IDs.
     pub fn with_occurrence_renamed(&self, from: &Key, to: &Key) -> Result<Self, ModelError> {
         let by = Renaming { from, to };
+        if self.nested_occurrences().iter().any(|o| &o.name == from) {
+            if by.changes_nothing() {
+                return Ok(self.clone());
+            }
+            let mut plan = self.assembly.clone();
+            for child in &mut plan.occurrences {
+                by.key(&mut child.name);
+            }
+            for rule in &mut plan.couplings {
+                rule.rename_root(from, to);
+            }
+            return self.with_assembly(plan);
+        }
         self.own.occurrence(from, &self.name)?;
         if by.changes_nothing() {
             return Ok(self.clone());
@@ -695,7 +741,11 @@ impl ParametricModel {
             occurrences: ids.occurrences.renamed(from, to.clone()),
             ..ids
         };
-        self.renamed(ids, own, by)
+        self.renamed_in_assembly(ids, own, by, |plan| {
+            for rule in &mut plan.couplings {
+                rule.rename_root(from, to);
+            }
+        })
     }
 
     fn check_body_of(&self, part: &PlannedPart, body: &Key, by: &Key) -> Result<(), ModelError> {
@@ -714,10 +764,21 @@ impl ParametricModel {
         own: super::ModelParts,
         by: Renaming<'_>,
     ) -> Result<Self, ModelError> {
-        let known = Self {
+        self.renamed_in_assembly(ids, own, by, |_| {})
+    }
+
+    fn renamed_in_assembly(
+        &self,
+        ids: Ids,
+        own: super::ModelParts,
+        by: Renaming<'_>,
+        update: impl FnOnce(&mut AssemblyPlan),
+    ) -> Result<Self, ModelError> {
+        let mut known = Self {
             ids,
             ..self.clone()
         };
+        update(&mut known.assembly);
         known.changed(own, &by.change())
     }
 }

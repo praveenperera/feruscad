@@ -262,6 +262,7 @@ impl PortableModel {
             && original.parts() == back.parts()
             && original.occurrences() == back.occurrences()
             && original.mates() == back.mates()
+            && original.assembly() == back.assembly()
             && original
                 .requirements()
                 .map(|r| r.0)
@@ -544,6 +545,7 @@ pub fn with_portable_solids(
     let ids = model.ids_snapshot();
     let made =
         ParametricModel::from_parts_with_ids(model.name().clone(), own, ids).map_err(back)?;
+    let made = made.with_assembly(model.assembly().clone()).map_err(back)?;
     let (mut made, _) = noted(made, notes_of(model));
     for (part, body, step) in &lost {
         if let Some(id) = made.feature_id(part, body, step) {

@@ -109,6 +109,8 @@ pub(super) fn graph(
         format: own.planned.format.as_str(),
         transfers: told(&own.transfers),
     });
+    let mut transfers = model.transfers();
+    transfers.extend(model.assembly_losses());
     Ok(FeatureGraph {
         name: model.name().to_string(),
         parameters: parameters.collect(),
@@ -116,7 +118,7 @@ pub(super) fn graph(
         occurrences,
         mates: mates.collect(),
         requirements: requirements.collect(),
-        transfers: told(&model.transfers()),
+        transfers: told(&transfers),
         outputs: outputs.collect(),
     })
 }

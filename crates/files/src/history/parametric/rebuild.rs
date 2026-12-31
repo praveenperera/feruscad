@@ -23,8 +23,8 @@ use feruscad_units::Dimension;
 use thiserror::Error;
 
 use super::assembly::{
-    CouplingError, CouplingRule, EvaluatedCoupling, NestedOccurrence, Occurrence, OccurrencePath,
-    OccurrenceTarget, PlannedCoupling, Subassembly, SubassemblyError,
+    CouplingError, CouplingRule, EvaluatedCoupling, Expansion, NestedOccurrence, Occurrence,
+    OccurrencePath, OccurrenceTarget, PlannedCoupling, Subassembly, SubassemblyError,
 };
 use super::feature::{
     Boolean, Depth, EdgeName, FirstWork, Operand, PlannedDrillHead, Support, Work,
@@ -38,6 +38,9 @@ use super::{
     PlannedMateRule, PlannedPart, PlannedSketch,
 };
 use crate::history::{Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, corners_of};
+
+/// Allow residuals from both solved poses, in mm for translation and unitless for rotation.
+const RIGID_TOLERANCE: f64 = 1e-5;
 
 /// How far a tool goes out of the part that it cuts through, in mm, so that no skin stays
 const BEYOND: f64 = 1.0;
@@ -60,6 +63,9 @@ pub enum RebuildError {
     /// A nested placement or mechanical relation could not be resolved.
     #[error(transparent)]
     Assembly(#[from] SubassemblyError),
+    /// A flat placed check cannot address nested instances.
+    #[error("{0} requires flat occurrences in a nested assembly")]
+    NestedCheck(Key),
     /// The kernel rejected a mechanical construction.
     #[error("{of}: {why}")]
     Mechanical {
@@ -373,6 +379,7 @@ struct Resolver<'a> {
     defs: BTreeMap<&'a Key, &'a Subassembly>,
     poses: BTreeMap<OccurrencePath, (Placement, Placement)>,
     result: ResolvedAssembly,
+    budget: Expansion,
 }
 
 impl Rebuilt {
@@ -409,8 +416,10 @@ impl Rebuilt {
             defs: model.subassemblies().iter().map(|d| (&d.name, d)).collect(),
             poses: BTreeMap::new(),
             result: ResolvedAssembly::default(),
+            budget: Expansion::default(),
         };
         if !model.occurrences().is_empty() || model.nested_occurrences().is_empty() {
+            resolver.budget.add(self.placed().len())?;
             for (index, placed) in self.placed.iter().enumerate() {
                 let start = model
                     .occurrences()
@@ -452,18 +461,21 @@ impl Resolver<'_> {
         mates: &[PlannedMate],
         rules: &[PlannedCoupling],
     ) -> Result<(), RebuildError> {
+        self.budget.add(children.len())?;
+        self.budget.add(mates.len())?;
+        self.budget.add(rules.len())?;
         let model = self.built.model();
         let mut parts = Vec::new();
         let mut ordered = Vec::with_capacity(children.len());
         for child in children {
             let place = child.place.resolve(model.parameters(), &child.name)?;
             let row = parts.len();
-            if let OccurrenceTarget::Part(part) = &child.target {
+            if let Some(part) = child.target.part() {
                 parts.push(Occurrence {
                     name: child.name.clone(),
                     part: part.clone(),
                     place,
-                    is_held: child.is_held,
+                    is_held: !matches!(child.target, OccurrenceTarget::MovingPart(_)),
                 });
             }
             ordered.push((child, place, row));
@@ -472,7 +484,7 @@ impl Resolver<'_> {
             model.solve_occurrences(&self.built.parts, &self.rows, &self.frames, &parts, mates)?;
         for (child, place, row) in ordered {
             match &child.target {
-                OccurrenceTarget::Part(_) => {
+                OccurrenceTarget::Part(_) | OccurrenceTarget::MovingPart(_) => {
                     let placed = &solved[row];
                     self.leaf(prefix, parent, self.frames[placed.part].then(place), placed);
                 }
@@ -504,7 +516,7 @@ impl Resolver<'_> {
                     if expected
                         .into_iter()
                         .zip(actual)
-                        .any(|(a, b)| (a - b).abs() > MEASURED)
+                        .any(|(a, b)| (a - b).abs() > RIGID_TOLERANCE)
                     {
                         return Err(SubassemblyError::Coupling(CouplingError::NotRigid(
                             evaluated.path,
@@ -1224,7 +1236,21 @@ impl ParametricModel {
             .map(|own| own.built(parameters))
             .collect::<Result<Vec<_>, _>>()?;
         let placed = self.placed(&parts)?;
-        let mut built = Rebuilt {
+        let mut built = self.finish_assembly(parts, placed)?;
+        for row in 0..built.model.own.requirements.len() {
+            if let Some(status) = built.verdict(row) {
+                built.model.status[row] = status;
+            }
+        }
+        Ok(built)
+    }
+
+    fn finish_assembly(
+        &self,
+        parts: Vec<RebuiltPart>,
+        placed: Placements,
+    ) -> Result<Rebuilt, RebuildError> {
+        let built = Rebuilt {
             model: self.clone(),
             parts,
             placed,
@@ -1232,10 +1258,13 @@ impl ParametricModel {
         if !self.nested_occurrences().is_empty() || !self.couplings().is_empty() {
             built.resolved_assembly()?;
         }
-        for row in 0..built.model.own.requirements.len() {
-            if let Some(status) = built.verdict(row) {
-                built.model.status[row] = status;
-            }
+        if self.occurrences().is_empty()
+            && !self.nested_occurrences().is_empty()
+            && let Some((req, _)) = self
+                .requirements()
+                .find(|(r, _)| !r.check.placed().is_empty())
+        {
+            return Err(RebuildError::NestedCheck(req.name.clone()));
         }
         Ok(built)
     }

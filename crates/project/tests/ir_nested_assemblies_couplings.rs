@@ -43,9 +43,12 @@ fn mechanism() -> ParametricModel {
             .iter()
             .map(|o| NestedOccurrence {
                 name: o.name.clone(),
-                target: OccurrenceTarget::Part(o.part.clone()),
+                target: if o.is_held {
+                    OccurrenceTarget::Part(o.part.clone())
+                } else {
+                    OccurrenceTarget::MovingPart(o.part.clone())
+                },
                 place: PlannedPlacement::Static(o.place),
-                is_held: o.is_held,
             })
             .collect(),
         mates: model.mates().to_vec(),
@@ -88,7 +91,6 @@ fn mechanism() -> ParametricModel {
                     translation: [of("width"), Formula::mm(0.), Formula::mm(0.)],
                     rotation: Some((CardinalAxis::PosZ, Formula::degrees(90.))),
                 },
-                is_held: true,
             }],
             subassemblies: vec![stage],
             couplings: vec![
@@ -135,7 +137,7 @@ fn reopens_and_replays_with_local_mates() {
     }
     assert_eq!(first.occurrences[2].world.map().origin.x, 60.);
     assert_eq!(first.couplings[0].driven_displacement(10.).unwrap(), -60.);
-    assert!(!first.couplings[4].within_limit(65.));
+    assert_eq!(first.couplings[4].within_limit(65.), Some(false));
     let check = key("strong_wall");
     assert_eq!(before.model().status(&check).unwrap(), &Status::Measured);
     let edited = before
@@ -153,7 +155,7 @@ fn reopens_and_replays_with_local_mates() {
         resolved.couplings[0].driven_displacement(10.).unwrap(),
         -70.
     );
-    assert!(resolved.couplings[4].within_limit(65.));
+    assert_eq!(resolved.couplings[4].within_limit(65.), Some(true));
     assert_eq!(after.model().status(&check).unwrap(), &Status::Measured);
 }
 
@@ -233,4 +235,113 @@ fn a_mate_cannot_move_one_rigid_member_alone() {
             CouplingError::NotRigid(_)
         )))
     ));
+}
+
+#[test]
+fn portable_import_keeps_the_assembly() {
+    use feruscad_kernel::{Placement, RoundOptions, cylinder};
+    use feruscad_project::with_portable_solids;
+    use std::sync::Arc;
+    let solid = cylinder(3., 10., RoundOptions::default()).unwrap();
+    let part = PlannedPart::single(
+        key("pin"),
+        FirstFeature {
+            name: key("import"),
+            work: FirstWork::Imported(Arc::new(solid)),
+        },
+        vec![],
+    );
+    let instance = |name: &str, target| NestedOccurrence {
+        name: key(name),
+        target,
+        place: PlannedPlacement::Static(Placement::STILL),
+    };
+    let model = ParametricModel::new(
+        key("pins"),
+        ModelParts {
+            parts: vec![part],
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .with_assembly(AssemblyPlan {
+        subassemblies: vec![Subassembly {
+            name: key("Stage"),
+            occurrences: vec![instance("inner", OccurrenceTarget::Part(key("pin")))],
+            mates: vec![],
+            couplings: vec![],
+        }],
+        occurrences: vec![instance(
+            "drive",
+            OccurrenceTarget::Subassembly(key("Stage")),
+        )],
+        couplings: vec![coupling(
+            "stop",
+            CouplingRule::MotionLimit {
+                occurrence: path("drive/inner"),
+                kind: MotionLimitKind::Linear,
+                min: Formula::mm(0.),
+                max: Formula::mm(2.),
+            },
+        )],
+    })
+    .unwrap();
+    let (portable, lost) = with_portable_solids(&model).unwrap();
+    assert_eq!(lost, [key("pin")]);
+    assert_eq!(portable.assembly(), model.assembly());
+    let bytes = save_project_bytes(&project(portable)).unwrap().bytes;
+    assert_eq!(
+        open_project_bytes(&bytes)
+            .unwrap()
+            .project
+            .model()
+            .assembly(),
+        model.assembly()
+    );
+}
+
+#[test]
+fn renames_follow_scoped_references() {
+    let model = mechanism();
+    let renamed = model
+        .with_part_renamed(&key("pin"), &key("bolt"))
+        .unwrap()
+        .with_feature_renamed(&key("bolt"), &key("bolt"), &key("rod"), &key("shaft"))
+        .unwrap()
+        .with_occurrence_renamed(&key("ground"), &key("base"))
+        .unwrap()
+        .with_occurrence_renamed(&key("drive"), &key("unit"))
+        .unwrap();
+    let stage = &renamed.subassemblies()[0];
+    assert_eq!(
+        stage.occurrences[1].target,
+        OccurrenceTarget::MovingPart(key("bolt"))
+    );
+    assert_eq!(stage.mates[0].moves.face.feature_name(), "shaft");
+    assert_eq!(stage.mates[0].stays.of, key("ground"));
+    assert_eq!(stage.couplings, model.subassemblies()[0].couplings);
+    assert_eq!(
+        renamed.occurrence_id(&key("base")),
+        model.occurrence_id(&key("ground"))
+    );
+    assert_eq!(
+        renamed.couplings()[0].rule,
+        CouplingRule::RigidGroup {
+            members: vec![path("base"), path("unit/ground")],
+        }
+    );
+    renamed.rebuild().unwrap();
+}
+
+#[test]
+fn only_locally_mated_parts_can_move() {
+    for error in [
+        rejected(|m| m["nested_occurrences"][0]["is_held"] = json!(false)),
+        rejected(|m| m["subassemblies"][0]["mates"] = json!([])),
+    ] {
+        assert!(matches!(
+            error,
+            ModelReadError::Model(ModelError::Assembly(SubassemblyError::Unmated(_)))
+        ));
+    }
 }

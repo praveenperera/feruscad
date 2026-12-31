@@ -95,6 +95,34 @@ pub enum OutputError {
     Inspect(#[from] InspectError),
 }
 
+impl ParametricModel {
+    pub(crate) fn assembly_losses(&self) -> impl Iterator<Item = Transfer> {
+        let nested = !self.nested_occurrences().is_empty() || !self.subassemblies().is_empty();
+        let coupled = !self.couplings().is_empty()
+            || self.subassemblies().iter().any(|d| !d.couplings.is_empty());
+        [
+            (nested, IntentKind::Places, "nested_assembly_omitted"),
+            (coupled, IntentKind::Mates, "couplings_omitted"),
+        ]
+        .into_iter()
+        .filter(|(lost, _, _)| *lost)
+        .map(|(_, what, why)| Transfer {
+            what,
+            of: ItemId::Model,
+            origin: Origin::Authored,
+            outcome: Outcome::Unsupported,
+            why: why.into(),
+        })
+    }
+
+    pub(crate) fn require_flat_assembly(&self) -> Result<(), OutputError> {
+        match self.assembly_losses().next() {
+            Some(loss) => Err(OutputError::History(loss.why)),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Collects what became of each thing
 struct Told<'a> {
     model: &'a ParametricModel,
@@ -123,6 +151,7 @@ impl Told<'_> {
     /// What is about the whole model, and what no format here has
     fn common(&mut self, format: OutputFormat) {
         let model = self.model;
+        self.all.extend(model.assembly_losses());
         for (name, _) in model.parameters().formulas() {
             let of = model.param_id(name).map(ItemId::Param);
             let what = IntentKind::Equations;
@@ -354,6 +383,7 @@ impl Rebuilt {
 
     fn require_editable(&self, scope: ConstructionScope) -> Result<(), OutputError> {
         let model = self.model();
+        model.require_flat_assembly()?;
         if let Some(part) = model.parts().iter().find(|p| p.wave2e_body().is_some()) {
             return Err(OutputError::History(format!(
                 "{}: {}",

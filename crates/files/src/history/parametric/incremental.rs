@@ -118,11 +118,8 @@ impl ParametricModel {
             report.solved_mates = true;
             self.placed(&parts)?
         };
-        let mut built = Rebuilt {
-            model: self.clone(),
-            parts,
-            placed,
-        };
+        let mut built = self.finish_assembly(parts, placed)?;
+        report.solved_mates |= !self.nested_occurrences().is_empty();
         // Compare final poses after the entire solve, including moves
         // propagated along mate chains and occurrences rebound to other parts.
         let stable: BTreeSet<_> = built
