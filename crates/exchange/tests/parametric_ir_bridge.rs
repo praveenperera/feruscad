@@ -376,6 +376,8 @@ fn print_settings_and_assembly_verdicts_do_not_follow_local_geometry() {
         pieces: Some(Formula::number(2.)),
         brim: Some(mm(2.)),
         first_layer_relief: Some(mm(0.1)),
+        walls: Some(Formula::number(6.)),
+        infill: Some(Formula::number(40.)),
     });
     let mut upper = plate();
     if let FirstWork::Pad { on, .. } = &mut upper {

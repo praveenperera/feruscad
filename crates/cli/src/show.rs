@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feruscad::{
-    Answer as Found, Fault, FaultCode, FcstdBodyReport, FcstdForm, LayoutPolicy, Length, Limits,
-    MovedPart, Name, PartPlace, PrintedPiece, Report, ReportValue, Solid, SolidEstimate, Subject,
-    Verdict,
+    Answer as Found, Fault, FaultCode, FcstdBodyReport, FcstdForm, Infill, LayoutPolicy, Length,
+    Limits, MovedPart, Name, PartPlace, PrintedPiece, Report, ReportValue, Solid, SolidEstimate,
+    Subject, Verdict, WallLoops,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::json::Json;
@@ -1355,8 +1355,32 @@ fn parts_text(out: &mut String, design: &feruscad::Design) {
                 );
             }
         }
+        if let Some(asked) = fill_text(part.walls(), part.infill()) {
+            let _ = writeln!(out, "part {}: prints with {asked}", part.name());
+        }
     }
     total_text(out, design);
+}
+
+/// What a part asks the slicer to put into it, or none if it leaves that to the slicer
+fn fill_text(walls: Option<WallLoops>, infill: Option<Infill>) -> Option<String> {
+    let walls = walls.map(|own| {
+        let own = usize::from(own.get());
+        format!("{own} {}", counted(own, "wall loop", "wall loops"))
+    });
+    let infill = infill.map(|own| format!("{}% infill", own.in_percent()));
+    let asked: Vec<String> = walls.into_iter().chain(infill).collect();
+    (!asked.is_empty()).then(|| asked.join(" and "))
+}
+
+/// The same in the fields of a part or piece, without those that it leaves to the slicer
+fn fill_fields(
+    walls: Option<WallLoops>,
+    infill: Option<Infill>,
+) -> impl Iterator<Item = (&'static str, Json)> {
+    let walls = walls.map(|own| ("wall_loops", usize::from(own.get()).into()));
+    let infill = infill.map(|own| ("infill_percent", usize::from(own.in_percent()).into()));
+    walls.into_iter().chain(infill)
 }
 
 /// What a split part prints as. Any other part prints as one piece with its own name
@@ -1392,12 +1416,14 @@ pub fn point(at: feruscad::Point3) -> Json {
 
 pub fn pieces_json(pieces: &[PrintedPiece]) -> Json {
     let pieces = pieces.iter().map(|piece| {
-        Json::Object(vec![
+        let mut told = vec![
             ("name", piece.name.as_str().into()),
             ("plate", piece.plate.map_or(Json::Null, Json::from)),
             ("size_mm", point(piece.size)),
             ("volume_mm3", Json::Number(piece.volume.in_mm3())),
-        ])
+        ];
+        told.extend(fill_fields(piece.wall_loops, piece.infill));
+        Json::Object(told)
     });
     Json::List(pieces.collect())
 }
@@ -1431,12 +1457,14 @@ fn parts_json(design: &feruscad::Design) -> Json {
             ]);
             Json::Object(told)
         });
-        Json::Object(vec![
+        let mut told = vec![
             ("name", part.name().as_str().into()),
             ("role", part.role().as_str().into()),
             ("bodies", Json::List(bodies.collect())),
             mass_field(&estimate),
-        ])
+        ];
+        told.extend(fill_fields(part.walls(), part.infill()));
+        Json::Object(told)
     });
     Json::List(parts.collect())
 }

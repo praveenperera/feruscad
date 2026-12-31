@@ -379,6 +379,8 @@ fn what_is_about_printing_is_refused_on_hardware_from_both_sides() {
         ("most_mid_air", bought.with_most_mid_air(3)),
         ("least_width", bought.with_least_width(mm(0.1))),
         ("relief", bought.with_relief(Relief::ByPrinter)),
+        ("walls", bought.with_walls(6)),
+        ("infill", bought.with_infill(40)),
         ("filament", bought.with_filament(&blue)),
     ];
     for (option, made) in refused {

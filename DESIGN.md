@@ -40,7 +40,7 @@ names, file imports and print settings other than rigid print orientation.
 
 The SDK gate matches all 102 solid `OperationKind` values. SDK replay alone does not establish
 a shared IR path. It also matches mate geometry, pairs and rules, fit classes, gaps, sides,
-part roles, supports, brims, relief and material families. It checks the fields of `Intent`,
+part roles, supports, brims, relief, walls, infill and material families. It checks the fields of `Intent`,
 `BodyIntent`, `RestOptions` and `Color`. For private and non-exhaustive types the test compares
 declarations. These cover seats and mates, requirement kinds and part rules, check subjects and
 questions, fit rules and sides, part construction and placement options, printing and reference
@@ -240,7 +240,8 @@ Inputs (declared sizes with ranges) + Printer
   longer the order of the design, which `is_repacked` notes. `Regenerate` starts anew. In a folder without files all three write the same
 - A project that somebody saved over `<design>.3mf` is only replaced by a repack. It reads the settings of single parts and bodies, writes
   them into the new project and keeps them in `part-order.json` for later exports. The saved file stays as `<design>-tuned-<hash>.3mf`,
-  which is there before the new one takes its place. Names, filaments and what the slicer notes for itself are no settings
+  which is there before the new one takes its place. Names, filaments and what the slicer notes for itself are no settings. Each setting that the
+  design has itself, such as `walls`, replaces the saved one of the part and of all of its bodies, as OrcaSlicer lets a body override its part
 - A `BedMargin` is never below zero and always leaves room on the bed, which `Printer` checks for every bed and margin. Packing and the
   check of the bed share one `PrintArea`. An edge without a margin has none that a part or its brim could reach into
 - The clearance bias of a material goes on top of each class of fit, and every body between two sides has a say in it, also one without a

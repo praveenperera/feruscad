@@ -194,7 +194,12 @@ fn whole(
 }
 
 fn extras(supports: Supports, brim: Brim) -> Extras {
-    Extras::new(Some(supports), Some(brim)).unwrap()
+    let own = Extras {
+        supports: Some(supports),
+        brim: Some(brim),
+        ..Extras::default()
+    };
+    own.checked().unwrap()
 }
 
 /// Solids with filaments, supports, brims and turns

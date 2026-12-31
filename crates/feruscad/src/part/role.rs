@@ -118,6 +118,8 @@ impl PartOptions {
             supports,
             brim,
             relief,
+            walls,
+            infill,
         } = self;
         let chosen = [
             // the turn of a named face is that of the bed
@@ -138,6 +140,8 @@ impl PartOptions {
             (*auto_supports || supports.is_some(), "supports"),
             (brim.is_some(), "brim"),
             (relief.is_some(), "relief"),
+            (walls.is_some(), "walls"),
+            (infill.is_some(), "infill"),
         ];
         chosen
             .into_iter()

@@ -322,6 +322,7 @@ fn mechanical_and_print_settings() {
             pieces: Some(Formula::number(2.)),
             brim: Some(driver()),
             first_layer_relief: Some(mm(0.2)),
+            ..Default::default()
         });
         let out = inspect(model(part, mm(6.)).unwrap(), Err(reason));
         assert!(

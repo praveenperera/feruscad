@@ -178,7 +178,8 @@ part keeps its index in the list, and if that would assign the index to another 
 
 If you saved the project of a design in OrcaSlicer, such as `out/part/part.3mf`, `repack` reads the settings that you changed for individual parts, such
 as walls or infill, and writes them into the new project. Your file is kept next to it as `part-tuned-` and a few letters. Settings that the model specifies
-itself, such as a brim or supports, take precedence. Modifiers, objects that you added, another filament, and settings of the whole
+itself, such as a brim, supports, `walls` or `infill`, take precedence, one by one. With `walls: 6` in the model and
+2 walls and 20% infill saved in the slicer, the new project has 6 walls and keeps the 20%. This also holds for a setting that you saved for one body of a part. Modifiers, objects that you added, another filament, and settings of the whole
 project are not transferred: the export lists those of the parts, and your copy still has them all. The other two layouts never replace a project that you
 changed.
 

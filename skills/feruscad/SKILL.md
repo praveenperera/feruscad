@@ -134,6 +134,7 @@ Sizes go after the file with units (`feruscad check clip.fcad width=80mm`). Exit
 
 - Fix the model, never the check. Use `--except` only when the user agrees.
 - Answer every warning: reorient for printing, add `supports:` or `brim:`, or explain why it is acceptable.
+- Give a part that carries a load `walls: 6` and `infill: 40` in its `part(..)`. They reach the OrcaSlicer files, and no check judges strength.
 - Before you hand over several parts, or a part that mounts among existing ones: `assembly_order` holds with the surroundings as `reference` parts in its base, `check_fastener` holds for each screw, and the user knows what these do not cover.
 - Compute expected sizes, volume, and hole counts from the request independently and compare with `check`.
 - Report which sizes you chose, which face sits on the bed, and what no check can catch (`feruscad guide limits.md`).

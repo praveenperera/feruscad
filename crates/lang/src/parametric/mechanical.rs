@@ -393,6 +393,14 @@ impl Lower<'_> {
                     settings.first_layer_relief = value.arg(0).and_then(Node::length);
                     settings.first_layer_relief.is_some()
                 }
+                18 => {
+                    settings.walls = value.count_formula();
+                    settings.walls.is_some()
+                }
+                19 => {
+                    settings.infill = value.count_formula();
+                    settings.infill.is_some()
+                }
                 _ => false,
             };
             if captured {

@@ -7,8 +7,9 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use feruscad::{
-    Answer, Basis, BedEdges, BedMargin, BlockedArea, Brim, Design, Exceptions, Export, Fault,
-    FaultCode, LayoutPolicy, Part, Point3, Printer, Solid, Subject, Verdict, Verified, mm,
+    Answer, Basis, BedEdges, BedMargin, BlockedArea, Body, Brim, Color, Design, Exceptions, Export,
+    Fault, FaultCode, Filament, LayoutPolicy, Part, Point3, Printer, Solid, Subject, Verdict,
+    Verified, mm,
 };
 use feruscad_check::{Limits, read_file};
 use serde_json::Value;
@@ -714,4 +715,176 @@ fn a_report_has_a_number_for_every_value_of_the_printer_and_says_what_was_assume
     assert_eq!(told("max_bridge_mm"), (Some(20.0), "default".into()));
     let told = values(&usual.with_max_bridge(mm(12.0)).unwrap());
     assert_eq!(told("max_bridge_mm"), (Some(12.0), "estimate".into()));
+}
+
+/// What the slicer files say about the walls and the infill of a part
+fn fill(config: &str, id: &str) -> Vec<(String, String)> {
+    let own = object(config, id);
+    let lines = own.lines().filter_map(|line| {
+        let (_, rest) = line.split_once("key=\"")?;
+        let (key, rest) = rest.split_once("\" value=\"")?;
+        let is_fill = ["wall_loops", "sparse_infill_density"].contains(&key);
+        is_fill.then(|| (key.to_owned(), rest.split('"').next().unwrap().to_owned()))
+    });
+    lines.collect()
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    let own = |(key, value): &(&str, &str)| (key.to_string(), value.to_string());
+    all.iter().map(own).collect()
+}
+
+#[test]
+fn walls_and_infill_of_the_design_win_and_what_it_leaves_open_stays_as_saved() {
+    let usual = Printer::unmeasured();
+    let saved = setting("wall_loops", "2") + &setting("sparse_infill_density", "20%");
+    let plain = || square("a", 50.0);
+    for (next, wanted) in [
+        (
+            plain().with_walls(6).unwrap(),
+            [("wall_loops", "6"), ("sparse_infill_density", "20%")],
+        ),
+        (
+            plain().with_infill(40).unwrap(),
+            [("sparse_infill_density", "40%"), ("wall_loops", "2")],
+        ),
+        (
+            plain().with_walls(6).unwrap().with_infill(40).unwrap(),
+            [("wall_loops", "6"), ("sparse_infill_density", "40%")],
+        ),
+        (
+            plain(),
+            [("wall_loops", "2"), ("sparse_infill_density", "20%")],
+        ),
+    ] {
+        let folder = TempDir::new().unwrap();
+        let out = folder.path();
+        let parts = |first: Part| vec![first, square("b", 50.0)];
+        verified(&usual, parts(plain())).export(out).unwrap();
+        tune(&out.join("design.3mf"), |config| set(&config, "a", &saved));
+        let next = verified(&usual, parts(next));
+        next.export_with(out, RepackKeepingIdentity).unwrap();
+        for file in ["design.3mf", "plate-1.3mf"] {
+            let config = config(&out.join(file));
+            let mut found = fill(&config, "a");
+            let mut wanted = pairs(&wanted);
+            found.sort();
+            wanted.sort();
+            assert_eq!(found, wanted, "{file}");
+            assert_eq!(fill(&config, "b"), [], "{file}");
+        }
+    }
+}
+
+#[test]
+fn walls_that_somebody_set_for_one_body_do_not_beat_those_of_the_design() {
+    let ink = Filament::new(1, "white", Color::rgb(255, 255, 255)).unwrap();
+    let half = |name, z| {
+        let at = Point3::new(mm(0.0), mm(0.0), mm(z));
+        Body::new(
+            name,
+            &Solid::block(mm(40.0), mm(40.0), mm(4.0), at).unwrap(),
+            &ink,
+        )
+        .unwrap()
+    };
+    let pair = || Part::of_bodies("pair", vec![half("low", 2.0), half("high", 6.0)]).unwrap();
+    let folder = TempDir::new().unwrap();
+    let out = folder.path();
+    let usual = Printer::unmeasured();
+    verified(&usual, vec![pair()]).export(out).unwrap();
+    let project = out.join("design.3mf");
+    tune(&project, |config| {
+        let name = "\n   <metadata key=\"name\" value=\"high\"/>\n";
+        assert_eq!(config.matches(name).count(), 1, "{config}");
+        let own = setting("wall_loops", "2") + &setting("sparse_infill_density", "20%");
+        config.replace(name, &format!("{name}{own}"))
+    });
+    verified(&usual, vec![pair()])
+        .export_with(out, RepackKeepingIdentity)
+        .unwrap();
+    let kept = [("wall_loops", "2"), ("sparse_infill_density", "20%")];
+    let mut found = fill(&config(&project), "pair");
+    found.sort();
+    let mut kept = pairs(&kept);
+    kept.sort();
+    assert_eq!(found, kept);
+
+    let six = pair().with_walls(6).unwrap();
+    verified(&usual, vec![six])
+        .export_with(out, RepackKeepingIdentity)
+        .unwrap();
+    let mut found = fill(&config(&project), "pair");
+    found.sort();
+    let wanted = pairs(&[("sparse_infill_density", "20%"), ("wall_loops", "6")]);
+    assert_eq!(found, wanted);
+}
+
+#[test]
+fn walls_and_infill_are_in_every_project_and_only_whole_numbers_that_a_slicer_takes() {
+    let folder = TempDir::new().unwrap();
+    let out = folder.path();
+    let strong = square("strong", 50.0).with_walls(6).unwrap();
+    let strong = strong.with_infill(40).unwrap();
+    let hollow = square("hollow", 50.0).with_infill(0).unwrap();
+    let parts = vec![strong, hollow, square("plain", 50.0)];
+    let design = verified(&Printer::unmeasured(), parts);
+    design.export(out).unwrap();
+    let sliced = design.project_3mf().unwrap();
+    let configs = [
+        config(&out.join("design.3mf")),
+        config(&out.join("plate-1.3mf")),
+        unzipped(sliced.bytes())
+            .into_iter()
+            .find(|(name, _)| name == CONFIG)
+            .unwrap()
+            .1,
+    ];
+    for own in configs {
+        let both = [("wall_loops", "6"), ("sparse_infill_density", "40%")];
+        assert_eq!(fill(&own, "strong"), pairs(&both));
+        let none = [("sparse_infill_density", "0%")];
+        assert_eq!(fill(&own, "hollow"), pairs(&none));
+        assert_eq!(fill(&own, "plain"), []);
+    }
+    let listed = &json(out, "parts.json")["parts"];
+    assert_eq!(listed[0]["wall_loops"], 6);
+    assert_eq!(listed[0]["infill_percent"], 40);
+    let report = &json(out, "report.json")["parts"];
+    assert_eq!(report[0]["wall_loops"], 6);
+    assert_eq!(report[0]["infill_percent"], 40);
+    for own in [&listed[2], &report[2]] {
+        assert_eq!(own.get("wall_loops"), None);
+        assert_eq!(own.get("infill_percent"), None);
+    }
+    let told = design.pieces()[0].to_string();
+    assert!(told.contains(", 6 wall loops, 40% infill"), "{told}");
+    // a later export reads them back from its own list
+    design.export_with(out, Preserve).unwrap();
+
+    let part = square("a", 50.0);
+    for (refused, reason) in [
+        (
+            part.with_walls(0),
+            "a part has 1 to 100 wall loops, and not 0",
+        ),
+        (
+            part.with_walls(101),
+            "a part has 1 to 100 wall loops, and not 101",
+        ),
+        (
+            part.with_infill(101),
+            "infill is 0 to 100 percent, and not 101",
+        ),
+    ] {
+        let fault = refused.unwrap_err();
+        assert_eq!(
+            (fault.code, &*fault.reason),
+            (FaultCode::OutOfRange, reason)
+        );
+        assert!(fault.subject.starts_with("part a, "), "{fault}");
+    }
+    for (walls, infill) in [(1, 0), (100, 100)] {
+        part.with_walls(walls).unwrap().with_infill(infill).unwrap();
+    }
 }

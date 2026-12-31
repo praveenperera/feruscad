@@ -430,6 +430,12 @@ pub(super) fn print_settings(part: &Part, sizes: &mut Dimensions) -> Option<Plan
             }
             Some(Relief::ByPrinter) | None => None,
         },
+        walls: options
+            .walls
+            .map(|own| sizes.size(part, "walls", &Dim::fixed(f64::from(own.get())))),
+        infill: options
+            .infill
+            .map(|own| sizes.size(part, "infill", &Dim::fixed(f64::from(own.in_percent())))),
     };
     (settings != PlannedPrintSettings::default()).then_some(settings)
 }
@@ -498,6 +504,8 @@ pub(super) fn represented(settings: Option<&PlannedPrintSettings>, name: &str) -
     }
     settings.is_some_and(|s| match name {
         "pieces" => s.pieces.is_some(),
+        "walls" => s.walls.is_some(),
+        "infill" => s.infill.is_some(),
         _ => false,
     })
 }

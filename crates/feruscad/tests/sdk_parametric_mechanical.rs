@@ -308,6 +308,54 @@ fn print_settings_survive_edits() {
 }
 
 #[test]
+fn walls_and_infill_survive_edits() {
+    let make = |walls, infill| {
+        Part::new("sample", &block())?
+            .with_walls(walls)?
+            .with_infill(infill)
+    };
+    let mut model = capture(make(4, 20).unwrap());
+    for (walls, infill, change) in [
+        (4, 20, None),
+        (6, 20, Some(("walls", 6.))),
+        (6, 0, Some(("infill", 0.))),
+    ] {
+        if let Some((label, value)) = change {
+            let name = parameter(&model, label).clone();
+            model = model.with_parameter(&name, Formula::number(value)).unwrap();
+        }
+        let settings = model.parts()[0].print_settings.as_ref().unwrap();
+        assert_eq!(
+            Some(settings),
+            capture(make(walls, infill).unwrap()).parts()[0]
+                .print_settings
+                .as_ref()
+        );
+        let value = |f: &Option<Formula>| {
+            let found = model.parameters().value_of(f.as_ref().unwrap());
+            found.unwrap().value
+        };
+        assert_eq!(value(&settings.walls), walls as f64);
+        assert_eq!(value(&settings.infill), infill as f64);
+    }
+    for (label, invalid) in [
+        ("walls", 0.),
+        ("walls", 2.5),
+        ("walls", 101.),
+        ("infill", -1.),
+        ("infill", 101.),
+    ] {
+        let name = parameter(&model, label);
+        assert!(
+            model
+                .with_parameter(name, Formula::number(invalid))
+                .is_err(),
+            "{label} {invalid}"
+        );
+    }
+}
+
+#[test]
 fn off_and_automatic_brim_are_explicit() {
     let base = Part::new("sample", &block()).unwrap();
     let model = capture(base.with_brim(Brim::Off).unwrap());

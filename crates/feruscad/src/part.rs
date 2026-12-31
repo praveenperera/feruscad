@@ -1,6 +1,7 @@
 //! Parts of a design, and the bodies in them
 
 mod bed;
+mod fill;
 mod paint;
 mod role;
 
@@ -28,6 +29,7 @@ use crate::solid::Solid;
 use crate::split::Whole;
 
 pub(crate) use bed::check_bed;
+pub use fill::{Infill, WallLoops};
 pub use role::PartRole;
 pub(crate) use role::{Hardware, Printing, Stock};
 
@@ -244,6 +246,8 @@ pub(crate) struct PartOptions {
     pub(crate) supports: Option<Supports>,
     pub(crate) brim: Option<Brim>,
     pub(crate) relief: Option<Relief>,
+    pub(crate) walls: Option<WallLoops>,
+    pub(crate) infill: Option<Infill>,
 }
 
 /// The room between bodies that print together, where nobody asks for another one
@@ -270,6 +274,8 @@ impl Default for PartOptions {
             supports: None,
             brim: None,
             relief: None,
+            walls: None,
+            infill: None,
         }
     }
 }
@@ -330,6 +336,8 @@ impl Digested for PartOptions {
             supports,
             brim,
             relief,
+            walls,
+            infill,
         } = self;
         if let Some(spot) = spot_dim {
             d.text("spot formulas");
@@ -362,6 +370,8 @@ impl Digested for PartOptions {
             Some(body_gap).filter(|&&gap| gap != USUAL_BODY_GAP),
         );
         d.added("relief", relief.as_ref());
+        d.added("walls", walls.as_ref());
+        d.added("infill", infill.as_ref());
     }
 }
 
@@ -728,6 +738,43 @@ impl Part {
         let own = self.printed("brim")?;
         check_brim(brim).map_err(|e| e.about(format!("part {}, brim", self.name())))?;
         Ok(self.with(own, |o| o.brim = Some(brim)))
+    }
+
+    /// How many wall loops it prints with, from 1 to 100. Without this, the settings of the slicer decide
+    ///
+    /// They are what carries a load, so a hook or a clip that bends needs more than a cover
+    pub fn with_walls(&self, count: usize) -> Result<Self> {
+        let own = self.printed("walls")?;
+        let walls = WallLoops::new(count).map_err(|e| self.about_option("walls", e))?;
+        Ok(self.with(own, |o| o.walls = Some(walls)))
+    }
+
+    /// How dense its sparse infill is, in whole percent from 0 to 100, such as 40 for 40%. Without
+    /// this, the settings of the slicer decide
+    pub fn with_infill(&self, percent: usize) -> Result<Self> {
+        let own = self.printed("infill")?;
+        let infill = Infill::percent(percent).map_err(|e| self.about_option("infill", e))?;
+        Ok(self.with(own, |o| o.infill = Some(infill)))
+    }
+
+    fn about_option(&self, option: &str, fault: Fault) -> Fault {
+        fault.about(format!("part {}, {option}", self.name()))
+    }
+
+    /// The wall loops that it asks for. None leaves them to the slicer
+    pub fn walls(&self) -> Option<WallLoops> {
+        match self.stock() {
+            Stock::Printed(own) => own.options.walls,
+            Stock::Reference(_) => None,
+        }
+    }
+
+    /// The infill that it asks for. None leaves it to the slicer
+    pub fn infill(&self) -> Option<Infill> {
+        match self.stock() {
+            Stock::Printed(own) => own.options.infill,
+            Stock::Reference(_) => None,
+        }
     }
 
     /// Narrows its first layer, which a printer squeezes wider than the rest. Without this it prints as

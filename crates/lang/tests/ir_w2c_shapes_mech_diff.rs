@@ -123,6 +123,12 @@ fn compare_print(part: &Part, rebuilt: &Rebuilt) {
         if let Some(f) = &print.first_layer_relief {
             actual = actual.with_relief(Relief::By(mm(number(f)))).unwrap();
         }
+        if let Some(f) = &print.walls {
+            actual = actual.with_walls(number(f) as usize).unwrap();
+        }
+        if let Some(f) = &print.infill {
+            actual = actual.with_infill(number(f) as usize).unwrap();
+        }
     }
     if let Some(area) = &planned.manufacturing.most_overhang {
         actual = actual
@@ -295,6 +301,22 @@ fn build() -> Result<Design> {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn walls_and_infill_follow_their_inputs() {
+    let text = r#"//! A hook that carries more with more plastic in it
+/// Wall loops
+input loops: Int = 4 in 1..=10
+/// Percent of infill
+input dense: Int = 20 in 0..=50
+fn build() -> Result<Design> {
+    let arm = box(width: 30mm, depth: 10mm, height: 6mm, center: (0mm,0mm,3mm))?
+    let hook = part("hook", arm, walls: loops, infill: dense * 2)?
+    design(parts: [hook, part("lid", arm.moved(Z * 10mm)?, infill: 0)?])
+}"#;
+    compare(text, "loops", 7., &[]);
+    compare(text, "dense", 35., &[]);
 }
 
 #[test]

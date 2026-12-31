@@ -31,6 +31,8 @@ fn model(m: PlannedMechanical) -> ParametricModel {
         pieces: Some(var("copies")),
         brim: Some(var("brim")),
         first_layer_relief: Some(var("relief")),
+        walls: Some(var("walls")),
+        infill: Some(var("infill")),
     });
     let params = [
         ("pitch", mm(1.5)),
@@ -40,6 +42,8 @@ fn model(m: PlannedMechanical) -> ParametricModel {
         ("turns", num(2.)),
         ("rise", mm(5.)),
         ("copies", num(2.)),
+        ("walls", num(6.)),
+        ("infill", num(40.)),
         ("brim", mm(3.)),
         ("relief", mm(0.2)),
     ];
@@ -501,6 +505,12 @@ fn print_edits_preserve_geometry() {
     let plan = gear(false);
     invalid(&plan, "copies", num(0.));
     invalid(&plan, "copies", num(1.5));
+    for wrong in [0., 2.5, 101.] {
+        invalid(&plan, "walls", num(wrong));
+    }
+    for wrong in [-1., 0.5, 101.] {
+        invalid(&plan, "infill", num(wrong));
+    }
     invalid(&plan, "brim", mm(-0.1));
     invalid(&plan, "relief", mm(-0.1));
     let edited = plan

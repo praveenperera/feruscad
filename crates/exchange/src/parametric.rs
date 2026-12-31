@@ -213,7 +213,7 @@ pub(crate) fn local_intent(
     }
     if part.print_settings.is_some() {
         items.push(omitted(&part.name, "print", "print_settings").detail(
-            "Support policy, piece count, brim and first-layer relief are not transferred",
+            "Support policy, piece count, brim, first-layer relief, walls and infill are not transferred",
         ));
     }
     let Manufacturing {

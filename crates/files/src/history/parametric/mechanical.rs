@@ -185,6 +185,10 @@ pub struct PlannedPrintSettings {
     pub brim: Option<Formula>,
     /// Non-negative first layer relief.
     pub first_layer_relief: Option<Formula>,
+    /// Wall loops, a whole number from 1 to 100.
+    pub walls: Option<Formula>,
+    /// Sparse infill in percent, a whole number from 0 to 100.
+    pub infill: Option<Formula>,
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +202,8 @@ enum Rule {
     Lean,
     Signed,
     Count(u8),
+    /// A whole number between two others
+    Within(u8, u8),
 }
 
 impl Rule {
@@ -234,6 +240,9 @@ impl Rule {
             Self::Count(min) => {
                 value >= f64::from(min) && value.fract() == 0. && value < usize::MAX as f64
             }
+            Self::Within(least, most) => {
+                (f64::from(least)..=f64::from(most)).contains(&value) && value.fract() == 0.
+            }
         };
         if !valid || !value.is_finite() {
             return Err(ModelError::InvalidSize {
@@ -252,6 +261,8 @@ impl PlannedPrintSettings {
             .iter_mut()
             .chain(&mut self.brim)
             .chain(&mut self.first_layer_relief)
+            .chain(&mut self.walls)
+            .chain(&mut self.infill)
     }
 
     pub(super) fn formulas(&self) -> impl Iterator<Item = &Formula> {
@@ -259,6 +270,8 @@ impl PlannedPrintSettings {
             .iter()
             .chain(&self.brim)
             .chain(&self.first_layer_relief)
+            .chain(&self.walls)
+            .chain(&self.infill)
     }
 
     fn check(&self, of: &str, p: &Parameters) -> Result<(), ModelError> {
@@ -280,6 +293,12 @@ impl PlannedPrintSettings {
         }
         if let Some(f) = &self.first_layer_relief {
             Rule::NonnegativeLength.check(of, "first_layer_relief", f, p)?;
+        }
+        if let Some(f) = &self.walls {
+            Rule::Within(1, 100).check(of, "walls", f, p)?;
+        }
+        if let Some(f) = &self.infill {
+            Rule::Within(0, 100).check(of, "infill", f, p)?;
         }
         Ok(())
     }
