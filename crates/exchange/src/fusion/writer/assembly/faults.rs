@@ -368,30 +368,132 @@ fn a_leaning_part_turns_around_the_axis_of_its_frames() -> Result<()> {
     Ok(())
 }
 
+/// Read the four joint sizes and each origin's inputs independently of the
+/// occurrence and relation poses. A cached pose alone survived open in Fusion.
 #[test]
-fn frames_turn_over_and_joints_tilt_where_no_axis_fits() -> Result<()> {
+fn joint_inputs_account_for_every_turn_and_offset() -> Result<()> {
+    use std::io::Cursor;
+
+    use cadmpeg_codec_f3d::F3dCodec;
+    use cadmpeg_ir::Codec;
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    use cadmpeg_ir::design::parameter::ParameterValue;
+
+    use super::super::structure::assembly::records::{self, side};
+    use super::super::structure::item;
+
     let turn = |axis, angle| PlannedTransform::RotateAxis { axis, angle };
-    let joint = |motions| {
+    let lean = |axis| turn(axis, Formula::of(&key("lean")));
+    let over = turn(CardinalAxis::PosX, Formula::degrees(180.0));
+    for (motions, axes, angle, gap_axis) in [
+        (
+            vec![lean(CardinalAxis::PosX), up()],
+            Some([1, 2]),
+            "0 deg",
+            1,
+        ),
+        (
+            vec![lean(CardinalAxis::PosY), up()],
+            Some([2, 1]),
+            "-90 deg",
+            0,
+        ),
+        (vec![over, lean(CardinalAxis::PosZ), up()], None, "0 deg", 2),
+    ] {
         let of = stacked(motions)?;
         let package = Package::read(&of.export.bytes)?;
-        let mut stored = Stored::read(&Segment::of(&package, "Design")?.1)?;
-        let high = stored.occurrences.remove(&of.occurrences[1].record);
-        let joint = high.and_then(|own| own.joint);
-        Ok::<_, eyre::Report>(joint.ok_or_eyre("the disc has no joint")?.joint)
-    };
-    let over = turn(CardinalAxis::PosX, Formula::degrees(180.0));
-    let spin = turn(CardinalAxis::PosZ, Formula::of(&key("lean")));
-    let own = joint(vec![over, spin, up()])?;
-    let is_flipped = own.frames.each_ref().map(|frame| match frame {
-        Frame::Plain => false,
-        Frame::Origin(own) => own.is_flipped,
-    });
-    ensure!(is_flipped == [true, false] && own.tilt.is_none(), "{own:?}");
+        let design = Segment::of(&package, "Design")?.1;
+        let stored = Stored::read(&design)?;
+        let decoded = F3dCodec.decode(
+            &mut Cursor::new(&of.export.bytes),
+            &crate::fusion::archive::own_options(),
+        )?;
+        let ir = &decoded.ir().design;
+        let joints = ir
+            .features
+            .iter()
+            .filter(|own| matches!(own.definition.operation, FeatureOperation::Joint(_)));
+        assert_eq!(joints.count(), 1);
+        assert_eq!(ir.parameters.len(), stored.sizes.len());
+        for size in &stored.sizes {
+            let own = ir.parameters.iter().find(|own| {
+                own.name
+                    .as_ref()
+                    .is_some_and(|name| name.as_str() == size.name)
+            });
+            let Some(ParameterValue::Number(value)) = own.and_then(|own| own.value.as_ref()) else {
+                eyre::bail!("no decoded value for {}", size.name);
+            };
+            let expected = if size.unit == "mm" {
+                10.0 * size.value
+            } else {
+                size.value
+            };
+            ensure!(
+                (value.get() - expected).abs() < 1e-9,
+                "{}: {value:?} vs {expected}",
+                size.name
+            );
+            ensure!(!matches!(size.role.as_str(), "alignAngleX" | "alignAngleY"));
+        }
 
-    let lean = turn(CardinalAxis::PosX, Formula::degrees(35.0));
-    let aside = turn(CardinalAxis::PosY, Formula::degrees(20.0));
-    let own = joint(vec![lean, aside, up()])?;
-    ensure!(own.tilt.is_some(), "{own:?}");
+        let check = |owner, role: &str, equation: &str| -> Result<()> {
+            let size = stored
+                .sizes
+                .iter()
+                .find(|own| own.owner == Some(owner))
+                .ok_or_eyre("missing size")?;
+            assert_eq!(
+                (size.role.as_str(), size.equation.as_str()),
+                (role, equation)
+            );
+            Ok(())
+        };
+        let step = records::read_joint(&design.all_of(JOINT)[0].body)?;
+        let relation = records::motion::read(records::RELATION, &design.get(step.relation)?.body)?;
+        assert_eq!(relation.freedom, super::super::joint::Freedom::Rigid);
+        assert_eq!(relation.numbers[1], None);
+        assert_eq!(relation.occurrences, [of.occurrences[1].record]);
+        assert_eq!(step.sizes.tilts, None);
+        check(step.sizes.angle, "alignAngle", "lean")?;
+        for (i, role) in ["alignOffsetX", "alignOffsetY", "alignOffsetZ"]
+            .into_iter()
+            .enumerate()
+        {
+            check(
+                step.sizes.shift[i],
+                role,
+                if i == gap_axis { "gap" } else { "0 mm" },
+            )?;
+        }
+        for (index, scope) in step.sides.into_iter().enumerate() {
+            let origin = side::read_side(&design.get(scope)?.body)?;
+            let frame = side::read_frame(&design.get(origin.frame)?.body)?;
+            let point = item::read_point(&design.get(frame.inputs[0])?.body)?;
+            assert_eq!(point.geometry, [0.; 3]);
+            assert_eq!(frame.is_flipped, axes.is_none() && index == 0);
+            let mut found = Vec::new();
+            for id in &frame.inputs[1..] {
+                let axis = item::read_axis_direction(&design.get(*id)?.body)?;
+                let datum = item::read_place(&design, axis.input.place)?;
+                assert_eq!(
+                    axis.input.geometry,
+                    side::read_axis(&design.get(datum)?.body)?
+                );
+                found.push(axis.axis);
+            }
+            assert_eq!(found, axes.as_slice().as_flattened());
+            if axes.is_none() && index == 1 {
+                assert!(frame.sizes.is_empty());
+                continue;
+            }
+            assert_eq!(frame.sizes.len(), 4);
+            for (i, role) in ["OffsetX", "OffsetY", "OffsetZ"].into_iter().enumerate() {
+                check(frame.sizes[i], role, "0 mm")?;
+            }
+            check(frame.sizes[3], "AngleZ", angle)?;
+        }
+    }
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use eyre::{OptionExt, Result, bail};
 use super::super::super::joint::{Along, Frame, Origin};
 use super::super::item::{self, Beside, Line, Shared};
 use super::super::names;
-use super::super::parameter::{Formula, Parameter, Unit};
+use super::super::parameter::{Formula, Parameter};
 use super::super::tables::{Need, Owned};
 use super::base::Datums;
 use super::records::motion::{self, Connector, Kept, Motion, Partner};
@@ -230,23 +230,11 @@ impl Root {
             root.size((joint, owned), local, role, own)
         };
         let of = &held.joint;
-        let tilts = match &of.tilt {
-            None => None,
-            Some(tilt) => {
-                let none = Formula {
-                    name: None,
-                    equation: NO_TILT.to_owned(),
-                    value: 0.0,
-                    unit: Unit::Angle,
-                };
-                let [around_x, around_y] = TILTS;
-                Some([size(self, around_x, tilt)?, size(self, around_y, &none)?])
-            }
-        };
+        of.check_alignment()?;
         let [angle, x, y, z] = ROLES;
         let [along_x, along_y, along_z] = &of.shift;
         Ok(Sizes {
-            tilts,
+            tilts: None,
             angle: size(self, angle, &of.angle)?,
             shift: [
                 size(self, x, along_x)?,

@@ -6,13 +6,20 @@
 
 mod fit;
 
-use eyre::Result;
+use eyre::{Result, ensure};
 use feruscad_kernel::{Affine, Direction, Placement, V3, v3};
 
 use super::formula::Kind;
 use crate::parametric::JointKind;
 
 pub(super) use fit::{Sides, fitted};
+
+/// The two frames cannot name the same physical axis for the joint's Z.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Fusion cannot recompute this {0} joint from its origins: the joint axis must coincide with a component axis on both sides"
+)]
+pub(super) struct NoCommonAxis(JointKind);
 
 /// An axis of a component or of a frame
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,7 +169,7 @@ pub(super) struct Joint<S> {
     pub freedom: Freedom,
     /// The frames of both sides, each in the space of its component
     pub frames: [Frame<S>; 2],
-    /// How far the first frame is turned around x of the second one before anything else, if it is
+    /// Extra X alignment found on readback. No supported joint depends on it.
     pub tilt: Option<S>,
     /// How far it is turned around z of the second one
     pub angle: S,
@@ -219,6 +226,16 @@ impl<S> Frame<S> {
 }
 
 impl<S> Joint<S> {
+    /// Older exports put the missing tilt in the two extra joint sizes.
+    /// Reading those references does not establish a recomputable direction.
+    pub fn check_alignment(&self) -> Result<()> {
+        ensure!(
+            self.tilt.is_none(),
+            "alignAngleX and alignAngleY cannot supply the missing joint axis on Compute All"
+        );
+        Ok(())
+    }
+
     /// The same joint with its sizes in another form
     pub fn try_map<T>(&self, mut by: impl FnMut(Slot, &S) -> Result<T>) -> Result<Joint<T>> {
         let [first, second] = &self.frames;
@@ -321,9 +338,8 @@ impl Joint<f64> {
     pub fn stands(&self) -> Result<Stands> {
         let [first, second] = [self.frames[0].stands()?, self.frames[1].stands()?];
         let [x, y, z] = self.shift;
-        let between = Affine::turn_x(self.tilt.unwrap_or(0.0))
-            .then(Affine::turn_z(self.angle))
-            .then(Affine::shift(v3(x, y, z)));
+        self.check_alignment()?;
+        let between = Affine::turn_z(self.angle).then(Affine::shift(v3(x, y, z)));
         Ok(Stands {
             frames: [first, second],
             first: first.inverse().then(Placement::new(between)?).then(second),

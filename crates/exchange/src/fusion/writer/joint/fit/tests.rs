@@ -1,5 +1,6 @@
+use feruscad_kernel::V3;
+
 use super::*;
-use crate::fusion::writer::joint::Stands;
 
 const X: V3 = v3(1.0, 0.0, 0.0);
 const Y: V3 = v3(0.0, 1.0, 0.0);
@@ -152,7 +153,7 @@ fn only_opposite_axes_turn_a_frame_over() {
 }
 
 #[test]
-fn a_rigid_joint_without_a_common_axis_tilts_and_follows_its_size() {
+fn a_rigid_joint_without_a_common_axis_is_refused() {
     let leaning = |degrees: f64| {
         let own = Affine::turn_x(degrees)
             .then(Affine::turn_z(25.0))
@@ -161,36 +162,23 @@ fn a_rigid_joint_without_a_common_axis_tilts_and_follows_its_size() {
         Placement::new(own).unwrap()
     };
     let frames = [leaning(20.0), leaning(-35.0)];
-    let (recipe, joint) = apart(JointKind::Rigid, frames, 40.0);
-    let joint = joint.unwrap();
-    let now = numbers(&recipe, &joint);
-    let tilt = now.tilt.unwrap();
-    assert!((1.0..179.0).contains(&tilt), "{tilt}");
-    assert_eq!((now.angle, now.shift), (0.0, [0.0; 3]));
-    let [Frame::Origin(first), Frame::Origin(second)] = &joint.frames else {
-        panic!("{joint:?}");
-    };
-    for (own, is_driven) in [(first, false), (second, true)] {
-        assert_eq!((own.up, own.is_flipped), (Along::Z, false));
-        assert!(own.turn.is_fixed());
-        let is_moved = own.shift.iter().any(|size| !size.is_fixed());
-        assert_eq!(is_moved, is_driven);
-    }
+    let (_, joint) = apart(JointKind::Rigid, frames, 40.0);
+    let why = joint.unwrap_err();
+    assert!(why.downcast_ref::<NoCommonAxis>().is_some(), "{why}");
+}
 
-    // the same way as the source for another gap
-    let edited = joint.try_map(|slot, own| {
-        let value = own.value(&|_| (23.0, Kind::Length))?.0;
-        assert_eq!(own.value(&|_| (23.0, Kind::Length))?.1, slot.role.kind());
-        Ok(value)
-    });
-    let Stands { first, .. } = edited.unwrap().stands().unwrap();
-    let wanted = Affine::turn_z(40.0).then(Affine::shift(v3(0.0, 3.0, 23.0)));
-    let wanted = frames[0]
-        .inverse()
-        .then(Placement::new(wanted).unwrap())
-        .then(frames[1]);
-    let [found, wanted] = [first, wanted].map(|own| own.map().columns());
-    for (found, wanted) in found.into_iter().zip(wanted) {
-        assert!((found - wanted).len() < 1e-6, "{found:?} and {wanted:?}");
-    }
+/// Without an axis input, the only rotations the origins supply are their Z
+/// turns and the optional flip. A cached tilt must never pass offline replay.
+#[test]
+fn replay_cannot_supply_a_missing_axis_from_alignment_sizes() {
+    let (recipe, joint) = apart(JointKind::Rigid, [Placement::STILL; 2], 0.0);
+    let mut joint = numbers(&recipe, &joint.unwrap());
+    joint.tilt = Some(18.0);
+    assert!(
+        joint
+            .stands()
+            .unwrap_err()
+            .to_string()
+            .contains("alignAngleX")
+    );
 }

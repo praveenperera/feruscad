@@ -1,12 +1,12 @@
 //! Brings two frames in any place into the form that a joint of Fusion keeps
 
 use eyre::{Result, ensure, eyre};
-use feruscad_kernel::{Affine, Placement, V3, trig, v3};
+use feruscad_kernel::{Affine, Placement, trig, v3};
 
 use super::super::formula::{Formula, Kind};
-use super::super::model::assembly::{LEANS, Shift, Way, plus, turned};
+use super::super::model::assembly::{LEANS, Shift, Way, turned};
 use super::super::recipe::Recipe;
-use super::{Along, Frame, Freedom, Joint, Origin, turn, turned_over, upright};
+use super::{Along, Frame, Freedom, Joint, NoCommonAxis, Origin, turn, turned_over, upright};
 use crate::parametric::JointKind;
 
 /// How far in mm and degrees the fitted joint may be from the one that was asked for
@@ -66,16 +66,12 @@ struct Laid {
 
 /// The joint that a file can state
 pub(in super::super) fn fitted(sides: &Sides, recipe: &Recipe) -> Result<Joint<Formula>> {
-    let joint = match laid(sides, recipe)? {
-        Some(laid) => laid.joint()?,
-        None if sides.kind == JointKind::Rigid && sides.is_square() => tilted(sides, recipe)?,
-        None => {
-            return Err(eyre!(
-                "Fusion only finds the axis of a joint again if it lies along an axis of both components, and this {} joint has another one",
-                sides.kind
-            ));
-        }
-    };
+    // The joint turns about Z, so both origins must be able to name that axis.
+    // Fusion 2707.1.38 discarded the extra alignAngleX on Compute All when
+    // both origins took their direction from the component's Z.
+    let joint = laid(sides, recipe)?
+        .ok_or(NoCommonAxis(sides.kind))?
+        .joint()?;
     let now = joint.try_map(|slot, own| {
         let own = recipe.stated(own.clone(), slot.role.kind())?;
         Ok(own.value())
@@ -241,51 +237,6 @@ fn framed(frame: Placement, up: Up) -> Result<Frame<Formula>> {
         turn: angle(turn)?,
         shift: lengths([x?, y?, z?])?,
     }))
-}
-
-/// A rigid joint whose frames share no axis with their components. One frame turns around z of its
-/// component until both x axes lie along the line in which the ground planes meet, and the joint
-/// tilts one around it
-fn tilted(sides: &Sides, recipe: &Recipe) -> Result<Joint<Formula>> {
-    let [first, second] = level(sides, recipe)?;
-    let between = first.inverse().then(second);
-    let [x, y, up, _] = between.map().columns();
-    let (first_turn, second_turn) = (
-        -trig::atan2(x.z, y.z).to_degrees(),
-        trig::atan2(up.x, -up.y).to_degrees(),
-    );
-    let level = trig::hypot(up.x, up.y);
-    let tilt = trig::atan2(level, up.z).to_degrees();
-
-    let [first_turn, second_turn] = [first_turn, second_turn].map(rounded);
-    let [_, _, _, first_at] = first.map().columns();
-    let [_, _, _, second_at] = second.map().columns();
-    let fixed = |own: V3| {
-        let [x, y, z] = [own.x, own.y, own.z].map(Shift::fixed);
-        Ok::<Way, eyre::Report>([x?, y?, z?])
-    };
-    // the offsets of the joint would run along axes whose turn no file of Fusion shows, so that the
-    // second frame takes them
-    let met = plus(&turned(&sides.shift, second)?, &fixed(second_at)?)?;
-    let frame = |at: &Way, degrees: f64| {
-        let back = Placement::new(Affine::turn_z(-degrees))?;
-        Ok::<_, eyre::Report>(Frame::Origin(Origin {
-            up: Along::Z,
-            is_flipped: false,
-            turn: angle(degrees)?,
-            shift: lengths(turned(at, back)?)?,
-        }))
-    };
-    Ok(Joint {
-        freedom: Freedom::Rigid,
-        frames: [
-            frame(&fixed(first_at)?, first_turn)?,
-            frame(&met, second_turn)?,
-        ],
-        tilt: Some(angle(rounded(tilt))?),
-        angle: angle(0.0)?,
-        shift: lengths(Way::default())?,
-    })
 }
 
 /// A number without the rounding of a few steps, and without a negative 0

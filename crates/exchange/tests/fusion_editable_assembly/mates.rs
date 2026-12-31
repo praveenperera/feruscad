@@ -323,6 +323,41 @@ fn a_joint_keeps_a_frame_that_is_along_no_axis() {
     }
 }
 
+/// Without the bore and top mates, the block is free to turn about the
+/// oblique front normal. Relabelling the axes would change that freedom.
+#[test]
+fn a_planar_mate_requires_a_recomputable_normal() {
+    let from = askew_block_and_plate();
+    let own = ModelParts {
+        parameters: from.parameters().clone(),
+        parts: from.parts().to_vec(),
+        occurrences: from.occurrences().to_vec(),
+        mates: from
+            .mates()
+            .iter()
+            .filter(|mate| mate.name.as_str() == "flush_front")
+            .cloned()
+            .collect(),
+        ..Default::default()
+    };
+    let now = ParametricModel::new(key("oblique"), own)
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let error = write_fusion_assembly(&now, HistoryMode::Strict).unwrap_err();
+    let FusionExportError::Unsupported(why) = error else {
+        panic!("{error}");
+    };
+    assert!(
+        why.contains("block") && why.contains("planar joint"),
+        "{why}"
+    );
+    let file = write_fusion_assembly(&now, HistoryMode::AllowFixed).unwrap();
+    assert_eq!(counts(&file), [1, 0, 0, 1, 1]);
+    assert_eq!(file.relationships.dropped_mates[0].because, why);
+    assert_eq!(stored(&file).1, 0);
+}
+
 /// A lever on the bore of a base, at an angle that `swing` drives
 fn hinge(rests: bool) -> ParametricModel {
     let base = Slab {
