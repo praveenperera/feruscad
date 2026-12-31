@@ -1,5 +1,5 @@
-//! Puts mistakes into a copy of the code or of the proof, one after the other. A test or Lean has to
-//! find each, for the right reason
+//! Puts mistakes into a copy of the code or of the proof, one after the other. A test, Kani or Lean
+//! has to find each, for the right reason
 //!
 //! `cargo run --bin faults [WORD]` plants those with `WORD` in their name
 
@@ -41,6 +41,17 @@ const PACKAGE: Finder = Finder::Here(
     "the_parts_of_a_3mf_file_are_those_of_the_stl_files",
 );
 
+const fn rounding(name: &'static str, wrong: &'static str, proof: &'static str) -> Fault {
+    Fault {
+        name,
+        file: "crates/kernel/src/in_file.rs",
+        right: "    x as f32 + 0.0\n",
+        wrong,
+        finder: Finder::Kani(proof),
+        says: "Failed Checks: assertion failed: (is - was).abs() <= half",
+    }
+}
+
 /// None of them was ever in the code
 const FAULTS: &[Fault] = &[
     Fault {
@@ -75,14 +86,23 @@ const FAULTS: &[Fault] = &[
         finder: Finder::Here("numbers", "rounding_is_as_the_proof_about_walls_says"),
         says: "not the nearest: ",
     },
-    Fault {
-        name: "a number far out is cut off and not rounded",
-        file: "crates/kernel/src/in_file.rs",
-        right: "    x as f32 + 0.0\n",
-        wrong: "    ((x * 128.0).trunc() / 128.0) as f32 + 0.0\n",
-        finder: Finder::Kani("a_number_that_a_file_may_hold_moves_by_half_a_step_there"),
-        says: "Failed Checks: assertion failed: (is - was).abs() <= half",
-    },
+    rounding(
+        "rounding loses a bit below 256 mm",
+        "    let y = x as f32 + 0.0;
+    if (128.0..256.0).contains(&x.abs()) { f32::from_bits(y.to_bits() & !1) } else { y }\n",
+        "proofs::a_number_up_to_256_moves_by_half_a_step_there",
+    ),
+    rounding(
+        "rounding loses a bit below 2048 mm",
+        "    let y = x as f32 + 0.0;
+    if (1024.0..2048.0).contains(&x.abs()) { f32::from_bits(y.to_bits() & !1) } else { y }\n",
+        "proofs::a_number_up_to_2048_moves_by_half_a_step_there",
+    ),
+    rounding(
+        "a number far out is cut off and not rounded",
+        "    ((x * 128.0).trunc() / 128.0) as f32 + 0.0\n",
+        "proofs::a_number_that_a_file_may_hold_moves_by_half_a_step_there",
+    ),
     Fault {
         name: "files round points in meters",
         file: "crates/kernel/src/in_file/joined.rs",
@@ -124,6 +144,57 @@ const FAULTS: &[Fault] = &[
         says: "≤ 676 / 100000 * (676 / 100000)",
     },
 ];
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Passed,
+    Found,
+    Unexpected,
+}
+
+impl Fault {
+    fn verdict(&self, success: bool, text: &str) -> Verdict {
+        let Finder::Kani(proof) = self.finder else {
+            return if success {
+                Verdict::Passed
+            } else if text.contains(self.says) {
+                Verdict::Found
+            } else {
+                Verdict::Unexpected
+            };
+        };
+
+        // One complete run of the named proof. The same assertion can fail on several axes.
+        let mut checked = false;
+        let mut failed = false;
+        let mut result = None;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with("error:") || line.starts_with("error[") {
+                return Verdict::Unexpected;
+            }
+            if let Some(name) = line.strip_prefix("Checking harness ") {
+                if checked || name.trim_end_matches('.') != proof {
+                    return Verdict::Unexpected;
+                }
+                checked = true;
+            } else if line.starts_with("Failed Checks:") {
+                if !checked || line != self.says {
+                    return Verdict::Unexpected;
+                }
+                failed = true;
+            } else if let Some(status) = line.strip_prefix("VERIFICATION:- ") {
+                if !checked || result.replace(status).is_some() {
+                    return Verdict::Unexpected;
+                }
+            }
+        }
+        match (success, result, failed) {
+            (true, Some("SUCCESSFUL"), false) => Verdict::Passed,
+            (false, Some("FAILED"), true) => Verdict::Found,
+            _ => Verdict::Unexpected,
+        }
+    }
+}
 
 fn said(out: &Output) -> String {
     let text = [&out.stdout, &out.stderr].map(|t| String::from_utf8_lossy(t));
@@ -187,7 +258,7 @@ impl Copy {
             }
             Finder::Kani(proof) => {
                 let out = Command::new("cargo")
-                    .args(["kani", "--output-format", "terse", "--harness", proof])
+                    .args(["kani", "--lib", "--harness", proof])
                     .env("CARGO_TARGET_DIR", self.built.join("kani"))
                     .current_dir(here.join("rounding"))
                     .output()?;
@@ -220,20 +291,18 @@ impl Copy {
             return Ok(Some(format!("its text is there {times} times")));
         }
         // what fails anyway finds nothing
-        let (is_good, said) = self.look(fault.finder)?;
-        if !is_good {
+        let (success, said) = self.look(fault.finder)?;
+        if fault.verdict(success, &said) != Verdict::Passed {
             return Ok(Some(format!("it fails without a mistake:\n{said}")));
         }
         fs::write(&file, text.replacen(fault.right, fault.wrong, 1))?;
         let looked = self.look(fault.finder);
         fs::write(&file, text)?;
-        let (is_good, said) = looked?;
-        Ok(if is_good {
-            Some("nothing found it".into())
-        } else if said.contains(fault.says) {
-            None
-        } else {
-            Some(format!("it was found for another reason:\n{said}"))
+        let (success, said) = looked?;
+        Ok(match fault.verdict(success, &said) {
+            Verdict::Passed => Some("nothing found it".into()),
+            Verdict::Found => None,
+            Verdict::Unexpected => Some(format!("unexpected result:\n{said}")),
         })
     }
 }
@@ -266,7 +335,74 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::FAULTS;
+    use feruscad_kernel::{point_in_file, v3};
+
+    use super::{FAULTS, Finder, Verdict};
+
+    /// Find each midpoint from adjacent file numbers, independently of the proof's formula.
+    #[test]
+    fn the_last_half_step_is_attained_on_both_sides_of_zero() {
+        for (end, half) in [(256_f32, 1.0 / 131_072.0), (2048_f32, 1.0 / 16_384.0)] {
+            let low = f64::from(end.next_down());
+            let high = f64::from(end);
+            let mid = (low + high) / 2.0;
+            assert_eq!(mid - low, half);
+            assert_eq!(high - mid, half);
+            for (x, expected) in [
+                (low, low),
+                (mid.next_down(), low),
+                (mid, high),
+                (mid.next_up(), high),
+                (high, high),
+            ] {
+                for sign in [-1.0, 1.0] {
+                    let at = |a: f64| v3(sign * a, -sign * a, sign * a);
+                    let there = point_in_file(at(x));
+                    assert_eq!(there, at(expected));
+                    let moved = (there.x - sign * x).abs();
+                    if x == mid {
+                        assert_eq!(moved, half);
+                    } else {
+                        assert!(moved < half);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_expected_rounding_failure_counts() {
+        let check = "Failed Checks: assertion failed: (is - was).abs() <= half";
+        for far in [256, 2048] {
+            let name = format!("rounding loses a bit below {far} mm");
+            let fault = FAULTS.iter().find(|f| f.name == name).unwrap();
+            let Finder::Kani(proof) = fault.finder else {
+                panic!("{name} needs Kani");
+            };
+            let wanted = format!("a_number_up_to_{far}_moves_by_half_a_step_there");
+            assert_eq!(proof, format!("proofs::{wanted}"));
+            let start = format!("Checking harness {proof}...");
+            let clean = format!("{start}\nVERIFICATION:- SUCCESSFUL");
+            let failed = format!("{start}\n{check}\nVERIFICATION:- FAILED");
+            assert_eq!(fault.verdict(true, &clean), Verdict::Passed);
+            assert_eq!(fault.verdict(false, &failed), Verdict::Found);
+            assert_eq!(fault.verdict(true, &failed), Verdict::Unexpected);
+            assert_eq!(fault.verdict(true, ""), Verdict::Unexpected);
+            assert_eq!(fault.verdict(true, &start), Verdict::Unexpected);
+            for text in [
+                String::new(),
+                format!("error: could not compile\n{check}"),
+                format!("{start}\n{check}"),
+                failed.replace(proof, "proofs::another"),
+                failed.replace(check, "Failed Checks: unwinding assertion"),
+                format!("{failed}\nFailed Checks: overflow"),
+                format!("{clean}\n{failed}"),
+                format!("{failed}\nerror[E0308]: mismatched types"),
+            ] {
+                assert_eq!(fault.verdict(false, &text), Verdict::Unexpected, "{text}");
+            }
+        }
+    }
 
     /// Planting them takes minutes, so most runs leave it out. This tells at once that the code has
     /// moved on and a mistake has to follow it
@@ -282,6 +418,6 @@ mod tests {
             })
             .collect();
         assert_eq!(lost, [""; 0]);
-        assert_eq!(FAULTS.len(), 10);
+        assert_eq!(FAULTS.len(), 12);
     }
 }

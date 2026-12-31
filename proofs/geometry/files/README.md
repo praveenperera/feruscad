@@ -7,6 +7,7 @@ It is a workspace of its own, so no other build needs it. In this folder:
 
 ```sh
 cargo test                                          # what holds
+cargo test --bin faults                             # boundaries, sample reports and the places to plant mistakes, without Kani
 cargo test --test walls                             # wall regressions
 cargo run --bin faults                              # mistakes put into a copy, each of which a test or the proof has to find
 cargo test --release --test numbers -- --ignored    # all 1.2 billion numbers that a file can hold, in minutes
@@ -14,12 +15,17 @@ STLS=list.txt cargo test --release --test survey -- --nocapture    # the checks 
 ```
 
 The proof in Lean needs [elan](https://github.com/leanprover/elan), which gets Lean 4.37.1. In `lean`: `LEAN_NUM_THREADS=2 lake build`. The one with Kani
-needs [Kani](https://model-checking.github.io/kani/). In `rounding`: `cargo kani`.
+needs [Kani](https://model-checking.github.io/kani/) 0.68.0. Run these from this folder for the coordinate bounds alone.
+
+```sh
+(cd rounding && cargo kani)                         # three bounds and three expected counterexamples
+cargo run --bin faults -- "loses a bit"             # just the two smaller ranges, each clean and then with its mistake
+```
 
 ## What is checked on what
 
 A check speaks of the geometry that it looked at. What comes after it can change that. "Step" is the distance between two numbers of 32 bits
-at a place: 0.000015 mm at 256 mm, and 0.0078 mm at 100,000 mm, the farthest that a file may hold.
+at a place. It is about 0.000015 mm just below 256 mm and 0.0078 mm at 100,000 mm, the farthest that a file may hold.
 
 | Property | Checked on | What comes after | Can that break it |
 | --- | --- | --- | --- |
@@ -39,7 +45,33 @@ at a place: 0.000015 mm at 256 mm, and 0.0078 mm at 100,000 mm, the farthest tha
 | --- | --- | --- |
 | A question that nobody could answer never passes. "Closed" and "no crossing" hold only when all of their three questions passed, and "no shared material" only when its one did | `closed`, `crossed` and `sharing` in `crates/feruscad/src/checks/file.rs` | On the production code, by all 468 combinations of answers there are for the first two, and all 5 for the third with up to 3 pieces. Of how many faults were found it takes two numbers. The test `what_the_judge_does_not_know_never_passes` lies beside the code |
 | The text of a coordinate in a 3MF file reads back as the same number of 32 bits. A reader that takes it as 64 bits and rounds that gets one number of all wrong, 7.038531e-26 mm, by 1e-32 mm | `push_mesh` in `crates/feruscad/src/print/threemf.rs` | All 1.2 billion numbers from zero to 100,000 mm, tried one by one in `tests/numbers.rs`. The test writes them the same way as `push_mesh` and does not call it. `tests/read_back.rs` reads whole files |
-| Rounding to 32 bits hides no thin wall and makes none. Between two triangles, a wall or gap changes by at most 0.0000266 mm in a part within 256 mm of the origin, by 0.000212 mm within 2 m, and by 0.01354 mm anywhere | `point_in_file` in `crates/kernel/src/in_file.rs` | In two steps. **On the production code**, for every number there is: Kani 0.68.0 proves in `rounding` that a number moves by at most half a step, which is 2⁻¹⁷, 2⁻¹⁴ and 2⁻⁸ mm for the three sizes. **On a model**, over exact fractions: Lean proves in `lean/Files.lean` what that does between two triangles (`thickness_in_file`, `wall_anywhere`), with `moved_with_corners` of `proofs/lean`. By hand is that the Kani limits are those that Lean starts from. The export and the checks of gaps get all of their points from `point_in_file` through `join_in_file`, and the tests `a_file_holds_the_points_that_the_proof_is_about` and `what_is_measured_has_the_points_of_the_file` hold both to it on whole files. No `sorry`, and nothing but `propext`, `Classical.choice` and `Quot.sound` |
+| Between two triangles, a wall or gap changes by at most 0.0000266 mm in a part within 256 mm of the origin, by 0.000212 mm within 2,048 mm, and by 0.01354 mm anywhere | `point_in_file` in `crates/kernel/src/in_file.rs` | In two steps. **On the production code**, Kani checks the three coordinate bounds below. **On a model**, over exact fractions: Lean proves in `lean/Files.lean` what that does between two triangles (`thickness_in_file`, `wall_anywhere`), with `moved_with_corners` of `proofs/lean`. By hand is that the Kani limits are those that Lean starts from. The export and the checks of gaps get all of their points from `point_in_file` through `join_in_file`, and the tests `a_file_holds_the_points_that_the_proof_is_about` and `what_is_measured_has_the_points_of_the_file` hold both to it on whole files. No `sorry`, and nothing but `propext`, `Classical.choice` and `Quot.sound` |
+
+### How close each coordinate can come to the limit
+
+In [rounding](rounding/src/lib.rs), Kani gives `point_in_file` three arbitrary `f64` numbers. Each of x, y and z gets its own
+check when its absolute value is at most the stated distance, including the endpoint. The other two need not be in range.
+Each of the three upper bounds also has a coverage check for an input where x moves by exactly the limit.
+
+| Distance in mm | Largest move in mm | Input for the expected counterexample | Smaller limit in mm |
+| --- | --- | --- | --- |
+| 256 | 1/131072 | ±(256 − 1/131072) | 1/131073 |
+| 2,048 | 1/16384 | ±(2048 − 1/16384) | 1/16385 |
+| 100,000 | 1/256 | Kani searches the range | 1/257 |
+
+At each of the first two endpoints the step just below it is twice the limit. The midpoint fits exactly in `f64` and rounds
+to the endpoint, the even choice in `f32`. The two new `#[kani::should_panic]` harnesses use that midpoint with both signs.
+The Rust test in `src/bin/faults.rs` finds the midpoint independently from adjacent `f32` values. It checks both ends of the
+step, the tie and its two `f64` neighbours on all three axes and with both signs. These examples establish tightness for
+coordinates only. The triangle bounds in Lean include room for movement on all three axes at both faces.
+
+Each new mistake clears the last bit of the rounded number in a copy of `round32`, one for magnitudes in [128, 256) mm
+and one for [1024, 2048) mm. The `f32` just below the upper endpoint then moves a whole step. Even with rounding, the error
+in that range is at most three half steps, below 1/256 mm. This comparison is arithmetic. The runner only invokes the
+corresponding smaller bound for each mistake. It requires one successful run of that harness before the change, then a
+nonzero exit with failed verification of the same harness and only the failed check `(is - was).abs() <= half`.
+The Rust tests exercise the report reader on synthetic output. The two new counterexamples and both planted mistakes
+still need a run with Kani.
 
 ## 2. Counterexamples of tools
 
@@ -87,7 +119,7 @@ that somebody made to use. Of the others, 22 hold several bodies and one is cut 
 | `rounding_is_as_the_proof_about_walls_says` in `tests/numbers.rs` | 600,000 random corners, rounded by `point_in_file`, the same as the proof with Kani says, for those who have no Kani |
 | `a_file_holds_the_points_that_the_proof_is_about` in `tests/numbers.rs` | The bytes of STL files with the model rounded by `point_in_file`, up to 90,000 mm |
 | `what_is_measured_has_the_points_of_the_file` in `crates/feruscad/src/checks/tests/file.rs` | The points that gaps, fits and overlaps are measured on with the bytes of the STL file |
-| `src/bin/faults.rs` | Ten mistakes that were never in the code: three in the verdicts about a file, one in the text of 3MF files, three in the rounding of points, one in what gaps are measured on, and two in the proof in Lean. A test in it, which every `cargo test` runs, tells when the code has moved on and a mistake has no place there any more |
+| `src/bin/faults.rs` | Twelve mistakes that were never in the code: three in the verdicts about a file, one in the text of 3MF files, five in the rounding of points, one in what gaps are measured on, and two in the proof in Lean. A test in it, which every `cargo test` runs, tells when the code has moved on and a mistake has no place there any more |
 | `tests/read_back.rs` | The triangles of a 3MF file with those of the STL files, and both with the model, up to 99,000 mm |
 | `tests/placed.rs` | 800 parts with slots down to 0.00003 mm in `assembled/`, up to 20 m from the origin |
 | `tests/walls.rs` | Wall regressions for bores, grooves, thin feet, many levels and explicit `least_width` on relieved parts (inlaid/flush bodies, and first layers above 0.2 mm beside a shallow bevel) |
