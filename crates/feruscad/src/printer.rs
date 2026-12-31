@@ -1,18 +1,22 @@
 //! What a printer does to sizes
 
+mod exclude;
 mod margin;
 mod material;
+mod patch;
 mod profile;
 
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use feruscad_kernel::{LayerHeight, LongestBridge};
+use feruscad_kernel::{LayerHeight, LongestBridge, V2};
 use feruscad_units::{Angle, Clearance, Length, Positive, Quantity};
 
+pub use exclude::BlockedArea;
 pub(crate) use margin::PrintArea;
 pub use margin::{BedEdges, BedMargin};
 pub use material::Material;
+pub(crate) use patch::{Patch, Taken};
 
 use crate::checks::OVERHANG_DEGREES;
 use crate::digest::{Digest, Digested, Digester};
@@ -149,7 +153,7 @@ impl Digested for PrinterSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Setting<T = Length> {
+pub(crate) struct Setting<T = Length> {
     value: T,
     source: PrinterSource,
 }
@@ -211,6 +215,7 @@ pub struct Printer {
     layer: Setting,
     /// What profiles could not say from the start. None for what nobody gave
     margin: Option<Margin>,
+    blocked: Vec<Setting<BlockedArea>>,
     nozzle: Option<Setting>,
     /// From upright
     overhang: Option<Setting<Angle>>,
@@ -229,6 +234,7 @@ impl Digested for Printer {
             relief,
             layer,
             margin,
+            blocked,
             nozzle,
             overhang,
             bridge,
@@ -241,6 +247,10 @@ impl Digested for Printer {
             let sources = (!margin.is_plain()).then(|| margin.edge_sources());
             d.added("margin sources", sources.as_ref());
         }
+        d.added(
+            "blocked bed areas",
+            (!blocked.is_empty()).then_some(blocked),
+        );
         optional(d, "nozzle", nozzle.as_ref());
         optional(d, "most overhang", overhang.as_ref());
         optional(d, "longest bridge", bridge.as_ref());
@@ -269,6 +279,7 @@ pub(crate) const LEAST_GAP: f64 = 0.03;
 
 /// What each value may be, in mm
 const BED_RANGE: RangeInclusive<f64> = 20.0..=5000.0;
+const BLOCKED_RANGE: RangeInclusive<f64> = 0.0..=5000.0;
 const HOLE_RANGE: RangeInclusive<f64> = -1.0..=2.0;
 const RELIEF_RANGE: RangeInclusive<f64> = 0.0..=1.0;
 const LAYER_RANGE: RangeInclusive<f64> = 0.05..=1.0;
@@ -298,6 +309,9 @@ fn out_of_order(gaps: &[Setting; 4]) -> Option<(usize, usize)> {
 /// The least that a piece of a split part has of its length without its joint, in mm
 const LEAST_SHARE: f64 = 1.0;
 
+/// Room between blocked areas that is no wider than this comes from rounding, in mm
+const ROUNDING: f64 = 1e-6;
+
 /// The room between parts on the bed and beside them, in mm
 pub(crate) const SPACING: f64 = 5.0;
 
@@ -312,6 +326,7 @@ impl Printer {
             relief: assumed(0.15),
             layer: assumed(0.2),
             margin: None,
+            blocked: Vec::new(),
             nozzle: None,
             overhang: None,
             bridge: None,
@@ -327,7 +342,8 @@ impl Printer {
         profile::read(text)
     }
 
-    /// The same with a bed of its own size, which has to leave room inside of the bed margin
+    /// The same with a bed of its own size, which has to leave room inside of the bed margin and
+    /// beside the blocked areas
     pub fn with_bed(self, bed: Bed) -> Result<Self> {
         let take = |name: &str, x: Length| given(&format!("bed {name}"), x, BED_RANGE);
         let made = Self {
@@ -338,8 +354,30 @@ impl Printer {
             ],
             ..self
         };
-        made.bed_margin().check(made.bed())?;
-        Ok(made)
+        made.with_room()
+    }
+
+    /// The same printer, unless its margin and its blocked areas do not go with its bed or leave no
+    /// room on it
+    fn with_room(self) -> Result<Self> {
+        let area = self.area();
+        area.margin.check(area.bed)?;
+        if area.blocked.len() > exclude::MOST_AREAS {
+            let reason = format!(
+                "there are {} of them, and a printer has up to {}",
+                area.blocked.len(),
+                exclude::MOST_AREAS
+            );
+            return Err(Fault::new(FaultCode::TooLarge, exclude::SUBJECT, reason));
+        }
+        area.blocked()
+            .try_for_each(|(own, _)| own.check(area.bed))?;
+        let is_usable = |size: V2| size.x > ROUNDING && size.y > ROUNDING;
+        if !area.free().into_iter().any(|own| is_usable(own.size())) {
+            let reason = "the bed has no room left beside its blocked areas and its margins";
+            return Err(Fault::new(FaultCode::OutOfRange, exclude::SUBJECT, reason));
+        }
+        Ok(self)
     }
 
     /// The same with a strip along the edges of the bed that no part may reach into, such as for a
@@ -357,14 +395,38 @@ impl Printer {
     /// # }
     /// ```
     pub fn with_bed_margin(self, margin: BedMargin) -> Result<Self> {
-        margin.check(self.bed())?;
-        Ok(Self {
+        let made = Self {
             margin: Some(Margin {
                 value: margin,
                 sources: [Some(PrinterSource::Estimate); 4],
             }),
             ..self
-        })
+        };
+        made.with_room()
+    }
+
+    /// The same with these rectangles of the bed that no part may reach into, in place of those that
+    /// it had. A printer has up to 32 of them. Refuses one that is not on the bed, and those that
+    /// leave no room on it
+    ///
+    /// ```
+    /// use feruscad::{BlockedArea, Printer, mm};
+    ///
+    /// # fn main() -> feruscad::Result<()> {
+    /// let corner = BlockedArea::new([mm(0.0), mm(18.0)], [mm(0.0), mm(28.0)])?;
+    /// let printer = Printer::unmeasured().with_blocked_areas([corner])?;
+    /// assert!(printer.blocked_areas().eq([corner]));
+    /// let all = BlockedArea::new([mm(0.0), mm(256.0)], [mm(0.0), mm(256.0)])?;
+    /// assert!(printer.with_blocked_areas([all]).is_err());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_blocked_areas(self, areas: impl IntoIterator<Item = BlockedArea>) -> Result<Self> {
+        let made = Self {
+            blocked: areas.into_iter().map(Setting::estimate).collect(),
+            ..self
+        };
+        made.with_room()
     }
 
     /// The same with the diameter of its nozzle, from 0.1 to 2 mm. The check of thin walls asks for
@@ -585,11 +647,17 @@ impl Printer {
         self.margin.is_some()
     }
 
-    /// The bed with its margin
-    pub(crate) fn area(&self) -> PrintArea {
+    /// The rectangles of the bed that parts keep out of
+    pub fn blocked_areas(&self) -> impl ExactSizeIterator<Item = BlockedArea> {
+        self.blocked.iter().map(|s| s.value)
+    }
+
+    /// The bed with its margin and its blocked areas
+    pub(crate) fn area(&self) -> PrintArea<'_> {
         PrintArea {
             bed: self.bed(),
             margin: self.bed_margin(),
+            blocked: &self.blocked,
         }
     }
 
@@ -635,15 +703,18 @@ impl Printer {
     }
 
     /// How many pieces a length needs, so that each one fits on the bed in any turn by 90 degrees,
-    /// with 5 mm to spare on both sides inside of the bed margin
+    /// with 5 mm to spare on both sides inside of the bed margin and beside the blocked areas. A piece
+    /// that is wide too may still have no room beside a blocked area, which the check of the bed tells
     ///
     /// Dovetails and fixed pins make a piece longer, so it takes the joint of the seams too. Refuses
     /// a length that is no number above zero, and a joint that takes up the whole bed
     pub fn pieces_for(&self, length: Length, joint: &Joint) -> Result<usize> {
         let length = Positive::new(length).map_err(|e| Fault::from(e).about("pieces, length"))?;
         let length = length.get().in_mm();
-        let size = self.area().size();
-        let room = size.x.min(size.y) - 2.0 * SPACING;
+        let free = self.area().free();
+        let longest =
+            |along: fn(V2) -> f64| free.iter().map(|f| along(f.size())).fold(0.0, f64::max);
+        let room = longest(|size| size.x).min(longest(|size| size.y)) - 2.0 * SPACING;
         if length <= room + 1e-9 {
             return Ok(1);
         }
@@ -675,7 +746,8 @@ impl Printer {
         (name, setting.value, setting.source)
     }
 
-    /// Every setting in profile order, including defaults for omitted fields
+    /// Every setting in profile order, including defaults for omitted fields. Blocked areas come
+    /// last, with four distances each
     pub fn settings(&self) -> Vec<PrinterValue> {
         let bed = ["width", "depth", "height"]
             .iter()
@@ -726,6 +798,11 @@ impl Printer {
                 self.bias[m as usize].map(|s| s.source),
             )
         });
+        let blocked = self.blocked.iter().enumerate().flat_map(|(i, s)| {
+            s.value.named().map(|(name, by)| {
+                PrinterValue::optional(format!("{BLOCKED}.{i}.{name}"), by, Some(s.source))
+            })
+        });
         bed.chain(gaps)
             .chain(rest.map(|(name, s)| (name.into(), s)))
             .map(|(name, s)| PrinterValue {
@@ -737,6 +814,7 @@ impl Printer {
             .chain(margin)
             .chain(single)
             .chain(bias)
+            .chain(blocked)
             .collect()
     }
 
@@ -790,6 +868,7 @@ impl Printer {
 
 /// The names of the fields of a profile that hold several values
 const MARGIN: &str = "bed_margin_mm";
+const BLOCKED: &str = "bed_exclude_areas_mm";
 const BIAS: &str = "material_clearance_bias_mm";
 
 /// A value of a printer for people and programs

@@ -221,6 +221,103 @@ fn a_printer_beside_the_model_is_used_and_named() {
 }
 
 #[test]
+fn a_printer_above_the_model_is_used_within_its_repository() {
+    let folder = Folder::new("above", &[]);
+    let write = |path: &str, text: &str| fs::write(folder.0.join(path), text).expect("a file");
+    fs::create_dir_all(folder.0.join("repo/models/tag")).expect("folders");
+    write("printer.json", &PRINTER.replace("mine", "stranger"));
+    write("repo/printer.json", PRINTER);
+    for path in ["repo/models/tag/tag.fcad", "repo/tag.fcad"] {
+        write(path, TAG);
+    }
+    let chosen = |more: &[&str]| {
+        let model = "repo/models/tag/tag.fcad";
+        let (exit, text) = folder.told(&[&["check", model, "--json"], more].concat());
+        assert_eq!(exit, 0, "{text}");
+        let printer = &parsed(&text)["printer"];
+        ["chosen", "file", "name"].map(|key| printer[key].clone())
+    };
+    let defaults = [json!("defaults"), json!(null), json!(null)];
+    // in no repository, nothing above the model counts
+    assert_eq!(chosen(&[]), defaults);
+
+    fs::create_dir(folder.0.join("repo/.git")).expect("a folder");
+    let root = [
+        json!("above_model"),
+        json!("repo/printer.json"),
+        json!("mine"),
+    ];
+    assert_eq!(chosen(&[]), root);
+    let (exit, text) = folder.told(&["check", "repo/models/tag/tag.fcad"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["printer \"mine\" from repo/printer.json, which lies in a folder above the model\n"],
+    );
+    // a model in the root itself has it beside it
+    let (_, text) = folder.told(&["check", "repo/tag.fcad", "--json"]);
+    assert_eq!(parsed(&text)["printer"]["chosen"], "beside_model");
+    // the caller wins
+    let own = chosen(&["--printer", "printer.json"]);
+    assert_eq!(own[2], "stranger");
+
+    // the nearest one counts, and one beside the model before all others
+    write("repo/models/printer.json", &PRINTER.replace("mine", "near"));
+    assert_eq!(chosen(&[])[1..], ["repo/models/printer.json", "near"]);
+    write(
+        "repo/models/tag/printer.json",
+        &PRINTER.replace("mine", "own"),
+    );
+    assert_eq!(chosen(&[])[0], "beside_model");
+    for path in ["repo/models/tag/printer.json", "repo/models/printer.json"] {
+        fs::remove_file(folder.0.join(path)).expect("a file");
+    }
+
+    // the search ends at the root, also at that of a worktree, which has a file there
+    fs::remove_file(folder.0.join("repo/printer.json")).expect("a file");
+    assert_eq!(chosen(&[]), defaults);
+    write("repo/printer.json", PRINTER);
+    write("repo/models/.git", "gitdir: elsewhere");
+    assert_eq!(chosen(&[]), defaults);
+    fs::remove_file(folder.0.join("repo/models/.git")).expect("a file");
+
+    // a broken one never becomes the defaults
+    write("repo/printer.json", "{");
+    let model = "repo/models/tag/tag.fcad";
+    for command in [
+        &["check", model][..],
+        &["export", model],
+        &["ready", model],
+        &["optimize", model, "--goal", "mass"],
+    ] {
+        let (exit, text) = folder.told(command);
+        assert_eq!(exit, 2, "{command:?}: {text}");
+        assert_has(
+            &text,
+            &[
+                "error[bad_printer_profile]: repo/printer.json",
+                "it lies in a folder above the model",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_model_in_the_current_folder_names_the_printer_above_it() {
+    let folder = Folder::new("above-here", &[]);
+    fs::create_dir_all(folder.0.join(".git")).expect("a folder");
+    fs::create_dir_all(folder.0.join("models/tag")).expect("folders");
+    fs::write(folder.0.join("printer.json"), PRINTER).expect("a file");
+    let within = Folder(folder.0.join("models/tag"));
+    fs::write(within.0.join("tag.fcad"), TAG).expect("a file");
+    for model in ["tag.fcad", "./tag.fcad"] {
+        let (exit, text) = within.told(&["check", model]);
+        assert_eq!(exit, 0, "{text}");
+        assert_has(&text, &["printer \"mine\" from ../../printer.json, "]);
+    }
+}
+
+#[test]
 fn a_broken_printer_beside_the_model_never_becomes_the_defaults() {
     let folder = Folder::new("broken", &[("tag.fcad", TAG)]);
     let path = folder.0.join("printer.json");
@@ -1114,6 +1211,21 @@ fn the_margin_of_the_bed_comes_from_the_caller_or_the_profile() {
         (&own["chosen"], &own["left_mm"]),
         (&json!("by_caller"), &json!(0))
     );
+
+    // blocked areas stay with another margin, and leave room beside it or not
+    let corner = r#"},"bed_exclude_areas_mm":[{"min_x":0,"max_x":18,"min_y":0,"max_y":28}]}"#;
+    fs::write(folder.0.join("corner.json"), PRINTER.replace("}}", corner)).expect("a file");
+    let (exit, text) = check(&["--printer", "corner.json", "--bed-margin", "15"]);
+    assert_eq!(exit, 0, "{text}");
+    let told = [
+        "The bed keeps 15 mm along each edge free by --bed-margin. Blocked on the bed: 0 to 18 mm from the left and 0 to 28 mm from the front\n  estimate: ",
+        "bed_exclude_areas_mm.0.min_x 0mm, bed_exclude_areas_mm.0.max_x 18mm, bed_exclude_areas_mm.0.min_y 0mm, bed_exclude_areas_mm.0.max_y 28mm\n",
+    ];
+    assert_has(&text, &told);
+    let told = parsed(&check(&["--printer", "corner.json", "--json"]).1);
+    let values = told["printer"]["values"].as_array().expect("a list");
+    assert_eq!(values.len(), 25);
+    assert_eq!(values[22]["name"], "bed_exclude_areas_mm.0.max_x");
 
     // a profile that says that there is none is told apart from one that says nothing
     let zero = PRINTER.replace("}}", r#"},"bed_margin_mm":0}"#);

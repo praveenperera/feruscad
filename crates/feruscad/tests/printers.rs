@@ -1,9 +1,9 @@
 //! What a profile of a printer may say, and which one is refused
 
 use feruscad::{
-    Answer, Basis, BedEdges, BedMargin, Body, Clearance, Color, Design, Direction, Drawing,
-    Exceptions, Fault, FaultCode, Filament, Fit, Joint, Length, Limits, Loop, Material, Move, Part,
-    PartFit, Point2, Point3, Printer, Seam, Solid, Subject, Verdict, degrees, mm,
+    Answer, Basis, BedEdges, BedMargin, BlockedArea, Body, Clearance, Color, Design, Direction,
+    Drawing, Exceptions, Fault, FaultCode, Filament, Fit, Joint, Length, Limits, Loop, Material,
+    Move, Part, PartFit, Point2, Point3, Printer, Seam, Solid, Subject, Verdict, degrees, mm,
 };
 
 const SHOP: &str = r#"{"format": "kit-printer", "version": 1, "name": "shop, PLA",
@@ -791,4 +791,195 @@ fn a_source_that_a_margin_names_changes_its_digest() {
         .map(|own| own.source.as_str())
         .collect();
     assert_eq!(sources, ["estimate", "default", "default", "default"]);
+}
+
+const CORNER: &str =
+    r#""bed_exclude_areas_mm": [{"min_x": 0, "max_x": 18, "min_y": 0, "max_y": 28}]"#;
+
+fn corner() -> BlockedArea {
+    BlockedArea::new([mm(0.0), mm(18.0)], [mm(0.0), mm(28.0)]).unwrap()
+}
+
+#[test]
+fn a_profile_may_block_areas_of_the_bed() {
+    let p = with(CORNER).unwrap();
+    assert!(p.blocked_areas().eq([corner()]));
+    let own = Printer::unmeasured()
+        .with_blocked_areas([corner()])
+        .unwrap();
+    assert_eq!(p, own);
+    let two = with(
+        r#""bed_exclude_areas_mm": [
+            {"min_x": 0, "max_x": 18, "min_y": 0, "max_y": 28, "source": "manufacturer_spec"},
+            {"source": "measured", "max_y": 256, "min_y": 250.5, "max_x": 256, "min_x": 200}
+        ]"#,
+    )
+    .unwrap();
+    let settings = two.settings();
+    let blocked: Vec<_> = settings
+        .iter()
+        .filter(|own| own.name.starts_with("bed_exclude_areas_mm."))
+        .map(|own| (own.name.as_str(), own.value.value, own.source.as_str()))
+        .collect();
+    assert_eq!(
+        blocked,
+        [
+            ("bed_exclude_areas_mm.0.min_x", 0.0, "manufacturer_spec"),
+            ("bed_exclude_areas_mm.0.max_x", 18.0, "manufacturer_spec"),
+            ("bed_exclude_areas_mm.0.min_y", 0.0, "manufacturer_spec"),
+            ("bed_exclude_areas_mm.0.max_y", 28.0, "manufacturer_spec"),
+            ("bed_exclude_areas_mm.1.min_x", 200.0, "measured"),
+            ("bed_exclude_areas_mm.1.max_x", 256.0, "measured"),
+            ("bed_exclude_areas_mm.1.min_y", 250.5, "measured"),
+            ("bed_exclude_areas_mm.1.max_y", 256.0, "measured"),
+        ]
+    );
+    // the bed may come after them
+    let large = r#""bed_exclude_areas_mm": [{"min_x": 290, "max_x": 300, "min_y": 0, "max_y": 9}],
+        "bed_mm": {"width": 300, "depth": 300, "height": 300}"#;
+    with(large).unwrap();
+}
+
+#[test]
+fn blocked_areas_change_the_digest_and_none_leave_it() {
+    let empty = with(r#""bed_exclude_areas_mm": []"#).unwrap();
+    assert_eq!(digest(&empty), UNMEASURED);
+    assert_eq!(empty.settings(), Printer::unmeasured().settings());
+    let said = |source: &str| CORNER.replace('}', &format!(r#", "source": "{source}"}}"#));
+    let mut seen = vec![UNMEASURED.to_owned()];
+    for more in [
+        CORNER.to_owned(),
+        CORNER.replace("18", "19"),
+        said("measured"),
+        said("default"),
+    ] {
+        let next = digest(&with(&more).unwrap());
+        assert!(!seen.contains(&next), "{more}");
+        seen.push(next);
+    }
+    // plain numbers are an estimate, so saying so changes nothing
+    assert_eq!(digest(&with(&said("estimate")).unwrap()), seen[1]);
+}
+
+#[test]
+fn a_blocked_area_that_no_bed_has_is_refused() {
+    let area = |x: [f64; 2], y: [f64; 2]| {
+        format!(
+            r#""bed_exclude_areas_mm": [{{"min_x": {}, "max_x": {}, "min_y": {}, "max_y": {}}}]"#,
+            x[0], x[1], y[0], y[1]
+        )
+    };
+    let many = vec![r#"{"min_x": 0, "max_x": 1, "min_y": 0, "max_y": 1}"#; 33].join(",");
+    for (more, wanted) in [
+        (
+            area([18.0, 0.0], [0.0, 28.0]),
+            "\"bed_exclude_areas_mm.0\": its x goes from 18 mm to 0 mm, and the second has to be larger",
+        ),
+        (
+            area([0.0, 18.0], [28.0, 28.0]),
+            "its y goes from 28 mm to 28 mm",
+        ),
+        (
+            area([-1.0, 18.0], [0.0, 28.0]),
+            "\"bed_exclude_areas_mm.0.min_x\" is -1, outside its range from 0 to",
+        ),
+        (
+            area([0.0, 257.0], [0.0, 28.0]),
+            "\"bed_exclude_areas_mm\": its x ends at 257 mm, on a bed that is 256 mm wide",
+        ),
+        (
+            area([0.0, 18.0], [0.0, 256.5]),
+            "its y ends at 256.5 mm, on a bed that is 256 mm deep",
+        ),
+        (
+            area([0.0, 256.0], [0.0, 256.0]),
+            "the bed has no room left beside its blocked areas and its margins",
+        ),
+        (
+            format!(
+                "{}, \"bed_margin_mm\": 50",
+                area([50.0, 206.0], [50.0, 206.0])
+            ),
+            "the bed has no room left",
+        ),
+        (
+            // two of them that take the bed together
+            r#""bed_exclude_areas_mm": [
+                {"min_x": 0, "max_x": 100, "min_y": 0, "max_y": 256},
+                {"min_x": 90, "max_x": 256, "min_y": 0, "max_y": 256}]"#
+                .into(),
+            "the bed has no room left",
+        ),
+        (
+            format!(r#""bed_exclude_areas_mm": [{many}]"#),
+            "there are 33 of them, and a printer has up to 32",
+        ),
+        (
+            r#""bed_exclude_areas_mm": {"min_x": 0}"#.into(),
+            "\"bed_exclude_areas_mm\" is not a list in brackets",
+        ),
+        (
+            r#""bed_exclude_areas_mm": ["0x0"]"#.into(),
+            "\"bed_exclude_areas_mm.0\" is not an object in braces",
+        ),
+        (
+            CORNER.replace(r#", "max_y": 28"#, ""),
+            "\"bed_exclude_areas_mm.0\" has no \"max_y\"",
+        ),
+        (
+            CORNER.replace("max_y", "back"),
+            "it has \"bed_exclude_areas_mm.0.back\", which is no part of a printer profile",
+        ),
+        (
+            CORNER.replace("28", "28, \"source\": \"guess\""),
+            "\"bed_exclude_areas_mm.0\" has an unknown source",
+        ),
+    ] {
+        let said = said(with(&more));
+        assert!(said.contains(wanted), "{more}: {said}");
+    }
+}
+
+#[test]
+fn a_bed_and_a_margin_have_to_go_with_the_blocked_areas() {
+    let p = Printer::unmeasured()
+        .with_blocked_areas([corner()])
+        .unwrap();
+    let small = feruscad::Bed {
+        width: mm(200.0),
+        depth: mm(27.0),
+        height: mm(200.0),
+    };
+    let refused = p.clone().with_bed(small).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.subject.as_str()),
+        (FaultCode::OutOfRange, "blocked bed area")
+    );
+    // only the corner is left inside of these margins
+    let margin = BedMargin::edges(BedEdges {
+        left: mm(0.0),
+        right: mm(238.0),
+        front: mm(0.0),
+        back: mm(228.0),
+    });
+    assert!(p.with_bed_margin(margin.unwrap()).is_err());
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        assert!(BlockedArea::new([mm(bad), mm(5.0)], [mm(0.0), mm(5.0)]).is_err());
+        assert!(BlockedArea::new([mm(0.0), mm(5.0)], [mm(0.0), mm(bad)]).is_err());
+    }
+}
+
+#[test]
+fn a_long_part_is_split_for_the_room_beside_the_blocked_areas() {
+    let pieces = |p: &Printer, length: f64| p.pieces_for(mm(length), &Joint::Flat).unwrap();
+    // beside a corner, a long piece still has the whole bed
+    let cut = Printer::unmeasured()
+        .with_blocked_areas([corner()])
+        .unwrap();
+    assert_eq!(pieces(&cut, 246.0), 1);
+    // a strip across the bed takes from its depth
+    let strip = BlockedArea::new([mm(0.0), mm(256.0)], [mm(0.0), mm(20.0)]).unwrap();
+    let front = Printer::unmeasured().with_blocked_areas([strip]).unwrap();
+    assert_eq!(pieces(&front, 226.0), 1);
+    assert_eq!(pieces(&front, 227.0), 2);
 }

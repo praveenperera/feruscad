@@ -9,7 +9,10 @@ use super::{Order, Plates};
 use crate::fault::{FaultCode, Result};
 use crate::piece::Piece;
 use crate::printer::{PrintArea, SPACING};
-use crate::{BedEdges, BedMargin, Brim, Design, Move, Part, Point3, Printer, Solid, Supports, mm};
+use crate::{
+    BedEdges, BedMargin, BlockedArea, Brim, Design, Move, Part, Point3, Printer, Solid, Supports,
+    mm,
+};
 
 /// A block with a corner where parts of a model often have one
 fn block(x: f64, y: f64) -> Solid {
@@ -467,8 +470,8 @@ fn a_spot_has_a_plate_and_is_within_reach() {
     assert_eq!(places(&free, &Order::default()), [middle]);
 }
 
-/// The room of a bed of 256 x 256 mm that keeps so much free on the left, right, front and back
-fn inside(margins: [f64; 4]) -> PrintArea {
+/// A printer with a bed of 256 x 256 mm that keeps so much free on the left, right, front and back
+fn inside(margins: [f64; 4]) -> Printer {
     let [left, right, front, back] = margins.map(mm);
     let margin = BedMargin::edges(BedEdges {
         left,
@@ -477,7 +480,7 @@ fn inside(margins: [f64; 4]) -> PrintArea {
         back,
     });
     let printer = Printer::unmeasured().with_bed_margin(margin.unwrap());
-    printer.unwrap().area()
+    printer.unwrap()
 }
 
 /// The box around everything on a plate
@@ -505,7 +508,7 @@ fn parts_keep_off_the_margins_and_go_to_the_middle_of_what_is_left() {
     let none = Order::default();
     let laid = |sizes: &[(f64, f64)], margins: [f64; 4]| -> Vec<Bounds> {
         let pieces = blocks(sizes);
-        let plates = Plates::of(&pieces, inside(margins), &none).unwrap();
+        let plates = Plates::of(&pieces, inside(margins).area(), &none).unwrap();
         let on_each = (1..=plates.iter().len()).map(|n| whole(&boxes(&pieces, &plates, n)));
         on_each.collect()
     };
@@ -535,7 +538,7 @@ fn parts_keep_off_the_margins_and_go_to_the_middle_of_what_is_left() {
 
 #[test]
 fn brims_and_supports_keep_off_the_margins_too() {
-    let area = inside([20.0, 10.0, 25.0, 10.0]);
+    let printer = inside([20.0, 10.0, 25.0, 10.0]);
     let brim = |name| {
         let part = part(name, 100.0, 40.0).with_brim(Brim::Width(mm(8.0)));
         part.unwrap()
@@ -544,7 +547,7 @@ fn brims_and_supports_keep_off_the_margins_too() {
         .with_supports(Supports::Everywhere)
         .unwrap();
     let pieces = pieces(vec![brim("a"), brim("b"), supported]);
-    let plates = Plates::of(&pieces, area, &Order::default()).unwrap();
+    let plates = Plates::of(&pieces, printer.area(), &Order::default()).unwrap();
     for plate in 1..=plates.iter().len() {
         let laid = plates.iter().nth(plate - 1).unwrap();
         for (l, b) in laid.iter().zip(boxes(&pieces, &plates, plate)) {
@@ -565,14 +568,14 @@ fn random_parts_never_reach_into_a_margin_and_no_margin_changes_no_bit() {
             .collect();
         let pieces = blocks(&sizes);
         let fresh = fresh(&pieces);
-        let zero = Plates::of(&pieces, inside([0.0; 4]), &Order::default()).unwrap();
+        let zero = Plates::of(&pieces, inside([0.0; 4]).area(), &Order::default()).unwrap();
         for (a, b) in fresh.iter().flatten().zip(zero.iter().flatten()) {
             assert_eq!(a, b);
             assert_eq!(a.spot.to.x.to_bits(), b.spot.to.x.to_bits());
             assert_eq!(a.spot.to.y.to_bits(), b.spot.to.y.to_bits());
         }
         let edges = [3.0, 40.0, 17.0, 0.5];
-        let plates = Plates::of(&pieces, inside(edges), &Order::default()).unwrap();
+        let plates = Plates::of(&pieces, inside(edges).area(), &Order::default()).unwrap();
         for plate in 1..=plates.iter().len() {
             let all = boxes(&pieces, &plates, plate);
             for (i, b) in all.iter().enumerate() {
@@ -585,7 +588,7 @@ fn random_parts_never_reach_into_a_margin_and_no_margin_changes_no_bit() {
 }
 
 /// The plates of a layout that was packed again, by the names of the parts
-fn repacked(pieces: &[Piece], area: PrintArea, before: &Order) -> Result<Vec<Vec<String>>> {
+fn repacked(pieces: &[Piece], area: PrintArea<'_>, before: &Order) -> Result<Vec<Vec<String>>> {
     let plates = Plates::repacked(pieces, area, before)?;
     let names = plates.iter().map(|on_it| {
         let names = on_it.iter().map(|l| pieces[l.piece].name.to_string());
@@ -596,14 +599,15 @@ fn repacked(pieces: &[Piece], area: PrintArea, before: &Order) -> Result<Vec<Vec
 
 #[test]
 fn a_layout_that_is_packed_again_keeps_the_list_and_not_the_plates() {
-    let bed = Printer::unmeasured().area();
+    let printer = Printer::unmeasured();
+    let bed = printer.area();
     let four = blocks(&[(120.0, 120.0); 4]);
     // the list has another order than the design, and two plates though one is enough
     let before = on_plates(&[("p2", 1), ("p0", 1), ("p1", 2)]);
     let all = repacked(&four, bed, &before).unwrap();
     assert_eq!(all, [["p2", "p0", "p1", "p3"]]);
     // with a margin only one fits on each
-    let all = repacked(&four, inside([15.0; 4]), &before).unwrap();
+    let all = repacked(&four, inside([15.0; 4]).area(), &before).unwrap();
     assert_eq!(all, [["p2"], ["p0"], ["p1"], ["p3"]]);
 
     // a part that is gone may only be the last one
@@ -619,4 +623,277 @@ fn a_layout_that_is_packed_again_keeps_the_list_and_not_the_plates() {
     let swapped = pieces(vec![on("a", 2), on("b", 1)]);
     let refused = repacked(&swapped, bed, &on_plates(&[("a", 1), ("b", 2)])).unwrap_err();
     assert_eq!(refused.code, FaultCode::OrderChanged);
+}
+
+/// A bed of 256 x 256 mm with rectangles that nothing may print on, each from the first to the second
+/// distance along x and along y, from its front left corner
+fn blocking(areas: &[[[f64; 2]; 2]]) -> Printer {
+    let areas = areas
+        .iter()
+        .map(|[x, y]| BlockedArea::new(x.map(mm), y.map(mm)).unwrap());
+    Printer::unmeasured().with_blocked_areas(areas).unwrap()
+}
+
+/// The boxes on each plate as `[x, y]` from the front left corner of the bed, after checks that every
+/// part is on the bed, beside the areas and away from the others. `around` is what each one needs free
+fn beside(
+    pieces: &[Piece],
+    plates: &Plates,
+    areas: &[[[f64; 2]; 2]],
+    around: f64,
+) -> Vec<Vec<[[f64; 2]; 2]>> {
+    let on_plate = |plate: usize| {
+        let all = boxes(pieces, plates, plate);
+        for (i, b) in all.iter().enumerate() {
+            assert!(all[..i].iter().all(|a| gap(a, b) >= SPACING - 1e-5));
+        }
+        let from_corner = |b: &Bounds| {
+            let own = [
+                [b.low.x + 128.0, b.high.x + 128.0],
+                [b.low.y + 128.0, b.high.y + 128.0],
+            ];
+            for [low, high] in own {
+                assert!(low >= around - 1e-5 && high <= 256.0 - around + 1e-5);
+            }
+            for area in areas {
+                let apart = [0, 1].map(|k| (own[k][0] - area[k][1]).max(area[k][0] - own[k][1]));
+                assert!(
+                    apart[0].max(apart[1]) >= around - 1e-5,
+                    "{own:?} reaches into {area:?}"
+                );
+            }
+            own
+        };
+        all.iter().map(from_corner).collect()
+    };
+    (1..=plates.iter().len()).map(on_plate).collect()
+}
+
+fn assert_near(found: [[f64; 2]; 2], wanted: [[f64; 2]; 2]) {
+    let pairs = found.iter().flatten().zip(wanted.iter().flatten());
+    assert!(
+        pairs.into_iter().all(|(a, b)| (a - b).abs() < 1e-4),
+        "{found:?} and not {wanted:?}"
+    );
+}
+
+#[test]
+fn a_part_lies_right_beside_a_blocked_area_on_every_side() {
+    let none = Order::default();
+    // the area, and the largest part beside it with its only place
+    for (area, size, wanted) in [
+        (
+            [[0.0, 18.0], [0.0, 28.0]],
+            (238.0, 256.0),
+            [[18.0, 256.0], [0.0, 256.0]],
+        ),
+        (
+            [[0.0, 18.0], [0.0, 28.0]],
+            (256.0, 228.0),
+            [[0.0, 256.0], [28.0, 256.0]],
+        ),
+        (
+            [[238.0, 256.0], [0.0, 28.0]],
+            (238.0, 256.0),
+            [[0.0, 238.0], [0.0, 256.0]],
+        ),
+        (
+            [[238.0, 256.0], [0.0, 28.0]],
+            (256.0, 228.0),
+            [[0.0, 256.0], [28.0, 256.0]],
+        ),
+        (
+            [[0.0, 18.0], [228.0, 256.0]],
+            (238.0, 256.0),
+            [[18.0, 256.0], [0.0, 256.0]],
+        ),
+        (
+            [[0.0, 18.0], [228.0, 256.0]],
+            (256.0, 228.0),
+            [[0.0, 256.0], [0.0, 228.0]],
+        ),
+        (
+            [[238.0, 256.0], [228.0, 256.0]],
+            (238.0, 256.0),
+            [[0.0, 238.0], [0.0, 256.0]],
+        ),
+        (
+            [[238.0, 256.0], [228.0, 256.0]],
+            (256.0, 228.0),
+            [[0.0, 256.0], [0.0, 228.0]],
+        ),
+        // in the middle, and narrower than the room between two parts
+        (
+            [[126.0, 130.0], [100.0, 150.0]],
+            (126.0, 256.0),
+            [[0.0, 126.0], [0.0, 256.0]],
+        ),
+        (
+            [[126.0, 129.0], [127.0, 129.0]],
+            (127.0, 256.0),
+            [[129.0, 256.0], [0.0, 256.0]],
+        ),
+        (
+            [[100.0, 150.0], [126.5, 128.5]],
+            (256.0, 127.5),
+            [[0.0, 256.0], [128.5, 256.0]],
+        ),
+    ] {
+        let printer = blocking(&[area]);
+        let pieces = blocks(&[size]);
+        let plates = Plates::of(&pieces, printer.area(), &none).unwrap();
+        let found = beside(&pieces, &plates, &[area], 0.0);
+        assert_near(found[0][0], wanted);
+        assert_eq!(
+            plates.iter().next().unwrap()[0].spot.turn,
+            super::Turn::None
+        );
+    }
+}
+
+#[test]
+fn a_blocked_area_takes_no_room_on_any_side_and_two_parts_still_keep_theirs() {
+    // a cross of two strips as wide as the room between parts leaves four corners, and each one is as
+    // large as its part
+    let areas = [
+        [[100.0, 105.0], [0.0, 256.0]],
+        [[0.0, 256.0], [150.0, 155.0]],
+    ];
+    let printer = blocking(&areas);
+    let corners = blocks(&[
+        (100.0, 150.0),
+        (151.0, 150.0),
+        (100.0, 101.0),
+        (151.0, 101.0),
+    ]);
+    let plates = Plates::of(&corners, printer.area(), &Order::default()).unwrap();
+    let found = beside(&corners, &plates, &areas, 0.0);
+    assert_eq!(found.len(), 1);
+    assert_near(found[0][0], [[0.0, 100.0], [0.0, 150.0]]);
+    assert_near(found[0][3], [[105.0, 256.0], [155.0, 256.0]]);
+
+    // side by side in one of them, the parts need 5 mm
+    for (wide, count) in [(74.0, 1), (74.1, 2)] {
+        let areas = [
+            [[0.0, 103.0], [0.0, 256.0]],
+            [[103.0, 256.0], [20.0, 256.0]],
+        ];
+        let two = blocks(&[(wide, 20.0); 2]);
+        let printer = blocking(&areas);
+        let plates = Plates::of(&two, printer.area(), &Order::default()).unwrap();
+        assert_eq!(beside(&two, &plates, &areas, 0.0).len(), count);
+    }
+}
+
+#[test]
+fn parts_go_to_the_middle_only_where_no_blocked_area_is() {
+    let laid = |sizes: &[(f64, f64)], area: [[f64; 2]; 2]| {
+        let pieces = blocks(sizes);
+        let printer = blocking(&[area]);
+        let plates = Plates::of(&pieces, printer.area(), &Order::default()).unwrap();
+        beside(&pieces, &plates, &[area], 0.0)
+    };
+    let corner = [[0.0, 18.0], [0.0, 28.0]];
+    assert_near(laid(&[(20.0, 20.0)], corner)[0][0], [[118.0, 138.0]; 2]);
+    // in the middle of the bed it would reach into the corner, so it lies behind it
+    let found = laid(&[(240.0, 220.0)], corner);
+    assert_near(found[0][0], [[8.0, 248.0], [32.0, 252.0]]);
+    // the area is in the middle itself
+    let found = laid(&[(20.0, 20.0)], [[100.0, 156.0], [100.0, 156.0]]);
+    assert_near(found[0][0], [[40.0, 60.0], [118.0, 138.0]]);
+    // these two lie on both sides of it. No move takes them to the middle, so they stay
+    let found = laid(&[(90.0, 200.0); 2], [[90.0, 156.0], [100.0, 156.0]]);
+    assert_near(found[0][0], [[0.0, 90.0], [0.0, 200.0]]);
+    assert_near(found[0][1], [[156.0, 246.0], [0.0, 200.0]]);
+}
+
+#[test]
+fn a_part_that_fits_only_across_a_blocked_area_has_a_plate_for_itself() {
+    let corner = [[0.0, 18.0], [0.0, 28.0]];
+    let printer = blocking(&[corner]);
+    let of = |sizes: &[(f64, f64)]| {
+        let pieces = blocks(sizes);
+        let plates = Plates::of(&pieces, printer.area(), &Order::default()).unwrap();
+        let lists = plates
+            .iter()
+            .map(|on_it| on_it.iter().map(|l| (l.piece, l.spot.turn)));
+        lists.map(Iterator::collect).collect::<Vec<Vec<_>>>()
+    };
+    let (still, quarter) = (super::Turn::None, super::Turn::Quarter);
+    assert_eq!(
+        of(&[(240.0, 240.0), (10.0, 10.0)]),
+        [[(0, still)], [(1, still)]]
+    );
+    // it fits beside the area after a turn
+    assert_eq!(of(&[(230.0, 250.0)]), [[(0, still)]]);
+    assert_eq!(of(&[(250.0, 235.0)]), [[(0, quarter)]]);
+}
+
+#[test]
+fn a_brim_keeps_off_a_blocked_area_and_shrinks_before_a_part_is_too_large() {
+    let corner = [[0.0, 18.0], [0.0, 28.0]];
+    let printer = blocking(&[corner]);
+    let laid = |x: f64, y: f64, around: f64| {
+        let brim = Brim::Width(mm(8.0));
+        let pieces = pieces(vec![part("a", x, y).with_brim(brim).unwrap()]);
+        let plates = Plates::of(&pieces, printer.area(), &Order::default()).unwrap();
+        beside(&pieces, &plates, &[corner], around)[0][0]
+    };
+    // with its brim it is as large as the room to the right of the corner
+    assert_near(laid(222.0, 240.0, 8.0), [[26.0, 248.0], [8.0, 248.0]]);
+    // there is room for 2 mm of it, and the part is not too large for the bed
+    assert_near(laid(234.0, 240.0, 2.0), [[20.0, 254.0], [8.0, 248.0]]);
+    let supported = part("a", 233.0, 256.0).with_supports(Supports::Everywhere);
+    let pieces = pieces(vec![supported.unwrap()]);
+    let plates = Plates::of(&pieces, printer.area(), &Order::default()).unwrap();
+    let found = beside(&pieces, &plates, &[corner], 0.0);
+    assert_near(found[0][0], [[20.5, 253.5], [0.0, 256.0]]);
+}
+
+#[test]
+fn a_part_that_was_in_a_blocked_area_moves_and_one_with_a_spot_stays() {
+    let corner = [[0.0, 18.0], [0.0, 28.0]];
+    let printer = blocking(&[corner]);
+    let before = read(json!([
+        {"id": "a", "plate": 1, "place": {"turn": 0.0, "x": -128.0, "y": -128.0}},
+        {"id": "b", "plate": 1, "place": {"turn": 0.0, "x": -110.0, "y": -128.0}},
+    ]))
+    .unwrap();
+    let two = pieces(vec![part("a", 10.0, 20.0), part("b", 20.0, 20.0)]);
+    let plates = Plates::of(&two, printer.area(), &before).unwrap();
+    let found = beside(&two, &plates, &[corner], 0.0);
+    assert_eq!(found[0].len(), 2);
+    // right beside the area is good enough to stay
+    assert_near(found[0][1], [[18.0, 38.0], [0.0, 20.0]]);
+
+    let plates = Plates::repacked(&two, printer.area(), &before).unwrap();
+    assert_eq!(beside(&two, &plates, &[corner], 0.0)[0].len(), 2);
+
+    let spot = part("a", 10.0, 20.0).with_spot(1, (mm(-128.0), mm(-128.0)));
+    let two = pieces(vec![spot.unwrap(), part("b", 20.0, 20.0)]);
+    let plates = Plates::of(&two, printer.area(), &Order::default()).unwrap();
+    let spots: Vec<_> = plates.iter().flatten().map(|l| l.spot.to).collect();
+    assert_eq!((spots[0].x, spots[0].y), (-128.0, -128.0));
+    // the other one keeps off the area and off the first
+    assert!(spots[1].x >= -110.0 - 1e-5 || spots[1].y >= -100.0 - 1e-5);
+}
+
+#[test]
+fn random_parts_never_reach_into_a_blocked_area() {
+    let mut seed = 31;
+    for round in 0..60 {
+        let count = 3 + round % 9;
+        let sizes: Vec<_> = (0..count).map(|_| next_size(&mut seed, 5.0, 900)).collect();
+        let areas: Vec<_> = (0..1 + round % 5)
+            .map(|_| {
+                let (x, y) = next_size(&mut seed, 0.0, 2000);
+                let (wide, deep) = next_size(&mut seed, 1.0, 400);
+                [[x, x + wide], [y, y + deep]]
+            })
+            .collect();
+        let pieces = blocks(&sizes);
+        let printer = blocking(&areas);
+        let plates = Plates::of(&pieces, printer.area(), &Order::default()).unwrap();
+        beside(&pieces, &plates, &areas, 0.0);
+    }
 }

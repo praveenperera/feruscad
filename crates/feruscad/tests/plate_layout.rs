@@ -1,4 +1,4 @@
-//! Where parts lie on the plates: off the margins of the bed, and the same parts to OrcaSlicer after a
+//! Where parts lie on the plates: off the margins and blocked areas of the bed, and the same parts to OrcaSlicer after a
 //! new layout
 
 use std::collections::BTreeMap;
@@ -7,8 +7,8 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use feruscad::{
-    Answer, Basis, BedEdges, BedMargin, Brim, Design, Exceptions, Export, Fault, FaultCode,
-    LayoutPolicy, Part, Point3, Printer, Solid, Subject, Verdict, Verified, mm,
+    Answer, Basis, BedEdges, BedMargin, BlockedArea, Brim, Design, Exceptions, Export, Fault,
+    FaultCode, LayoutPolicy, Part, Point3, Printer, Solid, Subject, Verdict, Verified, mm,
 };
 use feruscad_check::{Limits, read_file};
 use serde_json::Value;
@@ -227,6 +227,33 @@ fn the_files_have_every_part_inside_of_the_margins() {
             }
         }
         assert_eq!(count, 5);
+    }
+}
+
+#[test]
+fn the_files_have_every_part_beside_the_blocked_corner() {
+    let corner = BlockedArea::new([mm(0.0), mm(18.0)], [mm(0.0), mm(28.0)]).unwrap();
+    let printer = Printer::unmeasured().with_blocked_areas([corner]).unwrap();
+    // without the corner, all four take one plate
+    let parts = ["one", "two", "three", "four"].map(|name| square(name, 125.0));
+    let folder = TempDir::new().unwrap();
+    verified(&Printer::unmeasured(), parts.to_vec())
+        .export(folder.path())
+        .unwrap();
+    assert_eq!(on_plate(folder.path(), 1).len(), 4);
+
+    let refused = verified(&printer, parts.to_vec()).export(folder.path());
+    assert_eq!(refusal(refused).code, FaultCode::OrderChanged);
+    verified(&printer, parts.to_vec())
+        .export_with(folder.path(), RepackKeepingIdentity)
+        .unwrap();
+    let plates = listed(folder.path()).last().unwrap().1 as usize;
+    let all: Vec<_> = (1..=plates)
+        .flat_map(|plate| on_plate(folder.path(), plate))
+        .collect();
+    assert_eq!((plates, all.len()), (2, 4));
+    for (name, b) in all {
+        assert!(b[0] >= 18.0 - 1e-4 || b[1] >= 28.0 - 1e-4, "{name} {b:?}");
     }
 }
 

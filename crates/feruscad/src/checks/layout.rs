@@ -1,6 +1,6 @@
 //! How the parts lie on the plates
 
-use feruscad_kernel::{Affine, Bounds, ShapeError, Solid, v3};
+use feruscad_kernel::{Affine, Bounds, ShapeError, Solid, V2, v3};
 use feruscad_units::Length;
 
 use super::file::{Filed, FiledSet};
@@ -11,7 +11,7 @@ use crate::inexact::Reach;
 use crate::name::Name;
 use crate::part::{Brim, PartOptions, Supports};
 use crate::plates::{Laid, Spot};
-use crate::printer::{BedMargin, PrintArea};
+use crate::printer::{BedMargin, BlockedArea, Patch, PrintArea};
 use crate::report::{Answer, Basis, Limits, Subject, Verdict};
 use crate::text::{plain, settled, size_text};
 
@@ -29,7 +29,7 @@ const SLACK: f64 = 1e-6;
 pub(crate) fn check_layout<'l>(
     filed: &FiledSet<'_>,
     plates: impl ExactSizeIterator<Item = &'l [Laid]>,
-    area: PrintArea,
+    area: PrintArea<'_>,
 ) -> Vec<Answer> {
     let count = plates.len();
     let mut answers = Vec::new();
@@ -69,11 +69,12 @@ pub(crate) fn check_layout<'l>(
 }
 
 /// The answers without a layout. Each part is looked at as if it lay in the middle of the
-/// room that the margins of the bed leave
+/// room that the margins of the bed leave, or of a rectangle beside a blocked area when it is in the
+/// way there
 pub(crate) fn check_without_layout(
     filed: &FiledSet<'_>,
     why: &Fault,
-    area: PrintArea,
+    area: PrintArea<'_>,
 ) -> Vec<Answer> {
     let verdict = match why.code {
         FaultCode::OverBudget | FaultCode::NotVerified => Verdict::NotClear,
@@ -88,14 +89,14 @@ pub(crate) fn check_without_layout(
 
 /// How far a box reaches over the space of a printer inside of the margins, in mm. Below zero, it has
 /// that much room
-fn over_the_edge(b: Bounds, area: PrintArea) -> f64 {
+fn over_the_edge(b: Bounds, area: PrintArea<'_>) -> f64 {
     let sides = over_the_sides(b, area).map(|(_, by)| by);
     let above = b.high.z - area.bed.height.in_mm();
     sides.into_iter().fold(above, f64::max)
 }
 
 /// How far a box reaches over each side of the room inside of the margins, in mm
-fn over_the_sides(b: Bounds, area: PrintArea) -> [(BedEdge, f64); 4] {
+fn over_the_sides(b: Bounds, area: PrintArea<'_>) -> [(BedEdge, f64); 4] {
     let (low, high) = (area.low(), area.high());
     [
         (BedEdge::Left, low.x - b.low.x),
@@ -103,6 +104,14 @@ fn over_the_sides(b: Bounds, area: PrintArea) -> [(BedEdge, f64); 4] {
         (BedEdge::Front, low.y - b.low.y),
         (BedEdge::Back, b.high.y - high.y),
     ]
+}
+
+/// How far a box has to move, seen from above, until it lies beside a blocked area, in mm. It shares
+/// no more than an edge with one when this is not above zero
+fn into_the_area(b: Bounds, area: Patch) -> f64 {
+    let x = (b.high.x - area.low.x).min(area.high.x - b.low.x);
+    let y = (b.high.y - area.low.y).min(area.high.y - b.low.y);
+    x.min(y)
 }
 
 /// An edge of the bed that a margin runs along
@@ -135,51 +144,109 @@ impl BedEdge {
     }
 }
 
-/// How far a part reaches into the margin of the bed that it reaches into the most
+/// A part of the bed that has to stay free
+#[derive(Clone, Copy)]
+enum Zone {
+    Margin(BedEdge),
+    Blocked(BlockedArea),
+}
+
+impl Zone {
+    fn told(self) -> String {
+        match self {
+            Self::Margin(edge) => {
+                format!(
+                    "into the margin along the {} edge of the bed",
+                    edge.as_str()
+                )
+            }
+            Self::Blocked(area) => format!("into the blocked area of the bed, {area}"),
+        }
+    }
+}
+
+/// How far a part reaches into the zone of the bed that it reaches into the most
 #[derive(Clone, Copy)]
 struct Intrusion {
-    edge: BedEdge,
+    zone: Zone,
     /// In mm, and always above `TOUCH`
     by: f64,
 }
 
 impl Intrusion {
-    /// None for a box that is in no margin. What hangs over an edge without one is not in a margin,
-    /// however far it does
-    fn of(b: Bounds, area: PrintArea) -> Option<Self> {
+    /// None for a box that is in no margin and no blocked area
+    fn of(b: Bounds, area: PrintArea<'_>) -> Option<Self> {
+        let all = [Self::into_margin(b, area), Self::into_blocked_area(b, area)];
+        Self::deepest(all.into_iter().flatten())
+    }
+
+    /// What hangs over an edge without a margin is not in one, however far it does
+    fn into_margin(b: Bounds, area: PrintArea<'_>) -> Option<Self> {
         let sides = over_the_sides(b, area).into_iter();
-        let into = sides
-            .filter(|&(edge, by)| edge.margin(area.margin) > Length::ZERO && by > TOUCH)
-            .map(|(edge, by)| Self { edge, by });
-        // the first of two that are the same
-        into.reduce(|most, next| if next.by > most.by { next } else { most })
+        let margins = sides.filter(|&(edge, _)| edge.margin(area.margin) > Length::ZERO);
+        Self::deepest(margins.map(|(edge, by)| Self {
+            zone: Zone::Margin(edge),
+            by,
+        }))
+    }
+
+    fn into_blocked_area(b: Bounds, area: PrintArea<'_>) -> Option<Self> {
+        Self::deepest(area.blocked().map(|(own, there)| Self {
+            zone: Zone::Blocked(own),
+            by: into_the_area(b, there),
+        }))
+    }
+
+    /// The first of two that are the same, and none that only touches
+    fn deepest(all: impl Iterator<Item = Self>) -> Option<Self> {
+        all.filter(|own| own.by > TOUCH)
+            .reduce(|most, next| if next.by > most.by { next } else { most })
     }
 }
 
 impl Filed<'_> {
-    /// The better of both turns, in the middle of the room inside of the margins
-    fn check_alone(&self, area: PrintArea) -> Answer {
+    /// The better of both turns, in the middle of the room inside of the margins, or of a rectangle
+    /// beside the blocked areas when that is better
+    fn check_alone(&self, area: PrintArea<'_>) -> Answer {
         let b = self.lying.bounds();
-        let middle = area.middle();
         let to_zero = Affine::shift(v3(-b.center().x, -b.center().y, 0.0));
-        let to_middle = Affine::shift(v3(middle.x, middle.y, 0.0));
         let quarter = Affine {
             x: v3(0.0, 1.0, 0.0),
             y: v3(-1.0, 0.0, 0.0),
             ..Affine::IDENTITY
         };
         let half = b.size() * 0.5;
-        let centered = |x: f64, y: f64| Bounds {
+        let centered = |middle: V2, x: f64, y: f64| Bounds {
             low: v3(middle.x - x, middle.y - y, 0.0),
             high: v3(middle.x + x, middle.y + y, b.high.z),
         };
-        let as_it_is = (centered(half.x, half.y), to_zero.then(to_middle));
-        let turned = (
-            centered(half.y, half.x),
-            to_zero.then(quarter).then(to_middle),
-        );
-        let is_better = over_the_edge(turned.0, area) < over_the_edge(as_it_is.0, area);
-        let (there, map) = if is_better { turned } else { as_it_is };
+        let both_ways = |middle: V2| {
+            let to_middle = Affine::shift(v3(middle.x, middle.y, 0.0));
+            [
+                (centered(middle, half.x, half.y), to_zero.then(to_middle)),
+                (
+                    centered(middle, half.y, half.x),
+                    to_zero.then(quarter).then(to_middle),
+                ),
+            ]
+        };
+        let off = |there: Bounds| {
+            let into = area.blocked().map(|(_, own)| into_the_area(there, own));
+            into.fold(over_the_edge(there, area), f64::max)
+        };
+        let [as_it_is, turned] = both_ways(area.middle());
+        let beside = area.free().into_iter().flat_map(|f| both_ways(f.middle()));
+        // the first of two that are the same
+        let (there, map) = [turned]
+            .into_iter()
+            .chain(beside)
+            .fold(as_it_is, |best, next| {
+                if off(next.0) < off(best.0) {
+                    next
+                } else {
+                    best
+                }
+            });
         self.check_bed(self.standing(there, map), None, area)
     }
 
@@ -199,10 +266,10 @@ impl Filed<'_> {
     }
 
     /// How far the part sticks out of the space of the printer, as it lies on its plate, or else into
-    /// a margin of the bed
-    fn check_bed(&self, part: Standing, spot: Option<Spot>, area: PrintArea) -> Answer {
+    /// a margin or a blocked area of the bed
+    fn check_bed(&self, part: Standing, spot: Option<Spot>, area: PrintArea<'_>) -> Answer {
         let Standing { there, at_most } = part;
-        let PrintArea { bed, margin } = area;
+        let PrintArea { bed, margin, .. } = area;
         let whole = PrintArea {
             margin: BedMargin::ZERO,
             ..area
@@ -212,8 +279,13 @@ impl Filed<'_> {
         let over_at_most = over_the_edge(at_most, whole);
         let into = Intrusion::of(there, area);
         let into_at_most = Intrusion::of(at_most, area);
+        let blocked = Intrusion::into_blocked_area(there, area);
         let is_off = over > TOUCH || into.is_some();
-        let help = if is_off { self.advice(area) } else { "" };
+        let help = if is_off {
+            self.advice(area, blocked.is_some())
+        } else {
+            ""
+        };
         let on_plate = spot.map_or(String::new(), |s| format!(" on plate {}", s.plate));
         let [width, depth, height] = [bed.width, bed.depth, bed.height].map(|x| plain(x.in_mm()));
         let size = size_text(there.size());
@@ -222,14 +294,31 @@ impl Filed<'_> {
         } else {
             format!(", which keeps {margin} free")
         };
-        let text = format!(
-            "over the edge. The part is {size}{on_plate}, and the bed {width} x {depth} mm, {height} mm high{free}{help}"
-        );
-        let into_text = |edge: BedEdge| {
+        // beside another fault, so that nobody finds it only after that one is gone
+        let also = blocked.map_or(String::new(), |own| {
             format!(
-                "into the margin of {} mm along the {} edge of the bed. The part is {size}{on_plate}, and the bed {width} x {depth} mm{free}{help}",
-                plain(edge.margin(margin).in_mm()),
-                edge.as_str()
+                ". It also reaches {} mm {}",
+                plain(settled(own.by)),
+                own.zone.told()
+            )
+        });
+        let text = format!(
+            "over the edge. The part is {size}{on_plate}, and the bed {width} x {depth} mm, {height} mm high{free}{also}{help}"
+        );
+        let into_text = |zone: Zone| {
+            let (what, also) = match zone {
+                Zone::Margin(edge) => (
+                    format!(
+                        "into the margin of {} mm along the {} edge of the bed",
+                        plain(edge.margin(margin).in_mm()),
+                        edge.as_str()
+                    ),
+                    also.as_str(),
+                ),
+                Zone::Blocked(_) => (zone.told(), ""),
+            };
+            format!(
+                "{what}. The part is {size}{on_plate}, and the bed {width} x {depth} mm{free}{also}{help}"
             )
         };
         let rounded = |text: String, more: &str| {
@@ -244,7 +333,7 @@ impl Filed<'_> {
                 over,
             )
         } else if let Some(into) = into {
-            let text = into_text(into.edge);
+            let text = into_text(into.zone);
             (
                 Outcome::Failed.answer(Basis::Bounded, Subject::Bed, &parts, text),
                 into.by,
@@ -253,13 +342,13 @@ impl Filed<'_> {
             let text = rounded(text, &format!("{} mm over", settled(over_at_most)));
             (unclear(Subject::Bed, &parts, text), over)
         } else if let Some(at_most) = into_at_most {
-            let text = into_text(at_most.edge);
+            let text = into_text(at_most.zone);
             let text = rounded(text, &format!("{} mm into it", settled(at_most.by)));
             (unclear(Subject::Bed, &parts, text), 0.0)
-        } else if let Some(brim) = self.brim_in_margin(there, area) {
+        } else if let Some(brim) = self.brim_in_zone(there, area) {
             let text = format!(
-                "into the margin along the {} edge of the bed, with the brim that the part asks for. The part is {size}{on_plate}, and the bed {width} x {depth} mm{free}",
-                brim.edge.as_str()
+                "{}, with the brim that the part asks for. The part is {size}{on_plate}, and the bed {width} x {depth} mm{free}",
+                brim.zone.told()
             );
             (
                 Outcome::Warned.answer(Basis::Bounded, Subject::Bed, &parts, text),
@@ -278,9 +367,9 @@ impl Filed<'_> {
         }
     }
 
-    /// How far a brim of a chosen width reaches into a margin, if it does. The slicer lays any other
-    /// brim as it likes, so nothing is known about that
-    fn brim_in_margin(&self, there: Bounds, area: PrintArea) -> Option<Intrusion> {
+    /// How far a brim of a chosen width reaches into a margin or a blocked area, if it does. The slicer
+    /// lays any other brim as it likes, so nothing is known about that
+    fn brim_in_zone(&self, there: Bounds, area: PrintArea<'_>) -> Option<Intrusion> {
         let Some(Brim::Width(wide)) = self.piece.options.brim else {
             return None;
         };
@@ -292,23 +381,35 @@ impl Filed<'_> {
         Intrusion::of(with_brim, area)
     }
 
-    /// What to do about a part that hangs over the bed, or nothing when another place on the plate
-    /// is enough
-    fn advice(&self, area: PrintArea) -> &'static str {
+    /// What to do about a part that hangs over the bed or reaches into a zone of it, or nothing when
+    /// it is plain that another place on the plate is enough
+    fn advice(&self, area: PrintArea<'_>, is_in_blocked_area: bool) -> &'static str {
         let size = self.lying.bounds().size();
-        let (room, height) = (area.size(), area.bed.height.in_mm());
-        let fits = |x: f64, y: f64, slack: f64| x <= room.x + slack && y <= room.y + slack;
-        let lies = |x: f64, y: f64, slack: f64| fits(x, y, slack) || fits(y, x, slack);
-        if size.z <= height + SLACK && lies(size.x, size.y, SLACK) {
-            return "";
+        let height = area.bed.height.in_mm();
+        let free: Vec<V2> = area.free().into_iter().map(Patch::size).collect();
+        let lies = |rooms: &[V2], x: f64, y: f64, slack: f64| {
+            let fits = |room: &V2, x: f64, y: f64| x <= room.x + slack && y <= room.y + slack;
+            rooms
+                .iter()
+                .any(|room| fits(room, x, y) || fits(room, y, x))
+        };
+        let is_low = size.z <= height + SLACK;
+        if is_low && lies(&free, size.x, size.y, SLACK) {
+            return if is_in_blocked_area {
+                ". Move its `spot` off that area, or leave the spot out so that the layout finds a place"
+            } else {
+                ""
+            };
         }
         // width, depth and height after the part tips over to one side or to the front
         let tipped = [(size.z, size.y, size.x), (size.x, size.z, size.y)];
         if tipped
             .iter()
-            .any(|&(x, y, z)| z <= height && lies(x, y, 0.0))
+            .any(|&(x, y, z)| z <= height && lies(&free, x, y, 0.0))
         {
             ". It has room another way up, which `print` gives it"
+        } else if is_low && lies(&[area.size()], size.x, size.y, SLACK) {
+            ". It has no room beside the blocked areas of the bed, whichever side is down. A `split` part is cut into pieces"
         } else {
             ". It has no room along the sides of the bed, whichever side is down. A `split` part is cut into pieces"
         }

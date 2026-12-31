@@ -1,9 +1,9 @@
 //! Which printer a model is built for
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use feruscad::{BedMargin, Printer, PrinterSource};
+use feruscad::{BedMargin, Printer, PrinterSource, PrinterValue};
 use feruscad_lang::diagnostic::Code;
 use feruscad_lang::json::Json;
 
@@ -25,13 +25,16 @@ pub fn settings_json(printer: &Printer) -> Json {
 ///
 /// A profile may call a number a default that is not the built-in one, so that one shows too
 pub fn settings_text(printer: &Printer) -> String {
-    let built_in = Printer::unmeasured().settings();
-    // both lists have every setting in the same order
-    let (built_in, supplied): (Vec<_>, Vec<_>) = printer
-        .settings()
-        .into_iter()
-        .zip(built_in)
-        .partition(|(own, usual)| own.source == PrinterSource::Default && own.value == usual.value);
+    let usual = Printer::unmeasured().settings();
+    // blocked areas have no built-in setting
+    let is_built_in = |own: &PrinterValue| {
+        own.source == PrinterSource::Default
+            && usual
+                .iter()
+                .any(|usual| usual.name == own.name && usual.value == own.value)
+    };
+    let (built_in, supplied): (Vec<_>, Vec<_>) =
+        printer.settings().into_iter().partition(is_built_in);
     let mut out = String::new();
     for source in [
         PrinterSource::ManufacturerSpec,
@@ -42,8 +45,8 @@ pub fn settings_text(printer: &Printer) -> String {
     ] {
         let values: Vec<_> = supplied
             .iter()
-            .filter(|(own, _)| own.source == source)
-            .map(|(own, _)| format!("{} {}", own.name, own.value))
+            .filter(|own| own.source == source)
+            .map(|own| format!("{} {}", own.name, own.value))
             .collect();
         if !values.is_empty() {
             let title = match source {
@@ -59,7 +62,8 @@ pub fn settings_text(printer: &Printer) -> String {
     out
 }
 
-/// The profile that is used without a word of the caller, if it lies beside the model
+/// The profile that is used without a word of the caller, if it lies beside the model or in a folder
+/// above it in the same repository
 pub const FILE: &str = "printer.json";
 
 /// The printer of a run
@@ -84,10 +88,69 @@ enum Origin {
     Caller(PathBuf),
     /// Its profile lies beside the model
     Beside(PathBuf),
+    /// Its profile lies in a folder above the model, in the same repository
+    Above(PathBuf),
     /// There is no profile, so all values are defaults
     Defaults,
     /// The part is there to find a profile out, so nobody looked for one and all values are defaults
     ToMeasure,
+}
+
+impl Origin {
+    /// The profile beside a model, or else the nearest one above it
+    ///
+    /// The search ends at the root of the repository, and without one it stays in the folder. So no
+    /// profile of an unrelated folder is ever taken
+    fn of_model(folder: &Path) -> Self {
+        let beside = folder.join(FILE);
+        if is_there(&beside) {
+            return Self::Beside(beside);
+        }
+        let mut above = folder.to_path_buf();
+        for _ in 0..levels_to_root(folder) {
+            above = parent_of(&above);
+            let path = above.join(FILE);
+            if is_there(&path) {
+                return Self::Above(path);
+            }
+        }
+        Self::Defaults
+    }
+}
+
+/// Whether something has this name. Also a link that leads nowhere is meant to be a profile
+fn is_there(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
+/// How many folders above this one the root of its repository is. None is above a folder that is
+/// the root itself or in no repository
+fn levels_to_root(folder: &Path) -> usize {
+    let here = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
+    // a worktree has a file with this name
+    let is_root = |own: &Path| own.join(".git").exists();
+    let whole = here.canonicalize().ok();
+    whole
+        .and_then(|own| own.ancestors().position(is_root))
+        .unwrap_or(0)
+}
+
+/// The folder above, as short as the caller would write it
+fn parent_of(folder: &Path) -> PathBuf {
+    let is_link = folder
+        .symlink_metadata()
+        .is_ok_and(|own| own.file_type().is_symlink());
+    match folder.components().next_back() {
+        None | Some(Component::CurDir) => PathBuf::from(".."),
+        Some(Component::Normal(_)) if !is_link => {
+            folder.parent().map_or_else(PathBuf::new, Path::to_path_buf)
+        }
+        _ => folder.join(".."),
+    }
 }
 
 impl Chosen {
@@ -120,14 +183,7 @@ impl Chosen {
         let from = match (named, wanted) {
             (Some(path), _) => Origin::Caller(path.into()),
             (None, For::Plate) => Origin::ToMeasure,
-            (None, For::Model(folder)) => {
-                let path = folder.join(FILE);
-                // also a link that leads nowhere is meant to be a profile
-                match path.symlink_metadata() {
-                    Err(error) if error.kind() == ErrorKind::NotFound => Origin::Defaults,
-                    _ => Origin::Beside(path),
-                }
-            }
+            (None, For::Model(folder)) => Origin::of_model(folder),
         };
         let (path, hint) = match &from {
             Origin::Defaults | Origin::ToMeasure => {
@@ -140,6 +196,10 @@ impl Chosen {
             Origin::Caller(path) => (
                 path,
                 "name the JSON file of a printer, or leave out --printer",
+            ),
+            Origin::Above(path) => (
+                path,
+                "it lies in a folder above the model, so it is used by itself. Put it right, put another one beside the model, or name one with --printer",
             ),
             Origin::Beside(path) => (
                 path,
@@ -158,7 +218,7 @@ impl Chosen {
     /// The file with its profile, if there is one
     pub fn file(&self) -> Option<&Path> {
         match &self.from {
-            Origin::Caller(path) | Origin::Beside(path) => Some(path),
+            Origin::Caller(path) | Origin::Beside(path) | Origin::Above(path) => Some(path),
             Origin::Defaults | Origin::ToMeasure => None,
         }
     }
@@ -178,6 +238,12 @@ impl Chosen {
                     path.display()
                 )
             }
+            Origin::Above(path) => {
+                format!(
+                    "printer{name} from {}, which lies in a folder above the model",
+                    path.display()
+                )
+            }
             Origin::Defaults => {
                 format!("printer with defaults, as no {FILE} lies beside the model")
             }
@@ -193,6 +259,14 @@ impl Chosen {
                 ""
             };
             from.push_str(&format!(". The bed keeps {margin} free{by}"));
+        }
+        for (i, area) in self.printer.blocked_areas().enumerate() {
+            let before = if i == 0 {
+                ". Blocked on the bed: "
+            } else {
+                ", and "
+            };
+            from.push_str(&format!("{before}{area}"));
         }
         from.push_str(&settings_text(&self.printer));
         from
@@ -220,6 +294,7 @@ impl Chosen {
         let (chosen, path) = match &self.from {
             Origin::Caller(path) => ("by_caller", Some(path)),
             Origin::Beside(path) => ("beside_model", Some(path)),
+            Origin::Above(path) => ("above_model", Some(path)),
             Origin::Defaults | Origin::ToMeasure => ("defaults", None),
         };
         Json::Object(vec![
