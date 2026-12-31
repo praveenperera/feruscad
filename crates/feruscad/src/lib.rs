@@ -231,7 +231,7 @@ pub use motion::play::{GroupPlay, GroupStop, PartPlay, Reach};
 pub use motion::{Approach, Drive, Motion, MotionCertification, Play, Pushed, Rest, Stop};
 pub use name::Name;
 pub use painted::Painted;
-pub use part::{Body, Brim, Part, PartRole, Supports};
+pub use part::{Body, Brim, Infill, Part, PartRole, Supports, WallLoops};
 pub use path::Path;
 pub use pattern::{DimRow, Row};
 pub use pictures::{Look, LookError, LookFrom, Looked, LookedPart, Pictures};

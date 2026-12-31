@@ -500,7 +500,8 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         print: Move, bed: Option<FaceName>, place: Move, berth: Berth, spot_dim: Option<Box<DimPoint2>>, auto_supports: bool, explicit_gap: bool, explicit_contact: bool, pieces: usize,
         body_gap: Gap, least_contact: Area, most_overhang: Option<Area>,
         most_reach: Option<Length>, most_mid_air: Option<usize>, least_width: Option<Length>,
-        supports: Option<Supports>, brim: Option<Brim>, relief: Option<Relief>",
+        supports: Option<Supports>, brim: Option<Brim>, relief: Option<Relief>,
+        walls: Option<WallLoops>, infill: Option<Infill>",
         PRINT,
     );
     let role = include_str!("../src/part/role.rs");

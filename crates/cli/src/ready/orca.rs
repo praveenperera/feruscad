@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{self, Cursor, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -15,6 +15,8 @@ use feruscad::Bed;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 /// The version of OrcaSlicer in the image
 const VERSION: &str = "2.5.4";
@@ -139,13 +141,16 @@ impl Orca {
         fill: Fill,
         folder: &Path,
     ) -> Result<Sliced, Trouble> {
-        let failed = |error: std::io::Error| {
+        let failed = |error: io::Error| {
             Trouble::NotDone(format!("a file for OrcaSlicer cannot be written: {error}"))
         };
         let (given, out) = (folder.join("in"), folder.join("out"));
         fs::create_dir_all(&given).map_err(failed)?;
         fs::create_dir_all(&out).map_err(failed)?;
-        fs::copy(file, given.join("parts.3mf")).map_err(failed)?;
+        let parts = fs::read(file)
+            .and_then(|own| fill.project(own))
+            .map_err(failed)?;
+        fs::write(given.join("parts.3mf"), parts).map_err(failed)?;
         let mut spools = Vec::new();
         let settings = [
             ("machine.json".to_string(), machine(bed)),
@@ -209,6 +214,14 @@ impl Orca {
 }
 
 impl Fill {
+    /// The file as this slices it. What a part asks for beats the settings of the slicing, so a solid one has to drop it
+    fn project(self, file: Vec<u8>) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Usual { .. } => Ok(file),
+            Self::Solid { .. } => without_own_fill(file),
+        }
+    }
+
     fn settings(self) -> Value {
         let (walls, infill) = match self {
             Self::Usual { walls } => (walls, "15%"),
@@ -237,6 +250,31 @@ impl Fill {
         }
         own
     }
+}
+
+/// The settings of the parts, in a file for OrcaSlicer
+const PART_SETTINGS: &str = "Metadata/model_settings.config";
+/// What the parts of a file ask for that would leave room in a solid slicing
+const OWN_FILL: [&str; 2] = ["key=\"wall_loops\"", "key=\"sparse_infill_density\""];
+
+/// A file for OrcaSlicer whose parts ask for no walls or infill of their own
+fn without_own_fill(file: Vec<u8>) -> io::Result<Vec<u8>> {
+    let mut archive = ZipArchive::new(Cursor::new(file))?;
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for at in 0..archive.len() {
+        let mut entry = archive.by_index(at)?;
+        if entry.name()? != PART_SETTINGS {
+            out.raw_copy_file(entry)?;
+            continue;
+        }
+        let mut text = String::new();
+        entry.read_to_string(&mut text)?;
+        let is_kept = |line: &&str| !OWN_FILL.iter().any(|key| line.contains(key));
+        let kept: String = text.split_inclusive('\n').filter(is_kept).collect();
+        out.start_file(PART_SETTINGS, SimpleFileOptions::default())?;
+        out.write_all(kept.as_bytes())?;
+    }
+    Ok(out.finish()?.into_inner())
 }
 
 /// A printer of our own instead of the ones that OrcaSlicer ships. No skirt or brim, so parts may fill the bed
@@ -458,7 +496,7 @@ fn run(mut command: Command, input: Option<&str>, most: Duration) -> Result<Ran,
     })
 }
 
-fn read_all(mut from: Box<dyn std::io::Read + Send>) -> thread::JoinHandle<String> {
+fn read_all(mut from: Box<dyn io::Read + Send>) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = from.read_to_end(&mut bytes);

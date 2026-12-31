@@ -133,7 +133,14 @@ fn one_filament_needs_no_further_ones_and_without_a_color_there_is_no_list() {
 
 /// What may be asked for around a part, with the settings that say it
 pub(super) fn asked() -> [(Extras, &'static str); 6] {
-    let extras = |supports, brim| Extras::new(supports, brim).unwrap();
+    let extras = |supports, brim| {
+        let own = Extras {
+            supports,
+            brim,
+            ..Extras::default()
+        };
+        own.checked().unwrap()
+    };
     let wide = |mm| Some(Brim::Width(Length::mm(mm)));
     [
         (
@@ -207,7 +214,13 @@ fn supports_and_a_brim_go_into_the_files_and_what_is_not_said_does_not() {
 
 #[test]
 fn a_brim_that_no_slicer_prints_is_refused() {
-    let brim = |mm| Extras::new(None, Some(Brim::Width(Length::mm(mm))));
+    let brim = |mm| {
+        let own = Extras {
+            brim: Some(Brim::Width(Length::mm(mm))),
+            ..Extras::default()
+        };
+        own.checked()
+    };
     for mm in [0.0, 0.49, -1.0, 100.1, f64::NAN] {
         assert_eq!(
             said(brim(mm)),

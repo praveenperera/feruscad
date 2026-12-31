@@ -444,7 +444,8 @@ and a `from`. Set `type` to `machine` for the printer, `filament` for the materi
 `process` for the print settings. OrcaSlicer 2.5.4 accepts `User`, `user` and `system`
 for `from`. Include the settings from any parent preset in the file. Omit `inherits` or
 set it to `""`. One filament profile applies to every slot. It must give a positive
-finite density in g/cm³, for example `"filament_density": ["1.24"]`.
+finite density in g/cm³, for example `"filament_density": ["1.24"]`. The `walls` and `infill`
+of a part take precedence over the process profile, for that part alone.
 
 FerusCAD uses `--printer` for verification and plate layout. The machine profile
 must list the four corners of a rectangular bed with its lower left corner at
@@ -738,7 +739,8 @@ scratch and removes the files of deleted parts.
 
 An export never replaces a file that was modified by hand; it is refused instead. This can happen even if `check` only reported the files as
 stale, because `check` does not know about files that no export has recorded. There are two exceptions: a modified picture is kept, and
-`--layout repack` carries over the settings of a modified project and saves your version as a copy next to the new one.
+`--layout repack` carries over the settings of a modified project and saves your version as a copy next to the new one. What the model asks for,
+such as `walls` or a brim, takes precedence over those settings.
 
 Lines that begin with `left` name files of an earlier export that are still there, and `left` in `export` of the JSON lists them too. `repack`
 removes the files of plates that are no longer needed, and `regenerate` removes all files that are no longer produced, but neither removes a
@@ -993,7 +995,8 @@ own settings for the bed of the selected printer and never reads your projects o
   be left without plastic
 - A part that would print in mid-air fails, unless the model declares how to print it: `supports: .Everywhere`, or `.Off` with a
   `most_reach` or a `most_overhang`. `.Off` alone is not enough
-- Each plate is reported with its mass in grams and its print time, for `--walls N` walls and 15% infill at slow speeds, so expect lower values from your own slicer
+- Each plate is reported with its mass in grams and its print time, for `--walls N` walls and 15% infill at slow speeds, so expect lower values from your own slicer. A part with
+  `walls` or `infill` of its own is sliced with those, and the line says so
 - `--no-ends` and `--no-slicer` skip a step, and the output says so. Only a file that OrcaSlicer sliced is ever reported as ready
 - Without Docker, or when OrcaSlicer exits without a result, the output says that slicing was not done, with exit code 2. If the model
   also has a problem, the exit code is 1

@@ -710,6 +710,8 @@ fn every_optional_part_argument_replays_or_discloses_its_loss() {
         ("most_reach", ("2mm", Requirements)),
         ("most_mid_air", ("2", Requirements)),
         ("least_width", ("1mm", Requirements)),
+        ("walls", ("6", Requirements)),
+        ("infill", ("40", Requirements)),
         ("supports", (".Everywhere", Requirements)),
         ("brim", (".Off", Requirements)),
         ("body_gap", (".Loose", Requirements)),
@@ -795,9 +797,14 @@ fn build() -> Result<Design> {{
                 ));
                 continue;
             }
-            if matches!(name, "pieces" | "supports") {
+            if matches!(name, "pieces" | "supports" | "walls" | "infill") {
                 let model = result.unwrap().into_complete().unwrap();
-                assert!(model.parts()[0].print_settings.is_some());
+                let settings = model.parts()[0].print_settings.as_ref().unwrap();
+                match name {
+                    "walls" => assert_eq!(settings.walls, Some(Formula::number(6.))),
+                    "infill" => assert_eq!(settings.infill, Some(Formula::number(40.))),
+                    _ => {}
+                }
                 assert!(matches!(
                     replay(&model, design.parts()),
                     Replay::Editable(_)

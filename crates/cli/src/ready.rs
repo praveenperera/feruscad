@@ -71,6 +71,8 @@ enum Slicing {
 /// What came of a file that OrcaSlicer sliced
 struct Look {
     walls: u8,
+    /// A part asks for walls or infill of its own, which beat those of this check
+    has_own_fill: bool,
     plates: Vec<PlateTold>,
     /// Parts that are not as the file has them, and places that no plastic covers
     problems: Vec<String>,
@@ -242,11 +244,16 @@ impl Look {
             );
         }
         let walls = self.walls;
+        let own_fill = if self.has_own_fill {
+            ", apart from what a part asks for itself"
+        } else {
+            ""
+        };
         for (at, own) in self.plates.iter().enumerate() {
             let minutes = (own.time.as_secs_f64() / 60.0).round() as u64;
             let _ = writeln!(
                 out,
-                "plate {}: {:.1} g of PLA in {} {}, {} h {} min at slow made-up speeds, with {walls} {} and 15% infill",
+                "plate {}: {:.1} g of PLA in {} {}, {} h {} min at slow made-up speeds, with {walls} {} and 15% infill{own_fill}",
                 at + 1,
                 own.grams,
                 own.layers,
@@ -542,6 +549,9 @@ fn look(
         .map_err(|own| Trouble::Refused(format!("the project that OrcaSlicer saved: {own}")))?;
     let mut out = Look {
         walls,
+        has_own_fill: pieces
+            .iter()
+            .any(|own| own.wall_loops.is_some() || own.infill.is_some()),
         problems: same::differences(&given, &opened),
         hanging: Vec::new(),
         notes: Vec::new(),

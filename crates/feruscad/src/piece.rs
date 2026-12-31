@@ -13,7 +13,7 @@ use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::filament::{Color, Filament};
 use crate::item::PartItem;
 use crate::name::Name;
-use crate::part::{Body, Brim, Part, PartOptions, Stock, Supports, check_bed};
+use crate::part::{Body, Brim, Infill, Part, PartOptions, Stock, Supports, WallLoops, check_bed};
 use crate::plates::Plates;
 use crate::point::Point3;
 use crate::printer::Printer;
@@ -108,6 +108,10 @@ pub struct PrintedPiece {
     pub supports: Option<Supports>,
     /// The brim that its files ask for. None leaves it to the settings of the slicer
     pub brim: Option<Brim>,
+    /// The wall loops that its files ask for. None leaves them to the settings of the slicer
+    pub wall_loops: Option<WallLoops>,
+    /// The sparse infill that its files ask for. None leaves it to the settings of the slicer
+    pub infill: Option<Infill>,
     /// Whether the model settles how it prints where it hangs over: with supports, or with
     /// [`Supports::Off`] and a limit for its overhangs. `Off` alone only repeats what a slicer does anyway
     pub settles_supports: bool,
@@ -153,6 +157,8 @@ impl PartialEq for PrintedPiece {
             && self.relief == other.relief
             && self.supports == other.supports
             && self.brim == other.brim
+            && self.wall_loops == other.wall_loops
+            && self.infill == other.infill
             && self.settles_supports == other.settles_supports
             && self.walls() == other.walls()
     }
@@ -191,6 +197,13 @@ impl fmt::Display for PrintedPiece {
             Some(Brim::Auto) => f.write_str(", automatic brim")?,
             Some(Brim::Width(wide)) => write!(f, ", brim {} mm wide", plain(wide.in_mm()))?,
             Some(Brim::Off) => f.write_str(", brim off")?,
+        }
+        if let Some(loops) = self.wall_loops {
+            let plural = if loops.get() == 1 { "" } else { "s" };
+            write!(f, ", {} wall loop{plural}", loops.get())?;
+        }
+        if let Some(infill) = self.infill {
+            write!(f, ", {}% infill", infill.in_percent())?;
         }
         let of = if self.relief.is_some() {
             "without the narrower first layer, "
@@ -301,6 +314,8 @@ impl PieceSet {
                 relief: piece.before.as_ref().map(|b| b.width),
                 supports: piece.options.supports,
                 brim: piece.options.brim,
+                wall_loops: piece.options.walls,
+                infill: piece.options.infill,
                 settles_supports: piece.options.settles_supports(),
                 walls: Arc::new(WallSearch {
                     lying: Arc::clone(piece.without_step_arc()),

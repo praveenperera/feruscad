@@ -24,7 +24,7 @@ use super::stl::{HEAD, TRIANGLE};
 use super::tuned::Asked;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::json::pretty;
-use crate::part::{Brim, PartRole, Supports};
+use crate::part::{Brim, Infill, PartRole, Supports, WallLoops};
 use crate::text::cut;
 use feruscad_units::Length;
 
@@ -144,6 +144,10 @@ struct RawPart {
     brim: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     brim_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_loops: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    infill_percent: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     print_transform: Option<Vec<f64>>,
     assembly_transform: Vec<f64>,
@@ -446,14 +450,16 @@ impl RawPart {
             supports: None,
             brim: None,
             brim_mm: None,
+            wall_loops: None,
+            infill_percent: None,
             print_transform: None,
             assembly_transform: Pose::STILL.numbers().into(),
         }
     }
 
     fn new(part: &Part, bodies: Vec<RawBody>) -> Self {
-        let supports = part.extras.supports().map(Supports::as_str);
-        let (brim, brim_mm) = part.extras.brim().map(Brim::told).unzip();
+        let supports = part.extras.supports.map(Supports::as_str);
+        let (brim, brim_mm) = part.extras.brim.map(Brim::told).unzip();
         let (mesh, bodies) = Self::meshes(&part.id, bodies);
         Self {
             id: part.id.as_str().into(),
@@ -464,6 +470,8 @@ impl RawPart {
             supports: supports.map(Into::into),
             brim: brim.map(Into::into),
             brim_mm: brim_mm.flatten(),
+            wall_loops: part.extras.walls.map(|own| own.get().into()),
+            infill_percent: part.extras.infill.map(|own| own.in_percent().into()),
             print_transform: Some(part.on_plate.numbers().into()),
             assembly_transform: part.in_assembly.numbers().into(),
         }
@@ -516,9 +524,16 @@ fn read_part(folder: &Path, id: PartId, mut r: RawPart, room: &mut Room) -> Resu
 fn read_reference(folder: &Path, id: PartId, r: RawPart, room: &mut Room) -> Result<Reference> {
     let name = named(id.as_str());
     let refused = |reason: &str| Err(Fault::new(FaultCode::BadFile, &name, reason));
-    let is_printed = r.print_transform.is_some() || r.supports.is_some() || r.brim.is_some();
-    if is_printed || r.brim_mm.is_some() {
-        return refused("it is a reference part, which has no print_transform, supports or brim");
+    let is_printed = r.print_transform.is_some()
+        || r.supports.is_some()
+        || r.brim.is_some()
+        || r.brim_mm.is_some()
+        || r.wall_loops.is_some()
+        || r.infill_percent.is_some();
+    if is_printed {
+        return refused(
+            "it is a reference part, which has no print_transform, supports, brim, walls or infill",
+        );
     }
     let Some(color) = r.color else {
         return refused("it is a reference part, and it has no color");
@@ -626,7 +641,16 @@ fn read_extras(name: &str, r: &RawPart) -> Result<Extras> {
             return refused("brim is auto or off, or it is width together with brim_mm".into());
         }
     };
-    Extras::new(supports, brim).or_else(|e| refused(e.reason.clone()))
+    let read = || {
+        Extras {
+            supports,
+            brim,
+            walls: r.wall_loops.map(WallLoops::new).transpose()?,
+            infill: r.infill_percent.map(Infill::percent).transpose()?,
+        }
+        .checked()
+    };
+    read().or_else(|e: Fault| refused(e.reason.clone()))
 }
 
 /// Reads the mesh of a body. `part` names the part that it is in

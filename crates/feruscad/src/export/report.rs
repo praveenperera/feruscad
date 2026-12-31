@@ -9,7 +9,7 @@ use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::input::{Input, InputValue};
 use crate::json::pretty;
 use crate::name::Name;
-use crate::part::{Brim, Part, PartRole, Supports};
+use crate::part::{Brim, Infill, Part, PartRole, Supports, WallLoops};
 use crate::piece::{PrintedPiece, measure_walls};
 use crate::plates::{MovedPart, PartPlace};
 use crate::point::Point3;
@@ -161,6 +161,10 @@ struct RawPart<'a> {
     supports: Option<&'static str>,
     brim: Option<&'static str>,
     brim_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_loops: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    infill_percent: Option<u8>,
     walls: RawWalls<'a>,
     bodies: Vec<RawBody<'a>>,
 }
@@ -490,6 +494,8 @@ fn printed<'a>(
             supports: printed.supports.map(Supports::as_str),
             brim,
             brim_mm: brim_mm.flatten(),
+            wall_loops: printed.wall_loops.map(WallLoops::get),
+            infill_percent: printed.infill.map(Infill::in_percent),
             walls: if is_measured {
                 walls(printed.walls())
             } else {

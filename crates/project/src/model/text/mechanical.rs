@@ -105,6 +105,10 @@ pub(super) struct PrintText {
     brim: Option<FormulaText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_layer_relief: Option<FormulaText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    walls: Option<FormulaText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    infill: Option<FormulaText>,
 }
 
 impl PrintText {
@@ -118,6 +122,8 @@ impl PrintText {
                 .as_ref()
                 .map(FormulaText::of)
                 .transpose()?,
+            walls: own.walls.as_ref().map(FormulaText::of).transpose()?,
+            infill: own.infill.as_ref().map(FormulaText::of).transpose()?,
         })
     }
 
@@ -131,6 +137,8 @@ impl PrintText {
                 .as_ref()
                 .map(FormulaText::formula)
                 .transpose()?,
+            walls: self.walls.as_ref().map(FormulaText::formula).transpose()?,
+            infill: self.infill.as_ref().map(FormulaText::formula).transpose()?,
         })
     }
 }

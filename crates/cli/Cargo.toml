@@ -27,6 +27,7 @@ serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 sha2 = { workspace = true }
 signal-hook = { version = "0.4", default-features = false }
 tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -39,7 +40,6 @@ cfb = "0.14"
 flate2 = "1.1"
 cadmpeg-codec-f3d = "=0.7.17"
 cadmpeg-ir = "=0.7.17"
-zip = { version = "9", default-features = false, features = ["deflate"] }
 feruscad-compare = { path = "../compare" }
 feruscad-models = { path = "../models" }
 

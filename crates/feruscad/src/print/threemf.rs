@@ -12,6 +12,7 @@ use super::material::Material;
 use super::mesh::box_of;
 use super::pose::Pose;
 use super::project::{Body, Part, PartId, Plate, Project, Reference};
+use super::tuned::Settings;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::filament::Color;
 use crate::text::trimmed;
@@ -355,9 +356,7 @@ impl<'a> Package<'a> {
                 "  <metadata key=\"{key}\" value=\"{value}\"/>\n"
             );
         }
-        // what the design asks for wins over what somebody chose
-        let is_free = |(key, _): &(&String, &String)| asked.iter().all(|(own, _)| own != key);
-        self.names += &setting_marks("  ", part.tuned.part.iter().filter(is_free));
+        self.names += &setting_marks("  ", free_settings(part, &part.tuned.part));
         push!(self.names, "{alone_slot}{body_names} </object>\n");
         Ok(object)
     }
@@ -509,7 +508,23 @@ fn slot_mark(indent: &str, body: &Body) -> String {
 /// The lines for what somebody chose for a body in the slicer
 fn tuned_marks(part: &Part, body: &Body) -> String {
     let own = part.tuned.bodies.get(body.id.as_str());
-    setting_marks("   ", own.into_iter().flatten())
+    setting_marks(
+        "   ",
+        own.into_iter().flat_map(|own| free_settings(part, own)),
+    )
+}
+
+/// What somebody chose that the design does not ask for itself, as the design wins
+///
+/// OrcaSlicer prefers a setting of a body to that of its object, so those of bodies go through this too
+fn free_settings<'s>(
+    part: &Part,
+    chosen: &'s Settings,
+) -> impl Iterator<Item = (&'s String, &'s String)> {
+    let asked = part.extras.orca_settings();
+    chosen
+        .iter()
+        .filter(move |(key, _)| asked.iter().all(|(own, _)| own != key))
 }
 
 fn setting_marks<'s>(

@@ -23,6 +23,7 @@ fn checked(slicing: Slicing) -> Checked<'static> {
 fn look() -> Look {
     Look {
         walls: 2,
+        has_own_fill: false,
         plates: vec![PlateTold {
             grams: 22.36,
             layers: 125,
@@ -181,6 +182,18 @@ fn a_plate_tells_its_grams_and_its_time() {
         ),
         "{text}"
     );
+}
+
+#[test]
+fn a_plate_tells_that_its_parts_have_walls_or_infill_of_their_own() {
+    let mut text = String::new();
+    let own = Look {
+        has_own_fill: true,
+        ..look()
+    };
+    checked(Slicing::Done(own)).text(&mut text, &Source::new("clip.fcad", ""));
+    let told = "with 2 walls and 15% infill, apart from what a part asks for itself\n";
+    assert!(text.contains(told), "{text}");
 }
 
 #[test]

@@ -207,6 +207,10 @@ fn different() -> Vec<Design> {
         painted(&[top, bottom], &[ink(1), ink(2)]),
         painted(&[bottom], &[ink(1), ink(2)]),
         // each option of a part
+        with_base(base().with_walls(6).unwrap()),
+        with_base(base().with_walls(7).unwrap()),
+        with_base(base().with_infill(6).unwrap()),
+        with_base(base().with_infill(7).unwrap()),
         with_base(base().with_print(turn(90.0)).unwrap()),
         with_base(base().with_print(turn(180.0)).unwrap()),
         with_base(named().with_bed(&face.side(0, 4)).unwrap()),

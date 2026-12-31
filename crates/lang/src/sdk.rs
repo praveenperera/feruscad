@@ -452,6 +452,8 @@ struct Wishes {
     body_gap: Option<Gap>,
     relief: Option<Relief>,
     filament: Option<Filament>,
+    walls: Option<i64>,
+    infill: Option<i64>,
 }
 
 impl Wishes {
@@ -500,8 +502,14 @@ impl Wishes {
             part.with_body_gap(gap.parse()?)
         })?;
         let part = also(part, self.relief, Part::with_relief)?;
-        also(part, self.filament, |part, filament| {
+        let part = also(part, self.filament, |part, filament| {
             part.with_filament(&filament)
+        })?;
+        let part = also(part, self.walls, |part, count| {
+            part.with_walls(counted("walls", count)?)
+        })?;
+        also(part, self.infill, |part, percent| {
+            part.with_infill(counted("percent of infill", percent)?)
         })
     }
 }
@@ -512,11 +520,11 @@ macro_rules! part_call {
         $registry.function(
             $name,
             $doc,
-            [$($first,)* "print", "!bed", "place", "plate", "spot", "pieces", "least_contact", "most_overhang", "most_reach", "most_mid_air", "least_width", "supports", "brim", "body_gap", "relief", "filament"],
+            [$($first,)* "print", "!bed", "place", "plate", "spot", "pieces", "least_contact", "most_overhang", "most_reach", "most_mid_air", "least_width", "supports", "brim", "body_gap", "relief", "filament", "walls", "infill"],
             |$($own: $ty,)* print: Option<Move>, bed: Option<FaceName>, place: Option<Move>, plate: Option<i64>, spot: Option<Point2>, pieces: Option<i64>, least_contact: Option<Area>, most_overhang: Option<Area>,
              most_reach: Option<Length>, most_mid_air: Option<i64>, least_width: Option<Length>, supports: Option<Supports>, brim: Option<Brim>,
-             body_gap: Option<Gap>, relief: Option<Relief>, filament: Option<Filament>| {
-                let wishes = Wishes { print, bed, place, plate, spot, pieces, least_contact, most_overhang, most_reach, most_mid_air, least_width, supports, brim, body_gap, relief, filament };
+             body_gap: Option<Gap>, relief: Option<Relief>, filament: Option<Filament>, walls: Option<i64>, infill: Option<i64>| {
+                let wishes = Wishes { print, bed, place, plate, spot, pieces, least_contact, most_overhang, most_reach, most_mid_air, least_width, supports, brim, body_gap, relief, filament, walls, infill };
                 wishes.apply($make?)
             },
         )
@@ -1947,7 +1955,7 @@ fn designs(all: &mut Registry) {
     part_call!(
         all,
         "part",
-        "a part of one body, modeled where it goes. `print` turns it to the way it prints, or `bed` names the flat face that it stands on",
+        "a part of one body, modeled where it goes. `print` turns it to the way it prints, or `bed` names the flat face that it stands on. `walls: 6` prints it with so many wall loops and `infill: 40` with 40% sparse infill. Without them, the settings of the slicer decide",
         ["name", "solid"],
         |name: String, solid: Solid| Part::new(&name, &solid)
     );

@@ -610,7 +610,7 @@ impl Piece {
             bodies,
             pose(spot.map())?,
             pose(self.assemble)?,
-            Extras::new(self.options.supports, self.options.brim)?,
+            Extras::of(&self.options)?,
         )
     }
 }

@@ -159,6 +159,8 @@ fn project() -> Project {
         pieces: Some(Formula::parameter(key("copies"))),
         brim: Some(length() / num(2.)),
         first_layer_relief: Some(mm(0.15)),
+        walls: Some(num(7.)),
+        infill: Some(num(35.)),
     });
     let model = ParametricModel::new(
         key("design"),
@@ -311,6 +313,8 @@ fn altered_values_fail_even_with_a_new_digest() {
         ("12.0", "12.5"),
         ("12.0", "3.0"),
         ("6.0", "0.0"),
+        ("7.0", "0.0"),
+        ("35.0", "101.0"),
         ("0.15", "-0.1"),
     ] {
         let mut files = unzipped(&bytes);

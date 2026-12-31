@@ -1064,6 +1064,7 @@ callable! { 16 A a B b C c D d E e G g H h I i J j K k L l M m N n O o P p Q q }
 callable! { 17 A a B b C c D d E e G g H h I i J j K k L l M m N n O o P p Q q S s }
 callable! { 18 A a B b C c D d E e G g H h I i J j K k L l M m N n O o P p Q q S s T t }
 callable! { 20 A a B b C c D d E e G g H h I i J j K k L l M m N n O o P p Q q S s T t U u V v }
+callable! { 22 A a B b C c D d E e G g H h I i J j K k L l M m N n O o P p Q q S s T t U u V v W w X x }
 
 /// Reads a file of an input
 pub type ReadFile = Rc<dyn Fn(&[u8]) -> Result<AnyCode, Fault>>;
