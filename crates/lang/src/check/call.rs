@@ -2149,7 +2149,7 @@ pub fn habit(name: &str) -> Option<&'static str> {
             "write `a.moved((0mm, 0mm, 5mm))?`"
         }
         "rotate" | "rotated" | "turned" => {
-            "write `a.moved(turn(30deg, around: Z))?` for a solid, and `drawing.turned(30deg)?` for a drawing"
+            "write `a.moved(turn(30deg, around: Z))?` for a solid, `drawing.turned(30deg)?` for a drawing, and `way.turned(30deg, around: X)?` for a direction"
         }
         "scale" | "scaled" => {
             "write `a.moved(stretch(x: 2, y: 2, z: 2, center: (0mm, 0mm, 0mm)))?` for a solid, and `drawing.scaled(2)?` for a drawing"

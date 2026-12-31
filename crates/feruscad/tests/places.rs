@@ -2,7 +2,7 @@
 
 use feruscad::{
     Angle, Axis, Direction, FaultCode, Length, Loop, Move, Plane, Point2, Point3, Solid, Surface,
-    faces, mm,
+    degrees, faces, mm,
 };
 use feruscad_trig::tan;
 
@@ -210,4 +210,28 @@ fn a_regular_outline_stands_on_a_side_and_measures_from_flat_to_flat() {
     assert_eq!(refused(6, mm(-1.0)), FaultCode::Degenerate);
     assert_eq!(refused(6, mm(f64::NAN)), FaultCode::OutOfReach);
     assert_eq!(refused(usize::MAX, mm(10.0)), FaultCode::TooFine);
+}
+
+#[test]
+fn a_direction_turns_around_another_one() {
+    let near = |a: Direction, b: Direction| a.angle_to(b).in_degrees() < 1e-9;
+    let turned = |way: Direction, angle: f64, around| way.turned(degrees(angle), around).unwrap();
+    let (sin, cos) = feruscad_trig::sin_cos(15.0_f64.to_radians());
+    let way = turned(Direction::Z, 15.0, Direction::X);
+    assert_eq!(way.x(), 0.0);
+    assert!((way.y() + sin).abs() < 1e-15 && (way.z() - cos).abs() < 1e-15);
+    // the world axes stay exact, and one that is turned around itself stays as it is
+    assert_eq!(turned(Direction::X, 90.0, Direction::Z), Direction::Y);
+    assert_eq!(turned(Direction::Z, 40.0, Direction::Z), Direction::Z);
+    assert_eq!(turned(Direction::Y, 0.0, Direction::X), Direction::Y);
+    // a third of a turn around the diagonal goes from one axis to the next
+    let diagonal = toward(1.0, 1.0, 1.0);
+    assert!(near(turned(Direction::X, 120.0, diagonal), Direction::Y));
+    assert!(near(turned(Direction::X, -120.0, diagonal), Direction::Z));
+    assert!(near(turned(Direction::X, 120.0, -diagonal), Direction::Z));
+    assert!(
+        Direction::Z
+            .turned(degrees(f64::NAN), Direction::X)
+            .is_err()
+    );
 }

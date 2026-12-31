@@ -756,6 +756,14 @@ impl Node {
             Kind::Call("direction", _) => {
                 Some(PlannedDirection::Vector(self.arg(0)?.coords::<3>()?))
             }
+            Kind::Call("turned", _) => {
+                let way = self.arg(0)?.direction()?;
+                Some(turned(
+                    &way,
+                    self.arg(1)?.scalar()?,
+                    &self.arg(2)?.direction()?,
+                ))
+            }
             _ => None,
         }
     }
@@ -805,6 +813,28 @@ fn axis_step(axis: CardinalAxis, len: Formula) -> [Formula; 3] {
         CardinalAxis::PosZ => [zero.clone(), zero, len],
         CardinalAxis::NegZ => [zero.clone(), zero, -len],
     }
+}
+
+/// A direction turned around another one, by the formula of Rodrigues
+fn turned(way: &PlannedDirection, angle: Formula, around: &PlannedDirection) -> PlannedDirection {
+    let unit = Formula::mm(1.);
+    // a direction of any length does, so one of no length is refused where every other one is
+    let way = match way {
+        PlannedDirection::Cardinal(_) => freeform_topo::along(way, unit.clone()),
+        PlannedDirection::Vector(way) => way.clone(),
+    };
+    let axis = freeform_topo::along(around, unit.clone()).map(|x| x / unit.clone());
+    let (sin, cos) = (angle.clone().sin(), angle.cos());
+    let product = |i: usize, j: usize| axis[i].clone() * way[j].clone();
+    let along = product(0, 0) + product(1, 1) + product(2, 2);
+    let rest = along * (Formula::number(1.) - cos.clone());
+    let of = |i: usize| {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        way[i].clone() * cos.clone()
+            + (product(j, k) - product(k, j)) * sin.clone()
+            + axis[i].clone() * rest.clone()
+    };
+    PlannedDirection::Vector([of(0), of(1), of(2)])
 }
 
 fn key(name: &str) -> Key {

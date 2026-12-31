@@ -17,6 +17,8 @@ input travel: Length = 0.05mm in -1mm..=1000001mm
 input approach: Length = -1mm in -2mm..=2mm
 /// Insertion stroke
 input stroke: Length = 15mm in -1mm..=1000001mm
+/// Lean of the way in
+input lean: Angle = 15deg in 0deg..=30deg
 /// Bed orientation
 input spin: Angle = 90deg in 0deg..=180deg
 fn build() -> Result<Design> {
@@ -27,7 +29,8 @@ fn build() -> Result<Design> {
     let base = part("lower-plate", plate)?
     let lid = box(width: 8mm, depth: 8mm, height: 2mm, center: (0mm,0mm,9mm + lift))?
     let cover = part("top-cap", lid, print: turn(spin, around: -Y))?
-    let step_in = insert_step(cover, direction((0mm,0mm,approach))?, stroke)?
+    let way = direction((0mm,0mm,approach))?.turned(lean, around: X)?
+    let step_in = insert_step(cover, way, stroke)?
     design(
         parts: [cover, base],
         fits: [

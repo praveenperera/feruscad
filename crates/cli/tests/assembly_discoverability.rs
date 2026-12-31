@@ -187,3 +187,31 @@ fn the_programs_of_the_pages_need_their_way_in() {
         assert_has(&text, &[says]);
     }
 }
+
+#[test]
+fn a_step_goes_in_at_an_angle() {
+    let order = |way: &str| {
+        format!(
+            ", requirements: [assembly_order(base: [_housing], steps: [insert_step(_block, {way}, 60mm)?])?]"
+        )
+    };
+    let folder = Folder::new(
+        "discover-angle",
+        &[
+            // from the front and a little from above, below the roof
+            (
+                "shallow.fcad",
+                &model("_block, _housing", &order("Y.turned(-5deg, around: X)?")),
+            ),
+            (
+                "steep.fcad",
+                &model("_block, _housing", &order("Y.turned(-60deg, around: X)?")),
+            ),
+        ],
+    );
+    let (exit, text) = folder.told(&["check", "shallow.fcad"]);
+    assert_eq!(exit, 0, "{text}");
+    let (exit, text) = folder.told(&["check", "steep.fcad"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["meets housing"]);
+}

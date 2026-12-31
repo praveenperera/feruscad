@@ -2,12 +2,13 @@
 use std::collections::BTreeMap;
 
 use feruscad::{
-    Assembly, FileUnit, Mate, MeshFile, Move, Part, Plane, Point3, Seat, Solid, mm, write_stl_text,
+    Angle, Assembly, FileUnit, Mate, MeshFile, Move, Part, Plane, Point3, Seat, Solid, mm,
+    write_stl_text,
 };
 use feruscad_files::parametric::{
-    Boolean, Depth, FirstFeature, FirstWork, Formula, IntentKind, ModelError, ModelParts, Operand,
-    Origin, ParametricModel, PlannedDrillHead, PlannedLoop, PlannedMateRule, PlannedPart,
-    PlannedRule, Rebuilt, Status, Work,
+    Boolean, Check, Depth, FirstFeature, FirstWork, Formula, IntentKind, ModelError, ModelParts,
+    Operand, Origin, ParametricModel, PlannedDirection, PlannedDrillHead, PlannedLoop,
+    PlannedMateRule, PlannedPart, PlannedRule, Rebuilt, Status, Work,
 };
 use feruscad_files::{FixedReason, Step};
 use feruscad_lang::{
@@ -861,7 +862,33 @@ pub(super) fn cover() -> Source {
     };
     check_edit(&source, &plan, "head_size", mm(3.5).into());
     check_edit(&source, &plan, "stroke", mm(10.).into());
+    assert_way_in(&plan, -15.);
+    for degrees in [10., 25.] {
+        let edited = check_edit(&source, &plan, "lean", Angle::degrees(degrees).into());
+        assert_way_in(&edited, -degrees);
+    }
     source
+}
+
+/// The cover goes straight down, turned by so many degrees around x
+fn assert_way_in(plan: &Rebuilt, degrees: f64) {
+    let model = plan.model();
+    let steps = model.requirements().find_map(|(own, _)| match &own.check {
+        Check::AssemblyOrder { steps, .. } => Some(steps),
+        _ => None,
+    });
+    let PlannedDirection::Vector(way) = &steps.expect("an order")[0].approach else {
+        panic!("a fixed way in");
+    };
+    let way = way
+        .clone()
+        .map(|f| model.parameters().value_of(&f).unwrap().value);
+    let (sin, cos) = feruscad_trig::sin_cos(degrees.to_radians());
+    let wanted = [0., -sin, -cos];
+    assert!(
+        way.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-12),
+        "{way:?}"
+    );
 }
 
 #[test]
