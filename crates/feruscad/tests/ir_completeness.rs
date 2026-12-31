@@ -404,7 +404,7 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         "enum Asked",
         "
         Part(PartRule), Motion(Box<MotionRule>), Play(PartPlay), Order(AssemblyOrder),
-        Latch(LatchRule), Still(Box<StillRule>), Fastener(Box<FastenerInstall>),
+        Independent(IndependentParts), Latch(LatchRule), Still(Box<StillRule>), Fastener(Box<FastenerInstall>),
         Spring(Box<SpringInstall>), Stack(Box<ToleranceStack>)",
         CHECK,
     );

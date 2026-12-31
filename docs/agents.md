@@ -75,7 +75,7 @@ Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`
 3. Add `check_fastener` for each screw. It checks the seat, the thread, the material around it, and [whether a tool reaches the head](hardware.md#tool-access-and-room-for-a-screwdriver)
 4. Tell the user what these do not cover: steps are straight moves of rigid parts, so check the flex of a snap, a part that has to tilt, and room for hands and eyes separately
 
-Without an order, `check` prints a `note` that starts with `this design has 2 printed parts with no assembly_order`. It changes no count and no exit code, so read the notes too (`report.notes` with `--json`). [How parts go together](motion.md#how-parts-go-together) has a complete program with a bracket, a removable insert and a housing.
+Without an order, `check` prints a `note` that starts with `this design has 2 printed parts with no assembly_order`. It changes no count and no exit code, so read the notes too (`report.notes` with `--json`). [How parts go together](motion.md#how-parts-go-together) has a complete program with a bracket, a removable insert and a housing. If the parts never go together, such as the samples of a test print, put `independent_parts("samples of one test print")?` into `requirements`, and the report gives your reason instead. Never use it to silence the note for parts that somebody assembles.
 
 ## Look while you work
 

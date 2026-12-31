@@ -336,3 +336,51 @@ fn a_wedge_goes_in_at_an_angle_only_where_there_is_room() {
     assert!(matches!(lean(15.0).verdict, Verdict::Fails(_)));
     assert_eq!(lean(-15.0).verdict, Verdict::Holds(Basis::Bounded));
 }
+
+#[test]
+fn independent_parts_take_the_place_of_an_order_with_their_reason() {
+    let parts = enclosure();
+    let [base, inner, lid] = &parts;
+    let made = |rules| Design::new(&Printer::unmeasured(), parts.to_vec(), vec![], rules);
+    let notes = |rules| {
+        let report = match made(rules).unwrap().verify(&Exceptions::none()) {
+            Ok(good) => good.report().clone(),
+            Err(refused) => refused.report,
+        };
+        let is_told = |own: &feruscad::Note| own.text.contains("with no `assembly_order`");
+        (report.notes.iter().any(is_told), report)
+    };
+    assert!(notes(vec![]).0);
+    let apart = Requirement::independent_parts(" samples of one print ").unwrap();
+    assert_eq!(apart.part(), None);
+    let (is_told, report) = notes(vec![apart.clone()]);
+    assert!(!is_told, "{report}");
+    assert!(
+        !report
+            .answers
+            .iter()
+            .any(|a| a.subject == Subject::AssemblyOrder)
+    );
+    let whys = report
+        .notes
+        .iter()
+        .filter(|own| own.text.contains("never do"));
+    let whys = whys.map(|own| (own.part.is_none(), own.text.as_str()));
+    assert_eq!(
+        whys.collect::<Vec<_>>(),
+        [(
+            true,
+            "nobody looks at how the parts go together, as the model says that they never do: samples of one print"
+        )]
+    );
+
+    for empty in ["", " \n"] {
+        let fault = Requirement::independent_parts(empty).unwrap_err();
+        assert_eq!(fault.code, FaultCode::BadOptions);
+    }
+    let steps = vec![step(inner, DOWN, 40.0), step(lid, DOWN, 40.0)];
+    let order = AssemblyOrder::new(&[base], steps).unwrap();
+    let both = made(vec![order.into(), apart.clone()]).unwrap_err();
+    assert_eq!(both.code, FaultCode::BadOptions);
+    assert!(made(vec![apart.clone(), apart]).is_err());
+}

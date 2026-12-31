@@ -470,4 +470,13 @@ fn orders(all: &mut Registry) {
             Ok(About::new(order, Sort::AssemblyOrder, parts))
         },
     );
+    all.function(
+        "independent_parts",
+        "says that the parts of the design never go together, such as the pieces of a test print or spares on one plate, and puts the reason into the report. It takes the place of an `assembly_order`",
+        ["reason"],
+        |reason: String| {
+            let own = Requirement::independent_parts(&reason)?;
+            Ok(About::new(own, Sort::IndependentParts, []))
+        },
+    );
 }

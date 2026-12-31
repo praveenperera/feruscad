@@ -16,7 +16,7 @@ use crate::place::Move;
 use crate::plates::{Order, Plates};
 use crate::point::Point3;
 use crate::report::{Answer, Basis, Limits, Note, Report, Subject, Verdict};
-use crate::require::{PartRule, Rule};
+use crate::require::{PartRule, Requirement, Rule};
 
 /// The answers that a caller goes on without, by their names as [`Answer::id`] gives them. The
 /// report shows them
@@ -295,11 +295,18 @@ impl Design {
     }
 
     /// Says that nothing looked at how several parts get into their places, if no
-    /// [`AssemblyOrder`](crate::AssemblyOrder) asks for it
+    /// [`AssemblyOrder`](crate::AssemblyOrder) asks for it. Where the design says that they never go together, it gives that reason instead
     ///
     /// Nothing was checked, so there is no answer with a verdict, and it changes no count. An order
     /// that leaves parts out names them in its own answer
     fn insertion_note(&self) -> Option<Note> {
+        let mut apart = self
+            .requirements
+            .iter()
+            .filter_map(Requirement::independent);
+        if let Some(own) = apart.next() {
+            return Some(own.note());
+        }
         let is_asked = self.requirements.iter().any(|r| r.order().is_some());
         if self.parts.len() < 2 || is_asked {
             return None;
@@ -318,6 +325,7 @@ impl Design {
         let text = format!(
             "this design has {parts} with no `assembly_order`: FerusCAD checked the parts in their final places, not whether they can be put there. \
              If they go together, add `assembly_order(base: [..], steps: [insert_step(..)?])?` to `requirements` (see `feruscad guide motion.md#the-order-of-assembly`). \
+             If they never do, say why with `independent_parts(\"why\")?` there. \
              It covers straight moves of rigid parts. Use `check_fastener` for screw seats and tool access, and check snaps that flex, parts that tilt, and room for hands and eyes separately"
         );
         Some(Note { part: None, text })

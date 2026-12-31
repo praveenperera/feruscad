@@ -7,7 +7,7 @@ proofs in the model and playback in `viewer.html`. The same checks are available
 
 Every fit can hold in the finished object although nobody can assemble it: a wall blocks the way in, or a screw sits where no screwdriver reaches.
 `check` looks at the parts in their final places, so ask for the way there separately. It prints a note when a design has several parts and no
-`assembly_order`.
+`assembly_order`. If the parts never go together, say why with `independent_parts("spares on one plate")?` in `requirements`, and the report gives this reason instead.
 
 | Question | What answers it |
 |---|---|

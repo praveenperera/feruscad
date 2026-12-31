@@ -189,6 +189,40 @@ fn the_programs_of_the_pages_need_their_way_in() {
 }
 
 #[test]
+fn independent_parts_give_their_reason_in_place_of_the_note() {
+    let apart = |reason: &str| {
+        let own = format!(", requirements: [independent_parts({reason})?]");
+        model("_block, _lid", &own)
+    };
+    let folder = Folder::new(
+        "discover-apart",
+        &[
+            ("apart.fcad", &apart("\"spares on one plate\"")),
+            ("empty.fcad", &apart("\" \"")),
+            (
+                "tested.fcad",
+                &(apart("\"spares on one plate\"") + "\ntest \"spares\" {\n    holds\n}\n"),
+            ),
+        ],
+    );
+    let (exit, result) = checked(&folder, "apart.fcad");
+    assert_eq!(exit, 0, "{result}");
+    assert_eq!(told(&result), [""; 0], "{result}");
+    let reason = "nobody looks at how the parts go together, as the model says that they never do: spares on one plate";
+    let notes = result["report"]["notes"].as_array().expect("the notes");
+    let found = notes.iter().filter(|own| own["text"] == reason).count();
+    assert_eq!(found, 1, "{result}");
+    let (_, text) = folder.told(&["check", "apart.fcad"]);
+    assert_has(&text, &[reason]);
+    // nothing was left out of the checks, so a test that wants all of them to hold still passes
+    let (exit, text) = folder.told(&["test", "tested.fcad"]);
+    assert_eq!(exit, 0, "{text}");
+    let (exit, text) = folder.told(&["check", "empty.fcad"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["it needs a reason"]);
+}
+
+#[test]
 fn a_step_goes_in_at_an_angle() {
     let order = |way: &str| {
         format!(

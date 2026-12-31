@@ -50,6 +50,7 @@ pub enum Sort {
     SkipsRest,
     Play,
     AssemblyOrder,
+    IndependentParts,
     /// A screw or a spring. Two of them in the same parts differ by what they are, where, and which way
     /// they point, as three numbers each
     Placed {
@@ -158,6 +159,9 @@ impl Ask {
                     (None, Some(part)) => format!("the requirement on `{part}`"),
                     (None, None) if sort == Sort::PlayClearance => "the clearance with play".into(),
                     (None, None) if sort == Sort::AssemblyOrder => "the assembly order".into(),
+                    (None, None) if sort == Sort::IndependentParts => {
+                        "the statement that its parts are independent".into()
+                    }
                     (None, None) if matches!(sort, Sort::Placed { .. }) => {
                         "the requirement on several parts".into()
                     }

@@ -119,6 +119,17 @@ impl Design {
                     .gap_apart(part.name(), &part.bodies(), printer)?;
             }
         }
+        let apart = requirements.iter().filter_map(Requirement::independent);
+        let orders = requirements.iter().filter_map(Requirement::order);
+        let refused = match (apart.count(), orders.count()) {
+            (0, _) | (1, 0) => None,
+            (1, _) => Some("it has an assembly order, and says that its parts never go together"),
+            _ => Some("it says twice that its parts never go together"),
+        };
+        if let Some(reason) = refused {
+            let fault = Fault::new(FaultCode::BadOptions, "design", reason);
+            return Err(fault.hint("keep one `assembly_order` or one `independent_parts`"));
+        }
         let mut questions = HashSet::new();
         for (fit, sides) in fits.iter().zip(&resolved) {
             ask_once(&mut questions, fit.question(sides))?;

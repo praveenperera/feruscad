@@ -782,6 +782,9 @@ A design also has to declare how its parts meet, and `check` measures that in th
 Turning and sliding parts and assembly sequences are covered in [motion.md](motion.md), with
 `motion(0deg, 90deg)?`, `part.slides_free(Z)?` and `assembly_order(base: [box], steps)?`.
 
+Parts that never go together, such as the samples of a test print or spares on one plate, need no order. Say so with `independent_parts("samples of one test print")?` in
+`requirements`. The report then gives this reason in place of the note about a missing `assembly_order`. The reason cannot be empty, and a design cannot have both.
+
 ## Plates
 
 A part is placed where there is room, or with `plate: 2` where there is room on that plate. `print: turn(180deg, around: X)` rotates it onto another side.
