@@ -45,12 +45,20 @@ countersunk head, whose `length` includes the head. `place` moves the solids the
 | `tool-access:..` | A hex key or a socket can reach the head in a straight line from 40 mm above it, or from `access`. The answer names each part in its way and where the obstruction starts |
 
 - `under` is the part below the head and `last` the one with the thread. Both can be the same. Parts between them go into `through: [..]`
-- All parts of the design count as obstacles for the tool. `without: [cover]` excludes one that is installed later, and also the screw itself if
-  the design has it as a part
 - The check does not support washers. Measure from the face below the washer, and use a screw whose thread is long enough with it
-- `tool: .Round(25mm)` is for the handle of a driver
 - The check measures the parts along straight lines from the axis of the screw, in 48 directions and at 12 heights of each zone. It can
   miss a slit that lies between them. It does not check the holding force of the screw, or whether the screw can reach its hole
+
+### Tool access and room for a screwdriver
+
+`check_fastener` also proves that a tool reaches the head of the screw, in the answer `tool-access:..`:
+
+- All parts of the design count as obstacles for the tool, with the reference parts around it. `without: [cover]` excludes one that is installed later,
+  and also the screw itself if the design has it as a part
+- The default tool is a hex key, or a socket for a hex bolt. `tool: .Round(25mm)` is the handle of a screwdriver with a diameter of 25 mm
+- `access: 100mm` asks for a straight way of that length above the head, for a longer tool
+- It knows nothing about hands, or about a tool that comes at an angle. Whether the parts themselves can be put in place is another
+  question, which [`assembly_order`](motion.md#how-parts-go-together) answers
 
 ## Brass inserts and nuts
 

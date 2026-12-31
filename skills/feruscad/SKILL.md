@@ -42,6 +42,7 @@ feruscad guide agents.md#read-every-answer-to-its-end agents.md#export-editable-
 
 ```sh
 feruscad guide round edges     # a task in a few words, with a program to copy
+feruscad guide how parts go together   # assembly order, surroundings, tool access
 feruscad guide recipes.md      # index of 35 short programs: lids, hinges, screws, signs, gears
 feruscad calls thread          # matching calls with signatures and arguments
 feruscad calls Part            # constructors and methods for a type
@@ -62,7 +63,15 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
    ```
 
    `problems` gives each error with line number and `hint`. In `report`, `answers` entries include `verdict` and `is_warning`, and `counts` totals them. Exit code 0 can still include warnings—read every warning.
-3. **Inspect visually**, even while `check` refuses the model, and open the PNG path in `picture`:
+3. **Check how parts go together** whenever a design has two or more printed parts, or one that mounts on or inside something that exists. `ok` covers the final places only, and `check` prints a `note` (`report.notes`) while no order is there. Model the surroundings as `reference` parts, and add an order to `requirements`:
+
+   ```text
+   let order = assembly_order(base: [housing], steps: [insert_step(bracket, Y, 80mm)?, insert_step(insert, Y, 80mm)?])?
+   design(parts: [bracket, insert, housing], fits, requirements: [order])
+   ```
+
+   Each step proves a straight move of one rigid part past everything in place before it. Add `check_fastener` for each screw: its seat, its thread, and room for the tool. Neither covers snaps that flex, parts that tilt, or room for hands and eyes, so check those yourself and tell the user. `feruscad guide motion.md#how-parts-go-together` has a complete program.
+4. **Inspect visually**, even while `check` refuses the model, and open the PNG path in `picture`:
 
    ```sh
    feruscad look clip.fcad --json                            # six-view sheet
@@ -71,7 +80,7 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
    ```
 
    A picture proves nothing; take measurements and verdicts from `check`.
-4. **Export slicer files or editable CAD:**
+5. **Export slicer files or editable CAD:**
 
    To test strict editable export across all four CAD formats anywhere (even outside a repository checkout), save this self-contained `plate.fcad` and export it:
 
@@ -104,7 +113,7 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
 
    - `--cad-part NAME` selects one part for all requested CAD files, including `--fcstd` (required for multi-part `--ipt`, `--sldprt`, and `--f3d`; optional for `--fcstd`).
    - `--cad-history allow-fixed` (default) preserves editable sketches/features where supported, falling back to numeric features/fixed surfaces in `--fcstd` and to a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` only when every curved face is supported. Unsupported curved faces stop `--ipt`, `--sldprt`, and `--f3d` export with exit code 2 without writing slicer or CAD files—omit those flags and use `--step` or `--fcstd`. `--cad-history strict` refuses any fallback. All checks run offline (`native_verified: false`).
-5. **Verify before printing (two OrcaSlicer modes + standalone optimize):**
+6. **Verify before printing (two OrcaSlicer modes + standalone optimize):**
    - **Pre-print gate (`ready`, Docker):** `feruscad ready clip.fcad` runs checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings before writing `out/clip`. Only `READY` means every step passed. Without Docker, run `feruscad ready clip.fcad --no-slicer` and tell the user the part was not sliced.
    - **Local slicing (`slice`) and optimization (`optimize`):** `feruscad slice` runs a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help`). `feruscad optimize` works **standalone** without OrcaSlicer or profiles for geometry, rough mass, cost, height, and orientation search, and optionally takes local `orca-slicer` profiles for sliced mass, cost, and print-time scoring. `feruscad check-toolpath plate.gcode --expect checks.json --support` verifies sliced G-code.
    - Open `out/clip/pictures/overview.png` and share `out/clip/viewer.html` (links like `viewer.html#view=front&cut=z:12&hide=lid` open a specific view and cut).
@@ -125,6 +134,7 @@ Sizes go after the file with units (`feruscad check clip.fcad width=80mm`). Exit
 
 - Fix the model, never the check. Use `--except` only when the user agrees.
 - Answer every warning: reorient for printing, add `supports:` or `brim:`, or explain why it is acceptable.
+- Before you hand over several parts, or a part that mounts among existing ones: `assembly_order` holds with the surroundings as `reference` parts in its base, `check_fastener` holds for each screw, and the user knows what these do not cover.
 - Compute expected sizes, volume, and hole counts from the request independently and compare with `check`.
 - Report which sizes you chose, which face sits on the bed, and what no check can catch (`feruscad guide limits.md`).
 - Fits are defaults until the user measures their printer with `feruscad calibrate`. Never write unmeasured fits into `printer.json`. A bare number counts as an estimate; write real measurements as `{ "value": 0.15, "source": "measured" }`.
