@@ -269,6 +269,18 @@ fn unmet(rule: kernel::SketchRule) -> String {
         }
         Rule::OnLine { .. } => "a point cannot lie on the line through two others".into(),
         Rule::EqualLength { .. } => "two lengths cannot be equal".into(),
+        Rule::DistanceX { offset, .. } => {
+            format!("horizontal offset cannot be {}", Length::mm(offset))
+        }
+        Rule::DistanceY { offset, .. } => {
+            format!("vertical offset cannot be {}", Length::mm(offset))
+        }
+        Rule::Parallel { .. } => "two lines cannot be parallel".into(),
+        Rule::Perpendicular { .. } => "two lines cannot be perpendicular".into(),
+        Rule::Midpoint { .. } => "a point cannot lie halfway between two others".into(),
+        Rule::Symmetric { .. } => "two points cannot be reflections across the axis".into(),
+        Rule::PointOnCircle { .. } => "a point cannot lie on the circle".into(),
+        Rule::TangentLineCircle { .. } => "a line cannot touch the circle tangentially".into(),
         Rule::Angle { degrees, .. } => {
             format!(
                 "two ways cannot have {} between them",
