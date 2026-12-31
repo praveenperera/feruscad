@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use eyre::{OptionExt, Result, WrapErr, ensure, eyre};
-use feruscad_files::parametric::{Key, Rebuilt};
+use feruscad_files::parametric::{HistoryMode, Key, Rebuilt};
 use feruscad_kernel::Placement;
 
-use super::super::joint::{Along, Joint, Role};
+use super::super::joint::{Along, Joint, NoCommonAxis, Role};
 use super::super::model::assembly::{Place, place};
 use super::super::recipe::{Recipe, Stated};
 use super::super::verify::likeness;
@@ -142,8 +142,17 @@ pub(super) fn standing(
     let stand_fixed: Vec<bool> = alone.iter().map(is_fixed).collect();
     let links = mates::links(rebuilt, shared, follows).map_err(encoding)?;
     let holds = mates::holds(rebuilt, shared, &links, &stand_fixed).map_err(encoding)?;
-    let dropped = dropped(rebuilt, &holds, refusals);
+    let dropped = dropped(rebuilt, &holds, refusals)?;
     all_of(rebuilt, uses, shared, (alone, holds, dropped))
+}
+
+/// Keep the frame error typed until the caller's history policy is known.
+fn frame_error(error: &eyre::Report, mode: HistoryMode) -> Result<String, Error> {
+    let because = format!("{error:#}");
+    if mode == HistoryMode::Strict && error.downcast_ref::<NoCommonAxis>().is_some() {
+        return Err(Error::Unsupported(because));
+    }
+    Ok(because)
 }
 
 /// Finds the place of an occurrence from the formulas of its part
@@ -186,7 +195,7 @@ fn by_itself(
             }
         }
         Err(error) => {
-            let because = format!("{error:#}");
+            let because = frame_error(&error, refusals.mode)?;
             let lost = evidence(
                 own.name.as_str(),
                 "placement",
@@ -215,7 +224,11 @@ fn is_same_there(rebuilt: &Rebuilt, core: &Rebuilt, (name, at): (&Key, Placement
 }
 
 /// Reports all mates that no joint keeps, each with the occurrences that lose it
-fn dropped(rebuilt: &Rebuilt, holds: &Holds, refusals: &mut Refusals) -> Vec<DroppedMate> {
+fn dropped(
+    rebuilt: &Rebuilt,
+    holds: &Holds,
+    refusals: &mut Refusals,
+) -> Result<Vec<DroppedMate>, Error> {
     let placed = rebuilt.placed();
     let mut all = Vec::new();
     for own in rebuilt.model().mates() {
@@ -225,11 +238,14 @@ fn dropped(rebuilt: &Rebuilt, holds: &Holds, refusals: &mut Refusals) -> Vec<Dro
             .zip(placed)
             .filter_map(|(hold, at)| match hold {
                 Some(mates::Hold::Lost { mates, because }) if mates.contains(&own.name) => {
-                    Some((at, because.clone()))
+                    Some((at, because))
                 }
                 _ => None,
             });
-        let found = lost.next().map(|(at, because)| (vec![at], because));
+        let found = match lost.next() {
+            Some((at, why)) => Some((vec![at], frame_error(why, refusals.mode)?)),
+            None => None,
+        };
         let mut idle = holds.idle.iter();
         let found = found.or_else(|| {
             let (_, ends) = idle.find(|idle| idle.0 == own.name)?;
@@ -262,7 +278,7 @@ fn dropped(rebuilt: &Rebuilt, holds: &Holds, refusals: &mut Refusals) -> Vec<Dro
             because,
         });
     }
-    all
+    Ok(all)
 }
 
 fn all_of(
@@ -303,7 +319,10 @@ fn all_of(
                 (Hold::Mated(mated), status, holds.worlds[row])
             }
             (Some(mates::Hold::Lost { mates, because }), _) => {
-                let reason = FixedReason::MatesNotWritten { mates, because };
+                let reason = FixedReason::MatesNotWritten {
+                    mates,
+                    because: format!("{because:#}"),
+                };
                 let status = OccurrenceRelationship::FixedPlacement { reason };
                 (Hold::Grounded, status, own.place)
             }

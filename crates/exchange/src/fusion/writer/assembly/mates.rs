@@ -87,7 +87,7 @@ impl Mated {
 }
 
 /// What holds an occurrence that mates name
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) enum Hold {
     /// The model lets it stand still, and other occurrences hang on it
     Still,
@@ -98,7 +98,7 @@ pub(super) enum Hold {
         /// The mates that nothing keeps
         mates: Vec<Key>,
         /// What stands in the way
-        because: String,
+        because: eyre::Report,
     },
 }
 
@@ -225,7 +225,7 @@ pub(super) fn holds(
         rebuilt,
         links,
         holds: Holds {
-            all: vec![None; count],
+            all: (0..count).map(|_| None).collect(),
             worlds: rebuilt.placed().iter().map(|own| own.place).collect(),
             idle: Vec::new(),
         },
@@ -316,7 +316,7 @@ impl Tree<'_> {
                 self.carriers[own] = Some(Carrier::Ground);
                 self.holds.all[own] = Some(Hold::Lost {
                     mates,
-                    because: format!("{why:#}"),
+                    because: why,
                 });
             }
         }
@@ -366,7 +366,8 @@ impl Tree<'_> {
             let mated = Mated {
                 parent,
                 is_parent_first,
-                joint: jointed(model, shared, name, &found)?,
+                joint: jointed(model, shared, name, &found)
+                    .wrap_err_with(|| format!("the mates of {name}"))?,
                 mates: links.iter().map(|link| link.mate.clone()).collect(),
             };
             let off = distance(mated.on(world)?, own_place);
