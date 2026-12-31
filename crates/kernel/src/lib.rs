@@ -75,6 +75,7 @@ mod proofs;
 #[cfg(test)]
 mod proven;
 mod region;
+pub mod relation;
 mod repair;
 mod resize;
 mod roof;
@@ -201,7 +202,8 @@ pub use mates::{MateError, MateFailure, MateGeometry, MatePair, MateRule, MateSo
 pub use mesh::Mesh;
 pub use motion::{
     Approach, MayTouch, Motion, MotionError, MotionPart, MotionReport, PartMove, PartPath,
-    PartRest, PartTrack, Play, PlayStop, placement_at, play_of, screw_moves,
+    PartRest, PartTrack, Play, PlayStop, Seat, Seated, Stroke, ToolBlocked, ToolHandle, ToolPath,
+    ToolPhase, placement_at, play_of, screw_moves, way_out,
 };
 pub use nearest::Nearby;
 pub use nearest::closest_on_triangle;

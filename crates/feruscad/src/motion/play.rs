@@ -397,7 +397,7 @@ impl PartPlay {
                 let name = other.name();
                 if self.going.contains(name)
                     || self.taken.contains(name)
-                    || is_pressed(held, [part.name(), name])
+                    || is_pressed(held, [part.name(), name].map(Name::as_str))
                 {
                     continue;
                 }
@@ -480,7 +480,9 @@ impl PartPlay {
         }
         // a press fit holds however little the two overlap
         let pressed = self.going.iter().find_map(|who| {
-            let by = others.iter().find(|o| is_pressed(fits, [who, o.name()]))?;
+            let by = others
+                .iter()
+                .find(|o| is_pressed(fits, [who, o.name()].map(Name::as_str)))?;
             Some((who, by.name()))
         });
         if let Some((who, by)) = pressed {
@@ -528,9 +530,11 @@ impl PartPlay {
 }
 
 /// Whether a press fit of the design holds two parts together
-pub(super) fn is_pressed(fits: &[PartFit], [a, b]: [&Name; 2]) -> bool {
-    fits.iter()
-        .any(|fit| fit.is_press() && (fit.parts() == [a, b] || fit.parts() == [b, a]))
+pub(super) fn is_pressed(fits: &[PartFit], [a, b]: [&str; 2]) -> bool {
+    fits.iter().any(|fit| {
+        let parts = fit.parts().map(Name::as_str);
+        fit.is_press() && (parts == [a, b] || parts == [b, a])
+    })
 }
 
 fn judged<D: Drive>(reach: Reach<D>, went: &Went<'_>, are_several: bool) -> Answer {

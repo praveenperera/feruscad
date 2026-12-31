@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
-use feruscad_kernel::{self as kernel, Motion as Sweep, MotionError, PartMove};
+use feruscad_kernel::{self as kernel, MotionError, Seat, Seated, ToolHandle, ToolPath};
 use feruscad_units::{Angle, Length};
 
-use super::{InsertStep, Placed, bad, outside};
+use super::{InsertStep, bad};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::hardware::FastenerInstall;
 use crate::item::PartItem;
 use crate::motion::rule::is_equal;
 use crate::part::Part;
-use crate::place::{Axis, Direction, Move};
+use crate::place::{Axis, Direction};
 use crate::report::{Answer, Basis, Subject, Verdict};
 use crate::require::PartFit;
 use crate::solid::Solid;
@@ -130,7 +130,7 @@ fn axis(install: &FastenerInstall) -> Result<Axis> {
 }
 
 impl Tool {
-    pub(super) fn check_screw(&self, screw: &Placed<'_>, there: &[Placed<'_>]) -> Result<()> {
+    pub(super) fn check_screw(&self, screw: &Seated<'_>, there: &[Seated<'_>]) -> Result<()> {
         if !is_equal(self.install.solid()?.kernel(), &screw.solid) {
             return Err(bad(
                 FaultCode::WrongSolid,
@@ -141,12 +141,12 @@ impl Tool {
         self.check_stack(there)
     }
 
-    pub(super) fn check_stack(&self, there: &[Placed<'_>]) -> Result<()> {
+    pub(super) fn check_stack(&self, there: &[Seated<'_>]) -> Result<()> {
         if let Some(name) = self
             .install
             .stack()
             .iter()
-            .find(|name| !there.iter().any(|p| p.name == *name))
+            .find(|name| !there.iter().any(|p| p.name == name.as_str()))
         {
             return Err(bad(
                 FaultCode::UnknownPart,
@@ -158,12 +158,8 @@ impl Tool {
     }
 
     /// Keep the head and any plain shank outside the thread allowance, even for an inclined screw
-    pub(super) fn split_thread(
-        &self,
-        screw: &Placed<'_>,
-        other: &Placed<'_>,
-    ) -> Result<[kernel::Solid; 2]> {
-        if self.install.thread_owner()? != other.name {
+    pub(super) fn threaded_seat(&self, screw: &Seated<'_>, other: &Seated<'_>) -> Result<Seat> {
+        if self.install.thread_owner()?.as_str() != other.name {
             return Err(bad(
                 FaultCode::BadOptions,
                 other.name,
@@ -177,7 +173,10 @@ impl Tool {
             .and_then(|plane| screw.solid.halved(plane))
             .map_err(|e| Fault::of_shape("separate the screw thread", e))?;
         match (halves.front, halves.back) {
-            (Some(head), Some(thread)) => Ok([head, thread]),
+            (Some(head), Some(thread)) => Ok(Seat::Threaded {
+                head: Arc::new(head),
+                thread: Arc::new(thread),
+            }),
             _ => Err(bad(
                 FaultCode::Unclear,
                 screw.name,
@@ -193,124 +192,43 @@ impl Tool {
         }
     }
 
+    fn path(&self) -> Result<ToolPath> {
+        let Self { install, handle } = self;
+        let place = install.place()?.0;
+        Ok(ToolPath {
+            room: install.tool_room()?.0,
+            axis: axis(install)?.into(),
+            handle: handle.as_ref().map(|handle| ToolHandle {
+                shape: Arc::clone(&handle.shape.0),
+                place,
+                turn: handle.turn.in_degrees(),
+            }),
+        })
+    }
+
     pub(super) fn obstruction(
         &self,
-        screw: &Placed<'_>,
-        there: &[Placed<'_>],
+        screw: &Seated<'_>,
+        there: &[Seated<'_>],
         phase: &str,
     ) -> Option<Answer> {
-        let mut answer = match self.check(screw, there) {
-            Ok(()) => return None,
-            Err(answer) => *answer,
+        let (place, verdict, why) = match self.path().map(|path| path.check(screw, there)) {
+            Ok(Ok(())) => return None,
+            Ok(Err(blocked)) => match &blocked.error {
+                MotionError::Collision(hit) => (
+                    Some(hit.place.into()),
+                    Verdict::Fails(Basis::Bounded),
+                    blocked.to_string(),
+                ),
+                _ => (None, Verdict::NotClear, blocked.to_string()),
+            },
+            Err(fault) => (None, Verdict::NotClear, fault.to_string()),
         };
-        answer.text = format!("{phase}, {}: {}", screw.name, answer.text);
-        Some(answer)
-    }
-
-    fn check(
-        &self,
-        screw: &Placed<'_>,
-        there: &[Placed<'_>],
-    ) -> std::result::Result<(), Box<Answer>> {
-        let unclear = |reason: String| {
-            Box::new(Answer::new(
-                Subject::AssemblyOrder,
-                Verdict::NotClear,
-                reason,
-            ))
-        };
-        let missed = |e: Fault| unclear(e.to_string());
-        let install = &self.install;
-        let axis = axis(install).map_err(missed)?;
-        let sweep =
-            |phase: &str, shape: &Solid, obstacles: &[Placed<'_>], step: PartMove, end: f64| {
-                sweep_tool(shape, obstacles, step, end).map_err(|e| match e {
-                    MotionError::Collision(hit) => Box::new(Answer {
-                        place: Some(hit.place.into()),
-                        ..Answer::new(
-                            Subject::AssemblyOrder,
-                            Verdict::Fails(Basis::Bounded),
-                            format!("{} blocks the {phase}", hit.second),
-                        )
-                    }),
-                    other => unclear(format!("cannot establish {phase}: {other}")),
-                })
-            };
-        let slide = |phase, shape: &Solid, obstacles: &[Placed<'_>]| {
-            let distance = outside(shape.kernel(), obstacles, axis.direction).max(0.0) + 1.0;
-            let step = PartMove::Slide {
-                along: axis.direction.0,
-                ratio: 1.0,
-            };
-            sweep(phase, shape, obstacles, step, distance)
-        };
-        // the socket envelope includes the head by construction
-        slide(
-            "tool approach",
-            &install.tool_room().map_err(missed)?,
-            there,
-        )?;
-        if let Some(handle) = &self.handle {
-            let mut obstacles = there.to_vec();
-            obstacles.push(screw.clone());
-            let start = handle
-                .shape
-                .moved(install.place().map_err(missed)?)
-                .map_err(missed)?;
-            slide("handle approach", &start, &obstacles)?;
-            let turn = PartMove::Turn {
-                around: axis.into(),
-                ratio: 1.0,
-            };
-            sweep(
-                "handle swing",
-                &start,
-                &obstacles,
-                turn,
-                handle.turn.in_degrees(),
-            )?;
-            let end = start.moved(Move::turn(handle.turn, axis)).map_err(missed)?;
-            slide("handle withdrawal", &end, &obstacles)?;
-        }
-        Ok(())
-    }
-}
-
-/// Installed parts may touch each other. Compare only tool pairs and keep the first definite hit
-fn sweep_tool(
-    shape: &Solid,
-    obstacles: &[Placed<'_>],
-    step: PartMove,
-    end: f64,
-) -> std::result::Result<(), MotionError> {
-    let mut first: Option<kernel::Approach> = None;
-    let mut unresolved = None;
-    for part in obstacles {
-        let result = Sweep::new(0.0, end)
-            .and_then(|s| s.with_part("tool envelope", Arc::clone(&shape.0), &[step]))
-            .and_then(|s| s.with_part(part.name.as_str(), Arc::clone(&part.solid), &[]))
-            .and_then(|s| s.check_gap(0.0));
-        match result {
-            Ok(()) => {}
-            Err(MotionError::Collision(hit)) => {
-                // signed turns can run backwards. Several obstacles may already be inside
-                // the seated driver's long envelope, so break ties by distance along its axis
-                let earlier = |previous: &kernel::Approach| {
-                    hit.value.abs() < previous.value.abs()
-                        || (hit.value == previous.value
-                            && matches!(step, PartMove::Slide { along, .. }
-                            if (hit.place - previous.place).dot(along.vector()) < 0.0))
-                };
-                if first.as_ref().is_none_or(earlier) {
-                    first = Some(hit);
-                }
-            }
-            Err(e) => unresolved = Some(e),
-        }
-    }
-    match first {
-        Some(hit) => Err(MotionError::Collision(hit)),
-        None => unresolved.map_or(Ok(()), Err),
+        let text = format!("{phase}, {}: {why}", screw.name);
+        Some(Answer {
+            place,
+            ..Answer::new(Subject::AssemblyOrder, verdict, text)
+        })
     }
 }
 

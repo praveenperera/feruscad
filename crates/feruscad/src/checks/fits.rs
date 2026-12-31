@@ -5,13 +5,14 @@ mod pressed;
 mod rest;
 mod sides;
 
+use feruscad_kernel::relation::Relation;
 use feruscad_kernel::{Affine, ORIGIN, ShapeError, Solid, V3, in_parallel};
 use feruscad_units::{Length, Volume};
 
 use self::bodies::Both;
 use self::pressed::{Sunk, too_deep};
 use super::file::Filed;
-use super::relation::Relation;
+use super::relation::fault;
 use super::{Outcome, box_gap, inside, mm, unclear};
 use crate::fault::Result;
 use crate::fit::AskedFit;
@@ -173,9 +174,9 @@ impl Wanted {
             Relation::Touch => self.judge_gap(parts, a, other, 0.0),
             Relation::Share(s) => {
                 // shared material is no gap at all, wherever its surfaces are
-                let text = format!(". They overlap there, {}", inside(s.bounds()));
+                let text = format!(". They overlap there, {}", inside(s.solid().bounds()));
                 Ok(Answer {
-                    place: Some(s.bounds().center().into()),
+                    place: Some(s.solid().bounds().center().into()),
                     ..self.answer(Outcome::Failed, parts, 0.0, &text)
                 })
             }
@@ -396,7 +397,7 @@ pub(super) fn judge_overlap(
     parts: [&Name; 2],
 ) -> std::result::Result<(Option<Answer>, Option<Sunk>), ShapeError> {
     let Some(wanted) = press else {
-        let fault = found.fault(Subject::Overlap, parts, "in the finished object");
+        let fault = fault(found, Subject::Overlap, parts, "in the finished object");
         return Ok((fault, None));
     };
     let sunk = wanted.sunk(found)?;

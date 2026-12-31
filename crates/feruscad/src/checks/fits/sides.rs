@@ -1,5 +1,6 @@
 //! The gap of a clearance on each side that the design asks for
 
+use feruscad_kernel::relation::Relation;
 use feruscad_kernel::{
     Affine, Direction, MotionError, ORIGIN, PartMove, Plane, ShapeError, Solid, in_parallel,
     play_of,
@@ -9,7 +10,6 @@ use super::super::{Outcome, about, mm, unclear};
 use super::bodies::Both;
 use super::{Wanted, cannot_compare, no_overlap, slid};
 use crate::checks::file::Filed;
-use crate::checks::relation::Relation;
 use crate::printer::Printer;
 use crate::report::{Answer, Basis, Detail, Limits, Subject, Verdict};
 use crate::require::{FitRule, PartFit, Sides};

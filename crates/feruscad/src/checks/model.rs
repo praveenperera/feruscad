@@ -1,9 +1,9 @@
 //! Measurements of a modeled design in its assembled coordinates
 
+use feruscad_kernel::relation::Relation;
 use feruscad_kernel::{V3, check_budget};
 use feruscad_units::{Length, Volume};
 
-use super::relation::Relation;
 use crate::fault::InStep;
 use crate::inexact::{Reach, volume_error};
 use crate::{Design, Fault, FaultCode, Part, Point3, Result};

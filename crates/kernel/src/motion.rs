@@ -5,6 +5,7 @@
 
 mod drop;
 mod error;
+mod insertion;
 mod leg;
 mod moves;
 mod pair;
@@ -29,6 +30,7 @@ use search::{EFFORT, Facets, Near, TOUCH};
 use skin::Skin;
 
 pub use error::MotionError;
+pub use insertion::{Seat, Seated, Stroke, ToolBlocked, ToolHandle, ToolPath, ToolPhase, way_out};
 pub(crate) use moves::map_of;
 pub use moves::{PartMove, placement_at, screw_moves};
 pub use path::PartPath;

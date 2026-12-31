@@ -15,6 +15,7 @@ pub(crate) mod model;
 mod relation;
 mod width;
 
+use feruscad_kernel::relation::TOUCH;
 use feruscad_kernel::{Bounds, Limit, OverhangAngle, V3, in_parallel, limit_now};
 use feruscad_units::{Length, Quantity};
 
@@ -33,9 +34,6 @@ use crate::text::{point_text, size_text};
 /// Faces that lean less than this from level count as hanging over, in degrees, unless the printer
 /// has an angle of its own. Slopes of 45 degrees do not
 pub(crate) const OVERHANG_DEGREES: f64 = 40.0;
-
-/// Overlaps less deep than this count as contact, in mm
-const TOUCH: f64 = 0.001;
 
 /// What a check found
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

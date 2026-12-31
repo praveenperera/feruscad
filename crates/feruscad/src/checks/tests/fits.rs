@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use feruscad_kernel::relation::Relation;
 use feruscad_kernel::{
     self as kernel, Affine, Limit, ORIGIN, RoundOptions, ShapeErrorKind, V3, cylinder, v3,
 };
@@ -10,7 +11,6 @@ use feruscad_units::Clearance;
 use super::super::Filed;
 use super::super::Outcome::{Failed, Passed};
 use super::super::fits::{Wanted, judge_overlap};
-use super::super::relation::Relation;
 use super::*;
 use crate::report::Basis;
 use crate::require::{FitRule, GAP_WITHIN, GapLimits};

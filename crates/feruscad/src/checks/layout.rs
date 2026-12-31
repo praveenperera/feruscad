@@ -1,10 +1,11 @@
 //! How the parts lie on the plates
 
+use feruscad_kernel::relation::Relation;
 use feruscad_kernel::{Affine, Bounds, ShapeError, Solid, V2, v3};
 use feruscad_units::Length;
 
 use super::file::{Filed, FiledSet};
-use super::relation::Relation;
+use super::relation::fault;
 use super::{Outcome, TOUCH, box_gap, mm, unclear};
 use crate::fault::{Fault, FaultCode};
 use crate::inexact::Reach;
@@ -542,7 +543,7 @@ fn check_plate(plate: usize, all: &[OnPlate<'_>], answers: &mut Vec<Answer>) {
                     let place = format!(
                         "on plate {plate}. Without `plate` or a spot, a part goes where there is room"
                     );
-                    answers.extend(met.fault(Subject::PlateGap, parts, &place));
+                    answers.extend(fault(&met, Subject::PlateGap, parts, &place));
                 }
                 Err(e) => {
                     is_touching = true;
