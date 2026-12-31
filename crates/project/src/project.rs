@@ -407,7 +407,6 @@ impl Project {
         mut model: ParametricModel,
         body_imports: BTreeMap<(Key, Key), ImportedFile>,
     ) -> Result<Self, ProjectError> {
-        model.reserve_ids_from(self.model());
         let solid_of = |model: &ParametricModel, part: &Key, body_name: &Key| {
             let own = model.parts().iter().find(|own| own.name == *part)?;
             let body = own.bodies().find(|body| body.name == *body_name)?;
@@ -416,23 +415,36 @@ impl Project {
                 FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
             }
         };
+        // Match the supplied ids before reconciling divergent histories. Claim
+        // every id match first so a name fallback cannot steal a renamed body.
         let mut all = BTreeMap::new();
+        let mut unmatched = Vec::new();
         for ((part, body), own) in self.model.body_imports() {
-            let now = match self.model().body_id(part, body) {
-                Some(id) => model
+            let Some(solid) = solid_of(self.model(), part, body) else {
+                continue;
+            };
+            let now = self.model().body_id(part, body).and_then(|id| {
+                model
                     .parts()
                     .iter()
                     .flat_map(|own| own.bodies().map(|body| (&own.name, &body.name)))
-                    .find(|(part, body)| model.body_id(part, body) == Some(id)),
-                None => Some((part, body)),
-            };
-            let solid = solid_of(self.model(), part, body);
+                    .find(|(part, body)| model.body_id(part, body) == Some(id))
+            });
             if let Some((part, body)) = now
-                && solid_of(&model, part, body) == solid
+                && solid_of(&model, part, body).as_ref() == Some(&solid)
             {
                 all.insert((part.clone(), body.clone()), own.clone());
+            } else {
+                unmatched.push((part, body, solid, own));
             }
         }
+        for (part, body, solid, own) in unmatched {
+            if solid_of(&model, part, body) == Some(solid) {
+                all.entry((part.clone(), body.clone()))
+                    .or_insert_with(|| own.clone());
+            }
+        }
+        model.reserve_ids_from(self.model());
         all.extend(body_imports);
         Ok(Self {
             model: portable_by_body(model, all)?,

@@ -209,6 +209,66 @@ fn undo_reserves_the_id_of_the_discarded_hole() {
 }
 
 #[test]
+fn undo_and_edit_in_one_replacement_cannot_reuse_a_hole() {
+    let plate = key("plate");
+    let before = bracket();
+    let own = project(before.clone());
+    let loaded = reopen(&own).model().clone();
+    let own = with_model(own, before.with_feature(&plate, drill("extra")).unwrap());
+    let old = feature(&own, "extra");
+    let sketch = own
+        .model()
+        .sketch_id(&plate, &plate, &key("extra"))
+        .unwrap();
+    let wall = face("extra").side(0, 1);
+    let built = solid(own.model(), "plate");
+    let saved = capture_face_ref(own.model(), &plate, &plate, &wall, Some(&built)).unwrap();
+
+    for snapshot in [before, loaded] {
+        let edited = snapshot
+            .with_feature(&plate, drill_at("other", 18.0))
+            .unwrap();
+        let note = Transfer {
+            what: IntentKind::Features,
+            of: ItemId::Feature(edited.feature_id(&plate, &plate, &key("other")).unwrap()),
+            origin: Origin::Authored,
+            outcome: Outcome::Approximated,
+            why: "about the other hole".into(),
+        };
+        let changed = with_model(own.clone(), edited.with_note(note).unwrap());
+        let new = feature(&changed, "other");
+        assert!(new > old);
+        assert!(
+            changed
+                .model()
+                .sketch_id(&plate, &plate, &key("other"))
+                .unwrap()
+                > sketch
+        );
+        assert!(
+            changed
+                .model()
+                .transfers()
+                .iter()
+                .any(|note| note.why == "about the other hole" && note.of == ItemId::Feature(new))
+        );
+        let found = resolve_face_ref(changed.model(), &solid(changed.model(), "plate"), &saved);
+        assert!(
+            matches!(found, TopoResolution::Lost { reason: LostReason::FeatureDeleted(id) } if id == old)
+        );
+    }
+
+    let renamed = own
+        .model()
+        .with_step_renamed(&plate, &key("extra"), &key("slot"))
+        .unwrap();
+    let own = with_model(own, renamed);
+    assert_eq!(feature(&own, "slot"), old);
+    let found = resolve_face_ref(own.model(), &solid(own.model(), "plate"), &saved);
+    assert!(matches!(found, TopoResolution::Exact(hit) if hit.name == face("slot").side(0, 1)));
+}
+
+#[test]
 fn replacing_a_model_keeps_the_higher_counter_in_every_table() {
     let own = project(bracket());
     let bytes = altered(&own, |model| {
@@ -555,6 +615,40 @@ fn starts_from(solid: Solid) -> ParametricModel {
         ..ModelParts::default()
     };
     ParametricModel::new(key("design"), own).unwrap()
+}
+
+#[test]
+fn a_fresh_model_with_a_plate_before_bought_keeps_the_step_file() {
+    let (import, solid) = bought();
+    let name = key("bought");
+    let bought = starts_from(solid)
+        .with_part_renamed(&key("plate"), &name)
+        .unwrap();
+    let old = bought.body_id(&name, &name).unwrap();
+    let plate = bracket();
+    let fresh = ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: plate.parameters().clone(),
+            parts: vec![
+                plate.part(&key("plate")).unwrap().clone(),
+                bought.parts()[0].clone(),
+            ],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fresh.body_id(&key("plate"), &key("plate")), Some(old));
+    assert!(fresh.body_id(&name, &name).unwrap() > old);
+    let own = Project::new(ProjectParts {
+        sources: sources(SOURCE),
+        model: bought,
+        imports: BTreeMap::from([(name.clone(), import.clone())]),
+        metadata: BTreeMap::new(),
+    })
+    .unwrap();
+    let own = reopen(&with_model(own, fresh));
+    assert_eq!(own.body_imports()[&(name.clone(), name)], import);
 }
 
 #[test]

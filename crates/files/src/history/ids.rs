@@ -99,10 +99,14 @@ impl fmt::Display for ItemId {
     }
 }
 
+// Clones and renames carry the same allocation. Independent edits of a snapshot
+// get different allocations even when they draw the same number.
+type Lineage = std::sync::Arc<()>;
+
 /// The ids of one kind of thing by its name now
 #[derive(Clone, Debug)]
 pub(super) struct Numbered<N, I> {
-    known: BTreeMap<N, I>,
+    known: BTreeMap<N, (I, Lineage)>,
     /// The number of the next new one. It never goes back, so no id comes twice
     next: NonZeroU32,
 }
@@ -117,9 +121,12 @@ impl<N, I> Default for Numbered<N, I> {
 }
 
 impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
-    /// Keep all numbers issued in either history reserved, even after undo.
-    pub(super) fn advance_past(&mut self, previous: &Self) {
-        self.next = self.next.max(previous.next);
+    fn allocate(next: &mut NonZeroU32) -> I {
+        let id = I::from(*next);
+        *next = next
+            .checked_add(1)
+            .expect("a model never has that many ids");
+        id
     }
 
     /// The ids for these names: the known ones for those that were there, and new ones for others
@@ -127,14 +134,12 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
     pub(super) fn with(&self, names: impl IntoIterator<Item = N>) -> Self {
         let mut next = self.next;
         let known = names.into_iter().map(|name| {
-            let id = self.known.get(&name).copied().unwrap_or_else(|| {
-                let id = I::from(next);
-                next = next
-                    .checked_add(1)
-                    .expect("a model never has that many ids");
-                id
-            });
-            (name, id)
+            let binding = self
+                .known
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| (Self::allocate(&mut next), Lineage::default()));
+            (name, binding)
         });
         Self {
             known: known.collect(),
@@ -157,7 +162,7 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
         I: PartialEq,
     {
         let mut all = self.known.iter();
-        all.find(|own| *own.1 == id).map(|own| own.0)
+        all.find_map(|(name, (own, _))| (*own == id).then_some(name))
     }
 
     pub(super) fn has(&self, id: I) -> bool
@@ -168,7 +173,39 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
     }
 
     pub(super) fn get(&self, name: &N) -> Option<I> {
-        self.known.get(name).copied()
+        self.known.get(name).map(|(id, _)| *id)
+    }
+
+    /// Below the previous counter, only a live binding can keep its id. After
+    /// loading a snapshot we can still recognize it by its full path. A path
+    /// change requires a shared allocation, as carried by renamed and rebound.
+    pub(super) fn reconcile(
+        &mut self,
+        previous: &Self,
+        item: fn(I) -> ItemId,
+        changes: &mut BTreeMap<ItemId, ItemId>,
+    ) where
+        I: Ord + Into<NonZeroU32>,
+    {
+        self.next = self.next.max(previous.next);
+        let live: BTreeMap<_, _> = previous
+            .known
+            .iter()
+            .map(|(name, (id, lineage))| (*id, (name, lineage)))
+            .collect();
+        for (name, (id, lineage)) in &mut self.known {
+            if (*id).into() >= previous.next {
+                continue;
+            }
+            if let Some(&(old, origin)) = live.get(id)
+                && (name == old || Lineage::ptr_eq(lineage, origin))
+            {
+                continue;
+            }
+            let fresh = Self::allocate(&mut self.next);
+            changes.insert(item(*id), item(fresh));
+            *id = fresh;
+        }
     }
 
     /// The same with every name replaced, where no two names may become one
@@ -188,7 +225,7 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
         let entries = self.known.iter();
         NumberedSnapshot {
             entries: entries
-                .map(|(name, id)| (name.clone(), (*id).into().get()))
+                .map(|(name, (id, _))| (name.clone(), (*id).into().get()))
                 .collect(),
             next: self.next.get(),
         }
@@ -231,7 +268,7 @@ impl<N: Ord + Clone, I: Copy + From<NonZeroU32>> Numbered<N, I> {
                     names: [other, path],
                 });
             }
-            known.insert(name, I::from(number));
+            known.insert(name, (I::from(number), Lineage::default()));
         }
         let missing = names.len() - known.len();
         if missing > (MOST_NEXT - own.next) as usize {
@@ -362,6 +399,17 @@ mod tests {
         // a thing without a stored id gets a new one
         let more = restored(stored, &["a", "b", "c", "d"]).unwrap();
         assert_eq!(more.get(&"b").unwrap().to_string(), "param-5");
+    }
+
+    #[test]
+    fn a_stale_table_cannot_reissue_a_retired_number_even_under_its_old_name() {
+        let first: Numbered<&str, ParamId> = Numbered::default().with(["a", "b"]);
+        let later = first.with(["a", "c"]);
+        let mut incoming = restored(first.snapshot(), &["a", "b"]).unwrap();
+        let mut changes = BTreeMap::new();
+        incoming.reconcile(&later, ItemId::Param, &mut changes);
+        assert_eq!(incoming.snapshot(), table([("a", 1), ("b", 4)], 5));
+        assert_eq!(changes.len(), 1);
     }
 
     #[test]

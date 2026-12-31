@@ -462,9 +462,8 @@ impl FaceRef {
             FaceSource::Imported(own) => {
                 let face = face_of(own, self.face);
                 let captured = Self::unseen(model, part, body, &face);
-                let valid = captured.is_ok_and(|r| {
-                    r.feature == self.feature && r.source == self.source
-                });
+                let valid =
+                    captured.is_ok_and(|r| r.feature == self.feature && r.source == self.source);
                 if !valid {
                     return Err(LostReason::Vanished(face));
                 }

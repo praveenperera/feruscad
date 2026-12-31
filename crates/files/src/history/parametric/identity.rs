@@ -1,7 +1,10 @@
 //! The ids of a model as data, so that a model that is stored comes back with the same ones
 
+use std::collections::BTreeMap;
+
 use super::{
-    IdTableError, Ids, Key, ModelError, ModelParts, NumberedSnapshot, ParametricModel, PartId,
+    IdTableError, Ids, ItemId, Key, ModelError, ModelParts, NumberedSnapshot, ParametricModel,
+    PartId,
 };
 use crate::history::ids::{ItemPath, Numbered};
 
@@ -134,19 +137,33 @@ impl Ids {
 }
 
 impl ParametricModel {
-    /// Reserve all ids issued in a previous version without changing any live bindings.
+    /// Reserve previously issued ids and move conflicting bindings and their
+    /// transfer notes to fresh ids. The construction itself refers to names.
     pub fn reserve_ids_from(&mut self, previous: &Self) {
         let ids = &mut self.ids;
         let old = &previous.ids;
-        ids.params.advance_past(&old.params);
-        ids.parts.advance_past(&old.parts);
-        ids.bodies.advance_past(&old.bodies);
-        ids.features.advance_past(&old.features);
-        ids.sketches.advance_past(&old.sketches);
-        ids.occurrences.advance_past(&old.occurrences);
-        ids.mates.advance_past(&old.mates);
-        ids.requirements.advance_past(&old.requirements);
-        ids.outputs.advance_past(&old.outputs);
+        let mut changes = BTreeMap::new();
+        ids.params
+            .reconcile(&old.params, ItemId::Param, &mut changes);
+        ids.parts.reconcile(&old.parts, ItemId::Part, &mut changes);
+        ids.bodies
+            .reconcile(&old.bodies, ItemId::Body, &mut changes);
+        ids.features
+            .reconcile(&old.features, ItemId::Feature, &mut changes);
+        ids.sketches
+            .reconcile(&old.sketches, ItemId::Sketch, &mut changes);
+        ids.occurrences
+            .reconcile(&old.occurrences, ItemId::Occurrence, &mut changes);
+        ids.mates.reconcile(&old.mates, ItemId::Mate, &mut changes);
+        ids.requirements
+            .reconcile(&old.requirements, ItemId::Requirement, &mut changes);
+        ids.outputs
+            .reconcile(&old.outputs, ItemId::Output, &mut changes);
+        for note in &mut self.noted {
+            if let Some(&id) = changes.get(&note.of) {
+                note.of = id;
+            }
+        }
     }
 
     /// The id of a part, whatever bodies it has

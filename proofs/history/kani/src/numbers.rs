@@ -2,6 +2,8 @@
 
 use std::fmt;
 use std::num::NonZeroU32;
+// Allocation identity does not affect the numeric freshness property.
+type Lineage = ();
 include!(concat!(env!("OUT_DIR"), "/numbers.rs"));
 
 #[derive(Clone, Debug)]
@@ -42,10 +44,10 @@ fn fresh_ids() {
         known: BTreeMap::new(),
         next: NonZeroU32::new(next).unwrap(),
     };
-    table.known.insert(0, id(old));
+    table.known.insert(0, (id(old), ()));
     let renamed = table.renamed(&0, 1);
     let new = renamed.with([0, 1, 2]);
-    let read = |k| new.known.get(&k).copied();
+    let read = |k| new.known.get(&k).map(|pair| pair.0);
     let (a, b, c) = (read(0), read(1), read(2));
     assert!(
         a == Some(id(next))

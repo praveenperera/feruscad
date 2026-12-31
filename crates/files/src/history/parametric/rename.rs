@@ -46,12 +46,14 @@ impl Renaming<'_> {
         own
     }
 
-    fn face(self, own: &mut FaceName) {
-        let Some(suffix) = own.feature_name().strip_prefix(self.from.as_str()) else {
-            return;
-        };
+    fn face_suffix<'a>(face: &'a FaceName, step: &Key) -> Option<&'a str> {
+        let suffix = face.feature_name().strip_prefix(step.as_str())?;
         let index = suffix.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
-        if suffix.is_empty() || index.is_some_and(|s| s.parse::<u32>().is_ok()) {
+        (suffix.is_empty() || index.is_some_and(|s| s.parse::<u32>().is_ok())).then_some(suffix)
+    }
+
+    fn face(self, own: &mut FaceName) {
+        if let Some(suffix) = Self::face_suffix(own, self.from) {
             *own = face_of(&format!("{}{suffix}", self.to), own.selection());
         }
     }
@@ -525,9 +527,9 @@ impl ParametricModel {
             .recipes_mut()
             .find(|(name, _)| *name == body)
             .ok_or_else(missing)?;
-        let inputs = operands(&mut recipe.first);
+        let mut inputs = operands(&mut recipe.first);
         let mut found = None;
-        for (i, operand) in inputs.all.into_iter().enumerate() {
+        for (i, operand) in inputs.all.iter().enumerate() {
             if index.is_some_and(|wanted| wanted != i) {
                 continue;
             }
@@ -549,11 +551,31 @@ impl ParametricModel {
         {
             return Err(taken(by.to));
         }
-        by.step_of(tool);
         for (scope, wall) in inputs.walls {
-            if scope.contains(&selected) {
-                by.face(wall);
+            if !scope.contains(&selected) {
+                continue;
             }
+            let follows = Renaming::face_suffix(wall, by.from).is_some();
+            if !follows && Renaming::face_suffix(wall, by.to).is_none() {
+                continue;
+            }
+            // A wall sees the whole stock, including both sides of nested
+            // Booleans. It must neither gain a sibling's faces nor lose them.
+            for i in scope.filter(|&i| i != selected) {
+                if let Operand::Construction(sibling) = &*inputs.all[i] {
+                    let names = sibling.face_owners();
+                    if follows && names.contains(by.from.as_str()) {
+                        return Err(taken(by.from));
+                    }
+                    if names.contains(by.to.as_str()) {
+                        return Err(taken(by.to));
+                    }
+                }
+            }
+            by.face(wall);
+        }
+        if let Operand::Construction(tool) = &mut *inputs.all[selected] {
+            by.step_of(tool);
         }
         self.renamed(self.ids.clone(), own, by)
     }

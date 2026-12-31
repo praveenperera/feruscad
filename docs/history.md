@@ -79,7 +79,8 @@ It is meant for programs that read or write CAD files. For your own parts, a [`.
   that refers to it. A taken name is refused
 - `capture_face_ref` and `capture_edge_ref` make a reference to a face or an edge that survives renames, edits and storage as JSON.
   `resolve_face_ref` and `resolve_edge_ref` find it on the rebuilt solid. If an edit split the face and nothing clearly tells the pieces
-  apart, the result is `Ambiguous` with all candidates, never a guess
+  apart, the result is `Ambiguous` with all candidates, never a guess.
+  If a matching sibling piece disappears, a surviving piece also resolves as `Lost` rather than guessing which piece survived.
 - **Any edit invalidates all answers.** A requirement that held becomes `invalidated`, with the change that caused it. `rebuild` re-measures what it can
 - **A claim does not count as a check.** A result obtained elsewhere, such as in a load test, is recorded as `claimed` with the name of its source. The requirement stays open, and nothing in
   such a model makes a design verified

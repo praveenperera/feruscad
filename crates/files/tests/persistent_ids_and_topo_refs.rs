@@ -1250,6 +1250,49 @@ fn duplicate_recipe_steps_need_an_operand_and_only_its_wall_follows() {
 }
 
 #[test]
+fn a_lap_wall_cannot_gain_or_lose_a_boolean_operand_on_rename() {
+    use joinery::Joinery;
+    let stock = |name: &str| {
+        let mut operand = drilled_block();
+        let Operand::Construction(body) = &mut operand else {
+            unreachable!();
+        };
+        body.first.name = key(name);
+        body.then.clear();
+        Box::new(Joinery::Stock(Box::new(operand)))
+    };
+    let join = |base, tool| {
+        Box::new(Joinery::Boolean {
+            base,
+            tool,
+            op: Boolean::Join,
+        })
+    };
+    let part = key("part");
+    for (left, right, wall, to) in [
+        ("a", "b", "b", "b"),
+        ("a", "b", "a", "b"),
+        ("block", "block", "block", "left_block"),
+    ] {
+        for nested in [false, true] {
+            let mut lap = lap(drilled_block(), face(wall).side(0, 4));
+            let Joinery::Lap { stock: root, .. } = &mut lap else {
+                unreachable!();
+            };
+            let base = if nested {
+                join(stock(left), stock("middle"))
+            } else {
+                stock(left)
+            };
+            *root = join(base, stock(right));
+            let own = joined(lap);
+            let result = own.with_operand_step_renamed(&part, &part, 0, &key(left), &key(to));
+            assert!(matches!(result, Err(ModelError::Twice { .. })));
+        }
+    }
+}
+
+#[test]
 fn a_lap_wall_keeps_its_pattern_index_after_a_rename() {
     use joinery::{Joinery, Wall};
     let mut stock = drilled_block();
