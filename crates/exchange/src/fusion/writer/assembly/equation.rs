@@ -5,27 +5,28 @@ use std::collections::BTreeMap;
 use eyre::{OptionExt, Result, bail, ensure};
 
 use super::super::formula::{Extreme, Formula, Function, Kind, Sign};
-use super::super::recipe::{Recipe, SizeId};
+use super::super::recipe::{NamedSize, Recipe, SizeId};
+use super::super::structure::assembly::with_names;
 use super::super::structure::parameter::Parameter;
-use super::CM;
+use super::{CM, Component};
 
 /// How far a value in a file may be from the one that its equation gives
 const SPECK: f64 = 1e-9;
 
 /// The sizes of a file, computed from their equations
-pub(super) struct Sizes {
+pub(super) struct Sizes<'a> {
     recipe: Recipe,
     ids: BTreeMap<String, SizeId>,
-    equations: BTreeMap<String, String>,
+    parameters: BTreeMap<&'a str, &'a Parameter>,
 }
 
-impl Sizes {
+impl<'a> Sizes<'a> {
     /// Computes all sizes, with another value in mm, degrees or ones for some of them
-    pub fn read(all: &[Parameter], edits: &BTreeMap<String, f64>) -> Result<Self> {
+    pub fn read(all: &'a [Parameter], edits: &BTreeMap<String, f64>) -> Result<Self> {
         let mut sizes = Self {
             recipe: Recipe::replay(),
             ids: BTreeMap::new(),
-            equations: BTreeMap::new(),
+            parameters: BTreeMap::new(),
         };
         let mut left: Vec<&Parameter> = all.iter().collect();
         while !left.is_empty() {
@@ -51,7 +52,7 @@ impl Sizes {
         Parser::new(equation, &self.ids).formula().is_ok()
     }
 
-    fn add(&mut self, size: &Parameter, edit: Option<f64>) -> Result<()> {
+    fn add(&mut self, size: &'a Parameter, edit: Option<f64>) -> Result<()> {
         let kind = match size.unit.as_str() {
             "mm" => Kind::Length,
             "deg" => Kind::Angle,
@@ -75,22 +76,62 @@ impl Sizes {
         );
         let old = self.ids.insert(size.name.to_ascii_lowercase(), id);
         ensure!(old.is_none(), "{} is there twice", size.name);
-        self.equations
-            .insert(size.name.clone(), size.equation.clone());
+        self.parameters.insert(&size.name, size);
         Ok(())
+    }
+
+    fn named(&self, name: &str) -> Result<&NamedSize> {
+        let id = self.ids.get(&name.to_ascii_lowercase());
+        let id = id.ok_or_eyre(format!("the file has no size {name}"))?;
+        Ok(self.recipe.named(*id))
     }
 
     /// The value of a size in mm, degrees or ones
     pub fn value(&self, name: &str) -> Result<f64> {
-        let id = self.ids.get(&name.to_ascii_lowercase());
-        let id = id.ok_or_eyre(format!("the file has no size {name}"))?;
-        Ok(self.recipe.named(*id).value())
+        Ok(self.named(name)?.value())
+    }
+
+    /// Compares the original recipe and the file in the same space of size IDs.
+    /// A step may have its own alias for a shared size. The recipe still names the shared
+    /// definition. Local sizes and their references use the final names from the join.
+    pub fn check_component(&self, component: &Component, recipe: &Recipe) -> Result<()> {
+        for (id, size) in recipe.sizes() {
+            let name = component.name_of(size.name());
+            let found = self.named(name)?;
+            ensure!(
+                found.kind() == size.kind(),
+                "{name} counts {:?} instead of {:?}",
+                found.kind(),
+                size.kind()
+            );
+            self.check_equation(component, name, &recipe.equation(id))?;
+        }
+        Ok(())
+    }
+
+    /// Compare dependencies in the same space of IDs as the parsed archive.
+    pub fn check_equation(&self, component: &Component, name: &str, source: &str) -> Result<()> {
+        let wanted = with_names(source, &component.renamed);
+        let formula = Parser::new(&wanted, &self.ids).formula()?;
+        ensure!(
+            self.named(name)?.formula() == &formula,
+            "{name} is computed as {} instead of {wanted}",
+            self.equation(name)?
+        );
+        Ok(())
+    }
+
+    /// The parameter whose equation was parsed for this exact file name
+    pub fn parameter(&self, name: &str) -> Result<&Parameter> {
+        self.parameters
+            .get(name)
+            .copied()
+            .ok_or_eyre(format!("the file has no size {name}"))
     }
 
     /// How the file computes a size
     pub fn equation(&self, name: &str) -> Result<&str> {
-        let own = self.equations.get(name).map(String::as_str);
-        own.ok_or_eyre(format!("the file has no size {name}"))
+        Ok(&self.parameter(name)?.equation)
     }
 
     /// Checks that the values in the file are those that the equations give

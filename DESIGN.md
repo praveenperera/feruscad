@@ -695,8 +695,11 @@ The same feature writes F3D parts.
 - Transfers name the items of a component after its part, such as `plate/bore`. Parameters, choices, the printer and
   requirements belong to the whole model and are there once
 - The writer reads each file again. It checks the components, the order of the steps, the tables of steps, needs and
-  places, the list of sketches, the tags of all bodies, the equations and values of all sizes, the joints and the
-  resulting places. It computes the frames from their equations and axes, and every place where the file repeats one has
+  places, the list of sketches, the tags of all bodies, the joints and the resulting places.
+  After joining the components it checks the values and equations of shared and renamed sizes, including
+  aliases and unnamed dimensions on sketches and features. It follows the ordered links from each step to
+  its dimension owners and back to their parameters. This check does not compare extent flags or which
+  sketch entities a dimension measures. It computes the frames from their equations and axes, and every place where the file repeats one has
   to agree. It also compares the places and bodies of all occurrences as the decoder resolves them.
   `FusionAssembly::check` does the same for other bytes
 - `FusionAssembly::edited` changes a parameter in the equations of the archive, computes the joints from them and

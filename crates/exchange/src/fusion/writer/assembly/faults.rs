@@ -9,9 +9,10 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{trig, v2, v3};
 
 use super::super::joint::{Along, Frame};
-use super::super::structure::assembly::layout::{Design, New, set};
+use super::super::structure::assembly::layout::{Design, New, Value, set};
 use super::super::structure::assembly::records::{FRAME, JOINT_ORIGIN, SIDE};
 use super::super::structure::assembly::stored::{JOINT, Stored, timeline_record};
+use super::super::structure::bytes::Writer;
 use super::super::structure::package::Package;
 use super::super::structure::parameter::{self, Parameter};
 use super::super::structure::segment::Segment;
@@ -40,37 +41,47 @@ fn up() -> PlannedTransform {
     PlannedTransform::Translate([Formula::mm(0.0), Formula::mm(0.0), Formula::of(&key("gap"))])
 }
 
-fn stacked(motions: Vec<PlannedTransform>) -> Result<FusionAssembly> {
-    let disc = |name: &str, place| {
-        let sketch = PlannedSketch::new(
-            vec![PlannedPoint {
-                name: key("m"),
-                near: v2(0.0, 0.0),
-            }],
-            vec![PlannedRule::At {
-                point: key("m"),
-                x: Formula::mm(0.0),
-                y: Formula::mm(0.0),
-            }],
-            PlannedLoop::Circle {
-                center: key("m"),
-                radius: Formula::of(&key("wide")) / 2.0,
-            },
-            vec![],
-        );
-        let first = FirstFeature {
-            name: key("disc"),
-            work: FirstWork::Pad {
-                on: PlannedPlane::xy(),
-                sketch: sketch?,
-                height: Formula::mm(if name == "low" { 4.0 } else { 6.0 }),
-                origin: StepOrigin::Authored,
-            },
-        };
-        let mut own = PlannedPart::single(key(name), first, vec![]);
-        own.place = place;
-        Ok::<_, eyre::Report>(own)
+fn disc(name: &str, height: f64, place: Option<PlannedTransform>) -> Result<PlannedPart> {
+    disc_on(name, height, place, PlannedPlane::xy())
+}
+
+fn disc_on(
+    name: &str,
+    height: f64,
+    place: Option<PlannedTransform>,
+    on: PlannedPlane,
+) -> Result<PlannedPart> {
+    let sketch = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: key("m"),
+            near: v2(0.0, 0.0),
+        }],
+        vec![PlannedRule::At {
+            point: key("m"),
+            x: Formula::mm(0.0),
+            y: Formula::mm(0.0),
+        }],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: Formula::of(&key("wide")) / 2.0,
+        },
+        vec![],
+    );
+    let first = FirstFeature {
+        name: key("disc"),
+        work: FirstWork::Pad {
+            on,
+            sketch: sketch?,
+            height: Formula::mm(height),
+            origin: StepOrigin::Authored,
+        },
     };
+    let mut own = PlannedPart::single(key(name), first, vec![]);
+    own.place = place;
+    Ok(own)
+}
+
+fn stacked(motions: Vec<PlannedTransform>) -> Result<FusionAssembly> {
     let sizes = vec![
         (key("wide"), Formula::mm(30.0)),
         (key("gap"), Formula::mm(17.0)),
@@ -79,8 +90,8 @@ fn stacked(motions: Vec<PlannedTransform>) -> Result<FusionAssembly> {
     let own = ModelParts {
         parameters: Parameters::new(sizes)?,
         parts: vec![
-            disc("low", None)?,
-            disc("high", Some(PlannedTransform::Compose(motions)))?,
+            disc("low", 4.0, None)?,
+            disc("high", 6.0, Some(PlannedTransform::Compose(motions)))?,
         ],
         ..Default::default()
     };
@@ -127,6 +138,146 @@ fn size(design: &Segment, is_owned: bool, equation: &str) -> Result<(u64, Parame
     let mut all = parameter::all(design)?.into_iter();
     let found = all.find(|(_, own)| own.owner.is_some() == is_owned && own.equation == equation);
     found.ok_or_eyre("no such size")
+}
+
+#[test]
+fn a_shared_disc_keeps_its_radius_equation() -> Result<()> {
+    let raised = |name, place| {
+        let on = PlannedPlane::xy_offset(Formula::of(&key("wide")) / 10.0);
+        disc_on(name, 4.0, place, on)
+    };
+    let parts = ModelParts {
+        parameters: Parameters::new(vec![
+            (key("wide"), Formula::mm(30.0)),
+            (key("low_disc_radius"), Formula::mm(30.0)),
+            (key("spare"), Formula::mm(15.0)),
+            (key("gap"), Formula::mm(17.0)),
+        ])?,
+        parts: vec![raised("low", None)?, raised("high", Some(up()))?],
+        ..Default::default()
+    };
+    let model = ParametricModel::new(key("pair"), parts)?;
+    let of = write_fusion_assembly(&model.rebuild()?, HistoryMode::Strict)?;
+    of.check(&of.export.bytes)?;
+    let [disc] = of.components.as_slice() else {
+        eyre::bail!("the discs do not share a component");
+    };
+    let recipe = disc.recipe.as_ref().ok_or_eyre("no disc recipe")?;
+    let radius = recipe.find("disc_radius").ok_or_eyre("no radius")?;
+    assert_eq!(recipe.equation(radius), "wide / 2");
+    let name = disc.name_of(recipe.named(radius).name());
+    assert_eq!(name, "low_disc_radius_2");
+
+    for equation in ["15 mm", "low_disc_radius / 2"] {
+        let why = format!("{name} is computed as {equation} instead of wide / 2");
+        assert_noticed(&of, &why, |design| {
+            let (id, mut own) = size(design, false, "wide / 2")?;
+            assert_eq!(own.name, name);
+            own.equation = equation.into();
+            design.get_mut(id)?.body = own.encode()?;
+
+            let stored = Stored::read(design)?;
+            let sizes = super::Sizes::read(&stored.sizes, &Default::default())?;
+            sizes.check(&stored.sizes)?;
+            disc.check_sizes(recipe, &sizes)
+        })?;
+    }
+
+    let package = Package::read(&of.export.bytes)?;
+    let design = Segment::of(&package, "Design")?.1;
+    let records = Design::of(&design)?;
+    let radial = records.read(records.only("radius")?)?;
+    let owner = records.only_of(radial.names(), "owner")?;
+    let alias = records.read(owner)?.link("size")?;
+    let local = Parameter::read(&design, alias)?;
+    assert_eq!(local.owner, Some(owner));
+    assert_eq!(local.equation, name);
+    assert_ne!(local.name, name);
+
+    let (offset, start) = with_role(&design, "ProfileOffset")?;
+    let extrusion = records.only("cut")?;
+    let from = start.owner.ok_or_eyre("no offset owner")?;
+    assert!(records.read(extrusion)?.names().any(|id| id == from));
+    assert_eq!(records.read(from)?.link("size")?, offset);
+    assert_eq!(start.equation, "wide / 10");
+    assert_noticed(
+        &of,
+        &format!("record {extrusion} uses different dimensions"),
+        |design| {
+            let step = Design::of(design)?.read(extrusion)?;
+            let link = step
+                .found()
+                .iter()
+                .find(|field| matches!(field.value, Value::Reference(Some(id)) if id == from))
+                .ok_or_eyre("no link to the offset owner")?;
+            let mut replacement = Writer::default();
+            replacement.reference(owner);
+            let (body, paired) = step.changed(vec![(link.at.clone(), replacement.0)])?;
+            let record = design.get_mut(extrusion)?;
+            record.body = body;
+            record.paired = paired;
+            Ok(())
+        },
+    )?;
+
+    for (id, size, equation) in [
+        (alias, &local, "15 mm"),
+        (alias, &local, "spare"),
+        (offset, &start, "3 mm"),
+    ] {
+        let why = format!(
+            "{} is computed as {equation} instead of {}",
+            size.name, size.equation
+        );
+        assert_noticed(&of, &why, |design| {
+            let mut changed = size.clone();
+            changed.equation = equation.into();
+            design.get_mut(id)?.body = changed.encode()?;
+
+            let stored = Stored::read(design)?;
+            let sizes = super::Sizes::read(&stored.sizes, &Default::default())?;
+            sizes.check(&stored.sizes)?;
+            disc.check_sizes(recipe, &sizes)?;
+            sizes.check_component(disc, recipe)
+        })?;
+    }
+    assert_noticed(
+        &of,
+        &format!("owner {owner} no longer uses {}", local.name),
+        |design| set(design, owner, &[("size", New::Reference(Some(offset)))]),
+    )?;
+    assert_noticed(
+        &of,
+        &format!("{} has a different dimension binding", local.name),
+        |design| {
+            let mut detached = local.clone();
+            detached.owner = None;
+            design.get_mut(alias)?.body = detached.encode()?;
+            Ok(())
+        },
+    )?;
+
+    for (wide, wanted) in [(30.0, 15.0), (38.0, 19.0)] {
+        let pair = of.edited("wide", wide)?;
+        assert_eq!(pair.len(), 2);
+        for own in pair {
+            let points = own.solid.points().iter();
+            let bottom = points.clone().map(|p| p.z).fold(f64::INFINITY, f64::min);
+            let lift = if own.name == key("low") { 0.0 } else { 17.0 };
+            ensure!(
+                (bottom - lift - wide / 10.0).abs() < 1e-9,
+                "{} starts at {bottom}",
+                own.name
+            );
+            let radius = points.map(|p| v2(p.x, p.y).len()).fold(0.0, f64::max);
+            ensure!(
+                (radius - wanted).abs() < 1e-9,
+                "{} has radius {radius}",
+                own.name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The raw reader can describe six sizes, but replay requires a recomputable frame.

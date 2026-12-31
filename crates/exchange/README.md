@@ -87,6 +87,11 @@ against a 0.000001 mm tolerance.
 
 ### Fusion assemblies
 
+After joining the components, the writer checks shared and renamed equations, including
+aliases and unnamed sketch and feature dimensions. It checks which dimensions each
+step uses and which parameter drives each dimension. Repeated occurrences of one
+component share its equations.
+
 When a part is refused, its refusal covers mates that depend on it. Other parts
 still report their own unsupported placements and mates.
 

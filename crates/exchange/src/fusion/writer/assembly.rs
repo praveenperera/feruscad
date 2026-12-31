@@ -79,6 +79,7 @@ struct Component {
     steps: Vec<String>,
     /// The names in the file of sizes that have another one in the recipe
     renamed: BTreeMap<String, String>,
+    dimensions: structure::Dimensions,
 }
 
 /// What a file cannot keep, which strict mode refuses
@@ -244,6 +245,7 @@ pub fn write_fusion_assembly(
             solid: part.solid,
             steps: steps(&package).map_err(encoding)?,
             renamed: BTreeMap::new(),
+            dimensions: structure::Dimensions::default(),
         });
         levels.push(part.export.editability);
         made.push(package);
@@ -534,10 +536,15 @@ fn joined_file(
         .map(|(_, own)| own.name().to_ascii_lowercase());
     let sizes = sizes.collect();
     let host = (model.name().as_str(), &sizes, shared.taken().clone(), host);
-    let assembled = assemble(host.3, (host.0, host.1, host.2), &parts, &stands)?;
+    let mut assembled = assemble(host.3, (host.0, host.1, host.2), &parts, &stands)?;
     drop(parts);
-    for (own, renamed) in components.iter_mut().zip(assembled.renamed) {
-        own.renamed = renamed;
+    for own in components {
+        let sizes = assembled
+            .sizes
+            .remove(&own.name)
+            .ok_or_eyre("missing component sizes")?;
+        own.renamed = sizes.renamed;
+        own.dimensions = sizes.dimensions;
     }
     for (own, record) in occurrences.iter_mut().zip(assembled.occurrences) {
         own.record = record;

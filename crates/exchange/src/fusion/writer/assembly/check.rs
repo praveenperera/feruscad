@@ -16,6 +16,8 @@ use super::equation::Sizes;
 use super::stand::{Hold, Occurrence};
 use super::{FusionAssembly, SPECK, distance, place_of};
 use crate::fusion::writer::joint::{Along, Freedom, Stands};
+use crate::fusion::writer::structure::assembly::dimension_links;
+use crate::fusion::writer::structure::assembly::layout::Design;
 use crate::fusion::writer::structure::assembly::stored::{self, Stored, With};
 use crate::fusion::writer::structure::names;
 use crate::fusion::writer::structure::package::Package;
@@ -93,7 +95,7 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
         "types list {unrecorded:?} without a record"
     );
     let stored = Stored::read(&design)?;
-    one_list(&design, &stored)?;
+    let listed = one_list(&design, &stored)?;
     steps(of, &stored.steps)?;
 
     let sizes = Sizes::read(&stored.sizes, &BTreeMap::new())?;
@@ -110,10 +112,13 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
             found.equation
         );
     }
+    let records = Design::of(&design)?;
     for own in &of.components {
         if let Some(recipe) = &own.recipe {
             own.check_sizes(recipe, &sizes)?;
+            sizes.check_component(own, recipe)?;
         }
+        dimensions(own, &records, &listed, &sizes)?;
     }
 
     ensure!(
@@ -133,9 +138,52 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
     Ok(())
 }
 
+/// Follow the checked part's bindings in the joined design. This covers emitted
+/// sketch and feature parameters, including aliases and unnamed step amounts.
+/// Joint equations are checked separately against the occurrence that owns them.
+fn dimensions(
+    component: &super::Component,
+    records: &Design,
+    listed: &BTreeMap<u64, String>,
+    sizes: &Sizes,
+) -> Result<()> {
+    for (&id, binding) in &component.dimensions.parameters {
+        let name = &binding.name;
+        ensure!(
+            listed.get(&id) == Some(name),
+            "record {id} no longer names {name}"
+        );
+        let size = sizes.parameter(name)?;
+        ensure!(
+            size.owner == binding.owner
+                && size.ordinal == binding.ordinal
+                && size.unit == binding.unit
+                && size.role == binding.role,
+            "{name} has a different dimension binding"
+        );
+        if let Some(owner) = binding.owner {
+            let own = records.read(owner)?;
+            ensure!(
+                own.link("size")? == id
+                    && own.word("ordinal")? == binding.ordinal
+                    && own.names().eq(binding.owner_links.iter().copied()),
+                "owner {owner} no longer uses {name}"
+            );
+            sizes.check_equation(component, name, &binding.equation)?;
+        }
+    }
+    for (&id, wanted) in &component.dimensions.links {
+        ensure!(
+            dimension_links(records, id)? == *wanted,
+            "record {id} uses different dimensions"
+        );
+    }
+    Ok(())
+}
+
 /// Checks that the root has all sizes, as in files from Fusion. There the lists of the components are
 /// empty, and all sizes share a family and have a name of their own
-fn one_list(design: &Segment, stored: &Stored) -> Result<()> {
+fn one_list(design: &Segment, stored: &Stored) -> Result<BTreeMap<u64, String>> {
     let lists = names::collections(design)?;
     let used = lists.iter().filter(|own| !own.members.is_empty()).count();
     ensure!(used <= 1, "{used} components have sizes of their own");
@@ -149,7 +197,16 @@ fn one_list(design: &Segment, stored: &Stored) -> Result<()> {
         let name = own.name.to_ascii_lowercase();
         ensure!(taken.insert(name), "two sizes are called {}", own.name);
     }
-    Ok(())
+    let Some(list) = lists.iter().find(|list| !list.members.is_empty()) else {
+        ensure!(stored.sizes.is_empty(), "sizes have no list");
+        return Ok(BTreeMap::new());
+    };
+    ensure!(
+        stored.sizes.iter().all(|size| size.collection == list.id)
+            && list.members.len() == stored.sizes.len(),
+        "sizes belong to another list"
+    );
+    names::read(design, list)
 }
 
 /// Checks that each component has its own steps, and that all occurrences come after them
