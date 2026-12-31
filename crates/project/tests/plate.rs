@@ -1046,7 +1046,14 @@ fn procedure_answer(design: Design, expected: Option<&str>) {
         .find(|a| a.subject == Subject::AssemblyOrder)
         .unwrap();
     assert!(report.procedure_coverage.has_removal_order);
-    assert!(report.procedure_coverage.short_stroke_steps.is_empty());
+    assert!(
+        report
+            .procedure_coverage
+            .short_stroke_steps
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
     match expected {
         Some(why) => assert!(
             matches!(answer.verdict, feruscad::Verdict::Fails(_)) && answer.text.contains(why),
@@ -1060,6 +1067,9 @@ fn procedure_answer(design: Design, expected: Option<&str>) {
 fn procedure_survives_edits_and_project_reopen() {
     procedure_answer(procedure_design(PROCEDURE), None);
     let project = procedure_project(procedure_model(PROCEDURE), PROCEDURE);
+    let saved = model_text(&project);
+    assert!(saved.contains("threaded_plastic"));
+    assert!(!saved.contains("\"threaded\":"));
     procedure_result(project.model(), None);
     for (name, formula, text, why) in [
         (
@@ -1102,6 +1112,27 @@ fn procedure_survives_edits_and_project_reopen() {
     }
 }
 
+fn compare_procedures(text: &str, expected: Option<&str>) {
+    let design = procedure_design(text);
+    // Capture the equivalent SDK calls at these literal dimensions. The
+    // source inputs belong to the language capture below.
+    let sdk = Design::new(
+        design.printer(),
+        design.parts().to_vec(),
+        design.fits().to_vec(),
+        design.requirements().to_vec(),
+    )
+    .unwrap()
+    .to_parametric()
+    .unwrap()
+    .into_complete()
+    .unwrap();
+    procedure_answer(design, expected);
+    for model in [sdk, procedure_model(text)] {
+        procedure_result(procedure_project(model, text).model(), expected);
+    }
+}
+
 #[test]
 fn procedure_service_order_changes_access() {
     let wide = PROCEDURE
@@ -1109,23 +1140,18 @@ fn procedure_service_order_changes_access() {
         .replace("[block, tighten, slide]", "[tighten, block, slide]");
     let trapped = wide.replace("[pin, stop, bolt]", "[bolt, stop, pin]");
     for (text, expected) in [(&wide, None), (&trapped, Some("removal step 1"))] {
-        let design = procedure_design(text);
-        // Capture the equivalent SDK calls at these literal dimensions. The
-        // source inputs belong to the language capture below.
-        let sdk = Design::new(
-            design.printer(),
-            design.parts().to_vec(),
-            design.fits().to_vec(),
-            design.requirements().to_vec(),
-        )
-        .unwrap()
-        .to_parametric()
-        .unwrap()
-        .into_complete()
-        .unwrap();
-        procedure_answer(design, expected);
-        for model in [sdk, procedure_model(text)] {
-            procedure_result(procedure_project(model, text).model(), expected);
-        }
+        compare_procedures(text, expected);
     }
+}
+
+#[test]
+fn a_pressed_dowel_and_driven_screw_replay_through_removal() {
+    let text = PROCEDURE
+        .replace("let plate =", "let hole = cylinder(radius: 2mm, height: 14mm, at: (10mm, 0mm, -12mm))?\n    let dowel = part(\"dowel\", cylinder(radius: 2.2mm, height: 10mm, at: (10mm, 0mm, -10mm))?)?\n    let plate =")
+        .replace("stock.cut(tapped)", "stock.cut(hole)?.cut(tapped)")
+        .replace("steps: [block", "steps: [insert_step(dowel, -Z, 1mm)?, block")
+        .replace("pin, stop, bolt]", "pin, stop, bolt, dowel]")
+        .replace("bolt, pin]", "bolt, pin, dowel]")
+        .replace("fits: [drive", "fits: [press(plate, dowel, overlap: 0.2mm)?, drive");
+    compare_procedures(&text, None);
 }

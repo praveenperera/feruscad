@@ -11,7 +11,10 @@ mod look;
 mod nozzle;
 mod procedure;
 mod solids;
-pub use procedure::{Insertion, PlannedDriver, PlannedHandle, PlannedProcedure, ProcedureStep};
+pub use procedure::{
+    DriverInstall, Engagement, Insertion, PlannedDriver, PlannedHandle, PlannedProcedure,
+    ProcedureStep,
+};
 
 pub use fastener::{
     PlannedInstall, PlannedScrew, ScrewHold, ScrewKind, ScrewRules, ScrewSize, ScrewThread,

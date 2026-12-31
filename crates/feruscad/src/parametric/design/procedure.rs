@@ -2,9 +2,9 @@
 use super::{AssemblyOrder, Check, Draft, Formula, PartFit, PlacedCheck, direction, lower};
 use crate::{DriveTool, FastenerInstall, FastenerKind, Medium, MetricSize};
 use feruscad_files::parametric::{
-    AssemblyCheck, Insertion, PlannedDriver, PlannedHandle, PlannedInsertStep, PlannedInstall,
-    PlannedProcedure, PlannedScrew, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize,
-    ScrewThread, ScrewTool,
+    AssemblyCheck, DriverInstall, Engagement, Insertion, PlannedDriver, PlannedHandle,
+    PlannedInsertStep, PlannedProcedure, PlannedScrew, ProcedureStep, ScrewHold, ScrewKind,
+    ScrewRules, ScrewSize, ScrewThread, ScrewTool,
 };
 
 impl Draft {
@@ -26,28 +26,11 @@ impl Draft {
             removal.is_some() || order.steps().iter().any(|s| s.installation().is_some());
         let mut steps = Vec::new();
         let mut plain = Vec::new();
-        for (i, step) in order.steps().iter().enumerate() {
+        for step in order.steps() {
             let name = step.part_name();
             let part = self.placed(name)?;
             let distance = Formula::fixed(step.distance());
-            let pressed = |other| {
-                fits.iter().any(|fit| {
-                    fit.is_press() && fit.parts().contains(&name) && fit.parts().contains(&other)
-                })
-            };
-            let mut contacts = order
-                .names()
-                .take(order.base().len() + i)
-                .filter(|p| pressed(*p));
             let insertion = if let Some(install) = step.installation() {
-                let threaded = if let Some(owner) = contacts.next() {
-                    if install.thread_owner().ok() != Some(owner) || contacts.next().is_some() {
-                        return Err("only the thread owner can engage the screw");
-                    }
-                    true
-                } else {
-                    false
-                };
                 let handle = if let Some((solid, turn)) = step.handle() {
                     let body =
                         lower::body(solid.recipe(), "handle".parse().unwrap(), &mut self.sizes)
@@ -68,13 +51,9 @@ impl Draft {
                 };
                 Insertion::Driven(Box::new(PlannedDriver {
                     install: self.install(install)?,
-                    threaded,
                     handle,
                 }))
             } else {
-                if contacts.next().is_some() {
-                    return Err("insertion allows a press fit");
-                }
                 let approach = direction(step.approach_direction());
                 if !complete {
                     plain.push(PlannedInsertStep {
@@ -84,7 +63,10 @@ impl Draft {
                     });
                     continue;
                 }
-                Insertion::Slide(approach)
+                Insertion::Slide {
+                    way: approach,
+                    pressed: Vec::new(),
+                }
             };
             steps.push(ProcedureStep {
                 part,
@@ -92,18 +74,34 @@ impl Draft {
                 insertion,
             });
         }
-        if !complete {
-            return Ok(Check::AssemblyOrder { base, steps: plain });
-        }
-        Ok(AssemblyCheck::Procedure(Box::new(PlannedProcedure {
+        let mut procedure = PlannedProcedure {
             base,
             steps,
             removal,
-        }))
-        .into())
+        };
+        for fit in fits.iter().filter(|fit| fit.is_press()) {
+            let [a, b] = fit.parts();
+            if !order.names().any(|n| n == a) || !order.names().any(|n| n == b) {
+                continue;
+            }
+            if !complete {
+                if !order.base().contains(a) || !order.base().contains(b) {
+                    return Err("insertion allows a press fit");
+                }
+                continue;
+            }
+            procedure.press(&[self.placed(a)?, self.placed(b)?])?;
+        }
+        if !complete {
+            return Ok(Check::AssemblyOrder {
+                base: procedure.base,
+                steps: plain,
+            });
+        }
+        Ok(AssemblyCheck::Procedure(Box::new(procedure)).into())
     }
 
-    fn install(&self, install: &FastenerInstall) -> Result<PlannedInstall, &'static str> {
+    fn install(&self, install: &FastenerInstall) -> Result<DriverInstall, &'static str> {
         let screw = install.fastener();
         let (at, into, medium, rules) = install.specification();
         let kind = match screw.kind() {
@@ -122,7 +120,7 @@ impl Draft {
             MetricSize::M8 => ScrewSize::M8,
             MetricSize::M10 => ScrewSize::M10,
         };
-        Ok(PlannedInstall {
+        Ok(DriverInstall {
             screw: PlannedScrew {
                 kind,
                 size,
@@ -136,8 +134,7 @@ impl Draft {
                 .iter()
                 .map(|name| self.placed(name))
                 .collect::<Result<_, _>>()?,
-            around: Vec::new(),
-            hold: match medium {
+            engagement: Engagement::Clear(match medium {
                 Medium::Plastic => ScrewHold::Plastic,
                 Medium::Metal => ScrewHold::Metal,
                 Medium::HeatSetInsert { grip, .. } => ScrewHold::Insert {
@@ -146,7 +143,7 @@ impl Draft {
                 Medium::Nut { grip, .. } => ScrewHold::Nut {
                     grip: Formula::fixed(*grip),
                 },
-            },
+            }),
             rules: ScrewRules {
                 thread: rules.engagement.map(Formula::fixed),
                 wall: rules.wall.map(Formula::fixed),

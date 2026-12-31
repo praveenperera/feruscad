@@ -36,11 +36,13 @@ impl PartialEq for Handle {
 }
 
 impl InsertStep {
-    pub(crate) fn installation(&self) -> Option<&FastenerInstall> {
+    /// The installation checked by a driven step.
+    pub fn installation(&self) -> Option<&FastenerInstall> {
         self.tool.as_ref().map(|t| &t.install)
     }
 
-    pub(crate) fn handle(&self) -> Option<(&Solid, Angle)> {
+    /// The additional handle sweep, if requested.
+    pub fn handle(&self) -> Option<(&Solid, Angle)> {
         self.tool
             .as_ref()?
             .handle

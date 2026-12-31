@@ -142,7 +142,9 @@ including fixed references, and extends each stroke to start or end outside thei
 `base_parts` are already installed and `ordered_parts` lists the insertions in sequence.
 `unlisted_parts` names omissions, including every part when there is no order.
 `short_stroke_steps` lists insertions that start inside the projected span of the
-obstacles, even when the specified stroke is clear. A passing answer applies only
+obstacles, even when the specified stroke is clear. If placement fails during this
+check, the field is `null` and the text report says `unknown`. An empty list means
+no short strokes were found. A passing answer applies only
 to the path checked. For multiple orders the lists follow requirement order and a
 part omitted from any order appears in the omissions.
 

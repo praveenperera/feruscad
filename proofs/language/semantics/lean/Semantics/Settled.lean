@@ -4,12 +4,12 @@ import Semantics.Asked
 The rule that nothing is lost between a call that makes a requirement and the files
 
 A run keeps a list of all fits and requirements that it makes, each with the parts that it is about. At its end, each one whose parts are
-all in the design has to be in the design, or the model gave it up under a name that begins with `_`. This is `Asks::lost`
+all in the design must be implied by a requirement or fit in the design, or the model gave it up under a name that begins with `_`. This is `Asks::lost`
 
 There a part is its name and its solids, as a search for a size makes many parts of one name. For one that was made before its part got
 another solid, the design needs only one of the same call, with other numbers or not: `volume_at_most` is another call than `volume_at_least`,
 and the part names are ordered for `rests_on`, `slide_clearance`, `turn_clearance`, assembly orders and tolerance stacks. The call keys for these include the roles of
-the parts. The key for a tolerance stack also includes its name. One about a part whose name the design does not have may stay behind. The examples at the end say what else the rule lets through
+the parts. Assembly keys also distinguish removal and which steps require drivers and handles. The key for a tolerance stack also includes its name. One about a part whose name the design does not have may stay behind. The examples at the end say what else the rule lets through
 -/
 
 namespace Asked
@@ -28,21 +28,43 @@ structure Run (Part Fit Need Key : Type) where
   needs : List (Made Need Key)
   fits : List (Made Fit Key)
 
-/-- Whether one did not get lost, for a design that asks for `asked`. One about the very parts of the design has to be in there itself -/
-def reached {Ask Key : Type} [DecidableEq Ask] (asked : List Ask) (call : Ask → String) (isSame isNamed : Bool) (own : Made Ask Key) : Bool :=
-  own.left || asked.contains own.ask || (!isSame && (!isNamed || asked.any fun a => call a == call own.ask))
+/-- Only a removal order has a projection, its exact insertion procedure (including tools).
+Fits and all other requirements have none. -/
+def implies [DecidableEq Ask] (insertion : Ask → Option Ask) (a b : Ask) : Bool :=
+  a == b || insertion a == some b
 
-/-- What did not get lost is given up, or the design asks for one of the same call, which is the very same one for the very same parts -/
-theorem reached_means {Ask Key : Type} [DecidableEq Ask] {asked : List Ask} {call : Ask → String} {isSame isNamed : Bool} {own : Made Ask Key}
-    (h : reached asked call isSame isNamed own) (hn : isNamed = true) :
-    own.left = true ∨ ∃ a ∈ asked, call a = call own.ask ∧ (isSame = true → a = own.ask) := by
+inductive Order where
+  | insert (driven : Bool)
+  | remove (driven : Bool)
+  deriving DecidableEq
+
+def projectOrder : Order → Option Order
+  | .remove d => some (.insert d)
+  | .insert _ => none
+
+example : implies projectOrder (.remove false) (.insert false) = true := by decide
+example : implies projectOrder (.insert false) (.remove false) = false := by decide
+example : implies projectOrder (.insert false) (.insert true) = false := by decide
+example : implies projectOrder (.remove false) (.insert true) = false := by decide
+
+/-- For earlier shapes the key must occur among calls made in this run that reached the design. -/
+def reached {Ask Key : Type} [DecidableEq Ask] (insertion : Ask → Option Ask)
+    (made : List (Made Ask Key)) (asked : List Ask) (call : Ask → String) (isSame isNamed : Bool) (own : Made Ask Key) : Bool :=
+  own.left || asked.any (fun a => implies insertion a own.ask) ||
+    (!isSame && (!isNamed || made.any fun m => call m.ask == call own.ask && asked.any fun a => implies insertion a m.ask))
+
+/-- The design answers an obligation implying this call, or a replacement with the same key on an earlier shape. -/
+theorem reached_means {Ask Key : Type} [DecidableEq Ask] {insertion : Ask → Option Ask}
+    {made : List (Made Ask Key)} {asked : List Ask} {call : Ask → String} {isSame isNamed : Bool} {own : Made Ask Key}
+    (h : reached insertion made asked call isSame isNamed own) (hn : isNamed = true) :
+    own.left = true ∨ ∃ a ∈ asked, ∃ b, implies insertion a b ∧ call b = call own.ask ∧ (isSame = true → b = own.ask) := by
   subst hn
   simp only [reached, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', Bool.not_true, Bool.false_eq_true, false_or,
-    List.contains_eq_mem, decide_eq_true_eq, List.any_eq_true, beq_iff_eq] at h
-  rcases h with (hl | hin) | ⟨hs, a, ha, he⟩
+    List.any_eq_true, beq_iff_eq] at h
+  rcases h with (hl | ⟨a, ha, hi⟩) | ⟨hs, m, _, he, a, ha, hi⟩
   · exact .inl hl
-  · exact .inr ⟨_, hin, rfl, fun _ => rfl⟩
-  · exact .inr ⟨a, ha, he, fun ht => by simp [hs] at ht⟩
+  · exact .inr ⟨a, ha, own.ask, hi, rfl, fun _ => rfl⟩
+  · exact .inr ⟨a, ha, m.ask, hi, he, fun ht => by simp [hs] at ht⟩
 
 section
 variable {Part Fit Need Key : Type} [DecidableEq Fit] [DecidableEq Need] [DecidableEq Key]
@@ -55,9 +77,9 @@ def hasAll (d : Design Part Fit Need) (parts : List Key) : Bool := parts.all fun
 def hasNames (d : Design Part Fit Need) (parts : List Key) : Bool := parts.all fun k => d.parts.any fun p => called (key p) == called k
 
 /-- The rule at the end of a run -/
-def settled (r : Run Part Fit Need Key) : Bool :=
-  (r.needs.all fun own => reached r.design.needs needCall (hasAll key r.design own.parts) (hasNames key called r.design own.parts) own)
-  && r.fits.all fun own => reached r.design.fits fitCall (hasAll key r.design own.parts) (hasNames key called r.design own.parts) own
+def settled (insertion : Need → Option Need) (r : Run Part Fit Need Key) : Bool :=
+  (r.needs.all fun own => reached insertion r.needs r.design.needs needCall (hasAll key r.design own.parts) (hasNames key called r.design own.parts) own)
+  && r.fits.all fun own => reached (fun _ => none) r.fits r.design.fits fitCall (hasAll key r.design own.parts) (hasNames key called r.design own.parts) own
 
 omit [DecidableEq Fit] [DecidableEq Need] in
 /-- A design that has a part has one with its name, so the second half of the rule asks for no less than the first -/
@@ -70,28 +92,28 @@ theorem hasNames_of_hasAll {d : Design Part Fit Need} {parts : List Key} (h : ha
 variable {key called needCall fitCall} {name : Part → String} {ends : Fit → String × String} {about : Need → String}
 
 /-- When files are written after a settled run, then for each requirement that the run made about parts whose names the design has, the model
-gave it up by name, or one of the same call holds, or the caller named its answer. It is the very same one if the design has the very same
+gave it up by name, or an obligation implying the same call holds, or the caller named its answer. The implied call must be exact for the same
 parts. The same is so for each fit -/
-theorem made_means_answered {meets fit others unknown over exceptions} {r : Run Part Fit Need Key} (hs : settled key called needCall fitCall r)
+theorem made_means_answered {insertion : Need → Option Need} {meets fit others unknown over exceptions} {r : Run Part Fit Need Key} (hs : settled key called needCall fitCall insertion r)
     (h : known name ends about r.design) (hover : others = none → over = true)
     (hw : writes (judged over (report name about meets fit others unknown r.design) exceptions)) :
     (∀ own ∈ r.needs, hasNames key called r.design own.parts → own.left = true
-      ∨ ∃ a ∈ r.design.needs, needCall a = needCall own.ask ∧ (hasAll key r.design own.parts = true → a = own.ask)
+      ∨ ∃ a ∈ r.design.needs, ∃ b, implies insertion a b ∧ needCall b = needCall own.ask ∧ (hasAll key r.design own.parts = true → b = own.ask)
         ∧ ∃ p ∈ r.design.parts, name p = about a ∧ ((meets p a).closed ∨ (meets p a).id ∈ exceptions))
     ∧ (∀ own ∈ r.fits, hasNames key called r.design own.parts → own.left = true
-      ∨ ∃ a ∈ r.design.fits, fitCall a = fitCall own.ask ∧ (hasAll key r.design own.parts = true → a = own.ask)
+      ∨ ∃ a ∈ r.design.fits, ∃ b, implies (fun _ => none) a b ∧ fitCall b = fitCall own.ask ∧ (hasAll key r.design own.parts = true → b = own.ask)
         ∧ ((fit a).closed ∨ (fit a).id ∈ exceptions)) := by
   obtain ⟨_, needs, fits, _⟩ := written_means_answered h hover hw
   simp only [settled, Bool.and_eq_true, List.all_eq_true] at hs
   constructor
   · intro own hown hp
-    rcases reached_means (hs.1 own hown) hp with hl | ⟨a, ha, hid, hsame⟩
+    rcases reached_means (hs.1 own hown) hp with hl | ⟨a, ha, b, hi, hid, hsame⟩
     · exact .inl hl
-    · exact .inr ⟨a, ha, hid, hsame, needs a ha⟩
+    · exact .inr ⟨a, ha, b, hi, hid, hsame, needs a ha⟩
   · intro own hown hp
-    rcases reached_means (hs.2 own hown) hp with hl | ⟨a, ha, hid, hsame⟩
+    rcases reached_means (hs.2 own hown) hp with hl | ⟨a, ha, b, hi, hid, hsame⟩
     · exact .inl hl
-    · exact .inr ⟨a, ha, hid, hsame, fits a ha⟩
+    · exact .inr ⟨a, ha, b, hi, hid, hsame, fits a ha⟩
 
 end
 
@@ -172,16 +194,16 @@ theorem left_means_named {steps : List (Step Ask Key)} : ∀ {known : List (Made
       · exact .inr (List.mem_cons_of_mem _ hin)
 
 /-- With the new rule, when files are written after a settled run, then for each requirement that the run made about parts whose names the
-design has, one of the same call holds, or the caller named its answer, or the text has a name for it that begins with `_` -/
+design has, an obligation implying the same call holds, or the caller named its answer, or the text has a name for it that begins with `_` -/
 theorem made_means_answered_or_named [DecidableEq Fit] [DecidableEq Need] [DecidableEq Key] {key : Part → Key} {called : Key → String}
     {needCall : Need → String} {fitCall : Fit → String} {name : Part → String}
-    {ends : Fit → String × String} {about : Need → String} {meets fit others unknown over exceptions}
+    {ends : Fit → String × String} {about : Need → String} {insertion : Need → Option Need} {meets fit others unknown over exceptions}
     {design : Design Part Fit Need} {steps : List (Step Need Key)} {fits : List (Made Fit Key)}
-    (hs : settled key called needCall fitCall ⟨design, after false steps [], fits⟩)
+    (hs : settled key called needCall fitCall insertion ⟨design, after false steps [], fits⟩)
     (h : known name ends about design) (hover : others = none → over = true)
     (hw : writes (judged over (report name about meets fit others unknown design) exceptions)) :
     ∀ k own, (after false steps [])[k]? = some own → hasNames key called design own.parts → .pass k .named ∈ steps
-      ∨ ∃ a ∈ design.needs, needCall a = needCall own.ask ∧ (hasAll key design own.parts = true → a = own.ask)
+      ∨ ∃ a ∈ design.needs, ∃ b, implies insertion a b ∧ needCall b = needCall own.ask ∧ (hasAll key design own.parts = true → b = own.ask)
         ∧ ∃ p ∈ design.parts, name p = about a ∧ ((meets p a).closed ∨ (meets p a).id ∈ exceptions) := by
   intro k own hk hp
   rcases (made_means_answered hs h hover hw).1 own (List.mem_of_getElem? hk) hp with hl | hin
@@ -198,7 +220,7 @@ def Example.writes (r : Example) : Bool :=
   Asked.writes (judged false (report (·.1) (·.1) (fun _ own => ⟨own.1, true⟩) (fun _ => ⟨"", true⟩) (some []) ⟨"", false⟩ r.design) [])
 
 /-- The rule for such a run, whose requirements are all of one kind -/
-def Example.settled (r : Example) : Bool := Asked.settled id (·.1) (·.1) (·.1) r
+def Example.settled (r : Example) : Bool := Asked.settled id (·.1) (·.1) (·.1) (fun _ => none) r
 
 /-- A requirement that is nowhere ends the run -/
 example : Example.settled (⟨⟨[("lid", 1)], [], []⟩, [⟨("lid", 100), [("lid", 1)], false⟩], []⟩ : Example) = false := by decide

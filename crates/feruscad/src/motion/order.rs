@@ -253,22 +253,22 @@ impl AssemblyOrder {
             .collect()
     }
 
-    pub(crate) fn short_strokes(&self, parts: &[Part]) -> Vec<String> {
+    pub(crate) fn short_strokes(&self, parts: &[Part]) -> Option<Vec<String>> {
         if self.full_strokes() {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        let Ok(all) = self.placed(parts) else {
-            return Vec::new();
-        };
-        self.steps
-            .iter()
-            .enumerate()
-            .filter_map(|(i, step)| {
-                let (there, coming) = all.split_at(self.base.len() + i);
-                (step.outside(&coming[0], there) > step.distance.in_mm())
-                    .then(|| step.part_name.to_string())
-            })
-            .collect()
+        let all = self.placed(parts).ok()?;
+        Some(
+            self.steps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, step)| {
+                    let (there, coming) = all.split_at(self.base.len() + i);
+                    (step.outside(&coming[0], there) > step.distance.in_mm())
+                        .then(|| step.part_name.to_string())
+                })
+                .collect(),
+        )
     }
 
     /// All parts that it names, in the order in which they are there
@@ -402,9 +402,10 @@ impl AssemblyOrder {
             ) {
                 Ok(None) => {}
                 Ok(Some(hit)) => {
-                    let advice = if parts
-                        .iter()
-                        .any(|p| p.name() == hit.by && p.role() == crate::PartRole::Reference)
+                    let advice = if self.base.contains(hit.by)
+                        && parts
+                            .iter()
+                            .any(|p| p.name() == hit.by && p.role() == crate::PartRole::Reference)
                     {
                         format!(
                             "It hits the fixed reference obstacle {}. Try another approach direction",
@@ -710,6 +711,22 @@ impl From<AssemblyOrder> for Requirement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_placement_leaves_short_strokes_unknown() {
+        let solid = crate::Solid::block(
+            crate::mm(1.),
+            crate::mm(1.),
+            crate::mm(1.),
+            crate::Point3::ORIGIN,
+        )
+        .unwrap();
+        let base = Part::new("base", &solid).unwrap();
+        let pin = Part::new("pin", &solid).unwrap();
+        let step = InsertStep::new(&pin, Direction::Z, crate::mm(5.)).unwrap();
+        let order = AssemblyOrder::new(&[&base], vec![step]).unwrap();
+        assert_eq!(order.short_strokes(&[base]), None);
+    }
 
     #[test]
     fn parts_pressed_at_the_size_of_the_world_go_no_deeper_than_the_engine_takes() {

@@ -15,7 +15,8 @@ pub struct ProcedureCoverage {
     /// Parts omitted from at least one procedure, or all parts if there is none.
     pub unlisted_parts: Vec<String>,
     /// Parts whose checked insertion starts inside the existing obstacles' projected span.
-    pub short_stroke_steps: Vec<String>,
+    /// None if placement failed for any order needing a stroke check.
+    pub short_stroke_steps: Option<Vec<String>>,
     /// At least one procedure asks for removal.
     pub has_removal_order: bool,
     /// Separate motion claims submitted for certification.
@@ -26,7 +27,10 @@ pub struct ProcedureCoverage {
 
 impl ProcedureCoverage {
     pub(crate) fn of(design: &Design) -> Self {
-        let mut own = Self::default();
+        let mut own = Self {
+            short_stroke_steps: Some(Vec::new()),
+            ..Self::default()
+        };
         let orders = design.requirements().iter().filter_map(Requirement::order);
         for order in orders.clone() {
             own.has_assembly_order = true;
@@ -35,8 +39,12 @@ impl ProcedureCoverage {
                 .extend(order.base().iter().map(ToString::to_string));
             own.ordered_parts
                 .extend(order.steps().iter().map(|s| s.part_name().to_string()));
-            own.short_stroke_steps
-                .extend(order.short_strokes(design.parts()));
+            if let Some(steps) = &mut own.short_stroke_steps {
+                match order.short_strokes(design.parts()) {
+                    Some(found) => steps.extend(found),
+                    None => own.short_stroke_steps = None,
+                }
+            }
         }
         for part in design.parts() {
             if !own.has_assembly_order
@@ -81,7 +89,9 @@ impl fmt::Display for ProcedureCoverage {
             names(&self.base_parts),
             names(&self.ordered_parts),
             names(&self.unlisted_parts),
-            names(&self.short_stroke_steps),
+            self.short_stroke_steps
+                .as_deref()
+                .map_or_else(|| "unknown".to_string(), names),
             self.has_removal_order,
             self.motion_certificates_requested,
             self.motion_certificates_verified

@@ -844,7 +844,14 @@ impl fmt::Display for Report {
             };
             writeln!(f, "{word}{excepted} {a}")?;
         }
-        writeln!(f, "{}", self.procedure_coverage)?;
+        let coverage = &self.procedure_coverage;
+        if coverage.has_assembly_order
+            || coverage.unlisted_parts.len() > 1
+            || coverage.motion_certificates_requested > 0
+            || self.answers.iter().any(|a| a.subject == Subject::Motion)
+        {
+            writeln!(f, "{coverage}")?;
+        }
         for note in &self.notes {
             let part = note
                 .part

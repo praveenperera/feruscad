@@ -2,8 +2,8 @@
 use super::super::{PlannedDirection, PlannedPlane, fits::Whole, frame::FrameError};
 use super::fastener::Screw;
 use super::{
-    Formula, Key, ModelError, PlannedBody, PlannedInstall, Rebuilt, ScrewHold, Sized, body_sizes,
-    solids::check_tool, text,
+    Formula, Key, ModelError, PlannedBody, PlannedInstall, PlannedScrew, Rebuilt, ScrewHold,
+    ScrewRules, Sized, body_sizes, solids::check_tool, text,
 };
 use feruscad_kernel::{self as k, Affine, Axis, Direction, Motion, PartMove, Plane, Solid, v3};
 use feruscad_units::Dimension;
@@ -35,7 +35,12 @@ pub struct ProcedureStep {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Insertion {
     /// Slide along this direction.
-    Slide(PlannedDirection),
+    Slide {
+        /// Insertion direction.
+        way: PlannedDirection,
+        /// Parts allowing the final overlap during insertion or removal.
+        pressed: Vec<Key>,
+    },
     /// Insert and drive a modeled fastener.
     Driven(Box<PlannedDriver>),
 }
@@ -43,12 +48,96 @@ pub enum Insertion {
 /// Access at a particular step. The order alone determines the obstacles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedDriver {
-    /// The installation's separate list of surrounding parts must be empty.
-    pub install: PlannedInstall,
-    /// The thread engages the last stack part through a press fit.
-    pub threaded: bool,
+    /// Installation without an independent list of obstacles.
+    pub install: DriverInstall,
     /// Additional handle sweep.
     pub handle: Option<PlannedHandle>,
+}
+
+/// A procedure supplies all obstacles from the order itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriverInstall {
+    /// Modeled fastener.
+    pub screw: PlannedScrew,
+    /// Head position.
+    pub at: [Formula; 3],
+    /// Installation axis.
+    pub into: PlannedDirection,
+    /// Parts from the seat through the thread owner.
+    pub stack: Vec<Key>,
+    /// How the screw meets the last part.
+    pub engagement: Engagement,
+    /// Installation limits.
+    pub rules: ScrewRules,
+}
+
+/// Only a direct thread in plastic or metal can allow overlap.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Engagement {
+    /// No overlap allowance.
+    Clear(ScrewHold),
+    /// Direct fit in plastic.
+    Plastic,
+    /// Direct fit in metal.
+    Metal,
+}
+
+impl Engagement {
+    /// Apply an explicit press fit to a compatible thread owner.
+    pub fn engage(&mut self) -> Result<(), &'static str> {
+        *self = match self {
+            Self::Clear(ScrewHold::Plastic) | Self::Plastic => Self::Plastic,
+            Self::Clear(ScrewHold::Metal) | Self::Metal => Self::Metal,
+            _ => return Err("the stack has no direct thread fit"),
+        };
+        Ok(())
+    }
+
+    /// Whether the thread may overlap the last stack part.
+    pub fn threaded(&self) -> bool {
+        !matches!(self, Self::Clear(_))
+    }
+}
+
+impl DriverInstall {
+    /// The corresponding standalone installation, without extra obstacles.
+    pub fn standalone(&self) -> PlannedInstall {
+        PlannedInstall {
+            screw: self.screw.clone(),
+            at: self.at.clone(),
+            into: self.into.clone(),
+            stack: self.stack.clone(),
+            around: Vec::new(),
+            rules: self.rules.clone(),
+            hold: match &self.engagement {
+                Engagement::Clear(hold) => hold.clone(),
+                Engagement::Plastic => ScrewHold::Plastic,
+                Engagement::Metal => ScrewHold::Metal,
+            },
+        }
+    }
+
+    fn sizes(&self) -> Vec<Sized<'_>> {
+        let hold = match &self.engagement {
+            Engagement::Clear(h) => Some(h),
+            _ => None,
+        };
+        PlannedInstall::sizes_of(&self.screw, &self.at, &self.into, hold, &self.rules)
+    }
+
+    fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        let hold = match &mut self.engagement {
+            Engagement::Clear(h) => Some(h),
+            _ => None,
+        };
+        PlannedInstall::formulas_mut_of(
+            &mut self.screw,
+            &mut self.at,
+            &mut self.into,
+            hold,
+            &mut self.rules,
+        )
+    }
 }
 
 /// Handle in screw coordinates.
@@ -61,6 +150,40 @@ pub struct PlannedHandle {
 }
 
 impl PlannedProcedure {
+    /// Apply a fit to every step that sweeps against the other part, in either direction.
+    pub fn press(&mut self, pair: &[Key; 2]) -> Result<bool, &'static str> {
+        let mut changed = false;
+        for [moving, other] in [pair.each_ref(), [&pair[1], &pair[0]]] {
+            let Some(i) = self.steps.iter().position(|s| &s.part == moving) else {
+                continue;
+            };
+            let present = self.base.contains(other)
+                || self.steps[..i].iter().any(|s| &s.part == other)
+                || self.removal.as_ref().is_some_and(|order| {
+                    order.iter().position(|p| p == other) > order.iter().position(|p| p == moving)
+                });
+            if !present {
+                continue;
+            }
+            match &mut self.steps[i].insertion {
+                Insertion::Slide { pressed, .. } => {
+                    if !pressed.contains(other) {
+                        pressed.push(other.clone());
+                        changed = true;
+                    }
+                }
+                Insertion::Driven(d) => {
+                    if d.install.stack.last() != Some(other) {
+                        return Err("only the thread owner can engage the screw");
+                    }
+                    changed |= !d.install.engagement.threaded();
+                    d.install.engagement.engage()?;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     pub(super) fn placed(&self) -> Vec<&Key> {
         self.base
             .iter()
@@ -73,7 +196,7 @@ impl PlannedProcedure {
             .iter()
             .filter_map(|s| match &s.insertion {
                 Insertion::Driven(d) => Some(&d.handle.as_ref()?.shape),
-                Insertion::Slide(_) => None,
+                Insertion::Slide { .. } => None,
             })
             .collect()
     }
@@ -95,10 +218,7 @@ impl PlannedProcedure {
         for step in &self.steps {
             if let Insertion::Driven(driver) = &step.insertion {
                 let install = &driver.install;
-                install.check(by)?;
-                if !install.around.is_empty() {
-                    return Err(bad("the order alone supplies obstacles"));
-                }
+                install.standalone().check(by)?;
                 if install
                     .stack
                     .iter()
@@ -106,10 +226,6 @@ impl PlannedProcedure {
                     .any(|(i, p)| install.stack[..i].contains(p))
                 {
                     return Err(bad("the stack repeats a part"));
-                }
-                if driver.threaded && !matches!(install.hold, ScrewHold::Plastic | ScrewHold::Metal)
-                {
-                    return Err(bad("the stack has no direct thread fit"));
                 }
                 if let Some(handle) = &driver.handle {
                     check_tool(&handle.shape, by)?;
@@ -124,7 +240,7 @@ impl PlannedProcedure {
         for step in &self.steps {
             all.push(Sized::positive("stroke", &step.distance));
             match &step.insertion {
-                Insertion::Slide(way) => all.extend(way.sizes()),
+                Insertion::Slide { way, .. } => all.extend(way.sizes()),
                 Insertion::Driven(driver) => {
                     all.extend(driver.install.sizes());
                     if let Some(h) = &driver.handle {
@@ -142,7 +258,7 @@ impl PlannedProcedure {
         for step in &mut self.steps {
             all.push(&mut step.distance);
             match &mut step.insertion {
-                Insertion::Slide(way) => all.extend(way.formulas_mut()),
+                Insertion::Slide { way, .. } => all.extend(way.formulas_mut()),
                 Insertion::Driven(driver) => {
                     all.extend(driver.install.formulas_mut());
                     if let Some(h) = &mut driver.handle {
@@ -215,11 +331,11 @@ impl ProcedureStep {
     ) -> Result<(), String> {
         let mut there: Vec<_> = installed.iter().collect();
         let drive = match &self.insertion {
-            Insertion::Slide(_) => None,
+            Insertion::Slide { .. } => None,
             Insertion::Driven(driver) => Some(Driver::resolve(built, driver, part, &there)?),
         };
         let back = match &self.insertion {
-            Insertion::Slide(way) => built.direction(way)?.reversed(),
+            Insertion::Slide { way, .. } => built.direction(way)?.reversed(),
             Insertion::Driven(driver) => built.direction(&driver.install.into)?.reversed(),
         };
         let distance = built.length(&self.distance)?;
@@ -249,8 +365,15 @@ impl ProcedureStep {
                 Ok(())
             };
             const DEEP: f64 = 0.02;
+            let pressed_depth = |solid: &Solid| {
+                solid
+                    .intersect(&other.solid)
+                    .ok()
+                    .and_then(|s| s.widest_ball_within(f64::INFINITY))
+                    .map_or(DEEP, |ball| (2. * ball.radius * 1.25).clamp(DEEP, k::REACH))
+            };
             if let Some(d) = &drive
-                && d.plan.threaded
+                && d.plan.install.engagement.threaded()
                 && d.plan.install.stack.last() == Some(other.name)
             {
                 let end = d.axis.through + back.vector() * (d.screw.thread - d.screw.length);
@@ -259,12 +382,12 @@ impl ProcedureStep {
                     .map_err(text)?;
                 sweep(Arc::new(halves.front.ok_or("missing screw head")?), DEEP)?;
                 let thread = halves.back.ok_or("missing screw thread")?;
-                let depth = thread
-                    .intersect(&other.solid)
-                    .ok()
-                    .and_then(|s| s.widest_ball_within(f64::INFINITY))
-                    .map_or(DEEP, |ball| (2. * ball.radius * 1.25).clamp(DEEP, k::REACH));
+                let depth = pressed_depth(&thread);
                 sweep(Arc::new(thread), depth)?;
+            } else if let Insertion::Slide { pressed, .. } = &self.insertion
+                && pressed.contains(other.name)
+            {
+                sweep(Arc::clone(&part.solid), pressed_depth(&part.solid))?;
             } else {
                 sweep(Arc::clone(&part.solid), DEEP)?;
             }
@@ -297,7 +420,7 @@ impl<'a> Driver<'a> {
                 return Err(format!("stack part {name} is absent"));
             }
         }
-        let screw = Screw::of(install, parameters)?;
+        let screw = Screw::of(&install.standalone(), parameters)?;
         let frame = PlannedPlane::facing(install.at.clone(), install.into.reversed())
             .resolve(parameters)
             .map_err(|e| match e {
@@ -338,7 +461,12 @@ impl<'a> Driver<'a> {
                     .and_then(|m| m.with_part("tool envelope", Arc::clone(&solid), &[motion]))
                     .and_then(|m| m.with_part(p.name.as_str(), Arc::clone(&p.solid), &[]))
                     .and_then(|m| m.check_gap(0.))
-                    .map_err(|e| format!("{} blocks the {phase}: {e}", p.name))?;
+                    .map_err(|e| match e {
+                        k::MotionError::Collision(_) | k::MotionError::TooClose(_) => {
+                            format!("{} blocks the {phase}: {e}", p.name)
+                        }
+                        _ => format!("clearance for the {phase} past {} is unproven: {e}", p.name),
+                    })?;
             }
             Ok::<_, String>(())
         };

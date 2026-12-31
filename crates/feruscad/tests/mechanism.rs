@@ -1034,3 +1034,45 @@ fn driven_step_rejects_exclusions_and_records_tool_and_removal_assumptions() {
         answer.assumptions
     );
 }
+
+#[test]
+fn only_a_base_reference_is_a_fixed_obstacle() {
+    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(12.)).unwrap();
+    let bolt = Part::reference("bolt", &screw.solid().unwrap()).unwrap();
+    let base = part("base", [4., 4., 4.], point(20., 0., 0.));
+    let block = part("block", [6., 6., 2.], point(0., 0., -16.));
+    let inserted = AssemblyOrder::new(
+        &[&base],
+        vec![
+            down(&bolt),
+            InsertStep::new(&block, -Direction::Z, mm(40.)).unwrap(),
+        ],
+    )
+    .unwrap();
+    let fixed = AssemblyOrder::new(
+        &[&base, &bolt],
+        vec![InsertStep::new(&block, -Direction::Z, mm(40.)).unwrap()],
+    )
+    .unwrap();
+    let parts = [base, bolt, block];
+    for (order, expected, absent) in [
+        (
+            fixed,
+            "fixed reference obstacle bolt",
+            "Put block in before",
+        ),
+        (
+            inserted,
+            "Put block in before bolt",
+            "fixed reference obstacle",
+        ),
+    ] {
+        let answer = answers(design(&parts, vec![order.into()]), Subject::AssemblyOrder)
+            .pop()
+            .unwrap();
+        assert!(
+            answer.text.contains(expected) && !answer.text.contains(absent),
+            "{answer}"
+        );
+    }
+}

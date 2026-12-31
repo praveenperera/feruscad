@@ -112,6 +112,13 @@ fn one_part_or_a_design_with_an_order_is_told_nothing() {
         assert_eq!(exit, exits, "{result}");
         assert_eq!(told(&result), [""; 0], "{file}");
     }
+    assert!(checked(&folder, "one.fcad").1["report"]["procedure_coverage"].is_object());
+    assert!(
+        !folder
+            .told(&["check", "one.fcad"])
+            .1
+            .contains("procedure coverage:")
+    );
     // the same places, and only the order knows that nobody gets there
     let (_, text) = folder.told(&["check", "top.fcad"]);
     assert_has(

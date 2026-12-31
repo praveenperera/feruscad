@@ -328,3 +328,24 @@ fn an_insertion_alone_cannot_discharge_a_service_order() {
     );
     assert!(wrong.contains("bad_options"), "{wrong}");
 }
+
+#[test]
+fn a_plain_order_on_a_new_shape_cannot_replace_removal_or_driving() {
+    let plain = "assembly_order(base: [base, inner], steps: [insert_step(lid, -Z, 40mm)?])?";
+    for old in [
+        "assembly_order(base: [base, inner], steps: [insert_step(old, -Z, 40mm)?])?.with_removal(order: [old])?",
+        "assembly_order(base: [base, inner], steps: [insert_step_driven(old, screw(.SocketHeadCap, .M3, 12mm)?, 40mm, at: (0mm, 0mm, 0mm), into: -Z, under: base, last: base, medium: .Plastic)?])?",
+    ] {
+        let parts = format!(
+            r#"{ENCLOSURE}
+    let old = part("lid", box(width: 36mm, depth: 36mm, height: 2mm, center: (0mm, 0mm, 21mm))?)?
+    let rules = [{old}, {plain}]
+    "#
+        );
+        let told = refusal(&parts, "rules[1]");
+        assert!(
+            told.contains("lost_requirement") && told.contains("earlier shape"),
+            "{told}"
+        );
+    }
+}

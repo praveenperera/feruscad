@@ -150,15 +150,22 @@ pub struct PlannedInstall {
 
 impl PlannedInstall {
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
-        let Self {
-            screw,
-            at,
-            into,
-            stack: _,
-            around: _,
-            hold,
-            rules,
-        } = self;
+        Self::sizes_of(
+            &self.screw,
+            &self.at,
+            &self.into,
+            Some(&self.hold),
+            &self.rules,
+        )
+    }
+
+    pub(super) fn sizes_of<'a>(
+        screw: &'a PlannedScrew,
+        at: &'a [Formula; 3],
+        into: &'a PlannedDirection,
+        hold: Option<&'a ScrewHold>,
+        rules: &'a ScrewRules,
+    ) -> Vec<Sized<'a>> {
         let ScrewRules {
             thread,
             wall,
@@ -173,7 +180,7 @@ impl PlannedInstall {
         }
         all.extend(at.iter().map(|own| Sized::length("place", own)));
         all.extend(into.sizes());
-        if let ScrewHold::Insert { grip } | ScrewHold::Nut { grip } = hold {
+        if let Some(ScrewHold::Insert { grip } | ScrewHold::Nut { grip }) = hold {
             all.push(Sized::length("grip", grip));
         }
         let limits = [
@@ -192,22 +199,29 @@ impl PlannedInstall {
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
-        let Self {
-            screw,
-            at,
-            into,
-            stack: _,
-            around: _,
-            hold,
-            rules,
-        } = self;
+        Self::formulas_mut_of(
+            &mut self.screw,
+            &mut self.at,
+            &mut self.into,
+            Some(&mut self.hold),
+            &mut self.rules,
+        )
+    }
+
+    pub(super) fn formulas_mut_of<'a>(
+        screw: &'a mut PlannedScrew,
+        at: &'a mut [Formula; 3],
+        into: &'a mut PlannedDirection,
+        hold: Option<&'a mut ScrewHold>,
+        rules: &'a mut ScrewRules,
+    ) -> Vec<&'a mut Formula> {
         let mut all = vec![&mut screw.length];
         if let ScrewThread::Length(own) = &mut screw.thread {
             all.push(own);
         }
         all.extend(at);
         all.extend(into.formulas_mut());
-        if let ScrewHold::Insert { grip } | ScrewHold::Nut { grip } = hold {
+        if let Some(ScrewHold::Insert { grip } | ScrewHold::Nut { grip }) = hold {
             all.push(grip);
         }
         let limits = [

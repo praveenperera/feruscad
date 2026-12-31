@@ -271,9 +271,19 @@ struct Made {
     given_up: bool,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct CallKey<'a> {
+    sort: Sort,
+    stack: Option<&'a Name>,
+    names: Vec<&'a Name>,
+    removal: bool,
+    // Keep the position of each driven step and any additional handle obligation.
+    drivers: Vec<(usize, bool)>,
+}
+
 impl Made {
     /// What it is about, whatever its limit is and whatever shape the parts had
-    fn about(&self) -> (Sort, Option<&Name>, Vec<&Name>) {
+    fn about(&self) -> CallKey<'_> {
         let mut names: Vec<&Name> = self.parts.iter().map(|part| &part.name).collect();
         // which one lies on the other, goes in first, or moves matters, and a gap is the same from both sides
         if !matches!(
@@ -291,7 +301,25 @@ impl Made {
             Ask::Requirement(own) => own.stack().map(ToleranceStack::name),
             Ask::Fit(_) => None,
         };
-        (self.sort, stack, names)
+        let mut key = CallKey {
+            sort: self.sort,
+            stack,
+            names,
+            removal: false,
+            drivers: Vec::new(),
+        };
+        if let Ask::Requirement(own) = &self.ask
+            && let Some(order) = own.order()
+        {
+            key.removal = order.removal().is_some();
+            for (i, step) in order.steps().iter().enumerate() {
+                if step.installation().is_some() {
+                    key.drivers
+                        .push((order.base().len() + i, step.handle().is_some()));
+                }
+            }
+        }
+        key
     }
 }
 
