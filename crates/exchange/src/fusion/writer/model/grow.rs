@@ -23,6 +23,12 @@ use super::turned::laying;
 use super::{FailedStep, Outline, SPECK, Translation, Unsupported};
 use crate::Outcome;
 
+pub(super) enum AxisMotion {
+    Fixed,
+    Reversible(Expr),
+    Turning,
+}
+
 /// A body of the source while the file grows with it
 pub(super) struct Grown {
     body: BodyId,
@@ -312,13 +318,24 @@ impl<'a> Translation<'a> {
         Ok([self.shift(x)?, self.shift(y)?, self.shift(z)?])
     }
 
-    /// Whether the sizes only change how long a vector is
-    pub(super) fn keeps_direction(&mut self, way: &PlannedDirection) -> Result<bool> {
+    fn keeps_direction(&mut self, way: &PlannedDirection) -> Result<bool> {
         let PlannedDirection::Vector(way) = way else {
             return Ok(true);
         };
+        let way = self.way(way)?;
+        match self.axis_motion(&way)? {
+            AxisMotion::Fixed => Ok(true),
+            AxisMotion::Turning => Ok(false),
+            AxisMotion::Reversible(lead) => bail!(Unsupported(format!(
+                "nothing in the source keeps {} on one side of 0, where the plane turns around",
+                self.recipe.words(&lead)
+            ))),
+        }
+    }
+
+    pub(super) fn axis_motion(&self, way: &Way) -> Result<AxisMotion> {
         let mut parts = Vec::new();
-        for part in self.way(way)? {
+        for part in way {
             if let Some(part) = part.formula()
                 && !part.cancels_out()?
             {
@@ -326,19 +343,16 @@ impl<'a> Translation<'a> {
             }
         }
         let Some(lead) = parts.first().cloned() else {
-            return Ok(true);
+            return Ok(AxisMotion::Fixed);
         };
         if !Expr::are_multiples(parts)? {
-            return Ok(false);
+            return Ok(AxisMotion::Turning);
         }
-        ensure!(
-            self.recipe.sided(&lead).is_some(),
-            Unsupported(format!(
-                "nothing in the source keeps {} on one side of 0, where the plane turns around",
-                self.recipe.words(&lead)
-            ))
-        );
-        Ok(true)
+        if self.recipe.sided(&lead).is_some() {
+            Ok(AxisMotion::Fixed)
+        } else {
+            Ok(AxisMotion::Reversible(lead))
+        }
     }
 
     /// The origin of a plane in the source. Its direction has to be a fixed one
@@ -420,6 +434,16 @@ impl<'a> Translation<'a> {
             return Ok(rod);
         }
         let origin = self.origin(on, drawn.state.plane.normal())?;
+        self.straight(drawn, origin, height, beside)
+    }
+
+    pub(super) fn straight(
+        &mut self,
+        drawn: Drawn<'_>,
+        origin: Way,
+        height: Shift,
+        beside: Frame,
+    ) -> Result<Grown> {
         let plane = drawn.state.plane;
         for turn in [beside.turn, Placement::STILL, laying(plane)?] {
             let frame = Frame {

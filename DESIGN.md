@@ -574,9 +574,10 @@ The same feature writes F3D parts.
   intersections of a whole thread need no such name and are supported
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
-- The direction of a plane has to be a fixed one. A vector whose parts keep their ratio, such as the way between
-  the ends of `cylinder_along` when both move along one line, counts as fixed if its length provably stays on one
-  side of 0. Any other one is refused
+- A vector whose components keep their ratio and whose leading component stays on one side of zero gives a
+  fixed plane normal. For a centered circular pad spanning the vector, the endpoints can also trade places.
+  The disc stays in the same plane and the signed projection onto its original normal drives the extrusion.
+  Other sketches on a plane that can reverse still need a proof of orientation
 - A `Recipe` holds what the file states. All sketches of the file lie on the ground, except for those of a Revolve or
   a Sweep on an offset plane, and an extrusion starts at a stated distance from it (`ProfileOffset`), so later pads,
   pockets and prisms can start on any level plane. A body on a tilted or upright plane is drawn lying down, and a

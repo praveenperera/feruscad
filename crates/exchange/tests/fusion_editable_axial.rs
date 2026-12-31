@@ -330,3 +330,26 @@ fn an_edit_that_leaves_a_rod_no_length_has_no_value() {
     let why = file.values(&[("radius", 0.)]).unwrap_err();
     assert_eq!(why, EvalError::Domain("division by zero"));
 }
+
+#[test]
+fn a_rod_follows_its_ends_when_the_axis_reverses() {
+    let start = [mm(0.), of("lift") - mm(2.), mm(0.)];
+    let end = [mm(0.), of("lift") + of("reach"), mm(0.)];
+    let Operand::Prism { on, sketch, height } = rod(start, &end, mm(2.)) else {
+        unreachable!()
+    };
+    let model = model(
+        FirstWork::Pad {
+            on,
+            sketch,
+            height,
+            origin: StepOrigin::Authored,
+        },
+        vec![],
+        &[("reach", mm(20.)), ("lift", mm(3.))],
+    );
+    let file = exported("reversible", &model);
+    assert_follows(&file, &model, ("reach", "8 mm", mm(8.)));
+    assert_follows(&file, &model, ("reach", "-9 mm", mm(-9.)));
+    assert_follows(&file, &model, ("lift", "-12 mm", mm(-12.)));
+}

@@ -9,7 +9,7 @@ use feruscad_kernel::{Direction, Placement, Plane, v3};
 
 use super::super::formula::{Formula as Expr, Function, Kind, Sign};
 use super::super::recipe::{Curve, Part, Sketch};
-use super::grow::{Drawn, Grown};
+use super::grow::{AxisMotion, Drawn, Grown};
 use super::outline::plain;
 use super::place::{Extent, Extents, Frame, Laid, Shift, Span, Way};
 use super::turned::{Bench, Lathe, Reach, laying};
@@ -44,22 +44,36 @@ impl Translation<'_> {
         beside: &Frame,
     ) -> Result<Option<Grown>> {
         let noted = self.assumptions.len();
-        let Some((from, way)) = self.swing(on)? else {
+        let Some((from, way, motion)) = self.swing(on)? else {
             return Ok(None);
         };
         let Some(radius) = self.centered_radius(drawn)? else {
             self.assumptions.truncate(noted);
             return Ok(None);
         };
-        let chord = chord(&from, &way, beside)?.ok_or_eyre(LEAVES_EVERY_PLANE)?;
         let is_whole = self.is_long(height, &way);
+        if let AxisMotion::Reversible(_) = motion {
+            if !is_whole {
+                self.assumptions.truncate(noted);
+                return Ok(None);
+            }
+            // A centered disc is unchanged by reversal. Project the end onto the
+            // original normal so the extrusion can follow it through either sign.
+            let n = drawn.state.plane.normal().vector();
+            let signed = way[0]
+                .times(n.x)?
+                .plus(&way[1].times(n.y)?)?
+                .plus(&way[2].times(n.z)?)?;
+            return self.straight(drawn, from, signed, beside.clone()).map(Some);
+        }
+        let chord = chord(&from, &way, beside)?.ok_or_eyre(LEAVES_EVERY_PLANE)?;
         self.rod(drawn, chord, (&radius, height, is_whole), beside)
             .map(Some)
     }
 
     /// The start and the direction of an axis that turns with sizes, or nothing for any other plane,
     /// for which the caller notes the same assumptions again
-    fn swing(&mut self, on: &PlannedPlane) -> Result<Option<(Way, Way)>> {
+    fn swing(&mut self, on: &PlannedPlane) -> Result<Option<(Way, Way, AxisMotion)>> {
         let (origin, normal) = match on {
             PlannedPlane::Axial { origin, normal } => (origin.as_ref(), normal.as_ref()),
             PlannedPlane::Facing(plane) => (&plane.origin, &plane.normal),
@@ -69,11 +83,13 @@ impl Translation<'_> {
             return Ok(None);
         };
         let noted = self.assumptions.len();
-        if self.keeps_direction(normal)? {
+        let way = self.way(vector)?;
+        let motion = self.axis_motion(&way)?;
+        if matches!(motion, AxisMotion::Fixed) {
             self.assumptions.truncate(noted);
             return Ok(None);
         }
-        Ok(Some((self.way(origin)?, self.way(vector)?)))
+        Ok(Some((self.way(origin)?, way, motion)))
     }
 
     /// Whether the normal of a plane turns with sizes along the axis of a cylinder

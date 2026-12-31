@@ -67,6 +67,8 @@ Stored states and the final body count guard against unintended copies.
 
 A circular pad can follow two moving endpoints in a plane of fixed orientation. A full
 revolution about their line keeps the endpoints and radius driven.
+When the endpoints travel along a fixed line, a centered disc can extrude in
+either direction as the endpoints exchange order. They must remain distinct.
 
 On straight planetary gears, a sun or planet bore follows its diameter parameter in the blank sketch.
 
