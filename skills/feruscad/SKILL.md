@@ -63,14 +63,16 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
    ```
 
    `problems` gives each error with line number and `hint`. In `report`, `answers` entries include `verdict` and `is_warning`, and `counts` totals them. Exit code 0 can still include warnings—read every warning.
-3. **Check how parts go together** whenever a design has two or more printed parts, or one that mounts on or inside something that exists. `ok` covers the final places only, and `check` prints a `note` (`report.notes`) while no order is there. Model the surroundings as `reference` parts, and add an order to `requirements`:
+3. **Check how parts go together** whenever a design has two or more printed parts, or one that mounts on or inside something that exists. Without an order, `ok` covers the final places only and `check` prints a `note` (`report.notes`). Model the surroundings as `reference` parts, and add an order to `requirements`:
 
    ```text
    let order = assembly_order(base: [housing], steps: [insert_step(bracket, Y, 80mm)?, insert_step(insert, Y, 80mm)?])?
    design(parts: [bracket, insert, housing], fits, requirements: [order])
    ```
 
-   Each step proves a straight move of one rigid part past everything in place before it. Add `check_fastener` for each screw: its seat, its thread, and room for the tool. Neither covers snaps that flex, parts that tilt, or room for hands and eyes, so check those yourself and tell the user. `feruscad guide motion.md#how-parts-go-together` has a complete program.
+   Each step slides one rigid part past those already installed. Keep `check_fastener` for seat and engagement. Use `insert_step_driven` for a modeled screw or `insert_step_threaded` with `thread_fit` for a tapped hole. Add `with_handle` for driver swing and `with_removal` for service. See `feruscad guide motion.md#driven-screws-and-driver-swing`.
+
+   For a multi-move path or a snap that flexes, use the applicable Rust checks or disclose the unchecked step. Never use `without` to hide a blocker. Inspect hand clearance and sight lines separately.
 4. **Inspect visually**, even while `check` refuses the model, and open the PNG path in `picture`:
 
    ```sh
@@ -135,7 +137,7 @@ Sizes go after the file with units (`feruscad check clip.fcad width=80mm`). Exit
 - Fix the model, never the check. Use `--except` only when the user agrees.
 - Answer every warning: reorient for printing, add `supports:` or `brim:`, or explain why it is acceptable.
 - Give a part that carries a load `walls: 6` and `infill: 40` in its `part(..)`. They reach the OrcaSlicer files, and no check judges strength.
-- Before you hand over several parts, or a part that mounts among existing ones: `assembly_order` holds with the surroundings as `reference` parts in its base, `check_fastener` holds for each screw, and the user knows what these do not cover.
+- Before handing over several parts or a mount, read `procedure coverage:` (`report.procedure_coverage` in JSON) even on exit 0. Compare the base and ordered parts with the intended sequence, resolve omissions and short strokes, and check the assembly and fastener verdicts. Tell the user which tool paths and removals passed and what remains unverified.
 - Compute expected sizes, volume, and hole counts from the request independently and compare with `check`.
 - Report which sizes you chose, which face sits on the bed, and what no check can catch (`feruscad guide limits.md`).
 - Fits are defaults until the user measures their printer with `feruscad calibrate`. Never write unmeasured fits into `printer.json`. A bare number counts as an estimate; write real measurements as `{ "value": 0.15, "source": "measured" }`.

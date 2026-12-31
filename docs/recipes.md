@@ -170,6 +170,22 @@ fn ridge(wall: Length, inward: Bool) -> Result<Solid> {
 
 ## Screws, nuts and magnets
 
+### Driven fastener access
+
+#### Install
+
+Use `assembly_order` to drive the bolt before fitting the cover. In the [driver swing example](motion.md#driven-screws-and-driver-swing),
+`steps: [drive, close]` leaves room for the 12 mm driver. Use `insert_step_driven` for a clearance bore
+or `insert_step_threaded` with `drive.thread_fit()?` for a tapped plate. For a bracket or insert, see
+[installation among existing parts](motion.md#install-or-assemble-a-part-among-existing-ones).
+
+#### Take apart for service and removal
+
+The [service order](motion.md#service-order-and-how-to-remove-a-screw) passes with
+`.with_removal(order: [cover, bolt])?`. Change only the list to `[bolt, cover]` and check again.
+The cover blocks the driver even though it clears the bolt. Check [hand clearance and stepped tools](motion.md#hand-clearance-and-stepped-tools)
+separately. For a cover that must tilt on the way out, see [multi-move paths](motion.md#tilt-and-multi-move-paths).
+
 ### A hole for a flat head screw
 
 `drill` starts at `at` and cuts in the direction `way`, right through the part if you omit `depth`. `head` adds the countersink.

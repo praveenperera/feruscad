@@ -175,11 +175,17 @@ impl Guide {
         let (calls, more_calls) = self.calls_named(&topic);
         if !codes.is_empty() || !calls.is_empty() {
             let asked = codes.first().map_or(topic.as_str(), |own| own.code);
+            // A call can also name a task. Keep model instructions ahead of Rust titles
+            // that match only after stemming, such as "Assemblies" for "assembly".
+            let mut named: Vec<_> = self.titled(&topic).collect();
+            for section in self.with_name(asked, 3) {
+                if !named.contains(&section) {
+                    named.push(section);
+                }
+            }
+            named.sort_by_key(|own| own.about);
             return Found::Told(Told {
-                named: self
-                    .titled(&topic)
-                    .chain(self.with_name(asked, 3))
-                    .collect(),
+                named,
                 codes,
                 calls,
                 more_calls,
@@ -302,7 +308,7 @@ impl Guide {
         matching.into_iter()
     }
 
-    /// The sections that have a name as it is written: those for models first, and of them those with it the most
+    /// Prefer a section about the name to one that mentions it often in examples.
     fn with_name(&self, name: &str, most: usize) -> Vec<&Section> {
         let name = name.split('(').next().unwrap_or_default();
         let is_word = |own: char| own.is_alphanumeric() || own == '_';
@@ -318,7 +324,10 @@ impl Guide {
                 found.push((count, section));
             }
         }
-        found.sort_by_key(|(count, own)| (own.about, Reverse(*count)));
+        found.sort_by_key(|(count, own)| {
+            let heading = !own.is_page() && words_in_both(own.title, name) > 0;
+            (own.about, !heading, Reverse(*count))
+        });
         found.into_iter().take(most).map(|(_, own)| own).collect()
     }
 

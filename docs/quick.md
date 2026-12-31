@@ -129,9 +129,14 @@ ok, ..
   are still written, and the last line counts the warnings, as in `ok, with 2 warnings`
 - `fails` and `not_clear` block the export. Fix the model instead of working around the check
 - An `error` gives the line, the value it found and the value it expected. Most errors include a hint you can copy
-
 - A `note` tells what nobody checked. This design has two parts and no `assembly_order`, so nothing proves that the lid can be put in place.
-  See [how parts go together](motion.md#how-parts-go-together) for `insert_step`, `reference` parts around a mount, and `check_fastener`
+  For a mount, put the surrounding `reference` parts in the base and add [insertion steps](motion.md#the-order-of-assembly)
+- Before handing over several parts, read [`procedure coverage:`](motion.md#procedure-coverage) even on exit 0.
+  Check the base, ordered parts, omissions and short strokes against the intended sequence. Read the order verdict too
+- For screws, keep `check_fastener` and add [`insert_step_driven`](motion.md#driven-screws-and-driver-swing) or
+  `insert_step_threaded` for a tapped hole. For service, add `with_removal` and verify the removal sequence
+- For a multi-move path or a snap that flexes, use the supported Rust checks or tell the user what remains unchecked.
+  Never hide a blocker with `without`
 
 No check knows whether a part is strong, or whether a hole is where you wanted it. Look at the picture to catch both.
 
