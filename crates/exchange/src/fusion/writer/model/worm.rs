@@ -531,11 +531,11 @@ impl Translation<'_> {
         };
         note(
             "start_angle_in_section",
-            "The section is drawn at the angle at which the thread enters the wheel, so the worm stays in mesh when its sizes change",
+            "The section is drawn at the angle at which the thread enters the wheel",
         );
         note(
             "worm_limits",
-            "The equations assume that the root stays outside of the circle where the flanks start, and that the thread keeps a crest and a space",
+            "The root must remain outside the base circle and the thread must keep a crest and a space. Check the rebuilt thread after editing the module. Fusion can change its outer diameter incorrectly even with a healthy timeline.",
         );
     }
 

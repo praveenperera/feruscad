@@ -19,16 +19,13 @@ use cadmpeg_ir::design::expr::{
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{FeatureId, ParameterId, SketchEntityId, SketchId};
 use cadmpeg_ir::design::ops::datum::{Datum, DatumElement};
-use cadmpeg_ir::design::ops::shared::{Limit, RadialDimension, Span};
+use cadmpeg_ir::design::ops::shared::{Limit, Span};
 use cadmpeg_ir::design::ops::sketch::{
     AngleOperands, DefiningRole, DistanceAxis, EntityDefinition, Operand, Planar, PlanarCurve,
     RadialMeasure, SketchEntity, SketchPlane, SketchRelation,
 };
-use cadmpeg_ir::design::ops::swept::{
-    ExtrudeOrigin, HelicalSection, HelixLaw, HelixShape, HelixStart, HelixTaper, SectionPlacement,
-    SectionShape, SweepSection, Twist,
-};
-use cadmpeg_ir::design::options::{Boolean, BooleanOp, Hand, ProfileRef, SolidOutput, Targets};
+use cadmpeg_ir::design::ops::swept::{ExtrudeOrigin, SweepSection, Twist};
+use cadmpeg_ir::design::options::{Boolean, BooleanOp, ProfileRef, SolidOutput, Targets};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::selection::{
     BoundaryUse, MemberOrder, PickTarget, Picked, Picks, PrincipalEntity,
@@ -36,14 +33,12 @@ use cadmpeg_ir::design::selection::{
 use cadmpeg_ir::design::units::{Unit, UnitSymbol};
 use cadmpeg_ir::ids::BodyId;
 use cadmpeg_ir::scalar::{Angle, FiniteReal, Length};
-use cadmpeg_ir::units::UnitVector3;
 use cadmpeg_ir::validate::validate_neutral;
 use cadmpeg_ir::{CadIr, Codec, DecodeOptions};
 use feruscad_kernel::trig::{atan2, hypot, sin_cos};
 use feruscad_kernel::{
-    Affine, Axis, CompressionSpec, Direction, Drawing, ExtrudeOptions, Loop, Path, Pin, Plane,
-    PlaneName, Profile, Sketch, SketchRule, Solid, SpringEnds, SpringRise, SpringShape, SpringWire,
-    Tolerance, V2, compression_spring, extrude_shaped, v2, v3,
+    Affine, Axis, Direction, Drawing, ExtrudeOptions, Loop, Path, Pin, Plane, PlaneName, Profile,
+    Sketch, SketchRule, Solid, Tolerance, V2, extrude_shaped, v2, v3,
 };
 
 /// How far a place that the equations give may be from the one in the file, in mm
@@ -727,71 +722,6 @@ impl Archive {
                         .expect("the step makes a body");
                     solids.insert(made.clone(), block);
                     blocks.insert(made.clone(), (levels, shape.points));
-                }
-                FeatureOperation::HelicalSweep(coil) => {
-                    let HelicalSection::Generated {
-                        shape:
-                            SectionShape::Circle {
-                                diameter: Some(Dimension::Parameter(wire)),
-                                inner_diameter: None,
-                            },
-                        placement: Some(SectionPlacement::Center),
-                    } = &coil.section
-                    else {
-                        panic!("expected centered round wire")
-                    };
-                    let Some(HelixStart::Radius {
-                        radius: Some(RadialDimension::Diameter(Dimension::Parameter(diameter))),
-                        angle: None,
-                    }) = &coil.helix.start
-                    else {
-                        panic!("expected coil diameter")
-                    };
-                    let HelixShape::Helix {
-                        law:
-                            Some(HelixLaw::HeightTurns {
-                                height: Some(Dimension::Parameter(height)),
-                                turns: Some(Dimension::Parameter(turns)),
-                            }),
-                        taper: Some(HelixTaper::Angle(taper)),
-                    } = &coil.helix.shape
-                    else {
-                        panic!("expected height and turns")
-                    };
-                    assert_eq!(angle(taper, &values), 0.);
-                    assert_eq!(coil.helix.hand, Some(Dimension::Literal(Hand::Right)));
-                    let frame = coil.helix.placement.resolved.as_ref().unwrap();
-                    assert_eq!(frame.z_axis, UnitVector3::Z_AXIS);
-                    assert_eq!(frame.x_axis, UnitVector3::X_AXIS);
-                    let at = frame.origin.get();
-                    // Match the stored frame to its unique sketch before moving the datum.
-                    let mut supports = self.ir.design.sketches.iter().filter(|sketch| {
-                        matches!(&sketch.plane, SketchPlane::Placed(p)
-                            if (p.resolved.as_ref().unwrap().origin.get().z - at.z).abs() < SPECK)
-                    });
-                    let support = supports.next().unwrap();
-                    assert!(supports.next().is_none());
-                    let level = self.level(&support.id, &planes);
-                    let turns = number(&values[turns]);
-                    // Wind untrimmed wire. Only the decoded extrusion and intersection
-                    // determine which parts of its end sections survive.
-                    let spring = compression_spring(&CompressionSpec {
-                        wire: SpringWire::Round(number(&values[wire])),
-                        coil: number(&values[diameter]),
-                        turns,
-                        rise: SpringRise::Pitch(number(&values[height]) / turns),
-                        shape: SpringShape::Even,
-                        hand: feruscad_kernel::Hand::Right,
-                        ends: SpringEnds::Open,
-                        tolerance: Tolerance::STANDARD,
-                    })
-                    .unwrap();
-                    let shift = v3(at.x, at.y, level - spring.path().at(0.).unwrap().z);
-                    let wire = spring.solid().unwrap().moved(Affine::shift(shift)).unwrap();
-                    let (op, target) = applied(&coil.output);
-                    assert_eq!(*op, BooleanOp::Intersect);
-                    let whole = combined(&solids[target], op, &wire);
-                    solids.insert(target.clone(), whole);
                 }
                 FeatureOperation::Sweep(sweep) => {
                     let Some(Twist::Angle(twist)) = &sweep.controls.twist else {

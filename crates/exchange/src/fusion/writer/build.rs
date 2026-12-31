@@ -1,6 +1,5 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
-mod spring;
 mod thread;
 mod worm;
 
@@ -215,12 +214,6 @@ fn apply(
             let way = Corner::of(recipe, *body, *corner)?.edge();
             let (thread, parts) = thread::swept(drawn, way, twist.value(), &feature, facets)?;
             (*body, before(*body)?.union(&thread)?, parts)
-        }
-        Step::Coil { body, sketch, coil } => {
-            // the block has to be there, but its engine shape has no part in the coil
-            before(*body)?;
-            let (wound, parts) = spring::coiled(recipe, (*body, *sketch), coil, &feature, facets)?;
-            (*body, wound, parts)
         }
         Step::Around {
             body,

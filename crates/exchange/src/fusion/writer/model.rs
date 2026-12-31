@@ -10,7 +10,6 @@ mod outline;
 mod pattern;
 mod place;
 mod preflight;
-mod spring;
 mod thread;
 mod tilted;
 mod turned;
@@ -39,7 +38,6 @@ use feruscad_units::Dimension;
 use grow::{Chain, Drawn, Grown};
 use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
-pub(super) use spring::spring;
 
 use super::tolerance::SPECK;
 

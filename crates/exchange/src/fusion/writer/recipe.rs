@@ -438,23 +438,6 @@ impl Arc {
     }
 }
 
-/// A round wire that turns counterclockwise around an upright axis on its way up, as seen from above
-#[derive(Clone, Debug, PartialEq)]
-pub struct Coil {
-    /// Where the axis is, in mm
-    pub at: [f64; 2],
-    /// The angle from x at which the wire starts, in degrees
-    pub from: f64,
-    /// How wide the turns are between the middles of the wire
-    pub across: SizeId,
-    /// How thick the wire is
-    pub wire: SizeId,
-    /// How far the middle of the wire goes up
-    pub height: SizeId,
-    /// How many turns it takes for that
-    pub turns: Stated,
-}
-
 /// One entry of the timeline
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -524,15 +507,6 @@ pub enum Step {
         corner: PointId,
         /// How far it turns on the way, counterclockwise as seen from above
         twist: Stated,
-    },
-    /// Winds a round wire upward around an upright axis, and keeps what a body has in common with it
-    Coil {
-        /// The body
-        body: BodyId,
-        /// The sketch on whose plane the middle of the wire starts
-        sketch: SketchId,
-        /// The coil
-        coil: Coil,
     },
     /// Repeats the cut or addition right before it around the middle of an upright circle,
     /// counterclockwise
@@ -604,7 +578,6 @@ impl Step {
             | Self::Revolve { .. }
             | Self::Turned { .. }
             | Self::Swept { .. }
-            | Self::Coil { .. }
             | Self::Around { .. }
             | Self::Move { .. }
             | Self::Combine { .. } => None,
@@ -630,7 +603,6 @@ impl Step {
             Self::Raised { lean, .. } => [lean.as_ref(), None],
             Self::Plane { level, .. } => [Some(level), None],
             Self::Swept { twist, .. } => [Some(twist), None],
-            Self::Coil { coil, .. } => [Some(&coil.turns), None],
             Self::Around { count, turn, .. } => [Some(count), turn.as_ref()],
             _ => [None, None],
         };
@@ -646,7 +618,6 @@ impl Step {
             | Self::Raised { body, .. }
             | Self::Turned { body, .. }
             | Self::Swept { body, .. }
-            | Self::Coil { body, .. }
             | Self::Around { body, .. }
             | Self::Hole { body, .. }
             | Self::Fillet { body, .. }
@@ -676,7 +647,6 @@ impl Step {
             | Self::Hole { sketch, .. } => Some(sketch),
             Self::Plane { .. }
             | Self::Sketch(_)
-            | Self::Coil { .. }
             | Self::Fillet { .. }
             | Self::Chamfer { .. }
             | Self::Move { .. }
@@ -1033,26 +1003,6 @@ impl Recipe {
             corner,
             twist,
         });
-        Ok(())
-    }
-
-    /// Keeps what a body has in common with a coil that starts on the plane of a sketch, as the next
-    /// step
-    pub fn coil(&mut self, body: BodyId, sketch: SketchId, coil: Coil) -> Result<()> {
-        self.present(body)?;
-        let across = self.length(coil.across)?.mm();
-        let wire = self.length(coil.wire)?.mm();
-        self.length(coil.height)?;
-        ensure!(
-            across > wire,
-            "a wire {wire} mm thick does not fit into turns {across} mm wide"
-        );
-        ensure!(
-            coil.turns.value() > 0.0,
-            "a coil has {} turns, and more than 0 are needed",
-            coil.turns.value()
-        );
-        self.add(Step::Coil { body, sketch, coil });
         Ok(())
     }
 

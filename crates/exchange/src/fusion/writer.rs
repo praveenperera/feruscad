@@ -242,62 +242,42 @@ fn finish(
     })
 }
 
-/// Export a compression spring from explicit end conditions. The shared mechanical
-/// feature has closed-ground ends, which a constant-pitch Coil cannot reproduce.
+/// Export a compression spring only as a checked fixed solid. Fusion recomputes
+/// a round Coil in an axial plane and omits the dead turns of closed ends.
 pub fn write_fusion_spring(
     spec: &feruscad_kernel::CompressionSpec,
     mode: HistoryMode,
 ) -> Result<FusionExport, Error> {
+    use feruscad_kernel::SpringEnds;
+
     let invalid = |why: feruscad_kernel::SweepError| Error::InvalidInput(why.to_string());
     let spring = feruscad_kernel::compression_spring(spec).map_err(invalid)?;
-    let solid = spring.solid().map_err(invalid)?;
-    let attempt = || -> Result<_, Failure> {
-        let (recipe, milestone) =
-            model::spring(spec, spring.pitch(), solid.clone()).map_err(Failure::of_records)?;
-        let (written, body) = write::write(&recipe, &[milestone])?;
-        let mut items = Vec::new();
-        resolved(&recipe, &mut items);
-        for (reason, detail) in [
-            (
-                "coil_limits",
-                "Fusion Coil parameter bounds do not prevent edits that bring coils into contact (pitch <= wire_diameter) or compress the spring below its solid height.",
-            ),
-            (
-                "coil_native_validation",
-                "Native Coil recomputation for Open and OpenGround is pending live Autodesk Fusion validation. Check wire-section orientation, volume, height and end faces after pitch, wire diameter, coil diameter and turns edits. Offline replay cannot establish Fusion's internal Coil cross-section convention.",
-            ),
-        ] {
-            items.push(
-                evidence(
-                    "spring",
-                    "coil",
-                    Origin::Inferred,
-                    Outcome::Translated,
-                    reason,
-                )
-                .detail(detail),
-            );
-        }
-        finish(written, &[body], Some(&recipe), EditableHistory, items).map_err(Failure::Fault)
+    let (reason, detail) = match spec.ends {
+        SpringEnds::Closed | SpringEnds::ClosedGround => (
+            "closed_spring_dead_turns",
+            "Fusion Coil omits the dead turns of a closed spring",
+        ),
+        SpringEnds::Open | SpringEnds::OpenGround => (
+            "coil_native_validation",
+            "Fusion recomputes the Coil wire section in an axial plane instead of perpendicular to the helix, changing the volume and end faces",
+        ),
     };
-    match attempt() {
-        Ok(out) => Ok(out),
-        Err(Failure::Refused(why)) if mode == HistoryMode::AllowFixed => {
-            let mut out = write_fusion_fixed("spring", &solid, Placement::STILL)?;
-            out.transfers.push(
-                evidence(
-                    "spring",
-                    "feature",
-                    Origin::Authored,
-                    Outcome::Unsupported,
-                    "unsupported_coil",
-                )
-                .detail(why.to_string()),
-            );
-            Ok(out)
-        }
-        Err(err) => Err(err.into()),
+    if mode == HistoryMode::Strict {
+        return Err(Error::Unsupported(detail.into()));
     }
+    let solid = spring.solid().map_err(invalid)?;
+    let mut out = write_fusion_fixed("spring", &solid, Placement::STILL)?;
+    out.transfers.push(
+        evidence(
+            "spring",
+            "feature",
+            Origin::Authored,
+            Outcome::Unsupported,
+            reason,
+        )
+        .detail(detail),
+    );
+    Ok(out)
 }
 
 /// Write the exact bodies of a placed solid without a feature history

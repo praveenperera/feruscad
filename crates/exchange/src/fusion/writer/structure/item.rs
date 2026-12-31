@@ -99,12 +99,6 @@ kinds! {
     SWEPT_START = "B3E4AB56-412B-45EA-85E5-79BE88865B41", "60F291CB-499B-4AB1-B0E5-340368671724", 2, "Fusion", Some(&ITEM);
     /// A wall that a curve made on its way along a path
     SWEPT_WALL = "3A811FA5-5AF2-4A00-8758-104C9D09C5C4", "5C069ACB-169F-4555-9792-815B4671DDA0", 2, "Fusion", Some(&TRACKED);
-    /// A round wire that winds around an axis
-    COIL = "DB2E4EDC-ADC2-4220-8A0C-011B6FE41C4F", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 0, "Fusion", Some(&ITEM);
-    /// The start of a coil
-    COIL_START = "DA1231DE-2417-4F51-9C69-40D808C4E442", "60F291CB-499B-4AB1-B0E5-340368671724", 0, "Fusion", Some(&ITEM);
-    /// The frame of a plane, in the version that the format library writes for sketches
-    FRAME = "7B6C3C2D-4096-4E6D-B225-699E8C2D9355", "2CA5A1CD-C99B-4C9B-91AF-57989148E841", 14, "Fusion", Some(&ITEM);
     /// A hole
     HOLE = "1C037A07-4A15-43F6-ABFC-BBF61B9038D4", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 7, "Fusion", Some(&ITEM);
     /// A fillet
@@ -492,103 +486,6 @@ pub fn swept_wall(path: u64, curve: u64) -> Draft {
     draft
 }
 
-/// The records that a coil names
-#[derive(Clone, Copy, Debug)]
-pub struct CoilParts {
-    /// What happens to the material
-    pub op: Joining,
-    /// The owner of how wide it is between the middles of its wire
-    pub across: u64,
-    /// The owner of how thick its wire is
-    pub wire: u64,
-    /// The owner of the angle by which it gets wider
-    pub taper: u64,
-    /// The owner of the number of its turns
-    pub turns: u64,
-    /// The owner of how far the middle of its wire goes up
-    pub height: u64,
-    /// The record of its start
-    pub start: u64,
-    /// The frame of the plane where it starts
-    pub frame: u64,
-    /// The group with the body
-    pub body: u64,
-}
-
-/// How a coil that turns to the right states its hand
-const RIGHT_HAND: u8 = 0;
-/// How a coil goes up: by a number of turns and a height
-const BY_HEIGHT: u32 = 1;
-/// Where the wire of a coil is: with its middle on the width of the coil
-const CENTERED: u32 = 2;
-/// The form of the wire: a round one
-const ROUND_WIRE: u32 = 1;
-
-/// The scope of a coil that changes a body. The rows place it in the frame of its plane
-pub fn coil(
-    shared: &Shared,
-    of: CoilParts,
-    rows: [[f64; 4]; 3],
-    refs: &[u64],
-    tail: &Tail,
-    beside: Beside,
-) -> Result<Draft> {
-    let mut draft = Draft::start();
-    let out = &mut draft.values;
-    out.u8(RIGHT_HAND)
-        .u32(of.op.feature_word())
-        .u32(BY_HEIGHT)
-        .reference(of.across)
-        .reference(of.height)
-        .u8(1)
-        // the pitch follows from the height
-        .null()
-        .reference(of.start)
-        .reference(of.frame)
-        .u8(0);
-    matrix(out, rows);
-    out.reference(of.turns)
-        .u32(CENTERED)
-        .reference(of.wire)
-        .u32(ROUND_WIRE)
-        .reference(of.taper)
-        .zeros(12)
-        .u32(1)
-        .reference(of.body);
-    scope_end(&mut draft, shared, refs, tail, beside)?;
-    Ok(draft)
-}
-
-/// The frame of a plane that lies on the ground or some cm above it
-pub fn frame(shared: &Shared, level: f64, plane: u64, wrapper: u64, beside: Beside) -> Draft {
-    let mut draft = Draft::default();
-    let out = &mut draft.values;
-    out.zeros(44).u8(1).zeros(9);
-    if level == 0.0 {
-        out.u8(1);
-    } else {
-        out.u8(0);
-        matrix(
-            out,
-            [
-                [1.0, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, level],
-            ],
-        );
-    }
-    out.zeros(35).u32(2).zeros(5);
-    input_end(&mut draft, shared, plane, wrapper, beside);
-    draft
-}
-
-/// The rows of a matrix with the last one, which is the same for all motions
-fn matrix(out: &mut Writer, rows: [[f64; 4]; 3]) {
-    for value in rows.into_iter().flatten().chain([0.0, 0.0, 0.0, 1.0]) {
-        out.f64(value);
-    }
-}
-
 /// The records that a pattern around an axis names
 #[derive(Clone, Copy, Debug)]
 pub struct PatternParts {
@@ -897,7 +794,9 @@ pub fn transform(shared: &Shared, rows: [[f64; 4]; 3], beside: Beside) -> Draft 
     let mut draft = Draft::default();
     let out = &mut draft.values;
     out.zeros(32).u32(FREE_MOTION).u8(0);
-    matrix(out, rows);
+    for value in rows.into_iter().flatten().chain([0.0, 0.0, 0.0, 1.0]) {
+        out.f64(value);
+    }
     out.raw(&[0, 0, 1, 0, 0, 0, 0])
         .reference(shared.scope)
         .zeros(9);
@@ -1312,28 +1211,6 @@ pub fn point_track(at: [f64; 3], pointer: u64) -> Draft {
     draft
 }
 
-/// Where a plane was when it was picked, by its origin and the directions of its axes
-pub fn placed_plane(at: [f64; 9], pointer: u64) -> Draft {
-    let mut draft = Draft::start();
-    let out = &mut draft.values;
-    out.u8(0);
-    for value in at {
-        out.f64(value);
-    }
-    out.u8(1).reference(pointer);
-    draft
-}
-
-/// Reads what [`placed_plane`] writes, without the pointer
-pub fn plane_place(track: &Record) -> Result<[f64; 9]> {
-    let mut r = Reader::at(&track.body, 11);
-    let mut at = [0.0; 9];
-    for value in &mut at {
-        *value = r.f64()?;
-    }
-    Ok(at)
-}
-
 /// Where the plane of a sketch was when it was picked: on the ground
 pub fn plane_track() -> Draft {
     let mut draft = Draft::start();
@@ -1351,12 +1228,6 @@ fn reference_end(draft: &mut Draft, shared: &Shared, input: u64, wrapper: u64, b
     for _ in 0..3 {
         out.f64(-1.0);
     }
-    input_end(draft, shared, input, wrapper, beside);
-}
-
-/// The end of a record that takes its place from one input
-fn input_end(draft: &mut Draft, shared: &Shared, input: u64, wrapper: u64, beside: Beside) {
-    let out = &mut draft.values;
     out.u32(1)
         .reference(input)
         .zeros(2)

@@ -66,17 +66,18 @@ arcs, reported as `flanks_as_arcs` and refused in Strict. The wheel is unsupport
 The source must keep the root outside
 the base circle and leave both a crest and a gap. If a stock feature such as a shaft
 rim chamfer cannot be replayed, Strict reports the unsupported step and `AllowFixed`
-can store the checked final solid.
+can store the checked final solid. Check the rebuilt thread after a module edit.
+Fusion can change the outer diameter of a worm combined with a revolved ring
+even when every feature reports a healthy state.
 
-The shared mechanical spring has closed-ground ends. Strict export refuses the missing dead
-turns with `closed_spring_dead_turns`. Use `write_fusion_spring` with a kernel `CompressionSpec`
-for an explicitly open or open-ground cylindrical spring with right-handed round wire.
-Strict export remains available for testing. Native Coil recomputation for both `Open` and
-`OpenGround` is **pending live Autodesk Fusion validation** before merging to `master`.
-Check wire-section orientation, volume, height and end faces after editing pitch, wire
-diameter, coil diameter and turns. Offline replay cannot establish Fusion’s internal
-Coil cross-section convention. Fusion’s parameter bounds do not prevent edits that
-bring coils into contact or compress the spring below its solid height.
+Fusion's Compute All rebuilds round Coil sections in an axial plane. FerusCAD
+keeps the section perpendicular to the helix. For an open spring with 9 mm coil
+diameter, 1 mm wire, 3 mm pitch and four turns, the volume drops from 89.325 to
+88.826 mm³. The end faces change on both `Open` and `OpenGround` springs.
+Closed springs also need dead turns that a constant-pitch Coil omits.
+`write_fusion_spring` therefore refuses editable export in `Strict` mode.
+`AllowFixed` attempts a checked fixed solid and reports `coil_native_validation`
+for open ends or `closed_spring_dead_turns` for closed ends.
 
 The reader defaults to 128 MiB of expanded data and caps the requested budget at 256 MiB.
 The writer checks both the expanded data and the finished ZIP against the default limits.

@@ -80,17 +80,6 @@ fn again(recipe: &Recipe, now: &mut Recipe, step: &Step) -> Result<()> {
             let twist = now.stated(twist.formula().clone(), Kind::Angle)?;
             now.swept(*body, *sketch, *corner, twist)?;
         }
-        Step::Coil { body, sketch, coil } => {
-            let turns = now.stated(coil.turns.formula().clone(), Kind::Number)?;
-            now.coil(
-                *body,
-                *sketch,
-                super::super::recipe::Coil {
-                    turns,
-                    ..coil.clone()
-                },
-            )?;
-        }
         Step::Around {
             circle,
             count,
