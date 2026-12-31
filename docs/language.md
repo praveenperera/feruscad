@@ -784,6 +784,7 @@ Turning and sliding parts and assembly sequences are covered in [motion.md](moti
 
 Parts that never go together, such as the samples of a test print or spares on one plate, need no order. Say so with `independent_parts("samples of one test print")?` in
 `requirements`. The report then gives this reason in place of the note about a missing `assembly_order`. The reason cannot be empty, and a design cannot have both.
+An editable `.fcadproj` keeps the declaration and its reason when you change a dimension and rebuild.
 
 ## Plates
 

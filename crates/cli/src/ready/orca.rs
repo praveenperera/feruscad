@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use feruscad::Bed;
+use feruscad::{Bed, BlockedArea};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -138,6 +138,7 @@ impl Orca {
         &self,
         file: &Path,
         bed: Bed,
+        blocked: &[BlockedArea],
         fill: Fill,
         folder: &Path,
     ) -> Result<Sliced, Trouble> {
@@ -153,7 +154,7 @@ impl Orca {
         fs::write(given.join("parts.3mf"), parts).map_err(failed)?;
         let mut spools = Vec::new();
         let settings = [
-            ("machine.json".to_string(), machine(bed)),
+            ("machine.json".to_string(), machine(bed, blocked)),
             ("process.json".to_string(), fill.settings()),
         ];
         let filaments = match fill {
@@ -278,14 +279,28 @@ fn without_own_fill(file: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 /// A printer of our own instead of the ones that OrcaSlicer ships. No skirt or brim, so parts may fill the bed
-fn machine(bed: Bed) -> Value {
+fn machine(bed: Bed, blocked: &[BlockedArea]) -> Value {
     let [width, depth, height] = [bed.width, bed.depth, bed.height].map(|own| own.in_mm());
-    json!({
+    let mut own = json!({
         "type": "machine", "name": "check printer", "from": "User", "instantiation": "true", "version": "2.5.4.0",
         "printer_technology": "FFF", "printable_height": height.to_string(), "nozzle_diameter": ["0.4"],
         "printable_area": ["0x0", format!("{width}x0"), format!("{width}x{depth}"), format!("0x{depth}")],
         "use_relative_e_distances": "0",
-    })
+    });
+    // OrcaSlicer parses bed_exclude_area as a single closed polygon; only a single rectangle can be
+    // encoded without creating diagonal bridges across the bed. Multiple blocked areas are checked
+    // directly against the sliced G-code.
+    if let [area] = blocked {
+        let [x0, x1] = area.x().map(|v| v.in_mm());
+        let [y0, y1] = area.y().map(|v| v.in_mm());
+        own["bed_exclude_area"] = json!([
+            format!("{x0}x{y0}"),
+            format!("{x1}x{y0}"),
+            format!("{x1}x{y1}"),
+            format!("{x0}x{y1}"),
+        ]);
+    }
+    own
 }
 
 fn filament(slot: u32) -> Value {
@@ -559,5 +574,30 @@ mod tests {
         // it slices, and there is no plate
         let own = trouble(Some(r#"{"return_code": 0}"#), 0);
         assert!(matches!(own, Trouble::Refused(_)), "{own:?}");
+    }
+
+    #[test]
+    fn machine_profile_includes_single_blocked_area_and_omits_multiple() {
+        use feruscad::{Bed, BlockedArea, mm};
+
+        let bed = Bed {
+            width: mm(256.0),
+            depth: mm(256.0),
+            height: mm(256.0),
+        };
+        let cutter = BlockedArea::new([mm(0.0), mm(18.0)], [mm(0.0), mm(28.0)]).unwrap();
+        let rear = BlockedArea::new([mm(200.0), mm(256.0)], [mm(240.0), mm(256.0)]).unwrap();
+
+        assert!(super::machine(bed, &[]).get("bed_exclude_area").is_none());
+        let one = super::machine(bed, &[cutter]);
+        assert_eq!(
+            one["bed_exclude_area"],
+            serde_json::json!(["0x0", "18x0", "18x28", "0x28"])
+        );
+        assert!(
+            super::machine(bed, &[cutter, rear])
+                .get("bed_exclude_area")
+                .is_none()
+        );
     }
 }

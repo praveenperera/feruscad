@@ -186,13 +186,14 @@ impl Plates {
     }
 }
 
-/// The layout that takes the fewest plates, after the one that crowds the fewest parts
+/// The layout that takes the fewest plates, after the one that crowds the fewest parts,
+/// breaking ties toward full brims and support margins
 fn pack_anew(parcels: &[Parcel], floor: &Floor) -> Packed {
     let [first, rest @ ..] = WAYS;
     rest.iter()
         .fold(first.pack(parcels, floor.clone()), |best, way| {
             let next = way.pack(parcels, floor.clone());
-            let rank = |p: &Packed| (p.crowded.len(), p.plates);
+            let rank = |p: &Packed| (p.crowded.len(), p.plates, p.shortened);
             if rank(&next) < rank(&best) {
                 next
             } else {
@@ -215,7 +216,9 @@ fn pack_with(
     let mut best: Option<Packed> = None;
     for way in WAYS {
         let next = way.pack(parcels, floor.clone());
-        let is_better = best.as_ref().is_none_or(|b| next.plates < b.plates);
+        let is_better = best
+            .as_ref()
+            .is_none_or(|b| (next.plates, next.shortened) < (b.plates, b.shortened));
         if next.crowded.is_empty() && !next.has_gap() && is_better && is_good(&next) {
             best = Some(next);
         }
@@ -259,12 +262,15 @@ impl Parcel {
             },
             shapes: turns.map(|(turn, low, high)| {
                 let more = floor.reach(high - low, around);
+                let clipped = around > 0.0
+                    && (more.x < around - pack::SLACK || more.y < around - pack::SLACK);
                 pack::Shape {
                     turn,
                     patch: Patch {
                         low: low - more,
                         high: high + more,
                     },
+                    clipped,
                 }
             }),
         }

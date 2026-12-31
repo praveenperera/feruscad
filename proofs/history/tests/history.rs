@@ -302,6 +302,50 @@ fn of(name: &str) -> Formula {
 }
 
 #[test]
+fn independent_parts_needs_a_reason_and_rebuilds_after_an_edit() {
+    let name = key("spares");
+    let mut parts = ModelParts {
+        parameters: Parameters::new(vec![(key("r"), Formula::mm(5.))]).unwrap(),
+        parts: vec![
+            PlannedPart::single(key("first"), disc(0.), vec![]),
+            PlannedPart::single(key("second"), disc(4.), vec![]),
+        ],
+        requirements: vec![requirement("spares", Check::IndependentParts)],
+        ..Default::default()
+    };
+    assert!(matches!(
+        ParametricModel::new(key("discs"), parts.clone()),
+        Err(ModelError::EmptyIndependentReason { by }) if by == name
+    ));
+    parts.requirements[0].reason = "two spare discs".into();
+    let built = ParametricModel::new(key("discs"), parts)
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    assert_eq!(built.model().status(&name).unwrap(), &Status::Measured);
+    assert!(matches!(
+        built.model().with_claim(&name, "tester", Ok(())),
+        Err(ModelError::Measured { name: rejected }) if rejected == name
+    ));
+    let edited = built
+        .model()
+        .with_parameter(&key("r"), Formula::mm(6.))
+        .unwrap();
+    assert!(matches!(
+        edited.status(&name).unwrap(),
+        Status::Invalidated {
+            held_before: true,
+            ..
+        }
+    ));
+    let rebuilt = edited.rebuild().unwrap();
+    let (req, status) = rebuilt.model().requirements().next().unwrap();
+    assert_eq!(req.check, Check::IndependentParts);
+    assert_eq!(req.reason, "two spare discs");
+    assert_eq!(status, &Status::Measured);
+}
+
+#[test]
 fn every_check_loses_its_answer_even_if_its_inputs_are_unchanged() {
     let mm = Formula::mm;
     let volume = |v| Formula::fixed(Quantity::new(v, Dimension::VOLUME));

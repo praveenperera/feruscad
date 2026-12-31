@@ -163,6 +163,18 @@ pub enum ModelError {
         /// What it lacks, its base or its steps
         what: &'static str,
     },
+    /// An independent-parts declaration without a reason
+    #[error("{by}: independent_parts needs a reason")]
+    EmptyIndependentReason {
+        /// The requirement
+        by: Key,
+    },
+    /// Independent parts declared alongside an assembly order or a second independent-parts entry
+    #[error("{by}: a model can have either an assembly order or one independent_parts reason")]
+    ConflictingAssembly {
+        /// The requirement
+        by: Key,
+    },
     /// Nobody outside can judge a requirement that a rebuild measures
     #[error("{name}: a rebuild measures this requirement, so nobody can answer it from outside")]
     Measured {
@@ -296,7 +308,33 @@ impl ModelParts {
             }
             self.check_sizes(&mate.name.to_string(), mate.sizes())?;
         }
+        let mut has_order = false;
+        let mut has_independent = false;
         for own in &self.requirements {
+            match &own.check {
+                Check::AssemblyOrder { .. } => {
+                    if has_independent {
+                        return Err(ModelError::ConflictingAssembly {
+                            by: own.name.clone(),
+                        });
+                    }
+                    has_order = true;
+                }
+                Check::IndependentParts => {
+                    if own.reason.trim().is_empty() {
+                        return Err(ModelError::EmptyIndependentReason {
+                            by: own.name.clone(),
+                        });
+                    }
+                    if has_order || has_independent {
+                        return Err(ModelError::ConflictingAssembly {
+                            by: own.name.clone(),
+                        });
+                    }
+                    has_independent = true;
+                }
+                _ => {}
+            }
             if let Some((part_name, faces)) = own.check.geometry() {
                 let part = self.part(part_name, &own.name)?;
                 for face in faces {

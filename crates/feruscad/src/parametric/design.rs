@@ -447,6 +447,15 @@ impl Draft {
                     return Ok(());
                 }
             }
+            if let Some(independent) = requirement.independent() {
+                self.requires(
+                    "design",
+                    "_independent_parts",
+                    independent.reason().to_owned(),
+                    Check::IndependentParts,
+                );
+                return Ok(());
+            }
             let kind = requirement.kind();
             let parts: Vec<&str> = requirement.names().into_iter().map(Name::as_str).collect();
             let about = parts.first().copied().unwrap_or("design");

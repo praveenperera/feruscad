@@ -43,6 +43,8 @@ impl Home {
 pub(super) struct Shape {
     pub(super) turn: Turn,
     pub(super) patch: Patch,
+    /// True when the bed or a blocked area trimmed the requested brim or support margin
+    pub(super) clipped: bool,
 }
 
 /// A part for the packer, with its outline as it is and after a quarter turn
@@ -106,6 +108,8 @@ pub(super) struct Packed {
     pub(super) plates: usize,
     /// The parts that had to go where another one is
     pub(super) crowded: Vec<usize>,
+    /// The parts whose chosen orientation trimmed their brim or support clearance
+    pub(super) shortened: usize,
 }
 
 impl Packed {
@@ -216,6 +220,7 @@ impl Way {
         // design
         order.sort_by_key(|&i| Reverse(parcels[i].home.only().is_some()));
         let mut crowded = Vec::new();
+        let mut shortened = 0;
         // the first plate for the next part without a plate of its own
         let mut next = 1;
         for i in order {
@@ -234,7 +239,14 @@ impl Way {
                 let empty = (least..=count).find(|&k| stack.is_empty(k));
                 let plate = only.or(empty).unwrap_or(count + 1);
                 stack.deck(plate).close();
-                let Shape { turn, patch } = parcel.shapes[0];
+                let Shape {
+                    turn,
+                    patch,
+                    clipped,
+                } = parcel.shapes[0];
+                if clipped {
+                    shortened += 1;
+                }
                 let to = (patch.middle() - middle) * -1.0;
                 let spot = Spot { plate, turn, to };
                 stack.found[i] = Some(Found { spot, room: None });
@@ -251,6 +263,9 @@ impl Way {
                     }
                 });
                 let Chosen { plate, shape, low } = chosen;
+                if shape.clipped {
+                    shortened += 1;
+                }
                 let room = Patch {
                     low,
                     high: low + shape.patch.size(),
@@ -281,6 +296,7 @@ impl Way {
             spots: found.into_iter().map(|f| f.spot).collect(),
             plates,
             crowded,
+            shortened,
         }
     }
 }

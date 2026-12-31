@@ -457,3 +457,73 @@ fn build() -> Result<Design> {{
         }
     }
 }
+
+#[test]
+fn independent_parts_captures_completely_with_its_authored_reason() {
+    let text = pair(r#"requirements: [independent_parts("spares on one plate")?]"#);
+    let model = lower(&Source::new("independent.fcad", text), key("model"))
+        .unwrap()
+        .into_complete()
+        .expect("independent_parts should not degrade capture to partial");
+    let reqs: Vec<_> = model
+        .requirements()
+        .filter(|(r, _)| r.check == Check::IndependentParts)
+        .collect();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].0.reason, "spares on one plate");
+    let built = model.rebuild().unwrap();
+    assert!(built.model().open_requirements().next().is_none());
+}
+
+#[test]
+fn chained_direction_turns_stay_bounded_and_constant_chains_stay_complete() {
+    let ten_parametric = (0..10).fold("Y".to_owned(), |acc, _| {
+        format!("{acc}.turned(lean, around: X)?")
+    });
+    let parametric_src = format!(
+        r#"//! Chained parametric turns
+/// Tilt angle
+input lean: Angle = 5deg in 0deg..=30deg
+fn build() -> Result<Design> {{
+    let a = part("block-a", box(width: 10mm, depth: 10mm, height: 4mm, center: (0mm, 0mm, 2mm))?)?
+    let b = part("block-b", box(width: 10mm, depth: 10mm, height: 4mm, center: (20mm, 0mm, 2mm))?)?
+    let way = {ten_parametric}
+    design(
+        parts: [a, b],
+        requirements: [assembly_order(base: [a], steps: [insert_step(b, way, 15mm)?])?],
+    )
+}}"#
+    );
+    let partial = lower(&Source::new("chained.fcad", parametric_src), key("model"))
+        .unwrap()
+        .into_complete()
+        .expect_err("deep parametric turn chain should hit the term limit cleanly");
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|n| n.what == IntentKind::Requirements)
+    );
+
+    let ten_fixed = (0..10).fold("Y".to_owned(), |acc, _| {
+        format!("{acc}.turned(9deg, around: X)?")
+    });
+    let fixed_src = format!(
+        r#"//! Chained constant turns
+fn build() -> Result<Design> {{
+    let a = part("block-a", box(width: 10mm, depth: 10mm, height: 4mm, center: (0mm, 0mm, 2mm))?)?
+    let b = part("block-b", box(width: 10mm, depth: 10mm, height: 4mm, center: (20mm, 0mm, 2mm))?)?
+    let way = {ten_fixed}
+    design(
+        parts: [a, b],
+        requirements: [assembly_order(base: [a], steps: [insert_step(b, way, 15mm)?])?],
+    )
+}}"#
+    );
+    let model = lower(&Source::new("fixed.fcad", fixed_src), key("model"))
+        .unwrap()
+        .into_complete()
+        .expect("constant turn chain should fold numerically and stay complete");
+    let built = model.rebuild().unwrap();
+    assert!(built.model().open_requirements().next().is_none());
+}

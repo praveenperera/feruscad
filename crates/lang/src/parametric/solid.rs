@@ -635,6 +635,17 @@ impl Lower<'_> {
         if !self.keeps_switches_of(item) {
             return None;
         }
+        if item.call() == "independent_parts" && !item.extra(1) {
+            let Kind::Text(reason) = &item.arg(0)?.kind else {
+                return None;
+            };
+            let reason = reason.trim();
+            if reason.is_empty() {
+                return None;
+            }
+            self.require(reason.to_owned(), Check::IndependentParts);
+            return Some(());
+        }
         if item.call() == "fit_of" {
             let parts = [
                 self.target(item.arg(0)?, captured)?,

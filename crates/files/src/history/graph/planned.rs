@@ -204,6 +204,7 @@ fn check_text(check: &Check) -> String {
             format!("goes together from {}{steps}", base.join(" and "))
         }
         Check::Motion(m) => m.label().into(),
+        Check::IndependentParts => "parts never go together".into(),
         Check::Outside => "somebody outside has to say it".into(),
     }
 }

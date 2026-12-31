@@ -81,7 +81,7 @@ the Lean model and Rust agree.
 with an independent path search and replay the limits on notes and rounding above. A pair of discs
 exercises every check before and after an edit. `Check::Measured` represents a fit by three extent
 limits and volume bounds by `Measurement::Volume` with `AtMost` or `AtLeast`. The other checks are
-`Formula`, `Diameter`, `Distance`, `Clearance`, `RestsOn`, `AssemblyOrder` and `Outside`.
+`Formula`, `Diameter`, `Distance`, `Clearance`, `RestsOn`, `AssemblyOrder`, `IndependentParts` and `Outside`.
 
 A pattern of ellipses uses `Parameters::with_integer` on a derived count. A two-body part reuses a
 feature name to test body-specific IDs and dependencies through a sphere, a resize and an edge filter.

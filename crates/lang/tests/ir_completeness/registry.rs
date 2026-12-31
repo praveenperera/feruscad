@@ -382,6 +382,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
     (
         Captured(Fixture::Shapes),
         &[
+            "independent_parts(reason: Text) -> Result<Requirement>",
             "FRONT: Plane",
             "LoftCourse.Ruled",
             "SIDE: Plane",
@@ -905,7 +906,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "shaft_clearance(axis: Axis, gap: Length, length: Option<Length>, tilt: Option<Angle>) -> Result<PlaySource>",
             "skips_rest(motion: SlideMotion, reason: Text) -> Result<Requirement>",
             "skips_rest(motion: TurnMotion, reason: Text) -> Result<Requirement>",
-            "independent_parts(reason: Text) -> Result<Requirement>",
             "slide_clearance(moving: Part, still: Part, along: Direction, from: Length, to: Length, gap: Length) -> Result<Requirement>",
             "slides_free(part: Part, along: Direction, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>",
             "solid(shape: Painted) -> Solid",

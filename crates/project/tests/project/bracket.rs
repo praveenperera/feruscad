@@ -126,7 +126,7 @@ fn pad(name: &str, sketch: PlannedSketch, height: Formula) -> FirstFeature {
     }
 }
 
-fn parts() -> ModelParts {
+pub(crate) fn parts() -> ModelParts {
     let parameters = [
         ("depth", of("width") * Formula::number(2.0) / 3.0),
         ("width", Formula::mm(60.0)),

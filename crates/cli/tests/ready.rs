@@ -272,6 +272,49 @@ fn a_number_of_walls_that_nobody_prints_is_refused() {
 
 #[test]
 #[ignore = "needs Docker, and downloads OrcaSlicer the first time"]
+fn orca_slicer_clips_a_brim_at_one_exclusion_and_ready_checks_the_second() {
+    let cutter = serde_json::json!({"min_x": 0, "max_x": 18, "min_y": 0, "max_y": 28});
+    let rear = serde_json::json!({"min_x": 200, "max_x": 256, "min_y": 200, "max_y": 256});
+    for (areas, spot, expected) in [
+        (vec![cutter.clone()], "-98mm, -113mm", 0),
+        (vec![cutter, rear], "60mm, 82mm", 1),
+    ] {
+        let printer = serde_json::json!({
+            "format": "kit-printer", "version": 1,
+            "bed_mm": {"width": 256, "depth": 256, "height": 256},
+            "bed_exclude_areas_mm": areas,
+        });
+        let model = format!(
+            r#"//! Block with a brim near a blocked area
+fn build() -> Result<Design> {{
+    let block = box(width: 20mm, depth: 20mm, height: 8mm, center: (0mm, 0mm, 4mm))?
+    design(parts: [part("block", block, brim: .Width(5mm), plate: 1, spot: ({spot}))?])
+}}
+"#
+        );
+        let folder = Folder::new(
+            "ready-brim",
+            &[
+                ("block.fcad", &model),
+                ("printer.json", &printer.to_string()),
+            ],
+        );
+        let (exit, text) = folder.told(&["ready", "block.fcad", "--no-ends"]);
+        assert_eq!(exit, expected, "{text}");
+        assert_eq!(folder.0.join("out/block/block.3mf").exists(), expected == 0);
+        if expected == 0 {
+            assert_has(&text, &["READY: open out/block/block.3mf"]);
+        } else {
+            assert_has(
+                &text,
+                &["plate 1 slices", "into blocked bed area 200", "NOT READY"],
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs Docker, and downloads OrcaSlicer the first time"]
 fn orca_slicer_judges_the_files_that_are_written() {
     let settled = TABLE.replace(
         "part(\"table\", post.join(top)?)",

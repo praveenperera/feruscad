@@ -294,6 +294,7 @@ mod assembly {
         Formula {
             limit: Formula,
         },
+        IndependentParts,
         Outside,
     }
     impl Check {
@@ -307,7 +308,7 @@ mod assembly {
                 | Self::Diameter { limit, .. }
                 | Self::Distance { limit, .. }
                 | Self::Formula { limit } => limit,
-                Self::Outside => unreachable!(),
+                Self::IndependentParts | Self::Outside => unreachable!(),
             };
             vec![limit]
         }

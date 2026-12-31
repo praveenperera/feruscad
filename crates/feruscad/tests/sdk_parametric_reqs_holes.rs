@@ -3,7 +3,8 @@ use feruscad::{
     Assembly, AssemblyOrder, Check, Clearance, Design, Direction, Drill, Exceptions, FaceName,
     Fastener, FastenerInstall, FastenerKind, Fit, Formula, InsertStep, IntentKind, ItemId, Key,
     Length, Loop, Mate, Medium, MetricSize, Name, ParamScope, ParametricModel, Part, PartFit,
-    Point3, Printer, RestOptions, Seat, Sides, Solid, Status, Subject, Verdict, degrees, mm,
+    Point3, Printer, Requirement, RestOptions, Seat, Sides, Solid, Status, Subject, Verdict,
+    degrees, mm,
 };
 use feruscad_files::parametric::{
     Depth, FirstWork, PlannedDrillHead, PlannedLoop, RebuildError, Work,
@@ -591,4 +592,27 @@ fn rounded_rectangles_keep_three_independent_dimensions() {
         .extrude(mm(3.))
         .unwrap();
     assert!(capsule.to_parametric(&Name::new("slot").unwrap()).is_err());
+}
+
+#[test]
+fn sdk_independent_parts_captures_completely_with_its_authored_reason() {
+    let [a, b] = pair();
+    let design = Design::new(
+        &Printer::unmeasured(),
+        vec![a, b],
+        vec![],
+        vec![Requirement::independent_parts("spares on one plate").unwrap()],
+    )
+    .unwrap();
+    let model = design
+        .to_parametric()
+        .unwrap()
+        .into_complete()
+        .expect("SDK independent_parts should capture completely");
+    let reqs: Vec<_> = model.requirements().collect();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].0.check, Check::IndependentParts);
+    assert_eq!(reqs[0].0.reason, "spares on one plate");
+    let built = model.rebuild().unwrap();
+    assert!(built.model().open_requirements().next().is_none());
 }

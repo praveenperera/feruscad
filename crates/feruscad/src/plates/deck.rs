@@ -142,9 +142,16 @@ impl Deck {
         self.free.iter().any(|f| f.holds(need))
     }
 
-    /// The place that keeps the parts closest to the front, and then to the left
+    /// The place that keeps the parts closest to the front, and then to the left, preferring
+    /// orientations that keep their full brim or support margin
     pub(super) fn find(&self, shapes: &[Shape]) -> Option<(Shape, V2)> {
-        let mut best: Option<((Shape, V2), (f64, f64))> = None;
+        struct Spot {
+            shape: Shape,
+            at: V2,
+            back: f64,
+            left: f64,
+        }
+        let mut best: Option<Spot> = None;
         for &shape in shapes {
             let size = shape.patch.size();
             for f in &self.free {
@@ -152,16 +159,26 @@ impl Deck {
                 if room.x < size.x + SPACING || room.y < size.y + SPACING {
                     continue;
                 }
-                let far = (f.low.y + size.y, f.low.x);
-                // a turn has to bring something, more than rounding does
-                let is_nearer = |reach: (f64, f64)| {
-                    far.0 < reach.0 - SLACK || far.0 <= reach.0 + SLACK && far.1 < reach.1 - SLACK
-                };
-                if best.is_none_or(|(_, reach)| is_nearer(reach)) {
-                    best = Some(((shape, f.low), far));
+                let back = f.low.y + size.y;
+                let left = f.low.x;
+                let is_better = best.as_ref().is_none_or(|own| {
+                    if shape.clipped != own.shape.clipped {
+                        !shape.clipped
+                    } else {
+                        back < own.back - SLACK
+                            || (back <= own.back + SLACK && left < own.left - SLACK)
+                    }
+                });
+                if is_better {
+                    best = Some(Spot {
+                        shape,
+                        at: f.low,
+                        back,
+                        left,
+                    });
                 }
             }
         }
-        best.map(|(found, _)| found)
+        best.map(|found| (found.shape, found.at))
     }
 }

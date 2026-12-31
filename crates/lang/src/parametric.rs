@@ -750,22 +750,17 @@ impl Node {
             .ok()
     }
     fn direction(&self) -> Option<PlannedDirection> {
-        match &self.kind {
-            Kind::Direction(dir) => Some(dir.clone()),
-            Kind::Call("reversed", _) => Some(self.arg(0)?.direction()?.reversed()),
-            Kind::Call("direction", _) => {
-                Some(PlannedDirection::Vector(self.arg(0)?.coords::<3>()?))
-            }
+        let dir = match &self.kind {
+            Kind::Direction(dir) => dir.clone(),
+            Kind::Call("reversed", _) => self.arg(0)?.direction()?.reversed(),
+            Kind::Call("direction", _) => PlannedDirection::Vector(self.arg(0)?.coords::<3>()?),
             Kind::Call("turned", _) => {
                 let way = self.arg(0)?.direction()?;
-                Some(turned(
-                    &way,
-                    self.arg(1)?.scalar()?,
-                    &self.arg(2)?.direction()?,
-                ))
+                turned(&way, self.arg(1)?.scalar()?, &self.arg(2)?.direction()?)?
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        direction_fits(&dir).then_some(dir)
     }
     fn is_down(&self) -> bool {
         matches!(
@@ -815,8 +810,66 @@ fn axis_step(axis: CardinalAxis, len: Formula) -> [Formula; 3] {
     }
 }
 
+fn direction_fits(dir: &PlannedDirection) -> bool {
+    match dir {
+        PlannedDirection::Cardinal(_) => true,
+        PlannedDirection::Vector(coords) => coords.iter().all(expand::fits),
+    }
+}
+
+fn fixed_vector(dir: &PlannedDirection) -> Option<[f64; 3]> {
+    let fixed = Parameters::default();
+    let raw = match dir {
+        PlannedDirection::Cardinal(CardinalAxis::PosX) => [1., 0., 0.],
+        PlannedDirection::Cardinal(CardinalAxis::NegX) => [-1., 0., 0.],
+        PlannedDirection::Cardinal(CardinalAxis::PosY) => [0., 1., 0.],
+        PlannedDirection::Cardinal(CardinalAxis::NegY) => [0., -1., 0.],
+        PlannedDirection::Cardinal(CardinalAxis::PosZ) => [0., 0., 1.],
+        PlannedDirection::Cardinal(CardinalAxis::NegZ) => [0., 0., -1.],
+        PlannedDirection::Vector([x, y, z]) => {
+            if !x.parameters().is_empty()
+                || !y.parameters().is_empty()
+                || !z.parameters().is_empty()
+            {
+                return None;
+            }
+            [
+                fixed.value_of(x).ok()?.value,
+                fixed.value_of(y).ok()?.value,
+                fixed.value_of(z).ok()?.value,
+            ]
+        }
+    };
+    let len = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
+    (len.is_finite() && len > 0.).then_some([raw[0] / len, raw[1] / len, raw[2] / len])
+}
+
 /// A direction turned around another one, by the formula of Rodrigues
-fn turned(way: &PlannedDirection, angle: Formula, around: &PlannedDirection) -> PlannedDirection {
+fn turned(
+    way: &PlannedDirection,
+    angle: Formula,
+    around: &PlannedDirection,
+) -> Option<PlannedDirection> {
+    if angle.parameters().is_empty()
+        && let (Some(v), Some(k)) = (fixed_vector(way), fixed_vector(around))
+        && let Ok(q) = Parameters::default().value_of(&angle)
+        && q.dimension == feruscad_units::Dimension::ANGLE
+        && q.value.is_finite()
+    {
+        let (sin, cos) = feruscad_trig::sin_cos_degrees(q.value);
+        let dot = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+        let rest = dot * (1. - cos);
+        let out = [0, 1, 2].map(|i| {
+            let (j, m) = ((i + 1) % 3, (i + 2) % 3);
+            v[i] * cos + (k[j] * v[m] - k[m] * v[j]) * sin + k[i] * rest
+        });
+        if out.iter().all(|c| c.is_finite()) {
+            return Some(PlannedDirection::Vector(out.map(Formula::mm)));
+        }
+    }
+    if !expand::fits(&angle) || !direction_fits(way) || !direction_fits(around) {
+        return None;
+    }
     let unit = Formula::mm(1.);
     // a direction of any length does, so one of no length is refused where every other one is
     let way = match way {
@@ -834,7 +887,8 @@ fn turned(way: &PlannedDirection, angle: Formula, around: &PlannedDirection) -> 
             + (product(j, k) - product(k, j)) * sin.clone()
             + axis[i].clone() * rest.clone()
     };
-    PlannedDirection::Vector([of(0), of(1), of(2)])
+    let out = PlannedDirection::Vector([of(0), of(1), of(2)]);
+    direction_fits(&out).then_some(out)
 }
 
 fn key(name: &str) -> Key {
@@ -1017,7 +1071,7 @@ fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
         | Check::Clearance { .. }
         | Check::RestsOn { .. }
         | Check::AssemblyOrder { .. } => checks.keep_measured(&check.parameters()),
-        Check::Outside => true,
+        Check::IndependentParts | Check::Outside => true,
     }
 }
 

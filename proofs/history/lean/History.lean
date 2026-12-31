@@ -2,7 +2,7 @@
 namespace History
 
 inductive Check where
-  | outside | formula | measured | diameter | distance | clearance | restsOn | assemblyOrder
+  | outside | formula | measured | diameter | distance | clearance | restsOn | assemblyOrder | independentParts
 
 inductive Status where
   | unchecked | measured | claimed | failed | invalidated

@@ -43,6 +43,7 @@ fn any_parcel(dice: &mut Dice) -> Parcel {
             low: half * -1.0,
             high: half,
         },
+        clipped: false,
     };
     let plate = 1 + dice.below(4);
     let spot = Spot {

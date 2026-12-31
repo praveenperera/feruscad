@@ -9,7 +9,7 @@ sides crates/kernel/src/solid.rs fn of 7ca1b209a1a959d5
 sides crates/kernel/src/solid.rs fn paired acf660d7ea0918d7
 sides crates/kernel/src/solid.rs fn part_fans 36bdd3615a4edbf3
 joins crates/kernel/src/clip.rs fn settle_joins 0bfd09bf0fef8203
-lists crates/feruscad/src/plates/pack.rs fn pack 644ef8817132470c
+lists crates/feruscad/src/plates/pack.rs fn pack 28e191e3a4b890c9
 lists crates/feruscad/src/plates/pack.rs fn center 5ca3a06fe9d3d6b6
 lists crates/feruscad/src/plates.rs fn of acaf3b67ca3cc439
 lists crates/feruscad/src/plates.rs fn laid_out dcf2ab74ff7dfd17

@@ -184,6 +184,7 @@ impl Rebuilt {
             | Check::Measured { .. }
             | Check::Diameter { .. }
             | Check::Distance { .. }
+            | Check::IndependentParts
             | Check::Outside => return None,
         })
     }

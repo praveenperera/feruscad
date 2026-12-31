@@ -30,5 +30,5 @@ fn build() -> Result<Design> {
         part("target", box(width: 10mm, depth: 5mm, height: 7mm, center: base)?.resized(x: 4 * r)?)?,
         part("washer", disk.cut(circle(radius: 1mm)?)?.extrude(3mm)?)?,
         part("cut", stock.cut(ball)?)?,
-    ])
+    ], requirements: [independent_parts("samples of different shapes")?])
 }

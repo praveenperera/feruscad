@@ -145,10 +145,11 @@ rectangles in `bed_exclude_areas_mm`:
   [same names](#where-each-value-comes-from) as other values. Without it, the rectangle counts as an estimate
 - **From OrcaSlicer.** Its "Excluded bed area" lists the corners of a polygon. The corners `0x0`, `18x0`, `18x28` and `0x28` are the rectangle
   above
-- **Layout.** Parts are laid out beside the rectangles, with their brims and supports. A part may lie directly next to one
+- **Layout.** A part may lie directly next to a rectangle. When two layouts use the same number of plates and crowd the same number of parts,
+  automatic layout prefers the one that keeps more brims and support margins intact. It may turn a part a quarter turn to do so
 - **Check.** The bed check fails for a part that reaches into a rectangle, for example because of its `spot`, and reports which one and how far
   the part has to move. The check uses the box around the part, so a part whose cutout goes around the rectangle fails as well. A brim that
-  reaches into a rectangle is a warning
+  reaches into a rectangle is a warning. [`ready`](command.md#before-a-print) checks where the slicer actually puts the brim
 - **What is refused.** A rectangle that is empty or extends past the bed, more than 32 of them, or rectangles and margins that leave no room
 
 `init` of an earlier version wrote no blocked area for `bambu-p1s` and `bambu-x1c`. Run `feruscad init --printer bambu-p1s --printer-only` again to

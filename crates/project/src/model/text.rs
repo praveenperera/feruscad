@@ -679,6 +679,7 @@ enum CheckText {
         base: Vec<Name>,
         steps: Vec<InsertStepText>,
     },
+    IndependentParts,
     Outside,
 }
 
@@ -1895,6 +1896,7 @@ impl RequirementText {
                 })?,
             },
             Check::Motion(m) => CheckText::Motion(Box::new(motion::MotionText::of(m)?)),
+            Check::IndependentParts => CheckText::IndependentParts,
             Check::Outside => CheckText::Outside,
         };
         Ok(Self {
@@ -2009,6 +2011,7 @@ impl RequirementText {
                 })?,
             },
             CheckText::Motion(m) => Check::Motion(Box::new(m.check()?)),
+            CheckText::IndependentParts => Check::IndependentParts,
             CheckText::Outside => Check::Outside,
         };
         Ok(PlannedRequirement {

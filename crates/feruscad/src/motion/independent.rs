@@ -23,6 +23,10 @@ impl IndependentParts {
         })
     }
 
+    pub(crate) fn reason(&self) -> &str {
+        &self.reason
+    }
+
     /// Nothing is checked, so the report has the reason without a verdict
     pub(crate) fn note(&self) -> Note {
         let text = format!(

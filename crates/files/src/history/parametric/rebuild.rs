@@ -1399,6 +1399,7 @@ impl Rebuilt {
         let check = &self.model.own.requirements[row].check;
         let checked = match check {
             Check::Outside => return None,
+            Check::IndependentParts => Ok(()),
             Check::Motion(_)
             | Check::Clearance { .. }
             | Check::RestsOn { .. }

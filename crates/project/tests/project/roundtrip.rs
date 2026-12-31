@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use feruscad_files::parametric::{
-    Checker, Formula, IntentKind, ItemId, Origin, Outcome, ParametricModel, Status,
+    Check, Checker, Formula, IntentKind, ItemId, Origin, Outcome, ParametricModel,
+    PlannedRequirement, Purpose, Status,
 };
 use feruscad_project::{
     ArtifactDraft, ArtifactState, Cause, Evidence, ItemName, Loss, MetadataKind, Project,
@@ -788,4 +789,52 @@ fn save_project_handles_existing_temp_file() {
     let reopened = feruscad_project::open_project(&target).unwrap();
     assert_eq!(reopened.report.archive, saved);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn independent_parts_roundtrips_with_reason_and_status() {
+    let mut parts = crate::bracket::parts();
+    parts.requirements.push(PlannedRequirement {
+        name: key("design_independent_parts"),
+        purpose: Purpose::Functional,
+        reason: "spares on one plate".into(),
+        check: Check::IndependentParts,
+    });
+    let model = ParametricModel::new(key("bracket"), parts).unwrap();
+    let rebuilt = model.rebuild().unwrap();
+    let project = Project::new(ProjectParts {
+        sources: sources(SOURCE),
+        model: rebuilt.model().clone(),
+        imports: BTreeMap::new(),
+        metadata: BTreeMap::new(),
+    })
+    .unwrap();
+    let saved = save_project_bytes(&project).unwrap();
+    let reopened = open_project_bytes(&saved.bytes).unwrap();
+    let (req, _) = reopened
+        .project
+        .model()
+        .requirements()
+        .find(|(r, _)| r.name == key("design_independent_parts"))
+        .expect("independent_parts requirement preserved");
+    assert_eq!(req.check, Check::IndependentParts);
+    assert_eq!(req.reason, "spares on one plate");
+    let (verification, standing) = reopened
+        .project
+        .verifications()
+        .find(|(own, _)| {
+            own.requirements()
+                .contains(&key("design_independent_parts"))
+        })
+        .expect("verification record preserved");
+    assert_eq!(*verification.verdict(), Verdict::Holds);
+    assert_eq!(standing, Standing::Current);
+    let rebuilt_again = reopened.project.model().rebuild().unwrap();
+    assert_eq!(
+        rebuilt_again
+            .model()
+            .status(&key("design_independent_parts"))
+            .unwrap(),
+        &Status::Measured
+    );
 }

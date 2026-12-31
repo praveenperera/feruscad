@@ -897,3 +897,30 @@ fn random_parts_never_reach_into_a_blocked_area() {
         beside(&pieces, &plates, &areas, 0.0);
     }
 }
+
+#[test]
+fn layout_turns_a_part_to_keep_its_brim_out_of_a_blocked_area() {
+    let strip = BlockedArea::new([mm(85.0), mm(100.0)], [mm(0.0), mm(100.0)]).unwrap();
+    let printer = Printer::unmeasured()
+        .with_bed(crate::Bed {
+            width: mm(100.0),
+            depth: mm(100.0),
+            height: mm(100.0),
+        })
+        .unwrap()
+        .with_blocked_areas([strip])
+        .unwrap();
+    let wide = part("bar", 84.0, 30.0)
+        .with_brim(Brim::Width(mm(5.0)))
+        .unwrap();
+    let design = Design::new(&printer, vec![wide], vec![], vec![]).unwrap();
+    let report = design.verify(&crate::Exceptions::none()).unwrap();
+    let bed = report
+        .report()
+        .answers
+        .iter()
+        .find(|a| a.subject == crate::Subject::Bed)
+        .expect("bed check");
+    assert_eq!(bed.verdict, crate::Verdict::Holds(crate::Basis::Bounded));
+    assert!(!bed.is_warning, "expected no brim warning: {}", bed.text);
+}

@@ -199,6 +199,9 @@ pub enum Check {
         /// The parts that go in, the first one first, at least one. No part is named twice
         steps: Vec<PlannedInsertStep>,
     },
+    /// Parts never go together, so no [`AssemblyOrder`](Self::AssemblyOrder) is expected. The
+    /// authored reason is held on [`PlannedRequirement::reason`]
+    IndependentParts,
     /// Nothing here can tell. A test, a simulation or a person has to say it, for each version anew
     Outside,
 }
@@ -208,7 +211,7 @@ impl Check {
         match self {
             Self::Motion(m) => m.sizes(),
             // any kind can be compared with its own kind
-            Self::Formula { .. } | Self::Outside => Vec::new(),
+            Self::Formula { .. } | Self::IndependentParts | Self::Outside => Vec::new(),
             Self::Measured {
                 measurement, size, ..
             } => vec![Sized {
@@ -292,7 +295,7 @@ impl Check {
                     approach.into_iter().chain([&mut step.distance])
                 })
                 .collect(),
-            Self::Outside => Vec::new(),
+            Self::IndependentParts | Self::Outside => Vec::new(),
         }
     }
 
@@ -309,6 +312,7 @@ impl Check {
             | Self::Measured { .. }
             | Self::Diameter { .. }
             | Self::Distance { .. }
+            | Self::IndependentParts
             | Self::Outside => Vec::new(),
         }
     }
@@ -353,6 +357,7 @@ impl Check {
             | Self::Clearance { .. }
             | Self::RestsOn { .. }
             | Self::AssemblyOrder { .. }
+            | Self::IndependentParts
             | Self::Outside => None,
         }
     }

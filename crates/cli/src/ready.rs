@@ -481,8 +481,9 @@ impl<'a> Checked<'a> {
             }
             Some(Ok(orca)) => {
                 let bed = design.printer().bed();
+                let blocked: Vec<_> = design.printer().blocked_areas().collect();
                 let project = folder.path().join(&own.project);
-                match look(orca, &project, bed, walls, verified.pieces()) {
+                match look(orca, &project, bed, &blocked, walls, verified.pieces()) {
                     Ok(look) => Slicing::Done(look),
                     Err(Trouble::NotDone(why)) => Slicing::NotDone(why),
                     Err(Trouble::Refused(why)) => Slicing::Refused(why),
@@ -523,6 +524,7 @@ fn look(
     orca: &Orca,
     file: &Path,
     bed: Bed,
+    blocked: &[feruscad::BlockedArea],
     walls: u8,
     pieces: &[PrintedPiece],
 ) -> Result<Look, Trouble> {
@@ -537,7 +539,7 @@ fn look(
     let slots = bodies.flat_map(|own| own.paint.iter().chain([&own.slot]));
     let filaments = slots.copied().max().unwrap_or(1);
     let folder = file.parent().unwrap_or(Path::new(""));
-    let slice = |fill: Fill, name: &str| orca.slice(file, bed, fill, &folder.join(name));
+    let slice = |fill: Fill, name: &str| orca.slice(file, bed, blocked, fill, &folder.join(name));
     let (usual, solid) = thread::scope(|scope| {
         let solid = scope.spawn(|| slice(Fill::Solid { filaments }, "solid"));
         let usual = slice(Fill::Usual { walls }, "usual");
@@ -568,6 +570,7 @@ fn look(
     }
     for (at, parts) in plates.iter().enumerate() {
         out.cover(&solid, at, parts);
+        out.blocked(&usual, at, blocked);
     }
     out.warn(&usual.warnings, pieces);
     Ok(out)
@@ -607,6 +610,34 @@ impl Look {
             let found = cover::left_out(&part.bodies, layers, part.has_raft);
             self.problems.extend(found.problems);
             self.notes.extend(found.notes);
+        }
+    }
+
+    /// Checks that no sliced plastic (including brims and supports) lands in a blocked bed area
+    fn blocked(&mut self, usual: &Sliced, plate: usize, blocked: &[feruscad::BlockedArea]) {
+        if blocked.is_empty() {
+            return;
+        }
+        let hit = usual
+            .gcode(plate)
+            .and_then(|own| gcode::first_blocked_hit(&own, blocked));
+        match hit {
+            Ok(None) => {}
+            Ok(Some((feature, index))) => {
+                let kind = if feature.is_empty() {
+                    "plastic".to_owned()
+                } else {
+                    format!("{feature} plastic")
+                };
+                self.problems.push(format!(
+                    "plate {} slices {kind} into blocked bed area {}",
+                    plate + 1,
+                    blocked[index]
+                ));
+            }
+            Err(why) => {
+                self.problems.push(format!("plate {}: {why}", plate + 1));
+            }
         }
     }
 

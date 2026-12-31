@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use feruscad::BlockedArea;
+
 /// A straight line of plastic
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
@@ -159,6 +161,99 @@ pub fn read_objects(gcode: &str) -> Result<BTreeMap<usize, Printed>, String> {
     Ok(printed.collect())
 }
 
+/// Margin inside a blocked rectangle before an extruded centerline counts as entering it
+const BLOCKED_SLACK: f64 = 0.05;
+
+/// First extruded segment (including brims and supports) that enters any blocked bed area
+pub fn first_blocked_hit(
+    gcode: &str,
+    blocked: &[BlockedArea],
+) -> Result<Option<(String, usize)>, String> {
+    if blocked.is_empty() {
+        return Ok(None);
+    }
+    let boxes: Vec<[[f64; 2]; 2]> = blocked
+        .iter()
+        .map(|area| [area.x().map(|v| v.in_mm()), area.y().map(|v| v.in_mm())])
+        .collect();
+    let [mut x, mut y, mut e] = [0.0, 0.0, 0.0];
+    let mut feature = "";
+    for line in gcode.lines() {
+        if let Some(comment) = line.strip_prefix(';') {
+            if let Some(value) = comment.strip_prefix("TYPE:") {
+                feature = value;
+            }
+            continue;
+        }
+        let code = line.split(';').next().unwrap_or_default();
+        let mut words = code.split_ascii_whitespace();
+        let Some(command) = words.next() else {
+            continue;
+        };
+        match command {
+            "G0" | "G1" | "G92" => {}
+            "G2" | "G3" => return Err("the G-code has arcs, which this does not read".into()),
+            "M83" | "G91" => {
+                return Err("the G-code counts from line to line, which this does not read".into());
+            }
+            _ => continue,
+        }
+        let [mut to_x, mut to_y, mut to_e] = [x, y, e];
+        for word in words {
+            let place = match word.as_bytes()[0] {
+                b'X' => &mut to_x,
+                b'Y' => &mut to_y,
+                b'E' => &mut to_e,
+                _ => continue,
+            };
+            *place = plain_number(&word[1..]).ok_or_else(|| unreadable(line))?;
+        }
+        if command == "G92" {
+            e = to_e;
+            continue;
+        }
+        if to_e > e && (to_x != x || to_y != y) {
+            for (index, &rect) in boxes.iter().enumerate() {
+                if segment_enters([x, y], [to_x, to_y], rect) {
+                    return Ok(Some((feature.to_owned(), index)));
+                }
+            }
+        }
+        [x, y, e] = [to_x, to_y, to_e];
+    }
+    Ok(None)
+}
+
+fn segment_enters(from: [f64; 2], to: [f64; 2], [rx, ry]: [[f64; 2]; 2]) -> bool {
+    let low = [rx[0] + BLOCKED_SLACK, ry[0] + BLOCKED_SLACK];
+    let high = [rx[1] - BLOCKED_SLACK, ry[1] - BLOCKED_SLACK];
+    if low[0] >= high[0] || low[1] >= high[1] {
+        return false;
+    }
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    for axis in 0..2 {
+        let d = to[axis] - from[axis];
+        if d.abs() < 1e-12 {
+            if from[axis] < low[axis] || from[axis] > high[axis] {
+                return false;
+            }
+        } else {
+            let mut a = (low[axis] - from[axis]) / d;
+            let mut b = (high[axis] - from[axis]) / d;
+            if a > b {
+                std::mem::swap(&mut a, &mut b);
+            }
+            t0 = t0.max(a);
+            t1 = t1.min(b);
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    t0 <= t1
+}
+
 fn unreadable(line: &str) -> String {
     let short: String = line.chars().take(80).collect();
     format!("the G-code has the line {short:?}, which this does not read")
@@ -264,6 +359,42 @@ G1 X1 Y0 E0.1
             read_objects(without)
                 .unwrap_err()
                 .contains("without a height")
+        );
+    }
+
+    #[test]
+    fn blocked_hit_catches_brims_and_ignores_travel_or_clipped_edges() {
+        use super::first_blocked_hit;
+        use feruscad::{BlockedArea, mm};
+
+        let cutter = BlockedArea::new([mm(0.0), mm(18.0)], [mm(0.0), mm(28.0)]).unwrap();
+        let clipped = "\
+;TYPE:Brim
+G0 X0 Y0
+G1 X18.2 Y5 F1200
+G1 X18.2 Y20 E1.0
+G0 X5 Y5
+";
+        assert_eq!(first_blocked_hit(clipped, &[cutter]).unwrap(), None);
+
+        let brim_in_cutter = "\
+;TYPE:Brim
+G1 X20 Y10 F1200
+G1 X15 Y10 E1.0
+";
+        assert_eq!(
+            first_blocked_hit(brim_in_cutter, &[cutter]).unwrap(),
+            Some(("Brim".to_owned(), 0))
+        );
+
+        let cutting_across = "\
+;TYPE:Support
+G1 X-1 Y10 F1200
+G1 X25 Y10 E1.0
+";
+        assert_eq!(
+            first_blocked_hit(cutting_across, &[cutter]).unwrap(),
+            Some(("Support".to_owned(), 0))
         );
     }
 }
