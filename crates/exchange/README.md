@@ -61,7 +61,9 @@ are reported separately from construction history.
 
 The writer checks that each Move selects one body and owns the expected free
 transform. It compares the decoded body, Move mode and matrix with the recipe.
-Stored states and the final body count guard against unintended copies.
+After joining components it checks the selected body and transform again against
+each component's recipe. Intermediate Moves require stored states with unchanged
+body IDs. The final body count guards against unintended copies.
 
 ### Fusion rods, worms and springs
 

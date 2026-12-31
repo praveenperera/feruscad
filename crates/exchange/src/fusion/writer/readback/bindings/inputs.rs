@@ -1,7 +1,7 @@
 //! Follow what a step picks: the region or point of a sketch, the plane of that sketch and the body
 //! that it changes
 
-use super::super::super::structure::design::{Sketch as Drawn, drawn_sketch, grouped_body};
+use super::super::super::structure::design::{Sketch as Drawn, drawn_sketch, grouped_body_in};
 use super::super::super::structure::tables::{Identities, Table};
 use super::super::super::structure::{bytes::Reader, item, segment::Record};
 use super::super::super::tolerance::{CM, SPECK_CM};
@@ -53,11 +53,20 @@ impl<'a> Scope<'a> {
 
     /// The group of the one body that a step changes or goes through
     pub(super) fn body(&self, reader: &mut Reader<'_>, body: BodyId) -> Result<u64> {
+        self.body_in(reader, body, &Table::of(self.segment)?.1)
+    }
+
+    pub(super) fn body_in(
+        &self,
+        reader: &mut Reader<'_>,
+        body: BodyId,
+        identities: &Identities,
+    ) -> Result<u64> {
         ensure!(reader.u32()? == 1, "a step changes one body");
         let group = link(reader)?;
         let made_by = self.items.makers.get(&body).copied();
         ensure!(
-            Some(grouped_body(self.segment, group)?) == made_by,
+            Some(grouped_body_in(self.segment, group, identities)?) == made_by,
             "a step changes another body"
         );
         Ok(group)

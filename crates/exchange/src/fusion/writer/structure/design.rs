@@ -399,16 +399,19 @@ fn maker(segment: &Segment, identities: &Identities, body: &Record) -> Result<u6
 
 /// The extrusion that made the only body in a group of inputs
 pub fn grouped_body(segment: &Segment, group: u64) -> Result<u64> {
+    grouped_body_in(segment, group, &Table::of(segment)?.1)
+}
+
+pub fn grouped_body_in(segment: &Segment, group: u64, identities: &Identities) -> Result<u64> {
     let group = segment.get(group)?;
     ensure!(
         segment.type_of(group).guid == item::GROUP.guid(),
         "record {} is no group",
         group.id
     );
-    let identities: Identities = Table::of(segment)?.1;
     maker(
         segment,
-        &identities,
+        identities,
         of_scope(segment, group, item::BODY.guid())?,
     )
 }

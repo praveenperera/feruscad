@@ -784,20 +784,31 @@ fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<Decoded
     let mut states = ir.state_bodies();
     let mut first = BTreeMap::new();
     let mut previous = None;
-    for (id, step) in steps {
+    for (position, (id, step)) in steps.iter().enumerate() {
         let after = Evaluated::State(Position::After(Member::Feature((*id).clone())));
         let evaluations = ir.design.evaluations.iter().enumerate();
-        let own = evaluations.filter(|(_, own)| own.of == after && own.content.is_some());
-        for (index, _) in own {
-            let prior = previous.replace(index);
-            if matches!(step, ReadStep::Move { .. }) {
-                let before = prior.ok_or_eyre("missing state before a Move")?;
-                let bodies = states.at(before, &limits)?.clone();
-                let moved = states.at(index, &limits)?;
-                ensure!(moved.is_subset(&bodies), "decoded Move made a new body");
-                ensure!(bodies.is_subset(moved), "decoded Move lost a body");
+        let mut own = evaluations.filter(|(_, own)| own.of == after && own.content.is_some());
+        if let ReadStep::Move { body, .. } = step {
+            let Some((index, _)) = own.next() else {
+                ensure!(
+                    position + 1 == steps.len(),
+                    "missing state after an intermediate Move"
+                );
                 continue;
-            }
+            };
+            ensure!(own.next().is_none(), "multiple states after a Move");
+            let before = previous
+                .replace(index)
+                .ok_or_eyre("missing state before a Move")?;
+            let bodies = states.at(before, &limits)?.clone();
+            let moved = states.at(index, &limits)?;
+            ensure!(moved.is_subset(&bodies), "decoded Move made a new body");
+            ensure!(bodies.is_subset(moved), "decoded Move lost a body");
+            ensure!(moved.contains(body.as_str()), "missing selected Move body");
+            continue;
+        }
+        for (index, _) in own {
+            previous = Some(index);
             for body in states.at(index, &limits)? {
                 let body = DecodedBody::mint(*body)?;
                 first.entry(body).or_insert_with(|| (*id).clone());

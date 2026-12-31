@@ -12,6 +12,7 @@ use super::super::{
         parameter::Parameter,
         plane,
         segment::{Record, Segment},
+        tables::{Identities, Table},
     },
 };
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
@@ -267,14 +268,16 @@ impl<'a> Scope<'a> {
     }
 
     /// The group selected by the Move can disagree with the bodies in its dependency list.
-    fn motion(&self, body: BodyId, by: Placement) -> Result<()> {
+    fn motion(&self, body: BodyId, by: Placement, identities: &Identities) -> Result<()> {
         let mut inputs = Reader::at(&self.feature.body, 9);
         ensure!(
             inputs.u8()? == 1 && inputs.u32()? == 0,
             "unexpected Move options"
         );
         let record = self.record(link(&mut inputs)?, item::TRANSFORM.guid())?;
-        let group = self.segment.get(self.body(&mut inputs, body)?)?;
+        let group = self
+            .segment
+            .get(self.body_in(&mut inputs, body, identities)?)?;
         let mut members = Reader::at(&group.body, 9);
         ensure!(
             members.u8()? == 0 && members.u32()? == 1,
@@ -482,7 +485,7 @@ impl<'a> Scope<'a> {
                 rest.take(1 + 4 + 36)?;
                 self.region(&mut rest, sketch, body)
             }
-            Step::Move { body, by } => self.motion(body, by),
+            Step::Move { body, by } => self.motion(body, by, &Table::of(self.segment)?.1),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
             Step::Hole {
                 body,
@@ -500,6 +503,35 @@ impl<'a> Scope<'a> {
             }
         }
     }
+}
+
+/// Resolve the component's body makers by their new record numbers after joining.
+pub(crate) fn component_moves(
+    recipe: &Recipe,
+    segment: &Segment,
+    ids: &[u64],
+    identities: &Identities,
+) -> Result<()> {
+    ensure!(
+        ids.len() == recipe.steps().count(),
+        "incomplete component timeline"
+    );
+    let mut items = Items::default();
+    for (step, &id) in recipe.steps().zip(ids) {
+        if let Some(body) = step.made() {
+            items.makers.insert(body, id);
+        }
+        if let Step::Move { body, by } = *step {
+            Scope {
+                recipe,
+                segment,
+                feature: segment.get(id)?,
+                items: &items,
+            }
+            .motion(body, by, identities)?;
+        }
+    }
+    Ok(())
 }
 
 /// Check the dimensions of one entry after the timeline kinds match

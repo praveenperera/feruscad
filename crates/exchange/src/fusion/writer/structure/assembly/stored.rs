@@ -10,7 +10,7 @@ use super::super::super::joint::Joint as Terms;
 use super::super::bytes::Reader;
 use super::super::parameter::{self, Parameter};
 use super::super::segment::Segment;
-use super::super::tables::{Needs, Table, Timeline};
+use super::super::tables::{Identities, Needs, Table, Timeline};
 use super::base::{self, Tables};
 use super::graft;
 use super::joint::ROLES;
@@ -83,6 +83,15 @@ pub fn timeline_record(design: &Segment) -> Result<u64> {
 fn timeline(design: &Segment) -> Result<Vec<u64>> {
     let record = design.get(timeline_record(design)?)?;
     Ok(std::mem::take(Timeline::read(record)?.items()))
+}
+
+/// The root owns the timeline and the body identities of all grafted components.
+pub fn step_tables(design: &Segment) -> Result<(Vec<u64>, Identities)> {
+    let records = Design::of(design)?;
+    let tables = Tables::of(&records, base::root(&records)?)?;
+    let mut timeline = Timeline::read(design.get(tables.timeline)?)?;
+    let identities = Identities::read(design.get(tables.identities)?)?;
+    Ok((std::mem::take(timeline.items()), identities))
 }
 
 /// The places of an occurrence in their order

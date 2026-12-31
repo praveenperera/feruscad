@@ -620,6 +620,22 @@ fn a_decoded_move_cannot_make_a_new_body() -> Result<()> {
 }
 
 #[test]
+fn an_intermediate_move_needs_a_stored_state() -> Result<()> {
+    let (recipe, mut ir, targets) = decoded_moves()?;
+    let (before, after) = move_states(&ir)?;
+    let states = &mut ir.design.evaluations;
+    let base = states[after].content.take().unwrap().base;
+    states[before].content.as_mut().unwrap().base = base;
+    states.remove(after);
+    let error = readback::features(&recipe, &ir, targets).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "missing state after an intermediate Move"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_intermediate_move_cannot_drop_a_body() -> Result<()> {
     let (recipe, mut ir, targets) = decoded_moves()?;
     let (before, after) = move_states(&ir)?;

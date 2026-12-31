@@ -16,6 +16,7 @@ use super::equation::Sizes;
 use super::stand::{Hold, Occurrence};
 use super::{FusionAssembly, SPECK, distance, place_of};
 use crate::fusion::writer::joint::{Along, Freedom, Stands};
+use crate::fusion::writer::readback::bindings;
 use crate::fusion::writer::structure::assembly::dimension_links;
 use crate::fusion::writer::structure::assembly::layout::Design;
 use crate::fusion::writer::structure::assembly::stored::{self, Stored, With};
@@ -96,7 +97,7 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
     );
     let stored = Stored::read(&design)?;
     let listed = one_list(&design, &stored)?;
-    steps(of, &stored.steps)?;
+    steps(of, &stored.steps, &design)?;
 
     let sizes = Sizes::read(&stored.sizes, &BTreeMap::new())?;
     sizes.check(&stored.sizes)?;
@@ -210,7 +211,7 @@ fn one_list(design: &Segment, stored: &Stored) -> Result<BTreeMap<u64, String>> 
 }
 
 /// Checks that each component has its own steps, and that all occurrences come after them
-fn steps(of: &FusionAssembly, found: &[String]) -> Result<()> {
+fn steps(of: &FusionAssembly, found: &[String], design: &Segment) -> Result<()> {
     use stored::{JOINT, PASTED, PLACED};
     let mut wanted = Vec::new();
     for own in &of.components {
@@ -223,6 +224,20 @@ fn steps(of: &FusionAssembly, found: &[String]) -> Result<()> {
     let joints = of.occurrences.iter().filter(is_held).count();
     wanted.extend(std::iter::repeat_n(JOINT, joints));
     ensure!(found == wanted, "the timeline is {found:?}");
+    let (timeline, identities) = stored::step_tables(design)?;
+    let mut rest = timeline.as_slice();
+    for component in &of.components {
+        let (_, after_placement) = rest
+            .split_first()
+            .ok_or_eyre("missing component placement")?;
+        let (ids, next) = after_placement
+            .split_at_checked(component.steps.len())
+            .ok_or_eyre("missing component steps")?;
+        if let Some(recipe) = &component.recipe {
+            bindings::component_moves(recipe, design, ids, &identities)?;
+        }
+        rest = next;
+    }
     Ok(())
 }
 
