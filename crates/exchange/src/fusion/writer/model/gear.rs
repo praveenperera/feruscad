@@ -24,8 +24,7 @@ use super::outline::arc_through;
 use super::place::{Extent, Extents, Frame, Laid, Shift, Span};
 use super::{SPECK, Translation};
 use crate::Outcome;
-use tooth::{Reach, Sizes, Space, Spot, Wheel};
-pub(super) use tooth::{angle, number, radians};
+use tooth::{Reach, Sizes, Space, Spot, Wheel, angle, number};
 
 /// How far a gear of the file may be from the one of the engine, in mm. Both are drawn with facets,
 /// which are up to 0.01 mm away from the surface

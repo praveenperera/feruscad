@@ -13,7 +13,6 @@ mod preflight;
 mod thread;
 mod tilted;
 mod turned;
-mod worm;
 
 use crate::{Outcome, Transfer};
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
@@ -43,7 +42,6 @@ use super::tolerance::SPECK;
 
 pub(super) use grow::{Fit, Milestone};
 pub(super) use preflight::preflight;
-pub(super) use worm::translate as translate_surface;
 
 const HALF: f64 = 180.0;
 

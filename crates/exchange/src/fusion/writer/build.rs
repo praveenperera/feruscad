@@ -1,7 +1,6 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
 mod thread;
-mod worm;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::Boolean;
@@ -14,7 +13,6 @@ use feruscad_kernel::{
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
 use super::tolerance::SPECK;
-pub(super) use worm::{CHORD, FOOT, PRESSURE};
 
 /// How far a corner may be off a face, in mm. A round face is drawn with facets, which its true
 /// places can lie beside

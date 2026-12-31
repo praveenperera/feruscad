@@ -4,7 +4,7 @@
 use std::io::{Cursor, Read, Write};
 
 use feruscad_exchange::{
-    Exchange, ExchangeError, FusionEditability::EditableHistory, Inputs, Limits, Refusal,
+    Exchange, ExchangeError, FusionEditability::CheckedFixedSolid, Inputs, Limits, Outcome, Refusal,
     write_fusion,
 };
 use feruscad_files::parametric::{
@@ -20,7 +20,7 @@ fn key(name: &str) -> Key {
     name.parse().unwrap()
 }
 
-/// A worm with a spline face for each flank. A longer one has more of them in every state
+/// A longer worm has more spline faces along its flanks.
 fn worm(length: f64) -> ParametricModel {
     let mm = Formula::mm;
     let solid = SurfaceSolid::Worm {
@@ -51,26 +51,28 @@ fn largest(bytes: &[u8]) -> usize {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
     let sizes = (0..archive.len()).filter_map(|index| {
         let own = archive.by_index(index).unwrap();
-        let is_history = own.name().unwrap().ends_with(".smbh");
-        is_history.then(|| usize::try_from(own.size()).unwrap())
+        let name = own.name().unwrap();
+        let solid = name.ends_with(".smb") || name.ends_with(".smbh");
+        solid.then(|| usize::try_from(own.size()).unwrap())
     });
     sizes.max().unwrap()
 }
 
 #[test]
-fn a_long_history_opens_with_the_default_limits() {
-    let rebuilt = worm(112.).rebuild().unwrap();
+fn a_large_fixed_worm_opens_with_the_default_limits() {
+    // A fixed body stores the flanks only once, so use enough turns for a large stream.
+    let rebuilt = worm(360.).rebuild().unwrap();
     let out = write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed).unwrap();
-    assert_eq!(out.editability, EditableHistory);
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert!(out.transfers.iter().any(|item| {
+        item.reason == "worm_section_not_recomputed" && item.outcome == Outcome::Unsupported
+    }));
     let size = largest(&out.bytes);
-    assert!(size > 8 * MIB, "a history of {size} bytes is no test");
+    assert!(size > 8 * MIB, "a stream of {size} bytes is no test");
 
     let source = Inputs::new("worm.f3d", &out.bytes);
     let opened = Exchange::open(source, Limits::default()).unwrap();
-    let history = opened.inspect().fusion_history.as_ref().unwrap();
-    assert!(!history.parameters.is_empty());
-    let steps: usize = history.timelines.iter().map(|own| own.steps.len()).sum();
-    assert!(steps > 3, "{steps} steps are left");
+    assert_eq!(opened.inspect().definitions.known, 1);
 
     let tight = Limits {
         expanded_bytes: 8 * MIB,
@@ -102,7 +104,7 @@ fn swollen(bytes: &[u8], size: usize) -> Vec<u8> {
         let name = own.name().unwrap().into_owned();
         let mut data = Vec::new();
         own.read_to_end(&mut data).unwrap();
-        if name.ends_with(".smbh") {
+        if name.ends_with(".smb") {
             data = vec![0; size];
         }
         out.start_file(name, options).unwrap();

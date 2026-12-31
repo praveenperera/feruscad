@@ -1,22 +1,15 @@
-//! Exports worms once, and replays edits from the equations, sketches and steps in the file
+//! Fusion leaves the thread section behind when the worm axis moves during a module edit.
 #![cfg(feature = "fusion")]
 
-#[path = "shared/fusion_replay.rs"]
-mod fusion_replay;
-
 use feruscad_exchange::{
-    FusionEditability::EditableHistory, FusionExportError, Outcome, write_fusion,
+    FusionEditability::CheckedFixedSolid, FusionExportError, Outcome, Transfer, write_fusion,
 };
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Formula, HistoryMode, Key, ModelParts, Operand, Parameters,
     ParametricModel, PlannedDirection, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
     PlannedRule, PlannedShape, PlannedSketch, PlannedTransform, SurfaceSolid, WormMember,
 };
-use feruscad_kernel::{Affine, Axis, Direction, ShapeErrorKind, Solid, v2, v3};
-use fusion_replay::Archive;
-
-/// How far the worm of a file may be from the one of its source, in mm
-const FIT: f64 = 0.03;
+use feruscad_kernel::v2;
 
 fn key(name: &str) -> Key {
     name.parse().unwrap()
@@ -146,119 +139,40 @@ fn model(solid: SurfaceSolid) -> ParametricModel {
     ParametricModel::new(key("design"), parts).unwrap()
 }
 
-fn solid(model: &ParametricModel) -> Solid {
-    let rebuilt = model.rebuild().unwrap();
-    Solid::clone(&rebuilt.parts()[0].single_body().unwrap().solid)
+fn assert_stale_section(transfers: &[Transfer]) {
+    assert!(
+        transfers.iter().any(|item| {
+            item.reason == "worm_section_not_recomputed"
+                && item.outcome == Outcome::Unsupported
+                && item
+                    .consequence
+                    .as_deref()
+                    .is_some_and(|why| why.contains("module") && why.contains("thread section"))
+        }),
+        "{transfers:?}"
+    );
 }
 
-/// Whether two solids are the same but for some mm, all over their surfaces
-fn assert_close(label: &str, source: &Solid, file: &Solid) {
-    assert_eq!(source.euler(), file.euler(), "{label}");
-    let (a, b) = (source.volume(), file.volume());
-    assert!((a - b).abs() < FIT * source.area(), "{label}: {a} and {b}");
-    let (a, b) = (source.bounds(), file.bounds());
-    for (a, b) in [(a.low, b.low), (a.high, b.high)] {
-        assert!(a.distance_to(b) < 2. * FIT, "{label}: {a:?} and {b:?}");
-    }
-    for (own, other) in [(source, file), (file, source)] {
-        let nearby = other.nearby();
-        let middles = own.places().map(|[a, b, c]| (a + b + c) * (1. / 3.));
-        for at in own.points().iter().copied().chain(middles) {
-            let off = nearby.nearest(at).distance_to(at);
-            assert!(off < FIT, "{label}: {off} mm apart at {at:?}");
-        }
-    }
-}
-
-/// The material that two solids share
-fn shared(a: &Solid, b: &Solid) -> f64 {
-    match a.intersect(b) {
-        Ok(both) => both.volume(),
-        Err(why) if why.kind == ShapeErrorKind::Nothing => 0.,
-        Err(why) => panic!("{why}"),
-    }
-}
-
-/// The turn of a worm around its own axis by half a turn, where it stands after its motion
-fn half_turn(model: &ParametricModel) -> Affine {
-    let size = |name| {
-        let own = model.parameters().value(&key(name)).unwrap();
-        own.value
-    };
-    let far = size("module") * 10. + size("diameter") / 2.;
-    let by = Affine::turn_z(30.).then(Affine::shift(v3(size("shift"), 0., 0.)));
-    let around = Axis {
-        through: by.point(v3(far, 0., size("thickness") / 2.)),
-        direction: Direction::new(by.vector(v3(0., 1., 0.))).unwrap(),
-    };
-    Affine::turn(180., around)
-}
-
-#[test]
-fn an_edited_worm_follows_its_source_and_stays_in_mesh() {
-    let source = model(worm());
-    let mate = model(moved(drive(WormMember::Wheel)));
+fn assert_fixed_only(source: &ParametricModel) -> Vec<u8> {
     let rebuilt = source.rebuild().unwrap();
-    let out = write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed)
-        .unwrap_or_else(|why| panic!("{why:#?}"));
-    assert_eq!(out.editability, EditableHistory);
-    assert!(
-        out.transfers
-            .iter()
-            .any(|t| t.outcome == Outcome::Approximated && t.reason == "flanks_as_arcs")
-    );
-    if let Some(dir) = std::env::var_os("FUSION_SAMPLES") {
-        std::fs::write(std::path::Path::new(&dir).join("worm.f3d"), &out.bytes).unwrap();
-    }
-    let archive = Archive::read(&out.bytes);
+    let err = write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap_err();
+    let FusionExportError::StrictHistoryRefused { reasons, .. } = err else {
+        panic!("{err:?}");
+    };
+    assert_stale_section(&reasons);
 
-    let edits = [
-        None,
-        Some(("module", 2.4)),
-        Some(("module", 1.7)),
-        Some(("diameter", 19.)),
-        Some(("shift", 12.)),
-        Some(("shift", 1.)),
-    ];
-    for edit in edits {
-        let label = format!("{edit:?}");
-        let now = |model: &ParametricModel| match edit {
-            Some((name, value)) => model.with_parameter(&key(name), mm(value)).unwrap(),
-            None => model.clone(),
-        };
-        let fresh = solid(&now(&source));
-        let file = archive.solid(edit.as_slice());
-        assert_close(&label, &fresh, &file);
-
-        let wheel = solid(&now(&mate));
-        assert!(
-            shared(&file, &wheel) < 1e-6,
-            "{label}: the worm cuts the wheel"
-        );
-        let nearby = wheel.nearby();
-        let gaps = file.points().iter();
-        let gaps = gaps.map(|&at| nearby.nearest(at).distance_to(at));
-        let gap = gaps.fold(f64::INFINITY, f64::min);
-        assert!((0.0..0.2).contains(&gap), "{label}: a gap of {gap} mm");
-        // the same worm out of phase runs into the teeth
-        let turned = file.moved(half_turn(&now(&source))).unwrap();
-        assert!(shared(&turned, &wheel) > 1., "{label}: any angle fits");
-    }
+    let out = write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert_stale_section(&out.transfers);
+    out.bytes
 }
 
 #[test]
-fn strict_refuses_an_arc_approximation_of_the_involute() {
-    let rebuilt = model(worm()).rebuild().unwrap();
-    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) =
-        write_fusion(&rebuilt, &key("part"), HistoryMode::Strict)
-    else {
-        panic!("an approximated flank must not pass strict export")
-    };
-    assert!(
-        reasons
-            .iter()
-            .any(|t| t.outcome == Outcome::Approximated && t.reason == "flanks_as_arcs")
-    );
+fn a_worm_cut_by_a_revolved_ring_is_fixed() {
+    let bytes = assert_fixed_only(&model(worm()));
+    if let Some(dir) = std::env::var_os("FUSION_SAMPLES") {
+        std::fs::write(std::path::Path::new(&dir).join("worm_fixed.f3d"), bytes).unwrap();
+    }
 }
 
 #[test]
@@ -290,18 +204,13 @@ fn a_wheel_is_refused_by_its_name() {
 }
 
 #[test]
-fn a_worm_without_a_ring_moves_past_the_origin() {
-    let source = model(moved(drive(WormMember::MeshedWorm)));
-    let rebuilt = source.rebuild().unwrap();
-    let out = write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed).unwrap();
-    assert_eq!(out.editability, EditableHistory);
-    let fresh = solid(&source.with_parameter(&key("shift"), mm(-7.)).unwrap());
-    let file = Archive::read(&out.bytes).solid(&[("shift", -7.)]);
-    assert_close("shift -7", &fresh, &file);
+fn a_worm_is_fixed_even_without_stock_or_motion() {
+    assert_fixed_only(&model(drive(WormMember::MeshedWorm)));
+    assert_fixed_only(&model(moved(drive(WormMember::MeshedWorm))));
 }
 
 #[test]
-fn a_refused_chamfer_on_worm_stock_allows_a_checked_fixed_solid() {
+fn a_worm_joined_to_a_chamfered_pad_is_fixed() {
     use feruscad_files::parametric::{
         EdgeName, FirstFeature, FirstWork, PlannedBody, PlannedFeature, StepOrigin, Work,
     };
@@ -355,24 +264,5 @@ fn a_refused_chamfer_on_worm_stock_allows_a_checked_fixed_solid() {
             Box::new(body),
         )))),
     });
-    let now = source.rebuild().unwrap();
-    let out = write_fusion(&now, &key("part"), HistoryMode::AllowFixed).unwrap();
-    assert_eq!(
-        out.editability,
-        feruscad_exchange::FusionEditability::CheckedFixedSolid
-    );
-    let err = write_fusion(&now, &key("part"), HistoryMode::Strict).unwrap_err();
-    let FusionExportError::StrictHistoryRefused { reasons, .. } = err else {
-        panic!("{err:?}");
-    };
-    assert!(
-        reasons
-            .iter()
-            .any(|reason| reason.reason == "replay_refused"
-                && reason
-                    .consequence
-                    .as_deref()
-                    .is_some_and(|why| why.contains("upright corner"))),
-        "{reasons:?}"
-    );
+    assert_fixed_only(&source);
 }

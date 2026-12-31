@@ -27,8 +27,7 @@ use eyre::{Result, ensure};
 use feruscad_files::{
     RoundFaces,
     parametric::{
-        HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, PlannedPart, Rebuilt,
-        RebuiltBody, SurfaceSolid,
+        HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, Rebuilt, RebuiltBody,
     },
 };
 use feruscad_kernel::{Placement, Solid};
@@ -258,7 +257,7 @@ pub fn write_fusion_spring(
             "Fusion Coil omits the dead turns of a closed spring",
         ),
         SpringEnds::Open | SpringEnds::OpenGround => (
-            "coil_native_validation",
+            "coil_section_not_preserved",
             "Fusion recomputes the Coil wire section in an axial plane instead of perpendicular to the helix, changing the volume and end faces",
         ),
     };
@@ -518,80 +517,6 @@ fn parameter(items: &mut Vec<Transfer>, name: &Key, translated: Option<&str>, lo
     ));
 }
 
-/// A part that the source makes from a worm, plain shapes, motions and combinations
-struct Surfaces<'a> {
-    model: &'a ParametricModel,
-    planned: &'a PlannedPart,
-    name: &'a Key,
-}
-
-impl Surfaces<'_> {
-    fn translate(
-        &self,
-        source: &SurfaceSolid,
-        solid: &Solid,
-    ) -> Result<model::Translated, Failure> {
-        model::translate_surface(self.model, self.name, source, solid).map_err(Failure::of_records)
-    }
-
-    fn history(
-        &self,
-        translated: model::Translated,
-    ) -> Result<(FusionExport, Option<Recipe>), Failure> {
-        let model::Translated {
-            recipe,
-            milestones,
-            assumptions,
-        } = translated;
-        let (written, body) = write::write(&recipe, &milestones)?;
-        let feature = evidence(
-            self.name.as_str(),
-            "feature",
-            Origin::Authored,
-            Outcome::Translated,
-            "resolved_feature",
-        );
-        let mut items = vec![feature];
-        for (index, (step, origin, _)) in self.planned.constraints().enumerate() {
-            items.push(evidence(
-                &format!("{step}/{}", index + 1),
-                "constraint",
-                origin.into(),
-                Outcome::Translated,
-                "sketch_relation",
-            ));
-        }
-        for (name, _) in self.model.parameters().formulas() {
-            let own = recipe.parameter(name.as_str());
-            parameter(
-                &mut items,
-                name,
-                own.map(|id| recipe.named(id).name()),
-                false,
-            );
-        }
-        items.extend(assumptions);
-        resolved(&recipe, &mut items);
-        let body = std::slice::from_ref(&body);
-        let out =
-            finish(written, body, Some(&recipe), EditableHistory, items).map_err(Failure::Fault)?;
-        Ok((out, Some(recipe)))
-    }
-
-    /// Why no steps of a file make the part
-    fn refused(&self, error: &eyre::Report) -> Vec<Transfer> {
-        let own = evidence(
-            self.name.as_str(),
-            "history",
-            Origin::Authored,
-            Outcome::Unsupported,
-            "replay_refused",
-        );
-        let own = own.detail(format!("{error:#}"));
-        std::iter::once(own).chain(name_refusal(error)).collect()
-    }
-}
-
 /// Write one rebuilt definition in local coordinates with offline verification
 ///
 /// Strict mode requires complete history. AllowFixed can store an intermediate
@@ -624,7 +549,16 @@ fn write_part(
     let planned = model.part(key).ok_or_else(unknown)?;
     let mut losses = crate::parametric::history_losses(planned, crate::ParametricTarget::Fusion);
     for loss in &mut losses {
-        if loss.reason == "spring" {
+        if loss.reason == "meshed_worm" {
+            *loss = evidence(
+                &loss.item,
+                loss.property,
+                loss.origin,
+                Outcome::Unsupported,
+                "worm_section_not_recomputed",
+            )
+            .detail("Fusion moved the worm axis during a module edit but left the thread section sketch stale and off-axis");
+        } else if loss.reason == "spring" {
             *loss = evidence(
                 &loss.item,
                 "feature",
@@ -660,45 +594,9 @@ fn write_part(
         }
         return Err(Error::Unsupported(detail));
     }
-    if let Some(body) = planned.wave2e_body() {
+    if planned.wave2e_body().is_some() {
         let built = rebuilt.part(key).and_then(|own| own.single_body());
         let built = built.ok_or_else(unknown)?;
-        let surface = body.first.as_surface_solid();
-        let surface = surface.filter(|_| body.then.is_empty());
-        if let Some((source,)) = surface
-            && Losses::can_sweep_worm(&losses)
-        {
-            let surface = Surfaces {
-                model,
-                planned,
-                name: &body.name,
-            };
-            let result = match surface.translate(source, &built.solid) {
-                Ok(made) => {
-                    if mode == HistoryMode::Strict {
-                        let reasons: Vec<_> = made
-                            .assumptions
-                            .iter()
-                            .filter(|item| item.outcome == Outcome::Approximated)
-                            .cloned()
-                            .collect();
-                        if !reasons.is_empty() {
-                            return Err(Error::StrictHistoryRefused {
-                                part: key.clone(),
-                                reasons,
-                            });
-                        }
-                    }
-                    surface.history(made)
-                }
-                Err(failure) => Err(failure),
-            };
-            match result {
-                Ok(out) => return Ok(out),
-                Err(Failure::Fault(error)) => return Err(error),
-                Err(Failure::Refused(error)) => losses.extend(surface.refused(&error)),
-            }
-        }
         if mode == HistoryMode::Strict {
             if losses.is_empty() {
                 losses.push(
@@ -1374,39 +1272,6 @@ mod tests {
         ] {
             assert_eq!(count(vendor), 0, "{vendor}");
         }
-    }
-
-    #[test]
-    fn only_a_worm_refusal_permits_fallback() {
-        use feruscad_files::parametric::WormMember;
-        let model = ball(9.);
-        let rebuilt = model.rebuild().unwrap();
-        let solid = &rebuilt.parts()[0].single_body().unwrap().solid;
-        let classify = |member| {
-            let source = SurfaceSolid::Worm {
-                member,
-                teeth: Formula::number(20.),
-                module: Formula::of(&key("missing")),
-                backlash: Formula::mm(0.),
-                diameter: Formula::mm(12.),
-                length: Formula::mm(18.),
-                thickness: Formula::mm(5.),
-            };
-            Surfaces {
-                model: &model,
-                planned: model.part(&key("ball")).unwrap(),
-                name: &key("thread"),
-            }
-            .translate(&source, solid)
-            .err()
-            .expect("inconsistent source")
-        };
-        assert!(
-            matches!(classify(WormMember::Wheel), Failure::Refused(why) if why.downcast_ref::<Unsupported>().is_some())
-        );
-        assert!(
-            matches!(classify(WormMember::MeshedWorm), Failure::Fault(Error::Internal(FusionFault::Encoding(why))) if why.contains("missing"))
-        );
     }
 
     #[test]

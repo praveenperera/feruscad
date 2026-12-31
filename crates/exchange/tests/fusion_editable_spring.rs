@@ -32,7 +32,7 @@ fn recomputing_a_coil_would_change_the_wire_section() {
         let out = write_fusion_spring(&spec, HistoryMode::AllowFixed).unwrap();
         assert_eq!(out.editability, FusionEditability::CheckedFixedSolid);
         assert!(out.transfers.iter().any(|item| {
-            item.reason == "coil_native_validation"
+            item.reason == "coil_section_not_preserved"
                 && item.outcome == Outcome::Unsupported
                 && item
                     .consequence

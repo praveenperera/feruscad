@@ -60,15 +60,14 @@ are reported separately from construction history.
 ### Fusion rods, worms and springs
 
 A circular pad can follow two moving endpoints in a plane of fixed orientation. A full
-revolution about their line keeps the endpoints and radius driven. A worm uses an editable
-section and twisted sweep in `AllowFixed`. The involute flanks are approximated with driven
-arcs, reported as `flanks_as_arcs` and refused in Strict. The wheel is unsupported.
-The source must keep the root outside
-the base circle and leave both a crest and a gap. If a stock feature such as a shaft
-rim chamfer cannot be replayed, Strict reports the unsupported step and `AllowFixed`
-can store the checked final solid. Check the rebuilt thread after a module edit.
-Fusion can change the outer diameter of a worm combined with a revolved ring
-even when every feature reports a healthy state.
+revolution about their line keeps the endpoints and radius driven.
+
+In Autodesk Fusion 2707.1.38, changing `module` from 2 mm to 2.4 mm moved the worm
+axis by 4 mm. Fusion left the thread section sketch at its original size and position,
+off the new axis. The outer radius reached 14 mm instead of 10.4 mm even though
+Fusion reported a healthy timeline. `Strict` refuses `meshed_worm`, including worms
+combined with other solids. `AllowFixed` writes a `CheckedFixedSolid`. Both modes
+report `worm_section_not_recomputed`. The wheel has its own refusal, `worm_wheel`.
 
 Fusion's Compute All rebuilds round Coil sections in an axial plane. FerusCAD
 keeps the section perpendicular to the helix. For an open spring with 9 mm coil
@@ -76,7 +75,7 @@ diameter, 1 mm wire, 3 mm pitch and four turns, the volume drops from 89.325 to
 88.826 mm³. The end faces change on both `Open` and `OpenGround` springs.
 Closed springs also need dead turns that a constant-pitch Coil omits.
 `write_fusion_spring` therefore refuses editable export in `Strict` mode.
-`AllowFixed` attempts a checked fixed solid and reports `coil_native_validation`
+`AllowFixed` attempts a checked fixed solid and reports `coil_section_not_preserved`
 for open ends or `closed_spring_dead_turns` for closed ends.
 
 The reader defaults to 128 MiB of expanded data and caps the requested budget at 256 MiB.
@@ -99,8 +98,14 @@ turn must keep its axis through edits. The writer uses the component origin, X/Y
 references where needed, the origin's `AngleZ` and flip, and the joint's `alignAngle` and three offsets.
 
 For sliders the writer tries the supplied frame axes. An askew V-groove may admit another
-frame with Z perpendicular to the slide direction that the writer does not try. Native verification
-of `quarter_turn` is pending, including the flip between differently named component axes.
+frame with Z perpendicular to the slide direction that the writer does not try.
+
+Native checks in Autodesk Fusion 2707.1.38 at `a0b334db6` verified `quarter_turn`
+(including the flip between differently named axes), `upside_down`, `leaning_fixed`,
+`compound_fixed`, `driven_tilt_fixed` and all 15 mated assemblies (176/176 states).
+At `69f6a0710`, the fixed `Open` and `OpenGround` springs passed 8/8 states.
+Repeat the native checks on the rebased commit on `master` before claiming coverage
+for that exact commit.
 
 Fusion 2707.1.38 opened a rigid placement with two point-only origins and six joint sizes at the
 stored pose. Compute All kept the origin but lost the tilt encoded by `alignAngleX` with zero

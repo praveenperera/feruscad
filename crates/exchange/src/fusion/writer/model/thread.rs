@@ -109,13 +109,13 @@ struct Section {
 }
 
 /// Where a thread stands in the file
-pub(super) struct Stand<'a> {
-    pub name: &'a Key,
-    pub laid: Laid,
+struct Stand<'a> {
+    name: &'a Key,
+    laid: Laid,
     /// The level where it starts
-    pub low: Shift,
+    low: Shift,
     /// Its whole length
-    pub tall: SizeId,
+    tall: SizeId,
 }
 
 fn number(of: f64) -> Result<Expr> {
@@ -155,9 +155,7 @@ impl Translation<'_> {
             tall,
         };
 
-        let body = self.helical(&stand, section.inner, pitch, own.is_left, |work| {
-            work.thread_outline(&stand, &section)
-        })?;
+        let body = self.helical(&stand, &section, pitch, own.is_left)?;
         if own.profile.lead_in {
             match own.of {
                 Use::Rod => self.sloped(&stand, body, &section)?,
@@ -181,20 +179,19 @@ impl Translation<'_> {
     }
 
     /// The path of a thread and the sweep that follows it for the full height.
-    pub(super) fn helical(
+    fn helical(
         &mut self,
         stand: &Stand<'_>,
-        inner: SizeId,
+        section: &Section,
         pitch: Expr,
         left: bool,
-        section: impl FnOnce(&mut Self) -> Result<Sketch>,
     ) -> Result<BodyId> {
         let name = stand.name;
         let start = self.level(&stand.low)?;
-        let (core, corner) = self.thread_core(stand, inner)?;
+        let (core, corner) = self.thread_core(stand, section.inner)?;
         let core = self.recipe.sketch(core)?;
         let body = self.recipe.extrude(core, start.clone(), stand.tall)?;
-        let outline = section(self)?;
+        let outline = self.thread_outline(stand, section)?;
         let outline = self.recipe.sketch_at(outline, start)?;
         let turns = Expr::Size(stand.tall) / pitch;
         let twist = Expr::amount(2.0 * HALF, Kind::Angle)? * turns;

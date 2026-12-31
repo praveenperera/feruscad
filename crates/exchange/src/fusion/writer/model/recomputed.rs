@@ -8,12 +8,11 @@ mod rings;
 mod rounds;
 mod signs;
 mod threads;
-mod worms;
 
 use super::super::assembly::replay;
 use super::super::formula::Kind;
 use super::super::recipe::{Recipe, Step};
-use super::{Translated, translate, translate_surface, with_through_drills};
+use super::{Translated, translate, with_through_drills};
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
     ModelParts, Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead,
@@ -164,12 +163,6 @@ fn grown(
 /// The recipe that an export of the model writes
 fn written(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
-    if let Some(body) = model.parts()[0].wave2e_body() {
-        let (source,) = body.first.as_surface_solid().unwrap();
-        let built = rebuilt.parts()[0].single_body().unwrap();
-        let made = translate_surface(model, &body.name, source, &built.solid);
-        return made.unwrap().recipe;
-    }
     let (cuts, built) = rebuilt.extrusions(&key("part")).unwrap();
     let source = model.parts()[0].single_body().unwrap();
     let plan = with_through_drills(&cuts, source);

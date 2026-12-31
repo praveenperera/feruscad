@@ -715,8 +715,10 @@ whole form of each record (`structure/form.rs`) and refuses any other.
 The state of the migrators at the end of a segment only keeps the log clean. `PrismMaterial-018` is an identifier that
 Fusion gives such a part itself, and nothing of a vendor library is in the file. A material that the design states stays.
 
-Open item: a design with five or more sketches that each drive an extrusion logs "invalid Body entity" twice, and one
-with four logs it once. The shape is right. Fusion keeps each sketch and its regions as bodies in the `.smb`, a table
+**Open item.** Fusion logs “Attempting to fetch an invalid Body entity...” at `MSketch.cpp:2109` twice with five
+or more sketch-driven extrusions and once with four. Sketch-driven revolves also trigger it. The ball ring with
+16 revolves logged two alerts and matched the analytic volume to within 6.74e-9 mm³.
+Fusion keeps each sketch and its regions as bodies in the `.smb`, a table
 of them (`E55D0457…`) and a pointer to them in each sketch (`44A64366…`), and our files have none of these. A file with
 all three from a native save has no alert, but so has a native save without them, so another condition is still unknown.
 The writer does not make these records until their forms are known from files of its own.
@@ -725,12 +727,17 @@ The records of joints are tested against ones that Fusion wrote (`structure/asse
 files), because a reader with the mistake of the writer finds nothing. No CC0 file has a frame that is a step of its own.
 Its records follow the forms that native runs measured, and the tests only compare them with their own reader.
 
-**This version has no native run yet.** The runs above used earlier versions. Open, edit, recompute, save and reopen the
-files of this one in Autodesk Fusion before you rely on them. No reference shows
-`sin`, `cos`, `sqrt`, `min` or `max` in an equation, a Revolve with a driven sketch, a finish or a cut after a
-Combine, a body that several Combines changed, a Sweep that turns, or a stored flank of a thread, so check these
-first. The tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
-kernel and compare it with a rebuild of the source.
+Autodesk Fusion 2707.1.38 verified driven axial rods. Two other features failed native recomputation.
+Fusion rebuilt the round `Coil` wire section in an axial plane instead of perpendicular to the helix.
+Changing `module` from 2 mm to 2.4 mm moved the `meshed_worm` axis by 4 mm while the thread section sketch
+stayed at its old size and position. The fitted residual was 0.0007 mm against the old section and 0.50 mm
+against the expected one. The writer removed both editable histories. `Strict` refuses them and `AllowFixed`
+can store checked fixed solids. Editable worms require native checks of `module`, `length` and `diameter` edits.
+
+Offline tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
+kernel and compare it with a rebuild of the source. Repeat native open, edit, recompute, save and reopen checks
+on the rebased commit on `master` before claiming coverage for it. Include finishes and cuts after a Combine,
+bodies changed by several Combines and stored thread flanks.
 
 For an assembly, run Compute All and check the poses against the expected rows before and after each edit.
 Check that an offset and an angle move the intended occurrence, including one outside a rigid group that is free
