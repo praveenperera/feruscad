@@ -1,12 +1,15 @@
 //! Printer profiles, printable plates and assembly previews through the CLI.
 
 use std::fs;
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::process::Command;
 
 use feruscad_check::{Limits, read_file, read_project};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 fn project(model: &str) -> TempDir {
     let dir = TempDir::new().unwrap();
@@ -78,18 +81,18 @@ fn build() -> Result<Design> {
     let spool = filament(slot: 1, name: stock, color: rgb(90, 90, 90))?
     let block = box(width: 12mm, depth: 12mm, height: 6mm, center: (0mm, 0mm, 3mm))?
     let fixed = part("fixed", block, filament: spool)?
-    let slide = part("slide", block.moved(X * 12.2mm)?, filament: spool)?
+    let slide = part("slide", block.moved(X * 12.16mm)?, filament: spool)?
     design(parts: [fixed, slide], fits: [clearance(fixed, slide, .Sliding)?])
 }"#,
     );
     profile(
         &dir,
         json!({"material_clearance_bias_mm": {
-            "pla": 0, "petg": 0.05, "abs": 0.1, "asa": 0.12
+            "pla": -0.04, "petg": 0.05, "abs": 0.1, "asa": 0.12
         }}),
     );
     for (material, gap, exit) in [
-        ("PLA", 0.2, 0),
+        ("PLA", 0.16, 0),
         ("PETG", 0.25, 1),
         ("ABS", 0.3, 1),
         ("ASA", 0.32, 1),
@@ -101,7 +104,7 @@ fn build() -> Result<Design> {
             if exit == 0 { "holds" } else { "fails" },
         );
         assert_eq!(fit["designed"]["per_side_mm"], gap, "{fit}");
-        assert_eq!(fit["measured"], "0.2mm");
+        assert_eq!(fit["measured"], "0.16mm");
         if exit == 1 {
             assert!(
                 fit["text"]
@@ -228,6 +231,15 @@ fn build() -> Result<Design> {
     }
 }
 
+const BED_MM: f64 = 256.0;
+
+fn bed(margin: Value) -> Value {
+    json!({
+        "bed_mm": {"width": BED_MM, "depth": BED_MM},
+        "bed_margin_mm": margin
+    })
+}
+
 #[test]
 fn a_fixed_spot_can_touch_but_not_cross_the_left_margin() {
     let model = r#"//! A tile 8 mm from the left edge
@@ -237,8 +249,8 @@ fn build() -> Result<Design> {
 }"#;
     let (_, refused) = contrast(
         model,
-        json!({"bed_margin_mm": {"left": 8, "right": 15}}),
-        json!({"bed_margin_mm": {"left": 15, "right": 8}}),
+        bed(json!({"left": 8, "right": 15})),
+        bed(json!({"left": 15, "right": 8})),
         "bed:tile",
     );
     let bed = answer(&refused, "bed:tile", "fails");
@@ -259,7 +271,34 @@ fn build() -> Result<Design> {
     design(parts: [rear, front])
 }"#;
 
-fn panels(out: &Path, plates: [u64; 2], margin: f64) {
+/// Simulate saving an object setting in OrcaSlicer without changing the model.
+fn add_front_brim(file: &Path) {
+    const CONFIG: &str = "Metadata/model_settings.config";
+    let mut archive = ZipArchive::new(Cursor::new(fs::read(file).unwrap())).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        if entry.name().unwrap() != CONFIG {
+            out.raw_copy_file(entry).unwrap();
+            continue;
+        }
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml).unwrap();
+        // Object metadata is indented two spaces, body metadata three.
+        let front = "\n  <metadata key=\"name\" value=\"front\"/>\n";
+        assert_eq!(xml.matches(front).count(), 1);
+        let brim = "  <metadata key=\"brim_type\" value=\"outer_only\"/>\n";
+        let xml = xml.replace(front, &format!("{front}{brim}"));
+        out.start_file(CONFIG, SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(xml.as_bytes()).unwrap();
+    }
+    fs::write(file, out.finish().unwrap().into_inner()).unwrap();
+}
+
+fn panels(out: &Path, plates: [u64; 2], margin: f64, front_brim: Option<&str>) {
+    let build = read_project(&out.join("model.3mf"), &Limits::USUAL).unwrap();
+    assert_eq!(build.items.len(), 2);
     let order = read(&out.join("part-order.json"));
     let parts = order["parts"].as_array().unwrap();
     assert_eq!(parts.len(), 2);
@@ -278,12 +317,24 @@ fn panels(out: &Path, plates: [u64; 2], margin: f64) {
             plates.iter().filter(|&&p| p == plate).count()
         );
         let item = project.items.iter().find(|item| item.name == id).unwrap();
-        assert_eq!(item.settings["wall_loops"], walls.to_string());
-        assert_eq!(item.settings["sparse_infill_density"], format!("{infill}%"));
+        let brim = if id == "front" { front_brim } else { None };
+        for panel in [&build.items[i], item] {
+            assert_eq!(panel.name, id);
+            assert_eq!(panel.settings["wall_loops"], walls.to_string());
+            assert_eq!(
+                panel.settings["sparse_infill_density"],
+                format!("{infill}%")
+            );
+            assert_eq!(
+                panel.settings.get("brim_type").map(String::as_str),
+                brim,
+                "{id}"
+            );
+        }
         let b = item.bodies[0].mesh.bounds();
         assert!(b.low.x >= margin && b.low.y >= margin, "{b:?}");
         assert!(
-            b.high.x <= 256.0 - margin && b.high.y <= 256.0 - margin,
+            b.high.x <= BED_MM - margin && b.high.y <= BED_MM - margin,
             "{b:?}"
         );
     }
@@ -295,26 +346,28 @@ fn panels(out: &Path, plates: [u64; 2], margin: f64) {
 fn repacking_and_regenerating_keep_panel_settings_and_remove_retired_plates() {
     let dir = project(PANELS);
     let out = dir.path().join("plates");
-    profile(&dir, json!({"bed_margin_mm": 5}));
+    profile(&dir, bed(json!(5)));
     export(&dir, "plates", &[], 0);
-    panels(&out, [1, 1], 5.0);
+    panels(&out, [1, 1], 5.0, None);
 
-    profile(&dir, json!({"bed_margin_mm": 15}));
+    profile(&dir, bed(json!(15)));
     let refused = export(&dir, "plates", &[], 2);
     assert_eq!(refused["export"]["problem"]["code"], "order_changed");
-    panels(&out, [1, 1], 5.0);
+    panels(&out, [1, 1], 5.0, None);
+
+    add_front_brim(&out.join("model.3mf"));
     let split = export(&dir, "plates", &["--layout", "repack"], 0);
     let moved = entry(&split["export"]["moved"], "part", "front");
     assert_eq!(moved["slot"], 2);
     assert_eq!(moved["from"]["plate"], 1);
     assert_eq!(moved["to"]["plate"], 2);
-    panels(&out, [1, 2], 15.0);
+    panels(&out, [1, 2], 15.0, Some("outer_only"));
     assert!(out.join("pictures/plate-2.png").is_file());
 
-    profile(&dir, json!({"bed_margin_mm": 5}));
+    profile(&dir, bed(json!(5)));
     let joined = export(&dir, "plates", &["--layout", "regenerate"], 0);
     assert_eq!(joined["export"]["layout"], "regenerate");
-    panels(&out, [1, 1], 5.0);
+    panels(&out, [1, 1], 5.0, None);
     assert!(!out.join("pictures/plate-2.png").exists());
 }
 
