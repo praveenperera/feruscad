@@ -160,6 +160,43 @@ fn check(rebuilt: &Rebuilt, width: f64, depth: f64, radius: f64) {
 }
 
 #[test]
+fn a_coordinate_defined_center_replaces_an_unused_saved_guess() {
+    let sketch = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: key("center"),
+            near: v2(1_000_001., 0.),
+        }],
+        vec![PlannedRule::Coordinates {
+            point: key("center"),
+            x: Formula::mm(0.),
+            y: Formula::mm(0.),
+        }],
+        PlannedLoop::Circle {
+            center: key("center"),
+            radius: Formula::mm(2.),
+        },
+        vec![],
+    )
+    .unwrap();
+    let model = ParametricModel::new(
+        key("disc"),
+        ModelParts {
+            parts: vec![PlannedPart::single(key("plate"), pad(sketch), vec![])],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rebuilt = model.rebuild().unwrap();
+    let body = rebuilt.parts()[0].single_body().unwrap();
+    assert_eq!(body.sketches[0].places[0].1, v2(0., 0.));
+    assert_eq!(
+        body.sketches[0].status(),
+        ConstraintStatus::FullyConstrained
+    );
+    assert!((body.solid.bounds().high.x - 2.).abs() < 1e-6);
+}
+
+#[test]
 fn moving_a_coordinate_line_preserves_the_authored_tangent_side() {
     for side in [-1., 1.] {
         let points =

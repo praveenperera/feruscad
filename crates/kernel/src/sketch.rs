@@ -270,9 +270,6 @@ impl Sketch {
         &self,
         starts: impl IntoIterator<Item = (Pin, V2)>,
     ) -> Result<Solved, SketchError> {
-        if !self.pins.places.iter().all(|p| p.is_in_reach()) {
-            return Err(SketchError::OutOfReach);
-        }
         let mut initial = std::borrow::Cow::Borrowed(self.pins.places.as_slice());
         for (pin, start) in starts {
             if !start.is_in_reach() {
@@ -281,10 +278,13 @@ impl Sketch {
             initial.to_mut()[self.pins.row_of(pin)?] = start;
         }
         let guesses = initial.as_ref();
+        if !guesses.iter().all(|p| p.is_in_reach()) {
+            return Err(SketchError::OutOfReach);
+        }
         let rules = self
             .rules
             .iter()
-            .map(|r| r.checked(&self.pins))
+            .map(|r| r.checked(&self.pins, guesses))
             .collect::<Result<Vec<_>, _>>()?;
         let equations = Condition::equations(&rules);
         let conditions = Conditions(&equations);
@@ -292,7 +292,13 @@ impl Sketch {
         if !errors.iter().map(|e| e * e).sum::<f64>().is_finite() {
             return Err(SketchError::OutOfReach);
         }
-        let places = moved_until_met(&conditions, &rules, guesses)?;
+        let mut fixed = vec![None; guesses.len()];
+        for rule in &rules {
+            if let Condition::At(pin, place) = *rule {
+                fixed[pin] = Some(place);
+            }
+        }
+        let places = moved_until_met(&conditions, &rules, guesses, &fixed)?;
         if !places.iter().all(|p| p.is_in_reach()) {
             return Err(SketchError::OutOfReach);
         }
@@ -313,7 +319,7 @@ impl Sketch {
         }
         let slopes = conditions.slopes(&places)?;
         let rows = slopes.len();
-        let independent = rank(slopes)?;
+        let independent = rank(slopes, &fixed)?;
         let status = ConstraintStatus::from_counts(
             (2 * places.len()).saturating_sub(independent),
             rows.saturating_sub(independent),
@@ -368,7 +374,7 @@ enum Condition {
 }
 
 impl SketchRule {
-    fn checked(self, pins: &Pins) -> Result<Condition, SketchError> {
+    fn checked(self, pins: &Pins, guesses: &[V2]) -> Result<Condition, SketchError> {
         let row = |pin| pins.row_of(pin);
         let value = |x: f64| is_in_reach(x).then_some(x).ok_or(SketchError::OutOfReach);
         let positive = |radius: f64| {
@@ -395,7 +401,7 @@ impl SketchRule {
             }
             Self::Parallel { a, b, c, d } | Self::Perpendicular { a, b, c, d } => {
                 let legs = [row(a)?, row(b)?, row(c)?, row(d)?];
-                let [a, b, c, d] = legs.map(|i| pins.places[i]);
+                let [a, b, c, d] = legs.map(|i| guesses[i]);
                 // A fixed scale keeps the angular derivatives perpendicular to the legs.
                 let scale = (b - a).len().min((d - c).len()).max(1.0);
                 if matches!(self, Self::Parallel { .. }) {
@@ -424,8 +430,11 @@ impl SketchRule {
             } => {
                 let (a, b, center) = (row(a)?, row(b)?, row(center)?);
                 let radius = positive(radius)?;
-                let line = pins.places[b] - pins.places[a];
-                let signed_radius = if line.cross(pins.places[center] - pins.places[a]) < 0.0 {
+                let [a0, b0, center0] = [a, b, center].map(|i| pins.places[i]);
+                if ![a0, b0, center0].iter().all(|p| p.is_in_reach()) {
+                    return Err(SketchError::OutOfReach);
+                }
+                let signed_radius = if (b0 - a0).cross(center0 - a0) < 0.0 {
                     -radius
                 } else {
                     radius

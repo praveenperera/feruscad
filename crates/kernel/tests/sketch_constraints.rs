@@ -236,6 +236,101 @@ fn a_conflicting_angle_is_reported_in_degrees() {
 }
 
 #[test]
+fn fixed_short_legs_do_not_hide_angle_constraints_on_long_legs() {
+    for parallel in [true, false] {
+        for reverse in [true, false] {
+            let mut sketch = Sketch::new();
+            let start = v2(0., 1.);
+            let end = if parallel {
+                v2(1000., 1.)
+            } else {
+                v2(0., 1001.)
+            };
+            let [a, b, c, d] = [v2(0., 0.), v2(0.0001, 0.), start, end].map(|p| sketch.pin(p));
+            let angle = if parallel {
+                Parallel { a, b, c, d }
+            } else {
+                Perpendicular { a, b, c, d }
+            };
+            let offset = if parallel {
+                DistanceX {
+                    a: c,
+                    b: d,
+                    offset: 1000.,
+                }
+            } else {
+                DistanceY {
+                    a: c,
+                    b: d,
+                    offset: 1000.,
+                }
+            };
+            let mut rules = [
+                At {
+                    pin: a,
+                    place: v2(0., 0.),
+                },
+                At {
+                    pin: b,
+                    place: v2(0.0001, 0.),
+                },
+                At {
+                    pin: c,
+                    place: start,
+                },
+                angle,
+                offset,
+            ];
+            if reverse {
+                rules.reverse();
+            }
+            for rule in rules {
+                sketch.require(rule);
+            }
+            let solved = sketch.solve().unwrap();
+            assert_eq!(solved.place(d).unwrap(), end);
+            assert_eq!(solved.status(), ConstraintStatus::FullyConstrained);
+            sketch.require(angle);
+            assert_eq!(
+                sketch.solve().unwrap().status(),
+                ConstraintStatus::Redundant { redundant: 1 }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_free_axis_endpoint_can_separate_from_its_reflection_origin() {
+    for delta in [v2(0., 1.), v2(3., 4.)] {
+        for reverse in [false, true] {
+            let mut sketch = Sketch::new();
+            let origin = v2(0., 0.);
+            let [a, b, c, d] = [delta, origin - delta, origin, origin].map(|p| sketch.pin(p));
+            for (pin, place) in [(a, delta), (b, origin - delta), (c, origin)] {
+                sketch.require(At { pin, place });
+            }
+            let (axis_a, axis_b) = if reverse { (d, c) } else { (c, d) };
+            sketch.require(Symmetric {
+                a,
+                b,
+                axis_a,
+                axis_b,
+            });
+            let solved = sketch.solve().unwrap();
+            let axis = solved.place(d).unwrap() - solved.place(c).unwrap();
+            assert!(axis.len() >= 2e-5);
+            assert!(axis.dot(delta).abs() / axis.len() < 1e-9);
+            assert_eq!(solved.freedom(), 1);
+            sketch.require(At {
+                pin: d,
+                place: origin,
+            });
+            assert!(matches!(sketch.solve(), Err(SketchError::Conflict { .. })));
+        }
+    }
+}
+
+#[test]
 fn short_guesses_grow_into_constrained_lines() {
     for length in [10., 50., 200.] {
         for guess in [0.01, 0.1] {

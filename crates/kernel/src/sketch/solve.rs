@@ -1,6 +1,6 @@
 //! Damped least squares for the rules of a sketch
 
-use super::{Condition, MET, has_angle};
+use super::{Condition, MET, SPECK, has_angle};
 use crate::budget::{Limit, step};
 use crate::vector::{V2, v2};
 
@@ -81,10 +81,19 @@ impl Conditions<'_> {
                     if length > 0.0 {
                         let unit = length_slope(axis);
                         let normal = unit.left();
-                        let mid = ((at[a] - at[c]) + (at[b] - at[c])) * 0.5;
+                        // A pivot at the midpoint makes the opposite endpoint's
+                        // derivative exactly zero, even for a very short axis.
+                        let midpoint_from = |p: V2| ((at[a] - p) + (at[b] - p)) * 0.5;
+                        let from_c = midpoint_from(at[c]);
+                        let from_d = midpoint_from(at[d]);
+                        let (pivot, mid) = if from_c.len() <= from_d.len() {
+                            (c, from_c)
+                        } else {
+                            (d, from_d)
+                        };
                         let row = &mut rows[first];
-                        leg(row, c, a, normal * 0.5);
-                        leg(row, c, b, normal * 0.5);
+                        leg(row, pivot, a, normal * 0.5);
+                        leg(row, pivot, b, normal * 0.5);
                         leg(row, c, d, normal * (-mid.dot(unit) / length));
                         let row = &mut rows[first + 1];
                         leg(row, a, b, unit);
@@ -122,13 +131,48 @@ impl Conditions<'_> {
     }
 }
 
+/// A collapsed reflection axis has neither a residual nor a derivative. Start a free
+/// endpoint along the perpendicular bisector before taking the first step.
+fn start_axes(rules: &[Condition], at: &mut [V2], fixed: &[Option<V2>]) {
+    for &rule in rules {
+        let Condition::Symmetric([a, b, c, d]) = rule else {
+            continue;
+        };
+        let point = |i: usize| fixed[i].unwrap_or(at[i]);
+        if c == d || (point(d) - point(c)).len() >= SPECK {
+            continue;
+        }
+        let (base, free) = if fixed[d].is_none() {
+            (c, d)
+        } else if fixed[c].is_none() {
+            (d, c)
+        } else {
+            continue;
+        };
+        let normal = point(b) - point(a);
+        let along = if normal.len() > 0. {
+            normal.left()
+        } else {
+            point(a) - point(base)
+        };
+        let direction = if along.len() > 0. {
+            length_slope(along)
+        } else {
+            v2(1., 0.)
+        };
+        at[free] = point(base) + direction * (2. * SPECK);
+    }
+}
+
 /// The places after steps that each make the errors smaller, until they are met or nothing helps
 pub(super) fn moved_until_met(
     rules: &Conditions<'_>,
     original: &[Condition],
     guesses: &[V2],
+    fixed: &[Option<V2>],
 ) -> Result<Vec<V2>, Limit> {
     let mut at = guesses.to_vec();
+    start_axes(original, &mut at, fixed);
     let mut errors = rules.errors(&at);
     // a square linear sketch can be solved directly, unless dependent rules leave it singular
     let direct = errors.len() == 2 * at.len()
@@ -257,10 +301,20 @@ fn solved(mut m: Matrix) -> Result<Option<Vec<f64>>, Limit> {
 }
 
 /// The number of independent rows
-pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
-    // a change of angle per mm can be tiny on long legs, even for an independent rule
+pub(super) fn rank(mut m: Matrix, fixed: &[Option<V2>]) -> Result<usize, Limit> {
+    // Eliminate exact pins before scaling. A short fixed leg can otherwise
+    // dominate the derivative of an angle on a much longer free leg.
+    let pinned = fixed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.map(|_| 2 * i))
+        .collect::<Vec<_>>();
     for row in &mut m {
         step(row.len())?;
+        for &column in &pinned {
+            row[column] = 0.;
+            row[column + 1] = 0.;
+        }
         let scale = row.iter().map(|x| x.abs()).fold(0.0, f64::max);
         if scale > 0.0 {
             for x in row {
@@ -288,7 +342,7 @@ pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
         }
         found += 1;
     }
-    Ok(found)
+    Ok(found + 2 * pinned.len())
 }
 
 #[cfg(test)]
@@ -332,7 +386,7 @@ mod tests {
             },
             Perpendicular { a, b, c: a, d },
         ] {
-            let checked = [rule.checked(&sketch.pins).unwrap()];
+            let checked = [rule.checked(&sketch.pins, &at).unwrap()];
             let conditions = Conditions(&checked);
             let slopes = conditions.slopes(&at).unwrap();
             assert_eq!(slopes.len(), conditions.errors(&at).len());
@@ -385,7 +439,7 @@ mod tests {
             let mut sketch = Sketch::new();
             let [a, b, c, d] = at.map(|p| sketch.pin(p));
             for rule in [Parallel { a, b, c, d }, Perpendicular { a, b, c, d }] {
-                let checked = [rule.checked(&sketch.pins).unwrap()];
+                let checked = [rule.checked(&sketch.pins, &at).unwrap()];
                 let conditions = Conditions(&checked);
                 let slopes = conditions.slopes(&at).unwrap();
                 for (col, &analytic) in slopes[0].iter().enumerate() {
