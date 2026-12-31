@@ -7,14 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use feruscad_files::parametric::{
     AssemblyCheck, Check, FitClass, Formula, HeldFit, IntentKind, ItemId, Key, Limit, Measurement,
     ModelParts, Occurrence, Origin, Outcome, ParametricModel, PlannedDirection, PlannedMate,
-    PlannedPart, PlannedRequirement, PlannedTransform, Purpose, Transfer, WallMeasure, WallTarget,
+    PlannedPart, PlannedRequirement, PlannedSplit, PlannedTransform, Purpose, Transfer,
+    WallMeasure, WallTarget,
 };
 use feruscad_kernel::Placement;
 
 use super::expr::{CheckName, ParamScope, Scope};
 use super::lower::{self, Lowered};
 use super::sketch::{Dimensions, exact};
-use super::{ParametricCapture, ParametricError as Error, SolidRecipe};
+use super::{ParametricCapture, ParametricError as Error, RecordedSolid};
 use super::{mates, rigid};
 use crate::assembly::{Mating, PlacedBy};
 use crate::group::RigidGroup;
@@ -43,7 +44,7 @@ impl Solid {
     }
 }
 
-fn capture(root: &SolidRecipe, name: &Name, scope: Option<&Scope>) -> Result<ParametricCapture> {
+fn capture(root: &RecordedSolid, name: &Name, scope: Option<&Scope>) -> Result<ParametricCapture> {
     let name = key_of(name)?;
     let mut draft = Draft::new(scope);
     root.tag().within(scope)?;
@@ -337,7 +338,7 @@ impl Draft {
             }
         }
         // classic features and kernel recipes do not mix in one part
-        let is_recipe = |own: &Lowered| own.part.wave2e_body().is_some();
+        let is_recipe = |own: &Lowered| own.part.first_recipe().is_some();
         let recipes = lowered.iter().filter(|own| is_recipe(own)).count();
         if recipes != 0 && recipes != lowered.len() {
             let mixed = lowered.iter().position(is_recipe).map(|n| told(&bodies[n]));
@@ -363,10 +364,9 @@ impl Draft {
         let split = if selected
             && let Stock::Printed(own) = part.stock()
             && let Make::Split { seams, .. } = &own.make
-            && let [body] = &lowered[..]
-            && let Some(base) = body.part.single_body()
+            && is_only
         {
-            split_recipe(&name, base, seams)?
+            planned_split(seams)
         } else {
             None
         };
@@ -390,7 +390,7 @@ impl Draft {
             let (planned, faces) = lowered
                 .into_iter()
                 .filter_map(|own| {
-                    let body = own.part.wave2e_body()?.clone();
+                    let body = own.part.first_recipe()?.clone();
                     Some(((own.name, body), own.faces))
                 })
                 .unzip();
@@ -403,7 +403,7 @@ impl Draft {
             (PlannedPart::new_bodies(name.clone(), planned)?, faces)
         };
         if let Some(split) = split {
-            planned = split;
+            planned = planned.with_split(split);
         }
         planned.name = name.clone();
         planned.reference = part.is_reference();
@@ -1000,22 +1000,15 @@ fn print_turn(part: &Part) -> Option<PlannedTransform> {
 }
 
 /// Preserve seam locations and joint sizes for numbered fit selectors.
-fn split_recipe(
-    name: &Key,
-    base: &feruscad_files::parametric::PlannedBody,
-    seams: &[crate::Seam],
-) -> Result<Option<PlannedPart>> {
-    use feruscad_files::parametric::{
-        CurvedSolid, Operand, Picked, PlannedPlane, PlannedSeam, PlannedSeams, PlannedSplit,
-        SeamJoint, SurfaceSolid, Wave2EBody,
-    };
-    let mut list = Vec::new();
+fn planned_split(seams: &[crate::Seam]) -> Option<PlannedSplit> {
+    use feruscad_files::parametric::{Picked, PlannedPlane, PlannedSeam, PlannedSeams, SeamJoint};
+    let mut list = Vec::with_capacity(seams.len());
     for seam in seams {
         let joint = match seam.joint() {
             crate::Joint::Flat => SeamJoint::Flat,
             crate::Joint::Pins(p) => {
                 let Gap::Fit(class) = p.gap else {
-                    return Ok(None);
+                    return None;
                 };
                 let gap = match class {
                     crate::Fit::Press => FitClass::Press,
@@ -1033,7 +1026,7 @@ fn split_recipe(
                     fixed: p.fixed,
                 }
             }
-            _ => return Ok(None),
+            _ => return None,
         };
         let plane = seam.plane();
         let at = plane.origin();
@@ -1047,27 +1040,7 @@ fn split_recipe(
             joint: Picked::always(joint),
         });
     }
-    let Ok(split) = PlannedSplit::new(PlannedSeams::Listed(list)) else {
-        return Ok(None);
-    };
-    let whole = SurfaceSolid::Stock(Box::new(Operand::Construction(Box::new(base.clone()))));
-    let solid = SurfaceSolid::Curved(Box::new(CurvedSolid::Split {
-        whole: Box::new(whole),
-        split: Box::new(split),
-    }));
-    let label = (1..)
-        .map(|n| format!("split_{n}").parse::<Key>().expect("split label"))
-        .find(|name| base.first.name != *name && base.then.iter().all(|step| step.name != *name))
-        .expect("a free feature name");
-    let body = Wave2EBody {
-        name: label,
-        first: PlannedPart::surface_solid(Box::new(solid)),
-        then: vec![],
-    };
-    Ok(Some(PlannedPart::from_recipes(
-        name.clone(),
-        vec![(base.name.clone(), body)],
-    )?))
+    PlannedSplit::new(PlannedSeams::Listed(list)).ok()
 }
 
 /// What a part has beside its bodies, its place and a turn for the bed that the model has

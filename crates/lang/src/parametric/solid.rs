@@ -3,16 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key, provenance::Switches};
 use crate::source::Span;
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind,
-    Key, Limit, Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PatternOp,
-    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
+    Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, GAP_WITHIN,
+    IntentKind, Key, Limit, Measurement, Occurrence, OccurrenceFace, Operand, Parameters,
+    PatternOp, PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
     PlannedMate, PlannedMateRule, PlannedPart, PlannedPlane, PlannedTransform, StepOrigin, Support,
     Work,
 };
 use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, v3};
-
-// Used only when the caller omits the tolerance.
-const GAP_WITHIN: f64 = 0.02;
 
 // authored labels have priority over generated keys, even on later steps
 #[derive(Clone)]
@@ -800,11 +797,7 @@ impl Lower<'_> {
                 let lowered = if item.call() == "split_part" {
                     item.split_part(&name)
                 } else {
-                    body.value
-                        .body(name.clone())
-                        .map(|body| PlannedPart::from_body(name.clone(), body))
-                        .or_else(|| body.value.wave_part(name.clone()))
-                        .or_else(|| body.value.surface_part(name))
+                    body.value.part_body(&name)
                 };
                 if let Some(mut part) = lowered {
                     let place = self.settings(item, &mut part, &owner);
@@ -900,10 +893,15 @@ impl Lower<'_> {
                 return Some(());
             };
             for (i, item) in all.iter().enumerate() {
-                if let Some(mate) = item.mate(key(&format!("mate_{}", i + 1))) {
-                    self.parts.mates.push(mate);
-                } else {
-                    self.loss(IntentKind::Mates, item.span);
+                let is_here = |face: &OccurrenceFace| {
+                    let mut own = self.parts.occurrences.iter();
+                    own.any(|occurrence| occurrence.name == face.of)
+                };
+                match item.mate(key(&format!("mate_{}", i + 1))) {
+                    Some(mate) if is_here(&mate.stays) && is_here(&mate.moves) => {
+                        self.parts.mates.push(mate)
+                    }
+                    _ => self.loss(IntentKind::Mates, item.span),
                 }
             }
         }
@@ -979,8 +977,7 @@ impl Lower<'_> {
             } else {
                 solid
                     .value
-                    .surface_body()
-                    .or_else(|| solid.value.wave_part(key("body"))?.wave2e_body().cloned())
+                    .whole_recipe()
                     .map(|body| recipes.push((body_key.clone(), body)))
             };
             if captured.is_none() {

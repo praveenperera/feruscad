@@ -244,7 +244,7 @@ enum TermText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum NozzleText {
-    Drawing(SketchText),
+    Drawing(super::drawing::DrawingText),
     Relief { depth: FormulaText, face: FaceWord },
     Grip(Box<GripText>),
 }
@@ -861,7 +861,7 @@ impl TermText {
 impl NozzleText {
     fn of(own: &NozzleTest) -> Written<Self> {
         Ok(match own {
-            NozzleTest::Drawing(own) => Self::Drawing(SketchText::of(own)?),
+            NozzleTest::Drawing(own) => Self::Drawing(super::drawing::DrawingText::of(own)?),
             NozzleTest::Relief { depth, face } => Self::Relief {
                 depth: FormulaText::of(depth)?,
                 face: (*face).into(),
@@ -872,14 +872,7 @@ impl NozzleText {
 
     fn test(self) -> Read<NozzleTest> {
         Ok(match self {
-            Self::Drawing(own) => match own.sketch()? {
-                (own, None) => NozzleTest::Drawing(own),
-                (_, Some(_)) => {
-                    return Err(ModelReadError::Text(
-                        "a drawing for a nozzle has no offset".into(),
-                    ));
-                }
-            },
+            Self::Drawing(own) => NozzleTest::Drawing(own.drawing()?),
             Self::Relief { depth, face } => NozzleTest::Relief {
                 depth: depth.formula()?,
                 face: face.into(),

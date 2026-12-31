@@ -199,8 +199,8 @@ fn train(member: PlannedTrainMember) -> PlannedGearKind {
 #[test]
 fn members_of_a_train_follow_its_sizes() {
     let members = [
-        ("sun", PlannedTrainMember::Sun),
-        ("planet", PlannedTrainMember::Planet),
+        ("sun", PlannedTrainMember::Sun { bore: None }),
+        ("planet", PlannedTrainMember::Planet { bore: None }),
         ("ring", PlannedTrainMember::Ring { rim: of("wall") }),
     ];
     for (label, member) in members {
@@ -224,6 +224,33 @@ fn members_of_a_train_follow_its_sizes() {
             edits.extend([("wall", [5.].as_slice()), ("sun_aside", &[0.1])]);
         }
         assert_gear(label, &model, &edits);
+    }
+}
+
+#[test]
+fn planetary_bores_follow_their_diameters() {
+    for member in [
+        PlannedTrainMember::Sun {
+            bore: Some(of("bore")),
+        },
+        PlannedTrainMember::Planet {
+            bore: Some(of("bore")),
+        },
+    ] {
+        let tooth = PlannedTooth {
+            undercut: PlannedUndercut::Allowed,
+            ..tooth()
+        };
+        let model = part(
+            geared(PlannedPlane::xy(), tooth, train(member)),
+            vec![],
+            sizes(&[
+                ("sun_aside", number(0.)),
+                ("play", mm(0.1)),
+                ("bore", mm(2.)),
+            ]),
+        );
+        assert_gear("bored gear", &model, &[("bore", &[3., 1.5])]);
     }
 }
 

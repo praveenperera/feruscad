@@ -8,12 +8,12 @@ use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, Result};
 use crate::name::Name;
 use crate::operation::Source;
+use crate::parametric::JointSizes;
 use crate::part::Part;
 use crate::report::{Answer, AnswerKey, Basis, Limits, Subject, Verdict};
 use crate::require::Requirement;
 use crate::solid::Solid;
 use crate::text::tidy;
-use std::sync::Arc;
 
 /// The sizes that a latch has to be given, and those of the lid that it holds
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,7 +97,7 @@ pub struct SnapLatch {
     /// The least and the most force that may open it
     limits: [Force; 2],
     pub(super) made: kernel::SnapLatch,
-    pub(super) spec: Arc<Spec<f64>>,
+    pub(super) spec: JointSizes,
 }
 
 /// The forces of a latch that a part has
@@ -212,15 +212,15 @@ impl SnapLatchOptions {
             most_force: self.most_force.in_newtons(),
         };
         let made = kernel::snap_latch(spec);
-        let spec = Arc::new(Spec::snap_latch(spec));
+        let spec = JointSizes::new(&Spec::snap_latch(spec));
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapLatch {
             arm: Source::Latch
                 .make(made.arm.clone())
-                .joint_output(&spec, Output::Arm),
+                .of_op(spec.solid(Output::Arm), &[]),
             pulled: Source::Latch
                 .make(made.pulled.clone())
-                .joint_output(&spec, Output::Pulled),
+                .of_op(spec.solid(Output::Pulled), &[]),
             spec: spec.clone(),
             joint: JointPair::from_joint(kind, made.joint.clone(), spec),
             force: Force::newtons(made.force),

@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    AssemblyCheck, BoxAxis, Check, Drive, DriverInstall, Engagement, FitClass, Formula, GripRunOut,
-    HeldFit, Insertion, IntentKind, Key, Limit, Measurement, MeshMeasure, MotionCheck, MotionStock,
-    MotionTest, NozzleTest, Parameters, PlannedBody, PlannedDirection, PlannedDriver,
+    AssemblyCheck, BoxAxis, Check, Drive, DriverInstall, Engagement, FitClass, Formula, GAP_WITHIN,
+    GripRunOut, HeldFit, Insertion, IntentKind, Key, Limit, Measurement, MeshMeasure, MotionCheck,
+    MotionStock, MotionTest, NozzleTest, Parameters, PlannedBody, PlannedDirection, PlannedDriver,
     PlannedFeature, PlannedGrip, PlannedGripPattern, PlannedHandle, PlannedInstall, PlannedMesh,
     PlannedNozzle, PlannedPart, PlannedPrintedFace, PlannedProcedure, PlannedScrew,
     PlannedTransform, PlayLimit, ProcedureStep, ScrewHold, ScrewKind, ScrewRules, ScrewSize,
@@ -23,9 +23,6 @@ use super::{
     Statement, Value, bare, key,
 };
 use crate::syntax::For;
-
-/// Without a wish of its own, a fit may be off by this many mm, and parts that touch must not pass
-const GAP_WITHIN: f64 = 0.02;
 
 /// Calls that check something and give no value
 const STATEMENTS: [&str; 4] = [
@@ -346,9 +343,7 @@ impl Node {
 
     fn nozzle_test(&self) -> Option<Check> {
         let test = match self.call() {
-            "check_drawing" if !self.extra(2) => {
-                NozzleTest::Drawing(self.arg(1)?.profile_sketch()?)
-            }
+            "check_drawing" if !self.extra(2) => NozzleTest::Drawing(self.arg(1)?.outline()?),
             "check_relief" if !self.extra(3) => NozzleTest::Relief {
                 depth: self.arg(1)?.length()?,
                 face: match self.arg(2)?.call() {

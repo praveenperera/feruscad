@@ -8,29 +8,27 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use feruscad::{
-    Bounds3, ControlOptions, Direction, ExtrudeOptions, Feature, FeatureFinder, FileUnit,
-    GuidedLoft, MeshFile, Point3, ScannedPart, Solid, StepBody, StepFile, SurfaceSweep, features,
-    mm,
+    Bounds3, ControlOptions, Direction, Feature, FeatureFinder, FileUnit, GuidedLoft, MeshFile,
+    Point3, ScannedPart, Solid, StepBody, StepFile, SurfaceSweep, features, mm,
 };
 use feruscad_files::parametric::freeform_topo::{
-    Base, Cells, Closing, Curve, Damaged, Distance, FeatureChange, FeaturePick, FeatureQuery,
-    FeatureRule, FixedTriangles, FoundShape, FrameBar, FreeformBody, FreeformEdit, Graded,
-    ImplicitGraph, ImplicitNode, LatticeKind, LoftBorder, Motion, Nested, NodeId, Number, On,
-    Outline, OutlineStop, PathFrame, PathSize, PathStep, PathTwist, Planned, Point, Positive, Ramp,
-    ScaleStop, Section, Seed, Spot, Surface, SurfacePath, Turn, TurnStop, Way, Wiring,
+    Curve, FeatureChange, FeaturePick, FeatureQuery, FeatureRule, FoundShape, Graded,
+    ImplicitGraph, ImplicitNode, LatticeKind, LoftBorder, NodeId, OutlineStop, PathFrame, PathSize,
+    PathStep, PathTwist, Ramp, ScaleStop, Spot, Surface, SurfacePath, TurnStop, Wiring,
+};
+use feruscad_files::parametric::terms::{
+    Area, Cells, Distance, Motion, Number, On, Outline, Planned, Point, Positive, Turn, Way,
 };
 use feruscad_files::parametric::{
-    FirstWork, IntentKind, ItemId, Origin, Outcome, PlannedBody, PlannedPart, PlannedPlane,
-    PlannedProfile2d, PlannedSection, PlannedSegment2d, SurfaceSide, Transfer,
+    FirstWork, IntentKind, ItemId, Origin, Outcome, PlannedArea, PlannedBody, PlannedProfile2d,
+    PlannedSampling, PlannedSegment2d, PlannedSolidEdit, SolidEdit, Transfer,
 };
 
 use super::{
     BTreeMap, Binary, Block, Expr, ExprKind, Formula, Kind, Lower, Node, Parameters, Piece,
-    PlannedDirection, Series, Site, Span, Statement, Value, axis_step, key, profiles2d::path,
-    solid::FeatureNames,
+    PlannedDirection, Series, Site, Span, Statement, Value, axis_step, profiles2d::path,
 };
 
-type Body = FreeformBody<Planned>;
 type Length3 = [Formula; 3];
 
 /// What came out of a file. It is the same for every size of the model
@@ -422,16 +420,22 @@ fn file(call: &Node, bytes: &[u8]) -> Option<Given> {
     mesh.ok().map(Given::Mesh)
 }
 
-fn cells(cell: Option<&Node>) -> Option<Cells<Planned>> {
+pub(super) fn cells(cell: Option<&Node>) -> Option<Cells<Planned>> {
     Some(Cells(match cell {
-        Some(own) => PlannedPart::sampling_cell(own.length()?, None),
+        Some(own) => PlannedSampling::Cell {
+            size: own.length()?,
+            padding: None,
+        },
         // as many as `Sampling::STANDARD` has
-        None => PlannedPart::sampling_across(Formula::number(48.), None),
+        None => PlannedSampling::Across {
+            cells: Formula::number(48.),
+            padding: None,
+        },
     }))
 }
 
 /// An argument that has a value of its own if it is left out
-fn or_usual<T>(
+pub(super) fn or_usual<T>(
     given: Option<&Node>,
     read: impl FnOnce(&Node) -> Option<T>,
     usual: impl FnOnce() -> T,
@@ -442,19 +446,19 @@ fn or_usual<T>(
     }
 }
 
-fn number(node: &Node) -> Option<Number<Planned>> {
+pub(super) fn number(node: &Node) -> Option<Number<Planned>> {
     node.scalar().map(Number)
 }
 
-fn far(node: &Node) -> Option<Distance<Planned>> {
+pub(super) fn far(node: &Node) -> Option<Distance<Planned>> {
     node.length().map(Distance)
 }
 
-fn long(node: &Node) -> Option<Positive<Planned>> {
+pub(super) fn long(node: &Node) -> Option<Positive<Planned>> {
     node.length().map(Positive)
 }
 
-fn turn(node: &Node) -> Option<Turn<Planned>> {
+pub(super) fn turn(node: &Node) -> Option<Turn<Planned>> {
     let zero = Formula::number(0.);
     let angle = node.scalar()?;
     Some(Turn(if angle == zero {
@@ -464,11 +468,11 @@ fn turn(node: &Node) -> Option<Turn<Planned>> {
     }))
 }
 
-fn way(node: &Node) -> Option<Way<Planned>> {
+pub(super) fn way(node: &Node) -> Option<Way<Planned>> {
     node.direction().map(Way)
 }
 
-fn on(node: &Node) -> Option<On<Planned>> {
+pub(super) fn on(node: &Node) -> Option<On<Planned>> {
     node.plane().map(On)
 }
 
@@ -484,7 +488,7 @@ fn is_ring(ends: Option<&Node>) -> Option<bool> {
     )
 }
 
-fn each<T>(list: &Node, read: impl Fn(&Node) -> Option<T>) -> Option<Vec<T>> {
+pub(super) fn each<T>(list: &Node, read: impl Fn(&Node) -> Option<T>) -> Option<Vec<T>> {
     list.items()?.iter().map(|own| read(own)).collect()
 }
 
@@ -513,7 +517,7 @@ fn border(end: Option<&Node>) -> Option<LoftBorder<Planned>> {
     )
 }
 
-fn twist(own: &Node) -> Option<PathTwist<Planned>> {
+pub(super) fn twist(own: &Node) -> Option<PathTwist<Planned>> {
     let stops = || {
         each(own.arg(0)?, |stop| {
             (stop.call() == "twist_at").then_some(())?;
@@ -579,7 +583,7 @@ fn size(own: &Node) -> Option<PathSize<Planned>> {
     })
 }
 
-fn frame(own: &Node) -> Option<PathFrame<Planned>> {
+pub(super) fn frame(own: &Node) -> Option<PathFrame<Planned>> {
     Some(match own.call() {
         "Steady" => PathFrame::Steady {},
         "Bending" => PathFrame::Bending {},
@@ -708,7 +712,7 @@ impl Node {
     }
 
     /// A point that is written, or an end of a wire
-    fn place(&self) -> Option<Point<Planned>> {
+    pub(super) fn place(&self) -> Option<Point<Planned>> {
         if let Some(own) = self.coords() {
             return Some(Point(own));
         }
@@ -734,7 +738,7 @@ impl Node {
         }
     }
 
-    fn wiring(&self) -> Option<Wiring<Planned>> {
+    pub(super) fn wiring(&self) -> Option<Wiring<Planned>> {
         let places = || each(self.arg(0)?, Node::place);
         let own = match self.call() {
             "wire" => Curve::Lines { points: places()? },
@@ -781,9 +785,9 @@ impl Node {
             "on" => match path(self.arg(0)?) {
                 Some(own) => drawn(own, on(self.arg(1)?)?)?,
                 None => Curve::Loop {
-                    section: Section(PlannedSection {
+                    area: Area(PlannedArea {
                         on: self.arg(1)?.plane()?,
-                        sketch: self.arg(0)?.profile_sketch()?,
+                        drawing: self.arg(0)?.outline()?,
                     }),
                 },
             },
@@ -827,10 +831,10 @@ impl Node {
             "with_holes" => self.arg(0)?,
             _ => self,
         };
-        own.profile_sketch().map(Outline)
+        own.outline().map(Outline)
     }
 
-    fn free_surface(&self) -> Option<Surface<Planned>> {
+    pub(super) fn free_surface(&self) -> Option<Surface<Planned>> {
         let rows = || each(self.arg(0)?, |row| each(row, Node::place));
         let wires = |i| or_usual(self.arg(i), |own| each(own, Node::wiring), Vec::new);
         Some(match self.call() {
@@ -1019,7 +1023,7 @@ impl Node {
     }
 
     /// All nodes of an implicit shape, each once and after those that it builds on
-    fn implicit_graph(&self) -> Option<ImplicitGraph<Planned>> {
+    pub(super) fn implicit_graph(&self) -> Option<ImplicitGraph<Planned>> {
         let mut nodes = vec![];
         let mut places = BTreeMap::new();
         let mut pending = vec![self];
@@ -1059,111 +1063,17 @@ impl Node {
         })
     }
 
-    fn base(&self) -> Option<Base<Planned>> {
-        if let Some(solid) = self.given_solid() {
-            return Some(Base::Imported { solid: Seed(solid) });
-        }
-        let solid = self.operand(key("stock"), &mut FeatureNames::new(self)?)?;
-        Some(Base::Solid {
-            solid: Nested(solid),
-        })
-    }
-
-    /// The recipe of a free-form solid, or of a solid from a file that other steps change
-    pub(super) fn freeform_body(&self) -> Option<Box<Body>> {
-        if self.given_solid().is_some() {
-            return Some(Box::new(Body::Stock { base: self.base()? }));
-        }
-        let surface = || self.arg(0)?.free_surface();
-        Some(Box::new(match self.call() {
-            "extrude_shaped" => {
-                let usual = ExtrudeOptions::default();
-                Body::ShapedExtrude {
-                    section: Section(PlannedSection {
-                        on: or_usual(self.arg(2), Node::plane, PlannedPlane::xy)?,
-                        sketch: self.arg(0)?.profile_sketch()?,
-                    }),
-                    height: long(self.arg(1)?)?,
-                    twist: or_usual(self.arg(3), turn, || Turn(Formula::fixed(usual.twist)))?,
-                    end_scale: or_usual(self.arg(4), number, || {
-                        Number(Formula::number(usual.end_scale))
-                    })?,
-                    eased: or_usual(self.arg(5), Node::truth, || usual.is_eased)?,
-                    taper: or_usual(self.arg(6), turn, || Turn(Formula::fixed(usual.taper)))?,
-                    back: or_usual(self.arg(7), far, || Distance(Formula::fixed(usual.back)))?,
-                }
-            }
-            "filled" => Body::Surface {
-                surface: surface()?,
-                closing: Closing::Filled {},
-            },
-            "down_to" => Body::Surface {
-                surface: surface()?,
-                closing: Closing::DownTo {
-                    floor: on(self.arg(1)?)?,
-                },
-            },
-            "with_thickness" => Body::Surface {
-                surface: surface()?,
-                closing: Closing::Wall {
-                    thickness: long(self.arg(1)?)?,
-                    side: match self.arg(2)?.call() {
-                        "Front" => SurfaceSide::Front,
-                        "Back" => SurfaceSide::Back,
-                        "Middle" => SurfaceSide::Middle,
-                        _ => return None,
-                    },
-                },
-            },
-            "to_solid" => Body::Implicit {
-                shape: self.arg(0)?.implicit_graph()?,
-                sampling: cells(self.arg(1))?,
-            },
-            "frame" => Body::TrimFrame {
-                bars: each(self.arg(0)?, |bar| {
-                    (bar.call() == "bar").then_some(())?;
-                    Some(FrameBar {
-                        from: bar.arg(0)?.place()?,
-                        to: bar.arg(1)?.place()?,
-                        radius: long(bar.arg(2)?)?,
-                    })
-                })?,
-                ball: or_usual(self.arg(1), |own| long(own).map(Some), || None)?,
-                trim: self.arg(2)?.base()?,
-                several: or_usual(
-                    self.arg(3),
-                    |own| match own.call() {
-                        "One" => Some(false),
-                        "Several" => Some(true),
-                        _ => None,
-                    },
-                    || false,
-                )?,
-            },
-            "voxel_repaired" => {
-                let Kind::Given(Given::Scan(scan)) = &self.arg(0)?.kind else {
-                    return None;
-                };
-                let places = scan.triangles().into_iter();
-                let places: Vec<_> = places.map(|own| own.map(Into::into)).collect();
-                Body::VoxelRepair {
-                    input: Damaged::Triangles {
-                        triangles: FixedTriangles::new(places),
-                    },
-                    sampling: cells(self.arg(1))?,
-                    leave_out_thin: match self.arg(2).map(Node::call) {
-                        None | Some("Refuse") => false,
-                        Some("LeaveOut") => true,
-                        Some(_) => return None,
-                    },
-                }
-            }
-            _ => return None,
-        }))
+    /// The triangles of a scan as they are in its file
+    pub(super) fn scanned_triangles(&self) -> Option<Vec<[feruscad_kernel::V3; 3]>> {
+        let Kind::Given(Given::Scan(scan)) = &self.kind else {
+            return None;
+        };
+        let places = scan.triangles().into_iter();
+        Some(places.map(|own| own.map(Into::into)).collect())
     }
 
     /// An edit of a feature that was found on the solid that it changes
-    pub(super) fn feature_edit(&self) -> Option<Box<FreeformEdit<Planned>>> {
+    pub(super) fn feature_edit(&self) -> Option<PlannedSolidEdit> {
         let solid = self.arg(0)?.site();
         let found = self.arg(1)?;
         let (query, pick) = match &found.kind {
@@ -1197,11 +1107,11 @@ impl Node {
             },
             _ => return None,
         };
-        Some(Box::new(FreeformEdit::Feature {
+        Some(SolidEdit::Feature {
             query,
             pick,
             change,
-        }))
+        })
     }
 
     fn feature_query(&self) -> Option<FeatureQuery<Planned>> {

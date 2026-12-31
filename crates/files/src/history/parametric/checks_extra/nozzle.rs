@@ -7,7 +7,7 @@ use feruscad_units::Dimension;
 
 use super::super::frame::FrameError;
 use super::super::{
-    Formula, Key, ModelError, Parameters, PlannedBody, PlannedDirection, PlannedSketch, Sized,
+    Formula, Key, ModelError, Parameters, PlannedBody, PlannedDirection, PlannedDrawing, Sized,
 };
 use super::{body_sizes, text};
 
@@ -182,7 +182,7 @@ fn gripped(
 #[derive(Clone, Debug, PartialEq)]
 pub enum NozzleTest {
     /// Every stroke of the drawing is wide enough, and every gap stays open
-    Drawing(PlannedSketch),
+    Drawing(PlannedDrawing),
     /// Raised or engraved areas show, and their lower sides hold
     Relief {
         /// How far they stand out or go in
@@ -208,7 +208,7 @@ impl NozzleTest {
 
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
-            Self::Drawing(own) => own.sizes(),
+            Self::Drawing(_) => Vec::new(),
             Self::Relief { depth, .. } => vec![Sized::positive("depth", depth)],
             Self::Grip(own) => own.sizes(),
         }
@@ -244,7 +244,8 @@ impl NozzleTest {
         };
         match self {
             Self::Drawing(own) => {
-                let drawing = own.solved(parameters).map_err(text)?.drawing;
+                let drawing = own.drawn(parameters, &mut |_| {});
+                let drawing = drawing.map_err(text)?;
                 let found = nozzle.legibility(&drawing).map_err(text)?;
                 lost(found.strokes_hold, "a stroke is too thin to print")?;
                 lost(found.gaps_hold, "a gap or a hole fills up")

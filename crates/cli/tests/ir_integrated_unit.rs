@@ -93,12 +93,12 @@ fn projects_on_disk() {
 #[cfg(not(test))]
 fn main() {
     std::thread::scope(|scope| {
-        scope.spawn(wave_2c_corpus);
-        scope.spawn(wave_2c_fcad_features);
+        scope.spawn(drawn_shapes_corpus);
+        scope.spawn(drawn_shapes_and_machining);
         scope.spawn(complete_fcad_corpus);
         scope.spawn(sdk_mechanical);
-        scope.spawn(wave_2f_and_2h_fcad_corpus);
-        sdk_wave2e_2f_2h_roundtrip();
+        scope.spawn(fits_and_sampled_solids_corpus);
+        sdk_solid_operations_roundtrip();
         incremental_rebuild_and_selective_checks_on_disk();
         choice_and_printer_calibration_survive_project_io();
         check_recovery();
@@ -733,7 +733,7 @@ fn assert_print(built: &Rebuilt, name: &str, width: f64) {
 }
 
 #[cfg_attr(test, test)]
-fn wave_2c_fcad_features() {
+fn drawn_shapes_and_machining() {
     let cases: &[(&str, Edits<'_>)] = &[
         ("patterns", &[("count", 6.), ("pitch", 5.5)]),
         ("profiles2d", &[("size", 3.5)]),
@@ -749,7 +749,7 @@ fn wave_2c_fcad_features() {
 }
 
 #[cfg_attr(test, test)]
-fn wave_2c_corpus() {
+fn drawn_shapes_corpus() {
     // ribbed-cover is exercised by complete_fcad_corpus, including a rejected edit.
     for (path, input, value) in [
         ("examples/funnel.fcad", "width", 90.),
@@ -1057,15 +1057,15 @@ fn check_recovery() {
 }
 
 #[cfg_attr(test, test)]
-fn wave_2f_and_2h_fcad_corpus() {
+fn fits_and_sampled_solids_corpus() {
     std::thread::scope(|scope| {
         for (path, input, value) in [
-            ("crates/lang/tests/ir_completeness/wave2e.fcad", "h", 9.),
             (
-                "crates/lang/tests/ir_completeness/wave2f.fcad",
-                "extra",
-                0.1,
+                "crates/lang/tests/ir_completeness/kernel_shapes.fcad",
+                "h",
+                9.,
             ),
+            ("crates/lang/tests/ir_completeness/fits.fcad", "extra", 0.1),
             ("examples/starter.fcad", "width", 72.),
             ("models/ladder/vented-shell.fcad", "length", 110.),
             ("models/ladder/step-drive.fcad", "thick", 4.),
@@ -1289,7 +1289,7 @@ fn incremental_rebuild_and_selective_checks_on_disk() {
 }
 
 #[cfg_attr(test, test)]
-fn sdk_wave2e_2f_2h_roundtrip() {
+fn sdk_solid_operations_roundtrip() {
     use feruscad::{
         Font, Implicit, LatticeSurface, Loop,
         OperationKind::{

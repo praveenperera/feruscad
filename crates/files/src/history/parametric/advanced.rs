@@ -619,11 +619,10 @@ impl Build<'_> {
         solid.choose_faces(&triangles).map_err(self.step.shape())
     }
 
-    pub(super) fn edges(
+    pub(super) fn edge_finder(
         &self,
-        solid: &Solid,
         filter: &[PlannedEdgeFilter],
-    ) -> Result<k::ChosenEdges, RebuildError> {
+    ) -> Result<k::EdgeFinder, RebuildError> {
         use PlannedEdgeFilter::*;
         let mut finder = k::EdgeFinder::new();
         for rule in filter {
@@ -639,13 +638,14 @@ impl Build<'_> {
                 At(p) => finder.at_distance(0., self.point(p)?),
             };
         }
-        let t = solid.topology().map_err(|e| self.failure(e))?;
-        let found = t.find_edges(&finder).map_err(|e| self.failure(e))?;
-        if found.count() == 0 {
-            return Err(self.failure("no edges match the filter"));
-        }
-        t.pick_edges(found.as_slice().iter().copied())
-            .map_err(|e| self.failure(e))
+        Ok(finder)
+    }
+    pub(super) fn edges(
+        &self,
+        solid: &Solid,
+        filter: &[PlannedEdgeFilter],
+    ) -> Result<k::ChosenEdges, RebuildError> {
+        self.found_edges(solid, &self.edge_finder(filter)?)
     }
     pub(super) fn advanced_op(
         &self,

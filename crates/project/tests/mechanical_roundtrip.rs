@@ -8,6 +8,7 @@ use feruscad_project::{
     ModelReadError, OpenError, Project, ProjectParts, Sources, open_project_bytes,
     save_project_bytes,
 };
+use serde_json::{Value, json};
 use zipped::{relist, swap, unzipped, zipped};
 
 fn key(name: &str) -> Key {
@@ -117,8 +118,13 @@ fn project() -> Project {
                 rim: mm(5.),
             }),
         ),
-        ("sun", member(PlannedTrainMember::Sun)),
-        ("planet", member(PlannedTrainMember::Planet)),
+        (
+            "sun",
+            member(PlannedTrainMember::Sun {
+                bore: Some(length()),
+            }),
+        ),
+        ("planet", member(PlannedTrainMember::Planet { bore: None })),
         ("annulus", member(PlannedTrainMember::Ring { rim: mm(3.) })),
         (
             "coil",
@@ -263,6 +269,7 @@ fn reopen_edit_and_rebuild_every_body() {
             },
             backlash: thickness / 40.,
             ring_shift: 0.,
+            sun_bore: Some(thickness),
             ring_wall: Some(k::RingWall::Rim(3.)),
             gives_way: k::GivesWay::InnerFeet,
             ..k::PlanetaryGearOptions::new(k::PlanetarySpec::new(1.5, sun_teeth, 18, 3), thickness)
@@ -332,6 +339,28 @@ fn altered_values_fail_even_with_a_new_digest() {
             )))
         ));
     }
+}
+
+#[test]
+fn only_a_sun_and_a_planet_have_a_bore() {
+    let bytes = save_project_bytes(&project()).unwrap().bytes;
+    let with_bore = |name: &str| {
+        let mut files = unzipped(&bytes);
+        let mut json: Value = serde_json::from_slice(&files["model.json"]).unwrap();
+        let bodies = json["parts"][0]["bodies"].as_array_mut().unwrap();
+        let body = bodies.iter_mut().find(|own| own["name"] == name).unwrap();
+        let gear = body.pointer_mut("/first/work/mechanical/gear/kind/planetary");
+        gear.unwrap()["bore"] = json!([{"value": {"amount": 4.0, "length": 1}}]);
+        files.insert("model.json".into(), serde_json::to_vec(&json).unwrap());
+        relist(&mut files, "model.json");
+        let opened = open_project_bytes(&zipped(&files));
+        opened.map(drop).map_err(|why| why.to_string())
+    };
+    for name in ["sun", "planet"] {
+        assert_eq!(with_bore(name), Ok(()), "{name}");
+    }
+    let told = with_bore("annulus").unwrap_err();
+    assert!(told.contains("a ring gear has no bore"), "{told}");
 }
 
 #[test]

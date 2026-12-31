@@ -26,18 +26,30 @@ struct Inputs<'a> {
 }
 
 impl Inputs<'_> {
+    /// Whether a name without a size of its own stands for the same letters, font or outlines. None
+    /// for one that has a size.
+    fn same_content(&self, key: &Key) -> Option<bool> {
+        let [old, new] = [self.old, self.new].map(|own| (own.content(key), own.drawing(key)));
+        let is_size = old == (None, None) && new == (None, None);
+        (!is_size).then_some(old == new)
+    }
+
     // Choices and printer rules lower to equations. No geometry or mate reads
     // the calibration directly, so unrelated calibration edits are harmless.
     fn unchanged(&self, key: &Key) -> bool {
-        matches!((self.old.value(key), self.new.value(key)), (Ok(a), Ok(b))
-            if a.dimension == b.dimension && a.value.to_bits() == b.value.to_bits())
-            && self.old.drawing(key) == self.new.drawing(key)
+        self.same_content(key).unwrap_or_else(|| {
+            matches!((self.old.value(key), self.new.value(key)), (Ok(a), Ok(b))
+                if a.dimension == b.dimension && a.value.to_bits() == b.value.to_bits())
+        })
     }
 
     fn check_unchanged(&self, name: &Key, check: &super::Check) -> bool {
         self.old.is_fit_of(name) == self.new.is_fit_of(name)
             && self.old.is_keeps_clear(name) == self.new.is_keeps_clear(name)
             && check.parameters().iter().all(|key| {
+                if let Some(is_same) = self.same_content(key) {
+                    return is_same;
+                }
                 // Rounding slack can change even when cancellation leaves the
                 // resolved quantity unchanged.
                 let f = Formula::of(key);

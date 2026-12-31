@@ -641,7 +641,7 @@ fn seams_and_joint_choices_require_a_disposition() {
     declaration(
         joints,
         "struct JointPair",
-        "kind: &'static str, made: kernel::Joint, spec: Arc<Spec<f64>>, first: Solid, second: Solid",
+        "kind: &'static str, made: kernel::Joint, spec: JointSizes, first: Solid, second: Solid",
         ASSEMBLY,
     );
     declaration(

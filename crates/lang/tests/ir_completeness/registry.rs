@@ -61,11 +61,11 @@ impl Fixture {
             Self::Cover => fixtures::cover(),
             Self::Procedure => fixtures::features(include_str!("procedure.fcad"), "driver", 5.),
             Self::Shapes => fixtures::features(include_str!("shapes.fcad"), "r", 2.5),
-            Self::KernelShapes => fixtures::features(include_str!("wave2e.fcad"), "h", 9.),
+            Self::KernelShapes => fixtures::features(include_str!("kernel_shapes.fcad"), "h", 9.),
             Self::SurfaceEdits => fixtures::features(include_str!("edits.fcad"), "h", 9.),
             Self::Motion => fixtures::features(include_str!("motion.fcad"), "h", 9.),
             Self::Drives => fixtures::features(include_str!("drives.fcad"), "h", 9.),
-            Self::Fits => fixtures::features(include_str!("wave2f.fcad"), "h", 9.),
+            Self::Fits => fixtures::features(include_str!("fits.fcad"), "h", 9.),
             Self::Advanced => fixtures::features(include_str!("advanced.fcad"), "width", 14.),
             Self::Mechanical => fixtures::features(include_str!("mechanical.fcad"), "thick", 6.),
         }

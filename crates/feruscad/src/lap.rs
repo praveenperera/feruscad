@@ -6,11 +6,9 @@ use feruscad_units::Length;
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result};
 use crate::operation::Transform;
-use crate::parametric::{JoineryRecipe, LapRecipe};
+use crate::parametric::lapped;
 use crate::place::Plane;
 use crate::solid::Solid;
-use feruscad_files::parametric::joinery::Side;
-use std::sync::Arc;
 
 /// The gaps between two pieces of a wall
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,20 +96,10 @@ impl Solid {
                 lap.gaps.tip,
             ])
             .shared();
-        let recipe = Arc::new(LapRecipe {
-            at: lap.at.0,
-            end: lap.end.0,
-            faces: lap.faces.1.clone(),
-            thickness: lap.thickness,
-            gaps: lap.gaps,
-        });
+        let [behind, before] = lapped(lap);
         Ok(Lapped {
-            back: split
-                .piece(back)
-                .joinery(JoineryRecipe::Lap(recipe.clone(), Side::Back), &[self]),
-            front: split
-                .piece(front)
-                .joinery(JoineryRecipe::Lap(recipe, Side::Front), &[self]),
+            back: split.piece(back).of_op(behind, &[self]),
+            front: split.piece(front).of_op(before, &[self]),
         })
     }
 }

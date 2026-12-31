@@ -10,7 +10,7 @@ use feruscad_units::{Angle, Length};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::operation::{Source, Transform};
-use crate::parametric::{Dim, DimPoint3, Wave};
+use crate::parametric::{Dim, DimPoint3, solid_recipe};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -75,7 +75,7 @@ impl Solid {
         radius: impl Into<Dim<Length>>,
     ) -> Result<Self> {
         let (from, to, radius) = (from.into(), to.into(), radius.into());
-        let recipe = Wave::Bar(from.clone(), to.clone(), radius.clone());
+        let recipe = solid_recipe::bar(&from, &to, &radius);
         recipe.tag().unmixed().step("bar")?;
         let solid = kernel::rod(
             from.value().into(),
@@ -84,7 +84,7 @@ impl Solid {
             Tolerance::STANDARD,
         )
         .step("bar")?;
-        Ok(Source::Bar.make(solid).wave(recipe, &[]))
+        Ok(Source::Bar.make(solid).of_op(recipe, &[]))
     }
 
     /// Join equal-radius bars between indexed points. Each endpoint keeps its formulas.
@@ -94,7 +94,7 @@ impl Solid {
         radius: impl Into<Dim<Length>>,
     ) -> Result<Self> {
         let radius = radius.into();
-        let recipe = Wave::Frame(points.to_vec(), bars.to_vec(), radius.clone());
+        let recipe = solid_recipe::frame(points, bars, &radius);
         recipe.tag().unmixed().step("frame")?;
         let vertices = points.iter().map(|p| p.value().into()).collect::<Vec<_>>();
         let solid = kernel::frame(
@@ -104,7 +104,7 @@ impl Solid {
             &Default::default(),
         )
         .map_err(|e| of_frame(e, &FrameOptions::default()))?;
-        Ok(Source::Frame.make(solid).wave(recipe, &[]))
+        Ok(Source::Frame.make(solid).of_op(recipe, &[]))
     }
 
     /// Joins round bars into one solid, with a ball around each point where they end
@@ -157,17 +157,10 @@ impl Solid {
                                 && how.bodies == FrameBodies::One
                                 && bars.iter().all(|b| b.radius == bars[0].radius)
                             {
-                                solid.wave(
-                                    Wave::Frame(
-                                        points
-                                            .into_iter()
-                                            .map(|p| Point3::from(p).into())
-                                            .collect(),
-                                        pairs,
-                                        bars[0].radius.into(),
-                                    ),
-                                    &[],
-                                )
+                                let points: Vec<_> =
+                                    points.into_iter().map(|p| Point3::from(p).into()).collect();
+                                let radius = bars[0].radius.into();
+                                solid.of_op(solid_recipe::frame(&points, &pairs, &radius), &[])
                             } else {
                                 solid
                             },

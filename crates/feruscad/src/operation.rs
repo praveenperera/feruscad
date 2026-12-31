@@ -8,7 +8,7 @@ use feruscad_kernel::{self as kernel, Id};
 
 use crate::construction::{BlockRecord, ConstructionNode, DrillRecord, OpaqueEdit};
 use crate::digest::{Digest, Digested, Digester};
-use crate::parametric::{NameScope, RecipeNode, SolidRecipe};
+use crate::parametric::{NameScope, RecipeNode, RecordedSolid};
 use crate::{DefinitionId, GeometryDescriptor, Origin};
 
 // keep stable digest tags independent of Rust spelling. Only transformers take stock
@@ -386,9 +386,9 @@ impl OperationResult {
             Node::Block(block) => (**block).into(),
             // nothing tells how the kernel made it, so the model has it like one from a file
             Node::Imported | Node::SourceRequired(OperationKind::Kernel, _) => {
-                SolidRecipe::Imported(output.clone())
+                RecordedSolid::Imported(output.clone())
             }
-            _ => SolidRecipe::Unsupported {
+            _ => RecordedSolid::Unsupported {
                 kind: node.operation().expect("an evaluated operation"),
                 triangles: output.triangle_count(),
             },
@@ -524,7 +524,7 @@ impl BodyRecord {
 
     pub(crate) fn renamed(&self, name: &str, scope: NameScope) -> Self {
         Self {
-            recipe: RecipeNode::new(SolidRecipe::Named {
+            recipe: RecipeNode::new(RecordedSolid::Named {
                 base: self.recipe.root().clone(),
                 name: name.into(),
                 scope,
@@ -600,11 +600,11 @@ impl Solid {
         OperationResult::Direct(edit).finish(output)
     }
 
-    pub(crate) fn recipe(&self) -> &Arc<SolidRecipe> {
+    pub(crate) fn recipe(&self) -> &Arc<RecordedSolid> {
         self.1.recipe.root()
     }
 
-    pub(crate) fn with_recipe(mut self, recipe: impl Into<Arc<SolidRecipe>>) -> Self {
+    pub(crate) fn with_recipe(mut self, recipe: impl Into<Arc<RecordedSolid>>) -> Self {
         self.1.recipe = RecipeNode::new(recipe);
         self
     }

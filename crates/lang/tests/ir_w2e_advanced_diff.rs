@@ -195,7 +195,6 @@ fn unrepresentable_options_and_list_members_are_reported() {
         "stock.fillet(edges().along(Z).closed(), radius: 1mm)?",
         "stock.shell_around(open: faces().flat().facing(Z), wall: 1mm)?",
         "circle(radius: 3mm)?.sweep(line, wall: .Inside(1mm))?",
-        "join_all([stock].concat([circle(radius: 3mm)?.sweep(line, frame: .Bending)?]))?",
     ] {
         let source = Source::new(
             "unsupported.fcad",

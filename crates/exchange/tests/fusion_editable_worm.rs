@@ -7,7 +7,8 @@ use feruscad_exchange::{
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Formula, HistoryMode, Key, ModelParts, Operand, Parameters,
     ParametricModel, PlannedDirection, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
-    PlannedRule, PlannedShape, PlannedSketch, PlannedTransform, SurfaceSolid, WormMember,
+    PlannedRule, PlannedShape, PlannedSketch, PlannedSolid, PlannedTransform, PlannedWorm,
+    WormMember,
 };
 use feruscad_kernel::v2;
 
@@ -68,20 +69,20 @@ const SIZES: [(&str, f64); 6] = [
     ("shift", 5.),
 ];
 
-fn drive(member: WormMember) -> SurfaceSolid {
-    SurfaceSolid::Worm {
+fn drive(member: WormMember) -> PlannedSolid {
+    PlannedSolid::Worm {
         member,
-        teeth: Formula::number(20.),
-        module: of("module"),
-        backlash: of("backlash"),
-        diameter: of("diameter"),
-        length: of("length"),
-        thickness: of("thickness"),
+        spec: Box::new(PlannedWorm::new(
+            Formula::number(20.),
+            of("module"),
+            of("backlash"),
+            [of("diameter"), of("length"), of("thickness")],
+        )),
     }
 }
 
 /// A ring around the axis of the worm that is 4 mm shorter and gives it a bore
-fn ring() -> SurfaceSolid {
+fn ring() -> PlannedSolid {
     let far = of("module") * 10. + of("diameter") / 2.;
     let cardinal = PlannedDirection::Cardinal;
     let on = PlannedPlane::facing(
@@ -93,44 +94,32 @@ fn ring() -> SurfaceSolid {
         [of("diameter"), of("length") - mm(4.)],
         [3., -13., 16., 26.],
     );
-    SurfaceSolid::Stock(Box::new(Operand::Shape(PlannedShape::Revolve {
+    PlannedSolid::stock(Operand::Shape(PlannedShape::Revolve {
         on: on.with_x(cardinal(CardinalAxis::PosX)),
         sketch,
         axis_origin: [mm(0.), mm(0.)],
         axis_dir: [0., 1.].map(Formula::number),
         angle: Formula::degrees(360.),
-    })))
+    }))
 }
 
-fn moved(base: SurfaceSolid) -> SurfaceSolid {
-    SurfaceSolid::Moved {
-        base: Box::new(base),
-        by: PlannedTransform::Compose(vec![
-            PlannedTransform::RotateAxis {
-                axis: CardinalAxis::PosZ,
-                angle: Formula::degrees(30.),
-            },
-            PlannedTransform::Translate([of("shift"), mm(0.), mm(0.)]),
-        ]),
-    }
+fn moved(base: PlannedSolid) -> PlannedSolid {
+    base.moved(PlannedTransform::Compose(vec![
+        PlannedTransform::RotateAxis {
+            axis: CardinalAxis::PosZ,
+            angle: Formula::degrees(30.),
+        },
+        PlannedTransform::Translate([of("shift"), mm(0.), mm(0.)]),
+    ]))
 }
 
-fn worm() -> SurfaceSolid {
-    moved(SurfaceSolid::Boolean {
-        base: Box::new(drive(WormMember::MeshedWorm)),
-        op: Boolean::Common,
-        tool: Box::new(ring()),
-    })
+fn worm() -> PlannedSolid {
+    moved(drive(WormMember::MeshedWorm).with(Boolean::Common, ring()))
 }
 
-fn model(solid: SurfaceSolid) -> ParametricModel {
+fn model(solid: PlannedSolid) -> ParametricModel {
     let sizes = SIZES.map(|(name, own)| (key(name), mm(own)));
-    let part = PlannedPart::wave2e(
-        key("part"),
-        key("thread"),
-        PlannedPart::surface_solid(Box::new(solid)),
-        vec![],
-    );
+    let part = PlannedPart::from_steps(key("part"), key("thread"), solid, vec![]);
     let parts = ModelParts {
         parameters: Parameters::new(sizes.to_vec()).unwrap(),
         parts: vec![part],
@@ -257,12 +246,7 @@ fn a_worm_joined_to_a_chamfered_pad_is_fixed() {
             origin: StepOrigin::Authored,
         }],
     };
-    let source = model(SurfaceSolid::Boolean {
-        base: Box::new(drive(WormMember::MeshedWorm)),
-        op: Boolean::Join,
-        tool: Box::new(SurfaceSolid::Stock(Box::new(Operand::Construction(
-            Box::new(body),
-        )))),
-    });
+    let stock = PlannedSolid::stock(Operand::Construction(Box::new(body)));
+    let source = model(drive(WormMember::MeshedWorm).with(Boolean::Join, stock));
     assert_fixed_only(&source);
 }

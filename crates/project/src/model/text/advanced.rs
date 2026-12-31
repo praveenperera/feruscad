@@ -56,9 +56,7 @@ impl PathText {
 pub(super) fn local_sketch(text: SketchText) -> Read<PlannedSketch> {
     let (s, offset) = text.sketch()?;
     if offset.is_some() {
-        return Err(ModelReadError::Text(
-            "unexpected sketch offset in advanced feature".into(),
-        ));
+        return Err(ModelReadError::Text("unexpected sketch offset".into()));
     }
     Ok(s)
 }

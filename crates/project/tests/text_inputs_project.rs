@@ -68,6 +68,11 @@ fn fish_jar_is_editable_after_reopening() {
 }
 
 #[test]
+fn knob_is_editable_after_reopening() {
+    lowered::knob(&reopen);
+}
+
+#[test]
 fn labels_are_editable_after_reopening() {
     lowered::labels(&reopen);
 }

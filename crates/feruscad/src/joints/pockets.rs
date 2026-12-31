@@ -6,8 +6,8 @@ use feruscad_units::Length;
 use super::{JointPair, Output, Spec};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::operation::Source;
+use crate::parametric::JointSizes;
 use crate::solid::Solid;
-use std::sync::Arc;
 
 /// A pocket for a bought part, and a block around it
 #[derive(Clone, Debug)]
@@ -31,13 +31,13 @@ impl Pocket {
         spec: Spec<f64>,
     ) -> Result<Self> {
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
-        let spec = Arc::new(spec);
-        let joint = JointPair::from_joint(kind, made.joint, spec.clone());
+        let sizes = JointSizes::new(&spec);
+        let joint = JointPair::from_joint(kind, made.joint, sizes.clone());
         Ok(Self {
             top: joint.first().bounds().high().z,
             cutter: Source::PocketTool
                 .make(made.cutter)
-                .joint_output(&spec, Output::Cutter),
+                .of_op(sizes.solid(Output::Cutter), &[]),
             joint,
         })
     }

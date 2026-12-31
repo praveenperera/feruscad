@@ -72,36 +72,6 @@ impl Digested for Projection {
 }
 
 impl Skin {
-    fn record(
-        &self,
-        made: Solid,
-        base: &Solid,
-        drawing: &Drawing,
-        kind: crate::OperationKind,
-        depth: Option<Length>,
-    ) -> Solid {
-        let drawn = drawing.1.clone();
-        let side = match (kind, depth) {
-            (crate::OperationKind::Raised, Some(depth)) => Some((DetailSide::Raised, depth)),
-            (crate::OperationKind::Engraved, Some(depth)) => Some((DetailSide::Engraved, depth)),
-            _ => None,
-        };
-        match &self.1 {
-            Some(own) if own.is_face_of(base) && drawing.1.is_plain_text() => {
-                let edit = crate::parametric::Edit::Letters(drawn, own.at, own.up, kind, depth);
-                made.wave_edit(base, edit)
-            }
-            _ => made.detailed(
-                base,
-                DetailPlace::on(self, base),
-                match side {
-                    Some((side, depth)) => DetailWork::Drawn(drawn, side, depth),
-                    None => DetailWork::Pierced(drawn),
-                },
-            ),
-        }
-    }
-
     pub(crate) fn origin(&self) -> Option<&SkinOrigin> {
         self.1.as_ref()
     }
@@ -182,8 +152,8 @@ impl From<Plane> for Projection {
 }
 
 impl Projection {
-    fn place(self) -> Option<Arc<DetailPlace>> {
-        DetailPlace::along(self.plane.0, self.most_stretch)
+    fn place(self) -> Option<DetailPlace> {
+        DetailPlace::along(self.plane, self.most_stretch)
     }
 
     /// The same for a surface that leans more. A line of the drawing may get so many times as long,
@@ -258,19 +228,17 @@ impl Solid {
                 self.0.raised(areas, &on.0, mm, Tolerance::STANDARD)
             })
             .map(|s| {
-                let made = Transform::Raised
+                Transform::Raised
                     .on(self, [])
                     .with(drawing)
                     .with(on)
                     .with(&height)
-                    .finish(s);
-                on.record(
-                    made,
-                    self,
-                    drawing,
-                    crate::OperationKind::Raised,
-                    Some(height),
-                )
+                    .finish(s)
+                    .detailed(
+                        self,
+                        DetailPlace::on(on, self),
+                        DetailWork::drawn(&drawing.1, DetailSide::Raised, height),
+                    )
             })
     }
 
@@ -285,19 +253,17 @@ impl Solid {
                 self.0.engraved(areas, &on.0, mm, Tolerance::STANDARD)
             })
             .map(|s| {
-                let made = Transform::Engraved
+                Transform::Engraved
                     .on(self, [])
                     .with(drawing)
                     .with(on)
                     .with(&depth)
-                    .finish(s);
-                on.record(
-                    made,
-                    self,
-                    drawing,
-                    crate::OperationKind::Engraved,
-                    Some(depth),
-                )
+                    .finish(s)
+                    .detailed(
+                        self,
+                        DetailPlace::on(on, self),
+                        DetailWork::drawn(&drawing.1, DetailSide::Engraved, depth),
+                    )
             })
     }
 
@@ -310,12 +276,16 @@ impl Solid {
             .0
             .pierced(drawing.0.profiles(), &on.0, Tolerance::STANDARD);
         made.map(|s| {
-            let made = Transform::Pierced
+            Transform::Pierced
                 .on(self, [])
                 .with(drawing)
                 .with(on)
-                .finish(s);
-            on.record(made, self, drawing, crate::OperationKind::Pierced, None)
+                .finish(s)
+                .detailed(
+                    self,
+                    DetailPlace::on(on, self),
+                    DetailWork::pierced(&drawing.1),
+                )
         })
         .map_err(|e| {
             let fault = Step::Pierce.fault(e);
@@ -353,7 +323,7 @@ impl Solid {
                     p,
                     self,
                     by,
-                    DetailWork::Drawn(drawing.1.clone(), DetailSide::Raised, height),
+                    DetailWork::drawn(&drawing.1, DetailSide::Raised, height),
                 )
             })
     }
@@ -384,7 +354,7 @@ impl Solid {
                     p,
                     self,
                     by,
-                    DetailWork::Drawn(drawing.1.clone(), DetailSide::Engraved, depth),
+                    DetailWork::drawn(&drawing.1, DetailSide::Engraved, depth),
                 )
             })
     }

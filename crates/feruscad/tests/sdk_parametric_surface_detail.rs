@@ -16,7 +16,10 @@ use feruscad_files::parametric::surface_detail::{
     AlongSkin, HeightRows, InlayHold, SkinReach, SkinSource, SurfaceDetail, TextureOpen,
     TextureSide,
 };
-use feruscad_files::parametric::{Formula, ParametricModel, SurfaceSolid};
+use feruscad_files::parametric::{
+    Formula, ParametricModel, SolidEdit, SolidOp,
+    terms::{Named, Planned},
+};
 use surface_detail::{KINDS, above, driver, log, post, replay, same, side, waves};
 
 fn at(x: f64, y: f64, z: f64) -> Point3 {
@@ -36,10 +39,13 @@ fn font() -> Font {
     Font::parse(include_bytes!("../../../fonts/inter/Inter-Bold-subset.ttf")).unwrap()
 }
 
-fn details(model: &ParametricModel) -> Vec<&SurfaceDetail> {
-    let body = model.parts()[0].wave2e_body().unwrap();
-    let found = body.then.iter().filter_map(|(_, op)| op.as_detail());
-    found.map(|(detail,)| &**detail).collect()
+fn details(model: &ParametricModel) -> Vec<&SurfaceDetail<Planned>> {
+    let recipe = model.parts()[0].first_recipe().unwrap();
+    let found = recipe.then.iter().filter_map(|(_, edit)| match edit {
+        SolidEdit::Detail { detail } => Some(detail),
+        _ => None,
+    });
+    found.collect()
 }
 
 /// Edits one size of a capture and compares it with the same thing built anew
@@ -126,7 +132,7 @@ fn a_whole_skin_grows_with_its_part() {
     };
     assert_eq!(on.reach, SkinReach::Whole);
     assert_eq!(*side, TextureSide::Engraved(TextureOpen::Both));
-    assert!(matches!(texture.height, AlongSkin::OfSkin { .. }));
+    assert!(matches!(texture.0.height, AlongSkin::OfSkin { .. }));
 
     let key = "height".parse().unwrap();
     let taller = model.with_parameter(&key, Formula::mm(24.)).unwrap();
@@ -157,8 +163,8 @@ fn raised_textures_keep_each_choice() {
         panic!("expected a texture")
     };
     assert_eq!(*side, TextureSide::Raised);
-    assert_eq!(texture.most_triangles, Formula::number(50_000.));
-    let HeightRows::Fixed(map) = map.rows() else {
+    assert_eq!(texture.0.most_triangles, Formula::number(50_000.));
+    let HeightRows::Fixed(map) = map.0.rows() else {
         panic!("a map of numbers has no formulas")
     };
     assert_eq!((map.columns(), map.rows()), (12, 8));
@@ -248,8 +254,13 @@ fn a_skin_from_before_the_grip_finds_its_solid() {
     let [_, SurfaceDetail::Drawn { on, .. }] = details(&model)[..] else {
         panic!("expected a grip and a drawing")
     };
-    let stock = &model.parts()[0].wave2e_body().unwrap().name;
-    assert_eq!(on.of, SkinSource::Feature(stock.clone()));
+    let stock = &model.parts()[0].first_recipe().unwrap().name;
+    assert_eq!(
+        on.of,
+        SkinSource::Feature {
+            name: Named(stock.clone())
+        }
+    );
 }
 
 #[test]
@@ -274,7 +285,7 @@ fn a_skin_of_the_blank_stays_apart_from_the_drilled_part() {
         panic!("expected a grip")
     };
     assert!(
-        matches!(&on.of, SkinSource::Solid(solid) if matches!(**solid, SurfaceSolid::Stock(_)))
+        matches!(&on.of, SkinSource::Solid { solid } if matches!(*solid.0, SolidOp::Stock { .. }))
     );
 }
 
@@ -291,7 +302,9 @@ fn a_skin_of_another_detailed_solid_replays() {
     let [SurfaceDetail::Drawn { on, .. }] = details(&model)[..] else {
         panic!("expected a drawing")
     };
-    assert!(matches!(&on.of, SkinSource::Solid(solid) if matches!(**solid, SurfaceSolid::Body(_))));
+    assert!(
+        matches!(&on.of, SkinSource::Solid { solid } if matches!(*solid.0, SolidOp::Steps { .. }))
+    );
 }
 
 #[test]
@@ -338,13 +351,10 @@ fn a_lip_and_a_gap_stay_in_the_model() {
         )
         .unwrap();
     let model = capture(&made.body);
-    let [
-        SurfaceDetail::Inlay {
-            hold: InlayHold::Lip { below, .. },
-            ..
-        },
-    ] = details(&model)[..]
-    else {
+    let [SurfaceDetail::Inlay { hold, .. }] = details(&model)[..] else {
+        panic!("expected an inlay")
+    };
+    let InlayHold::Lip { below, .. } = &*hold.0 else {
         panic!("expected a lip")
     };
     let below = model.parameters().value_of(below).unwrap();
@@ -399,7 +409,7 @@ fn a_photo_is_captured_as_the_heights_it_became() {
     let [SurfaceDetail::Texture { map, .. }] = details(&model)[..] else {
         panic!("expected a texture")
     };
-    assert!(matches!(map.rows(), HeightRows::Fixed(map) if map.row(0) == [0., 50. / 190., 1.]));
+    assert!(matches!(map.0.rows(), HeightRows::Fixed(map) if map.row(0) == [0., 50. / 190., 1.]));
 }
 
 #[test]

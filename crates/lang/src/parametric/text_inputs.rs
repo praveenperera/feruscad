@@ -5,19 +5,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use feruscad_files::parametric::{
-    Boolean, ContentInput, DrawingInput, DrawnBound, DrawnRule, DrawnSolid, FaceWork, FontInput,
-    Formula, FormulaError, IntentKind, Key, Occurrence, Parameters, PlannedDirection,
-    PlannedDrawing, PlannedPart, PlannedPlane, PlannedSection, Reference, SurfaceSolid, TextInput,
-    Words,
+    Boolean, ContentInput, DrawingInput, DrawnBound, DrawnRule, FontInput, Formula, FormulaError,
+    IntentKind, Key, Occurrence, Parameters, PlannedDirection, PlannedDrawing, PlannedPart,
+    Reference, TextInput, Words,
 };
 use feruscad_kernel::{Placement, TextAlign};
 use feruscad_units::{Dimension, Quantity};
 
 use super::printer::Rule;
-use super::solid::FeatureNames;
-use super::{Kind, Lower, Node, Owner, Resolved, Site, Value, choices};
+use super::{Kind, Lower, Node, Owner, Resolved, Site, Value, choices, expand, sketch::is_zero};
 use crate::check::InputKind;
 use crate::source::Span;
+
+/// Drawings inside of one another, below what a project file takes
+const MOST_NESTED: usize = 15;
 
 /// An input that is no number
 pub(super) struct Content {
@@ -43,29 +44,85 @@ impl Node {
         }
     }
 
-    fn drawn(&self) -> Option<Reference> {
-        self.drawing()?.name.as_ref().map(Reference::new)
-    }
-
     /// The call as the model has it, also when a drawing took its place
     pub(super) fn authored(&self) -> &Self {
         self.drawing().map_or(self, |own| &own.source)
     }
 
-    fn plan(&self) -> Option<PlannedDrawing> {
-        match self.drawing() {
-            Some(own) => Some(own.plan.clone()),
-            None => Some(PlannedDrawing::Sketch(Box::new(self.profile_sketch()?))),
+    /// What the model draws here. A drawing with a row of its own goes by its name
+    pub(super) fn outline(&self) -> Option<PlannedDrawing> {
+        self.outline_within(MOST_NESTED)
+    }
+
+    fn outline_within(&self, depth: usize) -> Option<PlannedDrawing> {
+        if let Some(own) = self.drawing() {
+            return Some(match &own.name {
+                Some(name) => PlannedDrawing::Named(Reference::new(name)),
+                None => own.plan.clone(),
+            });
+        }
+        if let Some(sketch) = self.profile_sketch() {
+            return Some(sketch.into());
+        }
+        if let Some(strokes) = self.strokes() {
+            return Some(strokes.into());
+        }
+        let next = depth.checked_sub(1)?;
+        let base = || self.arg(0)?.outline_within(next).map(Box::new);
+        Some(match self.call() {
+            "drawing" => *base()?,
+            "centered" if !self.extra(1) => PlannedDrawing::Centered(base()?),
+            "moved" if !self.extra(2) => {
+                let by = self.arg(1)?.coords::<2>()?;
+                let base = base()?;
+                if by.iter().all(is_zero) {
+                    *base
+                } else {
+                    PlannedDrawing::Moved {
+                        base,
+                        by: Box::new(by),
+                    }
+                }
+            }
+            "join" | "cut" | "common" if !self.extra(2) => {
+                let mut first = self;
+                let mut tools = vec![];
+                while first.drawing().is_none() && first.call() == self.call() && !first.extra(2) {
+                    tools.push(first.arg(1)?.outline_within(next)?);
+                    first = first.arg(0)?;
+                    if tools.len() > expand::MAX_ITEMS {
+                        return None;
+                    }
+                }
+                tools.reverse();
+                PlannedDrawing::Combined {
+                    base: Box::new(first.outline_within(next)?),
+                    op: self.set_operation(),
+                    tools,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn set_operation(&self) -> Boolean {
+        match self.call() {
+            "join" => Boolean::Join,
+            "cut" => Boolean::Cut,
+            _ => Boolean::Common,
         }
     }
 
-    fn drawing_of_call(&self, font: Option<Key>) -> Option<PlannedDrawing> {
+    fn drawing_of_call(&self) -> Option<PlannedDrawing> {
         let base = || self.arg(0)?.drawing().map(|own| Box::new(own.plan.clone()));
         Some(match self.call() {
             "draw" if !self.extra(4) => PlannedDrawing::Text {
-                font: font?,
+                font: match &self.arg(0)?.kind {
+                    Kind::Font(name) => Reference::new(name),
+                    _ => return None,
+                },
                 words: match &self.arg(1)?.kind {
-                    Kind::Input(name) => Words::Input(name.clone()),
+                    Kind::Input(name) => Words::Input(Reference::new(name)),
                     Kind::Text(letters) => Words::Fixed(letters.clone()),
                     _ => return None,
                 },
@@ -85,7 +142,7 @@ impl Node {
                 if file.call() != "read_svg" || file.extra(1) {
                     return None;
                 }
-                PlannedDrawing::File(name.clone())
+                PlannedDrawing::File(Reference::new(name))
             }
             "centered" if !self.extra(1) => PlannedDrawing::Centered(base()?),
             "moved" if !self.extra(2) => PlannedDrawing::Moved {
@@ -93,79 +150,19 @@ impl Node {
                 by: Box::new(self.arg(1)?.coords()?),
             },
             "join" | "cut" | "common" if !self.extra(2) && self.profile_sketch().is_none() => {
+                let plan = |i| {
+                    let own = self.arg(i)?;
+                    match own.drawing() {
+                        Some(own) => Some(own.plan.clone()),
+                        None => own.outline(),
+                    }
+                };
                 PlannedDrawing::Combined {
-                    base: Box::new(self.arg(0)?.plan()?),
-                    op: match self.call() {
-                        "join" => Boolean::Join,
-                        "cut" => Boolean::Cut,
-                        _ => Boolean::Common,
-                    },
-                    tool: Box::new(self.arg(1)?.plan()?),
+                    base: Box::new(plan(0)?),
+                    op: self.set_operation(),
+                    tools: vec![plan(1)?],
                 }
             }
-            _ => return None,
-        })
-    }
-
-    /// Solids from drawings, and the holes that go with them
-    pub(super) fn drawn_solid(
-        &self,
-        base: impl FnOnce(&mut FeatureNames) -> Option<Box<SurfaceSolid>>,
-        names: &mut FeatureNames,
-    ) -> Option<DrawnSolid> {
-        Some(match self.call() {
-            "extrude" if !self.extra(3) => DrawnSolid::Extrude {
-                drawing: self.arg(0)?.drawn()?,
-                on: match self.arg(2) {
-                    Some(plane) => plane.plane()?,
-                    None => PlannedPlane::xy(),
-                },
-                height: self.arg(1)?.length()?,
-            },
-            "raised" | "engraved" | "pierced" => {
-                let drawing = self.arg(1)?.drawn()?;
-                let skin = self.arg(2)?;
-                if skin.call() != "skin_at"
-                    || skin.arg(0)?.site() != self.arg(0)?.site()
-                    || skin.extra(3)
-                    || self.extra(4)
-                {
-                    return None;
-                }
-                DrawnSolid::OnFace {
-                    at: Box::new(skin.arg(1)?.coords()?),
-                    up: skin.arg(2)?.direction()?,
-                    work: match self.call() {
-                        "raised" => FaceWork::Raised(self.arg(3)?.length()?),
-                        "engraved" => FaceWork::Engraved(self.arg(3)?.length()?),
-                        _ => FaceWork::Pierced,
-                    },
-                    drawing,
-                    base: base(names)?,
-                }
-            }
-            "punch" if !self.extra(4) => DrawnSolid::Punch {
-                section: Box::new(PlannedSection {
-                    on: self.arg(2)?.plane()?,
-                    sketch: self.arg(1)?.profile_sketch()?,
-                }),
-                depth: match self.arg(3) {
-                    Some(own) => Some(own.length()?),
-                    None => None,
-                },
-                base: base(names)?,
-            },
-            "drill" if self.arg(5).is_some() && !self.extra(6) => DrawnSolid::Drill {
-                at: Box::new(self.arg(1)?.coords()?),
-                way: self.arg(2)?.direction()?,
-                radius: self.arg(3)?.length()?,
-                depth: match self.arg(4) {
-                    Some(own) => Some(own.length()?),
-                    None => None,
-                },
-                head: self.drill_head()?,
-                base: base(names)?,
-            },
             _ => return None,
         })
     }
@@ -247,7 +244,7 @@ impl Lower<'_> {
                 parse(&bytes).ok()?;
                 if input.ty == "Font" {
                     let own = FontInput::new(bytes.clone()).ok()?;
-                    (Kind::Font(bytes), ContentInput::Font(own))
+                    (Kind::Font(name.clone()), ContentInput::Font(own))
                 } else {
                     let own = DrawingInput::svg(bytes).ok()?;
                     (Kind::Input(name.clone()), ContentInput::Drawing(own))
@@ -260,19 +257,15 @@ impl Lower<'_> {
         Some(kind)
     }
 
-    /// The input behind a font. Two inputs can have the same file, so its place decides
-    fn font_input(&self, node: &Node) -> Option<Key> {
-        let is_own = |own: &Content| matches!(node.kind, Kind::Font(_)) && own.span == node.span;
-        let mut inputs = self.contents.iter();
-        inputs.find_map(|(name, own)| is_own(own).then(|| name.clone()))
-    }
-
     /// Puts a drawing or its measures in the place of the call that makes them
     pub(super) fn drawn_value(&mut self, node: &Value) -> Option<Value> {
         let rows = |bounds: [DrawnBound; 2]| Some((node.arg(0)?.drawn_bounds()?, bounds));
         match node.call() {
             "size_for_capitals" if !node.extra(2) => {
-                let font = self.font_input(node.arg(0)?)?;
+                let Kind::Font(font) = &node.arg(0)?.kind else {
+                    return None;
+                };
+                let font = Reference::new(font);
                 let height = node.arg(1)?.length()?;
                 let height = self.while_in_arms(node.span, height);
                 let rule = DrawnRule::CapitalSize { font, height };
@@ -303,8 +296,7 @@ impl Lower<'_> {
             "raised" | "engraved" | "pierced" => return self.with_named_drawing(node, 1),
             _ => {}
         }
-        let font = node.arg(0).and_then(|own| self.font_input(own));
-        let plan = self.plan_in_arms(node.span, node.drawing_of_call(font)?)?;
+        let plan = self.plan_in_arms(node.span, node.drawing_of_call()?)?;
         let own = Drawing {
             plan,
             name: None,
@@ -335,7 +327,7 @@ impl Lower<'_> {
 
     fn bound_of(&mut self, span: Span, drawing: &Key, bound: DrawnBound) -> Formula {
         let rule = DrawnRule::Bound {
-            drawing: drawing.clone(),
+            drawing: Reference::new(drawing),
             bound,
         };
         Formula::of(&self.drawn_row(span, &bound_name(drawing, bound), rule))
@@ -454,15 +446,18 @@ impl Lower<'_> {
         mut parameters: Parameters,
         rows: Vec<Row>,
     ) -> Result<Parameters, FormulaError> {
-        for (name, _) in &rows {
-            if let Some(Rule::Drawn(rule)) = self.rules.get(name) {
-                for need in rule.needs() {
-                    if let Some(own) = self.contents.get(&need)
-                        && parameters.content(&need).is_none()
-                    {
-                        parameters = parameters.with_content(need, own.input.clone())?;
-                    }
-                }
+        let rules = rows.iter().filter_map(|(name, _)| self.rules.get(name));
+        let mut needed: BTreeSet<Key> = rules
+            .filter_map(|rule| match rule {
+                Rule::Drawn(rule) => Some(rule.needs()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        needed.extend(self.asked_parameters());
+        for name in needed {
+            if let Some(own) = self.contents.get(&name) {
+                parameters = parameters.with_content(name, own.input.clone())?;
             }
         }
         for (name, formula) in rows {
@@ -475,6 +470,16 @@ impl Lower<'_> {
             };
         }
         Ok(parameters)
+    }
+
+    /// What the parts and the checks follow
+    fn asked_parameters(&self) -> BTreeSet<Key> {
+        let parts = self.parts.parts.iter().flat_map(|own| own.all_parameters());
+        let checks = self.parts.requirements.iter();
+        let checks = checks.flat_map(|own| own.check.parameters());
+        let gaps = self.clearances.iter();
+        let gaps = gaps.flat_map(|(_, own)| own.parameters());
+        parts.chain(checks).chain(gaps).collect()
     }
 
     /// The choices that the parts and the rows that wait for a drawing need
@@ -500,18 +505,7 @@ impl Lower<'_> {
                 Some(Rule::Drawn(DrawnRule::Drawing(_) | DrawnRule::Bound { .. }))
             )
         };
-        let mut used: BTreeSet<Key> = self
-            .parts
-            .parts
-            .iter()
-            .flat_map(|own| own.all_parameters())
-            .collect();
-        for own in &self.parts.requirements {
-            used.extend(own.check.parameters());
-        }
-        for (_, own) in &self.clearances {
-            used.extend(own.parameters());
-        }
+        let mut used = self.asked_parameters();
         for (_, name, formula) in self.formulas.iter().rev() {
             if used.contains(name) || !is_optional(self.rules.get(name)) {
                 used.extend(choices::dependencies(&self.rules, name, formula));
@@ -533,32 +527,7 @@ impl Lower<'_> {
         for span in unused {
             self.omitted(Owner::Binding(span), IntentKind::Equations, span);
         }
-        self.report_fixed_fonts(&used);
         captured
-    }
-
-    /// Text that a recipe holds together with its font does not follow an edit of the font
-    fn report_fixed_fonts(&mut self, used: &BTreeSet<Key>) {
-        let mut fixed = Vec::new();
-        for part in &self.parts.parts {
-            for (_, op) in part.recipes().flat_map(|(_, body)| &body.then) {
-                let font = (op.as_raised().map(|own| own.1))
-                    .or_else(|| op.as_engraved().map(|own| own.1))
-                    .or_else(|| op.as_pierced().map(|own| own.1));
-                let held = self.contents.iter().find(|(name, own)| {
-                    used.contains(*name)
-                        && matches!((&own.input, font), (ContentInput::Font(own), Some(font)) if own.bytes() == font)
-                });
-                if let Some((name, _)) = held {
-                    fixed.push((part.name.clone(), name.clone()));
-                }
-            }
-        }
-        fixed.dedup();
-        for (part, font) in fixed {
-            let why = format!("the text on part {part} keeps its font when {font} changes");
-            self.loss_why(Owner::Part(part), IntentKind::Features, why);
-        }
     }
 
     /// One value for the parts of all arms of a `match`
@@ -663,44 +632,4 @@ impl Node {
         let drawing = self.arg(0)?.drawing()?;
         drawing.name.as_ref().filter(|_| self.call() == "bounds")
     }
-
-    /// A part that follows a drawing, in the only vocabulary that keeps it
-    pub(super) fn drawn_part(&self, name: &Key) -> Option<PlannedPart> {
-        self.surface_part(name.clone()).filter(has_drawing)
-    }
-
-    /// The body of one arm in the first vocabulary that can say it
-    pub(super) fn part_body(&self, name: &Key) -> Option<PlannedPart> {
-        self.body(name.clone())
-            .map(|body| PlannedPart::from_body(name.clone(), body))
-            .or_else(|| self.wave_part(name.clone()))
-            .or_else(|| self.surface_part(name.clone()))
-    }
-}
-
-/// Whether a part follows a drawing. A recipe with its own copy of a font would not
-fn has_drawing(part: &PlannedPart) -> bool {
-    fn has(solid: &SurfaceSolid) -> bool {
-        match solid {
-            SurfaceSolid::Drawn(own) => match own.as_ref() {
-                DrawnSolid::Extrude { .. } | DrawnSolid::OnFace { .. } => true,
-                DrawnSolid::Punch { base, .. } | DrawnSolid::Drill { base, .. } => has(base),
-            },
-            SurfaceSolid::Boolean { base, tool, .. } | SurfaceSolid::Blend { base, tool, .. } => {
-                has(base) || has(tool)
-            }
-            SurfaceSolid::Pattern { base, seed, .. } => has(base) || has(seed),
-            SurfaceSolid::ExtrudeTo { target: base, .. }
-            | SurfaceSolid::Split { base, .. }
-            | SurfaceSolid::OpenShell { base, .. }
-            | SurfaceSolid::Moved { base, .. }
-            | SurfaceSolid::Finish { base, .. }
-            | SurfaceSolid::Drill { base, .. } => has(base),
-            _ => false,
-        }
-    }
-    let mut solids = part
-        .recipes()
-        .filter_map(|(_, own)| own.first.as_surface_solid());
-    solids.any(|(own,)| has(own))
 }

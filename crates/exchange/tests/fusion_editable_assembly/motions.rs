@@ -1,6 +1,6 @@
 //! Parts that end with motions, sizes that share a name, and what a whole model loses
 
-use feruscad_files::parametric::{Operand, PlannedPrintSettings, PlannedProfile2d, SurfaceSolid};
+use feruscad_files::parametric::{Operand, PlannedPrintSettings, PlannedProfile2d, PlannedSolid};
 
 use super::*;
 use feruscad_exchange::{
@@ -348,17 +348,11 @@ fn a_socket_screw_turns_with_its_named_angle() {
 #[test]
 fn a_motion_around_a_kernel_recipe_is_its_place() {
     let peg = peg("peg", None).single_body().unwrap().clone();
-    let stock = SurfaceSolid::Stock(Box::new(Operand::Construction(Box::new(peg))));
-    let lean = SurfaceSolid::Moved {
-        base: Box::new(stock),
-        by: turn(CardinalAxis::PosX, of("tilt")),
-    };
-    let out = SurfaceSolid::Moved {
-        base: Box::new(lean),
-        by: shift(mm(0.), of("far"), mm(0.)),
-    };
-    let first = PlannedPart::surface_solid(Box::new(out));
-    let own = PlannedPart::wave2e(key("peg"), key("shape"), first, vec![]);
+    let stock = PlannedSolid::stock(Operand::Construction(Box::new(peg)));
+    let out = stock
+        .moved(turn(CardinalAxis::PosX, of("tilt")))
+        .moved(shift(mm(0.), of("far"), mm(0.)));
+    let own = PlannedPart::from_steps(key("peg"), key("shape"), out, vec![]);
     let sizes = [("tilt", degrees(25.)), ("far", mm(12.))];
     let model = model("kernel", &sizes, vec![own]);
     let now = model.rebuild().unwrap();

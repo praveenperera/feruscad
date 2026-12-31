@@ -8,7 +8,6 @@ mod slides;
 mod snaps;
 
 use feruscad_files::parametric::joinery::{Output, Spec};
-use std::sync::Arc;
 
 use feruscad_kernel::{self as kernel, JointHalf, PartMove};
 use feruscad_units::{Angle, Length};
@@ -18,7 +17,7 @@ use crate::fault::{Fault, Result};
 use crate::gears::in_place;
 use crate::motion::{Drive, Motion};
 use crate::operation::{Source, Transform};
-use crate::parametric::{JoineryRecipe, JointAction};
+use crate::parametric::{JointAction, JointSizes};
 use crate::place::{Direction, Move};
 use crate::solid::Solid;
 
@@ -49,7 +48,7 @@ pub struct JointPair {
     /// What the faults call it
     kind: &'static str,
     made: kernel::Joint,
-    spec: Arc<Spec<f64>>,
+    spec: JointSizes,
     first: Solid,
     second: Solid,
 }
@@ -214,19 +213,19 @@ impl JointPair {
         made: std::result::Result<kernel::Joint, kernel::JointError>,
         spec: Spec<f64>,
     ) -> Result<Self> {
-        made.map(|made| Self::from_joint(kind, made, Arc::new(spec)))
+        made.map(|made| Self::from_joint(kind, made, JointSizes::new(&spec)))
             .map_err(|e| Fault::of_joint(kind, e))
     }
 
-    fn from_joint(kind: &'static str, made: kernel::Joint, spec: Arc<Spec<f64>>) -> Self {
+    fn from_joint(kind: &'static str, made: kernel::Joint, spec: JointSizes) -> Self {
         Self {
             kind,
             first: Source::Joint
                 .named(made.first().clone(), kind)
-                .joint_output(&spec, Output::First),
+                .of_op(spec.solid(Output::First), &[]),
             second: Source::Joint
                 .named(made.second().clone(), kind)
-                .joint_output(&spec, Output::Second),
+                .of_op(spec.solid(Output::Second), &[]),
             spec,
             made,
         }
@@ -257,7 +256,7 @@ impl JointPair {
         self.made.extra().map(|e| JointExtra {
             solid: Source::Joint
                 .named(e.solid.clone(), self.kind)
-                .joint_output(&self.spec, Output::Extra),
+                .of_op(self.spec.solid(Output::Extra), &[]),
             place: Move(e.place.map()),
             way_in: e.way_in.as_ref().map(JointTravel::of),
         })
@@ -309,10 +308,10 @@ impl JointPair {
         Some([
             Transform::BentJoint
                 .apply(&self.first, forced.first.clone())
-                .joinery(JoineryRecipe::Bend, &[&self.first]),
+                .of_bent_half(&self.first),
             Transform::BentJoint
                 .apply(&self.second, forced.second.clone())
-                .joinery(JoineryRecipe::Bend, &[&self.second]),
+                .of_bent_half(&self.second),
         ])
     }
 
@@ -353,7 +352,7 @@ impl JointPair {
         *owner = operation
             .on(owner, [part])
             .named(pair.made.half(half).clone(), self.kind)
-            .joinery(JoineryRecipe::Change(action), &[owner, part]);
+            .of_changed_half(owner, action, part);
         Ok(pair)
     }
 
@@ -374,10 +373,7 @@ impl JointPair {
             .on(&self.first, [&latch.arm])
             .with(&place.map())
             .named(made.first().clone(), self.kind)
-            .joinery(
-                JoineryRecipe::Latch(place, latch.spec.clone()),
-                &[&self.first, &latch.arm],
-            );
+            .of_latched_half(&self.first, &latch.spec, place.map());
         Ok(Self {
             made,
             first,

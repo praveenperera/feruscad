@@ -13,7 +13,7 @@ use feruscad_units::{Angle, Length, Quantity};
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::Source;
-use crate::parametric::{Dim, Wave};
+use crate::parametric::{Dim, RecordedOp, Recording, solid_recipe};
 use crate::pattern::checked_count;
 use crate::place::Move;
 use crate::solid::Solid;
@@ -451,7 +451,7 @@ fn drive_error(e: impl std::fmt::Display) -> Fault {
 // The shared model represents the complete drive in its assembly pose.
 fn grouped(
     source: Source,
-    recipe: Wave,
+    recipe: Recording<RecordedOp>,
     assembly: std::result::Result<kernel::Assembly, kernel::AssemblyError>,
 ) -> Result<Solid> {
     recipe.tag().unmixed().step("drive")?;
@@ -461,7 +461,7 @@ fn grouped(
         .step("drive")?;
     let solids = placed.into_iter().map(|p| p.solid).collect::<Vec<_>>();
     let made = kernel::Solid::grouped(&solids).step("drive")?;
-    Ok(source.make(made).wave(recipe, &[]))
+    Ok(source.make(made).of_op(recipe, &[]))
 }
 
 impl Solid {
@@ -508,7 +508,7 @@ impl Solid {
         let drive = kernel::mesh_rack(&gear, &bar).map_err(drive_error)?;
         grouped(
             Source::GearDrive,
-            Wave::GearDrive(teeth, rack, m, t, b),
+            solid_recipe::rack_drive([&teeth, &rack], [&m, &t, &b]),
             drive.assembly("drive"),
         )
     }
@@ -538,7 +538,7 @@ impl Solid {
         .map_err(drive_error)?;
         grouped(
             Source::StepDrive,
-            Wave::StepDrive(steps, d, p),
+            solid_recipe::step_drive(&steps, &d, &p),
             drive.assembly("drive"),
         )
     }
@@ -588,7 +588,7 @@ impl Solid {
         .map_err(drive_error)?;
         grouped(
             Source::PlanetaryGears,
-            Wave::Planetary(sun, planet, planets, m, t, b),
+            solid_recipe::planetary_drive([&sun, &planet, &planets], [&m, &t, &b]),
             drive.assembly("drive"),
         )
     }

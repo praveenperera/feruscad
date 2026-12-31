@@ -136,6 +136,17 @@ impl Translation<'_> {
             let radius = self.generated(own, &format!("{name}_{part}"))?;
             self.ringed(&mut blank, hub, radius, Sketch::curve)?;
         }
+        if let PlannedGearKind::Planetary {
+            member:
+                PlannedTrainMember::Sun { bore: Some(bore) }
+                | PlannedTrainMember::Planet { bore: Some(bore) },
+            ..
+        } = &gear.kind
+        {
+            let radius = self.expr(bore)? / number(2.)?;
+            let size = self.generated(radius, &format!("{name}_bore_radius"))?;
+            self.ringed(&mut blank, hub, size, Sketch::curve)?;
+        }
         let drawn = self.recipe.sketch(blank)?;
         let body = self.recipe.extrude(drawn, start.clone(), tall)?;
 
@@ -282,7 +293,7 @@ impl Translation<'_> {
         let made = self.train(gear, train)?;
         let external = GearKind::External;
         let rim = match member {
-            PlannedTrainMember::Sun => {
+            PlannedTrainMember::Sun { .. } => {
                 let own = (
                     external,
                     self.expr(&train.sun_teeth)?,
@@ -295,7 +306,7 @@ impl Translation<'_> {
                     now: made.sun.geometry,
                 });
             }
-            PlannedTrainMember::Planet => {
+            PlannedTrainMember::Planet { .. } => {
                 let relief = made.planet.geometry.spec().foot_relief;
                 ensure!(
                     relief == 0.0,

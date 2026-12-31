@@ -10,7 +10,7 @@ use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::field::InGridStep;
 use crate::operation::{Dependencies, Transform};
-use crate::parametric::{AdvancedOp, Dim, Edit, FaceOrigin, ShapeOpRecipe};
+use crate::parametric::{AdvancedOp, Dim, FaceOrigin, RecordedEdit, ShapeOpRecipe, solid_recipe};
 use crate::place::Plane;
 use crate::solid::Solid;
 
@@ -303,7 +303,7 @@ impl Solid {
             Transform::AnyShell,
             Some(&open),
             (thickness, cell),
-            Edit::AnyShell(open.1.clone(), thickness, cell),
+            solid_recipe::any_shell(&open.1, thickness, cell),
         )
     }
 
@@ -316,7 +316,7 @@ impl Solid {
             Transform::AnyHollow,
             None,
             (thickness, cell),
-            Edit::AnyHollow(thickness, cell),
+            solid_recipe::any_hollow(thickness, cell),
         )
     }
 
@@ -339,7 +339,7 @@ impl Solid {
             Transform::AnyShellAround,
             Some(&open),
             (thickness, cell),
-            Edit::AnyShellAround(open.1.clone(), thickness, cell),
+            solid_recipe::any_shell_around(&open.1, thickness, cell),
         )
     }
 
@@ -354,7 +354,7 @@ impl Solid {
             Transform::AnyOffset,
             None,
             (distance, cell),
-            Edit::AnyOffset(distance, cell),
+            solid_recipe::any_offset(distance, cell),
         )
     }
 }
@@ -403,7 +403,7 @@ trait OnAnyWay {
         op: Transform,
         selected: Option<&Faces>,
         parameters: impl Digested,
-        edit: Edit,
+        edit: RecordedEdit,
     ) -> Result<Walled>;
 }
 
@@ -414,7 +414,7 @@ impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
         op: Transform,
         selected: Option<&Faces>,
         parameters: impl Digested,
-        edit: Edit,
+        edit: RecordedEdit,
     ) -> Result<Walled> {
         let step = op.kind().name();
         let made = match self {
@@ -434,7 +434,7 @@ impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
             solid: wall_inputs(parent, op, selected)
                 .with(&parameters)
                 .named(made.solid, "shell")
-                .wave_edit(parent, edit),
+                .of_edit(parent, edit),
             way,
         })
     }

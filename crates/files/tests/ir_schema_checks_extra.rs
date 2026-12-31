@@ -297,7 +297,7 @@ fn teeth_are_whole_and_belong_to_single_gears() {
                 planet_shift: Formula::number(0.),
                 gives_way: Default::default(),
             },
-            member: PlannedTrainMember::Sun,
+            member: PlannedTrainMember::Sun { bore: None },
         },
         ..fixture::gear(12.)
     };

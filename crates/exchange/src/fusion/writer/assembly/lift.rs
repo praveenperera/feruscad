@@ -6,7 +6,7 @@
 use eyre::Result;
 use feruscad_files::parametric::{
     FirstFeature, FirstWork, Key, ModelParts, Operand, ParametricModel, PlannedBody, PlannedPart,
-    PlannedTransform, Rebuilt, StepOrigin, SurfaceSolid, Work,
+    PlannedTransform, Rebuilt, SolidEdit, SolidOp, StepOrigin, Work,
 };
 
 /// A part of a model without the longest run of motions at its end that `can_place` accepts as its
@@ -58,24 +58,26 @@ fn without_wrapper(part: &PlannedPart) -> Option<(PlannedPart, &PlannedTransform
     if recipes.next().is_some() || !own.then.is_empty() {
         return None;
     }
-    let (solid,) = own.first.as_surface_solid()?;
-    let SurfaceSolid::Moved { base, by } = &**solid else {
+    let SolidOp::Edited { base, edit } = &own.first else {
+        return None;
+    };
+    let SolidEdit::Move { by } = &**edit else {
         return None;
     };
     let name = part.name.clone();
-    let mut core = match &**base {
-        SurfaceSolid::Stock(stock) => PlannedPart::from_body(name, plain(part, &own.name, stock)),
-        _ => {
-            let first = PlannedPart::surface_solid(base.clone());
-            PlannedPart::wave2e(name, own.name.clone(), first, Vec::new())
-        }
+    let mut core = match &*base.0 {
+        SolidOp::Stock { solid } => PlannedPart::from_body(name, plain(part, &own.name, &solid.0)),
+        first => PlannedPart::from_steps(name, own.name.clone(), first.clone(), Vec::new()),
     };
+    if let Some(split) = part.planned_split() {
+        core = core.with_split(split.clone());
+    }
     core.place.clone_from(&part.place);
     core.reference = part.reference;
     core.print.clone_from(&part.print);
     core.print_settings.clone_from(&part.print_settings);
     core.manufacturing.clone_from(&part.manufacturing);
-    Some((core, by))
+    Some((core, &by.0))
 }
 
 /// The body of a part whose kernel recipe has nothing but a plain solid

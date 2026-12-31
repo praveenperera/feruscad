@@ -62,6 +62,8 @@ are reported separately from construction history.
 A circular pad can follow two moving endpoints in a plane of fixed orientation. A full
 revolution about their line keeps the endpoints and radius driven.
 
+On straight planetary gears, a sun or planet bore follows its diameter parameter in the blank sketch.
+
 In Autodesk Fusion 2707.1.38, changing `module` from 2 mm to 2.4 mm moved the worm
 axis by 4 mm. Fusion left the thread section sketch at its original size and position,
 off the new axis. The outer radius reached 14 mm instead of 10.4 mm even though
