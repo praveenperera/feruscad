@@ -691,6 +691,7 @@ The same feature writes F3D parts.
 - Motions at the end of a part (`Work::Move`) stay in its sketches, so most parts of a mechanism stand still as
   occurrences while their sketches move. If a part cannot be written like that, the longest run of these motions that
   one joint can follow becomes the start of its place (`assembly/lift.rs`), and the part is tried again without them.
+  The retry keeps the model's formula requirements so its equations use the same bounds on shared sizes.
   A socket screw that turns around an axis by a named angle needs this, as no sketch of a hexagon can lean with an
   angle. The same goes for `SurfaceSolid::Moved` around a kernel recipe. The body has to be where the model has it
 - `HistoryMode::Strict` refuses parts without editable history, parts without occurrences, and placement formulas

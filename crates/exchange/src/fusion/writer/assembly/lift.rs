@@ -5,8 +5,8 @@
 
 use eyre::Result;
 use feruscad_files::parametric::{
-    FirstFeature, FirstWork, Key, ModelParts, Operand, ParametricModel, PlannedBody, PlannedPart,
-    PlannedTransform, Rebuilt, SolidEdit, SolidOp, StepOrigin, Work,
+    Check, FirstFeature, FirstWork, Key, ModelParts, Operand, ParametricModel, PlannedBody,
+    PlannedPart, PlannedTransform, Rebuilt, SolidEdit, SolidOp, StepOrigin, Work,
 };
 
 /// A part of a model without the longest run of motions at its end that `can_place` accepts as its
@@ -22,6 +22,11 @@ pub(super) fn lifted(
     };
     let own = ModelParts {
         parameters: model.parameters().clone(),
+        requirements: model
+            .requirements()
+            .filter(|(own, _)| matches!(own.check, Check::Formula { .. }))
+            .map(|(own, _)| own.clone())
+            .collect(),
         parts: vec![core],
         ..Default::default()
     };

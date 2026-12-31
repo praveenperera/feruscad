@@ -405,3 +405,35 @@ fn strict_mode_names_every_part_that_it_refuses() {
     assert_eq!(kept.export.editability, CheckedIntermediateSolid);
     assert_eq!(kept.components().count(), 5);
 }
+
+#[test]
+fn a_lifted_component_keeps_its_divisor_limit() {
+    let parts = set_screws().parts().to_vec();
+    let sizes = [
+        ("height", mm(12.)),
+        ("spacing", mm(3.)),
+        ("shank_length", mm(9.) * (mm(3.) / of("spacing"))),
+        ("key_size", mm(2.)),
+        ("screw_angle", degrees(35.)),
+    ];
+    let limit = PlannedRequirement {
+        name: key("minimum"),
+        purpose: Purpose::Functional,
+        reason: "minimum spacing".into(),
+        check: Check::Formula {
+            left: of("spacing"),
+            limit: Limit::GreaterOrEqual,
+            right: mm(2.),
+        },
+    };
+    let free = model("unbounded", &sizes, parts.clone());
+    let losses = refused(&free, HistoryMode::Strict);
+    assert!(losses.iter().any(|(_, reasons)| reasons.iter().any(|loss| {
+        loss.consequence
+            .as_deref()
+            .is_some_and(|s| s.contains("divides by spacing"))
+    })));
+    let bounded = model_with("bounded", &sizes, parts, vec![limit]);
+    let file = written("bounded_fasteners", &bounded.rebuild().unwrap(), 2, 2);
+    assert_bodies_follow("bounded_fasteners", &bounded, &file, ("spacing", 4., mm));
+}
