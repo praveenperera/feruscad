@@ -255,7 +255,7 @@ Inputs (declared sizes with ranges) + Printer
 - Pressed and seated parts share material, which a checker of the files alone cannot tell from a mistake. The check of the fits hands on which
   pairs may overlap and how deep, and `parts.json` has them as `overlaps`. The checker measures the depth on its own and only takes the limit
 - An `Input` keeps its kind and its unit (whole counts as exact JSON integers), and a file puts its path in `value` and its SHA-256
-  and byte size under `file` in `report.json` (version 2). File comparison also reads version 1. The digest still covers `"path sha256:..."` for files and ignores `is_default`
+  and byte size under `file` in `report.json` (version 2). The digest still covers `"path sha256:..."` for files and ignores `is_default`
 - `part-order.json` is new before any 3MF file is, and goes back after all of them, so it knows every part of a project on disk
   also when the program is killed. It may then know a part that no project has. A fresh export that is cut off is followed
   only by another one
@@ -807,7 +807,7 @@ mesh provenance or manufacturing tolerances. See [motion certificates](docs/moti
 
 ## The language
 
-Files end in `.fcad` (existing `.bcad` files remain supported). A model declares inputs with ranges and rules between them, builds with functions, and returns a `Design`.
+Files end in `.fcad`. A model declares inputs with ranges and rules between them, builds with functions, and returns a `Design`.
 
 - **Language design principle:** prefer syntax and behavior that agents already know from mainstream languages. Every
   departure from familiar syntax should eliminate a class of errors, improve verification, or make CAD operations

@@ -53,13 +53,11 @@ What it cannot see:
 
 ## The kept results of the reference
 
-New sets use `feruscad-reference` version 1. The reader accepts the previous format name.
-The comparison treats both application names as FerusCAD in 3MF metadata. It preserves the
-original file checksums, so a byte comparison still detects a change to the application name.
+Sets use `feruscad-reference` version 1. The comparison checks 3MF application names exactly when `--settings same` is selected.
 
 `reference` has five sets, each with the commit of the reference, the compiler, and for every case what made it, its
-measures or why it is refused, and the checksum of every file. `verify/cases` and `docs/ladder.md` are in the code of the reference,
-on the branch `legacy-blood`:
+measures or why it is refused, and the checksum of every file. `verify/cases` and `docs/ladder.md` are in the reference source
+at the recorded commit.
 
 | Set | Cases |
 | --- | --- |

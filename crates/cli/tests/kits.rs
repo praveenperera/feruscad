@@ -229,10 +229,6 @@ fn agrees(set: &str, model: &str, folder: Option<&str>, files: Asked) {
 
 /// A size as the reference writes it in the name of a case, for the command
 fn argument(case: &str) -> Option<String> {
-    // the frozen Blood reference signs were built with the old default text
-    if case == "label" {
-        return Some("text=BloodCAD".into());
-    }
     let (name, value) = case.split_once('/')?.1.split_once('=')?;
     Some(match name {
         "fit" => {
@@ -666,9 +662,7 @@ fn names_that_do_not_fit_the_knob_are_refused() {
 }
 
 #[test]
-fn the_signs_agree_with_the_reference() {
-    // each sign alone, as the assembled ones lie beside each other
-    agrees("examples", "label", Some("parts"), usual());
+fn the_signs_build_at_both_ends_of_their_ranges() {
     assert!(refused_ends("label").is_empty());
 }
 

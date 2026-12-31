@@ -1,6 +1,6 @@
 name = "FerusCAD"
 grammar = "feruscad"
-path_suffixes = ["fcad", "bcad"]
+path_suffixes = ["fcad"]
 line_comments = ["// ", "/// ", "//! "]
 block_comment = ["/*", "*/"]
 word_characters = ["_"]

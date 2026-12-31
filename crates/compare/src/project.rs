@@ -15,8 +15,7 @@ use crate::shape::{self, Measured};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Told {
-    /// Document metadata with the current application name
-    #[serde(deserialize_with = "read_metadata")]
+    /// Document metadata as stored in the file
     pub metadata: Settings,
     /// Its plates
     pub plates: Vec<ToldPlate>,
@@ -90,7 +89,7 @@ impl Told {
             bodies: i.bodies.par_iter().map(ToldBody::of).collect(),
         };
         Self {
-            metadata: canonical_metadata(project.metadata.clone()),
+            metadata: project.metadata.clone(),
             plates: project.plates.iter().map(plate).collect(),
             items: project.items.iter().map(item).collect(),
         }
@@ -286,17 +285,4 @@ fn around(item: &Item) -> Bounds {
 
 fn middle(b: Bounds) -> Point {
     (b.low + b.high) * 0.5
-}
-
-fn read_metadata<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Settings, D::Error> {
-    Settings::deserialize(reader).map(canonical_metadata)
-}
-
-fn canonical_metadata(mut metadata: Settings) -> Settings {
-    if let Some(app) = metadata.get_mut("Application")
-        && app == "BloodCAD"
-    {
-        "FerusCAD".clone_into(app);
-    }
-    metadata
 }

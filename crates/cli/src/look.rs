@@ -86,7 +86,7 @@ fn worse(a: End, b: End) -> End {
 }
 
 fn format_file(path: &Path, name: &str, only_check: bool) -> Formatted {
-    let text = match read(path).map(String::from_utf8) {
+    let text = match crate::file::read_model_bytes(path).map(String::from_utf8) {
         Ok(Ok(text)) => text,
         Ok(Err(_)) => return Formatted::Failed(Code::MissingFile, "it is no text in UTF-8".into()),
         Err(error) => return Formatted::Failed(Code::MissingFile, error.to_string()),

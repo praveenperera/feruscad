@@ -1832,108 +1832,18 @@ fn one_text_gives_the_same_errors_in_every_process() {
 }
 
 #[test]
-fn existing_bcad_models_check_export_and_format_identically_to_fcad() {
+fn model_commands_require_the_fcad_extension() {
     let model = BLOCK.replace("300mm", "200mm");
-    let ugly = model.replace("(width, depth: 5mm", "( width,depth:5mm");
-    let folder = Folder::new(
-        "bcad-compat",
-        &[
-            ("widget.fcad", &model),
-            ("widget.bcad", &model),
-            ("ugly.fcad", &ugly),
-            ("ugly.bcad", &ugly),
-        ],
-    );
-
-    // check and check --ends succeed without warnings and yield the same digest and geometry
-    let (exit_fcad, text_fcad) = folder.told(&["check", "widget.fcad"]);
-    let (exit_bcad, text_bcad) = folder.told(&["check", "widget.bcad"]);
-    assert_eq!((exit_fcad, exit_bcad), (0, 0), "{text_fcad}\n{text_bcad}");
-    assert!(!text_fcad.contains("warning"), "{text_fcad}");
-    assert!(!text_bcad.contains("warning"), "{text_bcad}");
-    assert_eq!(folder.told(&["check", "widget.bcad", "--ends"]).0, 0);
-
-    let (exit_j_fcad, json_fcad) = folder.told(&["check", "widget.fcad", "--json"]);
-    let (exit_j_bcad, json_bcad) = folder.told(&["check", "widget.bcad", "--json"]);
-    assert_eq!((exit_j_fcad, exit_j_bcad), (0, 0));
-    assert_eq!(field(&json_fcad, "ok"), "true");
-    assert_eq!(field(&json_bcad, "ok"), "true");
-    assert_eq!(field(&json_fcad, "digest"), field(&json_bcad, "digest"));
-    assert_eq!(
-        field(&json_fcad, "volume_mm3"),
-        field(&json_bcad, "volume_mm3")
-    );
-    assert_eq!(field(&json_bcad, "file"), "\"widget.bcad\"");
-
-    // export writes identical slicer files, STLs, metadata, and report
-    let (exit_e_fcad, text_e_fcad) = folder.told(&["export", "widget.fcad", "--out", "out-fcad"]);
-    let (exit_e_bcad, text_e_bcad) = folder.told(&["export", "widget.bcad", "--out", "out-bcad"]);
-    assert_eq!(exit_e_fcad, 0, "{text_e_fcad}");
-    assert_eq!(exit_e_bcad, 0, "{text_e_bcad}");
-    for rel in [
-        "widget.3mf",
-        "plate-1.3mf",
-        "assembly.3mf",
-        "parts/block.stl",
-        "assembled/block.stl",
-        "parts.json",
-        "part-order.json",
-        "report.json",
-    ] {
-        let from_fcad = fs::read(folder.0.join("out-fcad").join(rel)).expect(rel);
-        let from_bcad = fs::read(folder.0.join("out-bcad").join(rel)).expect(rel);
-        assert_eq!(from_bcad, from_fcad, "exported {rel} differs for .bcad");
+    let folder = Folder::new("extension", &[("widget.txt", &model)]);
+    for command in ["check", "export", "fmt"] {
+        let (exit, text) = folder.told(&[command, "widget.txt"]);
+        assert_eq!(exit, 2, "{text}");
+        assert!(text.contains("model files must end in .fcad"), "{text}");
     }
-
-    // fmt --check and fmt behave identically on .bcad and .fcad
     assert_eq!(
-        folder.told(&["fmt", "--check", "ugly.bcad"]),
-        (1, "would change: ugly.bcad\n".into())
+        fs::read_to_string(folder.0.join("widget.txt")).unwrap(),
+        model
     );
-    assert_eq!(
-        folder.told(&["fmt", "ugly.fcad", "ugly.bcad"]),
-        (0, "formatted: ugly.fcad\nformatted: ugly.bcad\n".into())
-    );
-    let formatted_fcad = fs::read_to_string(folder.0.join("ugly.fcad")).expect("fcad");
-    let formatted_bcad = fs::read_to_string(folder.0.join("ugly.bcad")).expect("bcad");
-    assert_eq!(formatted_bcad, model);
-    assert_eq!(formatted_bcad, formatted_fcad);
-    assert_eq!(
-        folder.told(&["fmt", "--check", "ugly.bcad"]),
-        (0, String::new())
-    );
-}
-
-#[test]
-fn pre_rename_bloodcad_export_folder_is_recognized_as_current() {
-    let model = BLOCK.replace("300mm", "200mm");
-    let folder = Folder::new("legacy-out", &[("widget.bcad", &model)]);
-    let (exit, text) = folder.told(&["export", "widget.bcad", "--out", "out-legacy"]);
-    assert_eq!(exit, 0, "{text}");
-
-    let report_path = folder.0.join("out-legacy/report.json");
-    let report = fs::read_to_string(&report_path).expect("report");
-    assert!(report.contains("\"format\": \"feruscad-report\""));
-    let legacy = report
-        .replacen(
-            "\"format\": \"feruscad-report\"",
-            "\"format\": \"bloodcad-report\"",
-            1,
-        )
-        .replacen("\"version\": 2", "\"version\": 1", 1);
-    fs::write(&report_path, &legacy).expect("legacy report");
-    // simulate an archive copied without .print-files.json so the report format and digest govern
-    fs::remove_file(folder.0.join("out-legacy/.print-files.json")).expect("list");
-
-    let (exit, text) = folder.told(&["check", "widget.bcad", "--out", "out-legacy"]);
-    assert_eq!(exit, 0, "{text}");
-    assert!(!text.contains("stale"), "{text}");
-    assert!(!text.contains("changed"), "{text}");
-    assert!(!text.contains("Nobody can tell"), "{text}");
-
-    let (exit_json, json) = folder.told(&["check", "widget.bcad", "--out", "out-legacy", "--json"]);
-    assert_eq!(exit_json, 0, "{json}");
-    assert_eq!(field(&json, "state"), "\"of_this_design\"", "{json}");
 }
 
 /// A plate with a counterbored hole through it, a blind one, two pockets, a round boss and two posts

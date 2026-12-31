@@ -465,26 +465,13 @@ fn a_set_that_leads_outside_or_is_no_set_is_refused() {
 }
 
 #[test]
-fn old_reference_files_round_trip_to_the_current_format() {
+fn reference_sets_round_trip_without_changes() {
     let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference");
-    let folder = tempfile::tempdir().unwrap();
     for set in ["cases", "everyday", "examples", "kits", "ladder"] {
-        let name = format!("{set}.json");
-        let current = std::fs::read_to_string(reference.join(&name)).unwrap();
-        let old = current
-            .replacen("feruscad-reference", "bloodcad-reference", 1)
-            .replace(
-                "\"Application\":\"FerusCAD\"",
-                "\"Application\":\"BloodCAD\"",
-            );
-        assert!(old.contains("bloodcad-reference"));
-        if matches!(set, "cases" | "kits") {
-            assert!(old.contains("\"Application\":\"BloodCAD\""));
-        }
-        let path = folder.path().join(name);
-        write(&path, old).unwrap();
-        let migrated = Frozen::read(&path).unwrap().text().unwrap();
-        assert!(migrated == current, "{set} changed during migration");
+        let path = reference.join(format!("{set}.json"));
+        let current = std::fs::read_to_string(&path).unwrap();
+        let written = Frozen::read(&path).unwrap().text().unwrap();
+        assert!(written == current, "{set} changed on write");
     }
 }
 

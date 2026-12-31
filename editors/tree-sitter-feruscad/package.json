@@ -26,8 +26,7 @@
     {
       "scope": "source.feruscad",
       "file-types": [
-        "fcad",
-        "bcad"
+        "fcad"
       ],
       "highlights": [
         "queries/highlights.scm"

@@ -1,7 +1,4 @@
-//! The same project as one that the Blood program writes, entry by entry
-//!
-//! The solids are ones that both kernels make bit for bit the same. The hashes are those of the
-//! files that `print` of BloodCAD in Blood saved for them
+//! Checks the contents of every exported file against fixed hashes.
 
 use feruscad_kernel::{Affine, RoundOptions, cylinder};
 use feruscad_units::Length;
@@ -30,7 +27,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "compare.3mf",
         "3D/3dmodel.model",
-        "67637969712ae02bd09b671498f0a2ae2da290a92e7969cc2f7427ac3c6243e2",
+        "3593b5160cec173c7ef6b7ca15f07c2cb8309a6b880533bf659dfcced69eb30a",
     ),
     (
         "compare.3mf",
@@ -50,7 +47,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "plate-1.3mf",
         "3D/3dmodel.model",
-        "0ab278cd8abe69d30e547050b7ceb304cfbc09586ee6e0d9fb0e4cee9d1804b2",
+        "75ef8f80ea2f8cea38419b4ac9882c1b991148792a9fcbd41282c2cc89def870",
     ),
     (
         "plate-1.3mf",
@@ -70,7 +67,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "plate-2.3mf",
         "3D/3dmodel.model",
-        "bcdf31603832c71f4f8884afdf4602e18d3b52d99570d00ea257a5694051911f",
+        "21f5927307f72eef778572583dd59d9c8e79ce4b285489c223ef5d746d0e8671",
     ),
     (
         "plate-2.3mf",
@@ -90,7 +87,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "plate-3.3mf",
         "3D/3dmodel.model",
-        "39365eb6819f1165c49c5d42d3da111da5df79bc0eae864a02aac1d135d243df",
+        "6d8d480841e8b9e11d5f4a4ec75de708a31307bc3cfafc35c6da22dda43d1690",
     ),
     (
         "plate-3.3mf",
@@ -110,7 +107,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "assembly.3mf",
         "3D/3dmodel.model",
-        "5ed2d8ca7c8e107f7090213f2dad0431a4e060f6a91719deb5dae9ff751b24fe",
+        "8f8c25ed8d849a26a73db63aca09e1b8b83a47b911b0964d3ee994aaf5d04171",
     ),
     (
         "assembly.3mf",
@@ -298,19 +295,6 @@ fn every_file_is_the_one_of_the_reference() {
     let mut found: Vec<(String, String, String)> = Vec::new();
     for file in project.threemf_files().unwrap() {
         for (name, bytes) in entries(&file) {
-            let bytes = if name == "3D/3dmodel.model" {
-                let text = String::from_utf8(bytes).unwrap();
-                let tag = "<metadata name=\"Application\">FerusCAD</metadata>";
-                assert!(
-                    text.contains(tag),
-                    "{}: missing FerusCAD metadata",
-                    file.path()
-                );
-                text.replacen(tag, "<metadata name=\"Application\">BloodCAD</metadata>", 1)
-                    .into_bytes()
-            } else {
-                bytes
-            };
             found.push((file.path().into(), name, hash(&bytes)));
         }
     }

@@ -7,11 +7,10 @@
       "title": "FerusCAD",
       "scope": "source.feruscad",
       "file-types": [
-        "fcad",
-        "bcad"
+        "fcad"
       ],
       "highlights": "queries/highlights.scm",
-      "injection-regex": "^(feruscad|fcad|bcad)$",
+      "injection-regex": "^(feruscad|fcad)$",
       "class-name": "TreeSitterFeruscad"
     }
   ],

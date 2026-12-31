@@ -12,8 +12,8 @@ const SHOP: &str = r#"{"format": "kit-printer", "version": 1, "name": "shop, PLA
     "hole_allowance_mm": 0.3, "first_layer": {"relief_mm": 0.25, "height_mm": 0.3}}"#;
 
 /// The digests of a cube of 10 mm, for a printer without a profile and for this one
-const UNMEASURED: &str = "3458a33fefcb7ddd96a556d1f24185edb6b3aa483691d76503840aaac9369898";
-const OF_SHOP: &str = "ad5ddb2ff1a4fbf8960aa247cf1acdd6190c5c12b37966633806ce0301f2b955";
+const UNMEASURED: &str = "a01df381d7386f2b94cf062d4330f328ad5061aa09b84f06823d58f6b94fef06";
+const OF_SHOP: &str = "461264f9b48ab6e3fda3c3e34559a0111d7fc0a6afbb004f70bc79386d16ee47";
 
 /// A profile with the fields that every one has, and more behind them
 fn with(more: &str) -> Result<Printer, Fault> {
@@ -744,22 +744,21 @@ fn sources_follow_optional_settings_and_change_the_digest() {
     }
 }
 
-/// The digest of the cube in v0.1.0 for a printer with 5 mm along the left edge
-const PLAIN_LEFT: &str = "ba91c2f82e60fd6147ad5817f59e19395be6e3eadf6e9b444025489e6fa2d74d";
+/// The digest of the cube for a printer with 5 mm along the left edge
+const PLAIN_LEFT: &str = "4c9b69d8d8a2735658dcf6c5c40d6b4fcc6d78b7ea59d25a1a3eb84492bd6384";
 
 #[test]
 fn plain_margins_of_some_edges_keep_their_digest() {
-    // made by v0.1.0, which had no sources
     for (margin, wanted) in [
         (
             "{}",
-            "c2a95cd4e4a3c7551cd7112e0610b26da5db684ff89677d6d67220f34d10db4c",
+            "8e86138b0bfdba473f3ec4f888ab86cbab0dc5bdb9af19b0504effd9081e5389",
         ),
         (r#"{"left":5}"#, PLAIN_LEFT),
         (r#"{"left":5,"right":0,"front":0,"back":0}"#, PLAIN_LEFT),
         (
             "5",
-            "e0798d72f5ca33bcb691603cd5ed008a889b40f8a247cfce1f21f8c60d2f72c5",
+            "ca37e2cdfe9add72d4251edc0f782b5161aa9972bfe94effa1b7762612fc228d",
         ),
     ] {
         let found = digest(&with(&format!(r#""bed_margin_mm":{margin}"#)).unwrap());

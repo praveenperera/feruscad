@@ -79,8 +79,7 @@ pub(crate) trait Digested {
 }
 
 /// Comes first in every digest, with the number of the way that values are written into it
-// kept from BloodCAD so pre-rename export folders stay current
-pub(crate) const MARK: &str = "bloodcad design 2";
+pub(crate) const MARK: &str = "feruscad design 3";
 
 impl Digested for Digest {
     fn digest_into(&self, d: &mut Digester) {

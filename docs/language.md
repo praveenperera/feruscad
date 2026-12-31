@@ -1,6 +1,6 @@
 # The FerusCAD language
 
-A part is one text file that ends in `.fcad` (existing `.bcad` files continue to work the same way). It declares its inputs, builds solids with functions, and returns a `Design`.
+A part is one text file that ends in `.fcad`. It declares its inputs, builds solids with functions, and returns a `Design`.
 Everything is checked before anything runs, and there is no separate compile step.
 
 ```sh

@@ -22,7 +22,7 @@ use crate::step::StepModel;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum ReferenceFormat {
-    #[serde(rename = "feruscad-reference", alias = "bloodcad-reference")]
+    #[serde(rename = "feruscad-reference")]
     FerusCad,
 }
 

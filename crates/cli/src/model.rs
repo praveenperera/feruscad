@@ -734,7 +734,8 @@ pub fn read_model(path: &Path, json: bool) -> Result<Source, Answer> {
         let hint = "name a model that ends in .fcad";
         failure(Code::MissingFile, &message, hint, json)
     };
-    let bytes = read(path).map_err(|error| refuse(format!("{name} cannot be read: {error}")))?;
+    let bytes = crate::file::read_model_bytes(path)
+        .map_err(|error| refuse(format!("{name} cannot be read: {error}")))?;
     let text =
         String::from_utf8(bytes).map_err(|_| refuse(format!("{name} is no text in UTF-8")))?;
     Ok(Source::new(name, text))

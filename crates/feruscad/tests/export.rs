@@ -1193,6 +1193,7 @@ fn a_folder_that_nobody_can_judge_is_refused_with_a_hint() {
     let text = fs::read_to_string(&report).unwrap();
     let changed = [
         ("\"parts/one.stl\"", "\"../one.stl\""),
+        ("\"version\": 2", "\"version\": 1"),
         ("\"version\": 2", "\"version\": 3"),
         ("feruscad-report", "another-report"),
         ("{", ""),
@@ -1202,13 +1203,6 @@ fn a_folder_that_nobody_can_judge_is_refused_with_a_hint() {
         fs::write(&report, text.replacen(from, to, 1)).unwrap();
         assert_eq!(refused("move the report away"), FaultCode::BadFile, "{to}");
     }
-    // Old export folders can still be compared.
-    fs::write(
-        &report,
-        text.replacen("\"version\": 2", "\"version\": 1", 1),
-    )
-    .unwrap();
-    assert!(ten.files_in(out).is_ok());
     fs::write(&report, &text).unwrap();
     let list = out.join(".print-files.json");
     let listed = fs::read(&list).unwrap();
@@ -1355,43 +1349,6 @@ fn a_triangle_that_rounding_takes_away_is_missing_in_every_file() {
     assert_eq!(points.len(), 8);
     let triangles = triangles.iter().map(|t| t.map(|p| points[p - 1]));
     assert_eq!(by_bits(triangles.collect()), exported);
-}
-
-#[test]
-fn a_pre_rename_bloodcad_export_folder_is_recognized_as_current() {
-    use sha2::{Digest as _, Sha256};
-
-    let (out, ten, files) = cube_in_a_folder();
-    let out = out.path();
-    let report = out.join("report.json");
-    let current = fs::read_to_string(&report).unwrap();
-    assert!(current.contains("\"format\": \"feruscad-report\""));
-    let legacy = current
-        .replacen(
-            "\"format\": \"feruscad-report\"",
-            "\"format\": \"bloodcad-report\"",
-            1,
-        )
-        .replacen("\"version\": 2", "\"version\": 1", 1);
-    fs::write(&report, &legacy).unwrap();
-
-    // update the hidden export record to match the pre-rename report bytes as BloodCAD wrote them
-    let list_path = out.join(".print-files.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&list_path).unwrap()).unwrap();
-    let hash = format!("{:x}", Sha256::digest(legacy.as_bytes()));
-    let entries = record["files"].as_array_mut().unwrap();
-    let entry = entries
-        .iter_mut()
-        .find(|e| e["path"] == "report.json")
-        .unwrap();
-    entry["sha256"] = serde_json::json!([hash]);
-    fs::write(&list_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
-
-    assert_eq!(ten.files_in(out).unwrap(), FilesIn::OfThis(files.clone()));
-
-    // also recognized when copied without the hidden record
-    fs::remove_file(&list_path).unwrap();
-    assert_eq!(ten.files_in(out).unwrap(), FilesIn::OfThis(files));
 }
 
 #[test]

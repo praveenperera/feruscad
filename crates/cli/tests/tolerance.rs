@@ -246,7 +246,7 @@ fn the_profile_and_stack_report_the_same_source_in_text_json_and_files() {
 fn a_plain_profile_keeps_the_digest_of_a_stack_and_reports_an_estimate() {
     let printer = r#"{"format":"kit-printer","version":1,"first_layer":{"height_mm":0.24}}"#;
     let folder = Folder::new(
-        "stack-legacy",
+        "stack-plain",
         &[("lid.fcad", LID), ("printer.json", printer)],
     );
     let (exit, json) = folder.told(&["check", "lid.fcad", "--json"]);
@@ -254,7 +254,7 @@ fn a_plain_profile_keeps_the_digest_of_a_stack_and_reports_an_estimate() {
     let told: Value = serde_json::from_str(&json).expect("JSON");
     assert_eq!(
         told["report"]["digest"],
-        "adfa1da2adc5124fd4887bb9893c81396cf9b7ddf06fd4c274d94d84b92e8687"
+        "0faeb29f839b03e1ff9fc36c6d70bfad0ed7e4878686d751f7c252310dfda86a"
     );
     let layer = &answer(&json)["tolerance_stack"]["contributors"][0];
     assert_eq!(layer["name"], "tray-layers");

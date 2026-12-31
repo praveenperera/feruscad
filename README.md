@@ -105,7 +105,7 @@ The bed and nozzle dimensions come from the manufacturer. FerusCAD uses defaults
 
 `export` writes 3MF and STL files for a slicer, a JSON report, six-view inspection PNGs (`pictures/overview.png`), and an offline 3D viewer (`viewer.html`, supporting links like `viewer.html#view=front&cut=z:12`). Add `--step` (`--step-schema ap214|ap242`), `--glb`, `--dxf`, `--svg`, or editable CAD outputs (`--fcstd`, `--ipt`, `--sldprt`, `--f3d` with `--cad-part NAME` and `--cad-history strict|allow-fixed`).
 
-Existing `.bcad` models still work alongside `.fcad` models.
+Model files must end in `.fcad`. Export into a new folder to replace older reports. FerusCAD reads `feruscad-report` version 2 and uses a new design digest, so earlier exports need a fresh check.
 
 ## For AI agents
 
@@ -218,10 +218,6 @@ cargo test --workspace
 ```
 
 GitHub runs the same checks in [rust.yml](.github/workflows/rust.yml). To test one crate, use `-p`, as in `cargo test -p feruscad-kernel`. The `stress` crate also judges random parts. Run `cargo run --release -p feruscad-stress -- skins all 1 1000`.
-
-## History
-
-FerusCAD began as a set of packages written in Blood. Those packages are frozen on the [legacy-blood](https://github.com/praveenperera/feruscad/tree/legacy-blood) branch. [reference/](reference/) stores the Blood engine’s results for comparison with the current engine.
 
 ## License
 

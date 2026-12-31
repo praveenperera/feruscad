@@ -1,14 +1,14 @@
 # Editor and syntax highlighting support
 
-This directory contains syntax highlighting definitions for FerusCAD (`.fcad` and backward-compatible `.bcad` files).
+This directory contains syntax highlighting definitions for FerusCAD (`.fcad` files).
 
 ## GitHub
 
-The repository root [`.gitattributes`](../.gitattributes) maps `*.fcad` and `*.bcad` to `linguist-language=Rust` so GitHub highlights FerusCAD files cleanly out of the box.
+The repository root [`.gitattributes`](../.gitattributes) maps `*.fcad` to `linguist-language=Rust` so GitHub highlights FerusCAD files cleanly out of the box.
 
 ## Shiki
 
-[`feruscad.tmLanguage.json`](feruscad.tmLanguage.json) is a Shiki- and TextMate-compatible grammar (`scopeName: "source.feruscad"`, `fileTypes: ["fcad", "bcad"]`).
+[`feruscad.tmLanguage.json`](feruscad.tmLanguage.json) is a Shiki- and TextMate-compatible grammar (`scopeName: "source.feruscad"`, `fileTypes: ["fcad"]`).
 
 Register it with Shiki by passing the parsed JSON as a custom language:
 
@@ -19,7 +19,7 @@ import { createHighlighter } from "shiki";
 const feruscad = JSON.parse(fs.readFileSync("editors/feruscad.tmLanguage.json", "utf8"));
 const highlighter = await createHighlighter({
   themes: ["github-dark"],
-  langs: [{ ...feruscad, name: "feruscad", aliases: ["fcad", "bcad"] }],
+  langs: [{ ...feruscad, name: "feruscad", aliases: ["fcad"] }],
 });
 ```
 
@@ -53,7 +53,7 @@ VS Code uses TextMate grammars directly. To wire [`feruscad.tmLanguage.json`](fe
       {
         "id": "feruscad",
         "aliases": ["FerusCAD"],
-        "extensions": [".fcad", ".bcad"]
+        "extensions": [".fcad"]
       }
     ],
     "grammars": [

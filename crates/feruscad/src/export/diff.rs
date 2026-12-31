@@ -11,7 +11,7 @@ use std::path::Path;
 use feruscad_units::{Area, Length, Mass, Volume};
 use serde::Deserialize;
 
-use super::report::{FORMAT, LEGACY_FORMAT, MOST_BYTES, PATH, VERSION};
+use super::report::{FORMAT, MOST_BYTES, PATH, VERSION};
 use crate::estimate::{SolidEstimate, rough};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::name::Name;
@@ -86,8 +86,7 @@ impl ReportFile {
         let refused = |reason: String| Fault::new(FaultCode::BadFile, PATH, reason);
         let raw: RawReport = serde_json::from_slice(bytes)
             .map_err(|e| refused(format!("it is no report of an export: {e}")))?;
-        let is_known = [FORMAT, LEGACY_FORMAT].contains(&raw.format.as_str());
-        if !is_known || raw.version != VERSION {
+        if raw.format != FORMAT || raw.version != VERSION {
             let reason = "another program or another version of this one wrote it";
             return Err(refused(reason.into()));
         }

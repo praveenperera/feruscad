@@ -393,7 +393,7 @@ fn the_digest_of_a_design_stays_the_same_in_later_versions() {
     let design = design.with_inputs(vec![typed("wide", "160mm")]);
     assert_eq!(
         design.digest().to_string(),
-        "6d519aa800c2aaf14ca041589044263f318a0a8cb1ed63a03d5e51229425fae8"
+        "fc7c6389ca44cb56bf3fbd9012eb3971b787980f7989f644ccf9a70efcd9b8f7"
     );
 }
 
@@ -414,7 +414,6 @@ fn profile(fields: &str) -> Printer {
     .unwrap()
 }
 
-/// Made by v0.1.0, which had no sources and called every number of a profile measured
 #[test]
 fn a_tolerance_from_a_plain_profile_keeps_its_digest() {
     let plain = profile(
@@ -428,52 +427,52 @@ fn a_tolerance_from_a_plain_profile_keeps_its_digest() {
         (
             PrintEffect::Outline,
             &plain,
-            "9bc25875695f76da9a503826e7b4ec31e73a360c33fe9325ec08c5c646f5674e",
+            "73b6d83ed6c1ec2c5292e504eda1c8fa528946c0e35bfe39b3b1fbc9ea228d37",
         ),
         (
             PrintEffect::Layers,
             &plain,
-            "57ca61c903a42d70467247b1c212b2ff294e6b7670f578d609409d7ae01bc3be",
+            "c9e725becf552ddb2417170c4a8b03dc44c6dcb05be456f3e47afb9a8a4d33dd",
         ),
         (
             PrintEffect::Hole,
             &plain,
-            "16e1cdfee5b783f269cf92764e91a2631c8919c21fbb637492e78c4445e91dc9",
+            "a53fb20377249871da80bef2f3f6aec6d4adcc8843f007dcea3846dabdd8f21d",
         ),
         (
             PrintEffect::Hole,
             &set,
-            "16e1cdfee5b783f269cf92764e91a2631c8919c21fbb637492e78c4445e91dc9",
+            "a53fb20377249871da80bef2f3f6aec6d4adcc8843f007dcea3846dabdd8f21d",
         ),
         (
             PrintEffect::Hole,
             &larger_holes,
-            "c2f86cce4f7e52c61769b0b8b9ae06a2c60fe9b1563668bde817720eae5b9842",
+            "bdb05222e54d74fe62280b476b24d36fde4240e6ad4648c5eee9f63e234d70c0",
         ),
         (
             PrintEffect::FirstLayer,
             &plain,
-            "fbad7008e2a60ec576295668cfa33db05f7f1ceb3147a6993ecccb191270103e",
+            "0275a2d8808fed784fb15b0ad614a15aaa90f8f87c1ea3f7eb425840e2f51333",
         ),
         (
             PrintEffect::Outline,
             &none,
-            "a5774ec39f8ce9fe613cd4d16e763b6056fc55337d92866ff91e7cf8ce0fc924",
+            "1f0e091447ad9c830f7387c79865918885e4e23357b9713a4a86fdc597938d58",
         ),
         (
             PrintEffect::Layers,
             &none,
-            "adccfea8493594285b520c32095567468dea2029728f15842aad2c937b783eed",
+            "6748296700f7ea234b6c77a562887586b32a4c2002a47a5db3564b9b23c8fbad",
         ),
         (
             PrintEffect::Hole,
             &none,
-            "cc45d3957b027cda46370b9e66373ab60a460f6fd78833b461a598e050937a2c",
+            "a3dc4244eb3394690fde6e5075a2001fc1a956d0ab633f79487d78f2173751f9",
         ),
         (
             PrintEffect::FirstLayer,
             &none,
-            "df9d6d0fca8c2267f702762e8aa33808f66f1b943b1fa7a4d18aeb46feec7261",
+            "0ee75a10d11aa7d15ea30a02182fee41db4dc14d2776ec77c5544bfb9d720a88",
         ),
     ] {
         assert_eq!(with_effect(effect, printer), wanted, "{effect:?}");
@@ -484,7 +483,7 @@ fn a_tolerance_from_a_plain_profile_keeps_its_digest() {
     });
     assert_eq!(
         given.digest().to_string(),
-        "16c5eed26b31092ffa7e302c71f302f7a8253bcff0956be058a8cc1dd8d30e63"
+        "e1aac719b2d2052689348228b4036d025ce040aae4c43d33cca91ac3340fd356"
     );
 }
 

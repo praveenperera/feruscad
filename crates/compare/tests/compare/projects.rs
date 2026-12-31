@@ -56,22 +56,6 @@ fn the_same_project_agrees() {
 }
 
 #[test]
-fn blood_reference_application_metadata_agrees_with_feruscad() {
-    let blood = model().replacen(">one<", ">BloodCAD<", 1);
-    let ferus = model().replacen(">one<", ">FerusCAD<", 1);
-    let other = model().replacen(">one<", ">Other<", 1);
-    let one = folder(&[("kit.3mf", three_mf(&blood, SETTINGS))]);
-    let two = folder(&[("kit.3mf", three_mf(&ferus, SETTINGS))]);
-    let three = folder(&[("kit.3mf", three_mf(&other, SETTINGS))]);
-    assert_eq!(wrong(&compared(one.path(), two.path(), &close())), []);
-    assert_eq!(wrong(&compared(two.path(), one.path(), &close())), []);
-    assert_eq!(
-        wrong(&compared(two.path(), three.path(), &close())),
-        [What::Setting]
-    );
-}
-
-#[test]
 fn a_triangle_with_another_material_at_a_corner_is_refused_and_never_the_same() {
     let mixed = "pid=\"9\" p1=\"1\" p2=\"1\" p3=\"0\" paint_color=\"8\"";
     let c = changed(PAINT, mixed, &close());

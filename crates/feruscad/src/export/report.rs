@@ -24,9 +24,6 @@ pub(super) const PATH: &str = "report.json";
 
 pub(super) const FORMAT: &str = "feruscad-report";
 
-/// Accepted alongside [`FORMAT`] when reading pre-rename export folders
-pub(super) const LEGACY_FORMAT: &str = "bloodcad-report";
-
 pub(super) const VERSION: u64 = 2;
 
 /// The most bytes in a report that is read back

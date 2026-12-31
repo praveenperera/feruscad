@@ -3,8 +3,7 @@
   "name": "FerusCAD",
   "scopeName": "source.feruscad",
   "fileTypes": [
-    "fcad",
-    "bcad"
+    "fcad"
   ],
   "patterns": [
     {

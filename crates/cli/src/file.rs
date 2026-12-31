@@ -12,6 +12,16 @@ use crate::crash::will_write;
 /// The most that is read of one file, which is more than any model or font has
 const MOST_BYTES: u64 = 64 << 20;
 
+pub fn read_model_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    if path.extension().is_none_or(|ext| ext != "fcad") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "model files must end in .fcad",
+        ));
+    }
+    read(path)
+}
+
 /// Reads a file whole, unless it is larger than anything that belongs here
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     let file = File::open(path)?;

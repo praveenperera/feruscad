@@ -44,7 +44,7 @@ options of a part and what a report says of them. "Same" means the same meaning,
 - **An input has a kind**: a quantity, a count, a switch, a choice, a text or a file. `number` has the value with its unit (exact JSON
   integers for counts), so nobody has to read it out of a text. Blood has the unit as a word beside, which is `text` or `switch` where
   there is none
-- **A file is an input like any other**, keeping `report.json` at version 1 with the path in `value` and its SHA-256 and byte count under
+- **A file is an input like any other**, using `report.json` version 2 with the path in `value` and its SHA-256 and byte count under
   `file` (the design digest still hashes `"path sha256:..."`). In Blood a model asks for its files apart from its dimensions, and the
   report lists them apart
 - **`is_default` is about the value**, so `width=6cm` is the usual width of 60 mm. A path that somebody gives is never the usual one,
