@@ -1,0 +1,115 @@
+RP-3: ASSEMBLY-CHECK DISCOVERABILITY AND QUALIFIED ENUM LITERALS
+Code: cloud/rp-assembly-discoverability (4 commits on c55624eeb)
+This branch adds only this file. Not merged, no pull request.
+
+1. ADVISORY IN `check`
+A design with 2+ printed parts, or 1+ printed and 1+ reference part, and no
+`assembly_order` gets a note in the text and in `report.notes` of the JSON.
+It is a note, not a warning: nothing was judged, so no count or exit code
+changes. A warning would also hit every multi-part model, including the
+`feruscad new` starter. Code: Design::insertion_note in verify.rs.
+
+Model:
+
+    //! A bracket and an insert below a shelf
+    
+    /// Width of the insert
+    input width: Length = 30mm in 20mm..=40mm
+    
+    fn build() -> Result<Design> {
+        let shelf = reference("shelf", box(width: 80mm, depth: 60mm, height: 4mm, center: (0mm, 0mm, 40mm))?)?
+        let block = box(width: width + 10mm, depth: 40mm, height: 20mm, center: (0mm, 0mm, 10mm))?
+        let pocket = box(width: width + 1mm, depth: 32mm, height: 20mm, center: (0mm, 0mm, 14mm))?
+        let bracket = part("bracket", block.cut(pocket)?)?
+        let insert = part("insert", box(width, depth: 30mm, height: 14mm, center: (0mm, 0mm, 11mm))?)?
+        design(parts: [bracket, insert, shelf], fits: [rests_on(insert, bracket)?])
+    }
+
+Exact end of `feruscad check mount.fcad` (exit 0; the lines above it are the
+usual part sizes and answers):
+
+    note this design has 2 printed parts and 1 reference part with no `assembly_order`: FerusCAD checked the parts in their final places, not whether they can be put there. If they go together, add `assembly_order(base: [..], steps: [insert_step(..)?])?` to `requirements` (see `feruscad guide motion.md#the-order-of-assembly`). It covers straight moves of rigid parts. Use `check_fastener` for screw seats and tool access, and check snaps that flex, parts that tilt, and room for hands and eyes separately [evidence: none]
+    digest b0ed82c729b54bd779b6c8f8fe929d12f3e37a4c0defb03c8d292907b9d12c61
+    26 hold
+    ok, checked in 9.1 ms, built in 1.4 ms, verified in 7.3 ms
+
+The base prints no mention of `assembly_order` for this model.
+
+2. `feruscad guide` RANKING
+Clear sections are ordered by how much of the title the question asks for,
+then by words found in both title and text. No question is special-cased.
+First two results, before and after:
+
+    "can this part be put in place"
+      before command.md#solidworks-parts-and-assemblies, convert.md#inventor-parts-and-assemblies
+      after  motion.md#how-parts-go-together, command.md#solidworks-parts-and-assemblies
+    "how parts go together"
+      before language.md#parts-that-go-together, recipes.md#parts-that-go-together
+      after  motion.md#how-parts-go-together, language.md#parts-that-go-together
+    "install part"
+      before hardware.md#a-screw-that-holds-two-parts, agents.md
+      after  motion.md#install-or-assemble-a-part-among-existing-ones, start.md#install
+    "assembly check"
+      before command.md#solidworks-parts-and-assemblies, convert.md#inventor-parts-and-assemblies
+      after  motion.md#the-order-of-assembly, motion.md
+    "assemble"
+      before command.md#the-finished-object-for-other-programs, pictures.md
+      after  motion.md#install-or-assemble-a-part-among-existing-ones, command.md#the-finished-object-for-other-programs
+    "assembly order"
+      before motion.md#the-order-of-assembly, assemblies.md#insertion-tool-access-and-removal-in-rust
+      after  motion.md#the-order-of-assembly, motion.md#install-or-assemble-a-part-among-existing-ones
+    "tool access"
+      before assemblies.md#insertion-tool-access-and-removal-in-rust, command.md#check-sliced-toolpaths
+      after  hardware.md#tool-access-and-room-for-a-screwdriver, assemblies.md#insertion-tool-access-and-removal-in-rust
+    "screwdriver room"
+      before language.md#tests-inside-a-model, motion.md#the-order-of-assembly  (unknown word: screwdriver)
+      after  hardware.md#tool-access-and-room-for-a-screwdriver, motion.md#how-parts-go-together
+    "screwdriver"
+      before recipes.md#hang-it-on-a-screw, recipes.md#a-lid-that-screws-on
+      after  hardware.md#tool-access-and-room-for-a-screwdriver, motion.md#how-parts-go-together
+
+3. DOCS AND SKILL
+- motion.md: intro, a table of which check answers which question, a runnable
+  bracket + insert + housing program, a link to `check_fastener`
+- hardware.md: a section on tool access and room for a screwdriver
+- recipes.md: the rail and slide recipe now has a reference cabinet and an
+  `assembly_order`. It replaces a recipe because pages.rs fixes the count at 35
+- agents.md, quick.md, SKILL.md: the insertion check is in the core loop. The
+  grep that agents.md recommends hid every note, so it now shows them
+
+4. QUALIFIED ENUM VALUES IN MODEL TESTS
+`given mode = .Tall`, `Mode.Tall` and `Mode::Tall` all work. A wrong enum:
+
+    `mode` takes a case of `Mode`, not of `Other`
+    hint: write `Mode.Tall` or `.Tall`
+
+TESTS
+On the final tree:
+- cargo fmt --all -- --check: ok
+- cargo clippy (3 crates, --all-targets, -D warnings): ok
+- feruscad CLI unit tests, assembly_discoverability, guide, model_tests, pages,
+  ready, reference, feruscad-lang --lib, all of feruscad-release: all pass
+
+One commit version earlier (only the wording of the wrong-enum message and its
+test differ): all 140 test binaries of the 3 crates, 2807 passed, 5 failed;
+doctests 113 passed. The 5 failures:
+- sdk_parametric_mechanical off_and_automatic_brim_are_explicit: also fails on
+  the untouched base c55624eeb. Not fixed here
+- print::tests::save::a_failed_or_interrupted_save_loses_nothing and
+  the_formatter_replaces_a_file_whole_or_not_at_all: need a non-root user;
+  both pass as `nobody`
+- interrupt_reaps_the_slicer_and_removes_its_project and
+  sigint_stops_the_model_build: SIGINT was ignored in the background run; both
+  pass with the default handler
+
+Builds used an outside cargo config (no debug info, two CAD import crates
+unoptimised) because the normal build ran out of memory. Not run: other
+workspace crates and the proofs.
+
+LIMITS AND FOLLOW-UPS (files outside this lane)
+- A wrong enum name is refused by `feruscad test` and `ready`, but plain
+  `check` still says ok. That needs crates/lang/src/check/model_tests.rs
+- docs/language.md still shows only the short form `.Wide` for `given`
+- The proof stamp for `verify.rs report` in
+  proofs/language/semantics/stamps.txt is stale: `report` now adds a note.
+  Someone should review it and run `stamps --write`
