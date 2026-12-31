@@ -288,7 +288,8 @@ test "no room for screws" {
 }
 ```
 
-- `given name = value` overrides an input for this case. Use a literal such as `20mm`, `false`, `.Wide` or `"some text"`.
+- `given name = value` overrides an input for this case. Use a literal such as `20mm`, `false`, `.Tall` or `"some text"`.
+  A case can name its enum too, as in `given mode = Mode.Tall`. `feruscad check` refuses the name of another enum, even when it has a case of that name.
   Override values follow the input type and range. Each input can be given once. File paths are relative to the model.
 - Every case says `holds` or `refuses` once. `holds` requires a successful build and all design checks to hold.
   A skipped check, for example a width check waived with `least_width: 0mm`, fails the test even when export is allowed.

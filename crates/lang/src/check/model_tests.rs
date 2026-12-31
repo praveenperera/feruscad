@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Checker, GlobalItem, InputKind};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::model_tests::{Case, Literal};
+use crate::model_tests::{Case, ChoiceName, Literal};
+use crate::source::Span;
 
 impl Checker<'_> {
     pub(super) fn check_tests(&mut self, cases: &[Case]) {
@@ -50,8 +51,14 @@ impl Checker<'_> {
                     (InputKind::Text(..), Literal::Text(_))
                     | (InputKind::Whole(..), Literal::Whole(_))
                     | (InputKind::Real(..), Literal::Real(_) | Literal::Whole(_))
-                    | (InputKind::Truth, Literal::Truth(_))
-                    | (InputKind::Choice(_), Literal::Choice(_)) => {}
+                    | (InputKind::Truth, Literal::Truth(_)) => {}
+                    (InputKind::Choice(_), Literal::Choice(choice)) => {
+                        if let Some(problem) = of_another_enum(&name.text, &input.ty, choice, *span)
+                        {
+                            self.tell(problem);
+                            continue;
+                        }
+                    }
                     _ => {
                         let expected = match input.kind {
                             InputKind::File(_) => "a quoted file path",
@@ -78,4 +85,14 @@ impl Checker<'_> {
             }
         }
     }
+}
+
+/// The problem of a choice that names another enum than the one of its input
+fn of_another_enum(input: &str, ty: &str, choice: &ChoiceName, span: Span) -> Option<Diagnostic> {
+    let ChoiceName { enum_name, variant } = choice;
+    let found = enum_name.as_ref().filter(|own| *own != ty)?;
+    let message = format!("`{input}` takes a case of `{ty}`, not of `{found}`");
+    let problem = Diagnostic::new(Code::UnreadableSize, span, message)
+        .mismatch(format!("{ty}.{variant}"), format!("{found}.{variant}"));
+    Some(problem.hint(format!("write `{ty}.{variant}` or `.{variant}`")))
 }

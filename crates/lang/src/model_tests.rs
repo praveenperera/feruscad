@@ -8,7 +8,7 @@ use feruscad::{
 };
 use feruscad_units::{Dimension, Quantity};
 
-use crate::check::{Program, ProgramInput, check};
+use crate::check::{Program, check};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::run::{self, BuildOutcome, Checked, Job, OverrideFiles, ReadFile, on_big_stack};
 use crate::source::{Source, Span};
@@ -365,14 +365,6 @@ pub fn run_tests(job: &TestJob<'_>) -> Result<Vec<TestResult>, Vec<Diagnostic>> 
     on_big_stack(|| {
         let report = check(job.source, &sdk::registry());
         let program = report.program.ok_or(report.problems)?;
-        let misnamed: Vec<_> = program
-            .tests
-            .iter()
-            .flat_map(|case| misnamed_choices(case, &program.inputs))
-            .collect();
-        if !misnamed.is_empty() {
-            return Err(misnamed);
-        }
         Ok(program
             .tests
             .iter()
@@ -380,29 +372,6 @@ pub fn run_tests(job: &TestJob<'_>) -> Result<Vec<TestResult>, Vec<Diagnostic>> 
             .map(|case| run_case(job, &program, case))
             .collect())
     })
-}
-
-/// The choices of a case that name another enum than the one of their input
-fn misnamed_choices(case: &Case, inputs: &[ProgramInput]) -> Vec<Diagnostic> {
-    let problem = |(name, value, span): &(Name, Literal, Span)| {
-        let Literal::Choice(ChoiceName {
-            enum_name: Some(found),
-            variant,
-        }) = value
-        else {
-            return None;
-        };
-        let input = inputs.iter().find(|input| input.name == name.text)?;
-        let ty = &input.ty;
-        if found == ty {
-            return None;
-        }
-        let message = format!("`{}` takes a case of `{ty}`, not of `{found}`", input.name);
-        let problem = Diagnostic::new(Code::UnreadableSize, *span, message)
-            .mismatch(format!("{ty}.{variant}"), format!("{found}.{variant}"));
-        Some(problem.hint(format!("write `{ty}.{variant}` or `.{variant}`")))
-    };
-    case.sizes.iter().filter_map(problem).collect()
 }
 
 fn run_case(job: &TestJob<'_>, program: &Program, case: &Case) -> TestResult {
