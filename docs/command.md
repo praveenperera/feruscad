@@ -1027,6 +1027,9 @@ A page about models therefore needs titles that use the words of the task, and e
 `calls WORD` lists the calls with the word in their name, followed by calls whose documentation mentions it, in the JSON as `calls` and `mentions`. With
 the name of a type it lists the constructors and methods of that type.
 
+Use `calls` when you know the name of a function, and `guide` when you know the task. No function makes a snap or a clip, so `calls snap`
+exits with 2 and names `guide snap clip`, which finds the recipe with a complete program.
+
 `notices` prints the third-party software in the program and its licences, as recorded in the repository at build time. A program that
 was built without the file says so and exits with 2. With `--json`, the text is in `notices`. In a release archive, the
 licences of the libraries are in the files that `libraries` names.

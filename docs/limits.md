@@ -10,7 +10,8 @@ fail at its job.
 | A part, a hook or a clip is too weak | Print it, and load it carefully. Parts split most easily between two layers, so orient the part to carry the load along the layers |
 | A clip does not bend far enough, or breaks | Print the clip alone first |
 | A spring is too soft or too stiff | Print it and try |
-| A hinge, a slide or a lid jams on its way | Add a `motion` (`keeps_clear`), `slide`, `turn`, or `mechanism` check along the travel path; static `clearance` checks only the modeled pose, and no check tests friction, torque, or flex |
+| A part has no way into its place | A static `clearance` checks only the modeled position. Add an [`assembly_order`](motion.md#the-order-of-assembly) with one `insert_step` per part. It proves each straight move of a rigid part. It cannot judge a snap that flexes or a part that tilts or turns into place, so print a test piece for those |
+| A hinge, a slide or a lid jams in use | Add a `motion` (`keeps_clear`), `slide`, `turn` or `mechanism` check along the travel path. No check tests friction, torque, flex or a part that tilts in its guide |
 | A floor or a lid is too thin | Use at least 0.8 mm. A floor of 0.1 mm passes every check, so look at the section view in the picture |
 | A hole is in the wrong place, or missing | Compare the volume, and look at the picture |
 | A cutter ended just below the surface | Extend it 1 mm past the surface. The check passes a skin of any thickness that is left behind |
@@ -152,7 +153,7 @@ External file contents are held at the declared defaults when checking ranges.
 - **Rounds need room.** `fillet` and `chamfer` refuse a size that does not fit. Select all edges that meet at a corner in one step, since a
   second round across the first one is often refused
 - **`shell` refuses some shapes.** `any_shell` tries the exact method too, and then builds the wall on a grid. Its `.way` gives the error of the grid
-- **Joint geometry is modeled explicitly.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel and assembly paths, but do not model friction, holding torque, or snap-clip deflection
+- **Joint geometry is modeled explicitly.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel, and `assembly_order` along straight assembly paths, but they do not model friction, holding torque, or snap-clip deflection
 - **Limits stop a model** that builds for more than 120 seconds, creates a solid of more than 4 million triangles or needs more than
   4 GB of memory. The error names the limit
 - **A design has at most 36 plates**, because OrcaSlicer cannot open more in one file

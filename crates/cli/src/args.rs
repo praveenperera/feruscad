@@ -255,7 +255,7 @@ pub struct TestArgs {
     /// Only test names containing this text
     #[arg(long, value_name = "TEXT")]
     pub filter: Option<String>,
-    /// The profile to use in place of printer.json beside the model
+    /// The profile to use in place of the printer.json that is found: beside the model, or else in the nearest parent folder up to the root of the repository
     #[arg(long, value_name = "FILE")]
     pub printer: Option<PathBuf>,
     /// The time allowed per test, from 1 to 3600 seconds
@@ -346,7 +346,7 @@ pub struct OptimizeArgs {
     /// Time limit for the whole search
     #[arg(long, default_value = "30", value_parser = value_parser!(u64).range(0..=MOST_SECONDS))]
     pub seconds: u64,
-    /// Printer profile. Defaults to printer.json beside the model when present
+    /// The printer profile. Without it, printer.json beside the model is used, or else the nearest one in a parent folder up to the root of the repository
     #[arg(long, value_name = "FILE")]
     pub printer: Option<PathBuf>,
     /// Uniform filament density for rough mass and cost
@@ -500,7 +500,7 @@ pub struct ModelArgs {
     /// Only this one of the variants in VALUES.json. Without it, each of them, in a folder of its own
     #[arg(long, value_name = "NAME", requires = "values")]
     pub variant: Option<String>,
-    /// The printer profile. Without it, printer.json beside the model is used if there is one
+    /// The printer profile. Without it, printer.json beside the model is used, or else the nearest one in a parent folder up to the root of the repository
     #[arg(long, value_name = "FILE")]
     pub printer: Option<PathBuf>,
     /// Keep this many millimeters free along each edge of the bed, such as 15. It takes the place of the margin in the profile
@@ -780,7 +780,7 @@ pub struct LookArgs {
     /// The one of the variants in VALUES.json to draw
     #[arg(long, value_name = "NAME", requires = "values")]
     pub variant: Option<String>,
-    /// The printer profile. Without it, printer.json beside the model is used if there is one
+    /// The printer profile. Without it, printer.json beside the model is used, or else the nearest one in a parent folder up to the root of the repository
     #[arg(long, value_name = "FILE")]
     pub printer: Option<PathBuf>,
     /// The seconds that the build may take, and after it the picture, from 1 to 3600

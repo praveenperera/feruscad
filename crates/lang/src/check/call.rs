@@ -2160,6 +2160,9 @@ pub fn habit(name: &str) -> Option<&'static str> {
         "cube" | "cuboid" | "block" => {
             "write `box(width: 1mm, depth: 1mm, height: 1mm, center: (0mm, 0mm, 0mm))?`"
         }
+        "snap" | "snap_fit" | "clip" | "latch" => {
+            "draw its arm and its hook, as no function makes one. `feruscad guide snap clip` shows a whole program"
+        }
         "ball" => "write `sphere(radius: 1mm, center: (0mm, 0mm, 0mm))?`",
         "square" | "rect" => "write `rectangle(width: 1mm, height: 1mm)?`",
         "hexagon" | "regular" | "ngon" | "octagon" | "triangle" => REGULAR,
