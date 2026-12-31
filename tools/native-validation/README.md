@@ -131,23 +131,32 @@ Use the restored R3 copy for the accepted state.
   `states` array. Each completed state has a `name` and `reopened_mm` with numeric
   `width`, `depth`, `thickness`, `fillet`, `half` and `rounding`. A failure includes
   `error` with the stage. Native verification requires a successful app report for the
-  same app, all six states and the correct reopened values.
+  same app, all six states and exactly those six reopened values. Duplicate or unknown
+  JSON fields fail verification. The Windows report may include `progress_writes_skipped`
+  and its final `stage` must be `complete` when supplied.
 * The app's `sha256` object maps each file name to its lowercase SHA-256 digest. Keep
   all 13 files with `native.json`, including the unchanged input copy (for example
   `input.f3d`), six saved parts and six STEP exports. Native mode checks every file
   against its digest and compares the input with the original pack. It rejects a saved
-  part identical to the input, even at nominal size. Older app reports need a new run.
-  The hashes detect file substitutions against the supplied report. They do not
-  authenticate the host that produced it.
+  part identical to the input, empty files and identical bytes across different formats
+  or dimensions. The restored and accepted states can repeat the earlier geometry.
+  Schema 2 identifies the pack by the input digest. It has no Git revision, pack ID or
+  geometry summary fields. The hashes detect substitutions against the supplied report.
+  They cannot authenticate the host or establish provenance if the report is rewritten.
 * The verifier writes JSON to stdout. Check `ok` and `native_app_run` separately.
   Each completed row has `source_corner_clearance`, `saved` and `step`. A failed run
   reports the first error and retains completed rows. The app report alone covers
   rebuilds and parameter values. The verifier checks both saved geometry and exported STEP.
 * Each file must pass FerusCAD inspection and STEP conversion with output readback.
-  The verifier checks bounds, a through hole and a flat blind floor. It reads planes,
+  Inspection and conversion must agree on the source inventory. Conversion must include
+  one definition and one occurrence with no exclusions except for explicit FreeCAD
+  selection. Its byte count must match the output. The measurement must name that file
+  and report consistent dimensions, bounds and bore sizes. The verifier reads planes,
   cylinders and circular edges from FerusCAD's normalized STEP. It expects a 40 mm depth,
   Ø6 through bore at (width / 2, 20), Ø4 bottom bore at (12, 20) to 4 mm, and a single
-  corner round at maximum X and Y. Coordinates are relative to the lower edges.
+  corner round at maximum X and Y. Each checked surface must belong to one face and
+  the closed shell must list every face exactly once. The `analytic.faces` count must
+  match the oracle when requested. Coordinates are relative to the lower edges.
   SOLIDWORKS starts at (0, 0, 0). The other packs start at (1, 1, 0).
 * Length tolerance is 0.000001 mm. The analytic volume is calculated from the same
   matched bounds, radii and heights using the plate formula. This consistency check
@@ -180,8 +189,9 @@ The tests also cover feature failures, dialog settings, cleanup, blocked
 progress writes, undeletable progress cleanup, worker exit codes and a timeout
 during reopen (including `.tmp` fallback).
 Mock reports always set `native_app_run` to false. Go tests use temporary synthetic
-manifests to test native acceptance and rejection. They also check lock contention and
-signal cleanup on Unix. The Go integration test exports all six states for each app.
+manifests and stand-ins for the CLI and oracle to test all six states without installed
+CAD apps. They also check lock contention and signal cleanup on Unix.
+The Go integration test exports all six states for each app.
 It removes the rule only in a temporary copy to make the R4 fixture and checks the original
 source for the refusal. FreeCAD fixtures use fixed saved solids converted from STEP.
 Negative tests replace only the saved F3D with a stale bore and only the exported STEP
