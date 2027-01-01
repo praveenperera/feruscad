@@ -5,7 +5,7 @@ Start by editing the model below. This page covers most parts, and the last sect
 
 ## From nothing to a file
 
-Install `feruscad` with a prebuilt installer from [install.md](install.md) (Linux, macOS, or Windows). Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release is installed, [build from source](install.md#build-from-source). Save the model below as `sensorbox.fcad` in any folder and run:
+Install `feruscad` with a prebuilt installer from [install.md](install.md) (Linux, macOS, or Windows). Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`, and `walls:`, `infill:`, `line_to_line`, `independent_parts`, `insert_step_driven`, `insert_step_threaded`, `with_removal` and the `fit` commands need `0.4.0`. If an older release is installed, [build from source](install.md#build-from-source). Save the model below as `sensorbox.fcad` in any folder and run:
 
 ```sh
 feruscad check sensorbox.fcad                    # builds and checks it without writing files

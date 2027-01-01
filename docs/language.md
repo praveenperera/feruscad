@@ -808,7 +808,8 @@ when a part extends past the bed. A spot needs a `plate`, and cannot be used for
   filament of its interior. Omit it if the slicer already applies this correction
 - Separate pieces printed as one part need `pieces: 2` and a gap. `body_gap:` is the minimum gap, a class such as `.Loose` or a length. The default is
   a sliding fit
-- `walls: 6` prints a part with six wall loops, from 1 to 100, and `infill: 40` with 40% sparse infill, a whole number from 0 to 100. Use them for a part that carries a load.
+- `walls: 6` prints a part with six wall loops, from 1 to 100, and `infill: 40` with 40% sparse infill, a whole number from 0 to 100. Both need version `0.4.0`.
+  Use them for a part that carries a load.
   They go into the OrcaSlicer files for this part alone, and take precedence over the [settings saved in the slicer](printers.md#lay-the-plates-out-again). Without them, the slicer
   decides. No check depends on them: the volume, the mass and `mass_at_most` are those of a solid part
 

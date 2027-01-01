@@ -1,7 +1,7 @@
 # Check a fit before you print the full part
 
 Print a small test piece, record how it went together, and ask that record for the
-gap of the next part. The [`feruscad fit`](#find-the-gap-for-a-fit) commands do this for
+gap of the next part. The [`feruscad fit`](#find-the-gap-for-a-fit) commands (version `0.4.0` or newer) do this for
 a pin in a hole and a tab in a slot. `feruscad::feedback` has the same in Rust, and also
 corrects [measured sizes](#measure-sizes-from-rust). Keep the print orientation, filament and
 slicer settings the same as for the full part.
