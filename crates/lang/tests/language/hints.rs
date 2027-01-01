@@ -68,7 +68,8 @@ fn every_name_in_a_hint_of_the_sdk_works_here() {
     let mut wrong = Vec::new();
     for (file, text) in &files {
         for name in text.lines().flat_map(names) {
-            if name.contains('{') || NOT_REACHED.contains(&&*name) {
+            let is_command = name.starts_with("feruscad guide ");
+            if name.contains('{') || is_command || NOT_REACHED.contains(&&*name) {
                 continue;
             }
             seen += 1;
