@@ -24,6 +24,7 @@ use crate::fusion::writer::structure::names;
 use crate::fusion::writer::structure::package::Package;
 use crate::fusion::writer::structure::segment::Segment;
 use crate::fusion::writer::verify::{likeness, streams};
+use crate::fusion::writer::words;
 use crate::fusion::{self, assembly::Assembly};
 use crate::geometry;
 
@@ -93,6 +94,7 @@ pub(super) fn records(
     streams(package)?;
     let design = Segment::of(package, "Design")?.1;
     names::check(&design)?;
+    words::check(&design)?;
     let unrecorded = design.unrecorded();
     ensure!(
         unrecorded.is_empty(),

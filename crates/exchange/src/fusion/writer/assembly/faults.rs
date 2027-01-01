@@ -13,6 +13,7 @@ use super::super::structure::assembly::layout::{Design, New, Value, set};
 use super::super::structure::assembly::records::{FRAME, JOINT_ORIGIN, SIDE};
 use super::super::structure::assembly::stored::{JOINT, Stored, timeline_record};
 use super::super::structure::bytes::Writer;
+use super::super::structure::names;
 use super::super::structure::package::Package;
 use super::super::structure::parameter::{self, Parameter};
 use super::super::structure::segment::Segment;
@@ -138,6 +139,24 @@ fn size(design: &Segment, is_owned: bool, equation: &str) -> Result<(u64, Parame
     let mut all = parameter::all(design)?.into_iter();
     let found = all.find(|(_, own)| own.owner.is_some() == is_owned && own.equation == equation);
     found.ok_or_eyre("no such size")
+}
+
+#[test]
+fn a_finished_assembly_cannot_have_a_word_that_fusion_reads_as_a_unit() -> Result<()> {
+    let of = discs()?;
+    let changed = |design: &mut Segment, change: fn(&mut Parameter)| -> Result<()> {
+        let (id, mut own) = size(design, false, "17 mm")?;
+        change(&mut own);
+        design.get_mut(id)?.body = own.encode()?;
+        names::fill(design)?;
+        Ok(())
+    };
+    assert_noticed(&of, "Fusion takes min for a unit", |design| {
+        changed(design, |own| own.equation = "17 mm * min(1; 2)".into())
+    })?;
+    assert_noticed(&of, "meaning of its own for the name foot", |design| {
+        changed(design, |own| own.name = "foot".into())
+    })
 }
 
 #[test]

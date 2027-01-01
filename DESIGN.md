@@ -611,8 +611,12 @@ The same feature writes F3D parts.
   of a pattern. A later step on a face follows the step that made it. Two faces at one height are never mixed up, and
   a face without a known step is refused
 - `named.rs` gives each parameter its name in the file. A source name that is a constant, function, operator or
-  unit of Fusion, such as `floor`, gets the ending `_value`, or `_value_2` if that is taken. The definition, all
-  formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer reports it
+  unit of Fusion, such as `floor` or `foot`, gets the ending `_value`, or `_value_2` if that is taken. The
+  definition, all formulas and the readback use the same name, and the `renamed_reserved_parameter` transfer
+  reports it. `words.rs` has the words, with the units and prefixes that Fusion 2707.1.38 refuses as names
+- An amount with a unit has parentheses before a function, as in `(14 mm) * min(a; b)`. Fusion reads
+  `14 mm * min(a; b)` as mm times minutes. It opens the file without a warning and never computes the size again.
+  `words::check` reads the equations of the finished file and refuses a unit in the place of a function or a name
 - A formula is refused if the range of a divisor reaches 0 or if that of a root goes below 0, and also if a test edits
   a size to such a value. Fusion gives no error there, and every size after it keeps its old value
 - `sin`, `cos`, `tan`, `atan`, `sqrt`, `abs`, `min` and `max` are written as functions of Fusion. The argument of `sqrt`

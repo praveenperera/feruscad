@@ -16,6 +16,7 @@ use super::{
         tables::{Need, Needs, Table, Timeline},
     },
     tolerance::{CM, SPECK},
+    words,
     write::kind,
 };
 use crate::{
@@ -36,6 +37,8 @@ mod shape;
 pub(super) use shape::{Likeness, close, likeness};
 
 pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>) -> Result<()> {
+    let package = Package::read(bytes)?;
+    words::check(&Segment::of(&package, "Design")?.1)?;
     let read = F3dCodec.decode(&mut Cursor::new(bytes), &fusion::archive::own_options())?;
     let ir = read.ir();
     let report = validate_neutral(ir)?;
@@ -87,7 +90,6 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
         };
         is_like(left.swap_remove(i), &saved)?;
     }
-    let package = Package::read(bytes)?;
     streams(&package)?;
     if let Some(recipe) = recipe {
         let segment = Segment::of(&package, "Design")?.1;

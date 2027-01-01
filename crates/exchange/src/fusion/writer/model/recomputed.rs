@@ -689,6 +689,78 @@ fn turned_sketches_keep_their_relations() {
     assert_same("relations", &model, "wide", &[25., 14.]);
 }
 
+/// Fusion takes the `min` of `14 mm * min(a; b)` for minutes, and keeps the old value after every edit
+#[test]
+fn an_amount_ends_before_a_function() {
+    let many = || of("many");
+    let least = || Formula::number(1.).min(many() - Formula::number(1.));
+    for (label, own, text) in [
+        (
+            "times",
+            mm(20.) + mm(14.) * least(),
+            "20 mm + (14 mm) * min(1; many - 1)",
+        ),
+        (
+            "over",
+            mm(14.) / many().min(Formula::number(4.)),
+            "(14 mm) / min(many; 4)",
+        ),
+        (
+            "in parentheses",
+            mm(14.) * (least() + Formula::number(1.)),
+            "(14 mm) * (min(1; many - 1) + 1)",
+        ),
+        (
+            "chain",
+            of("wide") / mm(1.) * (least() + Formula::number(1.)) * mm(1.),
+            "wide / (1 mm) * (min(1; many - 1) + 1) * 1 mm",
+        ),
+        ("root", mm(14.) * many().sqrt(), "(14 mm) * sqrt(many)"),
+        ("size", mm(14.) * many(), "14 mm * many"),
+        (
+            "last",
+            (least() + Formula::number(1.)) * mm(14.),
+            "(min(1; many - 1) + 1) * 14 mm",
+        ),
+    ] {
+        let mut first = slab([mm(1.), mm(3.)], mm(0.));
+        let FirstWork::Pad { height, .. } = &mut first.work else {
+            unreachable!()
+        };
+        *height = of("tall");
+        let sizes = vec![
+            ("wide", mm(7.)),
+            ("many", Formula::number(3.)),
+            ("tall", own),
+        ];
+        let at_least_one = (many(), Limit::AtLeast, Formula::number(1.));
+        let model = limited((first, vec![]), sizes, vec![at_least_one]);
+        let recipe = written(&model);
+        assert_eq!(
+            recipe.equation(recipe.parameter("tall").unwrap()),
+            text,
+            "{label}"
+        );
+        assert_same(label, &model, "many", &[2., 3., 6.]);
+    }
+}
+
+/// The name of a parameter that Fusion reads as a unit gets another one, in the definition and in
+/// all formulas
+#[test]
+fn a_parameter_with_the_name_of_a_unit_gets_another_one() {
+    let mut first = slab([mm(1.), mm(3.)], mm(0.));
+    let FirstWork::Pad { height, .. } = &mut first.work else {
+        unreachable!()
+    };
+    *height = of("foot") / 2. + of("dam");
+    let model = part(first, vec![], vec![("foot", mm(8.)), ("dam", mm(3.))]);
+    let recipe = written(&model);
+    let name = |source| recipe.named(recipe.parameter(source).unwrap()).name();
+    assert_eq!([name("foot"), name("dam")], ["foot_value", "dam_value"]);
+    assert_same("foot", &model, "foot", &[5., 8., 12.]);
+}
+
 #[test]
 fn equations_follow_reserved_names_and_functions() {
     let height = |own: Formula| {

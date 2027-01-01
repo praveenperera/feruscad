@@ -12,6 +12,7 @@ use feruscad_kernel::trig;
 
 use super::range::Range;
 use super::recipe::SizeId;
+use super::words;
 
 /// The least size of a divisor, in mm, degrees or ones. Fusion stops without a word at a division by
 /// what rounding leaves of 0, and every size after it keeps its old value
@@ -63,27 +64,7 @@ impl std::str::FromStr for ParameterName {
     type Err = NameError;
 
     fn from_str(name: &str) -> Result<Self, NameError> {
-        // Autodesk Parameters reference and Unit types, plus common unit aliases
-        // https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/GUID-76272551-3275-46C4-AE4D-10D58B408C20.htm
-        // https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/DSN-REF-PARAMETERS-UNITS.htm
-        const RESERVED: &str = "
-            PI E Gravity SpeedOfLight
-            if and or not true false max min abs sin cos tan asin acos atan atan2
-            sinh cosh tanh asinh acosh atanh sqrt pow floor ceil round ln log log10
-            exp sign random mod truncate trunc isolate unitless ul
-            rad deg grad rpm acre circular_mil farad coulomb S mho dol A J erg
-            calorie Btu V ccs cis cfm cmh gpm lph N dyne lbforce ounceforce tonforce
-            Hz lx H mm cm m hm micron in ft yd mi nauticalMile mil cd EV lm Wb
-            maxwell T gamma gauss oersted g kg slug lbmass ouncemass tonmass pcs
-            W hp Pa psi psf ksi bar atm inH2O ftH2O mH2O mmHg inHg ohm sr mps fps
-            mph knots mmpm mpm inpm ftpm mole K C F R s min hr poise l gal qt pt cup fl_oz
-            dm km um nm inch rev gon mg lb lbm oz ton tonne ms sec day mL kN lbf
-            kPa MPa GPa kJ kW kHz degC degF degR
-        ";
-        if RESERVED
-            .split_ascii_whitespace()
-            .any(|word| word.eq_ignore_ascii_case(name))
-        {
+        if words::is_reserved(name) {
             return Err(NameError::Reserved(name.to_owned()));
         }
         if !name.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -227,6 +208,13 @@ impl Extreme {
             Self::Most => "max",
         }
     }
+}
+
+/// What a product goes on with after one of its factors
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Function,
+    Other,
 }
 
 /// How a size is computed
@@ -683,31 +671,54 @@ impl Formula {
 
     /// The words that a person would type, with no more parentheses than needed
     pub(crate) fn text(&self, name: &impl Fn(SizeId) -> String) -> String {
-        let within = |part: &Self, least: u8| {
-            let text = part.text(name);
+        self.text_before(Next::Other, name)
+    }
+
+    /// The words of a factor, given what the product goes on with
+    ///
+    /// Fusion reads `14 mm * min(a; b)` as a unit of mm times minutes, also across an opening
+    /// parenthesis, so an amount with a unit gets parentheses in front of a function
+    fn text_before(&self, next: Next, name: &impl Fn(SizeId) -> String) -> String {
+        let within = |part: &Self, least: u8, next: Next| {
             if part.rank() < least {
-                format!("({text})")
+                format!("({})", part.text(name))
             } else {
-                text
+                part.text_before(next, name)
             }
         };
         match self {
+            Self::Amount(own) if next == Next::Function && own.kind != Kind::Number => {
+                format!("({own})")
+            }
             Self::Amount(own) => own.to_string(),
             Self::Size(id) => name(*id),
-            Self::Negative(part) => format!("-{}", within(part, 3)),
+            Self::Negative(part) => format!("-{}", within(part, 3, next)),
             Self::Of(function, part) => format!("{}({})", function.text(), part.text(name)),
             Self::One(which, a, b) => {
                 format!("{}({}; {})", which.text(), a.text(name), b.text(name))
             }
             Self::Both(a, sign, b) => {
                 let rank = sign.rank();
+                let after = match sign {
+                    Sign::Times | Sign::Over if b.starts_with_function() => Next::Function,
+                    _ => Next::Other,
+                };
                 format!(
                     "{} {} {}",
-                    within(a, rank),
+                    within(a, rank, after),
                     sign.text(),
-                    within(b, rank + 1)
+                    within(b, rank + 1, next)
                 )
             }
+        }
+    }
+
+    /// Whether the first word of its text is a function, apart from opening parentheses
+    fn starts_with_function(&self) -> bool {
+        match self {
+            Self::Of(..) | Self::One(..) => true,
+            Self::Both(first, ..) => first.starts_with_function(),
+            Self::Amount(_) | Self::Size(_) | Self::Negative(_) => false,
         }
     }
 

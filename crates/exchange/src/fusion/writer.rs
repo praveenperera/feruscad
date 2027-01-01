@@ -20,6 +20,7 @@ mod solve;
 mod structure;
 mod tolerance;
 mod verify;
+mod words;
 mod write;
 
 use crate::{Origin, Outcome, Transfer};

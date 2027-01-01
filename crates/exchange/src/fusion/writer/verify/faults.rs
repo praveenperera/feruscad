@@ -5,7 +5,14 @@ use super::super::{
     formula::{Formula, Kind, Sign},
     readback,
     recipe::{Along, Curve, Part, Recipe, Rule, Sketch},
-    structure::{bytes::Reader, design::CONTAINER, item, package::Package, segment::Segment},
+    structure::{
+        bytes::Reader,
+        design::CONTAINER,
+        item, names,
+        package::Package,
+        parameter::{self, Parameter},
+        segment::Segment,
+    },
     write::encode,
 };
 use cadmpeg_codec_f3d::F3dCodec;
@@ -120,6 +127,39 @@ fn rejected(recipe: &Recipe, segment: &Segment, expected: &str) {
     super::sizes(recipe, segment).unwrap();
     let error = super::timeline(recipe, segment).unwrap_err();
     assert!(format!("{error:#}").contains(expected), "{error:#}");
+}
+
+/// Changes one size of a finished file, and says why the file is refused
+fn refusal_after(change: impl FnOnce(&mut Parameter)) -> Result<String> {
+    let recipe = recipe(Drawing::Original)?;
+    let shapes = states(&recipe, Tolerance::STANDARD)?;
+    let written = encode(&recipe, &shapes)?;
+    let saved = shapes.states().last().ok_or_eyre("no state")?;
+    super::archive(&written.bytes, saved, Some(&recipe))?;
+
+    let mut package = Package::read(&written.bytes)?;
+    let (path, mut segment) = Segment::of(&package, "Design")?;
+    let mut all = parameter::all(&segment)?.into_iter();
+    let found = all.find(|(_, own)| own.name == "thickness");
+    let (id, mut size) = found.ok_or_eyre("no thickness")?;
+    change(&mut size);
+    segment.get_mut(id)?.body = size.encode()?;
+    names::fill(&mut segment)?;
+    segment.put(&mut package, &path)?;
+    let refused = super::archive(&package.write()?, saved, Some(&recipe));
+    Ok(format!("{:#}", refused.unwrap_err()))
+}
+
+#[test]
+fn a_finished_file_cannot_have_a_word_that_fusion_reads_as_a_unit() -> Result<()> {
+    let why = refusal_after(|own| own.equation = "10 mm * min(1; 2)".into())?;
+    assert!(why.contains("Fusion takes min for a unit"), "{why}");
+    let why = refusal_after(|own| own.name = "foot".into())?;
+    assert!(
+        why.contains("meaning of its own for the name foot"),
+        "{why}"
+    );
+    Ok(())
 }
 
 #[test]

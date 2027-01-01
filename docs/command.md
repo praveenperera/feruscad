@@ -918,8 +918,8 @@ Fusion also keeps these steps editable:
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve` or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
 
-Fusion has its own meaning for names such as `floor`, `sin` or `mm`. A parameter with such a name has the ending
-`_value` in the file, so edit `floor_value` there. The `renamed_reserved_parameter` transfer gives both names.
+Fusion has its own meaning for names such as `floor`, `sin`, `mm` or `foot`. A parameter with such a name has the
+ending `_value` in the file, so edit `floor_value` there. The `renamed_reserved_parameter` transfer gives both names.
 
 Fusion strict mode refuses:
 
