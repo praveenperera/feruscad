@@ -133,13 +133,22 @@ impl Conditions<'_> {
 
 /// A collapsed reflection axis has neither a residual nor a derivative. Start a free
 /// endpoint along the perpendicular bisector before taking the first step.
-fn start_axes(rules: &[Condition], at: &mut [V2], fixed: &[Option<V2>]) {
+fn start_axes(rules: &[Condition], at: &mut [V2]) {
+    if !rules.iter().any(|r| matches!(r, Condition::Symmetric(_))) {
+        return;
+    }
+    let mut fixed = vec![None; at.len()];
+    for &rule in rules {
+        if let Condition::At(pin, place) = rule {
+            fixed[pin] = Some(place);
+        }
+    }
     for &rule in rules {
         let Condition::Symmetric([a, b, c, d]) = rule else {
             continue;
         };
         let point = |i: usize| fixed[i].unwrap_or(at[i]);
-        if c == d || (point(d) - point(c)).len() >= SPECK {
+        if c == d || ((at[d] - at[c]).len() >= SPECK && (point(d) - point(c)).len() >= SPECK) {
             continue;
         }
         let (base, free) = if fixed[d].is_none() {
@@ -160,7 +169,9 @@ fn start_axes(rules: &[Condition], at: &mut [V2], fixed: &[Option<V2>]) {
         } else {
             v2(1., 0.)
         };
-        at[free] = point(base) + direction * (2. * SPECK);
+        let origin = point(base);
+        at[base] = origin;
+        at[free] = origin + direction * (2. * SPECK);
     }
 }
 
@@ -169,10 +180,9 @@ pub(super) fn moved_until_met(
     rules: &Conditions<'_>,
     original: &[Condition],
     guesses: &[V2],
-    fixed: &[Option<V2>],
 ) -> Result<Vec<V2>, Limit> {
     let mut at = guesses.to_vec();
-    start_axes(original, &mut at, fixed);
+    start_axes(original, &mut at);
     let mut errors = rules.errors(&at);
     // a square linear sketch can be solved directly, unless dependent rules leave it singular
     let direct = errors.len() == 2 * at.len()
@@ -301,20 +311,13 @@ fn solved(mut m: Matrix) -> Result<Option<Vec<f64>>, Limit> {
 }
 
 /// The number of independent rows
-pub(super) fn rank(mut m: Matrix, fixed: &[Option<V2>]) -> Result<usize, Limit> {
-    // Eliminate exact pins before scaling. A short fixed leg can otherwise
-    // dominate the derivative of an angle on a much longer free leg.
-    let pinned = fixed
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| p.map(|_| 2 * i))
-        .collect::<Vec<_>>();
+pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
+    let columns = m.first().map_or(0, Vec::len);
+    // After row scaling the largest entry is one. Complete pivoting limits
+    // elimination multipliers to one, even with very different leg lengths.
+    let roundoff = f64::EPSILON * m.len().max(columns) as f64;
     for row in &mut m {
         step(row.len())?;
-        for &column in &pinned {
-            row[column] = 0.;
-            row[column + 1] = 0.;
-        }
         let scale = row.iter().map(|x| x.abs()).fold(0.0, f64::max);
         if scale > 0.0 {
             for x in row {
@@ -322,27 +325,35 @@ pub(super) fn rank(mut m: Matrix, fixed: &[Option<V2>]) -> Result<usize, Limit> 
             }
         }
     }
-    let mut found = 0;
-    for column in 0..m.first().map_or(0, Vec::len) {
-        if found == m.len() {
-            break;
+    let limit = columns.min(m.len());
+    for found in 0..limit {
+        let (mut best, mut column, mut largest) = (found, found, 0.);
+        for (i, row) in m.iter().enumerate().skip(found) {
+            step(columns - found)?;
+            for (j, entry) in row.iter().enumerate().skip(found) {
+                if entry.abs() > largest {
+                    (best, column, largest) = (i, j, entry.abs());
+                }
+            }
         }
-        step(m.len())?;
-        let best = pivot_row(&m, found, column);
-        if m[best][column].abs() < 1e-6 {
-            continue;
+        if largest <= roundoff {
+            return Ok(found);
         }
         m.swap(found, best);
+        for row in &mut m[found..] {
+            row.swap(found, column);
+        }
         let (above, below) = m.split_at_mut(found + 1);
         let pivot = &above[found];
         for row in below {
-            step(row.len())?;
-            let factor = row[column] / pivot[column];
-            take_from(row, factor, pivot, column);
+            let factor = row[found] / pivot[found];
+            if factor != 0. {
+                step(columns - found)?;
+                take_from(row, factor, pivot, found);
+            }
         }
-        found += 1;
     }
-    Ok(found + 2 * pinned.len())
+    Ok(limit)
 }
 
 #[cfg(test)]

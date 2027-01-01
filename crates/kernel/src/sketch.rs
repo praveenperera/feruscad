@@ -292,13 +292,7 @@ impl Sketch {
         if !errors.iter().map(|e| e * e).sum::<f64>().is_finite() {
             return Err(SketchError::OutOfReach);
         }
-        let mut fixed = vec![None; guesses.len()];
-        for rule in &rules {
-            if let Condition::At(pin, place) = *rule {
-                fixed[pin] = Some(place);
-            }
-        }
-        let places = moved_until_met(&conditions, &rules, guesses, &fixed)?;
+        let places = moved_until_met(&conditions, &rules, guesses)?;
         if !places.iter().all(|p| p.is_in_reach()) {
             return Err(SketchError::OutOfReach);
         }
@@ -319,7 +313,7 @@ impl Sketch {
         }
         let slopes = conditions.slopes(&places)?;
         let rows = slopes.len();
-        let independent = rank(slopes, &fixed)?;
+        let independent = rank(slopes)?;
         let status = ConstraintStatus::from_counts(
             (2 * places.len()).saturating_sub(independent),
             rows.saturating_sub(independent),

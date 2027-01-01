@@ -265,36 +265,56 @@ fn fixed_short_legs_do_not_hide_angle_constraints_on_long_legs() {
                     offset: 1000.,
                 }
             };
-            let mut rules = [
-                At {
-                    pin: a,
-                    place: v2(0., 0.),
-                },
-                At {
+            for locate_b in [
+                vec![At {
                     pin: b,
                     place: v2(0.0001, 0.),
-                },
-                At {
-                    pin: c,
-                    place: start,
-                },
-                angle,
-                offset,
-            ];
-            if reverse {
-                rules.reverse();
+                }],
+                vec![
+                    DistanceX {
+                        a,
+                        b,
+                        offset: 0.0001,
+                    },
+                    DistanceY { a, b, offset: 0. },
+                ],
+                vec![
+                    Distance {
+                        a,
+                        b,
+                        length: 0.0001,
+                    },
+                    Horizontal { a, b },
+                ],
+            ] {
+                let mut sketch = sketch.clone();
+                let mut rules = vec![
+                    At {
+                        pin: a,
+                        place: v2(0., 0.),
+                    },
+                    At {
+                        pin: c,
+                        place: start,
+                    },
+                ];
+                rules.extend(locate_b);
+                rules.extend([angle, offset]);
+                if reverse {
+                    rules.reverse();
+                }
+                for rule in rules {
+                    sketch.require(rule);
+                }
+                let solved = sketch.solve().unwrap();
+                assert_eq!(solved.place(d).unwrap(), end);
+                assert_eq!(solved.status(), ConstraintStatus::FullyConstrained);
+                sketch.require(angle);
+                assert_eq!(
+                    sketch.solve().unwrap().status(),
+                    ConstraintStatus::Redundant { redundant: 1 }
+                );
             }
-            for rule in rules {
-                sketch.require(rule);
-            }
-            let solved = sketch.solve().unwrap();
-            assert_eq!(solved.place(d).unwrap(), end);
-            assert_eq!(solved.status(), ConstraintStatus::FullyConstrained);
-            sketch.require(angle);
-            assert_eq!(
-                sketch.solve().unwrap().status(),
-                ConstraintStatus::Redundant { redundant: 1 }
-            );
         }
     }
 }
@@ -327,6 +347,56 @@ fn a_free_axis_endpoint_can_separate_from_its_reflection_origin() {
             });
             assert!(matches!(sketch.solve(), Err(SketchError::Conflict { .. })));
         }
+    }
+}
+
+#[test]
+fn reflection_axis_starts_at_the_moved_anchor_in_either_order() {
+    for reverse in [false, true] {
+        let mut sketch = Sketch::new();
+        let left = v2(-1., 0.);
+        let right = v2(3., 0.);
+        let saved = v2(0., 0.);
+        let anchor = v2(1., 0.);
+        let [a, b, c, d] = [left, right, saved, saved].map(|p| sketch.pin(p));
+        let (axis_a, axis_b) = if reverse { (d, c) } else { (c, d) };
+        let mut rules = [
+            At {
+                pin: a,
+                place: left,
+            },
+            At {
+                pin: b,
+                place: right,
+            },
+            At {
+                pin: c,
+                place: anchor,
+            },
+            Symmetric {
+                a,
+                b,
+                axis_a,
+                axis_b,
+            },
+        ];
+        if reverse {
+            rules.reverse();
+        }
+        for rule in rules {
+            sketch.require(rule);
+        }
+        let solved = sketch.solve().unwrap();
+        assert_eq!(solved.place(c).unwrap(), anchor);
+        let free = solved.place(d).unwrap();
+        assert!((free.x - 1.).abs() < 1e-9 && free.y.abs() >= 2e-5);
+        assert_eq!(
+            solved.status(),
+            ConstraintStatus::UnderConstrainedRedundant {
+                dof: 1,
+                redundant: 1
+            }
+        );
     }
 }
 
