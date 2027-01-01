@@ -923,7 +923,7 @@ fn layout_keeps_both_parts_on_their_plate_even_when_the_bar_loses_some_brim() {
         part("block", 47., 65.).with_plate(1).unwrap(),
     ]);
     let plates = Plates::of(&parts, printer.area(), &Order::default()).unwrap();
-    let [plate] = plates.0.as_slice() else {
+    let [plate] = plates.plates.as_slice() else {
         panic!("expected a single plate")
     };
     assert_eq!(plate.len(), 2);
@@ -944,4 +944,119 @@ fn layout_turns_a_part_to_keep_its_brim_out_of_a_blocked_area() {
         .expect("bed check");
     assert_eq!(bed.verdict, crate::Verdict::Holds(crate::Basis::Bounded));
     assert!(!bed.is_warning, "expected no brim warning: {}", bed.text);
+}
+
+/// A number of tenths as somebody writes it, such as 12.3
+fn tenths(x: i32) -> f64 {
+    f64::from(x) / 10.0
+}
+
+/// An order with each part on plate 1, as far to the right as asked
+fn in_a_row(parts: &[(&str, f64)]) -> Order {
+    let known = |&(id, x): &(&str, f64)| json!({"id": id, "plate": 1, "place": {"turn": 0.0, "x": x, "y": -125.0}});
+    read(parts.iter().map(known).collect()).unwrap()
+}
+
+#[test]
+fn parts_stay_when_they_are_as_far_apart_as_the_layout_asks_and_move_when_nearer() {
+    let mut seen = 0;
+    for start in -1270..-1230 {
+        for wide in [103, 611, 707, 1009] {
+            let pair = pieces(vec![
+                part("a", tenths(wide), 250.0),
+                part("b", 100.0, 250.0),
+            ]);
+            let next = tenths(start + wide + 50);
+            for (less, stays) in [(0.0, true), (0.001, false)] {
+                let before = in_a_row(&[("a", tenths(start)), ("b", next - less)]);
+                let now = places(&pair, &before);
+                assert_eq!(now[0].2, tenths(start));
+                assert_eq!(now[1].2 == next - less, stays, "{start} {wide}: {now:?}");
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 320);
+}
+
+#[test]
+fn a_part_goes_between_two_others_when_it_has_just_the_room_there() {
+    let mut refused = Vec::new();
+    for start in -1270..-1230 {
+        for (wide, hole) in [(103, 611), (611, 103), (707, 701), (1009, 307)] {
+            // from the left: a, 5 mm, the hole for b, 5 mm, and c nearly up to the edge
+            let from = start + wide + 50;
+            let last = from + hole + 50;
+            let all = |more: f64| {
+                pieces(vec![
+                    part("a", tenths(wide), 250.0),
+                    part("b", tenths(hole) + more, 250.0),
+                    part("c", tenths(1275 - last), 250.0),
+                ])
+            };
+            // b lay 1 mm too close to a
+            let old = [
+                ("a", tenths(start)),
+                ("b", tenths(from) - 1.0),
+                ("c", tenths(last)),
+            ];
+            let before = in_a_row(&old);
+            let now = places(&all(0.0), &before);
+            let is_kept = now[0].2 == old[0].1 && now[2].2 == old[2].1;
+            if !is_kept || (now[1].2 - tenths(from)).abs() > 1e-6 {
+                refused.push((start, wide, hole));
+            }
+            // without the 5 mm, all of them go somewhere else
+            let now = places(&all(0.001), &before);
+            assert_ne!((now[0].2, now[2].2), (old[0].1, old[2].1));
+        }
+    }
+    assert_eq!(refused, []);
+}
+
+#[test]
+fn a_part_that_moves_has_the_reason_why_and_one_that_stays_has_none() {
+    use super::MoveReason::{Design, LaidOutAgain, NoRoomBeside, OffTheBed, PackedAgain};
+    let told = |pieces: &[Piece], before: &Order, plates: &Plates| {
+        let moved = before.moved(&Order::of(plates, pieces), plates);
+        let moved = moved.into_iter().map(|own| (own.part, own.reason));
+        moved.collect::<Vec<_>>()
+    };
+    let kept =
+        |pieces: &[Piece], before: &Order| told(pieces, before, &plates(pieces, before).unwrap());
+    let name = |name: &str| name.to_owned();
+
+    let before = in_a_row(&[("a", -50.0), ("b", 50.0)]);
+    let small = |name| part(name, 20.0, 20.0);
+    let on = |x, y| small("a").with_spot(1, (mm(x), mm(y))).unwrap();
+    let two = |a: Part| pieces(vec![a, small("b")]);
+    assert_eq!(kept(&two(small("a")), &before), []);
+    assert_eq!(kept(&two(on(-50.0, -125.0)), &before), []);
+    assert_eq!(kept(&two(on(-50.0, 0.0)), &before), [(name("a"), Design)]);
+    let both = [(name("a"), Design), (name("b"), NoRoomBeside(name("a")))];
+    assert_eq!(kept(&two(on(40.0, -125.0)), &before), both);
+
+    // b lay 1 mm too close to a, and there is exactly the room that it needs, or a little less
+    let row = |wide| {
+        pieces(vec![
+            part("a", 100.0, 250.0),
+            part("b", wide, 250.0),
+            part("c", 90.0, 250.0),
+        ])
+    };
+    let before = in_a_row(&[("a", -127.0), ("b", -23.0), ("c", 36.0)]);
+    let only_b = [(name("b"), NoRoomBeside(name("a")))];
+    assert_eq!(kept(&row(53.0), &before), only_b);
+    let again = kept(&row(53.001), &before);
+    assert!(again.len() > 1, "{again:?}");
+    assert!(again.iter().all(|(_, why)| *why == LaidOutAgain));
+
+    let corner = blocking(&[[[0.0, 18.0], [0.0, 28.0]]]);
+    let before = in_a_row(&[("a", -127.0), ("b", 50.0)]);
+    let two = two(small("a"));
+    let plates = Plates::of(&two, corner.area(), &before).unwrap();
+    assert_eq!(told(&two, &before, &plates), [(name("a"), OffTheBed)]);
+    let plates = Plates::repacked(&two, corner.area(), &before).unwrap();
+    let all = ["a", "b"].map(|own| (name(own), PackedAgain));
+    assert_eq!(told(&two, &before, &plates), all);
 }

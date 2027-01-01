@@ -4,10 +4,12 @@ mod deck;
 mod order;
 mod pack;
 
+use std::collections::BTreeMap;
+
 use feruscad_kernel::{Affine, V2, v2, v3};
 use feruscad_units::Length;
 
-pub use order::{MovedPart, PartPlace};
+pub use order::{MoveReason, MovedPart, PartPlace};
 pub(crate) use order::{Order, REPACK_HINT};
 
 use crate::fault::{Fault, FaultCode, Result};
@@ -16,7 +18,7 @@ use crate::piece::Piece;
 use crate::print::MOST_PLATES;
 use crate::printer::PrintArea;
 use deck::{Floor, Patch};
-use pack::{Home, Packed, Parcel, WAYS};
+use pack::{Home, Obstacle, Packed, Parcel, WAYS};
 
 /// How far supports may reach beyond the part that they hold, in mm
 ///
@@ -80,7 +82,12 @@ pub(crate) struct Laid {
 /// They keep off the margins and the blocked areas of the bed. A piece that has no room beside them
 /// has a plate for itself, and reaches into them or over the edge
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Plates(Vec<Vec<Laid>>);
+pub(crate) struct Plates {
+    plates: Vec<Vec<Laid>>,
+    /// Why a part may lie somewhere else than in the files before, by its name. One that is not here
+    /// stayed where it was, or is new
+    reasons: BTreeMap<String, MoveReason>,
+}
 
 impl Plates {
     /// Spreads pieces over as few plates as it finds
@@ -94,13 +101,29 @@ impl Plates {
         }
         let floor = Floor::from(area);
         let parcels: Vec<Parcel> = pieces.iter().map(|p| Parcel::of(p, &floor)).collect();
-        let kept = || {
-            let mut ways = [true, false].into_iter();
-            ways.find_map(|still| pack_after(&before.homes(pieces, &parcels, still), &floor))
-        };
-        let earlier = if before.is_empty() { None } else { kept() };
-        let packed = earlier.unwrap_or_else(|| pack_anew(&parcels, &floor));
-        Self::laid_out(&packed, pieces, &before.listing(pieces))
+        let listing = before.listing(pieces);
+        if before.is_empty() {
+            return Self::laid_out(&pack_anew(&parcels, &floor), pieces, &listing);
+        }
+        let kept = |still| pack_after(&before.homes(pieces, &parcels, still), &floor);
+        if let Some(packed) = kept(true) {
+            let reason = |&(i, obstacle): &(usize, Obstacle)| {
+                let reason = match obstacle {
+                    Obstacle::Part(other) => {
+                        MoveReason::NoRoomBeside(pieces[other].name.to_string())
+                    }
+                    Obstacle::Bed => MoveReason::OffTheBed,
+                };
+                (i, reason)
+            };
+            let displaced: Vec<_> = packed.displaced.iter().map(reason).collect();
+            let plates = Self::laid_out(&packed, pieces, &listing)?;
+            return Ok(plates.because(pieces, displaced));
+        }
+        let packed = kept(false).unwrap_or_else(|| pack_anew(&parcels, &floor));
+        let all = (0..pieces.len()).map(|i| (i, MoveReason::LaidOutAgain));
+        let plates = Self::laid_out(&packed, pieces, &listing)?;
+        Ok(plates.because(pieces, all))
     }
 
     /// Spreads pieces over plates again and keeps the place of each one in the list of the files from
@@ -148,7 +171,33 @@ impl Plates {
             spots[i] = spot;
         }
         packed.spots = spots;
-        Self::laid_out(&packed, pieces, &listing)
+        let all = (0..pieces.len()).map(|i| (i, MoveReason::PackedAgain));
+        let plates = Self::laid_out(&packed, pieces, &listing)?;
+        Ok(plates.because(pieces, all))
+    }
+
+    /// The same with why each of these pieces may have moved. One with a spot in the design goes
+    /// there whatever else happens
+    fn because(
+        self,
+        pieces: &[Piece],
+        moved: impl IntoIterator<Item = (usize, MoveReason)>,
+    ) -> Self {
+        let chosen = pieces.iter().enumerate();
+        let chosen = chosen.filter(|(_, piece)| matches!(piece.options.berth, Berth::At { .. }));
+        let chosen = chosen.map(|(i, _)| (i, MoveReason::Design));
+        let all = moved.into_iter().chain(chosen);
+        Self {
+            reasons: all
+                .map(|(i, reason)| (pieces[i].name.to_string(), reason))
+                .collect(),
+            ..self
+        }
+    }
+
+    /// Why a part lies somewhere else than in the files before. None for one that stayed or is new
+    pub(crate) fn reason(&self, part: &str) -> Option<&MoveReason> {
+        self.reasons.get(part)
     }
 
     /// The plates of a layout, unless it is one that no project can have. `listing` has the pieces in
@@ -177,12 +226,15 @@ impl Plates {
             let reason = "it has no parts, and a later plate has some";
             return Err(Fault::new(FaultCode::BadCount, subject, reason));
         }
-        Ok(Self(plates))
+        Ok(Self {
+            plates,
+            reasons: BTreeMap::new(),
+        })
     }
 
     /// The pieces on each plate, from the first one on
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &[Laid]> {
-        self.0.iter().map(Vec::as_slice)
+        self.plates.iter().map(Vec::as_slice)
     }
 }
 

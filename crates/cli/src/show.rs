@@ -539,6 +539,7 @@ fn moved_json(own: &MovedPart) -> Json {
         ("slot", own.slot.into()),
         ("from", place(&own.from)),
         ("to", place(&own.to)),
+        ("reason", Json::Text(own.reason.to_string())),
     ])
 }
 

@@ -1945,6 +1945,53 @@ fn a_check_lists_the_holes_of_each_part_when_asked() {
     assert!((wall - 3.0).abs() < 1e-6, "{wall}");
 }
 
+/// Two blocks side by side, of which the first can grow
+const GROWING: &str = r#"//! Two blocks
+/// The width of the first one
+input width: Length = 40mm in 20mm..=80mm
+
+fn build() -> Result<Design> {
+    let a = part("a", box(width: width, depth: 40mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?)?
+    let b = part("b", box(width: 40mm, depth: 40mm, height: 5mm, center: (200mm, 0mm, 2.5mm))?)?
+    design(parts: [a, b])
+}
+"#;
+
+#[test]
+fn an_export_says_which_part_lost_its_place_and_why() {
+    let folder = Folder::new("displaced", &[("pair.fcad", GROWING)]);
+    let export = |out: &str, more: &[&str]| {
+        let start = ["export", "pair.fcad", "--out", out];
+        let (exit, text) = folder.told(&[&start[..], more].concat());
+        assert_eq!(exit, 0, "{text}");
+        text
+    };
+    assert!(!export("made", &[]).contains("\nmoved "));
+    // the first one stays and grows to both sides, and the second one makes room
+    let text = export("made", &["width=60mm"]);
+    let moved: Vec<_> = text.lines().filter(|l| l.starts_with("moved ")).collect();
+    assert_eq!(moved.len(), 1, "{text}");
+    assert_has(
+        moved[0],
+        &["moved part b (number 2 in the list): from plate 1 at ("],
+    );
+    let reason = "its old place has no room beside part a";
+    assert!(moved[0].ends_with(&format!(" mm, as {reason}")), "{text}");
+    let report = fs::read_to_string(folder.0.join("made/report.json")).expect("a file");
+    let report: Value = serde_json::from_str(&report).expect("JSON");
+    assert_eq!(report["moved"][0]["reason"], reason);
+    // the same again moves nothing
+    assert!(!export("made", &["width=60mm"]).contains("\nmoved "));
+    export("other", &[]);
+    let told: Value =
+        serde_json::from_str(&export("other", &["width=60mm", "--json"])).expect("JSON");
+    let moved = &told["export"]["moved"];
+    assert_eq!(
+        (&moved[0]["part"], &moved[0]["reason"]),
+        (&"b".into(), &reason.into())
+    );
+}
+
 /// Two plates of 112 mm, which lie on one bed side by side without a margin
 const WIDE: &str = r#"//! Two wide blocks
 

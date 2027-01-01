@@ -110,20 +110,23 @@ impl Deck {
     /// Takes away a part of the bed that no part may reach into. It needs no `SPACING`, so a part may
     /// lie right beside it on every side
     fn block(&mut self, area: Patch) {
-        // the free rectangles hold a part together with its `SPACING`, which may reach into the area
-        let more = v2(SPACING + SLACK, SPACING + SLACK);
-        let taken = Taken {
-            from: area.low + more,
-            to: area.high,
-        };
-        self.free = taken.cut(&self.free);
+        self.keep_off(area, 0.0);
     }
 
-    /// Takes away the room of a part and `SPACING` on its right and behind it
+    /// Takes away the room of a part and `SPACING` around it
     pub(super) fn fill(&mut self, part: Patch) {
+        self.keep_off(part, SPACING);
+    }
+
+    /// Takes away a rectangle, with `apart` between it and every part that comes later. A part that is
+    /// just as far away still has room, also when rounding takes up to `SLACK` of that
+    fn keep_off(&mut self, there: Patch, apart: f64) {
+        // the free rectangles hold a part together with `SPACING` on its right and behind it, which may
+        // reach into what is taken as far as that is more than `apart`
+        let before = SPACING - apart + SLACK;
         let taken = Taken {
-            from: part.low,
-            to: part.high + v2(SPACING, SPACING),
+            from: there.low + v2(before, before),
+            to: there.high + v2(apart, apart),
         };
         self.free = taken.cut(&self.free);
     }

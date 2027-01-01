@@ -55,6 +55,40 @@ impl fmt::Display for PartPlace {
     }
 }
 
+/// Why an export put a part into another place
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MoveReason {
+    /// The design gives it this spot
+    Design,
+    /// In its old place it would be too close to this part, or in it. Brims and supports count
+    NoRoomBeside(String),
+    /// Its old place reaches over the edge of the bed, into a margin or into a blocked area. Brims and
+    /// supports count
+    OffTheBed,
+    /// Some part found no room on its plate while the others stayed, so all of them were laid out again
+    LaidOutAgain,
+    /// The caller asked for [`LayoutPolicy::RepackKeepingIdentity`](crate::LayoutPolicy::RepackKeepingIdentity)
+    PackedAgain,
+}
+
+/// The end of a sentence, such as `its old place has no room beside part cup`
+impl fmt::Display for MoveReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Design => f.write_str("the design puts it there"),
+            Self::NoRoomBeside(part) => write!(f, "its old place has no room beside part {part}"),
+            Self::OffTheBed => f.write_str(
+                "its old place reaches over the edge of the bed or into an area that stays free",
+            ),
+            Self::LaidOutAgain => {
+                f.write_str("not every part had room while the others stayed in place")
+            }
+            Self::PackedAgain => f.write_str("all parts were packed again"),
+        }
+    }
+}
+
 /// A part that an export put into another place than the files before had it in
 ///
 /// It still is the same part in the files, with its id and its place in their list
@@ -69,9 +103,12 @@ pub struct MovedPart {
     pub from: PartPlace,
     /// Where it is now
     pub to: PartPlace,
+    /// Why it did not stay
+    pub reason: MoveReason,
 }
 
-/// Such as `part lid (number 2 in the list): from plate 1 at (0, 0) mm to plate 2 at (12, -30) mm`
+/// Such as `part lid (number 2 in the list): from plate 1 at (0, 0) mm to plate 1 at (12, -30) mm, as
+/// its old place has no room beside part cup`
 impl fmt::Display for MovedPart {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
@@ -79,10 +116,11 @@ impl fmt::Display for MovedPart {
             slot,
             from,
             to,
+            reason,
         } = self;
         write!(
             f,
-            "part {part} (number {slot} in the list): from {from} to {to}"
+            "part {part} (number {slot} in the list): from {from} to {to}, as {reason}"
         )
     }
 }
@@ -444,13 +482,14 @@ impl Order {
         }
     }
 
-    /// The parts that lie in another place than before, in the order of the files
-    pub(crate) fn moved(&self, now: &Self) -> Vec<MovedPart> {
+    /// The parts that lie in another place than before, in the order of the files.
+    /// `plates` are those that `now` was made of, and know why
+    pub(crate) fn moved(&self, now: &Self, plates: &Plates) -> Vec<MovedPart> {
         let mut out = Vec::new();
         for (slot, new) in now.parts.iter().enumerate() {
             let old = self.parts.iter().rfind(|k| k.id == new.id);
             // without a spot it is gone now, and nothing of it lies anywhere
-            let (Some(old), Some(_)) = (old, new.spot) else {
+            let (Some(old), Some(_), Some(reason)) = (old, new.spot, plates.reason(&new.id)) else {
                 continue;
             };
             if old.is_elsewhere(new) {
@@ -459,6 +498,7 @@ impl Order {
                     slot: slot + 1,
                     from: old.place(),
                     to: new.place(),
+                    reason: reason.clone(),
                 });
             }
         }

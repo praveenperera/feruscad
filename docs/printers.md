@@ -164,9 +164,13 @@ An OrcaSlicer project identifies a part by its file and its index in the list of
 
 | `--layout` | In Rust `LayoutPolicy::` | Effect |
 | --- | --- | --- |
-| `preserve` | `Preserve` | Every part keeps its plate, its index in the list and, as long as there is room, its position. An export that cannot do so is refused and changes nothing. This is the default |
+| `preserve` | `Preserve` | Every part keeps its plate, its index in the list and, as long as there is room, its position. Without room, it moves on the same plate. An export that cannot keep the plates and the list is refused and changes nothing. This is the default |
 | `repack` | `RepackKeepingIdentity` | All parts are packed again, within the current margins and beside the blocked areas. Every part keeps its ID and its index in the list, and with them the settings that were assigned to it in the slicer |
 | `regenerate` | `Regenerate` | Everything is laid out as in a first export, and the files of removed parts are deleted. `--anew` is the same |
+
+A part has room where the bounding boxes of the others are 5 mm away or more, with the brims and supports that the parts ask for, and where it
+stays off the margins and the blocked areas. Exactly 5 mm is enough. If one part finds no other
+position on its plate while the others stay, all parts are laid out again.
 
 Use `repack` after you change a margin or a blocked area, or after a part has outgrown its position:
 
@@ -174,8 +178,14 @@ Use `repack` after you change a margin or a blocked area, or after a part has ou
 feruscad export part.fcad --bed-margin 15 --layout repack
 ```
 
-The output names each part that moved with its old and its new position, also in `moved` of `report.json`, and of `export` in the JSON. The positions are
-the same in both. The name of the part is `id` in the report, as for all parts there, and `part` in the JSON of the command. A removed
+With `preserve` and `repack`, the output names each part that moved, its old and its new position and the reason:
+
+```text
+moved part b (number 2 in the list): from plate 1 at (22.5, -70) mm to plate 1 at (-108, -178) mm, as its old place has no room beside part a
+```
+
+The other reasons are a spot that the design chose, an old position that reaches over the edge of the bed or into a margin or a blocked area, and a
+layout that was made again for all parts. `moved` of `report.json`, and of `export` in the JSON, has the same positions and the `reason`. The name of the part is `id` in the report, as for all parts there, and `part` in the JSON of the command. A removed
 part keeps its index in the list, and if that would assign the index to another part, `repack` is refused as well.
 
 If you saved the project of a design in OrcaSlicer, such as `out/part/part.3mf`, `repack` reads the settings that you changed for individual parts, such

@@ -55,6 +55,17 @@ pub(super) struct Parcel {
 }
 
 impl Parcel {
+    /// The room that it takes in a place
+    fn at(&self, spot: Spot) -> Patch {
+        let [still, quarter] = self.shapes;
+        let shape = if spot.turn == quarter.turn {
+            quarter
+        } else {
+            still
+        };
+        shape.patch.moved(spot.to)
+    }
+
     /// The turns that have room on an empty bed. Unless it `may_turn`, a part only turns when it must
     fn allowed(&self, empty: &Deck, may_turn: bool) -> Vec<Shape> {
         let fits = |s: &&Shape| empty.find(slice::from_ref(*s), false).is_some();
@@ -111,6 +122,15 @@ pub(super) const WAYS: [Way; 9] = [
     way(Turns::LargestFirst, Rotation::Compact),
 ];
 
+/// Why a part could not stay where it was
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Obstacle {
+    /// This part is there, or too close
+    Part(usize),
+    /// It would reach over the edge of the room, or into a blocked area
+    Bed,
+}
+
 /// A finished layout
 pub(super) struct Packed {
     /// The place of each part, in their order
@@ -120,6 +140,8 @@ pub(super) struct Packed {
     pub(super) crowded: Vec<usize>,
     /// The parts whose chosen orientation trimmed their brim or support clearance
     pub(super) shortened: usize,
+    /// The parts that could not stay where they were
+    pub(super) displaced: Vec<(usize, Obstacle)>,
 }
 
 impl Packed {
@@ -144,6 +166,8 @@ struct Stack {
     empty: Deck,
     decks: Vec<Deck>,
     found: Vec<Option<Found>>,
+    /// What lies where the design or an earlier layout put it: its plate, its number and its room
+    held: Vec<(usize, usize, Patch)>,
 }
 
 impl Stack {
@@ -152,6 +176,29 @@ impl Stack {
         let count = self.decks.len().max(plate);
         self.decks.resize_with(count, || self.empty.clone());
         &mut self.decks[plate - 1]
+    }
+
+    /// Leaves a part in a place that it has already
+    fn hold(&mut self, part: usize, spot: Spot, there: Patch) {
+        self.deck(spot.plate).fill(there);
+        self.held.push((spot.plate, part, there));
+        self.found[part] = Some(Found { spot, room: None });
+    }
+
+    /// What takes the room there, on a plate where a part has none
+    fn obstacle(&self, plate: usize, there: Patch) -> Obstacle {
+        if !self.empty.has_room(there) {
+            return Obstacle::Bed;
+        }
+        let is_near = |own: Patch| {
+            let mut deck = self.empty.clone();
+            deck.fill(own);
+            !deck.has_room(there)
+        };
+        let mut on_it = self.held.iter().filter(|own| own.0 == plate);
+        on_it
+            .find(|own| is_near(own.2))
+            .map_or(Obstacle::Bed, |own| Obstacle::Part(own.1))
     }
 
     fn is_empty(&self, plate: usize) -> bool {
@@ -190,6 +237,7 @@ impl Way {
             empty: floor.empty.clone(),
             decks: Vec::new(),
             found: vec![None; parcels.len()],
+            held: Vec::new(),
         };
         // plates that have a part with a place already
         let mut settled: Vec<usize> = Vec::new();
@@ -199,24 +247,20 @@ impl Way {
             let Home::At(spot) = parcel.home else {
                 continue;
             };
-            let there = parcel.shapes.iter().filter(|s| s.turn == spot.turn);
-            for shape in there {
-                stack.deck(spot.plate).fill(shape.patch.moved(spot.to));
-            }
-            stack.found[i] = Some(Found { spot, room: None });
+            stack.hold(i, spot, parcel.at(spot));
             settled.push(spot.plate);
         }
+        let mut displaced = Vec::new();
         for (i, parcel) in parcels.iter().enumerate() {
             let Home::Stay(spot) = parcel.home else {
                 continue;
             };
-            let deck = stack.deck(spot.plate);
-            let same = parcel.shapes.iter().find(|s| s.turn == spot.turn);
-            let there = same.map(|s| s.patch.moved(spot.to));
-            if let Some(there) = there.filter(|&there| deck.has_room(there)) {
-                deck.fill(there);
-                stack.found[i] = Some(Found { spot, room: None });
+            let there = parcel.at(spot);
+            if stack.deck(spot.plate).has_room(there) {
+                stack.hold(i, spot, there);
                 settled.push(spot.plate);
+            } else {
+                displaced.push((i, stack.obstacle(spot.plate, there)));
             }
         }
         let mut order: Vec<usize> = (0..parcels.len())
@@ -310,6 +354,7 @@ impl Way {
             plates,
             crowded,
             shortened,
+            displaced,
         }
     }
 }

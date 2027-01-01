@@ -69,6 +69,8 @@ struct RawMoved<'a> {
     slot: usize,
     from: RawPlace,
     to: RawPlace,
+    /// Why it did not stay
+    reason: String,
 }
 
 #[derive(Serialize)]
@@ -266,6 +268,7 @@ impl<'a> From<&'a MovedPart> for RawMoved<'a> {
             slot: own.slot,
             from: own.from.into(),
             to: own.to.into(),
+            reason: own.reason.to_string(),
         }
     }
 }

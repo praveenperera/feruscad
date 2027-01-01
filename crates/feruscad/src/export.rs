@@ -44,9 +44,9 @@ use crate::verify::Verified;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LayoutPolicy {
-    /// Parts stay on their plates, and where they lay as long as they have room there. New ones follow
-    /// at the end. Another order, or a part that needs another plate, is refused with
-    /// [`FaultCode::OrderChanged`]
+    /// Parts stay on their plates, and where they lay as long as they have room there.
+    /// [`Export::moved`] tells which ones did not, and why. New ones follow at the end. Another order,
+    /// or a part that needs another plate, is refused with [`FaultCode::OrderChanged`]
     #[default]
     Preserve,
     /// All parts are laid out again, and may go to other plates. Each one keeps its id, its place in
@@ -413,7 +413,7 @@ impl Verified {
         } else {
             before.followed_by(now, folder)?
         };
-        let moved = before.moved(&order);
+        let moved = before.moved(&order, &plates);
         let mut files = self.files_on(&plates, &order, &report, &moved)?;
         if let Some(theirs) = theirs {
             let copy = format!("{}-tuned-{}.3mf", self.design().name(), &theirs.sha256[..8]);

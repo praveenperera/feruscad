@@ -765,8 +765,9 @@ The files go to `out/` plus the name of the model, or to `--out FOLDER`. `check`
 another design, such as the model before its last change. It also names files that were modified by hand. With `--json`, `state` in `files_there` is
 `nothing`, `of_this_design`, `stale`, `incomplete` when files are missing, `changed`, or `unknown` when it cannot be determined, with `reason` and `hint`. The
 lists `stale`, `missing` and `changed` name the files. A second export keeps each part at its index in the files, because OrcaSlicer projects
-refer to parts by index. `--layout repack` [packs all parts again](printers.md#lay-the-plates-out-again) and still keeps
-the index of each part, with `layout` and `moved` in `export` of the JSON. `--layout regenerate`, or `--anew` for short, creates a new layout from
+refer to parts by index. A part also stays in its position while it has room there. A line that begins with `moved` names each part that does
+not, with the old and the new position and the reason. `--layout repack` [packs all parts again](printers.md#lay-the-plates-out-again) and still keeps
+the index of each part, with `layout` and `moved` in `export` of the JSON, where each part has its `reason`. `--layout regenerate`, or `--anew` for short, creates a new layout from
 scratch and removes the files of deleted parts.
 
 An export never replaces a file that was modified by hand; it is refused instead. This can happen even if `check` only reported the files as
