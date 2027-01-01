@@ -733,7 +733,7 @@ fn an_amount_ends_before_a_function() {
             ("many", Formula::number(3.)),
             ("tall", own),
         ];
-        let at_least_one = (many(), Limit::AtLeast, Formula::number(1.));
+        let at_least_one = (many(), Limit::GreaterOrEqual, Formula::number(1.));
         let model = limited((first, vec![]), sizes, vec![at_least_one]);
         let recipe = written(&model);
         assert_eq!(
