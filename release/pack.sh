@@ -23,6 +23,8 @@ export CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo
 export MACOSX_DEPLOYMENT_TARGET=11.0
 # without it, a program needs a library of Microsoft that not every Windows has
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+# the version alone says which release it is, so the programs name no commit
+export FERUSCAD_RELEASE=1
 set --
 for package in $packages; do set -- "$@" --package "$package"; done
 cargo build --locked --release --target "$target" "$@"

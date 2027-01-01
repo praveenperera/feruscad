@@ -13,7 +13,7 @@ use crate::model::StepWanted;
 
 /// Checked models for a 3D printer, from text files that end in .fcad
 #[derive(Parser)]
-#[command(name = "feruscad", version)]
+#[command(name = "feruscad", version = env!("FERUSCAD_VERSION"))]
 pub struct Args {
     #[command(subcommand)]
     pub command: Command,

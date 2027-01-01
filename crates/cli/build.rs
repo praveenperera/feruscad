@@ -4,10 +4,16 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+#[path = "src/commit.rs"]
+mod commit;
+
+use commit::Checkout;
+
 fn main() {
     let root = root();
     println!("cargo::rustc-env=FERUSCAD_ROOT={}", root.display());
     let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo names it"));
+    println!("cargo::rustc-env=FERUSCAD_VERSION={}", version(&root));
 
     let docs = root.join("docs");
     println!("cargo::rerun-if-changed={}", docs.display());
@@ -50,6 +56,22 @@ fn main() {
         "None\n".into()
     };
     fs::write(out.join("notices.rs"), code).expect("Cargo gives a folder to write into");
+}
+
+/// What `--version` says after the name of the program: in a checkout also the commit, since many have the same version. A release is
+/// known by its version alone
+fn version(root: &Path) -> String {
+    const RELEASE: &str = "FERUSCAD_RELEASE";
+    println!("cargo::rerun-if-env-changed={RELEASE}");
+    let version = env::var("CARGO_PKG_VERSION").expect("Cargo names it");
+    let checkout = Checkout::at(root).filter(|_| env::var_os(RELEASE).is_none());
+    let Some(Checkout { commit, follows }) = checkout else {
+        return version;
+    };
+    for path in follows {
+        println!("cargo::rerun-if-changed={}", path.display());
+    }
+    format!("{version} ({commit})")
 }
 
 /// The folder with `docs` and `models`. A package from crates.io has them itself, and here links lead to those of the workspace. Git

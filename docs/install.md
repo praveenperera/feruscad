@@ -81,6 +81,10 @@ cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-
 
 Or build from a local checkout as described in [README.md](../README.md#build). Pass `-j 2` if RAM is tight.
 
+Two builds from source can have the same version number, so `feruscad --version` adds the first 12 letters of the commit that was checked out, as in
+`feruscad 0.4.0 (95b64c57f67a)`. It does not say whether the checkout had uncommitted changes. Published releases, and builds from source without Git,
+print the version number alone.
+
 ## Try it
 
 Run the built-in demo to build a parametric tube clamp, verify it, export 3MF/STL/STEP files, and open the offline 3D viewer:

@@ -27,10 +27,10 @@ npm reads `os` and `cpu` in each of the five and installs the one that fits. The
 
 A version such as `0.2.0-rc.1` gets the tag `next`, so `npm i -g feruscad` never takes it.
 
-To try a program that you just built:
+To try a program that you just built, without the commit that `--version` adds to a build from source:
 
 ```sh
-cargo build --release --locked -p feruscad-cli
+FERUSCAD_RELEASE=1 cargo build --release --locked -p feruscad-cli
 node npm/scripts/npm.mjs stage linux-x64 target/release
 node npm/scripts/npm.mjs smoke
 node --test npm/scripts/npm.test.mjs
