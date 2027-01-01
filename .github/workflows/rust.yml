@@ -36,8 +36,15 @@ jobs:
           - part: engine
             jobs: 4
             run: >-
-              cargo test --locked --no-fail-fast --workspace --exclude feruscad-stress --exclude feruscad-lang --exclude feruscad-cli --exclude feruscad-exchange &&
-              cargo test --locked -p feruscad-wasm --features cadmpeg
+              cargo test --locked --no-fail-fast --workspace
+              --exclude feruscad-kernel --exclude feruscad-files --exclude feruscad-check --exclude feruscad-project
+              --exclude feruscad-stress --exclude feruscad-lang --exclude feruscad-cli --exclude feruscad-exchange
+          - part: kernel
+            jobs: 4
+            run: cargo test --locked --no-fail-fast -p feruscad-kernel -p feruscad-files -p feruscad-check -p feruscad-project
+          - part: wasm
+            jobs: 4
+            run: cargo test --locked --no-fail-fast -p feruscad-wasm --features cadmpeg
           - part: exchange
             jobs: 4
             run: >-
@@ -49,7 +56,10 @@ jobs:
           # the compiler takes up to 6 GB for the language, and the machine has 16
           - part: language
             jobs: 2
-            run: cargo test --locked --no-fail-fast --package feruscad-lang --package feruscad-cli
+            run: cargo test --locked --no-fail-fast --package feruscad-lang
+          - part: command
+            jobs: 2
+            run: cargo test --locked --no-fail-fast --package feruscad-cli
           # what goes to crates.io and npm, before a release needs it: each crate builds from its own package
           - part: packages
             jobs: 2
