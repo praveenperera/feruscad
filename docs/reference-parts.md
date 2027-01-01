@@ -37,6 +37,12 @@ fn build() -> Result<Design> {
 Without a `color` it looks like bare metal. `print`, `plate`, `brim`, `supports`, `filament` and all other print settings belong to `part`, and
 a `split` part cannot be a reference.
 
+## A soft or squeezable part
+
+A reference is as rigid as every other part, also when the real thing is foam, rubber or fabric. Ask whether each size was measured loose or under load,
+such as pressed between calipers. Make it an input whose range covers both, as in `input pad: Length = 9mm in 7mm..=9mm`, and ask for the play of the
+reference with [`part_play`](motion.md#whether-one-part-is-free). `feruscad check` with `--ends` then checks both: a pad that is held at 9 mm can be loose at 7 mm.
+
 ## What counts it and what does not
 
 | Included in | Excluded from |

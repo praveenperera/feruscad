@@ -76,6 +76,8 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
 
    **FerusCAD treats every part of a model as rigid.** For a part held by a bead, hook or latch on something that bends, add a scene with the arms moved to their stop and ask for `part_play` there too. Holding at rest does not show that the part stays in. See `feruscad guide motion.md#a-part-held-by-something-that-bends`.
 
+   For a soft or squeezable reference part, ask whether each size was measured loose or under load. Make the size an input whose range covers both, and check its `part_play` at both ends with `--ends`.
+
    For a multi-move path or a snap that flexes, use the applicable Rust checks or disclose the unchecked step. Inspect hand clearance and sight lines separately.
 4. **Inspect visually**, even while `check` refuses the model, and open the PNG path in `picture`:
 
