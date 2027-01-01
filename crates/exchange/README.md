@@ -61,6 +61,8 @@ are reported separately from construction history.
 
 The writer checks that each Move selects one body and owns the expected free
 transform. It compares the decoded body, Move mode and matrix with the recipe.
+Each component has a distinct range of history state numbers so that identical
+sequences of features in different components remain distinguishable.
 After joining components it checks the selected body and transform again against
 each component's recipe. For a selection decoded only as a native record number,
 the browser entry and the stored history must identify the same body through

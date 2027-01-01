@@ -729,7 +729,11 @@ fn a_place_is_computed_from_its_joint() -> Result<()> {
 }
 
 fn moved_discs() -> Result<FusionAssembly> {
-    let disc = |name, height, place| {
+    moved_stack(&[4., 6.], Formula::of(&key("gap")))
+}
+
+fn moved_stack(heights: &[f64], spacing: Formula) -> Result<FusionAssembly> {
+    let disc = |name: &str, height, place| {
         disc_on(
             name,
             Formula::mm(height),
@@ -742,7 +746,15 @@ fn moved_discs() -> Result<FusionAssembly> {
             (key("wide"), Formula::mm(30.)),
             (key("gap"), Formula::mm(50.)),
         ])?,
-        parts: vec![disc("first", 4., None)?, disc("second", 6., Some(up()))?],
+        parts: heights
+            .iter()
+            .enumerate()
+            .map(|(i, &h)| {
+                let z = spacing.clone() * f64::from(u32::try_from(i)?);
+                let place = PlannedTransform::Translate([Formula::mm(0.), Formula::mm(0.), z]);
+                disc(&format!("disc_{i}"), h, (i != 0).then_some(place))
+            })
+            .collect::<Result<_>>()?,
         ..Default::default()
     };
     let model = ParametricModel::new(key("pair"), parts)?;
@@ -846,4 +858,19 @@ fn a_component_move_cannot_borrow_an_equal_transform() -> Result<()> {
         let other = records.all_named("move")?[1];
         set(design, group, &[("owner", New::Reference(Some(other)))])
     })
+}
+
+#[test]
+fn moves_in_similar_components_keep_their_own_states() -> Result<()> {
+    let of = moved_stack(&[4., 5., 6., 7., 8.], Formula::mm(50.))?;
+    assert_eq!(of.components.len(), 5);
+    let moves = super::check::records(&of, &Package::read(&of.export.bytes)?)?;
+    assert_eq!(moves.len(), 5);
+    if let Some(dir) = std::env::var_os("FUSION_SAMPLES") {
+        std::fs::write(
+            std::path::PathBuf::from(dir).join("stack.f3d"),
+            &of.export.bytes,
+        )?;
+    }
+    Ok(())
 }

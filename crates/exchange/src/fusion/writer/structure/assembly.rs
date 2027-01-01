@@ -126,6 +126,7 @@ struct Root {
     owned: Vec<u64>,
     needs: Vec<(u64, Vec<(u64, Need)>)>,
     identities: Vec<(u64, Vec<u64>)>,
+    histories: streams::Histories,
     /// The origins of all components, which are older than all steps
     origins: BTreeSet<u64>,
     /// The step that placed the component which is added now
@@ -206,6 +207,7 @@ impl Root {
                 owned: vec![host.origin],
                 needs: Vec::new(),
                 identities: Vec::new(),
+                histories: streams::Histories::default(),
                 origins: BTreeSet::from([host.origin]),
                 placed: 0,
                 varied: 0,

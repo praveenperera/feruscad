@@ -715,6 +715,9 @@ The same feature writes F3D parts.
   requirements belong to the whole model and are there once
 - The writer reads each file again. It checks the components, the order of the steps, the tables of steps, needs and
   places, the list of sketches, the tags of all bodies, the joints and the resulting places.
+  When joining components the writer gives each solid history a distinct range of state numbers. Each
+  feature and its component use the same numbers as the solid stream. This keeps Moves distinguishable
+  even when several components have the same sequence of operations and a Move creates no new faces.
   After joining the components it checks the values and equations of shared and renamed sizes, including
   aliases and unnamed dimensions on sketches and features. It follows the ordered links from each step to
   its dimension owners and back to their parameters. For each Move it verifies that the transform, body

@@ -109,6 +109,23 @@ impl Part {
         package: &mut Package,
         by: Shift,
     ) -> Result<(Vec<u64>, super::ComponentSizes)> {
+        for member in &self.solids {
+            let name = with_identity(&member.name, &self.renamed)?;
+            let mut stream = Stream::read(&member.bytes)?;
+            streams::renumber(&mut stream, by.steps)?;
+            if name.ends_with(".smbh") {
+                root.histories.join(
+                    &mut stream,
+                    &mut self.design,
+                    self.host.tables.context,
+                    &self.steps.timeline,
+                )?;
+            }
+            package.members.push(Member {
+                name,
+                bytes: stream.write()?,
+            });
+        }
         let part = Design::of(&self.design)?;
         root.segment.skip_to(self.design.next() + by.records);
         for (kind, ids) in self.design.types() {
@@ -133,15 +150,6 @@ impl Part {
 
         self.put_sizes(root, by)?;
         self.put_steps(root, by)?;
-        for member in &self.solids {
-            let name = with_identity(&member.name, &self.renamed)?;
-            let mut stream = Stream::read(&member.bytes)?;
-            streams::renumber(&mut stream, by.steps)?;
-            package.members.push(Member {
-                name,
-                bytes: stream.write()?,
-            });
-        }
 
         self.put_sketches(root, &part, by)?;
         let solids = part.read(self.host.solids)?.links("list")?;

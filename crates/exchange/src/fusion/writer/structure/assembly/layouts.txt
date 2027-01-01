@@ -32,7 +32,7 @@ set names = whole point-name curve-name
 def cost = u32 f64 u32 ref(companion) flag*3 ref(times)
 def owned-end = header z8 ref(owned)
 def scope-start = text z3
-def scope-end = u32 text u32 z15 ref(made) z1 u32 :cost z2 :owned-end
+def scope-end = state=u32 text u32 z15 ref(made) z1 previous=u32 :cost z2 :owned-end
 def result = n(ref(group)) z4 n(ref(node)) z4 n(ref(group))
 def matrix = f64*16
 def box = flag f64*6 flag
