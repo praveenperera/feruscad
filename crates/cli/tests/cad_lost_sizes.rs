@@ -62,6 +62,21 @@ fn assert_names_only(file: &Value, size: &str) {
     assert_eq!(names, size);
 }
 
+/// A design of parts from the helpers of [`MODEL`]
+fn design(build: &str) -> String {
+    let (helpers, _) = MODEL.split_once("fn build()").unwrap();
+    let helpers = helpers.replace("/// The larger wheel\ninput large: Bool = false\n", "");
+    format!("{helpers}fn build() -> Result<Design> {{{build}}}")
+}
+
+fn assert_refused(folder: &Folder, args: &[&str]) {
+    let strict = &["export", "model.fcad", "--cad-history", "strict"];
+    let (code, text) = folder.told(&[strict, args].concat());
+    assert_eq!(code, 1, "{args:?}: {text}");
+    let why = "only keep the present values of `reach`";
+    assert_has(&text, &["cad_history_refused", why]);
+}
+
 fn entry(folder: &Folder, file: &str, name: &str) -> String {
     let bytes = fs::read(folder.0.join(file)).unwrap();
     let mut text = String::new();
@@ -127,4 +142,42 @@ fn files_name_lost_sizes_and_keep_the_others_editable() {
     let out = export(&folder, &[WHEEL, &["--ipt", "out.ipt"]].concat());
     assert_eq!(out["cad"][0]["editability"], "checked_fixed_solid");
     assert_names_only(&out["cad"][0], "`small`");
+}
+
+#[test]
+fn a_second_part_from_one_helper_loses_the_same_sizes() {
+    let model = design(
+        r#"
+    let reach = 20mm
+    let a = wheel(reach: reach, lead: lead)?
+    let b = wheel(reach: reach, lead: lead)?.moved(X * width * 2)?
+    design(parts: [part("a", a)?, part("b", b)?])
+"#,
+    );
+    let folder = Folder::new("cad-lost-twice", &[("model.fcad", &model)]);
+    for part in ["a", "b"] {
+        assert_refused(&folder, &["--cad-part", part, "--f3d", "no.f3d"]);
+        let out = export(&folder, &["--cad-part", part, "--f3d", "out.f3d"]);
+        assert_eq!(out["cad"][0]["editability"], SOME_LOST, "{part}");
+        assert_names_only(&out["cad"][0], "`reach`");
+    }
+}
+
+#[test]
+fn a_loft_inside_the_design_leaves_other_parts_strict() {
+    let model = design(
+        r#"
+    let plate = rectangle(width, height: 20mm, at: (60mm, 0mm))?.extrude(5mm)?
+    let reach = 20mm
+    design(parts: [part("wheel", wheel(reach: reach, lead: lead)?)?, part("plate", plate)?])
+"#,
+    );
+    let folder = Folder::new("cad-lost-inside", &[("model.fcad", &model)]);
+    assert_refused(&folder, &["--cad-part", "wheel", "--f3d", "no.f3d"]);
+    let strict = &["--cad-history", "strict", "--cad-part", "plate"];
+    let files = &["--fcstd", "plate.FCStd", "--f3d", "plate.f3d"];
+    let out = export(&folder, &[&strict[..], files].concat());
+    for file in [&out["fcstd_history"], &out["cad"][0]] {
+        assert_eq!(file["editability"], "editable_history", "{file:#}");
+    }
 }

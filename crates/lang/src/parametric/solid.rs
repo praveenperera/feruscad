@@ -765,6 +765,7 @@ impl Lower<'_> {
         }
         let mut raw_parts: BTreeMap<Key, &str> = BTreeMap::new();
         for item in parts.items()? {
+            self.note_lofts_of(item);
             if matches!(item.kind, Kind::Arms(..)) {
                 self.switched_part(item, &mut raw_parts, &held, captured);
                 continue;

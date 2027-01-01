@@ -627,7 +627,7 @@ fn write_part(
         );
         return Ok((out, None));
     }
-    let losses = Losses::of(losses).with_lost_sizes(model);
+    let losses = Losses::of(losses).with_lost_sizes(model, key);
     if mode == HistoryMode::Strict && !losses.certain.is_empty() {
         return Err(Error::StrictHistoryRefused {
             part: key.clone(),

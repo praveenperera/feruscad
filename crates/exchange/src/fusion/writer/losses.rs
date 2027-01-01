@@ -3,9 +3,9 @@
 //! The list of losses says for every target what a fixed boundary would no longer follow. This writer
 //! keeps some of these forms as sketches
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use feruscad_files::parametric::ParametricModel;
+use feruscad_files::parametric::{ItemId, Key, ParametricModel};
 
 use super::evidence;
 use crate::{Outcome, Transfer};
@@ -79,23 +79,27 @@ impl Losses {
         Self { certain, avoided }
     }
 
-    /// Adds the sizes that the model only has as numbers. The sections of a loft can have hundreds of
-    /// corners from a formula that no model keeps, and no sketch can then follow what it is made of
-    pub fn with_lost_sizes(mut self, model: &ParametricModel) -> Self {
-        let lofts = self.avoided.iter().chain(&self.certain);
-        let lofts: BTreeMap<_, _> = lofts
-            .filter(|loss| loss.reason == "loft")
-            .map(|loss| (loss.item.clone(), loss.origin))
-            .collect();
-        let lost: Vec<_> = (model.transfers().into_iter())
-            .filter(|note| note.is_lost_size())
-            .map(|note| note.why)
-            .collect();
-        for (item, origin) in lofts {
-            self.certain.extend(lost.iter().map(|why| {
-                evidence(&item, "sections", origin, Outcome::Fixed, "lost_sizes").detail(why)
-            }));
-        }
+    /// Adds the sizes that the sections of lofts in a part only have as numbers. The corners of many
+    /// sections can follow from a formula that no model keeps, and no sketch can then follow what it
+    /// is made of. A note about the whole model can only mean a part with a loft
+    pub fn with_lost_sizes(mut self, model: &ParametricModel, part: &Key) -> Self {
+        let mut all = self.avoided.iter().chain(&self.certain);
+        let has_loft = all.any(|loss| loss.reason == "loft");
+        let own = model.part_id(part).map(ItemId::Part);
+        let notes = model.transfers().into_iter().filter(|note| {
+            note.is_lost_size() && (Some(note.of) == own || (note.of == ItemId::Model && has_loft))
+        });
+        self.certain.extend(notes.map(|note| {
+            let origin = note.origin.into();
+            evidence(
+                part.as_str(),
+                "sections",
+                origin,
+                Outcome::Fixed,
+                "lost_sizes",
+            )
+            .detail(note.why)
+        }));
         self
     }
 

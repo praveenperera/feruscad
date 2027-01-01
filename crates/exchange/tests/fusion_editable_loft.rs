@@ -645,10 +645,10 @@ fn circles_beside_each_other_are_refused() {
 }
 
 /// What a capture says about sizes that only went into a formula that no model keeps
-fn with_lost_sizes(model: ParametricModel) -> ParametricModel {
+fn with_lost_sizes(model: ParametricModel, of: ItemId) -> ParametricModel {
     let note = feruscad_files::parametric::Transfer {
         what: IntentKind::Equations,
-        of: ItemId::Model,
+        of,
         origin: Origin::Authored,
         outcome: feruscad_files::parametric::Outcome::Fixed,
         why: "the sections only keep the present values of `reach`, `depth`".into(),
@@ -658,10 +658,10 @@ fn with_lost_sizes(model: ParametricModel) -> ParametricModel {
 
 #[test]
 fn sizes_that_the_sections_lost_are_losses() {
-    let model = with_lost_sizes(tower());
+    let model = with_lost_sizes(tower(), ItemId::Model);
     let is_lost = |own: &Transfer| {
         let text = own.consequence.as_deref().unwrap_or_default();
-        (own.item.as_str(), own.outcome, own.reason) == ("body", Outcome::Fixed, "lost_sizes")
+        (own.item.as_str(), own.outcome, own.reason) == ("part", Outcome::Fixed, "lost_sizes")
             && text.contains("`reach`, `depth`")
     };
     let reasons = refusal(&model);
@@ -687,10 +687,34 @@ fn a_part_without_a_loft_lost_nothing_in_sections() {
             origin: StepOrigin::Authored,
         },
     };
-    let model = with_lost_sizes(model(&[("side", 20.)], block, vec![]));
+    let model = with_lost_sizes(model(&[("side", 20.)], block, vec![]), ItemId::Model);
     let built = model.rebuild().unwrap();
     let out = write_fusion(&built, &key("part"), HistoryMode::Strict).unwrap();
     assert_eq!(out.editability, EditableHistory);
+}
+
+#[test]
+fn a_loft_beside_one_with_lost_sizes_stays_strict() {
+    let tower = tower();
+    let mut other = tower.parts()[0].clone();
+    other.name = key("other");
+    let parts = ModelParts {
+        parameters: tower.parameters().clone(),
+        parts: vec![tower.parts()[0].clone(), other],
+        ..Default::default()
+    };
+    let model = ParametricModel::new(key("pair"), parts).unwrap();
+    let lossy = ItemId::Part(model.part_id(&key("part")).unwrap());
+    let model = with_lost_sizes(model, lossy);
+    assert!(
+        refusal(&model)
+            .iter()
+            .any(|own| own.reason == "lost_sizes" && own.item == "part")
+    );
+    let built = model.rebuild().unwrap();
+    let out = write_fusion(&built, &key("other"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    assert!(out.transfers.iter().all(|own| own.reason != "lost_sizes"));
 }
 
 /// A wheel whose teeth turn by half a pitch over its height. Two sizes and a level are in the

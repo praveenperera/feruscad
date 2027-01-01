@@ -11,6 +11,7 @@ mod gears;
 mod interval;
 mod lattice;
 mod lists;
+mod lost_sizes;
 mod mechanical;
 mod motion;
 mod numbers;
@@ -300,6 +301,7 @@ fn capture_scope(
             formulas: vec![],
             parts: ModelParts::default(),
             notes: vec![],
+            lost: lost_sizes::LostSizes::default(),
             calls: BTreeMap::new(),
             active: Owner::Global,
             guards: vec![],
@@ -317,10 +319,18 @@ fn capture_scope(
             .filter(|(owner, _)| state.scope.retains_loss(owner))
             .map(|(_, note)| note)
             .collect();
+        let lost: Vec<_> = state.lost.into_parts().collect();
         let mut model = ParametricModel::new(name, state.parts).map_err(|e| {
-            let losses = notes.iter().filter(|note| note.outcome.is_loss());
-            Error::Model(e, losses.cloned().collect())
+            let losses = notes.iter().filter(|note| note.outcome.is_loss()).cloned();
+            let lost = lost.iter();
+            let lost = lost.map(|(_, loft)| lost_sizes::transfer(source, ItemId::Model, loft));
+            Error::Model(e, losses.chain(lost).collect())
         })?;
+        let lost = lost.iter().map(|(part, loft)| {
+            let part = model.part_id(part).map_or(ItemId::Model, ItemId::Part);
+            lost_sizes::transfer(source, part, loft)
+        });
+        let notes: Vec<_> = notes.into_iter().chain(lost).collect();
         for note in notes {
             model = model.with_note(note).map_err(|e| Error::Model(e, vec![]))?;
         }
@@ -346,6 +356,7 @@ struct Lower<'a> {
     formulas: Vec<(Span, Key, Formula)>,
     parts: ModelParts,
     notes: Vec<(Owner, Transfer)>,
+    lost: lost_sizes::LostSizes,
     active: Owner,
     calls: BTreeMap<Site, (&'static str, Owner)>,
     guards: Vec<Guard>,
@@ -1086,14 +1097,6 @@ fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
     }
 }
 
-/// Whether a loft fills straight walls between drawings on planes, and not a smooth skin
-fn joins_sections(slots: &[Option<Resolved>]) -> bool {
-    let first = slots.first().and_then(Option::as_ref);
-    first
-        .and_then(|own| own.value.items())
-        .is_some_and(|items| items.iter().any(|own| own.call() == "section"))
-}
-
 // A loop evaluates every row, but only the selected row's formulas drive its part.
 fn trace(
     syntax: &Syntax<'_>,
@@ -1173,6 +1176,7 @@ impl Lower<'_> {
             let kind = self.builtin(name, &args).unwrap_or(Kind::Unknown);
             return self.node(e.span, kind);
         }
+        let mut loft_trail = None;
         let kind = match &e.kind {
             ExprKind::Name(n) => {
                 if let Some(declaration) = self.syntax.declaration(n.span) {
@@ -1450,8 +1454,8 @@ impl Lower<'_> {
                         });
                         given.collect::<Vec<_>>()
                     });
-                    if name == "loft" && joins_sections(&slots) {
-                        self.told_lost_sizes(e.span, &trail);
+                    if name == "loft" {
+                        loft_trail = Some(trail);
                     }
                     Kind::Call(name, slots)
                 } else if let Some(of) = syntax.absolute(e.span) {
@@ -1470,6 +1474,9 @@ impl Lower<'_> {
             }
         };
         let node = self.node(e.span, kind);
+        if let Some(trail) = loft_trail {
+            self.note_loft(&node, &trail);
+        }
         if let Some(answer) = self.measured_on_file(&node) {
             return answer;
         }
@@ -1542,29 +1549,6 @@ impl Lower<'_> {
                 Resolved::unknown(e.span).value
             }
             _ => node,
-        }
-    }
-
-    /// The corners of many sections often follow from sizes through a formula that no parameter can
-    /// have, and then the sections stay as they are when somebody edits these sizes
-    fn told_lost_sizes(&mut self, loft: Span, trail: &expand::Trail) {
-        let names = self.lost_sizes(trail);
-        if names.is_empty() {
-            return;
-        }
-        let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
-        let why = format!(
-            "line {}: the sections of a loft only keep the present values of {}",
-            self.source.place(loft.start).line,
-            names.join(", ")
-        );
-        if self.notes.iter().all(|(_, note)| note.why != why) {
-            self.transfer(
-                self.active.clone(),
-                IntentKind::Equations,
-                Outcome::Fixed,
-                why,
-            );
         }
     }
 
