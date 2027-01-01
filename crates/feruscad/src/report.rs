@@ -587,7 +587,8 @@ pub struct Answer {
     pub asked: Option<AskedFit>,
     /// A place that shows it
     pub place: Option<Point3>,
-    /// What it means and what may help, for a person to read
+    /// What it means and what may help. It can go on from the number, as in `wide at the narrowest
+    /// place`, so a person reads [`Answer::finding`]
     pub text: String,
     /// What it takes for granted
     pub assumptions: Vec<String>,
@@ -666,19 +667,24 @@ impl Answer {
         }
         id
     }
+
+    /// The number with its limits, and the text that goes on from it
+    pub fn finding(&self) -> String {
+        let mut finding = String::new();
+        if let Some(found) = self.measured {
+            finding += &format!("{found} ");
+        }
+        if let Some(limits) = self.limits {
+            finding += &format!("({limits}) ");
+        }
+        finding + &self.text
+    }
 }
 
 /// The name, the number with its limits, and the text
 impl fmt::Display for Answer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:", self.id())?;
-        if let Some(found) = self.measured {
-            write!(f, " {found}")?;
-        }
-        if let Some(limits) = self.limits {
-            write!(f, " ({limits})")?;
-        }
-        write!(f, " {}", self.text)?;
+        write!(f, "{}: {}", self.id(), self.finding())?;
         if let Some(asked) = self.asked {
             write!(f, " [designed: {asked}]")?;
         }

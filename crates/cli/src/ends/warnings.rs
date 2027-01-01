@@ -101,21 +101,24 @@ impl Warnings {
                 self.judged,
                 counted(self.judged, "size", "sizes")
             );
-            if !is_as_given {
-                let _ = write!(out, ", first with {sizes}");
-            }
-            if let Some((worst, sizes)) = &own.worst {
-                let measured = worst.measured.map(told).unwrap_or_default();
-                let limit = worst.limits.map(wanted).unwrap_or_default();
-                let _ = write!(
-                    out,
-                    ", worst with {sizes}, where it is {measured} and should be {limit}"
-                );
-            }
+            let worst = own.worst.as_ref();
             if is_as_given {
+                if let Some((worst, sizes)) = worst {
+                    let measured = worst.measured.map(told).unwrap_or_default();
+                    let limit = worst.limits.map(wanted).unwrap_or_default();
+                    let _ = write!(
+                        out,
+                        ", worst with {sizes}, where it is {measured} and should be {limit}"
+                    );
+                }
                 out.push_str(", as above\n");
             } else {
-                let _ = writeln!(out, ": {}", without_noise(&answer.text));
+                let _ = write!(out, ", first with {sizes}");
+                if let Some((_, sizes)) = worst {
+                    let _ = write!(out, ", worst with {sizes}");
+                }
+                let (shown, _) = worst.unwrap_or(&own.first);
+                let _ = writeln!(out, ": {}", without_noise(&shown.finding()));
             }
         }
     }

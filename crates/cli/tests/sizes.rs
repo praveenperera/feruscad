@@ -780,11 +780,42 @@ fn build() -> Result<Design> {
     fs::write(folder.0.join("rib.fcad"), rib).expect("a file");
     let (exit, text) = folder.told(&["check", "rib.fcad", "--ends"]);
     assert_eq!(exit, 0, "{text}");
+    // the text of the warning goes on from its number
+    let told = "0.2mm (should be at least 0.5mm) warning: wide at the narrowest place";
     assert_has(
         &text,
         &[
-            "warns body-width:part at 1 of 3 sizes, first with rib=0.2mm",
+            &format!("warns body-width:part at 1 of 3 sizes, first with rib=0.2mm: {told}"),
             "ok, with 1 warning, ",
+        ],
+    );
+    let (exit, text) = folder.told(&["check", "rib.fcad", "--ends", "--json"]);
+    assert_eq!(exit, 0, "{text}");
+    let warning = &parsed(&text)["ends"]["warnings"][0]["worst"];
+    assert_eq!(
+        (&warning["measured"], &warning["limits"]),
+        (&json!("0.2mm"), &json!("at least 0.5mm"))
+    );
+    let search = ["optimize", "rib.fcad", "--goal", "mass", "--evaluations"];
+    let (exit, text) = folder.told(&[&search[..], &["1", "rib=0.2mm"]].concat());
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &[&format!("body-width:part — {told}")]);
+
+    // the sizes as given have no such warning, one end has it and another one has it worse
+    let ribs = rib
+        .replace(
+            "fn build()",
+            "/// Across another rib\ninput low: Length = 2mm in 0.3mm..=4mm\n\nfn build()",
+        )
+        .replace("depth: rib", "depth: min(rib, low)")
+        .replace("0.2mm..=4mm", "0.4mm..=4mm");
+    fs::write(folder.0.join("ribs.fcad"), ribs).expect("a file");
+    let (exit, text) = folder.told(&["check", "ribs.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            ", first with rib=0.4mm, worst with low=0.3mm: 0.3mm (should be at least 0.5mm) warning: wide at the narrowest place",
         ],
     );
 }

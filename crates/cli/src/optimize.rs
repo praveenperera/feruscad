@@ -294,7 +294,7 @@ fn answer(
                     "Baseline {} {} — {}",
                     answer.verdict.as_str(),
                     answer.id(),
-                    answer.text
+                    answer.finding()
                 );
             }
         }
@@ -305,7 +305,7 @@ fn answer(
                     caveats.insert((
                         check.verdict.as_str(),
                         check.name.clone(),
-                        check.detail.as_str(),
+                        check.detail.clone(),
                     ));
                 }
             }
@@ -314,7 +314,7 @@ fn answer(
                     .open()
                     .filter(|a| matches!(a.verdict, Verdict::NotClear | Verdict::NotSupported))
                 {
-                    caveats.insert((answer.verdict.as_str(), answer.id(), answer.text.as_str()));
+                    caveats.insert((answer.verdict.as_str(), answer.id(), answer.finding()));
                 }
             }
         }
@@ -323,7 +323,7 @@ fn answer(
         }
         if let Some(report) = best.and_then(|evaluation| evaluation.report.as_ref()) {
             for warning in report.answers.iter().filter(|answer| answer.is_warning) {
-                let _ = writeln!(text, "{} — {}", warning.id(), warning.text);
+                let _ = writeln!(text, "{} — {}", warning.id(), warning.finding());
             }
         }
         let defaults = printer.printer.defaults();
