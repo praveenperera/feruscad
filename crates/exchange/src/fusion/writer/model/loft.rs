@@ -35,6 +35,11 @@ const MOST_DRIVEN: usize = 256;
 /// reader of this crate refuses one with half as many again
 const MOST_IN_ALL: usize = 2048;
 
+/// The most edges of all sections together where parameters move corners. Each such corner needs
+/// helping points, and the reader of this crate refuses a file with a quarter more of them over 64
+/// sections
+const MOST_IN_ALL_DRIVEN: usize = 1536;
+
 /// How far the block goes beyond the sections on each side, in mm
 const ROOM: f64 = 1.0;
 
@@ -144,7 +149,7 @@ impl<'a> Translation<'a> {
         let (frame, planes) = self.stacked(sections, &states, beside)?;
         let mut floors = Vec::new();
         let mut middle = None;
-        let (mut edges, mut all) = (None, 0);
+        let (mut edges, mut all, mut is_driven) = (None, 0, false);
         for (number, ((section, own), laid)) in (1..).zip(sections.iter().zip(&solved).zip(&planes))
         {
             let step: Key = format!("{name}_section_{number}").parse()?;
@@ -173,9 +178,15 @@ impl<'a> Translation<'a> {
                 let own = own.as_ref();
                 own.is_some_and(|own| own.low.is_fixed() && own.high.is_fixed())
             };
+            let moves = !breadth.iter().all(is_still);
+            is_driven |= moves;
             ensure!(
-                own <= MOST_DRIVEN || breadth.iter().all(is_still),
+                own <= MOST_DRIVEN || !moves,
                 "section {number} of the loft has {own} edges that follow parameters, and at most {MOST_DRIVEN} are supported"
+            );
+            ensure!(
+                all <= MOST_IN_ALL_DRIVEN || !is_driven,
+                "parameters move corners of the loft and its sections have more than {MOST_IN_ALL_DRIVEN} edges together, which is unsupported"
             );
             let level = laid.level.formula().cloned();
             let level = level.map(|own| self.stated(own, Kind::Length, "level"));

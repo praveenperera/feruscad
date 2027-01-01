@@ -589,8 +589,9 @@ The same feature writes F3D parts.
   single one through more sections and no reference file shows a flag against that. The first Loft is intersected with
   a block that is large enough at every value, and the others are joined. The planes and all corners have equations.
   A section is one loop of straight sides, with as many of them as the others have, or one of two circles on one axis.
-  The limits are 64 sections, 512 edges in each, 256 where the corners follow parameters, and 2048 in all. The file
-  does not say which edges a wall joins. The `loft_edge_order` transfer reports that Fusion has to find the same ones
+  The limits are 64 sections, 512 edges in each and 2048 in all. Where parameters move corners they are 256 and 1536,
+  so that FerusCAD can read the file. The file does not say which edges a wall joins. The `loft_edge_order` transfer
+  reports that Fusion has to find the same ones
 - The model of a part has no inverse angles, and it folds a formula of fixed sizes that it cannot hold to a number. The
   capture of a `loft` says which named sizes its sections lost that way, with a transfer for `equations` that is
   `fixed`. Strict refuses such a loft

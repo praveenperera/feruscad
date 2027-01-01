@@ -1113,8 +1113,9 @@ Fusion keeps a `loft` editable if its sections are parallel and each is one loop
 as the others. Two circles on one axis work too. Levels and corners follow their parameters. The file has one Loft
 feature for each two neighboring sections, so the walls stay straight between them.
 
-A loft can have 64 sections, 512 sides in each (256 if parameters move the corners) and 2048 sides in all. No Fusion run
-has confirmed that an edit keeps the same corners joined, so check a twisted loft after the first edit.
+A loft can have 64 sections, 512 sides in each and 2048 sides in all. If parameters move corners, it can have 256 sides in
+each and 1536 in all. No Fusion run has confirmed that an edit keeps the same corners joined, so check a twisted loft
+after the first edit.
 
 Strict mode refuses smooth lofts, and lofts between planes that are not parallel, sections with holes or curved sides,
 other numbers of sides or more than two circles.

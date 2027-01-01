@@ -901,17 +901,30 @@ fn too_many_sections_or_edges_are_refused() {
         &model(&[], lofted(sections.into()), vec![]),
         "the sections of the loft have more than 2048 edges together",
     );
-    let corners = (0..257).map(|n| {
-        let angle = TAU * f64::from(n) / 257.;
-        let way = [cos(angle), sin(angle)];
-        (way.map(|own| of("wide") * own), way.map(|own| own * 50.))
-    });
+    let driven = |count: u32| {
+        let corners = (0..count).map(|n| {
+            let angle = TAU * f64::from(n) / f64::from(count);
+            let way = [cos(angle), sin(angle)];
+            (way.map(|own| of("wide") * own), way.map(|own| own * 50.))
+        });
+        polygon(corners.collect())
+    };
     let sections = vec![
         section(PlannedPlane::xy(), ring(257, 50., 0., [0., 0.])),
-        section(at(5.), polygon(corners.collect())),
+        section(at(5.), driven(257)),
     ];
     assert_refused(
         &model(&[("wide", 50.)], lofted(sections), vec![]),
         "section 2 of the loft has 257 edges that follow parameters, and at most 256 are supported",
+    );
+    let still = (1..8).map(|n| section(at(5. * f64::from(n)), ring(200, 50., 0., [0., 0.])));
+    let sections = [section(PlannedPlane::xy(), driven(200))];
+    assert_refused(
+        &model(
+            &[("wide", 50.)],
+            lofted(sections.into_iter().chain(still).collect()),
+            vec![],
+        ),
+        "parameters move corners of the loft and its sections have more than 1536 edges together",
     );
 }
