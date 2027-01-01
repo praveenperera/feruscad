@@ -1205,6 +1205,8 @@ To make one:
    pre-release, which they only take by its name
 6. Look at the jobs `publish-npm` and `publish-crates`, which begin then. If one stops halfway, run it again, or start the workflow by hand with the
    tag. What is out already stays as it is
+7. Update the program on your own computer with the public installer. Check that a new terminal finds only this one and that `feruscad --version`
+   shows the new version, then run `feruscad check` and `feruscad export` on a model
 
 Both registries only trust a workflow for a name that they know, so the first version of each crate and package goes there by hand, and the two jobs
 fail until it is there:

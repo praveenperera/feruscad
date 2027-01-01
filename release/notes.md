@@ -1,21 +1,27 @@
-# 0.4.0
+# 0.5.0
 
-FerusCAD 0.4.0 adds editable Fusion 360 assemblies with native joints and equation-driven features, a unified shared parametric IR with persistent IDs, nested assemblies, and 2D sketch constraints, real-print engineering and assembly checks, and four new local browser CAD generators.
+FerusCAD 0.5.0 makes checks and docs better for parts that get printed, explains why parts move on a plate, and lets Rust programs exchange models with other CAD tools through CADIR documents.
 
-- **Editable Fusion 360 assemblies, joints, and equation-driven features**
-  - **Whole-design `.f3d` export:** export multi-part designs to Fusion 360 with native joints built from mates, disjoint component histories, typed archive readback verification, and inline refusal reports when an editable construct cannot be represented
-  - **Equation-driven geometry:** preserve threads, gears, rings, coils, worm sweeps, tilted pads, signed cuts, reversible rod axes, and declared parameter range bounds across Fusion edits and recomputation
-- **Shared parametric IR, persistent IDs, nested assemblies, and sketch constraints**
-  - **Unified `.fcad` and Rust SDK history:** solids, drawings, 2D profiles, patterns, bounded loops, choices, fits, drill heads, print hints, and worms share one parametric IR with incremental rebuilds that reuse unchanged parts, placements, and checks
-  - **2D sketch constraints and solve status:** add horizontal/vertical offsets, parallel, perpendicular, midpoint, symmetry, point-on-circle, and line-circle tangency constraints with residual-bounded Jacobian rank reporting (`FullyConstrained`, `UnderConstrained`, `Redundant`, `UnderConstrainedRedundant`)
-  - **Persistent IDs and nested assemblies:** assign stable model IDs and topological face references that survive renames and reorders, plus nested subassemblies and mechanical couplings with explicit export loss ledgers
-- **Real-print engineering, assembly, and fit verification**
-  - **Fit calibration and split parts:** generate labeled calibration coupons (`feruscad fit`), track split-joint calibration and signed fit targets, and verify walls drawn line to line
-  - **Assembly procedures and cantilever flex:** verify step-by-step assembly access, tool envelopes, chained motions, cantilever flex with rigid cores (`FlexInstall`), wood pilot holes, and wall anchor embedment
-  - **Print planning and visuals:** support bed exclusion zones, per-part walls and infill, realistic baseline speed classes in `ready`, reference parts rendered in `look` and excluded from printed volume/mass totals, and updated plain-English documentation
-- **Browser CAD generators and viewer**
-  - **Local Tools gallery:** added drawer organizer, cabinet pull drill guide, vacuum hose adapter, and electronics project box generators with custom print beds and local browser STEP export
-  - **Viewer polish:** added a model picker to full-screen showcase viewers and a home icon on view cube hover
+- **Checks and docs from real prints**
+  - **Warnings with their numbers:** `check --ends`, `optimize` and `slice` now show the measured value and its limit in every warning, as `check` does
+  - **Snaps, beads and hooks:** FerusCAD treats all parts as rigid, so a part that holds at rest can still come out when its arms bend. [motion.md](https://github.com/praveenperera/feruscad/blob/master/docs/motion.md#a-part-held-by-something-that-bends) shows how to check both cases with one model
+  - **Test pieces:** a new [recipe](https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md#a-small-test-piece-of-a-joint) prints only the joint of a part, cut from the finished parts, before you print all of it
+  - **Soft parts:** the docs say how to model foam, rubber or fabric that is smaller under load
+  - **Assembly order:** if another scene of a model has an `assembly_order`, the note about a missing one names that scene
+- **Fusion exports that stopped following an edit**
+  - **Who is affected:** `.f3d` files from 0.4.0 whose model has a formula with `min` right after a number with a unit and `*` or `/`, such as `14mm * min(1, pins - 1)`. Fusion read `min` as minutes. Such a file opens with the right shape, but it stays wrong after an edit and Fusion shows no warning. Export it again with 0.5.0
+  - **Parameter names:** a parameter with a name that Fusion uses for a unit, such as `foot`, gets another name in the file, and the export tells you which
+- **Plates and projects**
+  - **Why a part moved:** an export that has to move a part on its plate now gives the reason, also in the report and the JSON. A gap of exactly 5 mm between parts is enough
+  - **Parts with a choice:** IDs, notes and references stay when you select another option and go back, and a new name applies to every option
+- **For Rust programs**
+  - **CADIR documents:** the new `cadir` module of `feruscad-exchange` writes and reads parts, equations, primitives and joints, and reports each step that would lose its history
+  - **Changed errors:** several error types of `feruscad-kernel` are now aliases of `Located`, so code that names them may need a small change
+- **Smaller changes**
+  - Straight moves of one part are now proven along their whole way instead of sampled every 0.2 mm
+  - Programs built from source show their commit in `feruscad --version`
+
+An older FerusCAD may refuse a project file from 0.5.0 if the project has a part with a choice. Projects from older versions open as before.
 
 - How to install it: [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md)
 - How to write a model: [language.md](https://github.com/praveenperera/feruscad/blob/master/docs/language.md)
