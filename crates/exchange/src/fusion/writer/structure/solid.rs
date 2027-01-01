@@ -5,7 +5,7 @@
 //! a size changes, so everything that hangs on a face can be found again by them
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use eyre::{OptionExt, Result, bail, ensure};
 use feruscad_kernel::trig::atan2;
@@ -261,6 +261,35 @@ fn is_kept(now: &FaceNames, before: &FaceNames) -> bool {
     before.iter().all(|name| now.contains(name))
 }
 
+/// The uses of edges by the names on both sides
+struct Uses<'a> {
+    all: &'a [NamedUse],
+    places: HashMap<[&'a FaceName; 2], Vec<usize>>,
+}
+
+impl<'a> Uses<'a> {
+    fn of(all: &'a [NamedUse]) -> Self {
+        let mut places: HashMap<_, Vec<_>> = HashMap::new();
+        for (place, ([own, behind], _)) in all.iter().enumerate() {
+            for name in own {
+                for other in behind {
+                    places.entry([name, other]).or_default().push(place);
+                }
+            }
+        }
+        Self { all, places }
+    }
+
+    /// The use between two faces that still have all of these names, unless there are more
+    fn only(&self, [own, behind]: &[FaceNames; 2]) -> Option<usize> {
+        let places = self.places.get(&[own.first()?, behind.first()?])?;
+        let uses = places.iter().map(|&place| &self.all[place]);
+        let mut found = uses.filter(|([a, b], _)| is_kept(a, own) && is_kept(b, behind));
+        let (_, first) = found.next()?;
+        found.next().is_none().then_some(*first)
+    }
+}
+
 impl Solid {
     /// The bodies that are there after the last step of a stream, with the names that they have
     pub fn named(stream: &Stream) -> Result<Vec<Self>> {
@@ -364,9 +393,10 @@ impl Solid {
 
     /// The entities with these numbers, which only lead to each other
     fn only(&self, kept: &BTreeSet<usize>) -> Result<Self> {
+        let places: Vec<usize> = kept.iter().copied().collect();
         let place = |old: usize| {
-            let new = kept.iter().position(|&id| id == old);
-            new.ok_or_eyre("a loose reference")
+            let new = places.binary_search(&old);
+            new.ok().ok_or_eyre("a loose reference")
         };
         let entities = kept.iter().map(|&id| moved(&self.entities[id], place));
         Ok(Self {
@@ -851,26 +881,21 @@ impl Solid {
         now: impl Fn(&FaceNames) -> Result<FaceNames>,
     ) -> Result<()> {
         let (coedges, others) = (self.named_coedges()?, other.named_coedges()?);
-        for (between, coedge) in &others {
-            let is_only = |all: &[NamedUse], key: &[FaceNames; 2]| {
-                let same = all
-                    .iter()
-                    .filter(|(own, _)| own.iter().zip(key).all(|(own, key)| is_kept(own, key)));
-                same.count() == 1
-            };
-            if !is_only(&others, between) {
-                continue;
+        let links = {
+            let (coedges, others) = (Uses::of(&coedges), Uses::of(&others));
+            let mut links = Vec::new();
+            for (between, coedge) in others.all {
+                if others.only(between).is_none() {
+                    continue;
+                }
+                let [own, behind] = between;
+                let key = [now(own)?, now(behind)?];
+                links.extend(coedges.only(&key).map(|found| (*coedge, found)));
             }
-            let [own, behind] = between;
-            let key = [now(own)?, now(behind)?];
-            if !is_only(&coedges, &key) {
-                continue;
-            }
-            let found = coedges
-                .iter()
-                .find(|(own, _)| own.iter().zip(&key).all(|(own, key)| is_kept(own, key)));
-            let Some(&(_, found)) = found else { continue };
-            for attribute in other.attributes(*coedge)? {
+            links
+        };
+        for (coedge, found) in links {
+            for attribute in other.attributes(coedge)? {
                 let family = other.family(attribute).to_vec();
                 if family.first() == Some(&text(SKETCH_LINK)) {
                     self.attach(found, &family)?;
@@ -963,13 +988,13 @@ impl Solid {
     fn sides(&self) -> Result<BTreeMap<usize, [Side; 2]>> {
         let mut sides: BTreeMap<usize, Vec<Side>> = BTreeMap::new();
         for face in self.all("face") {
+            let names = self.face_names(face)?;
             for (_, coedges) in self.coedges(face)? {
                 for coedge in coedges {
-                    let side = (face, self.face_names(face)?);
                     sides
                         .entry(self.follow(coedge, COEDGE_EDGE)?)
                         .or_default()
-                        .push(side);
+                        .push((face, names.clone()));
                 }
             }
         }
@@ -1021,19 +1046,17 @@ impl Solid {
             join(&mut same, a, b);
         }
         // a loop goes on when one of its edges does
+        let owners = later.loops()?.into_iter();
+        let owners: HashMap<usize, usize> = owners
+            .flat_map(|(owner, all)| all.into_iter().map(move |coedge| (coedge, owner)))
+            .collect();
+        let mut taken = HashSet::new();
         for (old, coedges) in self.loops()? {
             let kept = coedges.iter().filter_map(|c| same.get(c));
-            for &coedge in kept.collect::<Vec<_>>() {
-                let owner = later
-                    .loops()?
-                    .into_iter()
-                    .find(|(_, all)| all.contains(&coedge));
-                if let Some((new, _)) = owner
-                    && !same.values().any(|&taken| taken == new)
-                {
-                    same.insert(old, new);
-                    break;
-                }
+            let mut owners = kept.filter_map(|coedge| owners.get(coedge).copied());
+            if let Some(new) = owners.find(|new| !taken.contains(new)) {
+                taken.insert(new);
+                same.insert(old, new);
             }
         }
         let owners: Vec<(usize, usize)> = same.iter().map(|(&a, &b)| (a, b)).collect();
@@ -1082,6 +1105,11 @@ impl Solid {
             faces.add(key, face);
         }
         let mut around: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        let mut uses: HashMap<usize, Vec<usize>> = HashMap::new();
+        for coedge in self.all("coedge") {
+            let edge = self.follow(coedge, COEDGE_EDGE)?;
+            uses.entry(edge).or_default().push(coedge);
+        }
         for (edge, sides) in self.sides()? {
             let mut key = Vec::new();
             for (face, _) in &sides {
@@ -1095,15 +1123,13 @@ impl Solid {
                     .extend(key.clone());
             }
             curves.add(key.clone(), self.follow(edge, EDGE_CURVE)?);
-            for coedge in self.all("coedge") {
-                if self.follow(coedge, COEDGE_EDGE)? == edge {
-                    let mut own = key.clone();
-                    own.push(format!(
-                        "{:?}",
-                        values(&self.entities[coedge])[COEDGE_SENSE]
-                    ));
-                    coedges.add(own, coedge);
-                }
+            for &coedge in uses.get(&edge).into_iter().flatten() {
+                let mut own = key.clone();
+                own.push(format!(
+                    "{:?}",
+                    values(&self.entities[coedge])[COEDGE_SENSE]
+                ));
+                coedges.add(own, coedge);
             }
             edges.add(key, edge);
         }
