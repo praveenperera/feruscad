@@ -238,7 +238,7 @@ pub use shells::{GridMade, WallError, WallWay, Walled};
 pub use shown::{FoundSurface, Sureness};
 pub use side::PointSide;
 pub use simplify::{FewerOptions, FewerTriangles, SimplifyError, SimplifyErrorKind};
-pub use sketch::{Pin, Sketch, SketchError, SketchRule, Solved};
+pub use sketch::{ConstraintStatus, Pin, Sketch, SketchError, SketchRule, Solved};
 pub use skin::{FaceOutline, Skin, SkinError, SkinErrorKind};
 pub use slide::{Slide, SlideError};
 pub use solid::{ClosedSurface, Solid};

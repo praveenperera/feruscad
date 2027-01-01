@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use super::formula::Parameters;
 use super::profiles2d::{Boundary, drawing_with_holes};
-use super::{Formula, FormulaError, Key, PlannedProfile2d};
+use super::{ConstraintStatus, Formula, FormulaError, Key, PlannedProfile2d};
 
 /// A condition between the points of a sketch
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +35,37 @@ pub enum PlannedRule {
         c: Key,
         d: Key,
         angle: Formula,
+    },
+    /// Signed horizontal offset from `a` to `b`
+    DistanceX { a: Key, b: Key, offset: Formula },
+    /// Signed vertical offset from `a` to `b`
+    DistanceY { a: Key, b: Key, offset: Formula },
+    /// The lines through `a,b` and `c,d` are parallel
+    Parallel { a: Key, b: Key, c: Key, d: Key },
+    /// The lines through `a,b` and `c,d` are perpendicular
+    Perpendicular { a: Key, b: Key, c: Key, d: Key },
+    /// The point halfway from `a` to `b`
+    Midpoint { point: Key, a: Key, b: Key },
+    /// The reflection of `a` across the axis through `axis_a,axis_b` is `b`
+    Symmetric {
+        a: Key,
+        b: Key,
+        axis_a: Key,
+        axis_b: Key,
+    },
+    /// The point lies on the circle of positive radius around `center`
+    PointOnCircle {
+        point: Key,
+        center: Key,
+        radius: Formula,
+    },
+    /// The line through `a,b` touches the circle of positive radius around `center`.
+    /// The three authored point guesses select the tangent side across edits.
+    TangentLineCircle {
+        a: Key,
+        b: Key,
+        center: Key,
+        radius: Formula,
     },
 }
 
@@ -111,8 +142,7 @@ pub enum SketchPlanError {
 pub(super) struct SolvedPlan {
     pub(super) drawing: Drawing,
     pub(super) places: Vec<(Key, V2)>,
-    /// In how many ways its points can still move. The guesses decide about those
-    pub(super) freedom: usize,
+    pub(super) status: ConstraintStatus,
 }
 
 #[derive(Default)]
@@ -160,16 +190,31 @@ impl PlannedRule {
     pub fn points(&self) -> Vec<&Key> {
         match self {
             Self::At { point, .. } | Self::Coordinates { point, .. } => vec![point],
-            Self::Horizontal { a, b } | Self::Vertical { a, b } | Self::Distance { a, b, .. } => {
+            Self::Horizontal { a, b }
+            | Self::Vertical { a, b }
+            | Self::DistanceX { a, b, .. }
+            | Self::DistanceY { a, b, .. }
+            | Self::Distance { a, b, .. } => {
                 vec![a, b]
             }
-            Self::OnLine { point, a, b } => vec![point, a, b],
-            Self::EqualLength { a, b, c, d } | Self::Angle { a, b, c, d, .. } => vec![a, b, c, d],
+            Self::PointOnCircle { point, center, .. } => vec![point, center],
+            Self::TangentLineCircle { a, b, center, .. } => vec![a, b, center],
+            Self::Symmetric {
+                a,
+                b,
+                axis_a,
+                axis_b,
+            } => vec![a, b, axis_a, axis_b],
+            Self::Midpoint { point, a, b } | Self::OnLine { point, a, b } => vec![point, a, b],
+            Self::Parallel { a, b, c, d }
+            | Self::Perpendicular { a, b, c, d }
+            | Self::EqualLength { a, b, c, d }
+            | Self::Angle { a, b, c, d, .. } => vec![a, b, c, d],
         }
     }
 
     /// Its name in a feature graph
-    pub(crate) fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::At { .. } => "at",
             Self::Coordinates { .. } => "coordinates",
@@ -179,6 +224,14 @@ impl PlannedRule {
             Self::OnLine { .. } => "on_line",
             Self::EqualLength { .. } => "equal_length",
             Self::Angle { .. } => "angle",
+            Self::DistanceX { .. } => "distance_x",
+            Self::DistanceY { .. } => "distance_y",
+            Self::Parallel { .. } => "parallel",
+            Self::Perpendicular { .. } => "perpendicular",
+            Self::Midpoint { .. } => "midpoint",
+            Self::Symmetric { .. } => "symmetric",
+            Self::PointOnCircle { .. } => "point_on_circle",
+            Self::TangentLineCircle { .. } => "tangent_line_circle",
         }
     }
 
@@ -187,11 +240,21 @@ impl PlannedRule {
             Self::At { x, y, .. } | Self::Coordinates { x, y, .. } => {
                 vec![Sized::length("x", x), Sized::length("y", y)]
             }
+            Self::DistanceX { offset, .. } | Self::DistanceY { offset, .. } => {
+                vec![Sized::length("offset", offset)]
+            }
+            Self::PointOnCircle { radius, .. } | Self::TangentLineCircle { radius, .. } => {
+                vec![Sized::positive("radius", radius)]
+            }
             Self::Distance { length, .. } => vec![Sized::length("length", length)],
             Self::Angle { angle, .. } => vec![Sized::angle("angle", angle)],
             Self::Horizontal { .. }
             | Self::Vertical { .. }
             | Self::OnLine { .. }
+            | Self::Midpoint { .. }
+            | Self::Symmetric { .. }
+            | Self::Parallel { .. }
+            | Self::Perpendicular { .. }
             | Self::EqualLength { .. } => Vec::new(),
         }
     }
@@ -199,10 +262,19 @@ impl PlannedRule {
     fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match self {
             Self::At { x, y, .. } | Self::Coordinates { x, y, .. } => vec![x, y],
-            Self::Distance { length: own, .. } | Self::Angle { angle: own, .. } => vec![own],
+            Self::DistanceX { offset: own, .. }
+            | Self::DistanceY { offset: own, .. }
+            | Self::PointOnCircle { radius: own, .. }
+            | Self::TangentLineCircle { radius: own, .. }
+            | Self::Distance { length: own, .. }
+            | Self::Angle { angle: own, .. } => vec![own],
             Self::Horizontal { .. }
             | Self::Vertical { .. }
             | Self::OnLine { .. }
+            | Self::Midpoint { .. }
+            | Self::Symmetric { .. }
+            | Self::Parallel { .. }
+            | Self::Perpendicular { .. }
             | Self::EqualLength { .. } => Vec::new(),
         }
     }
@@ -242,6 +314,64 @@ impl PlannedRule {
                 b: pin(b),
                 c: pin(c),
                 d: pin(d),
+            },
+            Self::DistanceX { a, b, offset } => SketchRule::DistanceX {
+                a: pin(a),
+                b: pin(b),
+                offset: length(offset)?,
+            },
+            Self::DistanceY { a, b, offset } => SketchRule::DistanceY {
+                a: pin(a),
+                b: pin(b),
+                offset: length(offset)?,
+            },
+            Self::Parallel { a, b, c, d } => SketchRule::Parallel {
+                a: pin(a),
+                b: pin(b),
+                c: pin(c),
+                d: pin(d),
+            },
+            Self::Perpendicular { a, b, c, d } => SketchRule::Perpendicular {
+                a: pin(a),
+                b: pin(b),
+                c: pin(c),
+                d: pin(d),
+            },
+            Self::Midpoint { point, a, b } => SketchRule::Midpoint {
+                pin: pin(point),
+                a: pin(a),
+                b: pin(b),
+            },
+            Self::Symmetric {
+                a,
+                b,
+                axis_a,
+                axis_b,
+            } => SketchRule::Symmetric {
+                a: pin(a),
+                b: pin(b),
+                axis_a: pin(axis_a),
+                axis_b: pin(axis_b),
+            },
+            Self::PointOnCircle {
+                point,
+                center,
+                radius,
+            } => SketchRule::PointOnCircle {
+                pin: pin(point),
+                center: pin(center),
+                radius: length(radius)?,
+            },
+            Self::TangentLineCircle {
+                a,
+                b,
+                center,
+                radius,
+            } => SketchRule::TangentLineCircle {
+                a: pin(a),
+                b: pin(b),
+                center: pin(center),
+                radius: length(radius)?,
             },
             Self::Angle { a, b, c, d, angle } => SketchRule::Angle {
                 a: pin(a),
@@ -486,15 +616,18 @@ impl PlannedSketch {
     pub(super) fn solved(&self, parameters: &Parameters) -> Result<SolvedPlan, NoDrawing> {
         let mut places = BTreeMap::new();
         let mut freedom = 0;
+        let mut redundant = 0;
         for group in self.groups() {
-            freedom += group.solve(parameters, &mut places)?;
+            let status = group.solve(parameters, &mut places)?;
+            freedom += status.freedom();
+            redundant += status.redundant();
         }
         let drawing = drawing_with_holes(&self.outline, &self.holes, &places, parameters)?;
         let named = |own: &PlannedPoint| (own.name.clone(), places[&own.name]);
         Ok(SolvedPlan {
             drawing,
             places: self.points.iter().map(named).collect(),
-            freedom,
+            status: ConstraintStatus::from_counts(freedom, redundant),
         })
     }
 }
@@ -504,40 +637,28 @@ impl<'a> Group<'a> {
         &self,
         parameters: &Parameters,
         places: &mut BTreeMap<&'a Key, V2>,
-    ) -> Result<usize, NoDrawing> {
+    ) -> Result<ConstraintStatus, NoDrawing> {
         let mut sketch = Sketch::new();
-        // primitive corners must not start collapsed, but a pin constraint
-        // must leave the author's guess intact to select the same solution
-        let mut fixed = BTreeMap::new();
-        for rule in &self.rules {
-            if let PlannedRule::Coordinates { point, x, y } = rule {
-                fixed.insert(
-                    point,
-                    v2(
-                        parameters.as_kind(x, Dimension::LENGTH)?,
-                        parameters.as_kind(y, Dimension::LENGTH)?,
-                    ),
-                );
-            }
-        }
-        let pins: BTreeMap<&Key, Pin> = self
+        let pins = self
             .points
             .iter()
-            .map(|own| {
-                (
-                    &own.name,
-                    sketch.pin(fixed.get(&own.name).copied().unwrap_or(own.near)),
-                )
-            })
+            .map(|p| (&p.name, sketch.pin(p.near)))
             .collect();
+        let mut starts = Vec::new();
         for rule in &self.rules {
-            sketch.require(rule.solvable(&pins, parameters)?);
+            let constraint = rule.solvable(&pins, parameters)?;
+            if let PlannedRule::Coordinates { .. } = rule
+                && let SketchRule::At { pin, place } = constraint
+            {
+                starts.push((pin, place));
+            }
+            sketch.require(constraint);
         }
         let refused = |e: feruscad_kernel::SketchError| NoDrawing::Rules(e.to_string());
-        let solved = sketch.solve().map_err(refused)?;
+        let solved = sketch.solve_from(starts).map_err(refused)?;
         for (name, pin) in &pins {
             places.insert(*name, solved.place(*pin).map_err(refused)?);
         }
-        Ok(solved.freedom())
+        Ok(solved.status())
     }
 }

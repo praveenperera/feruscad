@@ -138,7 +138,7 @@ impl From<SketchRule> for kernel::SketchRule {
 /// Points near the places where they are expected, with rules for where they really are
 ///
 /// ```
-/// use feruscad::{Loop, Point2, Sketch, SketchRule, mm};
+/// use feruscad::{ConstraintStatus, Loop, Point2, Sketch, SketchRule, mm};
 ///
 /// # fn main() -> feruscad::Result<()> {
 /// let at = |x, y| Point2::new(mm(x), mm(y));
@@ -150,7 +150,7 @@ impl From<SketchRule> for kernel::SketchRule {
 /// sketch.require(SketchRule::Distance(a, tip, mm(18.0)));
 /// sketch.require(SketchRule::Distance(b, tip, mm(24.0)));
 /// let solved = sketch.solve()?;
-/// assert_eq!(solved.freedom(), 0);
+/// assert_eq!(solved.status(), ConstraintStatus::FullyConstrained);
 /// let corners = [solved.place(a)?, solved.place(b)?, solved.place(tip)?];
 /// // sides of 18, 24 and 30 mm have a right angle between the first two
 /// assert!((Loop::polygon(&corners)?.area().in_mm2() - 216.0).abs() < 1e-6);
@@ -236,6 +236,11 @@ impl SolvedSketch {
     pub fn freedom(&self) -> usize {
         self.0.freedom()
     }
+
+    /// Local constraint status at the solved positions
+    pub fn status(&self) -> kernel::ConstraintStatus {
+        self.0.status()
+    }
 }
 
 impl Fault {
@@ -243,6 +248,7 @@ impl Fault {
         let fault = |code| Self::new(code, "sketch", e.to_string());
         match *e {
             SketchError::OutOfReach => fault(FaultCode::OutOfReach),
+            SketchError::NonPositiveRadius => fault(FaultCode::BadSize),
             SketchError::UnknownPin => fault(FaultCode::WrongSketch),
             SketchError::OverBudget(limit) => Self::of_shape("sketch", limit.into()),
             SketchError::Conflict { rule, .. } => Self::new(
@@ -269,6 +275,18 @@ fn unmet(rule: kernel::SketchRule) -> String {
         }
         Rule::OnLine { .. } => "a point cannot lie on the line through two others".into(),
         Rule::EqualLength { .. } => "two lengths cannot be equal".into(),
+        Rule::DistanceX { offset, .. } => {
+            format!("horizontal offset cannot be {}", Length::mm(offset))
+        }
+        Rule::DistanceY { offset, .. } => {
+            format!("vertical offset cannot be {}", Length::mm(offset))
+        }
+        Rule::Parallel { .. } => "two lines cannot be parallel".into(),
+        Rule::Perpendicular { .. } => "two lines cannot be perpendicular".into(),
+        Rule::Midpoint { .. } => "a point cannot lie halfway between two others".into(),
+        Rule::Symmetric { .. } => "two points cannot be reflections across the axis".into(),
+        Rule::PointOnCircle { .. } => "a point cannot lie on the circle".into(),
+        Rule::TangentLineCircle { .. } => "a line cannot touch the circle tangentially".into(),
         Rule::Angle { degrees, .. } => {
             format!(
                 "two ways cannot have {} between them",

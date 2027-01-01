@@ -1401,9 +1401,18 @@ fn is_fixed_rule(rule: &PlannedRule) -> bool {
             x.is_fixed() && y.is_fixed()
         }
         PlannedRule::Distance { length, .. } => length.is_fixed(),
+        PlannedRule::DistanceX { offset, .. } | PlannedRule::DistanceY { offset, .. } => {
+            offset.is_fixed()
+        }
+        PlannedRule::PointOnCircle { radius, .. }
+        | PlannedRule::TangentLineCircle { radius, .. } => radius.is_fixed(),
         PlannedRule::Angle { angle, .. } => angle.is_fixed(),
         PlannedRule::Horizontal { .. }
         | PlannedRule::Vertical { .. }
+        | PlannedRule::Parallel { .. }
+        | PlannedRule::Perpendicular { .. }
+        | PlannedRule::Midpoint { .. }
+        | PlannedRule::Symmetric { .. }
         | PlannedRule::OnLine { .. }
         | PlannedRule::EqualLength { .. } => true,
     }
@@ -1421,4 +1430,41 @@ pub(super) fn is_grounded(work: &FirstWork) -> bool {
             ..
         }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Formula, PlannedRule, is_fixed_rule};
+
+    #[test]
+    fn offsets_and_radii_keep_their_drivers() {
+        let key = |name: &str| name.parse().unwrap();
+        for (size, fixed) in [(Formula::mm(4.), true), (Formula::of(&key("width")), false)] {
+            for rule in [
+                PlannedRule::DistanceX {
+                    a: key("a"),
+                    b: key("b"),
+                    offset: size.clone(),
+                },
+                PlannedRule::DistanceY {
+                    a: key("a"),
+                    b: key("b"),
+                    offset: size.clone(),
+                },
+                PlannedRule::PointOnCircle {
+                    point: key("a"),
+                    center: key("c"),
+                    radius: size.clone(),
+                },
+                PlannedRule::TangentLineCircle {
+                    a: key("a"),
+                    b: key("b"),
+                    center: key("c"),
+                    radius: size,
+                },
+            ] {
+                assert_eq!(is_fixed_rule(&rule), fixed, "{rule:?}");
+            }
+        }
+    }
 }

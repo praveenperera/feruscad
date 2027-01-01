@@ -3,13 +3,60 @@
 use eyre::{OptionExt, Result, WrapErr, bail};
 use feruscad_files::parametric::{
     Depth, FirstWork, Key, Operand, ParametricModel, PlannedBody, PlannedFeature, PlannedLoop,
-    PlannedPlane, PlannedSketch, PlannedTransform, RebuiltBody, Support, Work,
+    PlannedPlane, PlannedRule, PlannedSketch, PlannedTransform, RebuiltBody, Support, Work,
 };
 use feruscad_kernel::{Curve as Edge, Loop, PlaneName, Profile, v2};
 
 use super::grow::is_grounded;
 use super::outline::{is_one_simple_loop, plain};
-use super::{Unsupported, mechanical, pattern, turned};
+use super::{FailedStep, Unsupported, mechanical, pattern, turned};
+
+pub(super) fn unsupported_rule(rule: &PlannedRule) -> Unsupported {
+    Unsupported(format!(
+        "unsupported Fusion sketch constraint {}",
+        rule.kind()
+    ))
+}
+
+/// Some native features consume only the profile or center of a sketch.
+pub(super) fn sketch_rules(part: &PlannedBody, prefix: usize) -> Result<()> {
+    for member in part
+        .members()
+        .into_iter()
+        .rev()
+        .take_while(|m| m.stage >= prefix)
+    {
+        let Some(sketch) = member.sketch else {
+            continue;
+        };
+        for rule in sketch.rules() {
+            match rule {
+                PlannedRule::At { .. }
+                | PlannedRule::Coordinates { .. }
+                | PlannedRule::Horizontal { .. }
+                | PlannedRule::Vertical { .. }
+                | PlannedRule::Distance { .. }
+                | PlannedRule::OnLine { .. }
+                | PlannedRule::EqualLength { .. }
+                | PlannedRule::Angle { .. } => {}
+                PlannedRule::DistanceX { .. }
+                | PlannedRule::DistanceY { .. }
+                | PlannedRule::Parallel { .. }
+                | PlannedRule::Perpendicular { .. }
+                | PlannedRule::Midpoint { .. }
+                | PlannedRule::Symmetric { .. }
+                | PlannedRule::PointOnCircle { .. }
+                | PlannedRule::TangentLineCircle { .. } => {
+                    return Err(unsupported_rule(rule)).wrap_err(FailedStep {
+                        prefix: member.stage + 1,
+                        name: member.name.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 struct Cut {
     index: usize,

@@ -104,7 +104,22 @@ A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds
 The three trigonometric operations take an angle and return a number. A square root takes a
 nonnegative value with even unit exponents and halves each exponent. For example, the
 square root of an area is a length, and the square root of a squared angle is an angle.
-Sketches keep their point definitions, constraints and loop orientation. Plane and face offsets are
+Sketches keep their point definitions, constraints and loop orientation. Each rule is an object
+with a single key, for example `{"midpoint":{"point":"m","a":"p","b":"q"}}`. Point references
+are names. An `offset` is a signed length formula and a `radius` is a positive length formula.
+
+| Rule | Fields | Meaning |
+| --- | --- | --- |
+| `distance_x` | `a`, `b`, `offset` | Horizontal coordinate of b minus that of a |
+| `distance_y` | `a`, `b`, `offset` | Vertical coordinate of b minus that of a |
+| `parallel` | `a`, `b`, `c`, `d` | Lines ab and cd are parallel in either direction |
+| `perpendicular` | `a`, `b`, `c`, `d` | Lines ab and cd meet at a right angle |
+| `midpoint` | `point`, `a`, `b` | Point halfway between a and b |
+| `symmetric` | `a`, `b`, `axis_a`, `axis_b` | Reflection of a across the named axis gives b |
+| `point_on_circle` | `point`, `center`, `radius` | Point on the circle |
+| `tangent_line_circle` | `a`, `b`, `center`, `radius` | The infinite line ab touches the circle. The saved `near` positions of a, b and the center select the side across parameter edits. A center on the line selects the left of directed ab. |
+
+Plane and face offsets are
 stored on the support itself (legacy `sketch.offset` fields are still accepted on read and migrated
 onto the plane or face support). A `pad` or `pocket` uses a sketch on a plane (`plane`), a flat face
 (`face`), or an offset plane parallel to a flat face (`face_offset` with `face` and `offset`).

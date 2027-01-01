@@ -10,10 +10,13 @@ mod motion;
 mod profiles2d;
 mod seams;
 mod shapes;
+mod sketch_constraints;
 mod solids;
 mod text_inputs;
+
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
+use sketch_constraints::RuleText;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -514,52 +517,6 @@ struct SketchText {
 struct PointText {
     name: Name,
     near: [Number; 2],
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum RuleText {
-    At {
-        point: Name,
-        x: FormulaText,
-        y: FormulaText,
-    },
-    Coordinates {
-        point: Name,
-        x: FormulaText,
-        y: FormulaText,
-    },
-    Horizontal {
-        a: Name,
-        b: Name,
-    },
-    Vertical {
-        a: Name,
-        b: Name,
-    },
-    Distance {
-        a: Name,
-        b: Name,
-        length: FormulaText,
-    },
-    OnLine {
-        point: Name,
-        a: Name,
-        b: Name,
-    },
-    EqualLength {
-        a: Name,
-        b: Name,
-        c: Name,
-        d: Name,
-    },
-    Angle {
-        a: Name,
-        b: Name,
-        c: Name,
-        d: Name,
-        angle: FormulaText,
-    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1583,94 +1540,6 @@ impl SketchText {
             each(self.holes, LoopText::outline)?,
         )?;
         Ok((sketch, self.offset))
-    }
-}
-
-impl RuleText {
-    fn of(own: &PlannedRule) -> Written<Self> {
-        Ok(match own {
-            PlannedRule::At { point, x, y } => Self::At {
-                point: point.into(),
-                x: FormulaText::of(x)?,
-                y: FormulaText::of(y)?,
-            },
-            PlannedRule::Coordinates { point, x, y } => Self::Coordinates {
-                point: point.into(),
-                x: FormulaText::of(x)?,
-                y: FormulaText::of(y)?,
-            },
-            PlannedRule::Horizontal { a, b } => Self::Horizontal {
-                a: a.into(),
-                b: b.into(),
-            },
-            PlannedRule::Vertical { a, b } => Self::Vertical {
-                a: a.into(),
-                b: b.into(),
-            },
-            PlannedRule::Distance { a, b, length } => Self::Distance {
-                a: a.into(),
-                b: b.into(),
-                length: FormulaText::of(length)?,
-            },
-            PlannedRule::OnLine { point, a, b } => Self::OnLine {
-                point: point.into(),
-                a: a.into(),
-                b: b.into(),
-            },
-            PlannedRule::EqualLength { a, b, c, d } => Self::EqualLength {
-                a: a.into(),
-                b: b.into(),
-                c: c.into(),
-                d: d.into(),
-            },
-            PlannedRule::Angle { a, b, c, d, angle } => Self::Angle {
-                a: a.into(),
-                b: b.into(),
-                c: c.into(),
-                d: d.into(),
-                angle: FormulaText::of(angle)?,
-            },
-        })
-    }
-
-    fn rule(self) -> Read<PlannedRule> {
-        Ok(match self {
-            Self::At { point, x, y } => PlannedRule::At {
-                point: point.0,
-                x: x.formula()?,
-                y: y.formula()?,
-            },
-            Self::Coordinates { point, x, y } => PlannedRule::Coordinates {
-                point: point.0,
-                x: x.formula()?,
-                y: y.formula()?,
-            },
-            Self::Horizontal { a, b } => PlannedRule::Horizontal { a: a.0, b: b.0 },
-            Self::Vertical { a, b } => PlannedRule::Vertical { a: a.0, b: b.0 },
-            Self::Distance { a, b, length } => PlannedRule::Distance {
-                a: a.0,
-                b: b.0,
-                length: length.formula()?,
-            },
-            Self::OnLine { point, a, b } => PlannedRule::OnLine {
-                point: point.0,
-                a: a.0,
-                b: b.0,
-            },
-            Self::EqualLength { a, b, c, d } => PlannedRule::EqualLength {
-                a: a.0,
-                b: b.0,
-                c: c.0,
-                d: d.0,
-            },
-            Self::Angle { a, b, c, d, angle } => PlannedRule::Angle {
-                a: a.0,
-                b: b.0,
-                c: c.0,
-                d: d.0,
-                angle: angle.formula()?,
-            },
-        })
     }
 }
 

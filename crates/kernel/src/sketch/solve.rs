@@ -1,6 +1,6 @@
 //! Damped least squares for the rules of a sketch
 
-use super::{Condition, MET, has_angle};
+use super::{Condition, MET, SPECK, has_angle};
 use crate::budget::{Limit, step};
 use crate::vector::{V2, v2};
 
@@ -23,7 +23,7 @@ fn leg(row: &mut [f64], a: usize, b: usize, slope: V2) {
 }
 
 /// A collapsed segment has no preferred direction in which to grow
-fn length_slope(v: V2) -> V2 {
+pub(super) fn length_slope(v: V2) -> V2 {
     let length = v.len();
     if length > 0.0 {
         v2(v.x / length, v.y / length)
@@ -44,7 +44,10 @@ impl Conditions<'_> {
             step(2 * at.len())?;
             let first = rows.len();
             rows.push(vec![0.0; 2 * at.len()]);
-            if matches!(rule, Condition::At(..) | Condition::Midpoint(..)) {
+            if matches!(
+                rule,
+                Condition::At(..) | Condition::Midpoint(..) | Condition::Symmetric(..)
+            ) {
                 rows.push(vec![0.0; 2 * at.len()]);
             }
             match *rule {
@@ -52,8 +55,8 @@ impl Conditions<'_> {
                     rows[first][2 * pin] = 1.0;
                     rows[first + 1][2 * pin + 1] = 1.0;
                 }
-                Condition::Horizontal([a, b]) | Condition::Vertical([a, b]) => {
-                    let axis = usize::from(matches!(rule, Condition::Horizontal(_)));
+                Condition::DistanceY([a, b], _) | Condition::DistanceX([a, b], _) => {
+                    let axis = usize::from(matches!(rule, Condition::DistanceY(..)));
                     rows[first][2 * a + axis] -= 1.0;
                     rows[first][2 * b + axis] += 1.0;
                 }
@@ -72,7 +75,32 @@ impl Conditions<'_> {
                     leg(&mut rows[first], a, b, length_slope(at[b] - at[a]));
                     leg(&mut rows[first], c, d, length_slope(at[c] - at[d]));
                 }
-                Condition::OnLine(pin, [a, b]) => {
+                Condition::Symmetric([a, b, c, d]) => {
+                    let axis = at[d] - at[c];
+                    let length = axis.len();
+                    if length > 0.0 {
+                        let unit = length_slope(axis);
+                        let normal = unit.left();
+                        // A pivot at the midpoint makes the opposite endpoint's
+                        // derivative exactly zero, even for a very short axis.
+                        let midpoint_from = |p: V2| ((at[a] - p) + (at[b] - p)) * 0.5;
+                        let from_c = midpoint_from(at[c]);
+                        let from_d = midpoint_from(at[d]);
+                        let (pivot, mid) = if from_c.len() <= from_d.len() {
+                            (c, from_c)
+                        } else {
+                            (d, from_d)
+                        };
+                        let row = &mut rows[first];
+                        leg(row, pivot, a, normal * 0.5);
+                        leg(row, pivot, b, normal * 0.5);
+                        leg(row, c, d, normal * (-mid.dot(unit) / length));
+                        let row = &mut rows[first + 1];
+                        leg(row, a, b, unit);
+                        leg(row, c, d, normal * ((at[b] - at[a]).dot(normal) / length));
+                    }
+                }
+                Condition::OnLine(pin, [a, b]) | Condition::Tangent(pin, [a, b], _) => {
                     let line = at[b] - at[a];
                     let square = line.dot(line);
                     if square > 0.0 {
@@ -83,17 +111,67 @@ impl Conditions<'_> {
                         leg(&mut rows[first], a, b, normal * -share);
                     }
                 }
-                Condition::Angle([a, b, c, d], _) => {
+                Condition::Parallel([a, b, c, d], _)
+                | Condition::Perpendicular([a, b, c, d], _)
+                | Condition::Angle([a, b, c, d], _) => {
+                    let scale = match *rule {
+                        Condition::Parallel(_, scale) | Condition::Perpendicular(_, scale) => scale,
+                        _ => 1.0,
+                    };
                     let (u, v) = (at[b] - at[a], at[d] - at[c]);
                     if has_angle(u, v) {
                         // the signed angle is the direction of v minus the direction of u
-                        leg(&mut rows[first], a, b, u.left() * (-1.0 / u.dot(u)));
-                        leg(&mut rows[first], c, d, v.left() * (1.0 / v.dot(v)));
+                        leg(&mut rows[first], a, b, u.left() * (-scale / u.dot(u)));
+                        leg(&mut rows[first], c, d, v.left() * (scale / v.dot(v)));
                     }
                 }
             }
         }
         Ok(rows)
+    }
+}
+
+/// A collapsed reflection axis has neither a residual nor a derivative. Start a free
+/// endpoint along the perpendicular bisector before taking the first step.
+fn start_axes(rules: &[Condition], at: &mut [V2]) {
+    if !rules.iter().any(|r| matches!(r, Condition::Symmetric(_))) {
+        return;
+    }
+    let mut fixed = vec![None; at.len()];
+    for &rule in rules {
+        if let Condition::At(pin, place) = rule {
+            fixed[pin] = Some(place);
+        }
+    }
+    for &rule in rules {
+        let Condition::Symmetric([a, b, c, d]) = rule else {
+            continue;
+        };
+        let point = |i: usize| fixed[i].unwrap_or(at[i]);
+        if c == d || ((at[d] - at[c]).len() >= SPECK && (point(d) - point(c)).len() >= SPECK) {
+            continue;
+        }
+        let (base, free) = if fixed[d].is_none() {
+            (c, d)
+        } else if fixed[c].is_none() {
+            (d, c)
+        } else {
+            continue;
+        };
+        let normal = point(b) - point(a);
+        let along = if normal.len() > 0. {
+            normal.left()
+        } else {
+            point(a) - point(base)
+        };
+        let direction = if along.len() > 0. {
+            length_slope(along)
+        } else {
+            v2(1., 0.)
+        };
+        let origin = point(base);
+        at[base] = origin;
+        at[free] = origin + direction * (2. * SPECK);
     }
 }
 
@@ -104,6 +182,7 @@ pub(super) fn moved_until_met(
     guesses: &[V2],
 ) -> Result<Vec<V2>, Limit> {
     let mut at = guesses.to_vec();
+    start_axes(original, &mut at);
     let mut errors = rules.errors(&at);
     // a square linear sketch can be solved directly, unless dependent rules leave it singular
     let direct = errors.len() == 2 * at.len()
@@ -111,8 +190,8 @@ pub(super) fn moved_until_met(
             matches!(
                 r,
                 Condition::At(..)
-                    | Condition::Horizontal(_)
-                    | Condition::Vertical(_)
+                    | Condition::DistanceY(..)
+                    | Condition::DistanceX(..)
                     | Condition::Midpoint(..)
             )
         });
@@ -231,44 +310,210 @@ fn solved(mut m: Matrix) -> Result<Option<Vec<f64>>, Limit> {
     Ok(Some(found))
 }
 
-/// The number of independent rows
-pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
-    // a change of angle per mm can be tiny on long legs, even for an independent rule
-    for row in &mut m {
-        step(row.len())?;
-        let scale = row.iter().map(|x| x.abs()).fold(0.0, f64::max);
+struct RankRow {
+    slopes: Vec<f64>,
+    uncertainty: Vec<f64>,
+}
+
+impl RankRow {
+    fn new(mut slopes: Vec<f64>) -> Result<Self, Limit> {
+        step(slopes.len())?;
+        let scale = slopes.iter().map(|x| x.abs()).fold(0.0, f64::max);
         if scale > 0.0 {
-            for x in row {
+            for x in &mut slopes {
                 *x /= scale;
             }
         }
+        // A direction solved to MET radians can leak up to MET times its
+        // magnitude into either component. Each pin has its own lever arm.
+        let uncertainty = slopes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[x, y]| [MET * (x.abs() + y.abs()); 2])
+            .collect();
+        Ok(Self {
+            slopes,
+            uncertainty,
+        })
     }
-    let mut found = 0;
-    for column in 0..m.first().map_or(0, Vec::len) {
-        if found == m.len() {
-            break;
+
+    fn eliminate(&mut self, pivot: &Self, column: usize) -> Result<(), Limit> {
+        let divisor = pivot.slopes[column];
+        let factor = self.slopes[column] / divisor;
+        // The multiplier itself inherits error from both pivot-column entries,
+        // including when the eliminated component happens to be zero.
+        let factor_error =
+            (self.uncertainty[column] + factor.abs() * pivot.uncertainty[column]) / divisor.abs();
+        if factor != 0. || factor_error != 0. {
+            step(self.slopes.len() - column)?;
+            take_from(&mut self.slopes, factor, &pivot.slopes, column);
+            for j in column + 1..self.slopes.len() {
+                self.uncertainty[j] +=
+                    factor.abs() * pivot.uncertainty[j] + factor_error * pivot.slopes[j].abs();
+            }
         }
-        step(m.len())?;
-        let best = pivot_row(&m, found, column);
-        if m[best][column].abs() < 1e-6 {
-            continue;
+        Ok(())
+    }
+}
+
+/// The number of independent rows
+pub(super) fn rank(slopes: Matrix) -> Result<usize, Limit> {
+    let columns = slopes.first().map_or(0, Vec::len);
+    let roundoff = f64::EPSILON * slopes.len().max(columns) as f64;
+    let mut m = slopes
+        .into_iter()
+        .map(RankRow::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    let limit = columns.min(m.len());
+    for found in 0..limit {
+        let (mut best, mut column, mut largest) = (found, found, 0.);
+        for (i, row) in m.iter().enumerate().skip(found) {
+            step(columns - found)?;
+            for (j, entry) in row.slopes.iter().enumerate().skip(found) {
+                if entry.abs() > largest && entry.abs() > row.uncertainty[j] {
+                    (best, column, largest) = (i, j, entry.abs());
+                }
+            }
+        }
+        if largest <= roundoff {
+            return Ok(found);
         }
         m.swap(found, best);
+        for row in &mut m[found..] {
+            row.slopes.swap(found, column);
+            row.uncertainty.swap(found, column);
+        }
         let (above, below) = m.split_at_mut(found + 1);
         let pivot = &above[found];
         for row in below {
-            step(row.len())?;
-            let factor = row[column] / pivot[column];
-            take_from(row, factor, pivot, column);
+            row.eliminate(pivot, found)?;
         }
-        found += 1;
     }
-    Ok(found)
+    Ok(limit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_constraint_derivatives_match_central_differences() {
+        use crate::{Sketch, SketchRule::*};
+        let at = [v2(1.2, -0.7), v2(4.1, 2.5), v2(-1.4, 3.2), v2(2.7, -3.1)];
+        let mut sketch = Sketch::new();
+        let [a, b, c, d] = at.map(|p| sketch.pin(p));
+        for rule in [
+            DistanceX { a, b, offset: -2.0 },
+            DistanceY { a, b, offset: 1.0 },
+            Parallel { a, b, c, d },
+            Perpendicular { a, b, c, d },
+            Midpoint { pin: c, a, b },
+            Symmetric {
+                a,
+                b,
+                axis_a: c,
+                axis_b: d,
+            },
+            PointOnCircle {
+                pin: a,
+                center: b,
+                radius: 3.0,
+            },
+            TangentLineCircle {
+                a,
+                b,
+                center: c,
+                radius: 1.0,
+            },
+            TangentLineCircle {
+                a: b,
+                b: a,
+                center: c,
+                radius: 1.0,
+            },
+            Perpendicular { a, b, c: a, d },
+        ] {
+            let checked = [rule.checked(&sketch.pins, &at).unwrap()];
+            let conditions = Conditions(&checked);
+            let slopes = conditions.slopes(&at).unwrap();
+            assert_eq!(slopes.len(), conditions.errors(&at).len());
+            for col in 0..2 * at.len() {
+                let sample = |step: f64| {
+                    let mut points = at;
+                    let p = &mut points[col / 2];
+                    if col % 2 == 0 {
+                        p.x += step;
+                    } else {
+                        p.y += step;
+                    }
+                    conditions.errors(&points)
+                };
+                let h = 1e-5;
+                for (row, (plus, minus)) in slopes.iter().zip(sample(h).into_iter().zip(sample(-h)))
+                {
+                    let numeric = (plus - minus) / (2.0 * h);
+                    assert!(
+                        (row[col] - numeric).abs() < 1e-6,
+                        "{rule:?} column {col}: {} vs {numeric}",
+                        row[col]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_equal_legs_keep_the_original_midpoint_weight() {
+        let legs = [0, 1, 0, 2];
+        let rules =
+            Condition::equations(&[Condition::EqualLength(legs), Condition::Angle(legs, 180.)]);
+        let conditions = Conditions(&rules);
+        let at = [v2(1., 2.), v2(-3., 0.), v2(7., 1.)];
+        assert_eq!(conditions.errors(&at), [2., -3.]);
+        assert_eq!(
+            conditions.slopes(&at).unwrap(),
+            [[-2., 0., 1., 0., 1., 0.], [0., -2., 0., 1., 0., 1.],]
+        );
+    }
+
+    #[test]
+    fn line_angle_derivatives_across_quarter_turns() {
+        use crate::{Sketch, SketchRule::*};
+        use std::f64::consts::PI;
+        for degrees in [0., 1., 37., 89., 90., 91., 179., 180.] {
+            let (sin, cos) = crate::trig::sin_cos_degrees(degrees);
+            let at = [v2(0., 0.), v2(4., 0.), v2(0., 0.), v2(7. * cos, 7. * sin)];
+            let mut sketch = Sketch::new();
+            let [a, b, c, d] = at.map(|p| sketch.pin(p));
+            for rule in [Parallel { a, b, c, d }, Perpendicular { a, b, c, d }] {
+                let checked = [rule.checked(&sketch.pins, &at).unwrap()];
+                let conditions = Conditions(&checked);
+                let slopes = conditions.slopes(&at).unwrap();
+                for (col, &analytic) in slopes[0].iter().enumerate() {
+                    let sample = |step| {
+                        let mut points = at;
+                        points[col / 2] = points[col / 2]
+                            + if col % 2 == 0 {
+                                v2(step, 0.)
+                            } else {
+                                v2(0., step)
+                            };
+                        conditions.errors(&points)[0]
+                    };
+                    let h = 1e-5;
+                    // At the cut the two samples represent adjacent branches of the same angle.
+                    let period = 4. * PI;
+                    let delta = sample(h) - sample(-h);
+                    let numeric = (delta - period * (delta / period).round()) / (2. * h);
+                    assert!(
+                        (analytic - numeric).abs() < 1e-6,
+                        "{rule:?} {degrees}° column {col}: {analytic} vs {numeric}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn coincident_pairs_remove_two_directions_each_at_every_scale() {

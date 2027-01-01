@@ -1569,12 +1569,12 @@ impl Build<'_> {
     ) -> Result<k::Drawing, RebuildError> {
         let of = || self.step.to_string();
         let mut solved = |made: &SolvedPlan| {
-            states.push(SketchState {
-                feature: self.step.name.clone(),
+            states.push(SketchState::new(
+                self.step.name.clone(),
                 plane,
-                places: made.places.clone(),
-                freedom: made.freedom,
-            });
+                made.places.clone(),
+                made.status,
+            ));
         };
         own.drawn(self.parameters, &mut solved)
             .map_err(|why| match why {

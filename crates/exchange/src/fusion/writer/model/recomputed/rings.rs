@@ -83,6 +83,99 @@ fn balls_on_a_ring_follow_a_computed_count() {
 }
 
 #[test]
+fn native_posts_cannot_discard_a_sketch_relation() {
+    let sketch = || {
+        let points = [("datum", -5.), ("center", 0.)];
+        let mut rules = points
+            .map(|(name, x)| PlannedRule::At {
+                point: key(name),
+                x: mm(x),
+                y: mm(0.),
+            })
+            .to_vec();
+        rules.push(PlannedRule::DistanceX {
+            a: key("datum"),
+            b: key("center"),
+            offset: of("spacing"),
+        });
+        PlannedSketch::new(
+            points
+                .map(|(name, x)| PlannedPoint {
+                    name: key(name),
+                    near: v2(x, 0.),
+                })
+                .to_vec(),
+            rules,
+            PlannedLoop::Circle {
+                center: key("center"),
+                radius: mm(2.),
+            },
+            vec![],
+        )
+        .unwrap()
+    };
+    let tool = Operand::Prism {
+        on: PlannedPlane::xy_offset(of("thick") - mm(3.)),
+        sketch: sketch(),
+        height: mm(3.),
+    };
+    let repeated = disc(
+        vec![
+            ("spacing", mm(5.)),
+            ("thick", mm(8.)),
+            ("reach", mm(12.)),
+            ("many", Formula::number(5.)),
+        ],
+        vec![ring(
+            PatternOp::Cut(tool),
+            of("many"),
+            [Formula::degrees(0.), even(of("many"))],
+        )],
+    );
+    let tilted = part(
+        FirstFeature {
+            name: key("post"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::xy_offset(mm(2.)),
+                sketch: sketch(),
+                height: mm(10.),
+                origin: StepOrigin::Authored,
+            },
+        },
+        vec![spun(CardinalAxis::PosX, of("angle"))],
+        vec![("spacing", mm(5.)), ("angle", Formula::degrees(30.))],
+    );
+    for (model, step) in [(repeated, "ring"), (tilted, "post")] {
+        let rebuilt = model.rebuild().unwrap();
+        let write = |mode| crate::write_fusion(&rebuilt, &key("part"), mode);
+        let error = write(HistoryMode::Strict).unwrap_err();
+        let crate::FusionExportError::StrictHistoryRefused { reasons, .. } = error else {
+            panic!("{error:?}")
+        };
+        assert!(
+            reasons.iter().any(|t| t.item == step
+                && t.property == "sketch"
+                && t.consequence.as_deref().is_some_and(
+                    |why| why.contains("unsupported Fusion sketch constraint distance_x")
+                )),
+            "{reasons:?}"
+        );
+        let fixed = write(HistoryMode::AllowFixed).unwrap();
+        let constraints = fixed
+            .transfers
+            .iter()
+            .filter(|t| t.property == "constraint" && t.item.starts_with(&format!("{step}/")))
+            .collect::<Vec<_>>();
+        assert_eq!(constraints.len(), 3);
+        assert!(
+            constraints
+                .iter()
+                .all(|t| t.outcome == crate::Outcome::Invalidated)
+        );
+    }
+}
+
+#[test]
 fn posts_on_a_ring_follow_their_count_and_levels() {
     let sizes = || {
         vec![

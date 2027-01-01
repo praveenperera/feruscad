@@ -13,11 +13,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use feruscad_kernel::{
-    Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, Direction, Drawing,
-    DrillHead, DrillOptions, DrillRod, DrillTool, EdgeError, Face, FaceName, FaceNameError,
-    FaceNameErrorKind, FeatureError, MateError, MateFailure, MateGeometry, MatePair, MateRule,
-    Placement, Plane, PlaneName, PointId, SPECK, ShapeError, Solid, Surface, Tolerance, Triangle,
-    V2, V3,
+    Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, ConstraintStatus, Direction,
+    Drawing, DrillHead, DrillOptions, DrillRod, DrillTool, EdgeError, Face, FaceName,
+    FaceNameError, FaceNameErrorKind, FeatureError, MateError, MateFailure, MateGeometry, MatePair,
+    MateRule, Placement, Plane, PlaneName, PointId, SPECK, ShapeError, Solid, Surface, Tolerance,
+    Triangle, V2, V3,
 };
 use feruscad_units::Dimension;
 use thiserror::Error;
@@ -168,6 +168,29 @@ pub struct SketchState {
     /// In how many ways its points can still move. Above 0 the first guesses decide, and not only
     /// the rules
     pub freedom: usize,
+    status: ConstraintStatus,
+}
+
+impl SketchState {
+    pub(super) fn new(
+        feature: Key,
+        plane: Plane,
+        places: Vec<(Key, V2)>,
+        status: ConstraintStatus,
+    ) -> Self {
+        Self {
+            feature,
+            plane,
+            places,
+            freedom: status.freedom(),
+            status,
+        }
+    }
+
+    /// Local constraint status across all point groups at rebuild time
+    pub fn status(&self) -> ConstraintStatus {
+        self.status
+    }
 }
 
 /// One rebuilt body as it is with the sizes of now
@@ -750,12 +773,12 @@ impl Growing {
     }
 
     fn sketched(&mut self, name: &Key, plane: Plane, solved: &SolvedPlan) {
-        self.sketches.push(SketchState {
-            feature: name.clone(),
+        self.sketches.push(SketchState::new(
+            name.clone(),
             plane,
-            places: solved.places.clone(),
-            freedom: solved.freedom,
-        });
+            solved.places.clone(),
+            solved.status,
+        ));
     }
 
     fn work(
@@ -975,12 +998,12 @@ pub(super) fn first_pad(
             why,
         })?;
     let solved = step.solved(parameters, sketch)?;
-    let state = SketchState {
-        feature: step.name.clone(),
+    let state = SketchState::new(
+        step.name.clone(),
         plane,
-        places: solved.places.clone(),
-        freedom: solved.freedom,
-    };
+        solved.places.clone(),
+        solved.status,
+    );
     let (solid, history) = step.prism(solved.drawing, plane, height)?;
     Ok(Growing {
         solid: Arc::new(solid),
