@@ -391,4 +391,13 @@ of the kernel.
 ## Versions
 
 `version` changes whenever an older reader would misinterpret a file. A reader accepts only the versions that it knows, and refuses others
-with their number before it reads anything else. A new field needs a new version too, because unknown fields are refused.
+with their number before it reads anything else.
+
+A new optional field or a new kind of step keeps the version. An older reader refuses a file that uses it, and never skips the field. A
+missing field means what a file meant before the field existed.
+
+`face_offset` is the exception. Versions 0.3.0 and 0.4.0 of `feruscad-project` ignore an unknown field inside it, so a new field there needs
+a new version.
+
+An older reader can also refuse a file without any new field, if it does not allow what a field holds. Version 0.4.0 allows `ids` only for
+the selected definition of a part. It refuses a file with an ID for a body or a step that only another definition has, and names it.

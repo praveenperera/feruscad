@@ -1,16 +1,18 @@
 //! Archives that are made to do harm, or that are none
 
+use std::collections::BTreeSet;
 use std::io::{Cursor, Write};
 
 use feruscad_project::{
     ArchiveError, FileName, Limits, OpenError, open_project_bytes, open_project_bytes_within,
     save_project_bytes, save_project_bytes_within,
 };
+use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::bracket::whole;
-use crate::zipped::{Files, swap, unzipped, zipped};
+use crate::zipped::{Files, relist, swap, unzipped, zipped};
 
 fn saved() -> Vec<u8> {
     save_project_bytes(&whole()).unwrap().bytes
@@ -453,4 +455,93 @@ fn nested_tools_stop_at_the_project_limit_on_save_and_open() {
             "{error}"
         );
     }
+}
+
+/// The places of all objects in a text, such as `/parts/0/first`
+fn objects(own: &Value, at: &str, all: &mut Vec<String>) {
+    match own {
+        Value::Object(fields) => {
+            all.push(at.into());
+            for (name, own) in fields {
+                objects(own, &format!("{at}/{name}"), all);
+            }
+        }
+        Value::Array(rows) => {
+            for (row, own) in rows.iter().enumerate() {
+                objects(own, &format!("{at}/{row}"), all);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn an_object_with_a_field_of_a_later_program_is_refused_wherever_it_is() {
+    let files = unzipped(&saved());
+    for name in [
+        "manifest.json",
+        "model.json",
+        "ledger.json",
+        "verifications.json",
+    ] {
+        let mut text: Value = serde_json::from_slice(&files[name]).unwrap();
+        if name == "model.json" {
+            let hole = &mut text["parts"][0]["then"][0]["work"]["pocket"];
+            let offset = json!([{ "value": { "amount": 0.0, "length": 1 } }]);
+            hole["on"] = json!({ "face_offset": { "face": hole["on"]["face"], "offset": offset } });
+        }
+        let open = |text: &Value| {
+            let mut files = files.clone();
+            files.insert(name.into(), serde_json::to_vec(text).unwrap());
+            if name != "manifest.json" {
+                relist(&mut files, name);
+            }
+            open_project_bytes(&zipped(&files))
+        };
+        assert!(open(&text).is_ok());
+        let mut all = Vec::new();
+        objects(&text, "", &mut all);
+        assert!(all.len() > 3, "{name}");
+        for at in all {
+            let mut later = text.clone();
+            let fields = later.pointer_mut(&at).and_then(Value::as_object_mut);
+            fields
+                .unwrap()
+                .insert("of_a_later_program".into(), json!(1));
+            let why = open(&later).expect_err(&format!("{name}{at}")).to_string();
+            if at.is_empty() {
+                let file = if name == "model.json" {
+                    "the model of the project"
+                } else {
+                    name
+                };
+                assert!(why.contains("unknown field `of_a_later_program`"), "{why}");
+                assert!(why.contains(file), "{why}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_model_with_the_fields_of_the_first_program_opens() {
+    let mut files = unzipped(&saved());
+    let mut text: Value = serde_json::from_slice(&files["model.json"]).unwrap();
+    let fields = text.as_object_mut().unwrap();
+    fields.remove("ids").unwrap();
+    let names: Vec<_> = fields.keys().map(String::as_str).collect();
+    let first = [
+        "mates",
+        "name",
+        "occurrences",
+        "outputs",
+        "parameters",
+        "parts",
+        "requirements",
+    ];
+    assert_eq!(BTreeSet::from_iter(names), BTreeSet::from(first));
+    files.insert("model.json".into(), serde_json::to_vec(&text).unwrap());
+    relist(&mut files, "model.json");
+    let back = open_project_bytes(&zipped(&files)).unwrap();
+    assert!(back.report.altered.is_empty());
+    assert_eq!(back.project.model().parts(), whole().model().parts());
 }
