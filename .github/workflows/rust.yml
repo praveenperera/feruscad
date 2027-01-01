@@ -5,6 +5,8 @@ on:
     # work that is not on master yet is checked by hand before it is merged
     branches: [master]
   pull_request:
+  # a branch without a pull request, with gh workflow run rust.yml --ref BRANCH
+  workflow_dispatch:
 
 permissions:
   contents: read
