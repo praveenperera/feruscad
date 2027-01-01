@@ -1057,7 +1057,7 @@ impl Checker<'_> {
             &signature,
             arguments,
             &mut [true],
-            None,
+            Origin::Feruscad,
         );
         if self.has_error_since(before) {
             self.check_loose(arguments);
@@ -1177,8 +1177,12 @@ impl Checker<'_> {
             .map(|own| format!("{}: {}", own.name, own.ty))
             .collect::<Vec<_>>()
             .join(", ");
+        let origin = match host {
+            Some(_) => Origin::Feruscad,
+            None => Origin::Model,
+        };
         let mut places =
-            self.named_places(function, &names, &signature, arguments, &mut open, host);
+            self.named_places(function, &names, &signature, arguments, &mut open, origin);
         // a variable that is named like a parameter
         let mut elsewhere: Vec<(usize, usize)> = Vec::new();
         for (index, (place, argument)) in places.iter_mut().zip(arguments).enumerate() {
@@ -1417,7 +1421,7 @@ impl Checker<'_> {
         signature: &str,
         arguments: &[Argument],
         open: &mut [bool],
-        host: Option<&Function>,
+        origin: Origin,
     ) -> Vec<Option<usize>> {
         let mut places = vec![None; arguments.len()];
         for (place, argument) in places.iter_mut().zip(arguments) {
@@ -1435,7 +1439,7 @@ impl Checker<'_> {
                     );
                     self.tell(problem.hint("leave one of them out"));
                 }
-                None => self.unknown_argument(function, names, signature, name, open, host),
+                None => self.unknown_argument(function, names, signature, name, open, origin),
             }
         }
         places
@@ -1702,7 +1706,7 @@ impl Checker<'_> {
         signature: &str,
         name: &Name,
         open: &[bool],
-        host: Option<&Function>,
+        origin: Origin,
     ) {
         let left: Vec<&str> = names
             .iter()
@@ -1726,10 +1730,9 @@ impl Checker<'_> {
                     [one] => format!("the only name that is left is `{one}`"),
                     left => format!("the names that are left are {}", left.join(", ")),
                 };
-                // only the functions of the SDK get new arguments with a new version
-                match host {
-                    Some(_) => format!("{names}. {MAYBE_NEWER}"),
-                    None => names,
+                match origin {
+                    Origin::Feruscad => format!("{names}. {MAYBE_NEWER}"),
+                    Origin::Model => names,
                 }
             }
         };
@@ -2078,6 +2081,13 @@ const LEAN: &str = "write `lean: .Helical(20deg, .Right)` or `lean: .Herringbone
 
 /// An outline with equal sides
 const REGULAR: &str = "write `regular(sides: 6, across: 7mm)?`, with the size from flat to flat. It stands on a side, and `drawing.turned(30deg)?` puts it on a corner";
+
+/// Where a function comes from. Only one of FerusCAD can get a new argument with a new version
+#[derive(Clone, Copy)]
+pub(super) enum Origin {
+    Feruscad,
+    Model,
+}
 
 /// Why an argument of the manual can be unknown here
 const MAYBE_NEWER: &str = "If a manual has it, that manual may be newer than this program, whose version `feruscad --version` tells";

@@ -318,7 +318,8 @@ The `approach_direction` is where the part travels to, and not where it comes fr
 slides in from the front has `Y`.
 
 For a straight way at an angle, turn that direction around another one: `insert_step(lid, (-Z).turned(15deg, around: X)?, 40mm)?` moves the lid down and
-15 degrees toward `Y`. The angle is counterclockwise as seen from the tip of `around`, so `-15deg` leans the other way. It can also be an input, and
+15 degrees toward `Y`. This needs version `0.4.0`.
+The angle is counterclockwise as seen from the tip of `around`, so `-15deg` leans the other way. It can also be an input, and
 the shared model keeps the formula.
 
 ### Install or assemble a part among existing ones

@@ -571,6 +571,12 @@ fn a_name_that_no_parameter_has_is_refused_in_every_call() {
             "the only name that is left is `at`. If a manual has it, that manual may be newer than this program, whose version `feruscad --version` tells",
         ),
         (
+            "let _a = clamp(1mm, low: 1mm, high: 3mm, smooth: 4)",
+            "unknown_argument",
+            "smooth",
+            "the only name that is left is `x`. If a manual has it, that manual may be newer than this program, whose version `feruscad --version` tells",
+        ),
+        (
             "fn five(a: Length) -> Length { a }\nfn w() -> Length { five(a: 1mm, smooth: 6) }",
             "unknown_argument",
             "smooth",

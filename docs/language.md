@@ -402,7 +402,7 @@ Arguments of type `Option<T>` can be omitted, and accept a plain `T`. Records an
 - `at + Z * 5mm` is the point 5 mm above another, and `axis.at(5mm)` a point along an axis. `way.angle_to(other)` is the angle between two directions,
   and `way.x()`, `way.y()` and `way.z()` are its components, from -1 to 1
 - `way.turned(15deg, around: X)?` turns a direction counterclockwise around another one, seen from its tip: `Z.turned(15deg, around: X)?` leans toward -Y. Use it for a
-  part that goes in at an angle, as in `insert_step(lid, (-Z).turned(15deg, around: X)?, 40mm)?`
+  part that goes in at an angle, as in `insert_step(lid, (-Z).turned(15deg, around: X)?, 40mm)?`. It needs version `0.4.0`
 - `solid.moved((0mm, 0mm, 5mm))?` translates, `solid.moved(turn(30deg, around: Z))?` rotates, and `mirror(through: plane)` mirrors
 
 ## Steps that can fail

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use feruscad_trig::{acos, asin, atan, atan2, exp, hypot, ln, pow};
 use feruscad_units::{Angle, Dimension};
 
-use super::call::Receiver;
+use super::call::{Origin, Receiver};
 use super::expr::{element_kind, same_kind};
 use super::show::written;
 use super::{Checked, Checker, Told, Typed, article};
@@ -217,7 +217,7 @@ impl Checker<'_> {
             function.signature,
             arguments,
             &mut open,
-            None,
+            Origin::Feruscad,
         );
         let mut left: Vec<usize> = Vec::new();
         // variables that go by their name to another place than the one they stand at
@@ -379,7 +379,14 @@ impl Checker<'_> {
             let names: Vec<&str> = function.names().collect();
             if names.first() != Some(&&*name.text) {
                 let open = vec![true; names.len()];
-                self.unknown_argument(function.name, &names, function.signature, name, &open, None);
+                self.unknown_argument(
+                    function.name,
+                    &names,
+                    function.signature,
+                    name,
+                    &open,
+                    Origin::Feruscad,
+                );
                 return Some(Err(Told));
             }
         }

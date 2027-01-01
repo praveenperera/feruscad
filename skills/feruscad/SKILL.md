@@ -17,7 +17,7 @@ cargo binstall feruscad-cli
 npm i -g feruscad
 ```
 
-Check `feruscad --version`. Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `0.3.0` or newer, and `walls:`, `infill:`, `line_to_line`, `independent_parts`, `insert_step_driven`, `insert_step_threaded`, `with_removal` and `feruscad fit` need `0.4.0` or newer. If an older release such as `0.2.0` is installed, before `0.3.0` is published, or on an unsupported target, build from source per `docs/install.md#build-from-source` (requires stable Rust, several minutes, up to 6 GB RAM; pass `-j 2` if memory is tight):
+Check `feruscad --version`. Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `0.3.0` or newer, and `walls:`, `infill:`, `line_to_line`, `independent_parts`, `insert_step_driven`, `insert_step_threaded`, `with_removal`, `medium: .Wood`, `medium: .Anchor(..)`, `turned(.., around:)` on a direction and `feruscad fit` need `0.4.0` or newer. If an older release such as `0.2.0` is installed, before `0.3.0` is published, or on an unsupported target, build from source per `docs/install.md#build-from-source` (requires stable Rust, several minutes, up to 6 GB RAM; pass `-j 2` if memory is tight):
 
 ```sh
 cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
@@ -121,6 +121,7 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
 
    - `--cad-part NAME` selects one part for all requested CAD files, including `--fcstd` (required for multi-part `--ipt` and `--sldprt`. Without it, `--fcstd` and, since `0.4.0`, `--f3d` write the whole design).
    - `--cad-history allow-fixed` (default) preserves editable sketches/features where supported, falling back to numeric features/fixed surfaces in `--fcstd` and to a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` only when every curved face is supported. Unsupported curved faces stop `--ipt`, `--sldprt`, and `--f3d` export with exit code 2 without writing slicer or CAD files—omit those flags and use `--step` or `--fcstd`. `--cad-history strict` refuses any fallback. All checks run offline (`native_verified: false`).
+
    Before a large print with a snap or another new joint, offer a small test piece: an enum scene that cuts everything but the joint away from the finished parts. See `feruscad guide recipes.md#a-small-test-piece-of-a-joint`.
 6. **Verify before printing (two OrcaSlicer modes + standalone optimize):**
    - **Pre-print gate (`ready`, Docker):** `feruscad ready clip.fcad` runs checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings before writing `out/clip`. Only `READY` means every step passed. Without Docker, run `feruscad ready clip.fcad --no-slicer` and tell the user the part was not sliced.

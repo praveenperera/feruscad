@@ -51,6 +51,8 @@ countersunk head, whose `length` includes the head. `place` moves the solids the
 
 ### Wood and wall anchors
 
+`medium: .Wood` and `medium: .Anchor(..)` need version `0.4.0`.
+
 Suppose a 12 mm M3 socket head screw sits on a 4 mm plate with a 3.4 mm clearance hole.
 With the screw measured from the underside of the head at `seat`, 8 mm of thread reach the panel.
 

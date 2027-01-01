@@ -1,6 +1,6 @@
 # Guide for coding assistants
 
-FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`, and `walls:`, `infill:`, `line_to_line`, `independent_parts`, `insert_step_driven`, `insert_step_threaded`, `with_removal` and the `fit` commands need `0.4.0`. If an older release is installed, [build from source](install.md#build-from-source).
+FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`, and `walls:`, `infill:`, `line_to_line`, `independent_parts`, `insert_step_driven`, `insert_step_threaded`, `with_removal`, `medium: .Wood`, `medium: .Anchor(..)`, `turned(.., around:)` on a direction and the `fit` commands need `0.4.0`. If an older release is installed, [build from source](install.md#build-from-source).
 
 1. **Read [quick.md](quick.md) once.** It has a complete model, common traps, and the calls most parts use.
 2. **Look up calls and docs from the CLI instead of guessing:**

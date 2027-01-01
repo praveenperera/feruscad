@@ -169,7 +169,7 @@ pub fn slice(args: &SliceArgs) -> Result<Answer, Answer> {
         let mut text = format!("{}\n{}\n", session.printer().text(), describe(&estimate));
         for answer in &verified.report().answers {
             if answer.is_warning || !answer.verdict.is_holds() {
-                let _ = writeln!(text, "{} — {}", answer.id(), answer.text);
+                let _ = writeln!(text, "{} — {}", answer.id(), answer.finding());
             }
         }
         text
