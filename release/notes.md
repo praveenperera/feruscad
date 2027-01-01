@@ -11,6 +11,8 @@ FerusCAD 0.5.0 makes checks and docs better for parts that get printed, explains
 - **Fusion exports that stopped following an edit**
   - **Who is affected:** `.f3d` files from 0.4.0 whose model has a formula with `min` right after a number with a unit and `*` or `/`, such as `14mm * min(1, pins - 1)`. Fusion read `min` as minutes. Such a file opens with the right shape, but it stays wrong after an edit and Fusion shows no warning. Export it again with 0.5.0
   - **Parameter names:** a parameter with a name that Fusion uses for a unit, such as `foot`, gets another name in the file, and the export tells you which
+- **Sliced plates with several parts**
+  - **Lost labels:** `check-toolpath` lost the name of a part when OrcaSlicer wrote the end of the last part late, so it could not check the gap between two parts. It now keeps the name, and the message about missing labels says what to do
 - **Plates and projects**
   - **Why a part moved:** an export that has to move a part on its plate now gives the reason, also in the report and the JSON. A gap of exactly 5 mm between parts is enough
   - **Parts with a choice:** IDs, notes and references stay when you select another option and go back, and a new name applies to every option
