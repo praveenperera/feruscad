@@ -174,12 +174,17 @@ Pads and more complex sketches need a face whose normal stays fixed.
 
 On straight planetary gears, a sun or planet bore follows its diameter parameter in the blank sketch.
 
-In Autodesk Fusion 2707.1.38, changing `module` from 2 mm to 2.4 mm moved the worm
-axis by 4 mm. Fusion left the thread section sketch at its original size and position,
-off the new axis. The outer radius reached 14 mm instead of 10.4 mm even though
-Fusion reported a healthy timeline. `Strict` refuses `meshed_worm`, including worms
-combined with other solids. `AllowFixed` writes a `CheckedFixedSolid`. Both modes
-report `worm_section_not_recomputed`. The wheel has its own refusal, `worm_wheel`.
+A worm with one thread (`worm` and `meshed_worm`) is a sketch of its section, a sweep that turns it along the
+axis and a cut that trims both ends. Module, diameter, length, wheel thickness, wheel teeth, backlash, pressure
+angle, root clearance and the bore stay driven, for either hand and for modules measured square to the thread or in
+the plane of the wheel. The worm stays in mesh when they change. It can be moved, also by parameters, and combined
+with pads, revolves and other plain solids. Arcs follow the flanks, and the file is within 0.03 mm of the source.
+Plain solids that the source moves and combines keep their steps in the same way without a worm.
+
+`Strict` refuses a worm with more than one thread, a rotation by parameters that tilts the axis of the worm, and the
+wheel (`worm_wheel`). `AllowFixed` writes a `CheckedFixedSolid` for these. In an assembly, a joint can hold a worm whose
+last motion is such a rotation, and it stays editable. Worms are checked offline with changed parameters against a
+rebuild of the source. Autodesk Fusion has not recomputed them in this form.
 
 Fusion's Compute All rebuilds round Coil sections in an axial plane. FerusCAD
 keeps the section perpendicular to the helix. For an open spring with 9 mm coil

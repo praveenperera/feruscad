@@ -4,7 +4,10 @@
 mod common;
 use PlannedPart as P;
 use common::*;
-use feruscad_exchange::{Outcome, ParametricEditability, ParametricExportError, export_parametric};
+use feruscad_exchange::{
+    Format, Outcome, ParametricEditability, ParametricExportError, ParametricTarget as Writer,
+    export_parametric,
+};
 use feruscad_files::parametric::freeform_topo::LatticeKind;
 use feruscad_files::parametric::solid_op::{ReliefMap, Shaping};
 use feruscad_files::parametric::surface_detail as detail;
@@ -15,6 +18,10 @@ use feruscad_files::parametric::*;
 use feruscad_kernel::FaceName;
 
 fn check(part: P, expected: &[(&str, &str)]) {
+    check_with(WRITERS, part, expected);
+}
+
+fn check_with(writers: &[(Writer, Format)], part: P, expected: &[(&str, &str)]) {
     let built = model(ModelParts {
         parts: vec![part],
         ..Default::default()
@@ -22,7 +29,7 @@ fn check(part: P, expected: &[(&str, &str)]) {
     .rebuild()
     .unwrap_or_else(|e| panic!("{expected:?}: {e}"));
     let solid = &built.parts()[0].single_body().unwrap().solid;
-    for &(writer, format) in WRITERS {
+    for &(writer, format) in writers {
         let export = |mode| export_parametric(&built, &key("part"), writer, mode);
         let Err(ParametricExportError::StrictHistoryRefused {
             target, reasons, ..
@@ -306,8 +313,7 @@ fn nested_recipes_name_every_solid_and_detail() {
 }
 
 #[test]
-fn joined_and_shaped_solids() {
-    let joined = cube().with(Boolean::Join, cube().moved(shift()));
+fn tapered_extrusions() {
     let section = PlannedSection {
         on: PlannedPlane::xy(),
         sketch: square(8.),
@@ -323,23 +329,50 @@ fn joined_and_shaped_solids() {
             back: Distance(mm(0.)),
         }),
     };
-    let cases: [(_, &[(&str, &str)]); 2] = [
-        (
-            joined,
-            &[
-                ("base", "surface_boolean"),
-                ("base", "surface_motion"),
-                ("base", "surface_stock"),
-                ("base", "path"),
-            ],
-        ),
-        (tapered, &[("base", "shaped_extrude"), ("base", "path")]),
-    ];
-    for (shape, expected) in cases {
-        check(
-            P::from_steps(key("part"), key("base"), shape, vec![]),
-            expected,
-        );
+    check(
+        P::from_steps(key("part"), key("base"), tapered, vec![]),
+        &[("base", "shaped_extrude"), ("base", "path")],
+    );
+}
+
+#[test]
+fn only_fusion_keeps_the_steps_of_joined_solids() {
+    let joined = || {
+        let solid = cube().with(Boolean::Join, cube().moved(shift()));
+        P::from_steps(key("part"), key("base"), solid, vec![])
+    };
+    let others: Vec<_> = WRITERS
+        .iter()
+        .copied()
+        .filter(|(_, format)| *format != Format::F3d)
+        .collect();
+    check_with(
+        &others,
+        joined(),
+        &[
+            ("base", "surface_boolean"),
+            ("base", "surface_motion"),
+            ("base", "surface_stock"),
+            ("base", "path"),
+        ],
+    );
+    #[cfg(feature = "fusion")]
+    {
+        let built = model(ModelParts {
+            parts: vec![joined()],
+            ..Default::default()
+        })
+        .rebuild()
+        .unwrap();
+        let file = export_parametric(&built, &key("part"), Writer::Fusion, HistoryMode::Strict);
+        let file = file.unwrap();
+        assert_eq!(file.editability, ParametricEditability::EditableHistory);
+        let lost: Vec<_> = file
+            .transfers
+            .iter()
+            .filter(|t| t.outcome == Outcome::Unsupported && t.reason != "fusion_encoder_notice")
+            .collect();
+        assert!(lost.is_empty(), "{lost:?}");
     }
 }
 

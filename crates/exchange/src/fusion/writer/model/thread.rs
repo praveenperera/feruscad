@@ -109,13 +109,13 @@ struct Section {
 }
 
 /// Where a thread stands in the file
-struct Stand<'a> {
-    name: &'a Key,
-    laid: Laid,
+pub(super) struct Stand<'a> {
+    pub name: &'a Key,
+    pub laid: Laid,
     /// The level where it starts
-    low: Shift,
+    pub low: Shift,
     /// Its whole length
-    tall: SizeId,
+    pub tall: SizeId,
 }
 
 fn number(of: f64) -> Result<Expr> {
@@ -155,7 +155,9 @@ impl Translation<'_> {
             tall,
         };
 
-        let body = self.helical(&stand, &section, pitch, own.is_left)?;
+        let body = self.helical(&stand, section.inner, pitch, own.is_left, |work| {
+            work.thread_outline(&stand, &section)
+        })?;
         if own.profile.lead_in {
             match own.of {
                 Use::Rod => self.sloped(&stand, body, &section)?,
@@ -179,19 +181,20 @@ impl Translation<'_> {
     }
 
     /// The path of a thread and the sweep that follows it for the full height.
-    fn helical(
+    pub(super) fn helical(
         &mut self,
         stand: &Stand<'_>,
-        section: &Section,
+        inner: SizeId,
         pitch: Expr,
         left: bool,
+        outline: impl FnOnce(&mut Self) -> Result<Sketch>,
     ) -> Result<BodyId> {
         let name = stand.name;
         let start = self.level(&stand.low)?;
-        let (core, corner) = self.thread_core(stand, section.inner)?;
+        let (core, corner) = self.thread_core(stand, inner)?;
         let core = self.recipe.sketch(core)?;
         let body = self.recipe.extrude(core, start.clone(), stand.tall)?;
-        let outline = self.thread_outline(stand, section)?;
+        let outline = outline(self)?;
         let outline = self.recipe.sketch_at(outline, start)?;
         let turns = Expr::Size(stand.tall) / pitch;
         let twist = Expr::amount(2.0 * HALF, Kind::Angle)? * turns;
@@ -203,7 +206,7 @@ impl Translation<'_> {
         Ok(body)
     }
 
-    fn level(&mut self, own: &Shift) -> Result<Option<Stated>> {
+    pub(super) fn level(&mut self, own: &Shift) -> Result<Option<Stated>> {
         let own = own.formula().cloned();
         own.map(|own| self.stated(own, Kind::Length, "level"))
             .transpose()

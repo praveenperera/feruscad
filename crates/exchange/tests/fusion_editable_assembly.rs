@@ -5,6 +5,8 @@
 mod mates;
 #[path = "fusion_editable_assembly/motions.rs"]
 mod motions;
+#[path = "fusion_editable_assembly/worms.rs"]
+mod worms;
 
 use feruscad_exchange::{
     Exchange, FusionAssembly,

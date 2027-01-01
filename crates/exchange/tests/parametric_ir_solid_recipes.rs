@@ -3,7 +3,7 @@
 mod common;
 use common::*;
 use feruscad_exchange::{
-    Outcome, ParametricEditability as Editability, ParametricExportError,
+    Format, Outcome, ParametricEditability as Editability, ParametricExportError,
     ParametricTarget as Writer, export_parametric,
 };
 use feruscad_files::parametric::freeform_topo::{Curve, PathFrame, PathTwist, Wiring};
@@ -33,10 +33,11 @@ fn rectangle(width: f64, height: f64) -> PlannedSketch {
 }
 
 fn fixed(part: PlannedPart, expected: &[(&str, &str)], extra: &[&str]) {
-    fixed_with(Parameters::default(), part, expected, extra);
+    fixed_with(WRITERS, Parameters::default(), part, expected, extra);
 }
 
 fn fixed_with(
+    writers: &[(Writer, Format)],
     parameters: Parameters,
     part: PlannedPart,
     expected: &[(&str, &str)],
@@ -50,7 +51,7 @@ fn fixed_with(
     .rebuild()
     .unwrap();
     let solid = &built.parts()[0].single_body().unwrap().solid;
-    for &(writer, format) in WRITERS {
+    for &(writer, format) in writers {
         let export = |mode| export_parametric(&built, &key("part"), writer, mode);
         let Err(ParametricExportError::StrictHistoryRefused {
             target, reasons, ..
@@ -169,7 +170,7 @@ fn uneven_chamfer_and_split() {
 }
 
 #[test]
-fn nested_stock_retains_operand_losses() {
+fn only_fusion_keeps_the_steps_of_nested_stock() {
     let body = PlannedBody {
         name: key("tool"),
         first: FirstFeature {
@@ -181,16 +182,40 @@ fn nested_stock_retains_operand_losses() {
         },
         then: vec![],
     };
-    fixed(
-        PlannedPart::from_steps(
-            key("part"),
-            key("stock"),
-            PlannedSolid::stock(Operand::Construction(Box::new(body))),
-            vec![],
-        ),
+    let part = || {
+        let stock = PlannedSolid::stock(Operand::Construction(Box::new(body.clone())));
+        PlannedPart::from_steps(key("part"), key("stock"), stock, vec![])
+    };
+    let others: Vec<_> = WRITERS
+        .iter()
+        .copied()
+        .filter(|(_, format)| *format != Format::F3d)
+        .collect();
+    fixed_with(
+        &others,
+        Parameters::default(),
+        part(),
         &[("stock", "stock"), ("ball", "sphere")],
         &[],
     );
+    #[cfg(feature = "fusion")]
+    {
+        let built = model(ModelParts {
+            parts: vec![part()],
+            ..Default::default()
+        })
+        .rebuild()
+        .unwrap();
+        let file = export_parametric(&built, &key("part"), Writer::Fusion, HistoryMode::Strict);
+        let file = file.unwrap();
+        assert_eq!(file.editability, Editability::EditableHistory);
+        let lost: Vec<_> = file
+            .transfers
+            .iter()
+            .filter(|t| t.outcome == Outcome::Unsupported && t.reason != "fusion_encoder_notice")
+            .collect();
+        assert!(lost.is_empty(), "{lost:?}");
+    }
 }
 
 #[test]
@@ -264,6 +289,7 @@ fn lettering() {
         ("pierced", pierced),
     ] {
         fixed_with(
+            WRITERS,
             parameters.clone(),
             PlannedPart::from_steps(
                 key("part"),

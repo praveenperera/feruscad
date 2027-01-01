@@ -18,6 +18,7 @@ mod named;
 mod range;
 mod readback;
 mod recipe;
+mod solids;
 mod solve;
 mod source_words;
 mod structure;
@@ -553,16 +554,7 @@ fn write_part(
     let planned = model.part(key).ok_or_else(unknown)?;
     let mut losses = crate::parametric::history_losses(planned, crate::ParametricTarget::Fusion);
     for loss in &mut losses {
-        if loss.reason == "meshed_worm" {
-            *loss = evidence(
-                &loss.item,
-                loss.property,
-                loss.origin,
-                Outcome::Unsupported,
-                "worm_section_not_recomputed",
-            )
-            .detail("Fusion moved the worm axis during a module edit but left the thread section sketch stale and off-axis");
-        } else if loss.reason == "spring" {
+        if loss.reason == "spring" {
             *loss = evidence(
                 &loss.item,
                 "feature",
@@ -598,9 +590,21 @@ fn write_part(
         }
         return Err(Error::Unsupported(detail));
     }
-    if planned.first_recipe().is_some() {
+    if let Some(source) = planned.first_recipe() {
         let built = rebuilt.part(key).and_then(|own| own.single_body());
         let built = built.ok_or_else(unknown)?;
+        if Losses::are_avoidable(&losses) {
+            let own = solids::Solids {
+                model,
+                planned,
+                source,
+            };
+            match own.history(&built.solid) {
+                Ok((out, recipe)) => return Ok((out, Some(recipe))),
+                Err(Failure::Fault(error)) => return Err(error),
+                Err(Failure::Refused(error)) => losses.extend(own.refused(&error)),
+            }
+        }
         if mode == HistoryMode::Strict {
             if losses.is_empty() {
                 losses.push(

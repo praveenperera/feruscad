@@ -32,6 +32,8 @@ enum Kept {
     Tooth,
     /// A thread that a sketch cuts along an edge
     Thread,
+    /// A worm, or a plain solid, a motion or a combination in a recipe of solid operations
+    Solid,
 }
 
 impl Kept {
@@ -50,6 +52,8 @@ impl Kept {
             "pressure_angle" | "backlash" | "root_clearance" | "tip_cut" | "undercut"
             | "profile_shift" | "gives_way" => Self::Tooth,
             "threaded_rod" | "thread_cutter" => Self::Thread,
+            "meshed_worm" | "worm" | "stock" | "surface_stock" | "surface_motion"
+            | "surface_boolean" | "tool_list" => Self::Solid,
             _ => return None,
         })
     }
@@ -65,6 +69,11 @@ pub struct Losses {
 }
 
 impl Losses {
+    /// Whether a complete history avoids all of them
+    pub fn are_avoidable(all: &[Transfer]) -> bool {
+        all.iter().all(|loss| Kept::of(loss.reason).is_some())
+    }
+
     pub fn of(all: Vec<Transfer>) -> Self {
         let is_kept = |loss: &Transfer| Kept::of(loss.reason).is_some();
         // a form that is built from others is only as good as all of them

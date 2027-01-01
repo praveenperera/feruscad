@@ -20,17 +20,19 @@ fn key(name: &str) -> Key {
     name.parse().unwrap()
 }
 
-/// A longer worm has more spline faces along its flanks.
+/// A longer worm has more spline faces along its flanks. Only its body is stored, as it has two threads.
 fn worm(length: f64) -> ParametricModel {
     let mm = Formula::mm;
+    let mut spec = PlannedWorm::new(
+        Formula::number(20.),
+        mm(2.),
+        mm(0.2),
+        [mm(16.), Formula::of(&key("length")), mm(8.)],
+    );
+    spec.starts = Formula::number(2.).into();
     let solid = PlannedSolid::Worm {
         member: WormMember::MeshedWorm,
-        spec: Box::new(PlannedWorm::new(
-            Formula::number(20.),
-            mm(2.),
-            mm(0.2),
-            [mm(16.), Formula::of(&key("length")), mm(8.)],
-        )),
+        spec: Box::new(spec),
     };
     let part = PlannedPart::from_steps(key("part"), key("thread"), solid, vec![]);
     let parts = ModelParts {
@@ -59,9 +61,11 @@ fn a_large_fixed_worm_opens_with_the_default_limits() {
     let rebuilt = worm(360.).rebuild().unwrap();
     let out = write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed).unwrap();
     assert_eq!(out.editability, CheckedFixedSolid);
-    assert!(out.transfers.iter().any(|item| {
-        item.reason == "worm_section_not_recomputed" && item.outcome == Outcome::Unsupported
-    }));
+    assert!(
+        out.transfers.iter().any(|item| {
+            item.reason == "replay_refused" && item.outcome == Outcome::Unsupported
+        })
+    );
     let size = largest(&out.bytes);
     assert!(size > 8 * MIB, "a stream of {size} bytes is no test");
 

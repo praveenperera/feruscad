@@ -15,6 +15,7 @@ use feruscad_kernel::{
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
 use super::tolerance::SPECK;
+pub(super) use worm::CHORD;
 
 pub(super) use loft::pairs;
 

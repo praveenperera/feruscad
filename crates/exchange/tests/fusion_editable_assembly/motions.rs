@@ -346,7 +346,7 @@ fn a_socket_screw_turns_with_its_named_angle() {
 }
 
 #[test]
-fn a_motion_around_a_kernel_recipe_is_its_place() {
+fn a_motion_around_a_kernel_recipe_stays_in_its_steps() {
     let peg = peg("peg", None).single_body().unwrap().clone();
     let stock = PlannedSolid::stock(Operand::Construction(Box::new(peg)));
     let out = stock
@@ -356,12 +356,9 @@ fn a_motion_around_a_kernel_recipe_is_its_place() {
     let sizes = [("tilt", degrees(25.)), ("far", mm(12.))];
     let model = model("kernel", &sizes, vec![own]);
     let now = model.rebuild().unwrap();
-    let alone = write_fusion(&now, &key("peg"), HistoryMode::Strict);
-    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = alone else {
-        panic!("a kernel recipe has no steps, and strict mode took {alone:?}");
-    };
-    assert!(!reasons.is_empty());
-    let file = written("kernel", &now, 1, 1);
+    let alone = write_fusion(&now, &key("peg"), HistoryMode::Strict).unwrap();
+    assert_eq!(alone.editability, EditableHistory);
+    let file = written("kernel", &now, 1, 0);
     for edit in [("tilt", 70., degrees as fn(f64) -> _), ("far", -4., mm)] {
         assert_bodies_follow("kernel", &model, &file, edit);
     }

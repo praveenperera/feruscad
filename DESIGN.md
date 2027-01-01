@@ -820,12 +820,16 @@ The records of joints are tested against ones that Fusion wrote (`structure/asse
 files), because a reader with the mistake of the writer finds nothing. No CC0 file has a frame that is a step of its own.
 Its records follow the forms that native runs measured, and the tests only compare them with their own reader.
 
-Autodesk Fusion 2707.1.38 verified driven axial rods. Two other features failed native recomputation.
-Fusion rebuilt the round `Coil` wire section in an axial plane instead of perpendicular to the helix.
-Changing `module` from 2 mm to 2.4 mm moved the `meshed_worm` axis by 4 mm while the thread section sketch
-stayed at its old size and position. The fitted residual was 0.0007 mm against the old section and 0.50 mm
-against the expected one. The writer removed both editable histories. `Strict` refuses them and `AllowFixed`
-can store checked fixed solids. Editable worms require native checks of `module`, `length` and `diameter` edits.
+Autodesk Fusion 2707.1.38 verified driven axial rods. It rebuilt the round `Coil` wire section in an axial plane
+instead of perpendicular to the helix, so `Strict` refuses springs and `AllowFixed` stores checked fixed solids.
+
+A worm is a region with involute flanks that a sweep turns on its way along the axis (`model/worm.rs`). The sizes of
+the drive say at which angle its thread meets the wheel. An earlier form turned the region in its sketch by that
+angle. Changing `module` from 2 mm to 2.4 mm then moved the axis by 4 mm and the region by 143 degrees, and Fusion
+left the sketch at its old size and position. The fitted residual was 0.0007 mm against the old section and 0.50 mm
+against the expected one. The region now keeps its angle. A turn of a thread is the same as a shift along its axis, so
+sizes move the level where the sweep starts instead, by 0.25 to 1.25 turns below the worm, and an intersection with a
+cylinder cuts both ends flat. Autodesk Fusion has not run this form yet.
 
 Offline tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
 kernel and compare it with a rebuild of the source. Repeat native open, edit, recompute, save and reopen checks

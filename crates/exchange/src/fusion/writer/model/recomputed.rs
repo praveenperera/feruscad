@@ -9,6 +9,7 @@ mod rings;
 mod rounds;
 mod signs;
 mod threads;
+mod worms;
 
 use super::super::assembly::replay;
 use super::super::formula::Kind;
