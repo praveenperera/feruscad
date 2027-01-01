@@ -30,6 +30,7 @@ use crate::certificate::Certified;
 use crate::crash::will_write;
 use crate::ends::{self, EndBuild, Ends, MOST_BUILDS, Moved, try_ends};
 use crate::file::{Destination, Destinations, Staged, Taken, read};
+use crate::list::shell_word;
 use crate::model_tests::ModelTests;
 use crate::motion::Certifications;
 use crate::printer::{Chosen, For};
@@ -1113,11 +1114,53 @@ impl Session {
         })
     }
 
+    /// Another value of one enum input that gives a model without an assembly order one, as in `scene=Closed`
+    fn order_at(&self, run: &Run, outcome: &Outcome) -> Option<String> {
+        /// The most time to look for it, as it only changes the words of a note
+        const MOST_TIME: Duration = Duration::from_secs(10);
+        let design = outcome.design.as_ref()?;
+        if !design.lacks_order() || !self.text().contains("assembly_order") {
+            return None;
+        }
+        let stands = |name: &str, value: &str| {
+            let mut all = design.inputs().iter();
+            all.any(|own| own.name() == name && own.value().to_string() == value)
+        };
+        let others = outcome.checked.inputs.iter().flat_map(|input| {
+            let choices = input.choices.iter().map(move |own| (&input.name, own));
+            choices.filter(|(name, value)| !stands(name, value))
+        });
+        let start = Instant::now();
+        for (name, value) in others {
+            let left = MOST_TIME.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return None;
+            }
+            let limits = Limits {
+                time: left.min(self.limits.time),
+                ..self.limits
+            };
+            let mut sizes = run.sizes.clone();
+            sizes.retain(|(own, _)| own != name);
+            sizes.push((name.clone(), value.clone()));
+            let has_order = |own: Design| own.requirements().iter().any(|r| r.order().is_some());
+            if self.outcome(&sizes, limits).design.is_some_and(has_order) {
+                return Some(format!("{name}={}", shell_word(value)));
+            }
+        }
+        None
+    }
+
     /// The build that the caller asked for. Its exceptions have to be about something
     ///
     /// At the edges of a size a part or a fit may be gone, so they count only here
     pub fn main_build(&self, run: &Run) -> Build {
-        let build = self.build(&run.sizes, &Exceptions::named(&self.exceptions));
+        let mut outcome = self.outcome(&run.sizes, self.limits);
+        if let Some(sizes) = self.order_at(run, &outcome) {
+            outcome.design = outcome.design.map(|own| own.with_order_at(sizes));
+        }
+        let exceptions = Exceptions::named(&self.exceptions);
+        let build = self.judge(outcome, self.limits.time, &exceptions);
         let blame = self.blame(run, &build);
         let judged = match build.judged {
             Judged::Refused(refused) if !refused.unknown.is_empty() => {

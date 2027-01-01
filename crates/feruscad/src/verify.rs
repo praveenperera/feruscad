@@ -328,8 +328,7 @@ impl Design {
         if let Some(own) = apart.next() {
             return Some(own.note());
         }
-        let is_asked = self.requirements.iter().any(|r| r.order().is_some());
-        if self.parts.len() < 2 || is_asked {
+        if !self.lacks_order() {
             return None;
         }
         let is_printed = |part: &&Part| part.role() == PartRole::Printed;
@@ -343,10 +342,17 @@ impl Design {
         if references > 0 {
             parts += &format!(" and {}", counted(references, "reference"));
         }
+        let advice = match &self.order_at {
+            Some(sizes) => {
+                format!("The same model has one with `{sizes}`, so check it with that too.")
+            }
+            None => "If they go together, add `assembly_order(base: [..], steps: [insert_step(..)?])?` to `requirements` (see `feruscad guide motion.md#the-order-of-assembly`). \
+                     If they never do, say why with `independent_parts(\"why\")?` there."
+                .into(),
+        };
         let text = format!(
             "this design has {parts} with no `assembly_order`: FerusCAD checked the parts in their final places, not whether they can be put there. \
-             If they go together, add `assembly_order(base: [..], steps: [insert_step(..)?])?` to `requirements` (see `feruscad guide motion.md#the-order-of-assembly`). \
-             If they never do, say why with `independent_parts(\"why\")?` there. \
+             {advice} \
              It covers straight moves of rigid parts. Use `check_fastener` for screw seats and tool access, and check snaps that flex, parts that tilt, and room for hands and eyes separately"
         );
         Some(Note { part: None, text })

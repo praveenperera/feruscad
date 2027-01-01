@@ -109,6 +109,7 @@ impl Design {
             rigid_groups,
             mating,
             parameters,
+            order_at: _,
         } = self;
         let scope = parameters.as_deref();
         for part in parts {

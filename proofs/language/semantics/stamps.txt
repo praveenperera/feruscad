@@ -1,4 +1,4 @@
-Asked feruscad/src/design.rs new a721d1375566bb96
+Asked feruscad/src/design.rs new 7c3c6c8d2f9969de
 Asked feruscad/src/require.rs bind 6d253c0eb19f3a22
 Asked feruscad/src/verify.rs verify 29286d348c7a771a
 Asked feruscad/src/verify.rs report 9cb7ddcf57a3d3e5
@@ -7,7 +7,7 @@ Asked feruscad/src/report.rs id ef2aa39b345af59d
 Asked feruscad/src/report.rs open 4ad8fde4e0a6bff2
 Asked feruscad/src/checks.rs judge 42f73be5e3c6947b
 Asked feruscad/src/checks/fits.rs check e15816fc6235bd57
-Asked cli/src/model.rs main_build 76cb3d61c116abee
+Asked cli/src/model.rs main_build be1cee3437a136c2
 Asked cli/src/model.rs build 0d839501547fcf98
 Asked cli/src/model.rs judge c3293ae8bb2bfe06
 Asked cli/src/model.rs take_design cf55a1e6ed844057

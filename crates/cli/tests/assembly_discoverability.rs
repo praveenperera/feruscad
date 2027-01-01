@@ -93,6 +93,39 @@ fn several_parts_without_an_order_are_told_in_text_and_json() {
 }
 
 #[test]
+fn a_scene_without_an_order_names_the_one_that_has_it() {
+    let scenes = |order: &str| {
+        let asked = format!(", requirements: match scene {{ .Closed => [{order}], _ => [] }}");
+        let scene = "/// How it stands\ninput scene: Scene = .Open\nenum Scene { Open, Worn, Closed }\n\nfn build()";
+        model("_block, _housing", &asked).replace("fn build()", scene)
+    };
+    let order = "assembly_order(base: [_housing], steps: [insert_step(_block, Y, 60mm)?])?";
+    let folder = Folder::new(
+        "discover-scene",
+        &[
+            ("scenes.fcad", &scenes(order)),
+            ("none.fcad", &(scenes("") + "// assembly_order\n")),
+        ],
+    );
+    let named = "The same model has one with `scene=Closed`, so check it with that too.";
+    for given in [&[][..], &["scene=worn", "width=25mm"]] {
+        let (exit, text) = folder.told(&[&["check", "scenes.fcad"], given].concat());
+        assert_eq!(exit, 0, "{text}");
+        assert_has(&text, &[START, named]);
+        assert!(!text.contains("independent_parts"), "{text}");
+    }
+    let (_, result) = checked(&folder, "scenes.fcad");
+    assert!(told(&result)[0].contains(named), "{result}");
+    let (exit, text) = folder.told(&["check", "scenes.fcad", "scene=Closed"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(!text.contains(START), "{text}");
+    // no scene has one
+    let (_, text) = folder.told(&["check", "none.fcad"]);
+    assert_has(&text, &[START, "add `assembly_order("]);
+    assert!(!text.contains("The same model"), "{text}");
+}
+
+#[test]
 fn one_part_or_a_design_with_an_order_is_told_nothing() {
     let order = |way: &str| {
         format!(

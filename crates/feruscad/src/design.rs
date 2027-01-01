@@ -36,6 +36,8 @@ pub struct Design {
     pub(crate) mating: Option<Arc<Mating>>,
     /// All parts with parameters have those of this scope
     pub(crate) parameters: Option<Arc<Scope>>,
+    /// Only for the note about a missing order, so the digest does not cover it
+    pub(crate) order_at: Option<String>,
 }
 
 impl Design {
@@ -149,6 +151,7 @@ impl Design {
             rigid_groups: Vec::new(),
             mating: None,
             parameters: None,
+            order_at: None,
         })
     }
 
@@ -177,6 +180,22 @@ impl Design {
             None => inputs,
         };
         Self { inputs, ..self }
+    }
+
+    /// Whether its report notes that nothing looks at how its parts get into their places
+    pub fn lacks_order(&self) -> bool {
+        let is_answered = |own: &Requirement| own.order().is_some() || own.independent().is_some();
+        self.parts.len() > 1 && !self.requirements.iter().any(is_answered)
+    }
+
+    /// The same with the sizes that give the model an [`AssemblyOrder`](crate::AssemblyOrder), such as
+    /// `scene=Closed`. The note about a missing order names them, and nothing else depends on them
+    #[must_use]
+    pub fn with_order_at(self, sizes: String) -> Self {
+        Self {
+            order_at: Some(sizes),
+            ..self
+        }
     }
 
     /// The same with the scope whose parameters its parts are built from, so that
@@ -420,6 +439,7 @@ impl Design {
             rigid_groups,
             mating,
             parameters,
+            order_at: _,
         } = self;
         let mut d = Digester::default();
         d.text(MARK);
