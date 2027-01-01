@@ -2,7 +2,7 @@
 //!
 //! Such a sketch has an arc over the crest, one over the root, and arcs that follow the flanks in
 //! between. The engine makes the flanks of its threads as smooth surfaces, which a sweep of arcs would
-//! not get
+//! not get. The flanks of a worm are involutes, and all others come closer to the axis evenly
 
 use std::f64::consts::{PI, TAU};
 
@@ -14,6 +14,7 @@ use feruscad_kernel::{
 };
 
 use super::super::recipe::{Arc, Curve, PointId, Sketch};
+use super::worm::Worm;
 use super::{END, FIRST_SWEPT_WALL, MadeBy, Numbered, SPECK, START, pocket_loop};
 
 /// How far an arc of the section may be from the thread that stands for the sweep, in mm
@@ -21,6 +22,15 @@ const THREAD_CHORD: f64 = 0.02;
 
 /// How many parts of each arc are compared with the thread
 const PARTS: usize = 8;
+
+/// How the flanks of a section come closer to the axis
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// Evenly with each angle, like those of a screw. Its crest and root are drawn around one center
+    Even,
+    /// As involutes, like those of a worm. Its crest and root go through three places each
+    Involute,
+}
 
 /// An arc of the outline around the middle of the thread
 #[derive(Clone, Copy)]
@@ -44,10 +54,11 @@ struct Section {
     arcs: Vec<Band>,
     /// The places in the outline of the first arcs after the crest, counterclockwise and clockwise
     flanks: [usize; 2],
+    shape: Shape,
 }
 
 impl Section {
-    fn of(sketch: &Sketch) -> Result<Self> {
+    fn of(sketch: &Sketch, axis: [f64; 2]) -> Result<Self> {
         let outline = pocket_loop(sketch)?;
         let arcs = outline.iter().enumerate().map(|(place, &id)| {
             let Curve::Arc { center, start, end } = sketch.curve_of(id) else {
@@ -57,12 +68,17 @@ impl Section {
             Ok((center, Band { place, arc }))
         });
         let arcs: Vec<(PointId, Band)> = arcs.collect::<Result<_>>()?;
-        let has_twin = |&&(center, _): &&(PointId, Band)| {
-            arcs.iter().filter(|(other, _)| *other == center).count() == 2
+        let is_around = |&&(_, Band { arc, .. }): &&(PointId, Band)| {
+            hypot(arc.center[0] - axis[0], arc.center[1] - axis[1]) < SPECK
         };
-        let bands: Vec<Band> = arcs.iter().filter(has_twin).map(|own| own.1).collect();
-        let [a, b] = bands[..] else {
-            bail!("a thread has one crest and one root");
+        let bands: Vec<(PointId, Band)> = arcs.iter().filter(is_around).copied().collect();
+        let [(first, a), (second, b)] = bands[..] else {
+            bail!("a thread has one crest and one root around its path");
+        };
+        let shape = if first == second {
+            Shape::Even
+        } else {
+            Shape::Involute
         };
         let (crest, root) = if a.arc.radius > b.arc.radius {
             (a, b)
@@ -70,11 +86,12 @@ impl Section {
             (b, a)
         };
         let mut section = Self {
-            middle: crest.arc.center,
+            middle: axis,
             crest,
             root,
             arcs: arcs.iter().map(|own| own.1).collect(),
             flanks: [0; 2],
+            shape,
         };
         let mut nearest = [PI; 2];
         for (_, band) in &arcs {
@@ -88,7 +105,10 @@ impl Section {
                 (arc.middle(), THREAD_CHORD),
                 (ends[1], SPECK),
             ] {
-                let far = section.off_flank(at);
+                let far = match shape {
+                    Shape::Even => section.off_flank(at),
+                    Shape::Involute => 0.0,
+                };
                 ensure!(far < off, "an arc is {far} mm off the flank of a thread");
             }
             let [_, turn] = section.polar(arc.middle());
@@ -178,12 +198,7 @@ pub(super) fn swept(
     feature: &str,
     facets: Tolerance,
 ) -> Result<(Solid, Vec<Numbered>)> {
-    let section = Section::of(sketch)?;
-    let [x, y] = section.middle;
-    ensure!(
-        hypot(x - from.x, y - from.y) < SPECK,
-        "a thread winds around another line than its path"
-    );
+    let section = Section::of(sketch, [from.x, from.y])?;
     let height = to.z - from.z;
     let hand = if degrees < 0.0 {
         Hand::Left
@@ -192,21 +207,35 @@ pub(super) fn swept(
     };
     let (outer, inner) = (section.crest.arc.radius, section.root.arc.radius);
     let pitch = height * 360.0 / degrees.abs();
-    let size = ThreadSize {
-        diameter: 2.0 * outer,
-        pitch,
-        length: height,
-        clearance: 0.0,
+    let thread = match section.shape {
+        Shape::Even => {
+            let size = ThreadSize {
+                diameter: 2.0 * outer,
+                pitch,
+                length: height,
+                clearance: 0.0,
+            };
+            let options = ThreadOptions {
+                crest: section.crest.share(),
+                root: section.root.share(),
+                depth: Some(outer - inner),
+                hand,
+                lead_in: false,
+                tolerance: facets,
+            };
+            threaded_rod(size, &options)?
+        }
+        Shape::Involute => Worm {
+            outer,
+            inner,
+            crest: section.crest.share() * PI,
+            root: (1.0 - section.root.share()) * PI,
+            lead: pitch,
+            length: height,
+            hand,
+        }
+        .solid(facets)?,
     };
-    let options = ThreadOptions {
-        crest: section.crest.share(),
-        root: section.root.share(),
-        depth: Some(outer - inner),
-        hand,
-        lead_in: false,
-        tolerance: facets,
-    };
-    let thread = threaded_rod(size, &options)?;
     let turn = Affine::turn(section.phase().to_degrees(), upright()?);
     let thread = thread.moved(turn.then(Affine::shift(from)))?;
     section.is_cut_from(&thread, f64::midpoint(from.z, to.z), degrees)?;

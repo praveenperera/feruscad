@@ -2,6 +2,7 @@
 
 mod loft;
 mod thread;
+mod worm;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::Boolean;
