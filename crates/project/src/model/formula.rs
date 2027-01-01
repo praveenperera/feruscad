@@ -103,69 +103,44 @@ impl FormulaText {
             if depth >= MOST_DEEP {
                 return Err(FormulaTextError::TooDeep);
             }
-            let mut child = |e| push(e, depth + 1, out);
-            let token = match expr {
+            let (sides, token) = match expr {
                 FormulaExpr::Value(q) => {
                     let [length, mass, time, temperature, angle] = q.dimension.exponents();
-                    Token::Value(Amount {
+                    let amount = Amount {
                         amount: Number(q.value),
                         length,
                         mass,
                         time,
                         temperature,
                         angle,
-                    })
+                    };
+                    ([None, None], Token::Value(amount))
                 }
-                FormulaExpr::Parameter(key) => Token::Parameter(key.into()),
-                FormulaExpr::Negative(a) => {
-                    child(a)?;
-                    Token::Negative
-                }
-                FormulaExpr::Absolute(a) => {
-                    child(a)?;
-                    Token::Absolute
-                }
-                FormulaExpr::Squared(a) => {
-                    child(a)?;
-                    Token::Squared
-                }
-                FormulaExpr::Sin(a) => {
-                    child(a)?;
-                    Token::Sin
-                }
-                FormulaExpr::Cos(a) => {
-                    child(a)?;
-                    Token::Cos
-                }
-                FormulaExpr::Tan(a) => {
-                    child(a)?;
-                    Token::Tan
-                }
-                FormulaExpr::PositiveLength(a) => {
-                    child(a)?;
-                    Token::PositiveLength
-                }
-                FormulaExpr::Sqrt(a) => {
-                    child(a)?;
-                    Token::Sqrt
-                }
-                FormulaExpr::Floor(a) => {
-                    child(a)?;
-                    Token::Floor
-                }
+                FormulaExpr::Parameter(key) => ([None, None], Token::Parameter(key.into())),
+                FormulaExpr::Negative(a) => ([Some(a), None], Token::Negative),
+                FormulaExpr::Absolute(a) => ([Some(a), None], Token::Absolute),
+                FormulaExpr::Squared(a) => ([Some(a), None], Token::Squared),
+                FormulaExpr::Sin(a) => ([Some(a), None], Token::Sin),
+                FormulaExpr::Cos(a) => ([Some(a), None], Token::Cos),
+                FormulaExpr::Tan(a) => ([Some(a), None], Token::Tan),
+                FormulaExpr::PositiveLength(a) => ([Some(a), None], Token::PositiveLength),
+                FormulaExpr::Sqrt(a) => ([Some(a), None], Token::Sqrt),
+                FormulaExpr::Floor(a) => ([Some(a), None], Token::Floor),
                 FormulaExpr::Both(a, op, b) => {
-                    child(a)?;
-                    child(b)?;
-                    match op {
+                    let token = match op {
                         FormulaOp::Plus => Token::Plus,
                         FormulaOp::Minus => Token::Minus,
                         FormulaOp::Times => Token::Times,
                         FormulaOp::Over => Token::Over,
                         FormulaOp::Minimum => Token::Minimum,
                         FormulaOp::Maximum => Token::Maximum,
-                    }
+                    };
+                    ([Some(a), Some(b)], token)
                 }
             };
+            for side in sides.into_iter().flatten() {
+                push(side, depth + 1, out)?;
+            }
             out.push(token);
             Ok(())
         }
@@ -175,65 +150,61 @@ impl FormulaText {
     }
 
     pub(super) fn formula(&self) -> Result<Formula, FormulaTextError> {
-        // what is worked out so far, each with how many steps it has inside of each other
-        let mut known: Vec<(Formula, usize)> = Vec::new();
+        let mut known = Known::default();
         for token in &self.0 {
-            let made = match token {
-                Token::Value(own) => (Formula::fixed(own.quantity()?), 1),
-                Token::Parameter(own) => (Formula::of(&own.0), 1),
-                Token::Negative
-                | Token::Absolute
-                | Token::Squared
-                | Token::Sin
-                | Token::Cos
-                | Token::Tan
-                | Token::PositiveLength
-                | Token::Floor
-                | Token::Sqrt => {
-                    let (own, deep) = known.pop().ok_or(FormulaTextError::Loose)?;
-                    (
-                        match token {
-                            Token::Absolute => own.abs(),
-                            Token::Sin => own.sin(),
-                            Token::Cos => own.cos(),
-                            Token::Tan => own.tan(),
-                            Token::PositiveLength => own.positive_length(),
-                            Token::Sqrt => own.sqrt(),
-                            Token::Floor => own.floor(),
-                            Token::Squared => own.squared(),
-                            _ => -own,
-                        },
-                        deep + 1,
-                    )
-                }
-                Token::Plus
-                | Token::Minus
-                | Token::Times
-                | Token::Over
-                | Token::Maximum
-                | Token::Minimum => {
-                    let (b, below) = known.pop().ok_or(FormulaTextError::Loose)?;
-                    let (a, above) = known.pop().ok_or(FormulaTextError::Loose)?;
-                    let made = match token {
-                        Token::Plus => a + b,
-                        Token::Minus => a - b,
-                        Token::Times => a * b,
-                        Token::Minimum => a.min(b),
-                        Token::Maximum => a.maximum(b),
-                        _ => a / b,
-                    };
-                    (made, above.max(below) + 1)
-                }
-            };
-            if made.1 > MOST_DEEP {
-                return Err(FormulaTextError::TooDeep);
+            match token {
+                Token::Value(own) => known.0.push((Formula::fixed(own.quantity()?), 1)),
+                Token::Parameter(own) => known.0.push((Formula::of(&own.0), 1)),
+                Token::Negative => known.one(|a| -a)?,
+                Token::Absolute => known.one(Formula::abs)?,
+                Token::Squared => known.one(Formula::squared)?,
+                Token::Sin => known.one(Formula::sin)?,
+                Token::Cos => known.one(Formula::cos)?,
+                Token::Tan => known.one(Formula::tan)?,
+                Token::PositiveLength => known.one(Formula::positive_length)?,
+                Token::Sqrt => known.one(Formula::sqrt)?,
+                Token::Floor => known.one(Formula::floor)?,
+                Token::Plus => known.two(|a, b| a + b)?,
+                Token::Minus => known.two(|a, b| a - b)?,
+                Token::Times => known.two(|a, b| a * b)?,
+                Token::Over => known.two(|a, b| a / b)?,
+                Token::Minimum => known.two(Formula::min)?,
+                Token::Maximum => known.two(Formula::maximum)?,
             }
-            known.push(made);
         }
-        match (known.pop(), known.pop()) {
+        match (known.0.pop(), known.0.pop()) {
             (Some((own, _)), None) => Ok(own),
             _ => Err(FormulaTextError::Loose),
         }
+    }
+}
+
+/// What is worked out so far, each with how many steps it has inside of each other
+#[derive(Default)]
+struct Known(Vec<(Formula, usize)>);
+
+impl Known {
+    fn pop(&mut self) -> Result<(Formula, usize), FormulaTextError> {
+        self.0.pop().ok_or(FormulaTextError::Loose)
+    }
+
+    fn push(&mut self, made: Formula, deep: usize) -> Result<(), FormulaTextError> {
+        if deep > MOST_DEEP {
+            return Err(FormulaTextError::TooDeep);
+        }
+        self.0.push((made, deep));
+        Ok(())
+    }
+
+    fn one(&mut self, with: fn(Formula) -> Formula) -> Result<(), FormulaTextError> {
+        let (a, deep) = self.pop()?;
+        self.push(with(a), deep + 1)
+    }
+
+    fn two(&mut self, with: fn(Formula, Formula) -> Formula) -> Result<(), FormulaTextError> {
+        let (b, below) = self.pop()?;
+        let (a, above) = self.pop()?;
+        self.push(with(a, b), above.max(below) + 1)
     }
 }
 
