@@ -13,9 +13,9 @@ use super::{
     AssemblyCheck, Insertion, PlannedSolid, PlannedSolidEdit, SolidMeasure, SolidRecipe, SolidTerm,
 };
 use super::{
-    AssemblyPlan, Check, EdgeName, Ids, Key, ModelError, MotionCheck, MotionStock, MotionTest,
-    OccurrenceTarget, Operand, ParametricModel, PatternOp, PlannedAdvancedOp, PlannedBody,
-    PlannedPart, PlannedShapeOp, PlannedTransform, Support, Work,
+    AssemblyPlan, Check, EdgeName, Ids, Key, ModelError, ModelParts, MotionCheck, MotionStock,
+    MotionTest, OccurrenceTarget, Operand, ParametricModel, PatternOp, PlannedAdvancedOp,
+    PlannedBody, PlannedMate, PlannedPart, PlannedShapeOp, PlannedTransform, Support, Work,
 };
 
 /// The face with this selection of the feature with this name
@@ -274,6 +274,139 @@ impl Renaming<'_> {
         }
     }
 
+    /// A step that only an operand of a recipe knows, in the one with this index or in the only one
+    /// that has it. False if none has it, and refused if only operands with another index have it
+    fn operand_step(
+        self,
+        body: &Key,
+        recipe: &mut SolidRecipe,
+        index: Option<usize>,
+    ) -> Result<bool, ModelError> {
+        let mut inputs = operands(recipe);
+        let all = inputs.all.iter().enumerate();
+        let known: Vec<_> = all
+            .filter(|(_, stock)| stock.has_step(self.from))
+            .map(|(i, _)| i)
+            .collect();
+        let selected = match (index, known.as_slice()) {
+            (_, []) => return Ok(false),
+            (Some(index), all) if all.contains(&index) => index,
+            (Some(index), [known, ..]) => {
+                return Err(ModelError::OtherOperand {
+                    body: body.clone(),
+                    step: self.from.clone(),
+                    index,
+                    known: *known,
+                });
+            }
+            (None, [only]) => *only,
+            (None, _) => return Err(taken(self.from)),
+        };
+        if self.changes_nothing() {
+            return Ok(true);
+        }
+        if let Operand::Construction(tool) = &*inputs.all[selected].operand
+            && tool.face_owners().contains(self.to.as_str())
+        {
+            return Err(taken(self.to));
+        }
+        let source = inputs.all[selected].source;
+        for (range, wall) in &mut inputs.sources[source].walls {
+            if !range.contains(&selected) {
+                continue;
+            }
+            let follows = Renaming::face_suffix(wall, self.from).is_some();
+            if !follows && Renaming::face_suffix(wall, self.to).is_none() {
+                continue;
+            }
+            // A wall sees the whole stock, including both sides of nested
+            // Booleans. It must neither gain a sibling's faces nor lose them.
+            for i in range
+                .clone()
+                .filter(|&i| i != selected && inputs.all[i].source == source)
+            {
+                if let Operand::Construction(sibling) = &*inputs.all[i].operand {
+                    let names = sibling.face_owners();
+                    if follows && names.contains(self.from.as_str()) {
+                        return Err(taken(self.from));
+                    }
+                    if names.contains(self.to.as_str()) {
+                        return Err(taken(self.to));
+                    }
+                }
+            }
+            self.face(wall);
+        }
+        let stock = &mut inputs.all[selected];
+        if let Operand::Construction(tool) = stock.operand {
+            self.step_of(tool);
+        }
+        Ok(true)
+    }
+
+    /// A step of a body in one definition of a part. A definition without the step stays as it is,
+    /// unless something else in it has one of the two names
+    fn step_in(self, part: &mut PlannedPart, body: &Key) -> Result<(), ModelError> {
+        let mut steps = part.steps().into_iter();
+        let is_step = steps.any(|own| own.body == body && own.name == self.from);
+        for (_, recipe) in part.recipes_mut().filter(|(name, _)| *name == body) {
+            let inputs = operands(recipe).all;
+            let has = |name| inputs.iter().any(|own| own.has_step(name));
+            if has(self.to) {
+                return Err(taken(self.to));
+            }
+            if !is_step && has(self.from) {
+                return Err(taken(self.from));
+            }
+        }
+        for own in part.bodies_mut().filter(|own| own.name == *body) {
+            self.step_of(own);
+        }
+        for (_, recipe) in part.recipes_mut().filter(|(name, _)| *name == body) {
+            self.step_of_recipe(recipe);
+        }
+        Ok(())
+    }
+
+    /// What the model around a part names of its faces
+    fn faces_of(self, part: &Key, own: &mut ModelParts, plan: &mut AssemblyPlan) {
+        let placed = own.occurrences.iter().filter(|own| own.part == *part);
+        self.mate_faces(&placed.map(|own| &own.name).collect(), &mut own.mates);
+        for requirement in &mut own.requirements {
+            self.measured_faces(part, &mut requirement.check);
+        }
+        for def in &mut plan.subassemblies {
+            let children = def.occurrences.iter();
+            let placed = children.filter(|own| own.target.part() == Some(part));
+            self.mate_faces(&placed.map(|own| &own.name).collect(), &mut def.mates);
+        }
+    }
+
+    fn mate_faces(self, of: &BTreeSet<&Key>, mates: &mut [PlannedMate]) {
+        for mate in mates {
+            for side in [&mut mate.stays, &mut mate.moves] {
+                if of.contains(&side.of) {
+                    self.face(&mut side.face);
+                }
+            }
+        }
+    }
+
+    /// A face of a part is one of its only body, which can be another body in another definition.
+    /// The names of a step there do not change, so a face that follows this step would be lost
+    fn check_single_bodies(self, part: &PlannedPart, body: &Key) -> Result<(), ModelError> {
+        let single = part.definitions().filter(|own| !own.is_multi_body());
+        for own in single.filter(|own| !own.body_names().eq([body])) {
+            let steps = own.steps();
+            for name in [self.from, self.to] {
+                if steps.iter().any(|own| own.name == name) {
+                    return Err(taken(name));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn changes_nothing(self) -> bool {
         self.from == self.to
     }
@@ -441,6 +574,15 @@ struct StockOperand<'a> {
     operand: &'a mut Operand,
 }
 
+impl StockOperand<'_> {
+    fn has_step(&self, name: &Key) -> bool {
+        match &*self.operand {
+            Operand::Construction(tool) => tool.members().iter().any(|step| step.name == name),
+            _ => false,
+        }
+    }
+}
+
 /// A separate skin supplies a drawing surface, never faces of the stock being edited.
 struct Operands<'a> {
     all: Vec<StockOperand<'a>>,
@@ -582,26 +724,53 @@ fn is_named_like_its_body(part: &PlannedPart) -> bool {
     part.body_names().eq([&part.name])
 }
 
+/// Whether any definition of a part has a body with this name
+fn has_body(part: &PlannedPart, name: &Key) -> bool {
+    let mut all = part.definitions().flat_map(PlannedPart::body_names);
+    all.any(|own| own == name)
+}
+
+/// Whether this is the only body of a part in any of its definitions
+fn is_single_body(part: &PlannedPart, body: &Key) -> bool {
+    part.definitions().any(|own| own.body_names().eq([body]))
+}
+
+/// An imported solid has face names of its own, which a new name for a step must not meet in any
+/// definition of a part
+fn check_switched_steps(part: &PlannedPart) -> Result<(), ModelError> {
+    let is_switched = part.other_arms().next().is_some();
+    if is_switched && part.has_imported_solid() {
+        return Err(ModelError::SwitchedImport(part.name.clone()));
+    }
+    Ok(())
+}
+
 impl ParametricModel {
     /// The model with another name for a part, which occurrences, mates and requirements follow
     ///
     /// The part, its bodies, steps and sketches keep their ids. The only body of a part gets the new
-    /// name too if it had the one of the part
+    /// name too if it had the one of the part. All definitions of a part that a choice switches get
+    /// the new name, and the body that follows it in one of them follows it in all
     pub fn with_part_renamed(&self, from: &Key, to: &Key) -> Result<Self, ModelError> {
         let by = Renaming { from, to };
-        let follows = is_named_like_its_body(self.own.part(from, &self.name)?);
+        let known = self.own.part(from, &self.name)?;
+        let follows = known.definitions().any(is_named_like_its_body);
         if by.changes_nothing() {
             return Ok(self.clone());
         }
-        if self.own.parts.iter().any(|own| own.name == *to) {
+        let is_part = self.own.parts.iter().any(|own| own.name == *to);
+        if is_part || follows && has_body(known, to) {
             return Err(taken(to));
         }
         let mut own = self.own.clone();
         for part in own.parts.iter_mut().filter(|own| own.name == *from) {
-            if follows {
-                by.body_of(part);
-            }
-            by.key(&mut part.name);
+            part.each_definition_mut(|part| {
+                if follows {
+                    by.body_of(part);
+                }
+                by.key(&mut part.name);
+                Ok(())
+            })?;
         }
         for occurrence in &mut own.occurrences {
             by.key(&mut occurrence.part);
@@ -643,8 +812,8 @@ impl ParametricModel {
         })
     }
 
-    /// The model with another name for a body of a part. The body, its steps and sketches keep their
-    /// ids
+    /// The model with another name for a body of a part, in all definitions of the part that have it.
+    /// The body, its steps and sketches keep their ids
     pub fn with_body_renamed(&self, part: &Key, from: &Key, to: &Key) -> Result<Self, ModelError> {
         let by = Renaming { from, to };
         let known = self.own.part(part, from)?;
@@ -652,12 +821,15 @@ impl ParametricModel {
         if by.changes_nothing() {
             return Ok(self.clone());
         }
-        if known.body_names().any(|own| own == to) {
+        if has_body(known, to) {
             return Err(taken(to));
         }
         let mut own = self.own.clone();
         for known in own.parts.iter_mut().filter(|own| own.name == *part) {
-            by.body_of(known);
+            known.each_definition_mut(|own| {
+                by.body_of(own);
+                Ok(())
+            })?;
         }
         let ids = self.ids.clone().rebound(
             |owner, body| {
@@ -675,6 +847,11 @@ impl ParametricModel {
 
     /// Rename a step in just one operand of a kernel recipe. The index is zero-based in
     /// depth-first order, visiting the base before the tool and part bodies in authored order.
+    ///
+    /// In a part that a choice switches, the step gets the new name in the operand with this index of
+    /// every definition that has it there. It is refused if a definition has the step only in other
+    /// operands of the recipe. One without the step or the recipe stays as it is. It is also refused
+    /// if any definition has an imported solid.
     pub fn with_operand_step_renamed(
         &self,
         part: &Key,
@@ -700,64 +877,22 @@ impl ParametricModel {
         let mut own = self.own.clone();
         let mut parts = own.parts.iter_mut();
         let known = parts.find(|p| p.name == *part).ok_or_else(missing)?;
-        let (_, recipe) = known
-            .recipes_mut()
-            .find(|(name, _)| *name == body)
-            .ok_or_else(missing)?;
-        let mut inputs = operands(recipe);
-        let mut found = None;
-        for (i, stock) in inputs.all.iter().enumerate() {
-            if index.is_some_and(|wanted| wanted != i) {
-                continue;
+        check_switched_steps(known)?;
+        let mut is_found = false;
+        known.each_definition_mut(|own| {
+            for (_, recipe) in own.recipes_mut().filter(|(name, _)| *name == body) {
+                is_found |= by.operand_step(body, recipe, index)?;
             }
-            if let Operand::Construction(tool) = &*stock.operand
-                && tool.members().iter().any(|step| step.name == by.from)
-            {
-                if found.is_some() {
-                    return Err(taken(by.from));
-                }
-                found = Some((i, tool));
-            }
+            Ok(())
+        })?;
+        if !is_found {
+            return Err(missing());
         }
-        let (selected, tool) = found.ok_or_else(missing)?;
         if by.changes_nothing() {
             return Ok(self.clone());
         }
-        if self.feature_id(part, body, by.to).is_some()
-            || tool.face_owners().contains(by.to.as_str())
-        {
+        if self.feature_id(part, body, by.to).is_some() {
             return Err(taken(by.to));
-        }
-        let source = inputs.all[selected].source;
-        for (range, wall) in &mut inputs.sources[source].walls {
-            if !range.contains(&selected) {
-                continue;
-            }
-            let follows = Renaming::face_suffix(wall, by.from).is_some();
-            if !follows && Renaming::face_suffix(wall, by.to).is_none() {
-                continue;
-            }
-            // A wall sees the whole stock, including both sides of nested
-            // Booleans. It must neither gain a sibling's faces nor lose them.
-            for i in range
-                .clone()
-                .filter(|&i| i != selected && inputs.all[i].source == source)
-            {
-                if let Operand::Construction(sibling) = &*inputs.all[i].operand {
-                    let names = sibling.face_owners();
-                    if follows && names.contains(by.from.as_str()) {
-                        return Err(taken(by.from));
-                    }
-                    if names.contains(by.to.as_str()) {
-                        return Err(taken(by.to));
-                    }
-                }
-            }
-            by.face(wall);
-        }
-        let stock = &mut inputs.all[selected];
-        if let Operand::Construction(tool) = stock.operand {
-            by.step_of(tool);
         }
         self.renamed(self.ids.clone(), own, by)
     }
@@ -769,6 +904,9 @@ impl ParametricModel {
     /// The step and its sketch keep their ids. It can also be a step of a tool inside the body. One
     /// inside an operand of a [kernel recipe](SolidRecipe) has no id of its own, and only the operand
     /// and the walls of its joints know its name
+    ///
+    /// The step gets the new name in all definitions of the part that have it. It is refused if one of
+    /// the names means something else in any of them, or if any of them has an imported solid
     pub fn with_feature_renamed(
         &self,
         part: &Key,
@@ -779,6 +917,7 @@ impl ParametricModel {
         let by = Renaming { from, to };
         let known = self.own.part(part, from)?;
         self.check_body_of(known, body, from)?;
+        check_switched_steps(known)?;
         if self.feature_id(part, body, from).is_none() {
             return self.rename_operand(part, body, None, by);
         }
@@ -790,39 +929,17 @@ impl ParametricModel {
         }
         let mut own = self.own.clone();
         for known in own.parts.iter_mut().filter(|own| own.name == *part) {
-            for own in known.bodies_mut().filter(|own| own.name == *body) {
-                if own.face_owners().contains(to.as_str()) {
-                    return Err(taken(to));
-                }
-                by.step_of(own);
-            }
-            for (_, recipe) in known.recipes_mut().filter(|(name, _)| *name == body) {
-                for stock in operands(recipe).all {
-                    if let Operand::Construction(tool) = stock.operand
-                        && tool.face_owners().contains(to.as_str())
-                    {
-                        return Err(taken(to));
-                    }
-                }
-                by.step_of_recipe(recipe);
-            }
+            known.each_definition_mut(|own| by.step_in(own, body))?;
         }
-        // mates and requirements only name faces of parts with a single body, so it is this one
-        let placed: BTreeSet<Key> = own
-            .occurrences
-            .iter()
-            .filter(|own| own.part == *part)
-            .map(|own| own.name.clone())
-            .collect();
-        for mate in &mut own.mates {
-            for side in [&mut mate.stays, &mut mate.moves] {
-                if placed.contains(&side.of) {
-                    by.face(&mut side.face);
-                }
+        let mut plan = self.assembly.clone();
+        if is_single_body(known, body) {
+            by.faces_of(part, &mut own, &mut plan);
+            let is_named = own.mates != self.own.mates
+                || own.requirements != self.own.requirements
+                || plan != self.assembly;
+            if is_named {
+                by.check_single_bodies(known, body)?;
             }
-        }
-        for requirement in &mut own.requirements {
-            by.measured_faces(part, &mut requirement.check);
         }
         let ids = self.ids.clone().rebound(
             |part, body| (part, body),
@@ -834,23 +951,7 @@ impl ParametricModel {
                 }
             },
         );
-        self.renamed_in_assembly(ids, own, by, |plan| {
-            for def in &mut plan.subassemblies {
-                let local: BTreeSet<_> = def
-                    .occurrences
-                    .iter()
-                    .filter(|o| o.target.part() == Some(part))
-                    .map(|o| &o.name)
-                    .collect();
-                for mate in &mut def.mates {
-                    for side in [&mut mate.stays, &mut mate.moves] {
-                        if local.contains(&side.of) {
-                            by.face(&mut side.face);
-                        }
-                    }
-                }
-            }
-        })
+        self.renamed_in_assembly(ids, own, by, |own| *own = plan)
     }
 
     /// The same as [`with_feature_renamed`](Self::with_feature_renamed) for a part with a single body
@@ -913,7 +1014,7 @@ impl ParametricModel {
     }
 
     fn check_body_of(&self, part: &PlannedPart, body: &Key, by: &Key) -> Result<(), ModelError> {
-        if part.body_names().any(|own| own == body) {
+        if has_body(part, body) {
             return Ok(());
         }
         Err(ModelError::Missing {
@@ -922,19 +1023,14 @@ impl ParametricModel {
         })
     }
 
-    fn renamed(
-        &self,
-        ids: Ids,
-        own: super::ModelParts,
-        by: Renaming<'_>,
-    ) -> Result<Self, ModelError> {
+    fn renamed(&self, ids: Ids, own: ModelParts, by: Renaming<'_>) -> Result<Self, ModelError> {
         self.renamed_in_assembly(ids, own, by, |_| {})
     }
 
     fn renamed_in_assembly(
         &self,
         ids: Ids,
-        own: super::ModelParts,
+        own: ModelParts,
         by: Renaming<'_>,
         update: impl FnOnce(&mut AssemblyPlan),
     ) -> Result<Self, ModelError> {

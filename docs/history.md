@@ -92,7 +92,9 @@ It is meant for programs that read or write CAD files. For your own parts, a [`.
 - Each parameter, part, body, sketch, step, flat occurrence, flat mate, requirement and output has an ID in addition to its name. The ID survives edits, renames
   and [projects](project-format.md#ids), and is never reused. STEP files include the IDs of the parts and flat occurrences
 - `with_part_renamed`, `with_body_renamed`, `with_feature_renamed` and `with_occurrence_renamed` give a new name to one thing and to everything
-  that refers to it. A taken name is refused
+  that refers to it. A taken name is refused. In a part that a choice switches, the new name applies to every definition that has the
+  thing, and is refused if it is taken in any of them. The steps of such a part cannot be renamed if one of its definitions has an
+  imported solid
 - `capture_face_ref` and `capture_edge_ref` make a reference to a face or an edge that survives renames, edits and storage as JSON.
   `resolve_face_ref` and `resolve_edge_ref` find it on the rebuilt solid. If an edit split the face and nothing clearly tells the pieces
   apart, the result is `Ambiguous` with all candidates, never a guess.

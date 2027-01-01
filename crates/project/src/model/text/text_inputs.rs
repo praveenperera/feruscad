@@ -169,16 +169,12 @@ pub(super) struct ArmsText {
     others: Vec<(String, PartText)>,
 }
 
-fn starts_imported(part: &PlannedPart) -> bool {
-    part.imported_solids().next().is_some()
-}
-
 impl ArmsText {
     pub(super) fn of(own: &PlannedPart, remaining: usize) -> Written<Option<Box<Self>>> {
         let Some((choice, selected)) = own.chosen_by() else {
             return Ok(None);
         };
-        if starts_imported(own) || own.other_arms().any(|(_, part)| starts_imported(part)) {
+        if own.has_imported_solid() {
             return Err(NotPortable::Text(format!(
                 "{}: a part that a choice switches cannot start from an imported solid",
                 own.name
@@ -196,7 +192,7 @@ impl ArmsText {
     }
 
     pub(super) fn part(self, own: PlannedPart, remaining: usize) -> Read<PlannedPart> {
-        if starts_imported(&own) {
+        if own.has_imported_solid() {
             return Err(ModelReadError::Text(format!(
                 "{}: a part that a choice switches cannot start from an imported solid",
                 own.name

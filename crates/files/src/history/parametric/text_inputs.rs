@@ -786,15 +786,24 @@ impl PlannedPart {
         }
         let own = others.remove(selected);
         let mut own = own.ok_or_else(|| refused("no part for the selected label"))?;
-        if others.values().any(|other| other.name != own.name) {
-            return Err(refused("the parts of a choice need one name"));
-        }
         own.arms = Some(Box::new(PartArms {
             choice: Reference::new(choice),
             selected: selected.into(),
             others,
         }));
+        own.check_one_name(choice)?;
         Ok(own)
+    }
+
+    fn check_one_name(&self, choice: &Key) -> Result<(), ModelError> {
+        if self.definitions().all(|own| own.name == self.name) {
+            return Ok(());
+        }
+        let why = "the parts of a choice need one name";
+        Err(ModelError::Formula {
+            of: choice.to_string(),
+            why: FormulaError::Choice(choice.clone(), why),
+        })
     }
 
     /// The choice that switches the part, and its label of now
@@ -812,6 +821,16 @@ impl PlannedPart {
     /// The definition of now, and then those for the other labels
     pub fn definitions(&self) -> impl Iterator<Item = &Self> {
         std::iter::once(self).chain(self.other_arms().map(|(_, own)| own))
+    }
+
+    /// The same change for all definitions, up to the first one that refuses it
+    pub(in crate::history::parametric) fn each_definition_mut(
+        &mut self,
+        mut change: impl FnMut(&mut Self) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
+        change(self)?;
+        let mut others = self.arms.iter_mut().flat_map(|own| own.others.values_mut());
+        others.try_for_each(change)
     }
 
     /// All parameters that the part needs for any selection
@@ -861,6 +880,7 @@ impl PlannedPart {
             why,
         };
         let choice = arms.choice.name();
+        self.check_one_name(choice)?;
         let own = parameters.choices().find(|(name, ..)| *name == choice);
         let Some((_, labels, selected)) = own else {
             return Err(refused(FormulaError::Unknown {

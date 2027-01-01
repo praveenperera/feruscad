@@ -125,6 +125,18 @@ pub enum ModelError {
         /// What is missing
         name: String,
     },
+    /// A step to rename is in another operand of a recipe than the one that was asked for
+    #[error("{body}: step {step} is in operand {known} of a definition, not in operand {index}")]
+    OtherOperand {
+        /// The body of the recipe
+        body: Key,
+        /// The step
+        step: Key,
+        /// The operand that was asked for
+        index: usize,
+        /// The first operand that has the step
+        known: usize,
+    },
     /// A step works on a face that no step before it makes
     #[error("{feature}: no earlier step has the face {face}")]
     NotYet {
@@ -155,6 +167,12 @@ pub enum ModelError {
     /// A tool must have its own construction
     #[error("{0}: an imported solid has no tool construction")]
     ImportedTool(Key),
+    /// A step to rename in a part that a choice switches, one of whose definitions is imported
+    #[error(
+        "{0}: a choice switches this part, and one of its definitions has an imported solid with \
+         face names of its own, so its steps cannot get other names"
+    )]
+    SwitchedImport(Key),
     /// The model has no part
     #[error("the model has no part")]
     Empty,

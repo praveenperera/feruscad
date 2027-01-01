@@ -565,6 +565,12 @@ impl PlannedPart {
         bodies.chain(recipes.filter_map(|(name, body)| Some((name, &body.name, body.imported()?))))
     }
 
+    /// Whether any definition of the part has a solid from a file
+    pub fn has_imported_solid(&self) -> bool {
+        self.definitions()
+            .any(|own| own.imported_solids().next().is_some())
+    }
+
     /// The solids from files, to put others in their place
     pub fn imported_solids_mut(&mut self) -> impl Iterator<Item = (Key, Key, &mut Arc<Solid>)> {
         let bodies = self.bodies.iter_mut();

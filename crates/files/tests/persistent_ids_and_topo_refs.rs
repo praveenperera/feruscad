@@ -1050,6 +1050,9 @@ fn copies_of_a_pattern_and_imported_names_are_held_by_their_step() {
     // it is not the name of a step
     let cover = own.with_step_renamed(&part, &key("cover"), &key("lid"));
     assert!(matches!(cover, Err(ModelError::Missing { .. })));
+    let taken = own.with_step_renamed(&part, &key("bought"), &key("cover"));
+    let name = key("cover");
+    assert_eq!(taken.unwrap_err(), ModelError::Twice { name });
 }
 
 #[test]
