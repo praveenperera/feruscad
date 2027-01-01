@@ -1,41 +1,129 @@
-//! Optional assembly fields in model.json.
+//! Where parts are, and how they move with one another
 
-use super::{
-    AxisWord, FormulaText, MateText, ModelError, Name, Number, Read, Written, each, read_placement,
-    triple,
-};
 use feruscad_files::parametric::{
-    CouplingRule, MotionLimitKind, NestedOccurrence, OccurrencePath, OccurrenceTarget,
-    PlannedCoupling, PlannedPlacement, Subassembly, SubassemblyError,
+    CouplingRule, NestedOccurrence, Occurrence, OccurrenceFace, OccurrencePath, OccurrenceTarget,
+    PlannedCoupling, PlannedMate, PlannedMateRule, PlannedPlacement, Subassembly, SubassemblyError,
 };
-use serde::{Deserialize, Serialize};
+use feruscad_kernel::{Affine, Placement, v3};
+
+use super::*;
+use crate::model::words::LimitKindWord;
+
+archived! {
+    struct MateText for PlannedMate {
+        name: Name,
+        stays: OccurrenceFaceText,
+        moves: OccurrenceFaceText,
+        rule: MateRuleText,
+    }
+
+    struct OccurrenceFaceText for OccurrenceFace {
+        of: Name,
+        face: FaceText,
+    }
+
+    enum MateRuleText for PlannedMateRule {
+        Coincident,
+        Concentric,
+        Distance(own: FormulaText),
+        Angle(own: FormulaText),
+    }
+
+    struct DefinitionText for Subassembly {
+        name: Name,
+        occurrences: Vec<NestedText>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mates: Vec<MateText>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        couplings: Vec<CouplingText>,
+    }
+
+    struct CouplingText for PlannedCoupling {
+        name: Name,
+        rule: RuleText,
+    }
+
+    enum RuleText for CouplingRule {
+        GearRatio { driver: WayText, driven: WayText, ratio: FormulaText, reversed: bool },
+        RackAndPinion { pinion: WayText, rack: WayText, pitch_radius: FormulaText, reversed: bool },
+        Screw { shaft: WayText, nut: WayText, lead: FormulaText, left_handed: bool },
+        RigidGroup { members: Vec<WayText> },
+        MotionLimit {
+            occurrence: WayText,
+            kind: LimitKindWord,
+            min: FormulaText,
+            max: FormulaText,
+        },
+    }
+}
+
+/// The way to an occurrence through the definitions around it
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct WayText(String);
+
+impl Text for WayText {
+    type Own = OccurrencePath;
+
+    fn of(own: &OccurrencePath, _: Room) -> Written<Self> {
+        Ok(Self(own.to_string()))
+    }
+    fn own(self, _: Room) -> Read<OccurrencePath> {
+        Ok(self.0.parse().map_err(ModelError::from)?)
+    }
+}
+
+/// Where the x, y and z directions go, and then the move
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct FixedText([Number; 12]);
+
+impl FixedText {
+    fn of(own: &Placement) -> Self {
+        Self(own.numbers().map(Number))
+    }
+
+    fn placement(self, occurrence: &Key) -> Read<Placement> {
+        let [xx, xy, xz, yx, yy, yz, zx, zy, zz, x, y, z] = self.0.map(|own| own.0);
+        let map = Affine {
+            x: v3(xx, xy, xz),
+            y: v3(yx, yy, yz),
+            z: v3(zx, zy, zz),
+            origin: v3(x, y, z),
+        };
+        Placement::new(map).map_err(|why| ModelReadError::Place {
+            occurrence: occurrence.clone(),
+            why,
+        })
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DefinitionText {
+pub(super) struct OccurrenceText {
     name: Name,
-    occurrences: Vec<NestedText>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    mates: Vec<MateText>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    couplings: Vec<CouplingText>,
+    part: Name,
+    place: FixedText,
+    is_held: bool,
 }
 
-impl DefinitionText {
-    pub(super) fn of(def: &Subassembly) -> Written<Self> {
+impl Text for OccurrenceText {
+    type Own = Occurrence;
+
+    fn of(own: &Occurrence, _: Room) -> Written<Self> {
         Ok(Self {
-            name: (&def.name).into(),
-            occurrences: each(&def.occurrences, NestedText::of)?,
-            mates: each(&def.mates, MateText::of)?,
-            couplings: each(&def.couplings, CouplingText::of)?,
+            name: (&own.name).into(),
+            part: (&own.part).into(),
+            place: FixedText::of(&own.place),
+            is_held: own.is_held,
         })
     }
-    pub(super) fn definition(self) -> Read<Subassembly> {
-        Ok(Subassembly {
+    fn own(self, _: Room) -> Read<Occurrence> {
+        Ok(Occurrence {
+            place: self.place.placement(&self.name.0)?,
             name: self.name.0,
-            occurrences: each(self.occurrences, NestedText::occurrence)?,
-            mates: each(self.mates, MateText::mate)?,
-            couplings: each(self.couplings, CouplingText::coupling)?,
+            part: self.part.0,
+            is_held: self.is_held,
         })
     }
 }
@@ -59,7 +147,7 @@ enum TargetText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum PlacementText {
-    Static([Number; 12]),
+    Static(FixedText),
     Driven {
         translation: [FormulaText; 3],
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,231 +155,55 @@ enum PlacementText {
     },
 }
 
-impl NestedText {
-    pub(super) fn of(own: &NestedOccurrence) -> Written<Self> {
-        let target = match &own.target {
-            OccurrenceTarget::Part(key) | OccurrenceTarget::MovingPart(key) => {
-                TargetText::Part(key.into())
-            }
-            OccurrenceTarget::Subassembly(key) => TargetText::Subassembly(key.into()),
-        };
-        let place = match &own.place {
-            PlannedPlacement::Static(place) => PlacementText::Static(place.numbers().map(Number)),
-            PlannedPlacement::Driven {
-                translation,
-                rotation,
-            } => PlacementText::Driven {
-                translation: triple(translation.each_ref(), FormulaText::of)?,
-                rotation: match rotation {
-                    Some((axis, angle)) => Some(((*axis).into(), FormulaText::of(angle)?)),
-                    None => None,
-                },
-            },
+impl Text for NestedText {
+    type Own = NestedOccurrence;
+
+    fn of(own: &NestedOccurrence, room: Room) -> Written<Self> {
+        let (target, is_held) = match &own.target {
+            OccurrenceTarget::Part(key) => (TargetText::Part(key.into()), true),
+            OccurrenceTarget::MovingPart(key) => (TargetText::Part(key.into()), false),
+            OccurrenceTarget::Subassembly(key) => (TargetText::Subassembly(key.into()), true),
         };
         Ok(Self {
             name: (&own.name).into(),
             target,
-            place,
-            is_held: !matches!(own.target, OccurrenceTarget::MovingPart(_)),
+            place: match &own.place {
+                PlannedPlacement::Static(place) => PlacementText::Static(FixedText::of(place)),
+                PlannedPlacement::Driven {
+                    translation,
+                    rotation,
+                } => PlacementText::Driven {
+                    translation: Text::of(translation, room)?,
+                    rotation: Text::of(rotation, room)?,
+                },
+            },
+            is_held,
         })
     }
-    pub(super) fn occurrence(self) -> Read<NestedOccurrence> {
-        let target = match self.target {
-            TargetText::Part(name) if !self.is_held => OccurrenceTarget::MovingPart(name.0),
-            TargetText::Subassembly(_) if !self.is_held => {
-                return Err(ModelError::Assembly(SubassemblyError::Unmated(self.name.0)).into());
+    fn own(self, room: Room) -> Read<NestedOccurrence> {
+        let name = self.name.0;
+        let target = match (self.target, self.is_held) {
+            (TargetText::Part(part), true) => OccurrenceTarget::Part(part.0),
+            (TargetText::Part(part), false) => OccurrenceTarget::MovingPart(part.0),
+            (TargetText::Subassembly(own), true) => OccurrenceTarget::Subassembly(own.0),
+            (TargetText::Subassembly(_), false) => {
+                return Err(ModelError::Assembly(SubassemblyError::Unmated(name)).into());
             }
-            TargetText::Part(name) => OccurrenceTarget::Part(name.0),
-            TargetText::Subassembly(name) => OccurrenceTarget::Subassembly(name.0),
         };
         let place = match self.place {
-            PlacementText::Static(values) => {
-                PlannedPlacement::Static(read_placement(&self.name.0, values)?)
-            }
+            PlacementText::Static(place) => PlannedPlacement::Static(place.placement(&name)?),
             PlacementText::Driven {
                 translation,
                 rotation,
             } => PlannedPlacement::Driven {
-                translation: triple(translation, |f| f.formula())?,
-                rotation: match rotation {
-                    Some((axis, angle)) => Some((axis.into(), angle.formula()?)),
-                    None => None,
-                },
+                translation: translation.own(room)?,
+                rotation: rotation.own(room)?,
             },
         };
         Ok(NestedOccurrence {
-            name: self.name.0,
+            name,
             target,
             place,
-        })
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CouplingText {
-    name: Name,
-    rule: RuleText,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum KindText {
-    Linear,
-    Angular,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum RuleText {
-    GearRatio {
-        driver: String,
-        driven: String,
-        ratio: FormulaText,
-        reversed: bool,
-    },
-    RackAndPinion {
-        pinion: String,
-        rack: String,
-        pitch_radius: FormulaText,
-        reversed: bool,
-    },
-    Screw {
-        shaft: String,
-        nut: String,
-        lead: FormulaText,
-        left_handed: bool,
-    },
-    RigidGroup {
-        members: Vec<String>,
-    },
-    MotionLimit {
-        occurrence: String,
-        kind: KindText,
-        min: FormulaText,
-        max: FormulaText,
-    },
-}
-
-fn path(text: String) -> Read<OccurrencePath> {
-    Ok(text.parse::<OccurrencePath>().map_err(ModelError::from)?)
-}
-
-impl CouplingText {
-    pub(super) fn of(own: &PlannedCoupling) -> Written<Self> {
-        let rule = match &own.rule {
-            CouplingRule::GearRatio {
-                driver,
-                driven,
-                ratio,
-                reversed,
-            } => RuleText::GearRatio {
-                driver: driver.to_string(),
-                driven: driven.to_string(),
-                ratio: FormulaText::of(ratio)?,
-                reversed: *reversed,
-            },
-            CouplingRule::RackAndPinion {
-                pinion,
-                rack,
-                pitch_radius,
-                reversed,
-            } => RuleText::RackAndPinion {
-                pinion: pinion.to_string(),
-                rack: rack.to_string(),
-                pitch_radius: FormulaText::of(pitch_radius)?,
-                reversed: *reversed,
-            },
-            CouplingRule::Screw {
-                shaft,
-                nut,
-                lead,
-                left_handed,
-            } => RuleText::Screw {
-                shaft: shaft.to_string(),
-                nut: nut.to_string(),
-                lead: FormulaText::of(lead)?,
-                left_handed: *left_handed,
-            },
-            CouplingRule::RigidGroup { members } => RuleText::RigidGroup {
-                members: members.iter().map(ToString::to_string).collect(),
-            },
-            CouplingRule::MotionLimit {
-                occurrence,
-                kind,
-                min,
-                max,
-            } => RuleText::MotionLimit {
-                occurrence: occurrence.to_string(),
-                kind: match kind {
-                    MotionLimitKind::Linear => KindText::Linear,
-                    MotionLimitKind::Angular => KindText::Angular,
-                },
-                min: FormulaText::of(min)?,
-                max: FormulaText::of(max)?,
-            },
-        };
-        Ok(Self {
-            name: (&own.name).into(),
-            rule,
-        })
-    }
-    pub(super) fn coupling(self) -> Read<PlannedCoupling> {
-        let rule = match self.rule {
-            RuleText::GearRatio {
-                driver,
-                driven,
-                ratio,
-                reversed,
-            } => CouplingRule::GearRatio {
-                driver: path(driver)?,
-                driven: path(driven)?,
-                ratio: ratio.formula()?,
-                reversed,
-            },
-            RuleText::RackAndPinion {
-                pinion,
-                rack,
-                pitch_radius,
-                reversed,
-            } => CouplingRule::RackAndPinion {
-                pinion: path(pinion)?,
-                rack: path(rack)?,
-                pitch_radius: pitch_radius.formula()?,
-                reversed,
-            },
-            RuleText::Screw {
-                shaft,
-                nut,
-                lead,
-                left_handed,
-            } => CouplingRule::Screw {
-                shaft: path(shaft)?,
-                nut: path(nut)?,
-                lead: lead.formula()?,
-                left_handed,
-            },
-            RuleText::RigidGroup { members } => CouplingRule::RigidGroup {
-                members: each(members, path)?,
-            },
-            RuleText::MotionLimit {
-                occurrence,
-                kind,
-                min,
-                max,
-            } => CouplingRule::MotionLimit {
-                occurrence: path(occurrence)?,
-                kind: match kind {
-                    KindText::Linear => MotionLimitKind::Linear,
-                    KindText::Angular => MotionLimitKind::Angular,
-                },
-                min: min.formula()?,
-                max: max.formula()?,
-            },
-        };
-        Ok(PlannedCoupling {
-            name: self.name.0,
-            rule,
         })
     }
 }

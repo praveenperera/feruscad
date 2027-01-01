@@ -2,12 +2,11 @@
 
 use std::fmt::Write;
 
-use feruscad_files::parametric::{
-    ContentInput, DrawingInput, DrawnBound, DrawnRule, FontInput, Reference, TextInput,
-};
+use feruscad_files::parametric::{ContentInput, DrawingInput, DrawnRule, FontInput, TextInput};
 
-use super::drawing::DrawingText;
+use super::drawing::{DrawingText, ReferenceText};
 use super::*;
+use crate::model::words::BoundWord;
 
 /// The bytes of a file as pairs of hexadecimal digits
 #[derive(Debug, Serialize, Deserialize)]
@@ -36,7 +35,10 @@ impl FileText {
                 "half a byte at the end of a file".into(),
             ));
         };
-        each(pairs, |[high, low]| Ok(digit(*high)? << 4 | digit(*low)?))
+        let pairs = pairs.iter();
+        pairs
+            .map(|[high, low]| Ok(digit(*high)? << 4 | digit(*low)?))
+            .collect()
     }
 }
 
@@ -86,15 +88,12 @@ impl ContentText {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum BoundWord {
-    Width,
-    Height,
-    Left,
-    Bottom,
-    Right,
-    Top,
+archived! {
+    enum DrawnRuleText for DrawnRule {
+        Drawing(own: DrawingText),
+        Bound { drawing: ReferenceText, bound: BoundWord },
+        CapitalSize { font: ReferenceText, height: FormulaText },
+    }
 }
 
 /// How a parameter follows from a drawing or a font. Its value stands with the parameters
@@ -105,58 +104,16 @@ pub(super) struct DrawnText {
     rule: DrawnRuleText,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum DrawnRuleText {
-    Drawing(DrawingText),
-    Bound { drawing: Name, bound: BoundWord },
-    CapitalSize { font: Name, height: FormulaText },
-}
-
 impl DrawnText {
     pub(super) fn of((name, rule): (&Key, &DrawnRule)) -> Written<Self> {
-        let rule = match rule {
-            DrawnRule::Drawing(own) => DrawnRuleText::Drawing(DrawingText::of(own)?),
-            DrawnRule::Bound { drawing, bound } => DrawnRuleText::Bound {
-                drawing: drawing.name().into(),
-                bound: match bound {
-                    DrawnBound::Width => BoundWord::Width,
-                    DrawnBound::Height => BoundWord::Height,
-                    DrawnBound::Left => BoundWord::Left,
-                    DrawnBound::Bottom => BoundWord::Bottom,
-                    DrawnBound::Right => BoundWord::Right,
-                    DrawnBound::Top => BoundWord::Top,
-                },
-            },
-            DrawnRule::CapitalSize { font, height } => DrawnRuleText::CapitalSize {
-                font: font.name().into(),
-                height: FormulaText::of(height)?,
-            },
-        };
-        let name = name.into();
-        Ok(Self { name, rule })
+        Ok(Self {
+            name: name.into(),
+            rule: Text::of(rule, Room::ALL)?,
+        })
     }
 
     pub(super) fn rule(self) -> Read<(Key, DrawnRule)> {
-        let rule = match self.rule {
-            DrawnRuleText::Drawing(own) => DrawnRule::Drawing(own.drawing()?),
-            DrawnRuleText::Bound { drawing, bound } => DrawnRule::Bound {
-                drawing: Reference::new(&drawing.0),
-                bound: match bound {
-                    BoundWord::Width => DrawnBound::Width,
-                    BoundWord::Height => DrawnBound::Height,
-                    BoundWord::Left => DrawnBound::Left,
-                    BoundWord::Bottom => DrawnBound::Bottom,
-                    BoundWord::Right => DrawnBound::Right,
-                    BoundWord::Top => DrawnBound::Top,
-                },
-            },
-            DrawnRuleText::CapitalSize { font, height } => DrawnRule::CapitalSize {
-                font: Reference::new(&font.0),
-                height: height.formula()?,
-            },
-        };
-        Ok((self.name.0, rule))
+        Ok((self.name.0, self.rule.own(Room::ALL)?))
     }
 }
 
@@ -169,38 +126,42 @@ pub(super) struct ArmsText {
     others: Vec<(String, PartText)>,
 }
 
+/// Why a switched part has no form, if it has none
+fn imported(own: &PlannedPart) -> Option<String> {
+    own.has_imported_solid().then(|| {
+        format!(
+            "{}: a part that a choice switches cannot start from an imported solid",
+            own.name
+        )
+    })
+}
+
 impl ArmsText {
-    pub(super) fn of(own: &PlannedPart, remaining: usize) -> Written<Option<Box<Self>>> {
+    pub(super) fn of(own: &PlannedPart) -> Written<Option<Box<Self>>> {
         let Some((choice, selected)) = own.chosen_by() else {
             return Ok(None);
         };
-        if own.has_imported_solid() {
-            return Err(NotPortable::Text(format!(
-                "{}: a part that a choice switches cannot start from an imported solid",
-                own.name
-            )));
+        if let Some(why) = imported(own) {
+            return Err(NotPortable::Text(why));
         }
-        let others = each(own.other_arms(), |(label, part)| {
-            let part = PartText::of(part, &mut BTreeMap::new(), remaining)?;
-            Ok::<_, NotPortable>((label.into(), part))
-        })?;
+        let others = own.other_arms().map(|(label, part)| {
+            let part = PartText::of(part, &mut BTreeMap::new())?;
+            Ok((label.into(), part))
+        });
         Ok(Some(Box::new(Self {
             choice: choice.into(),
             selected: selected.into(),
-            others,
+            others: others.collect::<Written<_>>()?,
         })))
     }
 
-    pub(super) fn part(self, own: PlannedPart, remaining: usize) -> Read<PlannedPart> {
-        if own.has_imported_solid() {
-            return Err(ModelReadError::Text(format!(
-                "{}: a part that a choice switches cannot start from an imported solid",
-                own.name
-            )));
+    pub(super) fn part(self, own: PlannedPart) -> Read<PlannedPart> {
+        if let Some(why) = imported(&own) {
+            return Err(ModelReadError::Text(why));
         }
-        let mut arms = each(self.others, |(label, part)| {
-            Ok::<_, ModelReadError>((label, part.part(&BTreeMap::new(), remaining)?))
-        })?;
+        let others = self.others.into_iter();
+        let others = others.map(|(label, part)| Ok((label, part.part(&BTreeMap::new())?)));
+        let mut arms = others.collect::<Read<Vec<_>>>()?;
         arms.push((self.selected.clone(), own));
         Ok(PlannedPart::by_choice(
             &self.choice.0,

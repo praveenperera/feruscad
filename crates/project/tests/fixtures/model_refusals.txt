@@ -1,0 +1,60 @@
+unknown field `zz`, expected one of `name`, `origin`, `work`
+StepText {"name":"s","origin":"authored","work":{"pad":{"on":{"plane":"xy"},"sketch":{"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]},"height":F}},"zz":1}
+missing field `height`
+StepText {"name":"s","origin":"authored","work":{"pad":{"on":{"plane":"xy"},"sketch":{"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]}}}}
+"no name!" is no name: it starts with a letter and has up to 60 letters, digits and _
+StepText {"name":"no name!","origin":"authored","work":{"shape_op":{"mirror":"xy"}}}
+invalid type: integer `5`, expected a sequence
+StepText {"name":"s","origin":"authored","work":{"round":{"edges":[],"radius":5}}}
+a formula has a sign without what it goes with
+StepText {"name":"s","origin":"authored","work":{"round":{"edges":[],"radius":["plus"]}}}
+invalid value: integer `300`, expected i8
+StepText {"name":"s","origin":"authored","work":{"round":{"edges":[],"radius":[{"value":{"amount":1.0,"length":300}}]}}}
+unknown variant `spin`, expected one of `pattern`, `shape_op`, `move`, `join`, `cut`, `common`, `pad`, `pocket`, `round`, `chamfer`
+StepText {"name":"s","origin":"authored","work":{"spin":{"angle":F}}}
+data did not match any variant of untagged enum PlaneText
+StepText {"name":"s","origin":"authored","work":{"cut":{"prism":{"on":"xx","sketch":{"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]},"height":F}}}}
+duplicate sketch and plane offsets
+StepText {"name":"s","origin":"authored","work":{"pad":{"on":{"plane":{"canonical":{"plane":"xy","offset":F}}},"sketch":{"offset":F,"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]},"height":F}}}
+axial plane cannot carry an offset
+StepText {"name":"s","origin":"authored","work":{"pad":{"on":{"plane":{"axial":{"origin":[F,F,F],"normal":{"cardinal":"pos_x"}}}},"sketch":{"offset":F,"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]},"height":F}}}
+facing plane cannot also carry a legacy sketch offset
+StepText {"name":"s","origin":"authored","work":{"pad":{"on":{"plane":{"facing":{"origin":[F,F,F],"normal":{"cardinal":"pos_x"}}}},"sketch":{"offset":F,"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]},"height":F}}}
+duplicate sketch and face offsets
+StepText {"name":"s","origin":"authored","work":{"pad":{"on":{"face_offset":{"face":{"feature":"base","part":"end"},"offset":F}},"sketch":{"offset":F,"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]},"height":F}}}
+missing field `depth`
+StepText {"name":"s","origin":"authored","work":{"pocket":{"on":{"plane":"xy"},"sketch":{"points":[{"name":"m","near":[0.0,0.0]}],"rules":[],"outline":{"circle":{"center":"m","radius":F}},"holes":[]},"depth":{"headed_drill":{"head":{"countersink":{"radius":F,"angle":F}}}}}}}
+unknown field `zz`, expected one of `name`, `first`, `then`
+StepText {"name":"s","origin":"authored","work":{"cut":{"construction":{"name":"b","first":{"name":"f","work":{"shape":{"sphere":{"center":[F,F,F],"radius":F}}}},"then":[],"zz":1}}}}
+a ring gear has no bore
+StepText {"name":"s","origin":"authored","work":{"cut":{"mechanical":{"gear":{"on":"xy","thickness":F,"tooth":{"module":F,"pressure_angle":F,"backlash":F,"clearance":F,"tip_cut":F,"lean":"straight","measured":"normal","undercut":"refused"},"kind":{"planetary":{"train":{"sun_teeth":F,"planet_teeth":F,"planets":F,"sun_shift":F,"planet_shift":F,"gives_way":"ring_tips"},"member":{"ring":{"rim":F}},"bore":F}}}}}}}
+unknown variant `size_w`, expected one of `size_x`, `size_y`, `size_z`, `volume`
+CheckText {"measured":{"part":"part","measurement":"size_w","limit":"at_most","size":F}}
+invalid length 1, expected an array of length 2
+CheckText {"motion":{"assembly":{"mesh":{"gears":[{"on":"xy","thickness":F,"tooth":{"module":F,"pressure_angle":F,"backlash":F,"clearance":F,"tip_cut":F,"lean":"straight","measured":"normal","undercut":"refused"},"kind":{"external":{"teeth":F,"shift":F}}}],"measure":"gap","limit":"at_least","size":F}}}}
+a mesh has two gears on the xy plane, and none of them is of a planetary train
+CheckText {"motion":{"assembly":{"mesh":{"gears":[{"on":"yz","thickness":F,"tooth":{"module":F,"pressure_angle":F,"backlash":F,"clearance":F,"tip_cut":F,"lean":"straight","measured":"normal","undercut":"refused"},"kind":{"external":{"teeth":F,"shift":F}}},{"on":"xy","thickness":F,"tooth":{"module":F,"pressure_angle":F,"backlash":F,"clearance":F,"tip_cut":F,"lean":"straight","measured":"normal","undercut":"refused"},"kind":{"external":{"teeth":F,"shift":F}}}],"measure":"gap","limit":"at_least","size":F}}}}
+invalid length 1, expected an array of length 2
+CheckText {"motion":{"assembly":{"line_to_line":{"targets":["whole"],"between":["a","b"],"within":F}}}}
+a standalone fastener requires an around list
+CheckText {"motion":{"assembly":{"fastener":{"kind":"hex_bolt","size":"m3","length":F,"thread":"usual","at":[F,F,F],"into":{"cardinal":"neg_z"},"stack":["a"],"hold":"plastic"}}}}
+thread engagement requires a driven step
+CheckText {"motion":{"assembly":{"fastener":{"kind":"hex_bolt","size":"m3","length":F,"thread":"usual","at":[F,F,F],"into":{"cardinal":"neg_z"},"stack":["a"],"around":[],"hold":"threaded_wood"}}}}
+invalid type: null, expected struct RulesText
+CheckText {"motion":{"assembly":{"fastener":{"kind":"hex_bolt","size":"m3","length":F,"thread":"usual","at":[F,F,F],"into":{"cardinal":"neg_z"},"stack":["a"],"around":[],"hold":"plastic","rules":null}}}}
+the order alone supplies obstacles
+CheckText {"motion":{"assembly":{"procedure":{"base":["a"],"steps":[{"part":"b","distance":F,"insertion":{"driven":{"install":{"kind":"hex_bolt","size":"m3","length":F,"thread":"usual","at":[F,F,F],"into":{"cardinal":"neg_z"},"stack":["a"],"around":[],"hold":"plastic"}}}}]}}}}
+the place of o: a placement may only turn and move a part
+OccurrenceText {"name":"o","part":"part","place":[2.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0],"is_held":true}
+n must be held without a local mate
+NestedText {"name":"n","target":{"subassembly":"Stage"},"place":{"driven":{"translation":[F,F,F]}},"is_held":false}
+"" is no name: it starts with a letter and has up to 60 letters, digits and _
+CouplingText {"name":"c","rule":{"rigid_group":{"members":["a//b"]}}}
+a choice between joints needs at least one option
+SplitText {"seams":{"listed":[{"plane":"xy","joint":{"index":F,"options":[]}}]}}
+invalid value: integer `-1`, expected u32
+ManufacturingText {"auto_supports":false,"auto_brim":false,"plate":-1}
+unknown variant `zz`, expected one of `mechanical`, `shape`, `prism`, `construction`
+RecipeText {"body":"part","steps":{"name":"s","first":{"stock":{"solid":"zz"}},"then":[]}}
+unknown variant `zz`, expected one of `mechanical`, `shape`, `prism`, `construction`
+RecipeText {"body":"part","steps":{"name":"s","first":{"stock":{"solid":{"zz":1}}},"then":[]}}

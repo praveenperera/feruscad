@@ -5,11 +5,14 @@
 
 use feruscad_files::StepSchema;
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, IntentKind, Limit, Measurement, Origin, Outcome, PlannedCornerJoin,
-    PlannedUndercut, ProfileBoolOp, Purpose, StepOrigin,
+    Boolean, BoxAxis, CardinalAxis, DrawnBound, IntentKind, Limit, Measurement, MeshMeasure,
+    MotionLimitKind, Origin, Outcome, PlannedCornerJoin, PlannedPrintedFace, PlannedUndercut,
+    ProfileBoolOp, Purpose, ScrewKind, ScrewSize, StepOrigin,
 };
-use feruscad_kernel::{GearHand, GivesWay, PlaneName, ToothPlane};
+use feruscad_kernel::{GearHand, GivesWay, PlaneName, TextAlign, ToothPlane};
 use serde::{Deserialize, Serialize};
+
+use super::text::{Read, Room, Text, Written};
 
 macro_rules! words {
     ($($(#[$doc:meta])* $own:ident for $other:ident { $($word:ident),* $(,)? })*) => {
@@ -28,6 +31,17 @@ macro_rules! words {
             impl From<$own> for $other {
                 fn from(own: $own) -> Self {
                     match own { $($own::$word => Self::$word),* }
+                }
+            }
+
+            impl Text for $own {
+                type Own = $other;
+
+                fn of(own: &$other, _: Room) -> Written<Self> {
+                    Ok((*own).into())
+                }
+                fn own(self, _: Room) -> Read<$other> {
+                    Ok(self.into())
                 }
             }
         )*
@@ -51,7 +65,9 @@ words! {
     /// What a requirement is about
     PurposeWord for Purpose { Functional, Manufacturing }
     /// Which side of a limit is allowed
-    LimitWord for Limit { AtLeast, AtMost, Greater, Less, Equal, NotEqual, GreaterOrEqual, LessOrEqual }
+    LimitWord for Limit {
+        AtLeast, AtMost, Greater, Less, Equal, NotEqual, GreaterOrEqual, LessOrEqual
+    }
     /// The measured property of a finished part
     MeasurementWord for Measurement { SizeX, SizeY, SizeZ, Volume }
     ProfileBoolWord for ProfileBoolOp { Union, Difference, Intersection }
@@ -70,4 +86,14 @@ words! {
     UndercutWord for PlannedUndercut { Refused, Allowed }
     /// The words of a STEP file
     SchemaWord for StepSchema { Ap214, Ap242 }
+    /// Where a line of letters starts
+    AlignWord for TextAlign { Left, Center, Right }
+    /// A side or a size of a drawing
+    BoundWord for DrawnBound { Width, Height, Left, Bottom, Right, Top }
+    LimitKindWord for MotionLimitKind { Linear, Angular }
+    BoxAxisWord for BoxAxis { X, Y, Z }
+    MeshWord for MeshMeasure { Gap, Contact }
+    FaceWord for PlannedPrintedFace { Up, Upright }
+    KindWord for ScrewKind { SocketHeadCap, ButtonHead, Countersunk, HexBolt }
+    SizeWord for ScrewSize { M2, M2_5, M3, M4, M5, M6, M8, M10 }
 }

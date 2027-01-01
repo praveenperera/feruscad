@@ -1,13 +1,8 @@
 //! The ids of a model, by the names that things have in the same text
 
-use std::collections::BTreeMap;
+use feruscad_files::parametric::{IdTableError, ModelIdsSnapshot, NumberedSnapshot};
 
-use feruscad_files::parametric::{
-    IdTableError, Key, ModelIdsSnapshot, NumberedSnapshot, ParametricModel,
-};
-use serde::{Deserialize, Serialize};
-
-use crate::json::Name;
+use super::*;
 
 /// All ids of a model. An archive from before they were stored has none
 #[derive(Debug, Serialize, Deserialize)]
@@ -15,9 +10,11 @@ use crate::json::Name;
 pub(super) struct IdsText {
     parameters: Table<Name>,
     parts: Table<Name>,
-    bodies: Table<BodyText>,
-    features: Table<StepText>,
-    sketches: Table<StepText>,
+    /// By the part and the body
+    bodies: Table<(Name, Name)>,
+    /// By the part, the body and the step
+    features: Table<(Name, Name, Name)>,
+    sketches: Table<(Name, Name, Name)>,
     occurrences: Table<Name>,
     mates: Table<Name>,
     requirements: Table<Name>,
@@ -33,89 +30,46 @@ struct Table<N> {
     entries: Vec<(N, u32)>,
 }
 
-/// The part and the body
-#[derive(Debug, Serialize, Deserialize)]
-struct BodyText(Name, Name);
-
-/// The part, the body and the step
-#[derive(Debug, Serialize, Deserialize)]
-struct StepText(Name, Name, Name);
-
-/// A name in this text for one in a model
-trait NameText: Sized {
-    type Own: Ord;
-
-    fn of(own: &Self::Own) -> Self;
-    fn own(self) -> Self::Own;
-    fn words(own: &Self::Own) -> String;
+/// A name as a fault tells it
+trait Told: Ord {
+    fn told(&self) -> String;
 }
 
-impl NameText for Name {
-    type Own = Key;
-
-    fn of(own: &Key) -> Self {
-        own.into()
-    }
-
-    fn own(self) -> Key {
-        self.0
-    }
-
-    fn words(own: &Key) -> String {
-        own.to_string()
+impl Told for Key {
+    fn told(&self) -> String {
+        self.to_string()
     }
 }
 
-impl NameText for BodyText {
-    type Own = (Key, Key);
-
-    fn of((part, body): &Self::Own) -> Self {
-        Self(part.into(), body.into())
-    }
-
-    fn own(self) -> Self::Own {
-        (self.0.0, self.1.0)
-    }
-
-    fn words((part, body): &Self::Own) -> String {
-        format!("{body} of {part}")
+impl Told for (Key, Key) {
+    fn told(&self) -> String {
+        format!("{} of {}", self.1, self.0)
     }
 }
 
-impl NameText for StepText {
-    type Own = (Key, Key, Key);
-
-    fn of((part, body, step): &Self::Own) -> Self {
-        Self(part.into(), body.into(), step.into())
-    }
-
-    fn own(self) -> Self::Own {
-        (self.0.0, self.1.0, self.2.0)
-    }
-
-    fn words((part, body, step): &Self::Own) -> String {
-        format!("{step} of {body} in {part}")
+impl Told for (Key, Key, Key) {
+    fn told(&self) -> String {
+        format!("{} of {} in {}", self.2, self.1, self.0)
     }
 }
 
-impl<N: NameText> Table<N> {
-    fn of(own: &NumberedSnapshot<N::Own>) -> Self {
-        let entries = own.entries.iter().map(|(name, id)| (N::of(name), *id));
-        Self {
+impl<N: Text<Own: Told>> Table<N> {
+    fn of(own: &NumberedSnapshot<N::Own>) -> Written<Self> {
+        let entries = own.entries.iter();
+        let entries = entries.map(|(name, id)| Ok((N::of(name, Room::ALL)?, *id)));
+        Ok(Self {
             next: own.next,
-            entries: entries.collect(),
-        }
+            entries: entries.collect::<Written<_>>()?,
+        })
     }
 
-    fn snapshot(self, kind: &'static str) -> Result<NumberedSnapshot<N::Own>, IdTableError> {
+    fn snapshot(self, kind: &'static str) -> Read<NumberedSnapshot<N::Own>> {
         let mut entries = BTreeMap::new();
         for (name, id) in self.entries {
-            let name = name.own();
+            let name = name.own(Room::ALL)?;
             if entries.contains_key(&name) {
-                return Err(IdTableError::Twice {
-                    kind,
-                    name: N::words(&name),
-                });
+                let name = name.told();
+                return Err(ModelError::from(IdTableError::Twice { kind, name }).into());
             }
             entries.insert(name, id);
         }
@@ -127,23 +81,22 @@ impl<N: NameText> Table<N> {
 }
 
 impl IdsText {
-    pub(super) fn of(model: &ParametricModel) -> Self {
-        let own = model.ids_snapshot();
-        Self {
-            parameters: Table::of(&own.params),
-            parts: Table::of(&own.parts),
-            bodies: Table::of(&own.bodies),
-            features: Table::of(&own.features),
-            sketches: Table::of(&own.sketches),
-            occurrences: Table::of(&own.occurrences),
-            mates: Table::of(&own.mates),
-            requirements: Table::of(&own.requirements),
-            outputs: Table::of(&own.outputs),
-        }
+    pub(super) fn of(own: &ModelIdsSnapshot) -> Written<Self> {
+        Ok(Self {
+            parameters: Table::of(&own.params)?,
+            parts: Table::of(&own.parts)?,
+            bodies: Table::of(&own.bodies)?,
+            features: Table::of(&own.features)?,
+            sketches: Table::of(&own.sketches)?,
+            occurrences: Table::of(&own.occurrences)?,
+            mates: Table::of(&own.mates)?,
+            requirements: Table::of(&own.requirements)?,
+            outputs: Table::of(&own.outputs)?,
+        })
     }
 
     /// The ids as numbers, which only a model can check
-    pub(super) fn snapshot(self) -> Result<ModelIdsSnapshot, IdTableError> {
+    pub(super) fn snapshot(self) -> Read<ModelIdsSnapshot> {
         Ok(ModelIdsSnapshot {
             params: self.parameters.snapshot("parameter")?,
             parts: self.parts.snapshot("part")?,
