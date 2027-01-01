@@ -1086,6 +1086,14 @@ fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
     }
 }
 
+/// Whether a loft fills straight walls between drawings on planes, and not a smooth skin
+fn joins_sections(slots: &[Option<Resolved>]) -> bool {
+    let first = slots.first().and_then(Option::as_ref);
+    first
+        .and_then(|own| own.value.items())
+        .is_some_and(|items| items.iter().any(|own| own.call() == "section"))
+}
+
 // A loop evaluates every row, but only the selected row's formulas drive its part.
 fn trace(
     syntax: &Syntax<'_>,
@@ -1299,9 +1307,13 @@ impl Lower<'_> {
                         Binary::Less | Binary::More | Binary::AtLeast | Binary::AtMost
                     )
                     .then(|| {
-                        self.bounded_comparison(&a, *operator, &b)
-                            .map(Kind::Truth)
-                            .or_else(|| self.driven_comparison(&a, *operator, &b))
+                        if let Some(holds) = self.bounded_comparison(&a, *operator, &b) {
+                            for side in [&a, &b].into_iter().filter_map(|side| side.scalar()) {
+                                self.lose(&side);
+                            }
+                            return Some(Kind::Truth(holds));
+                        }
+                        self.driven_comparison(&a, *operator, &b)
                     })
                     .flatten()
                     .or_else(|| self.along_whole_skin(&a, *operator, &b))
@@ -1426,21 +1438,22 @@ impl Lower<'_> {
                     if !syntax.signature(e).is_some_and(|s| s.contains("(printer:")) {
                         self.expansion.measure();
                     }
-                    Kind::Call(
-                        name,
-                        slots
-                            .into_iter()
-                            .map(|s| {
-                                s.map(|v| {
-                                    let value = self.expr(v);
-                                    Resolved {
-                                        written: v.span,
-                                        value: self.settle(value, v.span),
-                                    }
-                                })
+                    let (slots, trail) = self.with_trail(|own| {
+                        let given = slots.into_iter().map(|s| {
+                            s.map(|v| {
+                                let value = own.expr(v);
+                                Resolved {
+                                    written: v.span,
+                                    value: own.settle(value, v.span),
+                                }
                             })
-                            .collect(),
-                    )
+                        });
+                        given.collect::<Vec<_>>()
+                    });
+                    if name == "loft" && joins_sections(&slots) {
+                        self.told_lost_sizes(e.span, &trail);
+                    }
+                    Kind::Call(name, slots)
                 } else if let Some(of) = syntax.absolute(e.span) {
                     let x = self.expr(of);
                     match x.kind {
@@ -1532,6 +1545,29 @@ impl Lower<'_> {
         }
     }
 
+    /// The corners of many sections often follow from sizes through a formula that no parameter can
+    /// have, and then the sections stay as they are when somebody edits these sizes
+    fn told_lost_sizes(&mut self, loft: Span, trail: &expand::Trail) {
+        let names = self.lost_sizes(trail);
+        if names.is_empty() {
+            return;
+        }
+        let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+        let why = format!(
+            "line {}: the sections of a loft only keep the present values of {}",
+            self.source.place(loft.start).line,
+            names.join(", ")
+        );
+        if self.notes.iter().all(|(_, note)| note.why != why) {
+            self.transfer(
+                self.active.clone(),
+                IntentKind::Equations,
+                Outcome::Fixed,
+                why,
+            );
+        }
+    }
+
     /// A key that no input and no equation has
     fn free_key(&mut self, name: &str) -> Key {
         let is_input = |own: &Key| self.syntax.inputs.iter().any(|i| *i.name == *own.as_str());
@@ -1564,8 +1600,8 @@ impl Lower<'_> {
                     Owner::Binding(span)
                 };
                 let previous = std::mem::replace(&mut self.active, owner.clone());
-                let (value, measured) = self.measured(&b.value);
-                self.expansion.record_target(&b.target, measured);
+                let (value, trail) = self.trailed(&b.value);
+                self.expansion.record_target(&b.target, trail);
                 self.active = previous;
                 if let Some(items) = value.items().filter(|xs| {
                     xs.len() == names.len() && xs.iter().all(|x| !matches!(x.kind, Kind::Unknown))
@@ -1597,8 +1633,8 @@ impl Lower<'_> {
             Owner::Binding(span)
         };
         let previous = std::mem::replace(&mut self.active, owner.clone());
-        let (mut v, measured) = self.bound_value(b);
-        self.expansion.record_target(&b.target, measured);
+        let (mut v, trail) = self.bound_value(b);
+        self.expansion.record_target(&b.target, trail);
         self.active = previous;
         if !name.is_nothing() {
             v = self.named_drawing(&name.text, v);

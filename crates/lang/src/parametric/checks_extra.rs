@@ -539,12 +539,12 @@ impl Lower<'_> {
                     .collect()
             }
             Series::List(list) => {
-                let (list, measured) = self.measured(list);
+                let (list, trail) = self.trailed(list);
                 // another selection could take another number of rounds
                 if list.is_decided {
                     return None;
                 }
-                self.expansion.record_target(&step.target, measured);
+                self.expansion.record_target(&step.target, trail);
                 list.calls(&mut self.calls, &self.active);
                 let items = list.items()?.to_vec();
                 self.expansion.take_rounds(items.len())?;

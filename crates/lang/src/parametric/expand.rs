@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{
-    Binary, Binding, Block, Expr, Kind, Lower, Node, Series, Site, Span, Statement, Target, Value,
-    provenance::Switches,
+    Binary, Binding, Block, Expr, Key, Kind, Lower, Node, Series, Site, Span, Statement, Target,
+    Value, provenance::Switches,
 };
 use crate::syntax::{For, Function};
 use feruscad_files::parametric::{Formula, FormulaExpr};
@@ -15,6 +15,27 @@ pub(super) const MAX_ITEMS: usize = 8192;
 const MOST_TERMS: usize = 4096;
 /// Beyond this many terms, a formula without an input is kept as its value
 const MOST_FIXED_TERMS: usize = 64;
+
+/// What went into a value that the value itself does not show
+#[derive(Clone, Default)]
+pub(super) struct Trail {
+    /// An SDK call can round differently than its formula. A floor turns that into another whole
+    /// number, so it must not follow from such a value
+    measured: bool,
+    /// The named sizes that only went in as the numbers they have now
+    lost: BTreeSet<Key>,
+}
+
+impl Trail {
+    fn join(&mut self, other: &Self) {
+        self.measured |= other.measured;
+        self.lost.extend(other.lost.iter().cloned());
+    }
+
+    fn shows_all(&self) -> bool {
+        !self.measured && self.lost.is_empty()
+    }
+}
 
 /// The parameters that no input or choice changes
 pub(super) struct Constants {
@@ -55,13 +76,12 @@ pub(super) struct Expansion {
     visits: Visits,
     instance: usize,
     /// The labels that the arms around the current expression need, from the outside in
-    pub(super) arms: Vec<(super::Key, Vec<String>)>,
+    pub(super) arms: Vec<(Key, Vec<String>)>,
     /// What the current expression read that a switch decided
     pub(super) operands: Vec<Value>,
-    // An SDK call can round differently than its formula. A floor turns that
-    // into another whole number, so it must not follow from such a value.
-    measured: bool,
-    measured_names: BTreeSet<Span>,
+    trail: Trail,
+    /// The trails of names that do not show all
+    trails: BTreeMap<Span, Trail>,
 }
 
 /// The work for the selected values, and for the others that they are compared with. A selection
@@ -98,27 +118,29 @@ impl Expansion {
     }
 
     pub(super) fn measure(&mut self) {
-        self.measured = true;
+        self.trail.measured = true;
     }
 
     pub(super) fn read(&mut self, name: Span) {
-        self.measured |= self.measured_names.contains(&name);
-    }
-
-    fn record(&mut self, name: Span, measured: bool) {
-        if measured {
-            self.measured_names.insert(name);
-        } else {
-            self.measured_names.remove(&name);
+        if let Some(own) = self.trails.get(&name) {
+            self.trail.join(own);
         }
     }
 
-    pub(super) fn record_target(&mut self, target: &Target, measured: bool) {
+    fn record(&mut self, name: Span, trail: Trail) {
+        if trail.shows_all() {
+            self.trails.remove(&name);
+        } else {
+            self.trails.insert(name, trail);
+        }
+    }
+
+    pub(super) fn record_target(&mut self, target: &Target, trail: Trail) {
         match target {
-            Target::Name(name) => self.record(name.span, measured),
+            Target::Name(name) => self.record(name.span, trail),
             Target::Parts(names, _) => {
                 for name in names {
-                    self.record(name.span, measured);
+                    self.record(name.span, trail.clone());
                 }
             }
         }
@@ -433,7 +455,7 @@ impl Lower<'_> {
     ///
     /// A helper that works out a tooth from fixed sizes multiplies its terms at each point, although
     /// an edit can never change them
-    fn folded(&self, formula: Formula) -> Formula {
+    fn folded(&mut self, formula: Formula) -> Formula {
         if within(&formula, MOST_FIXED_TERMS) {
             return formula;
         }
@@ -445,7 +467,32 @@ impl Lower<'_> {
         {
             return formula;
         }
-        known.value_of(&formula).map_or(formula, Formula::value)
+        let Ok(value) = known.value_of(&formula) else {
+            return formula;
+        };
+        self.lose(&formula);
+        Formula::value(value)
+    }
+
+    /// Notes that only the present numbers of the sizes in a formula go on
+    pub(super) fn lose(&mut self, formula: &Formula) {
+        self.expansion.trail.lost.extend(formula.parameters());
+    }
+
+    /// The named sizes that do not reach a value as names, in the order of the source, with those
+    /// that they follow themselves
+    pub(super) fn lost_sizes(&self, trail: &Trail) -> Vec<&Key> {
+        let known = self.constants();
+        let mut lost = trail.lost.clone();
+        let mut names = Vec::new();
+        for (_, name, formula) in self.formulas.iter().rev() {
+            if lost.contains(name) && known.value(name).is_ok() {
+                lost.extend(formula.parameters());
+                names.push(name);
+            }
+        }
+        names.reverse();
+        names
     }
 
     pub(super) fn polar(&mut self, node: &Node) -> Option<Value> {
@@ -461,13 +508,26 @@ impl Lower<'_> {
         Some(self.node(node.span, Kind::Items(vec![x, y])))
     }
 
-    /// The value, and whether an SDK measurement went into it
-    pub(super) fn measured(&mut self, expr: &Expr) -> (Value, bool) {
-        let before = std::mem::take(&mut self.expansion.measured);
-        let value = self.expr(expr);
-        let own = std::mem::replace(&mut self.expansion.measured, before);
-        self.expansion.measured |= own;
+    /// The value with its trail
+    pub(super) fn trailed(&mut self, expr: &Expr) -> (Value, Trail) {
+        self.with_trail(|own| own.expr(expr))
+    }
+
+    /// What a step gives with the trail of all that it evaluates
+    pub(super) fn with_trail<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> (T, Trail) {
+        let before = std::mem::take(&mut self.expansion.trail);
+        let value = step(self);
+        let own = std::mem::replace(&mut self.expansion.trail, before);
+        self.expansion.trail.join(&own);
         (value, own)
+    }
+
+    /// A check decides no value, so the sizes that it compares are not lost
+    pub(super) fn without_losing<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.expansion.trail.lost.clone();
+        let value = check(self);
+        self.expansion.trail.lost = before;
+        value
     }
 
     /// The value of an expression that can be too large. If it is, its work does not count, so that
@@ -490,7 +550,7 @@ impl Lower<'_> {
     }
 
     pub(super) fn builtin(&mut self, name: &str, args: &[&Expr]) -> Option<Kind> {
-        let (a, measured) = self.measured(args.first()?);
+        let (a, trail) = self.trailed(args.first()?);
         if let Some(kind) = super::pattern::builtin(name, &a) {
             return Some(kind);
         }
@@ -583,7 +643,7 @@ impl Lower<'_> {
                 });
             }
             "floor" | "ceil" | "round"
-                if (measured || self.only_cancels(&a.scalar()?))
+                if (trail.measured || self.only_cancels(&a.scalar()?))
                     && !self.rounds_safely(name, &a.scalar()?) =>
             {
                 return None;
@@ -605,7 +665,12 @@ impl Lower<'_> {
                     self.expansion.measure();
                 }
                 let x = self.constant(&own)?;
-                let mut other = || Some(p.value_of(&self.expr(args.get(1)?).scalar()?).ok()?.value);
+                self.lose(&own);
+                let mut other = || {
+                    let other = self.expr(args.get(1)?).scalar()?;
+                    self.lose(&other);
+                    Some(p.value_of(&other).ok()?.value)
+                };
                 let value = match name {
                     "asin" => asin(x).to_degrees(),
                     "acos" => acos(x).to_degrees(),
@@ -660,12 +725,12 @@ impl Lower<'_> {
         }
         let mut frame = Frame::new(caller);
         for (param, expr) in helper.parameters.iter().zip(args) {
-            let (value, measured) = self.measured(expr);
+            let (value, trail) = self.trailed(expr);
             if matches!(value.kind, Kind::Unknown) {
                 return None;
             }
             value.calls(&mut self.calls, &self.active);
-            self.expansion.record(param.name.span, measured);
+            self.expansion.record(param.name.span, trail);
             frame.locals.insert(param.name.span, value);
         }
         self.expansion.helpers.push(helper.name.span);
@@ -703,7 +768,7 @@ impl Lower<'_> {
                 Statement::Let(binding) => binding,
                 Statement::Do(e) if super::may_return_design(e) => return None,
                 Statement::Do(e) => {
-                    self.statement(e);
+                    self.without_losing(|own| own.statement(e));
                     continue;
                 }
             };
@@ -713,7 +778,7 @@ impl Lower<'_> {
     }
 
     pub(super) fn bind_local(&mut self, binding: &Binding) -> Option<()> {
-        let (value, measured) = self.bound_value(binding);
+        let (value, trail) = self.bound_value(binding);
         if matches!(value.kind, Kind::Unknown) {
             return None;
         }
@@ -721,7 +786,7 @@ impl Lower<'_> {
             value.calls(&mut self.calls, &self.active);
         }
         let value = self.spread(&binding.target, value)?;
-        self.expansion.record_target(&binding.target, measured);
+        self.expansion.record_target(&binding.target, trail);
         bind(self.expansion.frames.last_mut()?, &binding.target, value)
     }
 
@@ -868,8 +933,8 @@ impl Lower<'_> {
                 }
             }
             Series::List(expr) => {
-                let (list, measured) = self.measured(expr);
-                self.expansion.record_target(&step.target, measured);
+                let (list, trail) = self.trailed(expr);
+                self.expansion.record_target(&step.target, trail);
                 list.calls(&mut self.calls, &self.active);
                 rounds.extend(list.chosen_by.iter().cloned());
                 list.items()?.to_vec()
@@ -881,8 +946,8 @@ impl Lower<'_> {
         self.expansion.rounds += values.len();
         let mut state = None;
         if let Some((name, init)) = &step.state {
-            let (value, measured) = self.measured(init);
-            self.expansion.record(name.span, measured);
+            let (value, trail) = self.trailed(init);
+            self.expansion.record(name.span, trail);
             state = Some(value);
         }
         if let Some(initial) = &state {
@@ -938,8 +1003,8 @@ impl Lower<'_> {
             if state.is_some() {
                 result.calls(&mut self.calls, &self.active);
                 if let Some((name, _)) = &step.state {
-                    let measured = self.expansion.measured;
-                    self.expansion.record(name.span, measured);
+                    let trail = self.expansion.trail.clone();
+                    self.expansion.record(name.span, trail);
                 }
                 state = Some(result);
             } else {
@@ -958,7 +1023,7 @@ impl Lower<'_> {
 
 impl Lower<'_> {
     pub(super) fn linear_min(&self, size: Formula) -> Option<f64> {
-        use feruscad_files::parametric::{FormulaOp::*, Key};
+        use feruscad_files::parametric::FormulaOp::*;
         fn terms(
             e: &FormulaExpr,
             scale: f64,
