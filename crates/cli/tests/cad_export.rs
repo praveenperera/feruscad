@@ -467,6 +467,41 @@ fn coil(a: Length, b: Length) -> Result<Length> {
 }
 
 #[test]
+fn a_named_size_with_a_very_long_formula_keeps_its_history() {
+    let terms = (1..=12)
+        .map(|i| format!("sin({i} * 7deg + a / 1mm * 1deg) * (a - b * 0.{i})"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let plate = |name: &str, x: i32| {
+        format!("box(width: {name}, depth: 20mm, height: 5mm, center: ({x}mm, 0mm, 2.5mm))?")
+    };
+    let long = format!("let wide = 30mm + ({terms}) * 0.01\n    let plate = ");
+    let one = two_sides(&(long.clone() + &plate("wide", 0)));
+    let two = two_sides(&(long + &plate("wide", 0))).replace(
+        "    design(parts: [",
+        &format!(
+            "    let other = {}\n    design(parts: [part(\"other\", other)?, ",
+            plate("wide", 60)
+        ),
+    );
+    // what the formula gives for the sizes that the source states
+    let sum = (1..=12).map(|i| {
+        let share: f64 = format!("0.{i}").parse().unwrap();
+        feruscad_trig::sin((f64::from(i) * 7. + 20.).to_radians()) * (20. - 8. * share)
+    });
+    let wide = 30. + sum.sum::<f64>() * 0.01;
+    for (name, source, bodies) in [("one", one, 1), ("two", two, 2)] {
+        let folder = Folder::new(&format!("cad-long-{name}"), &[("model.fcad", &source)]);
+        let report = export(&folder, &["--f3d", "a.f3d", "--cad-history", "strict"]);
+        let cad = &report["export"]["cad"][0];
+        assert_eq!(cad["editability"], "editable_history", "{cad}");
+        let volume = reopen_bodies(&folder, "a.f3d", bodies).volume();
+        let wanted = wide * 20. * 5. * bodies as f64;
+        assert!((volume - wanted).abs() < 0.01, "{volume} and not {wanted}");
+    }
+}
+
+#[test]
 fn strict_history_uses_resolved_sizes() {
     let sizes = r#"{"sizes":{"width":"61mm"},"variants":{"wide":{"width":"7cm"}}}"#;
     let folder = Folder::new("cad-sizes", &[("model.fcad", PLATE), ("sizes.json", sizes)]);

@@ -866,6 +866,7 @@ impl Translation<'_> {
                 let expr = self
                     .expr(hole.as_ref().unwrap_or(formula))
                     .wrap_err_with(|| k.to_string())?;
+                let expr = self.shortened(expr, k.as_str())?;
                 let id = self.recipe.add_parameter(k.as_str(), expr)?;
                 let own = Expr::Size(id);
                 self.parameter_limits(k, id);
