@@ -11,7 +11,7 @@ feruscad export tray.fcad
 
 Use `feruscad calls shell` to inspect any call's signature and arguments, or `feruscad guide round edges` to search from the terminal. Hardware dimensions for screws and magnets are common defaults—measure your parts first. Programs with `input file`, `font`, or `logo` read that asset from the same folder as the `.fcad` file.
 
-- **Boxes and lids:** [a tray with round corners](#a-tray-with-round-corners), [a round box with a lid](#a-round-box-with-a-lid), [a lid that snaps on with clips](#a-lid-that-snaps-on-with-clips), [a lid that screws on](#a-lid-that-screws-on)
+- **Boxes and lids:** [a tray with round corners](#a-tray-with-round-corners), [a round box with a lid](#a-round-box-with-a-lid), [a lid that snaps on with clips](#a-lid-that-snaps-on-with-clips), [a small test piece of a joint](#a-small-test-piece-of-a-joint), [a lid that screws on](#a-lid-that-screws-on)
 - **Screws, nuts and magnets:** [driven fastener access](#driven-fastener-access), [a hole for a flat head screw](#a-hole-for-a-flat-head-screw), [a hole for a cap screw](#a-hole-for-a-cap-screw), [pockets for a magnet and a nut](#pockets-for-a-magnet-and-a-nut), [a bolt and a nut](#a-bolt-and-a-nut), [hang it on a screw](#hang-it-on-a-screw), [a plate for a motor](#a-plate-for-a-motor)
 - **Many of the same:** [rows of holes](#rows-of-holes), [holes in a circle](#holes-in-a-circle), [a honeycomb](#a-honeycomb), [a left and a right one](#a-left-and-a-right-one)
 - **Round and bent shapes:** [turned from half of a section](#turned-from-half-of-a-section), [a round at the top, a bevel at the foot](#a-round-at-the-top-a-bevel-at-the-foot), [from square to round](#from-square-to-round), [a bent tube](#a-bent-tube), [a spring](#a-spring)
@@ -84,6 +84,9 @@ Two arms bend inward and their hooks jump into windows in the walls; **no check 
 ```fcad snap.fcad
 //! A box with a cover whose two arms snap into windows
 
+enum Scene { Whole, TestPiece }
+/// The whole box, or only a slice with both arms to try them
+input scene: Scene = .Whole
 /// Along x
 input width: Length = 50mm in 30mm..=120mm
 
@@ -114,14 +117,37 @@ fn build() -> Result<Design> {
     let plate = box(width, depth: 30mm, height: wall, center: (0mm, 0mm, height + gap + wall / 2))?
     let cover = plate.join_all([arm, arm.moved(turn(180deg, around: Z))?])?
 
-    let body = part("body", body)?
-    let cover = part("cover", cover, print: turn(180deg, around: X))?
+    let body = part("body", printed(body)?)?
+    let cover = part("cover", printed(cover)?, print: turn(180deg, around: X))?
     design(parts: [body, cover], fits: [clearance(body, cover, gap)?])
+}
+
+/// All of a solid, or what a test piece keeps of it
+fn printed(solid: Solid) -> Result<Solid> {
+    match scene {
+        .Whole => Ok(solid),
+        .TestPiece => solid.common(box(width: width + 2mm, depth: 14mm, height: 80mm, center: (0mm, 0mm, 20mm))?),
+    }
 }
 ```
 
 The report notes that this design has no `assembly_order`, and here none can help: an order moves rigid parts in straight lines, so it refuses arms that have to bend
-past the wall as a collision. Leave the order out, and print the arms and one wall as a test piece.
+past the wall as a collision. Leave the order out, and print the test piece first.
+
+### A small test piece of a joint
+
+Try a joint before you print the whole part. The box above has a scene for it, a slice of 14 mm with both arms and their windows:
+
+```sh
+feruscad export snap.fcad scene=TestPiece --out out/snap-test
+```
+
+It is the same joint, as `printed` cuts the slice out of the finished parts: the hooks, the windows and the gap are those of the whole box, and the same
+`clearance` is checked in both scenes. For another joint:
+
+- Add an `enum` with a scene for the test piece, build all parts as usual, and cut them with `common` as the last step. Never draw the joint a second time
+- Keep what bends at its full length, with the wall or plate that it starts from
+- Print it in the same orientation, with the same filament and settings as the whole part
 
 ### A lid that screws on
 

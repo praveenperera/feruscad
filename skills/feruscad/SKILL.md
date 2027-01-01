@@ -121,6 +121,7 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
    - **Pre-print gate (`ready`, Docker):** `feruscad ready clip.fcad` runs checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings before writing `out/clip`. Only `READY` means every step passed. Without Docker, run `feruscad ready clip.fcad --no-slicer` and tell the user the part was not sliced.
    - **Local slicing (`slice`) and optimization (`optimize`):** `feruscad slice` runs a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help`). `feruscad optimize` works **standalone** without OrcaSlicer or profiles for geometry, rough mass, cost, height, and orientation search, and optionally takes local `orca-slicer` profiles for sliced mass, cost, and print-time scoring. `feruscad check-toolpath plate.gcode --expect checks.json --support` verifies sliced G-code.
    - Open `out/clip/pictures/overview.png` and share `out/clip/viewer.html` (links like `viewer.html#view=front&cut=z:12&hide=lid` open a specific view and cut).
+   Before a large print with a snap or another new joint, offer a small test piece: an enum scene that cuts everything but the joint away from the finished parts. See `feruscad guide recipes.md#a-small-test-piece-of-a-joint`.
 
 ## Inspect and convert CAD files
 
