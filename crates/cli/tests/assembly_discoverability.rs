@@ -229,6 +229,27 @@ fn the_programs_of_the_pages_need_their_way_in() {
 }
 
 #[test]
+fn a_part_held_by_arms_that_bend_fails_in_the_scene_with_the_arms_at_their_stop() {
+    let text = program(include_str!("../../../docs/motion.md"), "held.fcad");
+    let folder = Folder::new("discover-held", &[("held.fcad", text)]);
+    assert_eq!(folder.told(&["fmt", "--check", "held.fcad"]).0, 0);
+    let held = "holds play:plug/+z/at-most: 0.2mm (should be at most 0.5mm) toward +z, until it meets holder";
+    let free =
+        "fails play:plug/+z/at-most: 10mm (should be at most 0.5mm) toward +z, and then it is free";
+    for (given, exits, says) in [
+        (&[][..], 0, held),
+        (&["arms=Spread"], 1, free),
+        (&["bead=0.8mm"], 0, held),
+        (&["bead=0.8mm", "arms=Spread"], 0, held),
+    ] {
+        let (exit, text) = folder.told(&[&["check", "held.fcad"], given].concat());
+        assert_eq!(exit, exits, "{text}");
+        assert_has(&text, &[says]);
+        assert!(!text.contains("warning:"), "{text}");
+    }
+}
+
+#[test]
 fn independent_parts_give_their_reason_in_place_of_the_note() {
     let apart = |reason: &str| {
         let own = format!(", requirements: [independent_parts({reason})?]");

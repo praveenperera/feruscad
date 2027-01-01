@@ -15,6 +15,7 @@ The project keeps this reason as a declaration through edits and rebuilds. It ha
 | Can this part be put in place, past the parts that are there already? | `assembly_order` with one `insert_step` per part, see [the order of assembly](#the-order-of-assembly) |
 | Can I drive a screw and later take it out? | Check seating and engagement with [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver), then check [driver swing](#driven-screws-and-driver-swing) and [service order](#service-order-and-how-to-remove-a-screw) |
 | Can a part come out again, or is it held? | `part.slides_free(Z)?` and `part.stops_at(1mm, along: X)?`, see [whether one part is free](#whether-one-part-is-free) |
+| Does a bead, hook or latch still hold when its arms bend? | Ask for the play [with the arms at their stop too](#a-part-held-by-something-that-bends) |
 | Does a snap have room to flex? | A `.fcad` assembly order treats parts as rigid. In Rust, check [supported snap joints](joints.md#what-the-check-proves) or use [`FlexInstall`](#cantilever-clips-in-rust) for cantilever arms you pinch before sliding the rigid core straight in. Test a print |
 | Can a part tilt on its way into place? | Use a Rust `PathChain` for [tilt and multi-move paths](#tilt-and-multi-move-paths) |
 | Is there room for a hand, and can anyone see the screw? | Inspect [hand clearance](#hand-clearance-and-stepped-tools) and sight lines with `feruscad look --cut` and in the viewer |
@@ -94,6 +95,51 @@ These calls move one part, or a few, while all others stay fixed:
 - `part.stops_at(1mm, along: X)?` requires a stop within 1 mm, and `part.stops_at(5deg, around: Z)?` within a turn of 5 degrees
 - `part_play(part, along: Z, at_least: 5mm)?` requires at least that much play. The alternatives are `at_most`, `locked` for both directions of a line or a turn,
   and no limit argument for a part that must be free. It takes `along` or `around`, `together_with` and `without`
+
+## A part held by something that bends
+
+**FerusCAD treats every part of a `.fcad` model as rigid.** Where a bead, hook or latch holds a part by something that bends, such as a long thin arm, a `part_play` that
+holds tells only that the part stays in while nothing bends. Add a scene with the arms moved to their stop, and ask for the play there too:
+
+```fcad held.fcad
+//! A plug between two arms that can bend, held by a bead on each side
+
+enum Arms { Rest, Spread }
+/// Arms at rest, or bent outward until the housing stops them
+input arms: Arms = .Rest
+/// How far each bead reaches into its arm at rest
+input bead: Length = 0.4mm in 0.3mm..=0.8mm
+
+/// Room between an arm and the housing, beside the bead
+let room = 0.5mm
+
+fn build() -> Result<Design> {
+    // 0.02 mm before the housing, as parts that touch on several sides give no answer
+    let out = match arms {
+        .Rest => 0mm,
+        .Spread => room - 0.02mm,
+    }
+    let arm = box(width: 2mm, depth: 10mm, height: 30mm, center: (11.2mm + out, 0mm, 15mm))?
+    let groove = box(width: 2.4mm, depth: 12mm, height: 1.4mm, center: (10mm + out, 0mm, 25mm))?
+    let arm = arm.cut(groove)?
+    let foot = box(width: 34mm, depth: 20mm, height: 3mm, center: (0mm, 0mm, -1mm))?
+    let holder = part("holder", foot.join_all([arm, arm.moved(turn(180deg, around: Z))?])?)?
+
+    let ring = box(width: 20.4mm + 2 * bead, depth: 10mm, height: 1mm, center: (0mm, 0mm, 25mm))?
+    let plug = part("plug", box(width: 20mm, depth: 10mm, height: 8mm, center: (0mm, 0mm, 24mm))?.join(ring)?)?
+
+    let hole = box(width: 24.4mm + 2 * room, depth: 11mm, height: 8mm, center: (0mm, 0mm, 25mm))?
+    let housing = reference("housing", box(width: 34mm, depth: 20mm, height: 6mm, center: (0mm, 0mm, 25mm))?.cut(hole)?)?
+    design(parts: [holder, plug, housing], requirements: [part_play(plug, along: Z, at_most: 0.5mm)?])
+}
+```
+
+`feruscad check held.fcad` holds, and `feruscad check held.fcad arms=Spread` refuses the model: the beads reach 0.4 mm into arms that can move 0.5 mm, so the
+plug comes out. With `bead=0.8mm` both scenes hold. `--ends` checks every scene.
+
+- Move the arms as far as something lets them go, and not as far as you expect them to bend. If nothing stops them, add a stop or tell the user
+- What counts is how far an arm moves beside the bead. One that is stopped lower down moves farther at its tip
+- No check tells how much force this takes or whether an arm breaks. Print [a small test piece](recipes.md#a-small-test-piece-of-a-joint) first
 
 ## The order of assembly
 
