@@ -36,9 +36,13 @@ jobs:
           - part: engine
             jobs: 4
             run: >-
-              cargo test --locked --no-fail-fast --workspace --exclude feruscad-stress --exclude feruscad-lang --exclude feruscad-cli &&
-              cargo test --locked -p feruscad-exchange --features fusion,inventor,solidworks &&
+              cargo test --locked --no-fail-fast --workspace --exclude feruscad-stress --exclude feruscad-lang --exclude feruscad-cli --exclude feruscad-exchange &&
               cargo test --locked -p feruscad-wasm --features cadmpeg
+          - part: exchange
+            jobs: 4
+            run: >-
+              cargo test --locked --no-fail-fast -p feruscad-exchange &&
+              cargo test --locked --no-fail-fast -p feruscad-exchange --features fusion,inventor,solidworks
           - part: stress
             jobs: 4
             run: cargo test --locked --no-fail-fast --package feruscad-stress

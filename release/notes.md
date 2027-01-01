@@ -1,19 +1,21 @@
-# 0.3.0
+# 0.4.0
 
-FerusCAD 0.3.0 adds editable commercial CAD export, offline CAD format conversion and inspection across CLI and browser, editable parametric history for `.fcad` models and the Rust SDK, and standalone G-code toolpath checks.
+FerusCAD 0.4.0 adds editable Fusion 360 assemblies with native joints and equation-driven features, a unified shared parametric IR with persistent IDs, nested assemblies, and 2D sketch constraints, real-print engineering and assembly checks, and four new local browser CAD generators.
 
-- **Editable CAD export and shared parametric history**
-  - **Inventor, SOLIDWORKS, Fusion 360, and FreeCAD:** `feruscad export` writes editable `.ipt`, `.sldprt`, `.f3d`, and `.FCStd` files with `--cad-part` and `--cad-history strict|allow-fixed`, preserving parameters, constrained sketches, extrusions, pockets, drills, and edge finishes while reporting every loss inline
-  - **Editable `.fcad` and Rust SDK models:** parametric capture preserves named parameters, formulas, range checks, signed extrusions, drill depths, and part-scoped history across `.fcad` models and Rust SDK builders (`ParamScope`, `Dim`, `Design::with_parameters`) so edits rebuild cleanly without losing earlier steps
-  - **FreeCAD CLI history policy:** `--fcstd` follows `--cad-history` with automatic readback verification and checked fallback reporting
-- **CAD conversion and inspection (`feruscad convert` and `feruscad inspect`)**
-  - **Commercial and neutral formats:** read and convert Fusion 360 (`.f3d`/`.f3z` including saved timeline and sketch history inspection), Autodesk Inventor (`.ipt`/`.iam`), SOLIDWORKS (`.sldprt`/`.sldasm`), Parasolid (`.x_t`/`.x_b`), IGES (`.igs`/`.iges`), FreeCAD (`.FCStd`), STEP, 3MF, GLB, STL, OBJ, DXF, and SVG
-  - **Local browser converter:** `feruscad.com/convert/` converts CAD files locally in the browser with zero uploads and dedicated pages for common format pairs
-  - **Bounded memory and readback checks:** streaming mesh checks, shared expansion budgets, and explicit refusal reports protect against corrupt or oversized archives
-- **Interactive playground and performance**
-  - **Early 3D preview and preserved camera:** `feruscad.com` renders geometry edits immediately while verification checks complete in the background, keeps camera zoom/pan/orbit across same-model slider edits, and speeds up complex gear rebuilds
-- **G-code toolpath verification**
-  - **Standalone CLI check:** `feruscad check-toolpath` checks sliced G-code against design geometry, bores, walls, gaps, and firmware rules directly from the command line
+- **Editable Fusion 360 assemblies, joints, and equation-driven features**
+  - **Whole-design `.f3d` export:** export multi-part designs to Fusion 360 with native joints built from mates, disjoint component histories, typed archive readback verification, and inline refusal reports when an editable construct cannot be represented
+  - **Equation-driven geometry:** preserve threads, gears, rings, coils, worm sweeps, tilted pads, signed cuts, reversible rod axes, and declared parameter range bounds across Fusion edits and recomputation
+- **Shared parametric IR, persistent IDs, nested assemblies, and sketch constraints**
+  - **Unified `.fcad` and Rust SDK history:** solids, drawings, 2D profiles, patterns, bounded loops, choices, fits, drill heads, print hints, and worms share one parametric IR with incremental rebuilds that reuse unchanged parts, placements, and checks
+  - **2D sketch constraints and solve status:** add horizontal/vertical offsets, parallel, perpendicular, midpoint, symmetry, point-on-circle, and line-circle tangency constraints with residual-bounded Jacobian rank reporting (`FullyConstrained`, `UnderConstrained`, `Redundant`, `UnderConstrainedRedundant`)
+  - **Persistent IDs and nested assemblies:** assign stable model IDs and topological face references that survive renames and reorders, plus nested subassemblies and mechanical couplings with explicit export loss ledgers
+- **Real-print engineering, assembly, and fit verification**
+  - **Fit calibration and split parts:** generate labeled calibration coupons (`feruscad fit`), track split-joint calibration and signed fit targets, and verify walls drawn line to line
+  - **Assembly procedures and cantilever flex:** verify step-by-step assembly access, tool envelopes, chained motions, cantilever flex with rigid cores (`FlexInstall`), wood pilot holes, and wall anchor embedment
+  - **Print planning and visuals:** support bed exclusion zones, per-part walls and infill, realistic baseline speed classes in `ready`, reference parts rendered in `look` and excluded from printed volume/mass totals, and updated plain-English documentation
+- **Browser CAD generators and viewer**
+  - **Local Tools gallery:** added drawer organizer, cabinet pull drill guide, vacuum hose adapter, and electronics project box generators with custom print beds and local browser STEP export
+  - **Viewer polish:** added a model picker to full-screen showcase viewers and a home icon on view cube hover
 
 - How to install it: [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md)
 - How to write a model: [language.md](https://github.com/praveenperera/feruscad/blob/master/docs/language.md)
