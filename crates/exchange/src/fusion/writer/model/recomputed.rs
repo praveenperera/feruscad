@@ -3,6 +3,7 @@
 
 mod axial;
 mod gears;
+mod lofts;
 mod outlines;
 mod rings;
 mod rounds;

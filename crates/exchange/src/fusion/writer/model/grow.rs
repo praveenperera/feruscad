@@ -6,7 +6,7 @@ use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::{
     Boolean, Depth, FirstWork, Formula, Key, Operand, Origin, PlannedBody, PlannedDirection,
     PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedProfile2d, PlannedRule,
-    PlannedSketch, PlannedTransform, RebuiltBody, SketchState, Support, Work,
+    PlannedShape, PlannedSketch, PlannedTransform, RebuiltBody, SketchState, Support, Work,
 };
 use feruscad_kernel::{
     Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, Surface, v3,
@@ -270,6 +270,9 @@ impl<'a> Translation<'a> {
                 let drawn = chain.drawn(&first.name, sketch)?;
                 let height = self.travel(height)?;
                 self.standing(drawn, on, height, frame)
+            }
+            FirstWork::Shape(PlannedShape::Loft { sections }) => {
+                self.lofted(chain, &first.name, sections, frame)
             }
             FirstWork::Shape(shape) => {
                 let drawn = |sketch| chain.drawn(&first.name, sketch);
@@ -799,6 +802,9 @@ impl<'a> Translation<'a> {
                         let tool = self.grow(&own, frame)?;
                         self.recipe.next_steps_are(outer);
                         tool
+                    }
+                    Operand::Shape(PlannedShape::Loft { sections }) => {
+                        self.lofted(chain, &step.name, sections, frame)?
                     }
                     Operand::Shape(shape) => {
                         let drawn = |sketch| chain.drawn(&step.name, sketch);

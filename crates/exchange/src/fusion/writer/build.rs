@@ -1,5 +1,6 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
+mod loft;
 mod thread;
 
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
@@ -13,6 +14,8 @@ use feruscad_kernel::{
 
 use super::recipe::{BodyId, Curve, CurveId, PointId, Recipe, Sketch, SketchId, Stated, Step};
 use super::tolerance::SPECK;
+
+pub(super) use loft::pairs;
 
 /// How far a corner may be off a face, in mm. A round face is drawn with facets, which its true
 /// places can lie beside
@@ -306,6 +309,10 @@ fn apply(
             let ends = |corner: &Corner| corner.beside(size);
             let (after, parts) = finished(recipe, *body, corners, &after, &feature, ends)?;
             (*body, after, parts)
+        }
+        Step::Loft { body, sections, op } => {
+            let (tool, parts) = loft::lofted(recipe, *sections, &feature, facets)?;
+            (*body, combined(before(*body)?, &tool, *op)?, parts)
         }
         Step::Move { body, by } => (*body, before(*body)?.moved(by.map())?, Vec::new()),
         Step::Combine { body, tool, op } => {

@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
+use super::structure::design::loft::Section;
 use super::structure::design::{
     Around, Axis, BodyIndex, Depth, Design, Drill, Form, Made, Picked, Repeated, Sketch as Drawn,
 };
@@ -21,7 +22,7 @@ use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{Affine, Placement, Solid as Shape, Tolerance, V3, v3};
 
-use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pocket_loop, states};
+use super::build::{Built, Corner, Cut, FIRST_WALL, MadeBy, Stage, pairs, pocket_loop, states};
 use super::formula::{Formula, Kind};
 use super::lower::{Faceted, bodies_of, lower};
 use super::model::{Fit, Milestone};
@@ -516,6 +517,26 @@ impl<'a> Work<'a> {
                 let picked = self.edges(body, corners)?;
                 self.design.chamfer(target, &picked, &size)?
             }
+            Step::Loft { sections, op, .. } => {
+                let pairs = pairs(self.recipe, *sections, Tolerance::STANDARD)?;
+                let [low, high] = *sections;
+                let drawn = [self.drawn(low)?, self.drawn(high)?];
+                let around = |end: usize, id| {
+                    let curves: Vec<_> = pairs.iter().map(|pair| pair[end]).collect();
+                    curve_numbers(self.recipe, id, &drawn[end], &curves)
+                };
+                let sections = [
+                    Section {
+                        sketch: &drawn[0],
+                        around: around(0, low)?,
+                    },
+                    Section {
+                        sketch: &drawn[1],
+                        around: around(1, high)?,
+                    },
+                ];
+                self.design.lofted(target, sections, joining(*op))?
+            }
             Step::Move { by, .. } => self.design.motion(target, rows(*by))?,
             Step::Combine { tool, op, .. } => {
                 let used = self.held(*tool)?.index;
@@ -773,6 +794,7 @@ pub fn kind(step: &Step) -> &'static str {
         Step::Fillet { .. } => "Fillet",
         Step::Chamfer { .. } => "Chamfer",
         Step::Move { .. } => "Move",
+        Step::Loft { .. } => "Loft",
         Step::Combine { .. } => "Combine",
     }
 }

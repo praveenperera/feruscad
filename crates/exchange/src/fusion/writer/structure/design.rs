@@ -19,6 +19,9 @@ use super::plane;
 use super::segment::{Record, Segment};
 use super::tables::{Context, Identities, Need, Needs, Ordered, Owned, Table, Timeline};
 
+#[path = "loft.rs"]
+pub mod loft;
+
 /// The type of the item of a sketch
 pub const SKETCH: &str = "8DA771B7-52ED-42FC-94E2-2353FE141373";
 pub(crate) const CONTAINER: &str = "44A64366-4BD3-4B24-881A-F94C206E8F2D";

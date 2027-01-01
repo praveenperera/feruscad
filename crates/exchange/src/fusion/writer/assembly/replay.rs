@@ -106,6 +106,7 @@ fn again(recipe: &Recipe, now: &mut Recipe, step: &Step) -> Result<()> {
             corners,
             size,
         } => now.chamfer(*body, corners.clone(), *size)?,
+        Step::Loft { body, sections, op } => now.lofted(*body, *sections, *op)?,
         Step::Move { body, by } => now.motion(*body, *by)?,
         Step::Combine { body, tool, op } => now.combine(*body, *tool, *op)?,
     }

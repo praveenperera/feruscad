@@ -123,7 +123,7 @@ combinations still require a fixed base or a refusal.
 | Target | Editable candidates | Offline evidence |
 | --- | --- | --- |
 | STEP AP242 | None | Reopened bodies, placements, curved supports, bounds and volume |
-| Fusion | Extrusions, revolutions, supported cuts and plain drills, circular patterns, threads, straight gears, named fillets and chamfers, whole assemblies | Decoded timeline, sketches, parameter bindings, picked regions, points and edges, stage solids, joints and places |
+| Fusion | Extrusions, revolutions, supported cuts and plain drills, circular patterns, threads, straight gears, lofts with straight walls between parallel sections, named fillets and chamfers, whole assemblies | Decoded timeline, sketches, parameter bindings, picked regions, points and edges, stage solids, joints and places |
 | Inventor | XY stock and joined extrusions, supported cuts and plain drills, named fillets and chamfers | Feature graph, dimensions, supports and ACIS boundaries |
 | SOLIDWORKS | Origin-based rectangular stock, supported cuts, linear and rectangular cut patterns, named corner finishes | Feature records, dimensions, equations, persistent face names and Parasolid partition |
 

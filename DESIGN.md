@@ -585,6 +585,15 @@ The same feature writes F3D parts.
 - No reference shows how Fusion names the walls of a Sweep of several arcs. Until a native run confirms that, a
   sketch or a finish that refers to any face of a thread other than its two ends is refused. Joins, cuts and
   intersections of a whole thread need no such name and are supported
+- A `loft` with straight walls between parallel sections becomes one Loft for each two neighbors, as Fusion bends a
+  single one through more sections and no reference file shows a flag against that. The first Loft is intersected with
+  a block that is large enough at every value, and the others are joined. The planes and all corners have equations.
+  A section is one loop of straight sides, with as many of them as the others have, or one of two circles on one axis.
+  The limits are 64 sections, 512 edges in each, 256 where the corners follow parameters, and 2048 in all. The file
+  does not say which edges a wall joins. The `loft_edge_order` transfer reports that Fusion has to find the same ones
+- The model of a part has no inverse angles, and it folds a formula of fixed sizes that it cannot hold to a number. The
+  capture of a `loft` says which named sizes its sections lost that way, with a transfer for `equations` that is
+  `fixed`. Strict refuses such a loft
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
 - A vector whose components keep their ratio and whose leading component stays on one side of zero gives a

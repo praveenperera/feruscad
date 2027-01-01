@@ -21,6 +21,7 @@ use feruscad_kernel::{Placement, V3};
 use std::collections::BTreeMap;
 
 mod inputs;
+mod loft;
 
 /// Each local parameter belongs to one dimension, even for a shared driving size
 pub(crate) type Dimensions = BTreeMap<String, (SketchId, Rule)>;
@@ -500,6 +501,7 @@ impl<'a> Scope<'a> {
                 rest.take(1 + 4 + 36)?;
                 self.region(&mut rest, sketch, body)
             }
+            Step::Loft { body, sections, op } => self.loft(body, sections, op),
             Step::Move { body, by } => self.motion(body, by, &Table::of(self.segment)?.1).map(drop),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
             Step::Hole {

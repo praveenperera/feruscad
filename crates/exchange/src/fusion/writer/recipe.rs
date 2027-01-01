@@ -19,6 +19,9 @@ use super::range::{Range, Side};
 use super::solve::solved;
 use super::tolerance::SPECK;
 
+#[path = "loft.rs"]
+mod loft;
+
 /// How many copies a pattern can have
 const MOST: f64 = 2000.0;
 
@@ -558,6 +561,16 @@ pub enum Step {
         /// Where it goes from its place before, in mm
         by: Placement,
     },
+    /// Fills the space between the regions of two parallel sketches with straight walls, and uses that
+    /// on a body
+    Loft {
+        /// The body
+        body: BodyId,
+        /// Where it goes from and to
+        sections: [SketchId; 2],
+        /// What happens to the material of both
+        op: Boolean,
+    },
     /// Uses a second body up on another one
     Combine {
         /// The body that stays
@@ -580,6 +593,7 @@ impl Step {
             | Self::Swept { .. }
             | Self::Around { .. }
             | Self::Move { .. }
+            | Self::Loft { .. }
             | Self::Combine { .. } => None,
             Self::Extrude { height: size, .. }
             | Self::Raised { depth: size, .. }
@@ -623,6 +637,7 @@ impl Step {
             | Self::Fillet { body, .. }
             | Self::Chamfer { body, .. }
             | Self::Move { body, .. }
+            | Self::Loft { body, .. }
             | Self::Combine { body, .. } => Some(body),
         }
     }
@@ -635,7 +650,7 @@ impl Step {
         }
     }
 
-    /// The sketch that the step draws with
+    /// The sketch that the step draws with, which is the first one of a loft
     pub fn sketch(&self) -> Option<SketchId> {
         match *self {
             Self::Extrude { sketch, .. }
@@ -645,6 +660,10 @@ impl Step {
             | Self::Swept { sketch, .. }
             | Self::Around { sketch, .. }
             | Self::Hole { sketch, .. } => Some(sketch),
+            Self::Loft {
+                sections: [sketch, _],
+                ..
+            } => Some(sketch),
             Self::Plane { .. }
             | Self::Sketch(_)
             | Self::Fillet { .. }

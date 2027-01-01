@@ -100,6 +100,7 @@ pub fn lower(
             | Step::Fillet { .. }
             | Step::Chamfer { .. }
             | Step::Move { .. }
+            | Step::Loft { .. }
             | Step::Combine { .. } => {
                 bail!(super::Unsupported(format!(
                     "the format library cannot write {step:?}"

@@ -24,7 +24,7 @@
 // field*N                     the field N times
 // label=field                 a name by which code finds the field
 
-set scopes = cut turned swept hole fillet chamfer move combine pattern sketch workplane base-feature
+set scopes = cut turned swept loft hole fillet chamfer move combine pattern sketch workplane base-feature
 set sized = cut turned swept hole fillet chamfer pattern sketch workplane
 set sketch-things = sketch-point sketch-line sketch-circle
 set names = whole point-name curve-name
@@ -35,6 +35,7 @@ def scope-start = text z3
 def scope-end = state=u32 text u32 z15 ref(made) z1 previous=u32 :cost z2 :owned-end
 def result = n(ref(group)) z4 n(ref(node)) z4 n(ref(group))
 def matrix = f64*16
+def free-end = u32 z14
 def box = flag f64*6 flag
 def look = u32 f32*4 ref(materials)
 
@@ -211,7 +212,7 @@ kind context-016d8c93 016D8C93-144B-4352-9299-98FA738BD4FF 2 component
 kind origin 5D15E992-1E93-4D79-A553-10D2624148AE 1 component
   z10 flag ref(component) flag*3 ref(times) placed=ref?(placed) z1 header z8 ref(owned)
 set items = @scopes origin group body region place edge hole-point carrier owner count-owner frame
-  base-settings start turned-start swept-start hole-settings transform pattern-inputs chamfer-set
+  base-settings start turned-start swept-start loft-start hole-settings transform pattern-inputs chamfer-set
 
 // What steps are made of
 kind companion 5FBE538E-139B-46D4-BCAF-CC796D1E1F78 0 component
@@ -228,16 +229,16 @@ kind parameter 7A6A3D31-BE74-4E19-9115-20642944C2E4 8 component
   z10 u8 u32 z1 text u32 ref?(owner count-owner) text flag*10 text text text text f64 z1 ref(sizes)
 kind group 2CA5A1CD-C99B-4C9B-91AF-57989148E841 1 component
   z9 props(DcFeatureOperationIdFlag:step) picks=n(ref(@picks)) z2 n(ref(wrapper)) u32 u32 z10 :cost z1
-  owner=ref(cut turned swept hole fillet chamfer move combine pattern) :owned-end
+  owner=ref(cut turned swept loft hole fillet chamfer move combine pattern) :owned-end
 set picks = body region place edge
 kind wrapper 2DF7DA30-A4E4-4260-AFD1-D9C7154CB44B 0 component
   z10 flag flag z1
 kind body 9716F783-676D-42E0-93F9-EBF273E7C035 1 component
   z10 u32 step u32 ref(recipe) u32 text text u32 z4 n(ref(identity)) nodes=n(ref(node)) u32 u8 z9 :cost z1
-  owner=ref(cut turned swept hole move combine) :owned-end
+  owner=ref(cut turned swept loft hole move combine) :owned-end
 kind region 4BD53E5A-0B3E-45E5-AE8B-02044306485A 0 component
   z10 ref(curves) u32 text idtext(sketch-container) u32 z4 n(ref(identity)) z4 u32 z10 :cost z1
-  ref(cut turned swept) :owned-end
+  ref(cut turned swept loft) :owned-end
 kind place 5A1BF548-241F-46FD-9FB5-E4B05126EB9D 1 component
   z10 ref(@names) u32 text text u32 z4 n(ref(@tracks)) n(ref(node)) u32 u32 z6 :cost z1 ref(turned
   hole pattern sketch workplane) :owned-end
@@ -263,8 +264,10 @@ kind round 4B31DA1B-FCD6-4527-BC3E-BE1FBAF867FE 1 component
   z9 props() ref(recipe) z1
 kind swept-wall 3A811FA5-5AF2-4A00-8758-104C9D09C5C4 2 component
   z11 ref(wall) ref(wall) z1 header z9
+kind loft-wall C6ACC94D-2248-421C-BFC3-885A5026559F 0 component
+  z10 n(ref(wall)) header z9
 kind made B7F34D7B-DAC4-41A5-B67D-D672537C3BFA 2 component
-  z10 n(ref(wall swept-wall round made-body made-solid) u64) u64 header z9
+  z10 n(ref(wall swept-wall loft-wall round made-body made-solid) u64) u64 header z9
 kind made-body ABA79BE7-D8D2-4C17-B59B-C2035E111F77 4 component
   z11 text z4 u32 ascii n(u32) step z1 u32 z2 header z9
 kind made-solid 5988EB6C-011B-4012-B500-089A713F57BF 2 component
@@ -289,6 +292,10 @@ kind hole-settings 3CDCCC70-F7AD-47C4-9112-38A52DD802D8 0 component
   z10 ref(hole) n(ref(identity)) :cost z1 ref(hole) :owned-end
 kind swept-start B3E4AB56-412B-45EA-85E5-79BE88865B41 2 component
   z12 flag z1 ref(swept) n(ref(identity)) :cost z1 ref(swept) :owned-end
+kind loft-start B0387387-0FAA-4928-B189-FEB34071D524 0 component
+  z10 ref(loft) n(ref(identity)) :cost z1 ref(loft) :owned-end
+kind loft-section 2F3200BA-FDFB-48C6-97D4-71A4A0D86190 1 component
+  z18 ref(loft) ref(group) u32
 kind hole-point 69EE2FA7-BCC7-449E-9CA9-976CEFDFED44 3 component
   z10 u32 z17 f64*3 u32 f64*3 n(ref(place)) z2 n(ref(wrapper)) z4 u32 z10 :cost z1 ref(hole)
   :owned-end
@@ -322,6 +329,9 @@ kind swept FCBB1707-4450-46B3-9E65-0F61682EA8CA 6 component
   z9 props() u32 flag u32 z2 flag*3 f64 z16 ref(owner) ref(owner) ref(owner) ref(owner) z1
   ref(group) z1 ref(swept-start) ref(owner) ref(owner) u32 n(ref(group)) z12 n(ref(group))
   :scope-start n(ref(region body edge group owner swept-start)) :scope-end
+kind loft B6678572-C095-4DD1-9348-614677DD0B4A 9 component
+  z9 props() flag*4 u32 z1 :free-end z4 z1 flag z4 ref(loft-start) n(ref(loft-section)) :free-end z12
+  n(ref(group)) :scope-start n(ref(region body group loft-start)) :scope-end
 kind hole 1C037A07-4A15-43F6-ABFC-BBF61B9038D4 7 component
   z9 props(SavedHoleDepthInNonDistanceExtentsCase:f64) z4 flag*4 u32 z20 flag z4 n(ref(pointer)
   step) z4 n(ref(hole-point)) ref(carrier) z1 ref(owner) ref(hole-settings) z6 ref(owner)

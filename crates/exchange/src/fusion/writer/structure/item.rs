@@ -95,6 +95,14 @@ kinds! {
     TURNED_START = "63D2920D-7EC2-49C4-9F08-315197F9E657", "60F291CB-499B-4AB1-B0E5-340368671724", 0, "Fusion", Some(&ITEM);
     /// A sweep along a path
     SWEPT = "FCBB1707-4450-46B3-9E65-0F61682EA8CA", "3FED63D9-CDC5-4334-A5C5-6C10271320D5", 6, "Fusion", Some(&ITEM);
+    /// A loft through regions
+    LOFT = "B6678572-C095-4DD1-9348-614677DD0B4A", "2EDC2536-D95B-4469-8ACA-DC07124D9C43", 9, "Fusion", Some(&ITEM);
+    /// A region that a loft goes through
+    LOFT_SECTION = "2F3200BA-FDFB-48C6-97D4-71A4A0D86190", "98542EB9-A4F2-4137-A808-DBB5B3CD6159", 1, "Fusion", None;
+    /// The start of a loft
+    LOFT_START = "B0387387-0FAA-4928-B189-FEB34071D524", "60F291CB-499B-4AB1-B0E5-340368671724", 0, "Fusion", Some(&ITEM);
+    /// A wall of a loft
+    LOFT_WALL = "C6ACC94D-2248-421C-BFC3-885A5026559F", "5C069ACB-169F-4555-9792-815B4671DDA0", 0, "Fusion", Some(&TRACKED);
     /// The start of a sweep
     SWEPT_START = "B3E4AB56-412B-45EA-85E5-79BE88865B41", "60F291CB-499B-4AB1-B0E5-340368671724", 2, "Fusion", Some(&ITEM);
     /// A wall that a curve made on its way along a path
@@ -195,13 +203,13 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let mut draft = Self::default();
         draft.values.zeros(10);
         draft
     }
 
-    fn inner(&mut self) -> &mut Writer {
+    pub(super) fn inner(&mut self) -> &mut Writer {
         self.inner = Some(self.values.0.len());
         &mut self.values
     }
@@ -278,7 +286,7 @@ pub struct Tail {
     pub made: u64,
 }
 
-fn scope_end(
+pub(super) fn scope_end(
     draft: &mut Draft,
     shared: &Shared,
     refs: &[u64],

@@ -1078,7 +1078,11 @@ Fusion also keeps these steps editable:
 - `threaded_rod` and `thread_cutter`, with diameter, pitch, length, clearance, `crest`, `root` and `depth`.
   The file is within 0.03 mm of the source. No Fusion run has confirmed the direction of the thread, so check it
   after the first edit
-- `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve` or a construction chain as the tool
+- a `loft` with straight walls between parallel sections, each a loop of as many straight sides as the others, or
+  between two circles on one axis. Levels and corners stay editable. It can have 64 sections, 512 sides in each (256
+  if parameters move the corners) and 2048 in all. No Fusion run has confirmed that an edit keeps the same corners
+  joined, so check a twisted loft after the first edit
+- `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve`, a loft or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
 
 Fusion has its own meaning for names such as `floor`, `sin`, `mm` or `foot`. A parameter with such a name has the
@@ -1094,7 +1098,11 @@ Fusion strict mode refuses:
 - profile offsets, ellipses and splines
 - helical and herringbone gears, and planets whose feet are hollowed to give way
 - linear and grid patterns, and rings of other tools or of whole bodies
-- springs, sweeps, lofts and shells
+- springs, sweeps and shells
+- smooth lofts, and lofts between planes that are not parallel, sections with holes or curved sides, other numbers of
+  sides or more than two circles
+- a loft whose corners only keep the present values of some sizes, as those from `asin`, `acos`, `atan` and `atan2` do.
+  The transfers name these sizes
 - parts with several bodies, and assemblies
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.

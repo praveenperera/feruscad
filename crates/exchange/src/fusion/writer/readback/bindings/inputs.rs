@@ -45,7 +45,7 @@ fn is_near<const N: usize>(found: [f64; N], wanted: [f64; N]) -> bool {
 }
 
 impl<'a> Scope<'a> {
-    fn drawn(&self, sketch: SketchId) -> Result<Drawn> {
+    pub(super) fn drawn(&self, sketch: SketchId) -> Result<Drawn> {
         let scope = self.items.sketches.get(&sketch);
         let scope = scope.ok_or_eyre("a step uses a sketch that is not there yet")?;
         drawn_sketch(self.segment, self.segment.get(*scope)?)

@@ -5,6 +5,7 @@ mod axial;
 mod contract;
 mod gear;
 mod grow;
+mod loft;
 mod mechanical;
 mod outline;
 mod pattern;

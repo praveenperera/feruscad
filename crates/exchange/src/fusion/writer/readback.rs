@@ -6,6 +6,7 @@
 //! has no stored state, so the archive inventory check catches extra bodies.
 
 pub(super) mod bindings;
+mod loft;
 
 use super::{
     super::archive::own_options,
@@ -21,6 +22,8 @@ use feruscad_files::parametric::Boolean as Operation;
 use feruscad_kernel::{Placement, V3, v3};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
+
+use loft::ReadLoft;
 
 use cadmpeg_ir::design::construction::InputReference;
 use cadmpeg_ir::design::container::{Container, OrderedKind};
@@ -119,6 +122,8 @@ enum ReadStep {
         /// The body that is used up
         tool: DecodedBody,
     },
+    /// A loft through two regions that nothing else shapes
+    Loft(ReadLoft),
     /// Any other step, by its kind
     Other,
 }
@@ -273,6 +278,7 @@ impl ReadStep {
                     _ => Self::Other,
                 }
             }
+            FeatureOperation::Loft(loft) => ReadLoft::of(loft).map_or(Self::Other, Self::Loft),
             FeatureOperation::Combine(combine) => {
                 let target = combine
                     .target
@@ -1116,6 +1122,9 @@ fn is_as_stated(recipe: &Recipe, ir: &CadIr, step: &Step, found: &ReadStep) -> R
                 && (many - count.value()).abs() < SPECK
                 && (angle - wanted).abs() < SPECK
         }
+        (Step::Loft { sections, op, .. }, ReadStep::Loft(found)) => {
+            found.is_as_stated(recipe, ir, *sections, *op)
+        }
         (Step::Move { by, .. }, ReadStep::Move { rows, .. }) => is_motion(*by, rows),
         (Step::Combine { op, .. }, ReadStep::Combine { op: found, .. }) => is_joining(*op, found),
         (
@@ -1168,7 +1177,12 @@ fn is_joining(op: Operation, found: &BooleanOp) -> bool {
 fn is_curve(sketch: &Sketch, curve: CurveId, ir: &CadIr, found: &SketchEntityId) -> bool {
     let mut entities = ir.design.sketch_entities.iter();
     let entity = entities.find(|own| own.id == *found);
-    entity.is_some_and(|own| match (&own.definition, sketch.curve_of(curve)) {
+    entity.is_some_and(|own| is_drawn(sketch, curve, &own.definition))
+}
+
+/// Whether a definition is that of a line or circle of a sketch
+fn is_drawn(sketch: &Sketch, curve: CurveId, found: &EntityDefinition<Planar>) -> bool {
+    match (found, sketch.curve_of(curve)) {
         (
             EntityDefinition::Free(PlanarCurve::Line { start, end }),
             Curve::Line { start: a, end: b },
@@ -1181,7 +1195,7 @@ fn is_curve(sketch: &Sketch, curve: CurveId, ir: &CadIr, found: &SketchEntityId)
             },
         ) => near(sketch, middle, center) && (wide.mm() - radius.get()).abs() < SPECK,
         _ => false,
-    })
+    }
 }
 
 /// Whether a matrix of rows puts every place where a motion puts it

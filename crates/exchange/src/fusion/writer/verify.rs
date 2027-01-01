@@ -158,6 +158,7 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
         (item::FILLET.guid(), "Fillet"),
         (item::CHAMFER.guid(), "Chamfer"),
         (item::MOVE.guid(), "Move"),
+        (item::LOFT.guid(), "Loft"),
         (item::COMBINE.guid(), "Combine"),
     ];
     let named = items.items().iter().map(|&id| {
@@ -225,6 +226,13 @@ fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
         }
         if let Some(sketch) = step.sketch() {
             wanted.insert(sketch_of(sketch).ok_or_eyre("a step has no sketch")?);
+        }
+        if let Step::Loft {
+            sections: [_, other],
+            ..
+        } = step
+        {
+            wanted.insert(sketch_of(*other).ok_or_eyre("a loft has no second sketch")?);
         }
         if let Some(body) = step.body() {
             let own = bodies.get(&body);

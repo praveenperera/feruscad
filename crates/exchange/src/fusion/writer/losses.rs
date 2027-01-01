@@ -3,9 +3,12 @@
 //! The list of losses says for every target what a fixed boundary would no longer follow. This writer
 //! keeps some of these forms as sketches
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::Transfer;
+use feruscad_files::parametric::{self, IntentKind, ParametricModel};
+
+use super::evidence;
+use crate::{Outcome, Transfer};
 
 /// The reason of a transfer that tells of a feature inside a stored body
 pub const STORED_BODY: &str = "stored_body";
@@ -19,6 +22,8 @@ enum Kept {
     Operand,
     /// A solid that a sketch makes on its way around an axis
     Turned,
+    /// Straight walls between parallel sketches
+    Lofted,
     /// Copies around an axis
     Ring,
     /// A gear with involute teeth, which one sketch per tooth space cuts
@@ -38,6 +43,7 @@ impl Kept {
             }
             "shape" | "shape_operand" | "mechanical" | "mechanical_operand" => Self::Operand,
             "cone" | "sphere" | "revolve" => Self::Turned,
+            "loft" => Self::Lofted,
             "pattern" | "ring_pattern" => Self::Ring,
             "external_gear" | "internal_gear" | "planetary_sun" | "planetary_planet"
             | "planetary_ring" => Self::Gear,
@@ -71,6 +77,28 @@ impl Losses {
             .into_iter()
             .partition(|loss| is_kept(loss) && !refused.contains(&loss.item));
         Self { certain, avoided }
+    }
+
+    /// Adds the sizes that the model only has as numbers. The sections of a loft can have hundreds of
+    /// corners from a formula that no model keeps, and no sketch can then follow what it is made of
+    pub fn with_lost_sizes(mut self, model: &ParametricModel) -> Self {
+        let lofts = self.avoided.iter().chain(&self.certain);
+        let lofts: BTreeMap<_, _> = lofts
+            .filter(|loss| loss.reason == "loft")
+            .map(|loss| (loss.item.clone(), loss.origin))
+            .collect();
+        let lost: Vec<_> = (model.transfers().into_iter())
+            .filter(|note| {
+                note.what == IntentKind::Equations && note.outcome == parametric::Outcome::Fixed
+            })
+            .map(|note| note.why)
+            .collect();
+        for (item, origin) in lofts {
+            self.certain.extend(lost.iter().map(|why| {
+                evidence(&item, "sections", origin, Outcome::Fixed, "lost_sizes").detail(why)
+            }));
+        }
+        self
     }
 
     /// The losses of an export with these transfers, which name every stored feature
