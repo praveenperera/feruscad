@@ -44,12 +44,20 @@ pub(super) fn assemble(
     let name = design.name().as_str();
     let (captured, omitted) = match capture_model(source, design, None) {
         Ok(own) => (Some(own.model), own.omitted),
-        Err(losses) => (None, Err(losses)),
+        Err(losses) => {
+            let omitted = Omitted {
+                losses,
+                ..Default::default()
+            };
+            (None, omitted)
+        }
     };
-    let (losses, Omitted { notes, sizes }) = match omitted {
-        Ok(omitted) => (Vec::new(), omitted),
-        Err(losses) => (losses, Omitted::default()),
-    };
+    let told = omitted.all();
+    let Omitted {
+        losses,
+        sizes,
+        notes,
+    } = omitted;
     let mut draft = Draft::new(name, captured.as_ref(), verified)?;
     if losses.is_empty()
         && let Some(model) = &captured
@@ -69,8 +77,11 @@ pub(super) fn assemble(
     for part in &verified.parts {
         if let Some(mut why) = draft.lost_steps(source, design, part)? {
             why.retain(|own| {
-                let mut told = draft.losses.iter();
-                !told.any(|old| old.reason == own.reason && old.consequence == own.consequence)
+                let mut told = told.iter().chain(&draft.losses);
+                !told.any(|old| {
+                    (&old.item, old.reason, &old.consequence)
+                        == (&own.item, own.reason, &own.consequence)
+                })
             });
             draft.fix_part(part, why)?;
         }

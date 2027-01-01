@@ -181,3 +181,22 @@ fn a_loft_inside_the_design_leaves_other_parts_strict() {
         assert_eq!(file["editability"], "editable_history", "{file:#}");
     }
 }
+
+#[test]
+fn another_loss_does_not_hide_lost_sizes() {
+    let model = design(
+        r#"
+    let plate = rectangle(width, height: 20mm, at: (60mm, 0mm))?.extrude(5mm)?
+    let reach = 20mm
+    let unused = acos(lead / 30mm)
+    let wheel = wheel(reach: reach, lead: lead)?
+    design(parts: [part("wheel", wheel)?, part("plate", plate)?])
+"#,
+    );
+    let folder = Folder::new("cad-lost-hidden", &[("model.fcad", &model)]);
+    assert_refused(&folder, &["--f3d", "no.f3d"]);
+    let out = export(&folder, &["--f3d", "out.f3d"]);
+    let file = &out["cad"][0];
+    assert_eq!(file["editability"], SOME_LOST, "{file:#}");
+    assert_names_only(file, "`reach`");
+}

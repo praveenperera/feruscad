@@ -13,8 +13,8 @@ use feruscad_exchange::{
     write_fusion_fixed, write_solidworks_fixed,
 };
 use feruscad_files::parametric::{
-    self, Edit, Formula, HistoryMode, IntentKind, Key, ModelError, Parameters, ParametricModel,
-    Rebuilt,
+    self, Edit, Formula, HistoryMode, IntentKind, ItemId, Key, ModelError, Parameters,
+    ParametricModel, Rebuilt,
 };
 use feruscad_files::{
     FcstdModel, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
@@ -452,20 +452,45 @@ fn edit_of(parameters: &Parameters, name: &str, value: &InputValue) -> Result<Ed
 /// A design or a part of it as the source describes it, with the sizes of the verified one
 struct Captured {
     model: ParametricModel,
-    /// What the model leaves out, which is an error if it changes a shape, or a place unless only a
-    /// part is wanted
-    omitted: Result<Omitted, Vec<Transfer>>,
+    omitted: Omitted,
 }
 
-/// What a model leaves out without a change of any shape
+/// What a model leaves out
 #[derive(Clone, Debug, Default)]
 struct Omitted {
-    notes: Vec<Transfer>,
+    /// What changes a shape, or a place unless only a part is wanted
+    losses: Vec<Transfer>,
     /// The named sizes that the steps only have as numbers
     sizes: Vec<Transfer>,
+    /// What changes none of these
+    notes: Vec<Transfer>,
 }
 
 impl Omitted {
+    fn of(model: &ParametricModel, all: &[parametric::Transfer], is_part: bool) -> Self {
+        let mut own = Self::default();
+        for t in all {
+            let list = match t.what {
+                _ if t.is_lost_size() => &mut own.sizes,
+                IntentKind::Requirements => &mut own.notes,
+                // only a selected definition is independent of its assembly relationships
+                IntentKind::Places | IntentKind::Mates if is_part => &mut own.notes,
+                _ if t.is_fixed_choice() => &mut own.notes,
+                _ => &mut own.losses,
+            };
+            let mut told = omission(t);
+            if let (ItemId::Part(_), Some(name)) = (t.of, model.name_of(t.of)) {
+                told.item = name;
+            }
+            list.push(told);
+        }
+        own
+    }
+
+    fn all(&self) -> Vec<Transfer> {
+        [&self.losses[..], &self.sizes, &self.notes].concat()
+    }
+
     fn allowed_in(self, mode: HistoryMode) -> Result<Self, Vec<Transfer>> {
         match mode {
             HistoryMode::Strict if !self.sizes.is_empty() => Err(self.sizes),
@@ -479,10 +504,12 @@ fn capture(
     design: &Design,
     selected: Option<&str>,
 ) -> Result<(Rebuilt, Omitted), Vec<Transfer>> {
-    let own = capture_model(source, design, selected)?;
-    let omitted = own.omitted?;
+    let Captured { model, omitted } = capture_model(source, design, selected)?;
+    if !omitted.losses.is_empty() {
+        return Err(omitted.all());
+    }
     let name = selected.unwrap_or(design.name().as_str());
-    let rebuilt = own.model.rebuild();
+    let rebuilt = model.rebuild();
     let rebuilt = rebuilt.map_err(|e| history_loss(name, "rebuild_failed", e.to_string()))?;
     Ok((rebuilt, omitted))
 }
@@ -536,26 +563,12 @@ fn capture_model(
         None => lower_at(source, model_key, &sizes, design.printer(), no_assets),
     };
     let (mut model, omitted) = match captured {
-        Ok(Capture::Complete(model)) => (model, Ok(Omitted::default())),
+        Ok(Capture::Complete(model)) => (model, Omitted::default()),
         Ok(Capture::Partial(partial)) => {
-            // only a selected definition is independent of its assembly relationships
-            let keeps_shape = |t: &parametric::Transfer| match t.what {
-                IntentKind::Requirements => true,
-                IntentKind::Places | IntentKind::Mates => selected.is_some(),
-                _ => t.is_fixed_choice() || t.is_lost_size(),
-            };
-            let all = partial.omissions();
-            let omitted = if all.iter().all(keeps_shape) {
-                let (sizes, notes): (Vec<_>, Vec<_>) = all.iter().partition(|t| t.is_lost_size());
-                let told = |all: Vec<_>| all.into_iter().map(omission).collect();
-                Ok(Omitted {
-                    notes: told(notes),
-                    sizes: told(sizes),
-                })
-            } else {
-                Err(all.iter().map(omission).collect::<Vec<_>>())
-            };
-            (partial.into_partial_model(), omitted)
+            let all = partial.omissions().to_vec();
+            let model = partial.into_partial_model();
+            let omitted = Omitted::of(&model, &all, selected.is_some());
+            (model, omitted)
         }
         Err(Error::Model(error, notes)) => {
             let summary = if matches!(error, ModelError::Empty) && !notes.is_empty() {
@@ -579,17 +592,14 @@ fn capture_model(
     };
     // the verified build has already resolved precedence and converted units
     let refused = |names: &str, why: String| {
-        let mut all = match &omitted {
-            Ok(own) => [&own.notes[..], &own.sizes].concat(),
-            Err(losses) => losses.clone(),
-        };
+        let mut all = omitted.all();
         all.extend(failed(format!("cannot apply --set {names}: {why}")));
         all
     };
     let mut edits = Vec::new();
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
         if selected.is_some()
-            && omitted.is_ok()
+            && omitted.losses.is_empty()
             && input
                 .name()
                 .parse::<Key>()
@@ -916,7 +926,7 @@ impl CadPart {
                     return Err(fault(why).into());
                 };
                 if mode == HistoryMode::AllowFixed {
-                    let mut losses = [&omitted.notes[..], &omitted.sizes].concat();
+                    let mut losses = omitted.all();
                     let why = error.to_string();
                     losses.extend(history_loss(part, "history_writer_failed", why));
                     losses.extend(reasons);
