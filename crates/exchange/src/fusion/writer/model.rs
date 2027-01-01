@@ -694,7 +694,10 @@ impl<'a> Translation<'a> {
             (Some(_), None, None) => bail!(
                 "the distance between {a} and {b} on a reversible face needs a horizontal or vertical constraint"
             ),
-            (None, _, _) => bail!(
+            (None, Some(_), _) => bail!(
+                "a rotated sketch can use a distance dimension between {a} and {b} only if the source keeps it above 0"
+            ),
+            (None, None, None) => bail!(
                 "nothing in the source keeps the distance between {a} and {b} above 0, and it does not run along an axis"
             ),
         };

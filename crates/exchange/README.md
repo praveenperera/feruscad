@@ -167,6 +167,8 @@ also accept distance dimensions along horizontal or vertical constraints.
 If the cap's sketch axes rotate in the plane, as on a diagonal rod, the writer
 refuses distance dimensions. Coordinates still work for pockets and round
 drills, including counterbores and countersinks.
+On a face that cannot reverse, a sketch that a parameter rotates can use a
+distance dimension only if the source keeps the distance above 0.
 One-sided through cuts preserve the stock behind their starting plane.
 Pads and more complex sketches need a face whose normal stays fixed.
 

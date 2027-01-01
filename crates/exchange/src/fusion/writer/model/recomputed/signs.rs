@@ -187,11 +187,11 @@ fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
     }
 }
 
-#[test]
-fn a_reversing_diagonal_cap_refuses_a_dimensioned_rectangle() {
+/// A round bar from the origin along a diagonal, whose far end reverses with `reach`
+fn diagonal_bar() -> FirstFeature {
     let normal = [of("reach") * 3., of("reach"), of("reach") * 2.];
     let [x, y, z] = normal.clone();
-    let stock = FirstFeature {
+    FirstFeature {
         name: key("stock"),
         work: FirstWork::Pad {
             on: PlannedPlane::Axial {
@@ -202,25 +202,152 @@ fn a_reversing_diagonal_cap_refuses_a_dimensioned_rectangle() {
             height: (x.squared() + y.squared() + z.squared()).sqrt(),
             origin: StepOrigin::Authored,
         },
-    };
-    let seat = step(
-        "seat",
-        Work::Pocket {
-            on: Support::Face(FaceName::feature("stock").end()),
-            sketch: rectangle_with_span("b", mm(6.)),
-            depth: Depth::Blind(mm(2.)),
-        },
-    );
-    let model = part(
-        stock,
-        vec![seat],
-        vec![("reach", mm(10.)), ("width", mm(5.))],
-    );
-    let why = refusal(&model);
+    }
+}
+
+fn on_far_end(sketch: PlannedSketch, depth: Depth) -> PlannedFeature {
+    let on = Support::Face(FaceName::feature("stock").end());
+    step("seat", Work::Pocket { on, sketch, depth })
+}
+
+/// Both directions as the start, each edited to the other one and back
+fn assert_follows_the_far_end(label: &str, model: &ParametricModel) {
+    assert_same(label, model, "reach", &[-10., 7., 10.]);
+    let reversed = edited(model, "reach", -10.);
+    assert_same(label, &reversed, "reach", &[10., -7., -10.]);
+}
+
+#[test]
+fn drill_heads_follow_a_reversing_diagonal_cap() {
+    for (label, head) in [
+        (
+            "shoulder",
+            PlannedDrillHead::Counterbore {
+                radius: mm(4.),
+                depth: mm(2.),
+            },
+        ),
+        (
+            "cone",
+            PlannedDrillHead::Countersink {
+                radius: mm(4.),
+                angle: Formula::degrees(90.),
+            },
+        ),
+    ] {
+        for deep in [None, Some(mm(6.))] {
+            let depth = Depth::Drill {
+                depth: deep,
+                head: head.clone(),
+            };
+            let drill = on_far_end(post_at([mm(3.), mm(7.)], mm(2.)), depth);
+            let sizes = vec![("reach", mm(10.))];
+            assert_follows_the_far_end(label, &part(diagonal_bar(), vec![drill], sizes));
+        }
+    }
+}
+
+#[test]
+fn a_polygon_placed_by_coordinates_follows_a_reversing_diagonal_cap() {
+    // no turn and no mirror image of it looks the same
+    let corners = [
+        ("a", [mm(-3.), mm(2.)]),
+        ("b", [of("width"), mm(1.)]),
+        ("c", [mm(5.), mm(9.)]),
+        ("d", [mm(-1.), mm(6.)]),
+    ];
+    let near = [(-3., 2.), (8., 1.), (5., 9.), (-1., 6.)];
+    let points = corners.iter().zip(near).map(|((name, _), (x, y))| {
+        let (name, near) = (key(name), v2(x, y));
+        PlannedPoint { name, near }
+    });
+    let outline = PlannedLoop::Polygon(corners.iter().map(|(name, _)| key(name)).collect());
+    let points: Vec<_> = points.collect();
+    let rules = corners.map(|(name, [x, y])| PlannedRule::At {
+        point: key(name),
+        x,
+        y,
+    });
+    let sketch = PlannedSketch::new(points, rules.into(), outline, vec![]).unwrap();
+    for depth in [Depth::Blind(mm(4.)), Depth::Through] {
+        let cut = on_far_end(sketch.clone(), depth);
+        let sizes = vec![("reach", mm(10.)), ("width", mm(8.))];
+        let model = part(diagonal_bar(), vec![cut], sizes);
+        assert_follows_the_far_end("polygon", &model);
+        assert_same("width", &model, "width", &[6., 10.]);
+        assert_same("width", &edited(&model, "reach", -10.), "width", &[6., 10.]);
+    }
+}
+
+#[test]
+fn a_reversing_diagonal_cap_refuses_a_dimensioned_rectangle() {
+    let seat = on_far_end(rectangle_with_span("b", mm(6.)), Depth::Blind(mm(2.)));
+    let sizes = vec![("reach", mm(10.)), ("width", mm(5.))];
+    let why = refusal(&part(diagonal_bar(), vec![seat], sizes));
     assert!(
         why.contains("a rotated reversible face cannot use a distance dimension between a and b"),
         "{why}"
     );
+}
+
+/// A round hole beside a fixed point, by a distance that the source only keeps from going below 0
+fn beside_a_point(distance: Formula) -> PlannedSketch {
+    let point = |name: &str, x: f64| PlannedPoint {
+        name: key(name),
+        near: v2(x, 4.),
+    };
+    PlannedSketch::new(
+        vec![point("o", 2.), point("m", 8.)],
+        vec![
+            PlannedRule::At {
+                point: key("o"),
+                x: mm(2.),
+                y: mm(4.),
+            },
+            PlannedRule::Horizontal {
+                a: key("o"),
+                b: key("m"),
+            },
+            PlannedRule::Distance {
+                a: key("o"),
+                b: key("m"),
+                length: distance,
+            },
+        ],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: mm(3.),
+        },
+        vec![],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_rotated_sketch_requires_a_distance_with_a_declared_side() {
+    let model = |turn: Option<Formula>, limits| {
+        let hole = beside_a_point(of("far") - of("near"));
+        let mut steps = vec![on_far_end(hole, Depth::Blind(mm(2.)))];
+        steps.extend(turn.map(|angle| spun(CardinalAxis::PosZ, angle)));
+        let sizes = vec![
+            ("far", mm(8.)),
+            ("near", mm(2.)),
+            ("angle", Formula::degrees(20.)),
+        ];
+        limited((block(), steps), sizes, limits)
+    };
+    let why = refusal(&model(Some(of("angle")), vec![]));
+    assert!(
+        why.contains(
+            "a rotated sketch can use a distance dimension between o and m only if the source keeps it above 0"
+        ),
+        "{why}"
+    );
+    let declared = vec![(of("far") - of("near"), Limit::GreaterOrEqual, mm(1.))];
+    let model_with_limit = model(Some(of("angle")), declared);
+    assert_same("declared", &model_with_limit, "angle", &[0., 20., 110.]);
+    assert_same("declared", &model_with_limit, "far", &[3., 12.]);
+    assert_same("still", &model(None, vec![]), "far", &[8., 2., 5.]);
 }
 
 #[test]
