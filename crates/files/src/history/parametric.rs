@@ -56,7 +56,7 @@ pub use super::origin::{IntentKind, Origin, Outcome, Transfer};
 
 pub use assembly::*;
 pub use feature::{
-    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
+    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PartStep, PlannedBody,
     PlannedDrillHead, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
 };
 pub use fits::GAP_WITHIN;
@@ -642,19 +642,52 @@ impl ParametricModel {
         self.ids.params.get(name)
     }
 
-    /// The id of a named body within a part
+    /// The step of a part as a choice selects it now. None for a step that only another definition
+    /// has, although that one has an id
+    pub(crate) fn selected_step(&self, part: &Key, body: &Key, step: &Key) -> Option<PartStep<'_>> {
+        let steps = self.part(part)?.steps().into_iter();
+        let mut named = steps.filter(|own| own.body == body && own.name == step);
+        named.next()
+    }
+
+    /// The notes about what the model has with the selections of now
+    pub(crate) fn selected_notes(&self) -> impl Iterator<Item = &Transfer> {
+        let step_of = |(part, body, step): &(Key, Key, Key)| self.selected_step(part, body, step);
+        self.noted.iter().filter(move |note| match note.of {
+            ItemId::Body(own) => self.ids.bodies.name_of(own).is_some_and(|(part, body)| {
+                let part = self.part(part);
+                part.is_some_and(|own| own.body_names().any(|name| name == body))
+            }),
+            ItemId::Feature(own) => self.ids.features.name_of(own).and_then(step_of).is_some(),
+            ItemId::Sketch(own) => {
+                let step = self.ids.sketches.name_of(own).and_then(step_of);
+                step.is_some_and(|own| own.has_sketch)
+            }
+            ItemId::Model
+            | ItemId::Param(_)
+            | ItemId::Part(_)
+            | ItemId::Occurrence(_)
+            | ItemId::Mate(_)
+            | ItemId::Requirement(_)
+            | ItemId::Output(_) => true,
+        })
+    }
+
+    /// The id of a named body within a part, which can be one that a choice does not select now
     pub fn body_id(&self, part: &Key, body: &Key) -> Option<BodyId> {
         self.ids.bodies.get(&(part.clone(), body.clone()))
     }
 
-    /// The id of a step of a named body within a part
+    /// The id of a step of a named body within a part, which can be one that a choice does not
+    /// select now
     pub fn feature_id(&self, part: &Key, body: &Key, step: &Key) -> Option<FeatureId> {
         self.ids
             .features
             .get(&(part.clone(), body.clone(), step.clone()))
     }
 
-    /// The id of the sketch that a step of a named body within a part has
+    /// The id of the sketch that a step of a named body within a part has, which can be one that a
+    /// choice does not select now
     pub fn sketch_id(&self, part: &Key, body: &Key, step: &Key) -> Option<SketchId> {
         self.ids
             .sketches
@@ -991,8 +1024,22 @@ impl ParametricModel {
     }
 
     /// What did not get into this model as it was: all that an imported solid never had, the
-    /// verdicts that a change took away, and the [notes](Self::with_note)
+    /// verdicts that a change took away, and the [notes](Self::with_note), also those about what a
+    /// choice does not select now
     pub fn transfers(&self) -> Vec<Transfer> {
+        self.own_transfers()
+            .chain(self.noted.iter().cloned())
+            .collect()
+    }
+
+    /// The transfers about what the model has with the selections of now
+    pub(crate) fn selected_transfers(&self) -> Vec<Transfer> {
+        self.own_transfers()
+            .chain(self.selected_notes().cloned())
+            .collect()
+    }
+
+    fn own_transfers(&self) -> impl Iterator<Item = Transfer> {
         let imported = self.own.parts.iter().flat_map(|part| {
             let bodies = part.bodies().filter_map(|body| {
                 let is_imported = body.first.origin() == Origin::Imported;
@@ -1033,8 +1080,7 @@ impl ParametricModel {
                 why: format!("nobody checked it since the change {by_change}"),
             })
         });
-        let all = imported.chain(gone);
-        all.chain(self.noted.iter().cloned()).collect()
+        imported.chain(gone)
     }
 
     /// What another number for a parameter changes

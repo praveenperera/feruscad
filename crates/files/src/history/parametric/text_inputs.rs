@@ -809,26 +809,19 @@ impl PlannedPart {
         all.map(|(label, part)| (label.as_str(), part))
     }
 
+    /// The definition of now, and then those for the other labels
+    pub fn definitions(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(self.other_arms().map(|(_, own)| own))
+    }
+
     /// All parameters that the part needs for any selection
     pub fn all_parameters(&self) -> BTreeSet<Key> {
-        let others = self.other_arms().flat_map(|(_, own)| own.parameters());
-        self.parameters().into_iter().chain(others).collect()
+        self.definitions().flat_map(Self::parameters).collect()
     }
 
     pub(in crate::history::parametric) fn is_switched(&self, parameters: &BTreeSet<Key>) -> bool {
         self.chosen_by()
             .is_some_and(|(choice, _)| parameters.contains(choice))
-    }
-
-    /// Every step, for a part that another selection makes anew
-    pub(in crate::history::parametric) fn all_steps(&self) -> Vec<(&Key, &Key)> {
-        let recipes = self.recipes().map(|(name, body)| (name, &body.name));
-        let classic = self.bodies().flat_map(|body| {
-            let steps = body.then.iter().map(|own| &own.name);
-            let steps = std::iter::once(&body.first.name).chain(steps);
-            steps.map(|step| (&body.name, step))
-        });
-        recipes.chain(classic).collect()
     }
 
     /// The part for the selection of now

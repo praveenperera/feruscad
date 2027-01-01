@@ -1023,9 +1023,7 @@ pub fn export_inventor(
                 }
             };
             for property in ["feature", "sketch"] {
-                if property == "sketch"
-                    && rebuilt.model().sketch_id(key, &part.name, name).is_none()
-                {
+                if property == "sketch" && member.sketch.is_none() {
                     continue;
                 }
                 transfers.push(

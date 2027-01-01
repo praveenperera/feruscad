@@ -445,6 +445,73 @@ fn an_archive_from_before_ids_were_stored_opens_and_gets_them_with_the_first_cha
     assert_eq!(reopen(&edited).model().ids_snapshot(), fresh);
 }
 
+/// The plate of the bracket with a hole, or with a vent instead
+fn by_choice() -> ParametricModel {
+    let plain = bracket().part(&key("plate")).unwrap().clone();
+    let variant = |step: &str| {
+        let mut own = plain.clone();
+        own.single_body_mut().unwrap().then = vec![drill(step)];
+        own
+    };
+    let labels = ["Hole", "Vent"];
+    let arms = [("Hole", variant("hole")), ("Vent", variant("vent"))];
+    let arms = arms.map(|(label, own)| (label.into(), own)).into();
+    let parameters = bracket().parameters().clone();
+    let parameters = parameters.with_choice(key("kind"), labels.map(String::from).into(), "Hole");
+    let own = ModelParts {
+        parameters: parameters.unwrap(),
+        parts: vec![PlannedPart::by_choice(&key("kind"), "Hole", arms).unwrap()],
+        ..ModelParts::default()
+    };
+    ParametricModel::new(key("plate"), own).unwrap()
+}
+
+#[test]
+fn every_definition_of_a_choice_keeps_its_ids_and_notes_in_an_archive() {
+    let (plate, kind) = (key("plate"), key("kind"));
+    let model = by_choice();
+    let hole = model.feature_id(&plate, &plate, &key("hole")).unwrap();
+    let note = Transfer {
+        what: IntentKind::Features,
+        of: ItemId::Feature(hole),
+        origin: Origin::Imported,
+        outcome: Outcome::Approximated,
+        why: "a thread became a plain hole".into(),
+    };
+    let own = project(model.with_note(note.clone()).unwrap());
+    let ids = own.model().ids_snapshot();
+    let other = own.model().with_choice(&kind, "Vent").unwrap();
+    let own = reopen(&with_model(own, other));
+    assert_eq!(own.model().ids_snapshot(), ids);
+    let back = own.model().with_choice(&kind, "Hole").unwrap();
+    let own = reopen(&with_model(own, back));
+    assert_eq!(own.model().ids_snapshot(), ids);
+    assert!(own.model().transfers().contains(&note));
+}
+
+#[test]
+fn an_archive_with_the_ids_of_the_selected_definition_alone_opens() {
+    let (plate, vent) = (key("plate"), json!(["plate", "plate", "vent"]));
+    let own = project(by_choice());
+    let old = altered(&own, |model| {
+        for table in ["features", "sketches"] {
+            let table = &mut model["ids"][table];
+            let entries = table["entries"].as_array_mut().unwrap();
+            entries.retain(|own| own[0] != vent);
+            assert_eq!(entries.len(), 2);
+            table["next"] = json!(7);
+        }
+    });
+    let back = open_project_bytes(&old).unwrap().project;
+    let id = |own: &Project, step| {
+        let id = own.model().feature_id(&plate, &plate, &key(step));
+        id.unwrap().number().get()
+    };
+    assert_eq!((id(&back, "base"), id(&back, "hole")), (1, 2));
+    assert_eq!(id(&back, "vent"), 7);
+    assert_eq!(id(&reopen(&back), "vent"), 7);
+}
+
 #[test]
 fn stored_ids_that_no_model_gives_out_are_refused() {
     let own = project(bracket());

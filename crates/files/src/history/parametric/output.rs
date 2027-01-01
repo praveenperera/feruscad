@@ -256,6 +256,9 @@ impl Told<'_> {
         why: &str,
     ) {
         let Member { name, origin, .. } = member;
+        if member.sketch.is_none() {
+            return;
+        }
         let of = self.model.sketch_id(part, &body.name, name);
         let of = of.map(ItemId::Sketch);
         self.say(IntentKind::Sketches, of, origin, outcome, why);
@@ -390,7 +393,7 @@ impl Rebuilt {
             }
         }
         told.common(OutputFormat::FreeCad);
-        told.all.extend(model.noted.iter().cloned());
+        told.all.extend(model.selected_notes().cloned());
         Ok((file, told.all))
     }
 
@@ -417,7 +420,7 @@ impl Rebuilt {
                 part.name
             )));
         }
-        if let Some(loss) = model.noted.iter().find(|note| {
+        if let Some(loss) = model.selected_notes().find(|note| {
             note.outcome.is_loss()
                 && match note.what {
                     IntentKind::Verdicts | IntentKind::Requirements => false,
@@ -469,7 +472,7 @@ impl Rebuilt {
             OutputFormat::FreeCad => self.freecad_file(&mut told, mode)?,
         };
         told.common(planned.format);
-        told.all.extend(model.noted.iter().cloned());
+        told.all.extend(model.selected_notes().cloned());
         Ok(WrittenOutput {
             id,
             planned: planned.clone(),

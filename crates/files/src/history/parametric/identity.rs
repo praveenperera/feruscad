@@ -1,6 +1,6 @@
 //! The ids of a model as data, so that a model that is stored comes back with the same ones
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     IdTableError, Ids, ItemId, Key, ModelError, ModelParts, NumberedSnapshot, ParametricModel,
@@ -51,7 +51,13 @@ impl ItemPath for (Key, Key, Key) {
     }
 }
 
-/// The names of everything in a model that has an id
+fn keep_first<T: Ord + Clone>(names: &mut Vec<T>) {
+    let mut known = BTreeSet::new();
+    names.retain(|own| known.insert(own.clone()));
+}
+
+/// The names of everything in a model that has an id, also in the definitions of a part that a
+/// choice does not select now
 pub(super) struct Names {
     pub(super) params: Vec<Key>,
     pub(super) parts: Vec<Key>,
@@ -70,22 +76,23 @@ impl Names {
         let mut features = Vec::new();
         let mut sketches = Vec::new();
         for part in &own.parts {
-            let path = |body: &Key, step: &Key| (part.name.clone(), body.clone(), step.clone());
-            for body in part.bodies() {
-                bodies.push((part.name.clone(), body.name.clone()));
-                for member in body.members() {
-                    features.push(path(&body.name, member.name));
-                    if member.sketch.is_some() {
-                        sketches.push(path(&body.name, member.name));
+            for definition in part.definitions() {
+                let names = definition.body_names();
+                bodies.extend(names.map(|body| (part.name.clone(), body.clone())));
+                for step in definition.steps() {
+                    let path = (part.name.clone(), step.body.clone(), step.name.clone());
+                    if step.has_sketch {
+                        sketches.push(path.clone());
                     }
+                    features.push(path);
                 }
             }
-            for (name, recipe) in part.recipes() {
-                bodies.push((part.name.clone(), name.clone()));
-                features.push(path(name, &recipe.name));
-                features.extend(recipe.then.iter().map(|(step, _)| path(name, step)));
-            }
         }
+        // definitions of one part can share the names of bodies and steps
+        for names in [&mut features, &mut sketches] {
+            keep_first(names);
+        }
+        keep_first(&mut bodies);
         let params = own.parameters.formulas().iter();
         Self {
             params: params.map(|own| own.0.clone()).collect(),

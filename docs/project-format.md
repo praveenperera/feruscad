@@ -247,6 +247,9 @@ instances, local mates and couplings have no persistent IDs. `ids` has a table f
 }
 ```
 
+A part that a choice switches has IDs for the bodies and steps of all its definitions. A body or a step with the same name in several
+definitions is one thing with one ID. So no ID changes when another label is selected and then the first one again.
+
 A body is a pair of part and body, and a step or its sketch a triple of part, body and step. `next` is the ID of the next new thing of that
 kind. It never goes back, so the ID of something that is gone never means something else. In the example, step 2 is gone.
 

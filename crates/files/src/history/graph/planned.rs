@@ -109,7 +109,7 @@ pub(super) fn graph(
         format: own.planned.format.as_str(),
         transfers: told(&own.transfers),
     });
-    let mut transfers = model.transfers();
+    let mut transfers = model.selected_transfers();
     transfers.extend(model.assembly_losses());
     Ok(FeatureGraph {
         name: model.name().to_string(),

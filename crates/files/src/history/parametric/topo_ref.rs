@@ -241,6 +241,9 @@ pub enum LostReason {
     /// The step is not in the model any more, or not in that body
     #[error("{0} is gone")]
     FeatureDeleted(FeatureId),
+    /// Another definition of the part has the step, and a choice does not select that one now
+    #[error("{0} is not in the definition that is selected now")]
+    NotSelected(FeatureId),
     /// The step is there, and the solid has no such face
     #[error("nothing is left of {0}")]
     Vanished(FaceName),
@@ -451,6 +454,9 @@ impl FaceRef {
             model.part_id(part) == Some(self.part) && model.body_id(part, body) == Some(self.body)
         });
         let (part, body, step) = step.ok_or(LostReason::FeatureDeleted(self.feature))?;
+        if model.selected_step(part, body, step).is_none() {
+            return Err(LostReason::NotSelected(self.feature));
+        }
         let name = match &self.source {
             FaceSource::Step => step.to_string(),
             FaceSource::Copy(_) | FaceSource::Grid { .. } => {
@@ -479,7 +485,10 @@ impl FaceRef {
         body: &Key,
         face: &FaceName,
     ) -> Result<Self, TopoRefError> {
-        let (Some(part_id), Some(body_id)) = (model.part_id(part), model.body_id(part, body))
+        let known = model.part(part);
+        let known = known.filter(|own| own.body_names().any(|name| name == body));
+        let (Some(known), Some(part_id), Some(body_id)) =
+            (known, model.part_id(part), model.body_id(part, body))
         else {
             return Err(TopoRefError::NoBody {
                 part: part.clone(),
@@ -487,16 +496,18 @@ impl FaceRef {
             });
         };
         let name = face.feature_name();
-        let step = |name: &str| model.feature_id(part, body, &name.parse().ok()?);
+        let step = |name: &str| {
+            let own = model.selected_step(part, body, &name.parse().ok()?)?;
+            model.feature_id(part, body, own.name)
+        };
         let copy = || {
             let (own, index) = name.strip_suffix(']')?.rsplit_once('[')?;
             let key = own.parse().ok()?;
-            let feature = model.feature_id(part, body, &key)?;
+            let feature = step(own)?;
             let copies = Copies::of(model, part, body, &key)?;
             Some((feature, copies.source(index.parse().ok()?)?))
         };
         let imported = || {
-            let known = model.parts().iter().find(|own| own.name == *part)?;
             let known = known.body(body)?;
             let is_there = known.imported_names().iter().any(|own| own == name);
             let first = step(known.first.name.as_str())?;

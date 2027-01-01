@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use feruscad_files::parametric::{
-    IntentKind, ItemId, Key, Origin, Outcome, ParametricModel, PlannedBody, Transfer,
+    IntentKind, ItemId, Key, Origin, Outcome, ParametricModel, PlannedPart, Transfer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -156,40 +156,25 @@ impl Items {
         names.extend(parameters.map(|own| ItemName::Parameter(own.0.clone())));
         for own in model.parts() {
             names.push(ItemName::Component(own.name.clone()));
+        }
+        for own in model.parts().iter().flat_map(PlannedPart::definitions) {
             let multi = own.is_multi_body();
-            let steps = |body: &PlannedBody| -> Vec<Key> {
-                let members = body.members().into_iter();
-                members.map(|own| own.name.clone()).collect()
-            };
-            let bodies = own.bodies().map(|own| (&own.name, steps(own)));
-            let recipes = own.recipes().map(|(name, own)| {
-                let then = own.then.iter().map(|(step, _)| step);
-                let steps = std::iter::once(&own.name).chain(then);
-                (name, steps.cloned().collect())
-            });
-            for (body, steps) in bodies.chain(recipes) {
-                let body_opt = (multi || *body != own.name).then(|| body.clone());
-                if body_opt.is_none() {
-                    names.push(ItemName::Part(own.name.clone()));
-                } else {
-                    names.push(ItemName::Body {
-                        part: own.name.clone(),
-                        body: body.clone(),
-                    });
-                }
-                for step in steps {
-                    let part = own.name.clone();
-                    names.push(ItemName::Sketch {
-                        part: part.clone(),
-                        body: body_opt.clone(),
-                        step: step.clone(),
-                    });
-                    names.push(ItemName::Feature {
-                        part,
-                        body: body_opt.clone(),
-                        step,
-                    });
-                }
+            let named = |body: &Key| (multi || *body != own.name).then(|| body.clone());
+            names.extend(own.body_names().map(|body| match named(body) {
+                None => ItemName::Part(own.name.clone()),
+                Some(body) => ItemName::Body {
+                    part: own.name.clone(),
+                    body,
+                },
+            }));
+            for step in own.steps() {
+                let (part, body, step) = (own.name.clone(), named(step.body), step.name.clone());
+                names.push(ItemName::Sketch {
+                    part: part.clone(),
+                    body: body.clone(),
+                    step: step.clone(),
+                });
+                names.push(ItemName::Feature { part, body, step });
             }
         }
         let occurrences = model.occurrences().iter().map(|own| own.name.clone());
@@ -201,10 +186,14 @@ impl Items {
         let outputs = model.outputs().iter().map(|own| own.name.clone());
         names.extend(outputs.map(ItemName::Output));
         // a step without a sketch has no id for one
-        let known = names
-            .into_iter()
-            .filter_map(|own| Some((own.id_in(model)?, own)));
-        Self(known.collect())
+        let mut known = BTreeMap::new();
+        for own in names {
+            if let Some(id) = own.id_in(model) {
+                // the definition of now names what it shares with another one
+                known.entry(id).or_insert(own);
+            }
+        }
+        Self(known)
     }
 
     /// None for a thing that is not in the model

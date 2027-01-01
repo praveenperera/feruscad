@@ -77,7 +77,8 @@ the Lean model and Rust agree.
   numbers and an injective conversion from numbers to IDs. IDs are local to one kind and model.
 - The proofs do not cover how IDs are stored and restored, how a new name reaches every face, mate and check, or how a
   reference finds its face again. The tests in `crates/files/tests/persistent_ids_and_topo_refs.rs` and
-  `crates/project/tests/persistent_ids_and_topo_refs.rs` check those.
+  `crates/project/tests/persistent_ids_and_topo_refs.rs` check those. The tests in `crates/files/tests/ir_part_definitions.rs`
+  check the IDs and new names of a part with several definitions.
 
 ## 4. Checks against the code and deliberate mistakes
 

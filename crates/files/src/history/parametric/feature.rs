@@ -528,6 +528,28 @@ impl PlannedPart {
             .chain(self.recipes.iter().map(|(name, _)| name))
     }
 
+    /// Every step that has an id, also those of the tools inside classic bodies
+    pub fn steps(&self) -> Vec<PartStep<'_>> {
+        let classic = self.bodies().flat_map(|body| {
+            let members = body.members().into_iter();
+            members.map(|own| PartStep {
+                body: &body.name,
+                name: own.name,
+                has_sketch: own.sketch.is_some(),
+            })
+        });
+        let recipes = self.recipes().flat_map(|(body, recipe)| {
+            let then = recipe.then.iter().map(|(name, _)| name);
+            let names = std::iter::once(&recipe.name).chain(then);
+            names.map(move |name| PartStep {
+                body,
+                name,
+                has_sketch: false,
+            })
+        });
+        classic.chain(recipes).collect()
+    }
+
     /// Mutable iterator over all bodies in their authored order
     pub fn bodies_mut(&mut self) -> impl Iterator<Item = &mut PlannedBody> {
         self.bodies.iter_mut()
@@ -592,7 +614,8 @@ impl PlannedPart {
         parameters: &BTreeSet<Key>,
     ) -> Vec<(&'a Key, &'a Key)> {
         if self.is_switched(parameters) {
-            return self.all_steps();
+            let steps = self.steps().into_iter();
+            return steps.map(|own| (own.body, own.name)).collect();
         }
         self.recipes()
             .filter_map(|(name, body)| {
@@ -786,6 +809,17 @@ fn with_sketch<'a>(
     let mut all = sketch.formulas_mut();
     all.extend(own);
     all
+}
+
+/// A step of a part
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartStep<'a> {
+    /// The body that it makes
+    pub body: &'a Key,
+    /// Name within the body
+    pub name: &'a Key,
+    /// Whether it starts from a sketch of its own
+    pub has_sketch: bool,
 }
 
 /// A construction step and the stage of the body that consumes it
