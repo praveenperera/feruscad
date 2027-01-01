@@ -131,4 +131,10 @@ impl Transfer {
     pub fn is_fixed_choice(&self) -> bool {
         self.what == IntentKind::Choices && self.outcome == Outcome::Fixed
     }
+
+    /// Whether steps only have the present values of named sizes, while its other inputs still drive
+    /// every step
+    pub fn is_lost_size(&self) -> bool {
+        self.what == IntentKind::Equations && self.outcome == Outcome::Fixed
+    }
 }

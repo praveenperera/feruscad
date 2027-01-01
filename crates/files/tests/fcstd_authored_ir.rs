@@ -341,7 +341,7 @@ fn face_offset_and_independent_bodies() {
         }],
     };
     let (file, _) = built
-        .write_editable_freecad_part(&document, key("part"))
+        .write_editable_freecad_part(&document, key("part"), HistoryMode::Strict)
         .unwrap();
     assert_eq!(file.bodies.len(), 2);
     let text = verify(m, |depth, gap| depth - gap);

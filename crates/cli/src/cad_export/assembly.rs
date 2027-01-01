@@ -15,7 +15,7 @@ use feruscad_kernel::{Placement, Solid, v3};
 use feruscad_lang::parametric::part_key;
 use feruscad_lang::source::Source;
 
-use super::{capture_model, history_loss, rebuild};
+use super::{Omitted, capture_model, history_loss, rebuild};
 
 /// How far in mm a rebuilt part may be from the place of the verified one
 const PLACES_AGREE: f64 = 1e-6;
@@ -25,6 +25,8 @@ pub(super) struct Assembled {
     pub model: Rebuilt,
     /// What the model cannot say about the design, which strict mode refuses
     pub losses: Vec<Transfer>,
+    /// The named sizes that steps of the model only have as numbers, which strict mode refuses too
+    pub lost_sizes: Vec<Transfer>,
     /// The mates that are not in the model
     pub dropped: Vec<DroppedMate>,
     /// The occurrences of parts that the capture does not have
@@ -40,10 +42,13 @@ pub(super) fn assemble(
     verified: &FcstdModel,
 ) -> Result<Assembled, String> {
     let name = design.name().as_str();
-    let (captured, losses, notes) = match capture_model(source, design, None) {
-        Ok(own) if own.is_usable => (Some(own.model), Vec::new(), own.notes),
-        Ok(own) => (Some(own.model), own.notes, Vec::new()),
-        Err(losses) => (None, losses, Vec::new()),
+    let (captured, omitted) = match capture_model(source, design, None) {
+        Ok(own) => (Some(own.model), own.omitted),
+        Err(losses) => (None, Err(losses)),
+    };
+    let (losses, Omitted { notes, sizes }) = match omitted {
+        Ok(omitted) => (Vec::new(), omitted),
+        Err(losses) => (losses, Omitted::default()),
     };
     let mut draft = Draft::new(name, captured.as_ref(), verified)?;
     if losses.is_empty()
@@ -54,6 +59,7 @@ pub(super) fn assemble(
         return Ok(Assembled {
             model,
             losses,
+            lost_sizes: sizes,
             dropped: Vec::new(),
             unknown: Vec::new(),
             notes,
@@ -73,6 +79,7 @@ pub(super) fn assemble(
     Ok(Assembled {
         model,
         losses: draft.losses,
+        lost_sizes: sizes,
         dropped: draft.dropped,
         unknown: draft.unknown,
         notes,

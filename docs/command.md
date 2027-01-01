@@ -1031,9 +1031,11 @@ placements are outside the selected definition.
 
 With `--json`, `export.fcstd` reports the bodies, features, constraints and fixed surfaces.
 `export.fcstd_history` gives the transfers and the editability of the document. The values are
-`editable_history`, `numeric_features`, `numeric_and_fixed` and `fixed_solid`. Only the first keeps
-the model's equations. The offline check reads the saved objects and bindings. FreeCAD must
-recompute the editable solids when it opens the document. `native_verified` is false.
+`editable_history`, `editable_history_with_lost_sizes`, `numeric_features`, `numeric_and_fixed` and
+`fixed_solid`. Only the first two keep the model's equations. With the second, some named sizes are only
+numbers in the steps, and the transfers name them. Strict mode refuses it. The offline check reads the
+saved objects and bindings. FreeCAD must recompute the editable solids when it opens the document.
+`native_verified` is false.
 
 ### Inventor, SOLIDWORKS and Fusion
 
@@ -1078,10 +1080,7 @@ Fusion also keeps these steps editable:
 - `threaded_rod` and `thread_cutter`, with diameter, pitch, length, clearance, `crest`, `root` and `depth`.
   The file is within 0.03 mm of the source. No Fusion run has confirmed the direction of the thread, so check it
   after the first edit
-- a `loft` with straight walls between parallel sections, each a loop of as many straight sides as the others, or
-  between two circles on one axis. Levels and corners stay editable. It can have 64 sections, 512 sides in each (256
-  if parameters move the corners) and 2048 in all. No Fusion run has confirmed that an edit keeps the same corners
-  joined, so check a twisted loft after the first edit
+- a `loft` with straight walls between parallel sections, see [Lofts in Fusion](#lofts-in-fusion)
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve`, a loft or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
 
@@ -1098,18 +1097,32 @@ Fusion strict mode refuses:
 - profile offsets, ellipses and splines
 - helical and herringbone gears, and planets whose feet are hollowed to give way
 - linear and grid patterns, and rings of other tools or of whole bodies
-- springs, sweeps and shells
-- smooth lofts, and lofts between planes that are not parallel, sections with holes or curved sides, other numbers of
-  sides or more than two circles
-- a loft whose corners only keep the present values of some sizes, as those from `asin`, `acos`, `atan` and `atan2` do.
-  The transfers name these sizes
+- springs, sweeps, shells and other lofts
 - parts with several bodies, and assemblies
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.
-`editable_history` means editable construction, `checked_intermediate_solid` means a fixed base with
+`editable_history` means editable construction, `editable_history_with_lost_sizes` means the same with
+named sizes that are only numbers in the steps, `checked_intermediate_solid` means a fixed base with
 editable steps, and `fixed_solid` means only the final shape. All checks are offline.
 `native_verified` is false. There were 0 native Inventor/SOLIDWORKS/Fusion runs.
+
+### Lofts in Fusion
+
+Fusion keeps a `loft` editable if its sections are parallel and each is one loop of straight sides, with as many sides
+as the others. Two circles on one axis work too. Levels and corners follow their parameters. The file has one Loft
+feature for each two neighboring sections, so the walls stay straight between them.
+
+A loft can have 64 sections, 512 sides in each (256 if parameters move the corners) and 2048 sides in all. No Fusion run
+has confirmed that an edit keeps the same corners joined, so check a twisted loft after the first edit.
+
+Strict mode refuses smooth lofts, and lofts between planes that are not parallel, sections with holes or curved sides,
+other numbers of sides or more than two circles.
+
+Corners from `asin`, `acos`, `atan` or `atan2` only keep the present values of the sizes in these calls. The transfers
+name the sizes, and strict mode refuses the loft in every format. By default the file keeps its steps and all other
+sizes editable, and its editability is `editable_history_with_lost_sizes`. If an `input` is in such a call, no file
+keeps the loft as an editable step.
 
 ## Flat drawings for a laser cutter
 

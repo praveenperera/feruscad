@@ -122,7 +122,7 @@ impl<'a> CadRequest<'a> {
         let selected = self.part.map(|_| self.select(design)).transpose()?;
         let assembly = verified.fcstd_model(selected.map(Part::name))?;
         let name = self.part.unwrap_or(design.name().as_str());
-        match editable_freecad(self.source, design, self.part, &assembly) {
+        match editable_freecad(self.source, design, self.part, &assembly, self.mode) {
             Ok(file) => Ok(file),
             Err(losses) if self.mode == HistoryMode::Strict => {
                 let hint = if self.part.is_none() {
@@ -167,12 +167,10 @@ impl<'a> CadRequest<'a> {
         let assembly = verified.fcstd_model(None)?;
         let found = assembly::assemble(self.source, design, &assembly)
             .map_err(|why| fault(format!("design {name}: {why}")))?;
-        if self.mode == HistoryMode::Strict && !found.losses.is_empty() {
+        let refused = [&found.losses[..], &found.lost_sizes].concat();
+        if self.mode == HistoryMode::Strict && !refused.is_empty() {
             return Err(ExportFailure::cad_history_refused(
-                refusal(
-                    &format!("strict CAD history refused for {name}"),
-                    &found.losses,
-                ),
+                refusal(&format!("strict CAD history refused for {name}"), &refused),
                 ALLOW_FIXED_ASSEMBLY,
             ));
         }
@@ -204,15 +202,17 @@ impl<'a> CadRequest<'a> {
         let history = if bodies.len() > 1 {
             Err(vec![multi_body_transfer(name, &bodies, bodies_merged)])
         } else {
-            rebuild(self.source, design, name, &solid)
+            rebuild(self.source, design, name, &solid).and_then(|(model, key, omitted)| {
+                Ok(Construction::History {
+                    model: Box::new(model),
+                    key,
+                    mode: self.mode,
+                    omitted: omitted.allowed_in(self.mode)?,
+                })
+            })
         };
         let construction = match history {
-            Ok((model, key, notes)) => Construction::History {
-                model: Box::new(model),
-                key,
-                mode: self.mode,
-                notes,
-            },
+            Ok(history) => history,
             Err(losses) if self.mode == HistoryMode::Strict => {
                 let hint = if disconnected && any_single_solid_only {
                     "Export --step without --cad-history strict, or use --fcstd or --f3d with --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
@@ -272,6 +272,7 @@ impl<'a> CadExportWanted<'a> {
 pub enum FreeCadFile {
     Authored {
         document: WrittenFcstd,
+        editability: Editability,
         transfers: Vec<Transfer>,
     },
     Numeric {
@@ -289,7 +290,7 @@ impl FreeCadFile {
 
     pub fn editability(&self) -> &'static str {
         match self {
-            Self::Authored { .. } => "editable_history",
+            Self::Authored { editability, .. } => editability.as_str(),
             Self::Numeric { document, .. } if document.feature_count() == 0 => "fixed_solid",
             Self::Numeric { document, .. } if document.surface_count() > 0 => "numeric_and_fixed",
             Self::Numeric { .. } => "numeric_features",
@@ -451,25 +452,39 @@ fn edit_of(parameters: &Parameters, name: &str, value: &InputValue) -> Result<Ed
 /// A design or a part of it as the source describes it, with the sizes of the verified one
 struct Captured {
     model: ParametricModel,
-    /// What the model leaves out
+    /// What the model leaves out, which is an error if it changes a shape, or a place unless only a
+    /// part is wanted
+    omitted: Result<Omitted, Vec<Transfer>>,
+}
+
+/// What a model leaves out without a change of any shape
+#[derive(Clone, Debug, Default)]
+struct Omitted {
     notes: Vec<Transfer>,
-    /// Whether that changes no shape, and no place unless only a part is wanted
-    is_usable: bool,
+    /// The named sizes that the steps only have as numbers
+    sizes: Vec<Transfer>,
+}
+
+impl Omitted {
+    fn allowed_in(self, mode: HistoryMode) -> Result<Self, Vec<Transfer>> {
+        match mode {
+            HistoryMode::Strict if !self.sizes.is_empty() => Err(self.sizes),
+            HistoryMode::Strict | HistoryMode::AllowFixed => Ok(self),
+        }
+    }
 }
 
 fn capture(
     source: &Source,
     design: &Design,
     selected: Option<&str>,
-) -> Result<(Rebuilt, Vec<Transfer>), Vec<Transfer>> {
+) -> Result<(Rebuilt, Omitted), Vec<Transfer>> {
     let own = capture_model(source, design, selected)?;
-    if !own.is_usable {
-        return Err(own.notes);
-    }
+    let omitted = own.omitted?;
     let name = selected.unwrap_or(design.name().as_str());
     let rebuilt = own.model.rebuild();
     let rebuilt = rebuilt.map_err(|e| history_loss(name, "rebuild_failed", e.to_string()))?;
-    Ok((rebuilt, own.notes))
+    Ok((rebuilt, omitted))
 }
 
 fn capture_model(
@@ -520,17 +535,27 @@ fn capture_model(
         ),
         None => lower_at(source, model_key, &sizes, design.printer(), no_assets),
     };
-    let (mut model, mut notes, is_usable) = match captured {
-        Ok(Capture::Complete(model)) => (model, Vec::new(), true),
+    let (mut model, omitted) = match captured {
+        Ok(Capture::Complete(model)) => (model, Ok(Omitted::default())),
         Ok(Capture::Partial(partial)) => {
             // only a selected definition is independent of its assembly relationships
-            let only_non_shape = partial.omissions().iter().all(|t| match t.what {
+            let keeps_shape = |t: &parametric::Transfer| match t.what {
                 IntentKind::Requirements => true,
                 IntentKind::Places | IntentKind::Mates => selected.is_some(),
-                _ => t.is_fixed_choice(),
-            });
-            let notes: Vec<_> = partial.omissions().iter().map(omission).collect();
-            (partial.into_partial_model(), notes, only_non_shape)
+                _ => t.is_fixed_choice() || t.is_lost_size(),
+            };
+            let all = partial.omissions();
+            let omitted = if all.iter().all(keeps_shape) {
+                let (sizes, notes): (Vec<_>, Vec<_>) = all.iter().partition(|t| t.is_lost_size());
+                let told = |all: Vec<_>| all.into_iter().map(omission).collect();
+                Ok(Omitted {
+                    notes: told(notes),
+                    sizes: told(sizes),
+                })
+            } else {
+                Err(all.iter().map(omission).collect::<Vec<_>>())
+            };
+            (partial.into_partial_model(), omitted)
         }
         Err(Error::Model(error, notes)) => {
             let summary = if matches!(error, ModelError::Empty) && !notes.is_empty() {
@@ -553,11 +578,18 @@ fn capture_model(
         Err(Error::Formula(error)) => return Err(loss("capture_failed", error.to_string())),
     };
     // the verified build has already resolved precedence and converted units
-    let refused = |names: &str, why: String| failed(format!("cannot apply --set {names}: {why}"));
+    let refused = |names: &str, why: String| {
+        let mut all = match &omitted {
+            Ok(own) => [&own.notes[..], &own.sizes].concat(),
+            Err(losses) => losses.clone(),
+        };
+        all.extend(failed(format!("cannot apply --set {names}: {why}")));
+        all
+    };
     let mut edits = Vec::new();
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
         if selected.is_some()
-            && is_usable
+            && omitted.is_ok()
             && input
                 .name()
                 .parse::<Key>()
@@ -568,25 +600,17 @@ fn capture_model(
         }
         match edit_of(model.parameters(), input.name(), input.value()) {
             Ok(edit) => edits.push(edit),
-            Err(why) => {
-                notes.extend(refused(input.name(), why));
-                return Err(notes);
-            }
+            Err(why) => return Err(refused(input.name(), why)),
         }
     }
     match model.with_edits(&edits) {
         Ok(edited) => model = edited,
         Err(why) => {
             let names: Vec<_> = edits.iter().map(|edit| edit.name().as_str()).collect();
-            notes.extend(refused(&names.join(", "), why.to_string()));
-            return Err(notes);
+            return Err(refused(&names.join(", "), why.to_string()));
         }
     }
-    Ok(Captured {
-        model,
-        notes,
-        is_usable,
-    })
+    Ok(Captured { model, omitted })
 }
 
 fn rebuild(
@@ -594,8 +618,8 @@ fn rebuild(
     design: &Design,
     name: &str,
     verified: &Solid,
-) -> Result<(Rebuilt, Key, Vec<Transfer>), Vec<Transfer>> {
-    let (rebuilt, notes) = capture(source, design, Some(name))?;
+) -> Result<(Rebuilt, Key, Omitted), Vec<Transfer>> {
+    let (rebuilt, omitted) = capture(source, design, Some(name))?;
     let failed = |detail| history_loss(name, "rebuild_failed", detail);
     let key = part_key(name).map_err(|e| failed(e.to_string()))?;
     let part = rebuilt
@@ -625,7 +649,7 @@ fn rebuild(
             ),
         ));
     }
-    Ok((rebuilt, key, notes))
+    Ok((rebuilt, key, omitted))
 }
 
 fn editable_freecad(
@@ -633,6 +657,7 @@ fn editable_freecad(
     design: &Design,
     selected: Option<&str>,
     assembly: &FcstdModel,
+    mode: HistoryMode,
 ) -> Result<FreeCadFile, Vec<Transfer>> {
     let name = selected.unwrap_or(design.name().as_str());
     for part in &assembly.parts {
@@ -649,20 +674,21 @@ fn editable_freecad(
             ));
         }
     }
-    let (rebuilt, _) = capture(source, design, selected)?;
+    let (rebuilt, omitted) = capture(source, design, selected)?;
+    let omitted = omitted.allowed_in(mode)?;
     let key = |label: &str| {
         part_key(label).map_err(|e| history_loss(label, "rebuild_failed", e.to_string()))
     };
     // request complete history even for allow-fixed. The SDK handles any fallback
     // in the same scope, retaining the original bodies, paint and numeric features
     let (file, report) = match selected {
-        Some(label) => rebuilt.write_editable_freecad_part(assembly, key(label)?),
+        Some(label) => rebuilt.write_editable_freecad_part(assembly, key(label)?, mode),
         None => {
             let mut keys = HashMap::with_capacity(assembly.parts.len());
             for part in &assembly.parts {
                 keys.insert(part.name.clone(), key(&part.name.to_string())?);
             }
-            rebuilt.write_editable_freecad(assembly, &keys)
+            rebuilt.write_editable_freecad(assembly, &keys, mode)
         }
     }
     .map_err(|e| history_loss(name, "history_writer_failed", e.to_string()))?;
@@ -678,6 +704,7 @@ fn editable_freecad(
         .collect();
     Ok(FreeCadFile::Authored {
         document: file.into(),
+        editability: Editability::of(ParametricEditability::EditableHistory, &omitted.sizes),
         transfers,
     })
 }
@@ -737,6 +764,7 @@ impl CadAssembly {
         let mut transfers = relationships.transfers();
         transfers.extend(file.transfers);
         transfers.extend_from_slice(&self.found.losses);
+        transfers.extend_from_slice(&self.found.lost_sizes);
         transfers.extend_from_slice(&self.found.notes);
         Ok(CadFile {
             format,
@@ -745,7 +773,7 @@ impl CadAssembly {
                 counts: relationships.counts(),
             },
             bytes: file.bytes,
-            editability: Editability::Parametric(file.editability),
+            editability: Editability::of(file.editability, &self.found.lost_sizes),
             transfers,
         })
     }
@@ -764,7 +792,7 @@ enum Construction {
         model: Box<Rebuilt>,
         key: Key,
         mode: HistoryMode,
-        notes: Vec<Transfer>,
+        omitted: Omitted,
     },
     Fixed {
         losses: Vec<Transfer>,
@@ -790,11 +818,20 @@ pub struct CadFile {
 
 pub enum Editability {
     Parametric(ParametricEditability),
+    /// All steps are editable, and some named sizes are only numbers in them
+    SomeSizesLost,
     // Legacy label for direct solid exports and disconnected geometry.
     FixedSolid,
 }
 
 impl Editability {
+    fn of(steps: ParametricEditability, lost_sizes: &[Transfer]) -> Self {
+        match steps {
+            ParametricEditability::EditableHistory if !lost_sizes.is_empty() => Self::SomeSizesLost,
+            steps => Self::Parametric(steps),
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Parametric(ParametricEditability::EditableHistory) => "editable_history",
@@ -802,6 +839,7 @@ impl Editability {
                 "checked_intermediate_solid"
             }
             Self::Parametric(ParametricEditability::CheckedFixedSolid) => "checked_fixed_solid",
+            Self::SomeSizesLost => "editable_history_with_lost_sizes",
             Self::FixedSolid => "fixed_solid",
         }
     }
@@ -861,14 +899,14 @@ impl CadPart {
     pub fn write(&self, format: CadFormat) -> Result<CadFile, ExportFailure> {
         self.require_connected_solid(format)?;
         let part = &self.name;
-        let (model, key, mode, notes) = match &self.construction {
+        let (model, key, mode, omitted) = match &self.construction {
             Construction::Fixed { losses } => return Ok(self.write_fixed(format, losses)?),
             Construction::History {
                 model,
                 key,
                 mode,
-                notes,
-            } => (model, key, *mode, notes),
+                omitted,
+            } => (model, key, *mode, omitted),
         };
         let mut file = match export_parametric(model, key, format.target(), mode) {
             Ok(file) => file,
@@ -878,7 +916,7 @@ impl CadPart {
                     return Err(fault(why).into());
                 };
                 if mode == HistoryMode::AllowFixed {
-                    let mut losses = notes.clone();
+                    let mut losses = [&omitted.notes[..], &omitted.sizes].concat();
                     let why = error.to_string();
                     losses.extend(history_loss(part, "history_writer_failed", why));
                     losses.extend(reasons);
@@ -898,7 +936,8 @@ impl CadPart {
                 ));
             }
         };
-        file.transfers.extend_from_slice(notes);
+        file.transfers.extend_from_slice(&omitted.notes);
+        file.transfers.extend_from_slice(&omitted.sizes);
         if key.as_str() != part {
             file.transfers.push(Transfer {
                 item: part.clone(),
@@ -918,7 +957,7 @@ impl CadPart {
                 ParametricEditability::CheckedFixedSolid if self.pieces.is_some_and(|n| n > 1) => {
                     Editability::FixedSolid
                 }
-                state => Editability::Parametric(state),
+                state => Editability::of(state, &omitted.sizes),
             },
             transfers: file.transfers,
         })

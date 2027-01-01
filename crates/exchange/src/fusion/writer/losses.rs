@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use feruscad_files::parametric::{self, IntentKind, ParametricModel};
+use feruscad_files::parametric::ParametricModel;
 
 use super::evidence;
 use crate::{Outcome, Transfer};
@@ -88,9 +88,7 @@ impl Losses {
             .map(|loss| (loss.item.clone(), loss.origin))
             .collect();
         let lost: Vec<_> = (model.transfers().into_iter())
-            .filter(|note| {
-                note.what == IntentKind::Equations && note.outcome == parametric::Outcome::Fixed
-            })
+            .filter(|note| note.is_lost_size())
             .map(|note| note.why)
             .collect();
         for (item, origin) in lofts {

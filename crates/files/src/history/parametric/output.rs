@@ -331,8 +331,9 @@ impl Rebuilt {
         &self,
         assembly: &FcstdModel,
         keys: &HashMap<PartName, Key>,
+        mode: HistoryMode,
     ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
-        self.checked_freecad(assembly, keys, ConstructionScope::Assembly)
+        self.checked_freecad(assembly, keys, ConstructionScope::Assembly, mode)
     }
 
     /// Writes one editable definition in local coordinates, outside its assembly mates
@@ -340,6 +341,7 @@ impl Rebuilt {
         &self,
         document: &FcstdModel,
         key: Key,
+        mode: HistoryMode,
     ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
         let [part] = document.parts.as_slice() else {
             return Err(OutputError::History(format!("{key}: expected one part")));
@@ -350,7 +352,7 @@ impl Rebuilt {
             )));
         }
         let keys = HashMap::from([(part.name.clone(), key)]);
-        self.checked_freecad(document, &keys, ConstructionScope::Definition)
+        self.checked_freecad(document, &keys, ConstructionScope::Definition, mode)
     }
 
     fn checked_freecad(
@@ -358,9 +360,10 @@ impl Rebuilt {
         assembly: &FcstdModel,
         keys: &HashMap<PartName, Key>,
         scope: ConstructionScope,
+        mode: HistoryMode,
     ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
         let model = self.model();
-        self.require_editable(scope)?;
+        self.require_editable(scope, mode)?;
         let file = authored::editable(self, assembly, keys, scope)?;
         let mut told = Told {
             model,
@@ -397,7 +400,13 @@ impl Rebuilt {
         Ok((file, told.all))
     }
 
-    fn require_editable(&self, scope: ConstructionScope) -> Result<(), OutputError> {
+    /// Refuses what a file with all steps would leave out. Only strict mode refuses named sizes that
+    /// the steps have as numbers
+    fn require_editable(
+        &self,
+        scope: ConstructionScope,
+        mode: HistoryMode,
+    ) -> Result<(), OutputError> {
         let model = self.model();
         model.require_flat_assembly()?;
         if let Some(part) = model.parts().iter().find(|p| p.first_recipe().is_some()) {
@@ -425,6 +434,7 @@ impl Rebuilt {
                 && match note.what {
                     IntentKind::Verdicts | IntentKind::Requirements => false,
                     IntentKind::Choices => !note.is_fixed_choice(),
+                    IntentKind::Equations => mode == HistoryMode::Strict || !note.is_lost_size(),
                     IntentKind::Places | IntentKind::Mates => {
                         matches!(scope, ConstructionScope::Assembly)
                     }
@@ -465,7 +475,7 @@ impl Rebuilt {
                     "STEP has no editable construction history".into(),
                 ));
             }
-            self.require_editable(ConstructionScope::Assembly)?;
+            self.require_editable(ConstructionScope::Assembly, mode)?;
         }
         let bytes = match planned.format {
             OutputFormat::Step(schema) => self.step_file(schema, &mut told)?,
