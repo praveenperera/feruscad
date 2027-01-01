@@ -6,6 +6,7 @@ use eyre::{OptionExt, Result, WrapErr, ensure, eyre};
 use feruscad_files::parametric::{Key, Rebuilt};
 use feruscad_kernel::Placement;
 
+use super::super::formula::Formula as Equation;
 use super::super::joint::{Along, Joint, NoCommonAxis, Role};
 use super::super::model::assembly::{Place, place};
 use super::super::recipe::{Recipe, Stated};
@@ -54,6 +55,14 @@ pub(super) struct Occurrence {
     pub hold: Hold,
     /// Where the file has it
     pub world: Placement,
+}
+
+impl Occurrence {
+    /// The formulas of its joint, which the file writes as equations
+    pub fn equations(&self) -> impl Iterator<Item = (String, &Equation)> {
+        let sizes = self.hold.joint().into_iter().flat_map(Joint::sizes);
+        sizes.map(|(_, own)| (self.name.to_string(), own.formula()))
+    }
 }
 
 /// The occurrences of a model in the file

@@ -653,7 +653,15 @@ The same feature writes F3D parts.
   `14 mm * min(a; b)` as mm times minutes. It opens the file without a warning and never computes the size again.
   `words::check` reads the equations of the finished file and refuses a unit in the place of a function or a name
 - A formula is refused if the range of a divisor reaches 0 or if that of a root goes below 0, and also if a test edits
-  a size to such a value. Fusion gives no error there, and every size after it keeps its old value
+  a size to such a value. Fusion gives no error there, and every size after it keeps its old value. `domain.rs` makes
+  this check and says which requirement the source lacks. It also goes over all written equations, those of sizes, steps
+  and joints, and reports each divisor and root that only a limit of the source keeps in order
+- `meaning.rs` finds the bounds of a formula that the source states in other words. It puts the formula of each size
+  in the place of the size, gives sums, products and squares one order, and compares the results as a whole. The
+  distance between two moving points needs this: bounds of its two coordinates cannot show that both are never 0
+  together, and the helping sizes of a long equation hide the distance that the source limits. A proof about the path
+  itself would need a case for each `min`, `max` and `floor` in the formulas of each model, so the source states the
+  least distance, and the rebuild checks it
 - `sin`, `cos`, `tan`, `atan`, `sqrt`, `abs`, `min` and `max` are written as functions of Fusion. The argument of `sqrt`
   is divided by its unit first, as in `sqrt(a / (1 mm * 1 mm)) * 1 mm`
 - A later pad, a datum prism, a pocket that enters at an angle or a construction chain becomes a body of its

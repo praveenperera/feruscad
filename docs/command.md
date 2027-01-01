@@ -1058,7 +1058,9 @@ Inventor and Fusion when the tool is as tall as the stock and its base stays str
 Inventor does not keep a raised lid and a separate offset tongue editable. SOLIDWORKS requires a
 rectangular first boss with one corner at the origin. This excludes centered boxes and circular stock.
 
-Fusion also keeps these steps editable:
+### Steps that Fusion keeps editable
+
+Besides the steps above, Fusion keeps these editable:
 
 - counterbores and countersinks, as a second cut around the drill
 - drills and through pockets. A drill stays a native Hole when no size can bring the part below the ground. A
@@ -1083,14 +1085,32 @@ Fusion also keeps these steps editable:
 - a `loft` with straight walls between parallel sections, see [Lofts in Fusion](#lofts-in-fusion)
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve`, a loft or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
+- round rods between places that move at one level, such as links between balls on a path
+
+Fusion keeps old sizes without an error when an edit makes a formula divide by 0, so strict mode needs a proof that
+this cannot happen. If a model divides by the distance between two points that both move, state how far apart they
+stay, next to the division. The model then refuses sizes that break the limit. Fusion itself does not
+check it, so the `source_limits` transfers name each limit that the equations rely on:
+
+```text
+fn rod(from: Point3, to: Point3) -> Result<Solid> {
+    let long = from.distance_to(to)
+    require long >= 1mm, "the balls stay apart"
+    let way = (to - from) * (1 / (long / 1mm))
+    cylinder_along(radius: 1mm, from: from + way * 3, to: to - way * 3)
+}
+```
 
 Fusion has its own meaning for names such as `floor`, `sin`, `mm` or `foot`. A parameter with such a name has the
 ending `_value` in the file, so edit `floor_value` there. The `renamed_reserved_parameter` transfer gives both names.
 
+### Fusion limits and the export report
+
 Fusion strict mode refuses:
 
 - other outlines that tilt with a parameter, and a plane or an axis whose direction follows a parameter. A
-  cylinder between two places is fine if parameters only move it or change its length
+  cylinder between two places is fine if both stay at one level, or if parameters only move it or change its length
+- a formula that divides by something that nothing in the model keeps away from 0
 - a cone, sphere or `revolve` whose axis parameters tilt so that no plane through it keeps its direction
 - a `revolve` whose angle follows a parameter and is 180° or 360° now, or that a parameter also tilts
 - a drill or through pocket that enters the body at an angle, and a countersink that reaches the floor of its hole

@@ -192,6 +192,280 @@ fn strict_history_keeps_a_plate_with_both_cuts_from_the_xy_plane() {
     check_files(&folder, &report, 60., 10., [0., 8.], [0., 4.]);
 }
 
+const CHAIN: &str = r#"//! Balls on a string that runs straight, around a wheel and straight again
+
+/// Radius of the wheel that the string runs around
+input wheel: Length = 20mm in 12mm..=30mm
+/// How far the string has moved along its path
+input phase: Length = 3mm in -10mm..=60mm
+/// Number of balls
+input balls: Int = 8 in 2..=8
+
+/// A place on the path, by the length of string before it
+fn on_path(s: Length) -> Point3 {
+    let run = 25mm
+    let bend = 180deg.radians() * wheel
+    let before = min(s, run)
+    let around = max(0mm, min(s - run, bend))
+    let after = max(0mm, s - run - bend)
+    let turned = around / wheel * 1rad
+    (before - run + wheel * sin(turned) - after, wheel * (1 - cos(turned)), 0mm)
+}
+
+fn seat(i: Int) -> Point3 {
+    on_path(phase + 14mm * i)
+}
+
+fn rod(from: Point3, to: Point3) -> Result<Solid> {
+    let long = from.distance_to(to)
+    let way = (to - from) * (1 / (long / 1mm))
+    cylinder_along(radius: 1.2mm, from: from + way * 3, to: to - way * 3)
+}
+
+fn build() -> Result<Design> {
+    let string = for i in 1..8 with string = sphere(radius: 4mm, center: seat(0))? {
+        let last = min(i, balls - 1)
+        let rod = rod(from: seat(last - 1), to: seat(last))?
+        string.join(rod)?.join(sphere(radius: 4mm, center: seat(last))?)?
+    }
+    design(parts: [part("string", string, least_contact: 0mm2)?])
+}
+"#;
+
+#[test]
+fn strict_fusion_history_asks_for_the_least_distance_between_moving_points() {
+    let strict = ["--f3d", "chain.f3d", "--cad-history", "strict"];
+    let with = |line: &str| CHAIN.replace("    let way =", &format!("    {line}\n    let way ="));
+    let sometimes =
+        r#"if balls > 5 { require from.distance_to(to) >= 1mm, "neighbors stay apart" }"#;
+    let ignored = with("let _far = apart(from, to)")
+        + r#"
+fn apart(from: Point3, to: Point3) -> Result<Length> {
+    require from.distance_to(to) >= 1mm, "neighbors stay apart"
+    Ok(from.distance_to(to))
+}
+"#;
+    for (name, source) in [
+        ("cad-chain-free", CHAIN.to_owned()),
+        ("cad-chain-sometimes", with(sometimes)),
+        ("cad-chain-ignored", ignored),
+    ] {
+        let folder = Folder::new(name, &[("model.fcad", &source)]);
+        let (exit, text) = folder.told(&[&["export", "model.fcad"][..], &strict].concat());
+        assert_eq!(exit, 1, "{text}");
+        assert_has(
+            &text,
+            &[
+                "the distance between two points",
+                "`require from.distance_to(to) >= 1mm`",
+            ],
+        );
+        assert!(!folder.0.join("chain.f3d").exists());
+    }
+
+    // the line that the refusal asks for, beside the division
+    let kept = with(r#"require from.distance_to(to) >= 1mm, "neighbors stay apart""#);
+    let folder = Folder::new("cad-chain", &[("model.fcad", &kept)]);
+    for sizes in [&[][..], &["phase=40mm", "wheel=15mm", "balls=6"]] {
+        let report = export(&folder, &[&strict[..], sizes].concat());
+        assert_eq!(
+            report["export"]["cad"][0]["editability"],
+            "editable_history"
+        );
+        reopen(&folder, "chain.f3d");
+    }
+}
+
+/// Two lengths that a requirement keeps apart, and a part that `plate` describes
+fn two_sides(plate: &str) -> String {
+    format!(
+        r#"//! A part whose sizes follow how far two lengths are apart
+/// One side
+input a: Length = 20mm in 5mm..=30mm
+/// Other side
+input b: Length = 8mm in 5mm..=30mm
+/// Number of copies
+input count: Int = 5 in 3..=6
+
+fn build() -> Result<Design> {{
+    require a - b >= 1mm, "the sides differ"
+    {plate}
+    design(parts: [part("plate", plate)?])
+}}
+"#
+    )
+}
+
+/// The limits of the source that the equations of a file rely on, with the item that needs each
+fn source_limits(report: &Value) -> Vec<(&str, &str)> {
+    let all = report["export"]["cad"][0]["transfers"].as_array().unwrap();
+    let limits = all
+        .iter()
+        .filter(|own| own["reason"] == "source_limits" && own["property"] == "equation");
+    limits
+        .map(|own| {
+            let why = own["consequence"].as_str().unwrap();
+            let words = why.strip_prefix("The equations rely on a limit of the source: ");
+            (own["item"].as_str().unwrap(), words.unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn the_fusion_report_names_every_limit_that_an_equation_relies_on() {
+    let apart = "a_value - b stays away from 0";
+    for (name, plate, wanted) in [
+        (
+            "named-divisor",
+            "let long = (a, 0mm, 0mm).distance_to((0mm, b, 0mm))
+    require long >= 1mm
+    let plate = box(width: 100mm * (1mm / long), depth: 20mm, height: 5mm, center: (0mm, 0mm, 0mm))?",
+            &[("base_p0_x", "long stays away from 0")][..],
+        ),
+        (
+            "height",
+            "let plate = cylinder(radius: 9mm, height: 12mm * (1mm / (a - b)), at: (0mm, 0mm, 0mm))?",
+            &[("base_height", apart)],
+        ),
+        (
+            "start",
+            "let plate = cylinder(radius: 9mm, height: 4mm, at: (0mm, 0mm, 12mm * (1mm / (a - b))))?",
+            &[("step-2", apart)],
+        ),
+        (
+            "plane",
+            "let wheel = cylinder(radius: 30mm, height: 8mm, at: (0mm, 0mm, 0mm))?
+    let pockets = for i in 0..count {
+        let spot = polar(20mm, angle: i * 360deg / count)
+        sphere(radius: 2mm, center: (spot.x, spot.y, 96mm * (1mm / (a - b))))?
+    }
+    let plate = wheel.cut_all(pockets)?",
+            &[
+                ("step_1_first_x", "count stays away from 0"),
+                ("step-3", apart),
+            ],
+        ),
+        (
+            "twist",
+            "let plate = threaded_rod(diameter: 10mm, pitch: a / 10, length: 20mm, clearance: 0mm)?",
+            &[
+                ("base", "a thread leaves a core inside of its ridge"),
+                ("step-6", "a_value / 10 stays away from 0"),
+            ],
+        ),
+        (
+            "input",
+            "let plate = box(width: 30mm, depth: 20mm, height: 5mm * (10mm / b), center: (0mm, 0mm, 0mm))?",
+            &[("base_height", "b stays away from 0")],
+        ),
+        (
+            "root",
+            "let plate = box(width: 30mm, depth: 20mm, height: (a * a - b * b).sqrt(), center: (0mm, 0mm, 0mm))?",
+            &[(
+                "base_height",
+                "(a_value * a_value - b * b) / (1 mm * 1 mm) does not go below 0",
+            )],
+        ),
+        (
+            "nothing",
+            "let plate = box(width: a + b / 2, depth: 20mm, height: 5mm, center: (0mm, 0mm, 0mm))?",
+            &[],
+        ),
+    ] {
+        let folder = Folder::new(
+            &format!("cad-limit-{name}"),
+            &[("model.fcad", &two_sides(plate))],
+        );
+        let report = export(&folder, &["--f3d", "a.f3d", "--cad-history", "strict"]);
+        assert_eq!(source_limits(&report), wanted, "{name}");
+    }
+
+    let sides = "/// One side
+input a: Length = 20mm in 5mm..=30mm
+/// Other side
+input b: Length = 8mm in 5mm..=30mm
+fn build() -> Result<Design> {
+    require a - b >= 1mm
+";
+    let mated = MATED
+        .replace("fn build() -> Result<Design> {\n", sides)
+        .replace("gap: gap * 2", "gap: gap * 2 + 12mm * (1mm / (a - b))");
+    let folder = Folder::new("cad-limit-joint", &[("model.fcad", &mated)]);
+    let report = export(&folder, &["--f3d", "a.f3d", "--cad-history", "strict"]);
+    assert_eq!(source_limits(&report), [("block", apart)]);
+}
+
+#[test]
+fn a_requirement_that_the_model_can_skip_proves_nothing_for_fusion() {
+    let near = r#"
+fn near(a: Length, b: Length) -> Result<Length> {
+    require a - b >= 1mm, "the sides differ"
+    Ok(a - b)
+}
+fn coil(a: Length, b: Length) -> Result<Length> {
+    let own = compression_spring(wire: 1mm, coil: 16mm, turns: 5, rise: .Pitch(a - b))?
+    Ok(own.solid_length())
+}
+"#;
+    let width = "let plate = box(width: 40mm / ((a - b) / 1mm), depth: 20mm, height: 5mm, center: (0mm, 0mm, 0mm))?";
+    let source = |line: &str| {
+        let own = two_sides(width);
+        let plain = own.replace("require a - b >= 1mm, \"the sides differ\"", line);
+        assert_ne!(own, plain);
+        plain + near
+    };
+    let strict = ["--f3d", "a.f3d", "--cad-history", "strict"];
+    for (name, line) in [
+        ("and", "let _own = a > 15mm && near(a, b)? > 1mm"),
+        ("or", "let _own = a < 15mm || near(a, b)? > 1mm"),
+        (
+            "block",
+            "let _own = a < 15mm || { let wide = near(a, b)?\n wide > 1mm }",
+        ),
+        (
+            "round",
+            "let _own = for _ in 0..2 if a > 15mm && near(a, b)? > 1mm { 1mm }",
+        ),
+        ("no-round", "let _own = for _ in 0..0 { near(a, b)? }"),
+        ("message", "ensure(a > 1mm, \"not {near(a, b)? / 1mm}\")?"),
+        ("other", "let _own = Some(a).or(near(a, b)?)"),
+        ("spring-ignored", "let _own = coil(a, b)"),
+        ("spring-and", "let _own = a > 15mm && coil(a, b)? > 1mm"),
+        (
+            "spring-branch",
+            "let _own = if a > 15mm { coil(a, b)? } else { 2mm }",
+        ),
+    ] {
+        let folder = Folder::new(
+            &format!("cad-skip-{name}"),
+            &[("model.fcad", &source(line))],
+        );
+        let (exit, text) = folder.told(&[&["export", "model.fcad"][..], &strict].concat());
+        assert_eq!(exit, 1, "{line}: {text}");
+        assert_has(
+            &text,
+            &["divides by (a_value - b) / 1 mm, which nothing in the source keeps away from 0"],
+        );
+        assert!(!folder.0.join("a.f3d").exists());
+    }
+    for (name, line) in [
+        ("left", "let _own = near(a, b)? > 1mm && a > 15mm"),
+        ("always", "let _own = near(a, b)?"),
+        ("spring", "let _own = coil(a, b)?"),
+    ] {
+        let folder = Folder::new(
+            &format!("cad-keep-{name}"),
+            &[("model.fcad", &source(line))],
+        );
+        let report = export(&folder, &strict);
+        assert_eq!(
+            source_limits(&report),
+            [("base_p0_x", "(a_value - b) / 1 mm stays away from 0")],
+            "{line}"
+        );
+    }
+}
+
 #[test]
 fn strict_history_uses_resolved_sizes() {
     let sizes = r#"{"sizes":{"width":"61mm"},"variants":{"wide":{"width":"7cm"}}}"#;

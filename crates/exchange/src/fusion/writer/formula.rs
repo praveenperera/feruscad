@@ -10,6 +10,7 @@ use std::ops::{Add, Div, Mul, Sub};
 use eyre::{Result, bail, ensure};
 use feruscad_kernel::trig;
 
+use super::meaning::Meanings;
 use super::range::Range;
 use super::recipe::SizeId;
 use super::words;
@@ -94,6 +95,13 @@ impl fmt::Display for Amount {
     }
 }
 
+impl Amount {
+    /// How many mm, degrees or ones it is
+    pub fn number(&self) -> f64 {
+        self.number
+    }
+}
+
 /// An operation between two parts of a formula
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sign {
@@ -127,7 +135,7 @@ impl Sign {
 }
 
 /// A function of one value
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Function {
     /// `sin` of an angle
     Sin,
@@ -193,7 +201,7 @@ impl Function {
 }
 
 /// Which of two values counts
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extreme {
     /// `min`
     Least,
@@ -560,8 +568,8 @@ impl Formula {
     }
 
     /// Bounds of its value while each size stays within its own bounds. Facts about other formulas
-    /// also bound each part that is a fixed number of times one of them
-    pub fn range(&self, of: &impl Fn(SizeId) -> Range, facts: &[(Self, Range)]) -> Range {
+    /// also bound each part that always is a fixed number of times one of them
+    pub fn range(&self, of: &impl Fn(SizeId) -> Range, facts: &Meanings) -> Range {
         let own = match self {
             Self::Amount(own) => Range::point(own.number),
             Self::Size(id) => of(*id),
@@ -579,54 +587,20 @@ impl Formula {
                 }
             }
         };
-        if facts.is_empty() || matches!(self, Self::Amount(_) | Self::Size(_)) {
-            return own;
+        match self {
+            Self::Amount(_) | Self::Size(_) => own,
+            _ => own.and(facts.bounds(self)),
         }
-        let sizes = self.sizes();
-        let facts = facts.iter().filter(|(fact, _)| fact.sizes() == sizes);
-        facts.fold(own, |own, (fact, range)| match self.multiple_of(fact) {
-            Ok(Some(times)) if times != 0.0 => own.and(*range * Range::point(times)),
-            _ => own,
-        })
     }
 
     /// Bounds of a sum, also after the parts that cancel out are gone
-    fn summed(&self, own: Range, of: &impl Fn(SizeId) -> Range, facts: &[(Self, Range)]) -> Range {
+    fn summed(&self, own: Range, of: &impl Fn(SizeId) -> Range, facts: &Meanings) -> Range {
         let Ok(terms) = self.terms() else {
             return own;
         };
         let terms = terms.iter();
         let each = terms.map(|(term, times)| term.range(of, facts) * Range::point(*times));
         own.and(each.fold(Range::point(0.0), |all, term| all + term))
-    }
-
-    /// Fails unless every divisor stays away from 0 and every root is taken of something that is not
-    /// below 0, for all values that the bounds allow
-    ///
-    /// Fusion 2707.1.38 stops without a word at both, and every size after them keeps its old value
-    pub fn check_domain(
-        &self,
-        range: &impl Fn(&Self) -> Range,
-        words: &impl Fn(&Self) -> String,
-    ) -> Result<()> {
-        for part in std::iter::once(self).chain(self.parts()) {
-            match part {
-                Self::Both(_, Sign::Over, by) => ensure!(
-                    range(by).is_never_zero(),
-                    "{} divides by {}, which nothing in the source keeps away from 0, and Fusion keeps old sizes without a word when it is 0",
-                    words(part),
-                    words(by)
-                ),
-                Self::Of(Function::Sqrt, of) => ensure!(
-                    range(of).is_never_below_zero(),
-                    "{} takes the root of {}, which nothing in the source keeps from going below 0, and Fusion keeps old sizes without a word then",
-                    words(part),
-                    words(of)
-                ),
-                _ => {}
-            }
-        }
-        Ok(())
     }
 
     /// The sizes that it names, each once

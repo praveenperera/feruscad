@@ -14,7 +14,9 @@ use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{Boolean, Origin};
 use feruscad_kernel::{Placement, trig};
 
+use super::domain::{self, Known};
 use super::formula::{Formula, Kind, NameError, ParameterName};
+use super::meaning::Meanings;
 use super::range::{Range, Side};
 use super::solve::solved;
 use super::tolerance::SPECK;
@@ -54,6 +56,8 @@ pub struct NamedSize {
     origin: Origin,
     /// The values that it can have for sizes that the source accepts
     range: Range,
+    /// The values that it can have for anything that a person enters in Fusion
+    range_of_any_sizes: Range,
 }
 
 impl NamedSize {
@@ -599,6 +603,11 @@ pub enum Step {
     },
 }
 
+/// What reports call a step, by its place among all steps
+pub fn step_name(index: usize) -> String {
+    format!("step-{}", index + 1)
+}
+
 impl Step {
     /// The size that sets how far or how wide the step goes
     pub fn size(&self) -> Option<SizeId> {
@@ -635,7 +644,16 @@ impl Step {
             Self::Plane { level, .. } => [Some(level), None],
             Self::Swept { twist, .. } => [Some(twist), None],
             Self::Around { count, turn, .. } => [Some(count), turn.as_ref()],
-            _ => [None, None],
+            Self::Sketch(_)
+            | Self::Extrude { .. }
+            | Self::Revolve { .. }
+            | Self::Turned { .. }
+            | Self::Hole { .. }
+            | Self::Fillet { .. }
+            | Self::Chamfer { .. }
+            | Self::Move { .. }
+            | Self::Loft { .. }
+            | Self::Combine { .. } => [None, None],
         };
         self.start().into_iter().chain(others.into_iter().flatten())
     }
@@ -779,8 +797,8 @@ pub struct Recipe {
     taken: BTreeSet<String>,
     names: SourceNames,
     sizes: Vec<NamedSize>,
-    /// Bounds of formulas that are not the name of a size
-    facts: Vec<(Formula, Range)>,
+    /// What the sizes mean, and the bounds of formulas that are not the name of a size
+    meanings: Meanings,
     sketches: Vec<Sketch>,
     /// How far above the ground the plane of a sketch is. The others lie on the ground
     planes: BTreeMap<SketchId, Stated>,
@@ -793,6 +811,29 @@ pub struct Recipe {
     /// What the next steps come from
     source: Source,
     use_as: Use,
+}
+
+impl Known for Recipe {
+    fn range(&self, formula: &Formula) -> Range {
+        Self::range(self, formula)
+    }
+
+    fn range_of_any_sizes(&self, formula: &Formula) -> Range {
+        let of = |id: SizeId| self.sizes[id.0].range_of_any_sizes;
+        formula.range(&of, &Meanings::default())
+    }
+
+    fn is_distance(&self, formula: &Formula) -> bool {
+        self.meanings.is_distance(formula)
+    }
+
+    fn is_multiple(&self, formula: &Formula, other: &Formula) -> Option<f64> {
+        self.meanings.multiple(formula, other)
+    }
+
+    fn words(&self, formula: &Formula) -> String {
+        Self::words(self, formula)
+    }
 }
 
 impl Recipe {
@@ -849,12 +890,14 @@ impl Recipe {
         let (value, kind) = self.value(name.as_str(), &formula)?;
         self.check_domain(&formula)?;
         // a person can enter anything for a number that stands alone
-        let range = if formula.is_fixed() {
-            Range::ANY
+        let [range, range_of_any_sizes] = if formula.is_fixed() {
+            [Range::ANY; 2]
         } else {
-            self.range(&formula)
+            [self.range(&formula), self.range_of_any_sizes(&formula)]
         };
         self.taken.insert(name.as_str().to_ascii_lowercase());
+        let id = SizeId(self.sizes.len());
+        self.meanings.add_size(id, &formula);
         self.sizes.push(NamedSize {
             name,
             value,
@@ -862,8 +905,9 @@ impl Recipe {
             formula,
             origin: Origin::Authored,
             range,
+            range_of_any_sizes,
         });
-        Ok(SizeId(self.sizes.len() - 1))
+        Ok(id)
     }
 
     /// States that the last size was not written by a person but comes from somewhere else
@@ -873,6 +917,7 @@ impl Recipe {
         last.origin = origin;
         if origin == Origin::Generated && last.formula.is_fixed() {
             last.range = Range::point(last.value);
+            last.range_of_any_sizes = last.range;
         }
         Ok(())
     }
@@ -1185,7 +1230,7 @@ impl Recipe {
 
     /// All values that a formula can have for sizes that the source accepts
     pub fn range(&self, formula: &Formula) -> Range {
-        formula.range(&|id| self.sizes[id.0].range, &self.facts)
+        formula.range(&|id| self.sizes[id.0].range, &self.meanings)
     }
 
     /// A length or an angle with the side of 0 that it stays on for all sizes that the source accepts,
@@ -1212,9 +1257,8 @@ impl Recipe {
         if let Some((id, times)) = formula.times_a_size()? {
             let own = &mut self.sizes[id.0];
             own.range = own.range.and(bounds * Range::point(1.0 / times));
-        } else {
-            self.facts.push((formula, bounds));
         }
+        self.meanings.note(&formula, bounds);
         // each size comes after those that it follows
         for place in 0..self.sizes.len() {
             if !self.sizes[place].formula.is_fixed() {
@@ -1229,7 +1273,7 @@ impl Recipe {
         if self.use_as == Use::Replay {
             return Ok(());
         }
-        formula.check_domain(&|own| self.range(own), &|own| self.words(own))
+        domain::check(formula, self)
     }
 
     /// All sizes
@@ -1330,6 +1374,20 @@ impl Recipe {
     /// The timeline
     pub fn steps(&self) -> impl Iterator<Item = &Step> + Clone {
         self.entries().map(|entry| &entry.step)
+    }
+
+    /// The formulas of all sizes and steps, which the file writes as equations, with the name of the
+    /// size or step
+    pub fn equations(&self) -> impl Iterator<Item = (String, &Formula)> {
+        let sizes = self
+            .sizes
+            .iter()
+            .map(|s| (s.name().to_owned(), s.formula()));
+        let steps = self
+            .steps()
+            .enumerate()
+            .flat_map(|(i, step)| step.stated().map(move |own| (step_name(i), own.formula())));
+        sizes.chain(steps)
     }
 
     /// Where each step comes from

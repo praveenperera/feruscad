@@ -257,7 +257,18 @@ the edit. The writer therefore needs a proof for each of them:
   point on the negative side, so the dimension stays above 0 on both sides
 - Where Fusion has no such construction, such as for the bend of an arc or an angle between lines,
   an unproven side is refused
-- A divisor whose range can reach 0 and a root whose range can go below 0 are refused
+- A divisor whose range can reach 0 and a root whose range can go below 0 are refused. The reason names
+  the requirement that is missing
+- A limit holds for every formula that always has the same value. It does not matter in which order the
+  source writes the terms, which names it gives them, or that the writer splits long equations
+- Two points that both move, such as neighbors on a path, have no range that keeps them apart, as each
+  coordinate of their difference can be 0. A model that divides by their distance, as for a unit vector,
+  has to state the least distance: `require from.distance_to(to) >= 1mm`. A limit above 0 is enough, and
+  one that allows 0 is not. Only requirements that each rebuild compares exactly count, so one that
+  the model can skip, or whose failure it ignores, does not
+- The `source_limits` transfer names each divisor that only a requirement or the range of an input keeps
+  away from 0, and each root that only they keep from going below 0, in all equations of sizes, steps and
+  joints. Fusion does not check these limits, so an edit that breaks one keeps old sizes without an error
 - A round through cut can use a native Hole when the stock stays at or above ground.
   If this depends on declared ranges, `source_limits` lists the ranges used in the check
 - Fusion cannot keep a parameter whole or inside a range. `integer_limits` and `source_limits` in

@@ -7,10 +7,12 @@
 mod archive;
 mod assembly;
 mod build;
+mod domain;
 mod formula;
 mod joint;
 mod losses;
 mod lower;
+mod meaning;
 mod model;
 mod named;
 mod range;
@@ -34,7 +36,7 @@ use feruscad_files::{
 use feruscad_kernel::{Placement, Solid};
 use formula::{Formula as Equation, Sign};
 use losses::Losses;
-use recipe::{Recipe, Step};
+use recipe::{Recipe, Step, step_name};
 use std::collections::BTreeSet;
 use structure::package::Package;
 use thiserror::Error;
@@ -425,7 +427,7 @@ fn resolved(recipe: &Recipe, items: &mut Vec<Transfer>) {
         }
     }
     for (i, (step, source)) in recipe.steps().zip(recipe.sources()).enumerate() {
-        let item = format!("step-{}", i + 1);
+        let item = step_name(i);
         items.push(
             evidence(
                 &item,
@@ -750,6 +752,7 @@ impl Part<'_> {
             .map_err(Failure::Fault)?;
         items.extend(assumptions);
         resolved(&recipe, &mut items);
+        items.extend(domain::limits(recipe.equations(), &recipe));
         let level = if prefix == 0 {
             EditableHistory
         } else {

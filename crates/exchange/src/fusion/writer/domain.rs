@@ -1,0 +1,130 @@
+//! Where a formula has a value, and what the source has to say so that it always has one
+//!
+//! Fusion 2707.1.38 stops without a word at a division by 0 and at the root of a negative number,
+//! and every size after them keeps its old value
+
+use eyre::{Result, bail};
+
+use super::evidence;
+use super::formula::{Formula, Function, Sign};
+use super::range::Range;
+use crate::{Origin, Outcome, Transfer};
+
+/// What is known about the formulas of a file
+pub trait Known {
+    /// All values that a formula can have for sizes that the source accepts
+    fn range(&self, formula: &Formula) -> Range;
+    /// All values that a formula can have for anything that a person enters in Fusion
+    fn range_of_any_sizes(&self, formula: &Formula) -> Range;
+    /// Whether a formula measures how far two points are apart
+    fn is_distance(&self, formula: &Formula) -> bool;
+    /// Whether one formula always is a number of times the other, with the sign of that number
+    fn is_multiple(&self, formula: &Formula, other: &Formula) -> Option<f64>;
+    /// A formula in the words that a person would type
+    fn words(&self, formula: &Formula) -> String;
+}
+
+/// What a part of a formula needs to have a value
+#[derive(Clone, Copy)]
+enum Need<'a> {
+    /// The divisor of a quotient is not 0
+    Divisor { whole: &'a Formula, by: &'a Formula },
+    /// What a root is taken of is not below 0
+    Root { whole: &'a Formula, of: &'a Formula },
+}
+
+impl<'a> Need<'a> {
+    fn all(formula: &'a Formula) -> impl Iterator<Item = Self> {
+        let parts = std::iter::once(formula).chain(formula.parts());
+        parts.filter_map(|whole| match whole {
+            Formula::Both(_, Sign::Over, by) => Some(Self::Divisor { whole, by }),
+            Formula::Of(Function::Sqrt, of) => Some(Self::Root { whole, of }),
+            _ => None,
+        })
+    }
+
+    fn is_met(self, range: impl Fn(&Formula) -> Range) -> bool {
+        match self {
+            Self::Divisor { by, .. } => range(by).is_never_zero(),
+            Self::Root { of, .. } => range(of).is_never_below_zero(),
+        }
+    }
+
+    /// Whether the other need is met exactly when this one is
+    fn is_same_as(self, other: Self, known: &impl Known) -> bool {
+        match (self, other) {
+            (Self::Divisor { by: a, .. }, Self::Divisor { by: b, .. }) => {
+                known.is_multiple(a, b).is_some()
+            }
+            (Self::Root { of: a, .. }, Self::Root { of: b, .. }) => {
+                known.is_multiple(a, b).is_some_and(|times| times > 0.0)
+            }
+            _ => false,
+        }
+    }
+
+    fn limit(self, known: &impl Known) -> String {
+        match self {
+            Self::Divisor { by, .. } => format!("{} stays away from 0", known.words(by)),
+            Self::Root { of, .. } => format!("{} does not go below 0", known.words(of)),
+        }
+    }
+}
+
+/// Fails unless every divisor stays away from 0 and every root is taken of something that is not
+/// below 0, for all values that the source accepts
+pub fn check(formula: &Formula, known: &impl Known) -> Result<()> {
+    match Need::all(formula).find(|own| !own.is_met(|of| known.range(of))) {
+        None => Ok(()),
+        Some(Need::Divisor { whole, by }) => {
+            let advice = if known.is_distance(by) {
+                "This is the distance between two points. State in the source how far apart they stay, such as `require from.distance_to(to) >= 1mm`, with these two points and the least distance of the design"
+            } else {
+                "State a limit for it in the source, such as `require divisor > 0`"
+            };
+            bail!(
+                "{} divides by {}, which nothing in the source keeps away from 0, and Fusion keeps old sizes without a word when it is 0. {advice}",
+                known.words(whole),
+                known.words(by)
+            )
+        }
+        Some(Need::Root { whole, of }) => bail!(
+            "{} takes the root of {}, which nothing in the source keeps from going below 0, and Fusion keeps old sizes without a word then. State a limit for it in the source, such as `require value >= 0`",
+            known.words(whole),
+            known.words(of)
+        ),
+    }
+}
+
+/// Names each divisor and each root that only a limit of the source keeps in order, as Fusion does
+/// not check that limit. The equations come with the item of the file that has them
+pub fn limits<'a>(
+    equations: impl Iterator<Item = (String, &'a Formula)>,
+    known: &impl Known,
+) -> Vec<Transfer> {
+    let mut found: Vec<(String, Need<'a>)> = Vec::new();
+    for (item, formula) in equations {
+        for need in Need::all(formula) {
+            if !need.is_met(|of| known.range_of_any_sizes(of))
+                && !found.iter().any(|(_, own)| need.is_same_as(*own, known))
+            {
+                found.push((item.clone(), need));
+            }
+        }
+    }
+    let notes = found.into_iter().map(|(item, need)| {
+        let origin = Origin::Inferred;
+        evidence(
+            &item,
+            "equation",
+            origin,
+            Outcome::Translated,
+            "source_limits",
+        )
+        .detail(format!(
+            "The equations rely on a limit of the source: {}",
+            need.limit(known)
+        ))
+    });
+    notes.collect()
+}

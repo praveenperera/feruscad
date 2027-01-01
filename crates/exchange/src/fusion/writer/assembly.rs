@@ -25,7 +25,7 @@ use super::structure::assembly::{self as structure, Held, Made, Pose, Stand, Wit
 use super::structure::package::Package;
 use super::structure::segment::Segment;
 use super::{
-    Error, FusionEditability, FusionExport, RefusedPart, encoding, evidence, readback,
+    Error, FusionEditability, FusionExport, RefusedPart, domain, encoding, evidence, readback,
     renamed_parameter, write, write_part,
 };
 use crate::parametric::AssemblyRelationships;
@@ -259,6 +259,11 @@ pub fn write_fusion_assembly(
         made.push(package);
     }
     model_losses(model, &mut refusals.transfers);
+    let joints = standing.occurrences.iter().flat_map(Occurrence::equations);
+    let equations = shared.equations().chain(joints);
+    refusals
+        .transfers
+        .extend(domain::limits(equations, &shared));
 
     let is_kept = keeps_plan && standing.is_kept();
     let editability = if is_kept
