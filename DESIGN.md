@@ -390,6 +390,10 @@ Inputs (declared sizes with ranges) + Printer
   adds parameters with equations, sketches with rules, faces by name, mates, requirements and outputs. It can rebuild the full model
 - `lang::parametric::lower_part` follows the checked declarations that the selected solid reads, including through aliases and shadowed names.
   It keeps those equations and input bounds. A missing step in another named part stays with that part. A loss with no known owner applies to all parts
+- A captured requirement holds for every design that the model accepts, and writers use it as a proof. Each entry of the
+  list of demands therefore needs a `Sure`, which only `answers.rs` can make: every accepted run reaches the step, and its failure ends
+  the run. One match over all expressions says what always runs together. Every other part, such as a branch or a round, counts as
+  skipped until the code that lowers it says that it runs. The table of core functions says which of their values always run
 - A stock or tool can use the XY plane when its offset is a constant zero or identical terms cancel.
   Writers can follow a derived equation such as `half = width / 2` to prove the same for a sketch coordinate.
   A driver at zero or a difference that vanishes only at the current sizes keeps its formula

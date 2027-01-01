@@ -328,6 +328,7 @@ impl Lower<'_> {
         };
         let sides = [content(then?)?, content(otherwise?)?];
         let labels = [on, !on].map(|label| label.to_string());
+        let before = self.checkpoint();
         let mut options = vec![];
         for (label, side) in labels.iter().zip(sides) {
             let Some(side) = side else {
@@ -335,7 +336,10 @@ impl Lower<'_> {
                 continue;
             };
             let value = self.in_arm(choice, vec![label.clone()], |s| s.expr(&side));
-            value.scalar()?;
+            if value.scalar().is_none() {
+                self.roll_back(before);
+                return None;
+            }
             options.push(arg(value));
         }
         Some(self.chosen(span, choice, &labels, options))
@@ -404,8 +408,11 @@ impl Lower<'_> {
         // the steps of the pattern round leave no trace in the model
         let before = self.checkpoint();
         let calls = self.calls.clone();
-        let seam = self.with_local(count, all, |s| {
-            s.with_local(index.span, at, |s| s.scoped(&step.body))
+        // one piece has no seam, so the body may not run at all
+        let seam = self.supposing(|s| {
+            s.with_local(count, all, |s| {
+                s.with_local(index.span, at, |s| s.scoped(&step.body))
+            })
         });
         let mut own = self.formulas[before.formulas()..].iter();
         let is_left_over = own.any(|(_, _, f)| !rounds.is_free(f.view()));

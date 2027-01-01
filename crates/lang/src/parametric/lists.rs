@@ -46,7 +46,8 @@ impl Lower<'_> {
         let mut cases = vec![];
         for count in low..=high {
             let local = Named::new(self.node(declaration, Kind::Whole(count)), &trail);
-            let result = self.with_local(declaration, local, |s| s.unroll(step, span))?;
+            let result =
+                self.supposing(|s| s.with_local(declaration, local, |s| s.unroll(step, span)))?;
             cases.push(result.items()?.to_vec());
         }
         Some(self.node(

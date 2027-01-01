@@ -1,5 +1,6 @@
 //! Lower a checked FerusCAD build into editable model steps.
 mod advanced;
+mod answers;
 mod bounds;
 mod checks_extra;
 mod choices;
@@ -305,13 +306,14 @@ fn capture_scope(
             lost: lost_sizes::LostSizes::default(),
             calls: BTreeMap::new(),
             active: Owner::Global,
-            guards: vec![],
+            demands: vec![],
             other_guards: vec![],
             unchecked: BTreeMap::new(),
-            springs: BTreeMap::new(),
             constants: RefCell::new(None),
             expansion: expand::Expansion::default(),
             maps: syntax.read_by_calls(&surface_detail::MAPS),
+            answers: answers::Answers::new(&syntax),
+            footing: answers::Footing::default(),
         };
         state.build()?;
         let notes: Vec<_> = state
@@ -360,27 +362,46 @@ struct Lower<'a> {
     lost: lost_sizes::LostSizes,
     active: Owner,
     calls: BTreeMap<Site, (&'static str, Owner)>,
-    guards: Vec<Guard>,
+    demands: Vec<Demand>,
     /// Branches of another selection with requirements that this capture never sees
     other_guards: Vec<(Span, provenance::Switches)>,
     /// The calls behind the checks that are reported as lost
     unchecked: BTreeMap<Site, (&'static str, Owner)>,
-    /// The springs whose solid length something is compared with
-    springs: BTreeMap<Site, Value>,
     constants: RefCell<Option<expand::Constants>>,
     expansion: expand::Expansion,
     /// Declarations that the rows of a height map come from
     maps: BTreeSet<Span>,
+    answers: answers::Answers,
+    footing: answers::Footing,
+}
+
+/// Something that every accepted design meets
+struct Demand {
+    sure: answers::Sure,
+    span: Span,
+    what: Demanded,
+}
+
+enum Demanded {
+    Guard(Guard),
+    /// A spring that the kernel accepted
+    Spring(Value),
+}
+
+impl Demanded {
+    fn values(&self) -> Vec<&Value> {
+        match self {
+            Self::Guard(guard) => vec![&guard.left, &guard.right],
+            Self::Spring(spring) => vec![spring],
+        }
+    }
 }
 
 struct Guard {
-    span: Span,
     reason: String,
     left: Value,
     limit: Limit,
     right: Value,
-    /// The switches of the branches around it
-    chosen_by: provenance::Switches,
 }
 
 impl Guard {
@@ -1310,7 +1331,7 @@ impl Lower<'_> {
                 ..
             } => {
                 let a = self.expr(left);
-                let b = self.expr(right);
+                let b = self.right_side(&a, *operator, right);
                 match a.binary(*operator, &b) {
                     Kind::Unknown => matches!(
                         operator,
@@ -1692,7 +1713,16 @@ impl Lower<'_> {
         });
     }
 
-    fn guard(&mut self, e: &Expr, reason: Option<&str>) {
+    /// Reports a requirement that the model does not have
+    fn lost(&mut self, span: Span, reason: String) {
+        self.loss(IntentKind::Requirements, span);
+        if matches!(self.scope, Scope::Design) {
+            self.require(reason, Check::Outside);
+        }
+    }
+
+    /// Keeps the condition of a step that always holds
+    fn guard(&mut self, e: &Expr, reason: Option<&str>, sure: &answers::Sure) {
         // Keep the dependencies of the two bounds separate.
         if let ExprKind::Binary {
             left,
@@ -1701,8 +1731,10 @@ impl Lower<'_> {
             ..
         } = &e.kind
         {
-            self.guard(left, reason);
-            self.guard(right, reason);
+            self.guard(left, reason, sure);
+            self.taken(right.span, &BTreeSet::new(), |s| {
+                s.guard(right, reason, sure)
+            });
             return;
         }
         let text = reason
@@ -1735,23 +1767,42 @@ impl Lower<'_> {
                 false
             }
             Some((left, limit, right)) => {
-                self.guards.push(Guard {
+                self.demands.push(Demand {
+                    sure: sure.clone(),
                     span: e.span,
-                    reason: text.clone(),
-                    left,
-                    limit,
-                    right,
-                    chosen_by: BTreeSet::new(),
+                    what: Demanded::Guard(Guard {
+                        reason: text.clone(),
+                        left,
+                        limit,
+                        right,
+                    }),
                 });
                 true
             }
-            None => self.guard_value(e, &text).is_some(),
+            None => self.guard_value(e, &text, sure).is_some(),
         };
         if !is_kept {
-            self.loss(IntentKind::Requirements, e.span);
-            if matches!(self.scope, Scope::Design) {
-                self.require(text, Check::Outside);
+            self.lost(e.span, text);
+        }
+    }
+
+    /// The requirements of a demand, each with its reason
+    fn demanded(
+        &self,
+        demand: &Demand,
+        design: &Node,
+        captured: &BTreeMap<Site, Key>,
+    ) -> Option<Vec<(String, Check)>> {
+        let mut values = demand.what.values().into_iter();
+        let is_kept = self.keeps(demand.sure.chosen_by())
+            && values.all(|value| self.keeps_switches_of(value));
+        is_kept.then_some(())?;
+        match &demand.what {
+            Demanded::Guard(guard) => {
+                let checks = self.guard_checks(guard, design, captured)?.into_iter();
+                Some(checks.map(|check| (guard.reason.clone(), check)).collect())
             }
+            Demanded::Spring(spring) => spring.spring_limits(),
         }
     }
 
@@ -1770,14 +1821,17 @@ impl Lower<'_> {
     /// A step without a result, which asks something of the model
     fn statement(&mut self, step: &Expr) {
         let call = bare(step);
-        if let Some(guard) = self.syntax.guard(call.span) {
-            let message = self.guard_message(call);
-            self.guard(guard, message.as_deref());
-        } else if freeform_topo::only_prints(step) {
+        let guard = self.syntax.guard(call.span);
+        if freeform_topo::only_prints(step) {
             self.told_print(step.span);
-        } else if self.check_statement(step).is_none() {
+        } else if let Some(guard) = guard
+            && let Some(sure) = self.sure(call.span)
+        {
+            let message = self.guard_message(call);
+            self.guard(guard, message.as_deref(), &sure);
+        } else if guard.is_some() || self.check_statement(step).is_none() {
             self.loss(IntentKind::Requirements, step.span);
-            self.look_behind(step);
+            self.look_behind(guard.unwrap_or(step));
         }
     }
 
@@ -1890,7 +1944,10 @@ impl Lower<'_> {
             }
         }
         for (expr, reason) in syntax.rules() {
-            self.guard(expr, reason);
+            match self.sure(expr.span) {
+                Some(sure) => self.guard(expr, reason, &sure),
+                None => self.loss(IntentKind::Requirements, expr.span),
+            }
         }
         for binding in syntax.globals() {
             self.bind(binding);
@@ -1954,29 +2011,41 @@ impl Lower<'_> {
         let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys, &self.rules);
         if let Some(design) = &design {
             self.design_requirements(design, &captured, &mut checks);
-            for guard in std::mem::take(&mut self.guards) {
-                if self.keeps(&guard.chosen_by)
-                    && self.keeps_switches_of(&guard.left)
-                    && self.keeps_switches_of(&guard.right)
-                    && let Some(found) = self.guard_checks(&guard, design, &captured)
-                    && found.iter().all(|check| keep_check(check, &mut checks))
+            let demands = std::mem::take(&mut self.demands).into_iter();
+            let (guards, springs): (Vec<_>, Vec<_>) =
+                demands.partition(|demand| matches!(demand.what, Demanded::Guard(_)));
+            for demand in guards.into_iter().chain(springs) {
+                // a rebuild of the spring itself asks for the same
+                if let Demanded::Spring(spring) = &demand.what
+                    && seen.contains_key(&spring.site())
                 {
-                    guard.left.calls(&mut seen, &Owner::Global);
-                    guard.right.calls(&mut seen, &Owner::Global);
-                    for check in found {
-                        self.require(guard.reason.clone(), check);
-                    }
-                } else {
-                    self.loss(IntentKind::Requirements, guard.span);
-                    guard.left.calls(&mut self.unchecked, &Owner::Global);
-                    guard.right.calls(&mut self.unchecked, &Owner::Global);
-                    if matches!(self.scope, Scope::Design) {
-                        self.require(guard.reason, Check::Outside);
-                    }
+                    continue;
+                }
+                let found = self.demanded(&demand, design, &captured);
+                let found = found.filter(|found| {
+                    let mut all = found.iter();
+                    all.all(|(_, check)| keep_check(check, &mut checks))
+                });
+                let looked_at = match &found {
+                    Some(_) => &mut seen,
+                    None => &mut self.unchecked,
+                };
+                for value in demand.what.values() {
+                    value.calls(looked_at, &Owner::Global);
+                }
+                let Some(found) = found else {
+                    let reason = match demand.what {
+                        Demanded::Guard(guard) => guard.reason,
+                        Demanded::Spring(_) => self.source.slice(demand.span).into(),
+                    };
+                    self.lost(demand.span, reason);
+                    continue;
+                };
+                for (reason, check) in found {
+                    self.require(reason, check);
                 }
             }
             self.hold_pressed_parts(design, &captured);
-            self.spring_requirements(&mut seen, &mut checks);
             self.discarded(&seen);
         }
         let raw_formulas = std::mem::take(&mut self.formulas);

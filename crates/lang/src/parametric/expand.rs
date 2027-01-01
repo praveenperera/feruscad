@@ -827,7 +827,7 @@ impl Lower<'_> {
         }
         self.expansion.helpers.push(helper.name.span);
         self.expansion.frames.push(frame);
-        let result = self.scoped(&helper.body);
+        let result = self.called(caller, helper, |s| s.scoped(&helper.body));
         self.expansion.frames.pop();
         self.expansion.helpers.pop();
         result
@@ -1004,18 +1004,12 @@ impl Lower<'_> {
                 }
                 if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
                 {
-                    let guards = self.guards.len();
                     let ends = [&*start, &*end];
                     let result = self
                         .attempted(|own| own.lift(step, span, ends, *with_end, &trail))
                         .or_else(|| {
                             self.attempted(|own| own.list_cases(step, span, to, &end, &trail))
                         });
-                    // a requirement in the body is asked only as often as the loop runs
-                    if self.guards.len() > guards {
-                        self.guards.truncate(guards);
-                        return None;
-                    }
                     if let Some(result) = result {
                         return Some(self.decided(result, &rounds));
                     }
@@ -1065,17 +1059,17 @@ impl Lower<'_> {
                 frame.locals.insert(name.span, previous.clone());
             }
             self.expansion.frames.push(frame);
+            let mut switches = rounds.clone();
+            switches.extend(round.iter().cloned());
             let ((guard, is_taken, result), trail) = self.with_trail(|own| {
                 let guard = step.guard.as_ref().map(|expr| {
-                    let test = own.expr(expr);
+                    let test = own.taken(expr.span, &switches, |s| s.expr(expr));
                     own.settle(test, expr.span)
                 });
                 let is_taken = guard.as_ref().map_or(Some(true), |test| test.truth());
                 let result = if is_taken == Some(true) {
-                    let mut switches = rounds.clone();
-                    switches.extend(round.iter().cloned());
                     switches.extend(guard.iter().flat_map(|test| test.chosen_by.iter().cloned()));
-                    own.while_chosen_by(&switches, |s| s.block_value(&step.body))
+                    own.taken(step.body.span, &switches, |s| s.block_value(&step.body))
                 } else {
                     None
                 };

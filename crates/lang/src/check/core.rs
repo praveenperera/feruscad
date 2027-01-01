@@ -83,6 +83,46 @@ enum Does {
     List(OfList),
 }
 
+impl Does {
+    /// Whether the value at this place runs whenever the call does. The others only run for some values
+    /// of the first one
+    fn always_runs(self, place: usize) -> bool {
+        match self {
+            Self::Or | Self::OkOr | Self::Ensure => place == 0,
+            Self::Abs
+            | Self::Min
+            | Self::Max
+            | Self::Clamp
+            | Self::Sqrt
+            | Self::Squared
+            | Self::Cubed
+            | Self::Hypot
+            | Self::Atan2
+            | Self::Floor
+            | Self::Ceil
+            | Self::Round
+            | Self::Pow
+            | Self::Exp
+            | Self::Ln
+            | Self::Div
+            | Self::Asin
+            | Self::Acos
+            | Self::Atan
+            | Self::Sin
+            | Self::Cos
+            | Self::Tan
+            | Self::Radians
+            | Self::IsSome
+            | Self::IsNone
+            | Self::Upper
+            | Self::Lower
+            | Self::Chars
+            | Self::Fault
+            | Self::List(_) => true,
+        }
+    }
+}
+
 /// What a function does with a list
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OfList {
@@ -429,6 +469,12 @@ impl Checker<'_> {
         let own = &receiver.value;
         if let Some(ranges) = &mut self.ranges {
             use crate::ranges::scalar::Math;
+            if ranges.capture.is_some() {
+                let values = std::iter::once(receiver.expr).chain(rest.iter().copied());
+                let always = values.enumerate();
+                let always = always.filter(|(place, _)| function.does.always_runs(*place));
+                ranges.always.extend(always.map(|(_, value)| value.span));
+            }
             if ranges.capture.is_some()
                 && matches!(
                     function.does,

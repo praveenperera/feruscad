@@ -7,7 +7,7 @@ fn is_named(pattern: &PatternKind, label: &str) -> bool {
 }
 
 /// Whether an arm only hands an error on, so that a model with a result never takes it
-fn only_fails(e: &Expr) -> bool {
+pub(super) fn only_fails(e: &Expr) -> bool {
     match &bare(e).kind {
         ExprKind::Return(Some(value)) => only_fails(value),
         ExprKind::Call { name, .. } => name.text.as_ref() == "Err",
@@ -18,7 +18,7 @@ fn only_fails(e: &Expr) -> bool {
 }
 
 /// The name that takes the value of an `Ok`, and what follows from it
-fn success(arms: &[Arm]) -> Option<(&Name, &Expr)> {
+pub(super) fn success(arms: &[Arm]) -> Option<(&Name, &Expr)> {
     let mut found = None;
     for arm in arms {
         if is_named(&arm.pattern.kind, "Ok") {

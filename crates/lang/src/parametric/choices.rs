@@ -33,8 +33,8 @@ pub(super) struct Checkpoint {
     calls: BTreeMap<Site, (&'static str, Owner)>,
     pinned: Vec<bool>,
     rounds: usize,
-    guards: usize,
-    springs: BTreeMap<Site, Value>,
+    demands: usize,
+    requirements: usize,
     trail: Trail,
 }
 
@@ -102,7 +102,7 @@ impl Lower<'_> {
     pub(super) fn lookup(&mut self, value: &Expr, arms: &[Arm], span: Span) -> Option<Value> {
         let input = self.expr(value);
         if let Some(arm) = super::fallible::known_arm(&input, arms) {
-            let value = self.expr(arm);
+            let value = self.taken(arm.span, &input.chosen_by, |s| s.expr(arm));
             return Some(self.decided(value, &input.chosen_by));
         }
         if let Kind::Text(s) = &input.kind {
@@ -110,7 +110,8 @@ impl Lower<'_> {
                 match &arm.pattern.kind {
                     PatternKind::Text(label) if label != s => continue,
                     PatternKind::Any | PatternKind::Text(_) => {
-                        let value = self.while_chosen_by(&input.chosen_by, |s| s.expr(&arm.value));
+                        let arm = &arm.value;
+                        let value = self.taken(arm.span, &input.chosen_by, |s| s.expr(arm));
                         return Some(self.decided(value, &input.chosen_by));
                     }
                     _ => return None,
@@ -122,7 +123,6 @@ impl Lower<'_> {
             return None;
         };
         let labels = self.choices.get(choice)?.labels.clone();
-        let guards = self.guards.len();
         let rows: Vec<_> = arms
             .iter()
             .map(|arm| {
@@ -131,11 +131,6 @@ impl Lower<'_> {
                 self.in_arm(choice, selected, |s| s.expr(&arm.value))
             })
             .collect();
-        // a requirement of one arm cannot be asked of the others
-        if self.guards.len() > guards {
-            self.guards.truncate(guards);
-            return None;
-        }
         let values = labels
             .iter()
             .map(|label| {
@@ -170,15 +165,19 @@ impl Lower<'_> {
         span: Span,
     ) -> Option<Value> {
         let test = self.expr(condition);
-        let value = self.while_chosen_by(&test.chosen_by, |s| match &test.kind {
-            Kind::Truth(true) => s.scoped_branch(then, condition.span),
-            Kind::Truth(false) => s.scoped_branch(otherwise?, condition.span),
-            Kind::Switch(choice, on) => {
-                s.switched(choice, *on, condition.span, [Some(then), otherwise], span)
+        let value = match &test.kind {
+            Kind::Truth(holds) => {
+                let branch = if *holds { then } else { otherwise? };
+                self.taken(branch.span, &test.chosen_by, |s| {
+                    s.scoped_branch(branch, condition.span)
+                })?
             }
-            Kind::Test(holds) => s.either(holds, then, otherwise?, condition.span),
-            _ => None,
-        })?;
+            Kind::Switch(choice, on) => {
+                self.switched(choice, *on, condition.span, [Some(then), otherwise], span)?
+            }
+            Kind::Test(holds) => self.either(holds, then, otherwise?, condition.span)?,
+            _ => return None,
+        };
         Some(self.decided(value, &test.chosen_by))
     }
 
@@ -218,13 +217,8 @@ impl Lower<'_> {
         otherwise: &Block,
         condition: Span,
     ) -> Option<Value> {
-        let guards = self.guards.len();
         let then = self.scoped_branch(then, condition)?;
         let otherwise = self.scoped_branch(otherwise, condition)?;
-        if self.guards.len() > guards {
-            self.guards.truncate(guards);
-            return None;
-        }
         self.mixed(holds, &then, &otherwise)
     }
 
@@ -290,20 +284,6 @@ impl Lower<'_> {
             .is_some_and(|[low, high]| low > 0 || high < 0)
     }
 
-    /// Lower a branch, whose requirements hold only while these switches keep their selection
-    pub(super) fn while_chosen_by<T>(
-        &mut self,
-        switches: &Switches,
-        lower: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let guards = self.guards.len();
-        let value = lower(self);
-        for guard in &mut self.guards[guards..] {
-            guard.chosen_by.extend(switches.iter().cloned());
-        }
-        value
-    }
-
     fn switched(
         &mut self,
         choice: &Key,
@@ -315,7 +295,9 @@ impl Lower<'_> {
         if let Some(known) = self.arm_bool(choice) {
             let branch = if known == on { then? } else { otherwise? };
             let switches = Switches::from([choice.clone()]);
-            let value = self.while_chosen_by(&switches, |s| s.scoped_branch(branch, condition))?;
+            let value = self.taken(branch.span, &switches, |s| {
+                s.scoped_branch(branch, condition)
+            })?;
             return Some(self.decided(value, &switches));
         }
         if let Some(value) = self.optional_arms(choice, on, [then, otherwise], span) {
@@ -323,21 +305,22 @@ impl Lower<'_> {
         }
         let selected = self.switched_on(choice)?;
         let (active, inactive) = if selected == on {
-            (then, otherwise)
+            (then?, otherwise)
         } else {
-            (otherwise, then)
+            (otherwise?, then)
         };
         let labels = [selected, !selected].map(|label| label.to_string());
         let switches = Switches::from([choice.clone()]);
-        let guards = self.guards.len();
-        let active = self.while_chosen_by(&switches, |s| {
+        let demands = self.demands.len();
+        let active = self.taken(active.span, &switches, |s| {
             s.in_arm(choice, vec![labels[0].clone()], |s| {
-                s.scoped_branch(active?, condition)
+                s.scoped_branch(active, condition)
             })
         })?;
         let mut other = None;
         // a requirement of one arm cannot be asked of the other
-        let is_tabular = (active.is_tabular() || active.is_joint()) && self.guards.len() == guards;
+        let is_tabular =
+            (active.is_tabular() || active.is_joint()) && self.demands.len() == demands;
         if let Some(inactive) = inactive
             && (is_tabular || matches!(self.scope, Scope::Part { .. }))
         {
@@ -347,7 +330,8 @@ impl Lower<'_> {
                     s.scoped_branch(inactive, condition)
                 })
             });
-            let has_requirements = self.guards.len() > before.guards;
+            let mut notes = self.notes[before.notes..].iter();
+            let has_requirements = notes.any(|(_, note)| note.what == IntentKind::Requirements);
             if is_tabular
                 && !has_requirements
                 && let Some(other) = &other
@@ -450,8 +434,8 @@ impl Lower<'_> {
             calls: self.calls.clone(),
             pinned: self.choices.values().map(|c| c.pinned).collect(),
             rounds: self.expansion.rounds,
-            guards: self.guards.len(),
-            springs: self.springs.clone(),
+            demands: self.demands.len(),
+            requirements: self.parts.requirements.len(),
             trail: self.expansion.trail.clone(),
         }
     }
@@ -460,8 +444,8 @@ impl Lower<'_> {
         self.notes.truncate(before.notes);
         self.formulas.truncate(before.formulas);
         self.forget_constants();
-        self.guards.truncate(before.guards);
-        self.springs = before.springs;
+        self.demands.truncate(before.demands);
+        self.parts.requirements.truncate(before.requirements);
         self.rules = before.rules;
         self.parameter_names = before.parameter_names;
         self.calls = before.calls;

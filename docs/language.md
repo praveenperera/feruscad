@@ -80,6 +80,8 @@ Capture reports a loss if the selection refers to a shared name. A tuple binding
 also hides earlier values of its names. Capture reports parts that need those
 unsupported values.
 
+### Choices, counts and requirements that capture keeps
+
 A `Bool` input becomes a choice between `false` and `true`. An `if` that selects
 sizes, points or records of sizes becomes a table, so both branches stay editable.
 An `if` that selects different solids, part lists or loops keeps the branch of the
@@ -102,6 +104,17 @@ Capture reports a loss when a `let` binding discards a call that can fail.
 For example, a separate `verify()?` can reject a design even if the returned
 design has no requirements. Put the requirements on the design you return
 to keep them in the model.
+
+A `require` inside a function counts for the captured model only if every run that the
+model accepts reaches it, and if its failure always ends the run, as with
+`near(a, b)?`. The same goes for the limits of a spring whose `solid_length` the model
+uses. These parts of a model can be skipped: the right of `&&` or `||`, a branch or an
+arm that depends on a size or a choice, a loop that may have no rounds, steps after an
+early `return`, the message of a `require`, and the other value of `or` or `ok_or`. If
+the model can skip the requirement, ignores its failure or uses another value after it,
+capture reports the requirement as a loss, and no export relies on it. A branch counts
+if its condition is the same for all sizes in range. A branch that a `Bool` input
+selects also counts, and the input then keeps that one value.
 
 `floor` and `ceil` of a number that follows from inputs stay editable, so an input can drive the
 count of a pattern, as in `let count = floor(width / spacing)`. The input ranges have to keep the

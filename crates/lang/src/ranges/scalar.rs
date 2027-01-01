@@ -48,6 +48,8 @@ pub(crate) struct ScalarSyntax {
     pub real_bindings: BTreeSet<Span>,
     pub divisor_checks: BTreeSet<Span>,
     pub guards: BTreeMap<Span, Expr>,
+    /// The values of core functions that run whenever the call does
+    pub always: BTreeSet<Span>,
     pub math: BTreeMap<Span, (Math, Expr)>,
 }
 

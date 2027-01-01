@@ -9,6 +9,8 @@ mod motion_surfaces;
 mod rebuild;
 #[path = "ir_completeness/registry.rs"]
 mod registry;
+#[path = "ir_completeness/rule.rs"]
+mod rule;
 
 use std::path::Path;
 

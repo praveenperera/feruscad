@@ -304,8 +304,8 @@ fn report(models: &[Model]) -> String {
     md
 }
 
-#[test]
-fn every_model_and_selection_matches_the_reviewed_baseline() {
+/// The models of the repository
+pub(super) fn paths() -> Vec<String> {
     let mut paths = vec![];
     for dir in [
         "examples",
@@ -318,7 +318,12 @@ fn every_model_and_selection_matches_the_reviewed_baseline() {
     // the project plate is a separate passing control in the coverage matrix
     paths.retain(|path| path != "crates/project/tests/fixtures/plate.fcad");
     paths.sort();
-    let queue = Mutex::new(paths.into_iter());
+    paths
+}
+
+#[test]
+fn every_model_and_selection_matches_the_reviewed_baseline() {
+    let queue = Mutex::new(paths().into_iter());
     let worker = || {
         std::iter::from_fn(|| queue.lock().unwrap().next())
             .map(inspect)

@@ -123,6 +123,11 @@ impl Syntax<'_> {
         self.syntax.guards.get(&span)
     }
 
+    /// Whether this is a value of a core function that runs whenever the call does
+    pub(crate) fn always_runs(&self, value: Span) -> bool {
+        self.syntax.always.contains(&value)
+    }
+
     /// The dimension assigned to a bare zero by the checker.
     pub fn zero(&self, span: Span) -> Option<Quantity> {
         self.syntax.zeros.get(&span).copied()
@@ -151,6 +156,15 @@ impl Syntax<'_> {
         let (helper, slots) = self.syntax.helpers.get(&expr.span)?;
         let written = written(expr)?;
         Some((helper, slots.iter().map(|&i| written[i]).collect()))
+    }
+
+    /// The bodies of all functions that the model calls
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = &crate::syntax::Block> {
+        let helpers = self.syntax.helpers.values();
+        let bodies: std::collections::BTreeMap<_, _> = helpers
+            .map(|(helper, _)| (helper.body.span, &helper.body))
+            .collect();
+        bodies.into_values()
     }
 
     pub(crate) fn helper_bodies(&self, span: Span) -> impl Iterator<Item = Span> {

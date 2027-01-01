@@ -14,13 +14,15 @@ use feruscad_files::parametric::{
     WallTarget, Work,
 };
 
+use super::answers::Sure;
 use super::choices::Clearance;
 use super::expand::{self, Frame, Named};
 use super::freeform_topo;
 use super::printer::Rule;
+use super::provenance::Switches;
 use super::{
-    Binary, Expr, ExprKind, Guard, Kind, Lower, Node, Owner, Resolved, Scope, Series, Site, Span,
-    Statement, Value, bare, key,
+    Binary, Demand, Demanded, Expr, ExprKind, Guard, Kind, Lower, Node, Owner, Resolved, Scope,
+    Series, Site, Span, Statement, Value, bare, key,
 };
 use crate::syntax::For;
 
@@ -459,15 +461,12 @@ impl Lower<'_> {
     ) -> Option<T> {
         let owner = std::mem::replace(&mut self.active, Owner::Binding(span));
         let calls = std::mem::take(&mut self.calls);
-        let (guards, requirements) = (self.guards.len(), self.parts.requirements.len());
         let before = self.checkpoint();
         let notes = self.notes.len();
         let found = lower(self).filter(|_| self.notes.len() == notes);
         self.active = owner;
         if found.is_none() {
             self.roll_back(before);
-            self.guards.truncate(guards);
-            self.parts.requirements.truncate(requirements);
         }
         let new = std::mem::replace(&mut self.calls, calls);
         for (site, call) in new {
@@ -477,23 +476,26 @@ impl Lower<'_> {
     }
 
     /// Keeps a condition that a helper, a loop or a name worked out
-    pub(super) fn guard_value(&mut self, e: &Expr, reason: &str) -> Option<()> {
+    pub(super) fn guard_value(&mut self, e: &Expr, reason: &str, sure: &Sure) -> Option<()> {
         self.whole_or_nothing(e.span, |all| {
             let left = all.expr(e);
-            left.is_condition().then(|| all.wants(e.span, left, reason))
+            left.is_condition()
+                .then(|| all.wants(sure.clone(), e.span, left, reason))
         })
     }
 
     /// A guard whose left side says everything
-    fn wants(&mut self, span: Span, left: Value, reason: &str) {
+    fn wants(&mut self, sure: Sure, span: Span, left: Value, reason: &str) {
         let right = self.node(span, Kind::Truth(true));
-        self.guards.push(Guard {
+        self.demands.push(Demand {
+            sure,
             span,
-            reason: reason.into(),
-            left,
-            limit: Limit::Equal,
-            right,
-            chosen_by: Default::default(),
+            what: Demanded::Guard(Guard {
+                reason: reason.into(),
+                left,
+                limit: Limit::Equal,
+                right,
+            }),
         });
     }
 
@@ -506,8 +508,9 @@ impl Lower<'_> {
         let call = bare(e);
         let syntax = self.syntax;
         if let Some(guard) = syntax.guard(call.span) {
+            let sure = self.sure(call.span)?;
             let message = self.guard_message(call);
-            self.guard(guard, message.as_deref());
+            self.guard(guard, message.as_deref(), &sure);
             return Some(());
         }
         if let ExprKind::For(step) = &call.kind {
@@ -515,6 +518,7 @@ impl Lower<'_> {
         }
         let (name, _) = syntax.call(call)?;
         STATEMENTS.contains(&name).then_some(())?;
+        let sure = self.sure(call.span)?;
         let left = self.expr(call);
         if matches!(name, "check_drawing" | "check_relief" | "check_grip")
             && left.nozzle_test().is_none()
@@ -522,7 +526,7 @@ impl Lower<'_> {
             return None;
         }
         let reason = self.source.slice(call.span).to_owned();
-        self.wants(call.span, left, &reason);
+        self.wants(sure, call.span, left, &reason);
         Some(())
     }
 
@@ -568,8 +572,9 @@ impl Lower<'_> {
     }
 
     fn check_round(&mut self, step: &For) -> Option<()> {
+        let always = Switches::new();
         if let Some(guard) = &step.guard {
-            let test = self.expr(guard);
+            let test = self.taken(guard.span, &always, |s| s.expr(guard));
             if test.is_decided {
                 return None;
             }
@@ -577,16 +582,16 @@ impl Lower<'_> {
                 return Some(());
             }
         }
-        for statement in &step.body.statements {
-            match statement {
-                Statement::Let(own) => self.bind_local(own)?,
-                Statement::Do(own) => self.check_step(own)?,
+        self.taken(step.body.span, &always, |s| {
+            for statement in &step.body.statements {
+                match statement {
+                    Statement::Let(own) => s.bind_local(own)?,
+                    Statement::Do(own) => s.check_step(own)?,
+                }
             }
-        }
-        step.body
-            .result
-            .as_deref()
-            .map_or(Some(()), |own| self.check_step(own))
+            let result = step.body.result.as_deref();
+            result.map_or(Some(()), |own| s.check_step(own))
+        })
     }
 
     /// The requirements that a guard stands for

@@ -1,5 +1,5 @@
 //! Mechanical solids and the printing instructions shared by part constructors.
-use super::{BTreeMap, Check, CheckParams, Kind, Limit, Lower, Node, Owner, Site, Value};
+use super::{Check, Demand, Demanded, Kind, Limit, Lower, Node, Value};
 use feruscad_files::parametric::{
     Formula, PlannedMechanical, PlannedPart, PlannedPlane, PlannedPrintSettings, PlannedSupports,
     PlannedThreadProfile,
@@ -114,6 +114,16 @@ impl Node {
             pitch,
         })
     }
+
+    /// What holds for a spring that the kernel accepted
+    pub(super) fn spring_limits(&self) -> Option<Vec<(String, Check)>> {
+        let limits = self.spring()?.limits().into_iter();
+        Some(
+            limits
+                .map(|(reason, check)| (reason.into(), check))
+                .collect(),
+        )
+    }
 }
 
 /// A right-handed round wire spring with closed ground ends
@@ -172,33 +182,15 @@ impl Lower<'_> {
     pub(super) fn solid_length(&mut self, node: &Node) -> Option<Value> {
         let spring = &node.argument(0)?.value;
         let length = spring.spring()?.solid_length();
-        self.springs.insert(spring.site(), spring.clone());
-        Some(self.node(node.span, Kind::Scalar(length)))
-    }
-
-    /// A spring that is only measured has no body whose rebuild could refuse its sizes
-    pub(super) fn spring_requirements(
-        &mut self,
-        seen: &mut BTreeMap<Site, (&'static str, Owner)>,
-        checks: &mut CheckParams,
-    ) {
-        for (site, spring) in std::mem::take(&mut self.springs) {
-            if seen.contains_key(&site) || !self.keeps_switches_of(&spring) {
-                continue;
-            }
-            let Some(limits) = spring.spring().map(Spring::limits) else {
-                continue;
-            };
-            if limits
-                .iter()
-                .all(|(_, check)| super::keep_check(check, checks))
-            {
-                for (reason, check) in limits {
-                    self.require(reason.into(), check);
-                }
-                spring.calls(seen, &Owner::Global);
-            }
+        match self.reached(node.span) {
+            Some(sure) => self.demands.push(Demand {
+                sure,
+                span: node.span,
+                what: Demanded::Spring(spring.clone()),
+            }),
+            None => self.lost(node.span, self.source.slice(node.span).into()),
         }
+        Some(self.node(node.span, Kind::Scalar(length)))
     }
 
     pub(super) fn print_settings(&mut self, item: &Node, part: &mut PlannedPart) -> bool {

@@ -1,9 +1,12 @@
 //! Checked models, edits and rebuilds through the public interface.
+mod always;
+
 use feruscad::{Design, Exceptions, Printer, Volume};
 use feruscad_files::graph::{FeatureGraph, FeatureKind};
 use feruscad_files::parametric::{
-    Boolean, EdgeName, FirstWork, Formula, IntentKind, Key, ModelError, Operand, Origin, Outcome,
-    ParametricModel, PlannedFeature, PlannedPlane, PlannedRule, Status, StepOrigin, Support, Work,
+    Boolean, Check, EdgeName, FirstWork, Formula, IntentKind, Key, Limit, ModelError, Operand,
+    Origin, Outcome, ParametricModel, PlannedFeature, PlannedPlane, PlannedRule, Status,
+    StepOrigin, Support, Work,
 };
 use feruscad_kernel::{FaceName, PlaneName};
 use feruscad_lang::parametric::{Capture, Error, lower, lower_part};
@@ -763,6 +766,83 @@ fn build() -> Result<Design> {{
                 > 7.3
         );
         assert_eq!(rebuilt.model().open_requirements().count(), 1);
+    }
+}
+
+/// The checks that came over from `require` in a function whose result goes to these lines
+fn kept_checks(lines: &str) -> Vec<Check> {
+    let program = format!(
+        r#"//! Plate with a gap
+/// One side
+input a: Length = 20mm in 5mm..=30mm
+/// Other side
+input b: Length = 8mm in 5mm..=30mm
+/// Whether there is more to it
+input more: Bool = true
+fn near(a: Length, b: Length) -> Result<Length> {{
+    require a - b >= 1mm, "apart"
+    Ok(a - b)
+}}
+fn through(a: Length, b: Length) -> Result<Length> {{
+    near(a, b)
+}}
+fn build() -> Result<Design> {{
+    {lines}
+    design(parts: [part("plate", box(width: a, depth: 20mm, height: b, center: (0mm, 0mm, 0mm))?)?])
+}}"#
+    );
+    let model = match capture(&program) {
+        Capture::Complete(model) => model,
+        Capture::Partial(partial) => partial.into_partial_model(),
+    };
+    let all = model.requirements();
+    all.filter(|(own, _)| own.reason == "apart")
+        .map(|(own, _)| own.check.clone())
+        .collect()
+}
+
+#[test]
+fn a_requirement_counts_only_if_its_failure_ends_the_run() {
+    for lines in [
+        "let _own = near(a, b)?",
+        "let _own = through(a, b)?",
+        "let gap = near(a, b)\n    let _own = gap?",
+        "let _own = { let gap = near(a, b)\n gap }?",
+        "let _own = match near(a, b) { Ok(own) => own, Err(why) => return Err(why) }",
+        "let _own = for _ in 0..1 with all = 0mm { let gap = near(a, b)\n all + gap? }",
+        "let _own = near(a, b)? > 1mm && a > 15mm",
+        "let _own = true && near(a, b)? > 1mm",
+        "let _own = false || near(a, b)? > 1mm",
+        "let _own = for _ in 0..1 if near(a, b)? > 1mm { 1mm }",
+        "if a < 15mm { return Err(fault(\"small\")) }\n    let _own = near(a, b)?",
+    ] {
+        let found = kept_checks(lines);
+        let wanted = Check::Formula {
+            left: Formula::of(&k("a")) - Formula::of(&k("b")),
+            limit: Limit::GreaterOrEqual,
+            right: Formula::mm(1.),
+        };
+        assert_eq!(found, [wanted], "{lines}");
+    }
+    for lines in [
+        "let _own = near(a, b)",
+        "let _own = through(a, b)",
+        "let _own = [near(a, b)]",
+        "let _own = { let gap = near(a, b)\n gap }",
+        "let _own = match near(a, b) { Ok(own) => own, Err(_) => 2mm }",
+        "let gap = near(a, b)\n    let _own = if a > 25mm { gap? } else { 2mm }",
+        "let gap = near(a, b)\n    let _own = a > 25mm && gap? > 1mm",
+        "let _own = a > 15mm && near(a, b)? > 1mm",
+        "let _own = a < 15mm || near(a, b)? > 1mm",
+        "let _own = a < 15mm || { let gap = near(a, b)?\n gap > 1mm }",
+        "let _own = false && near(a, b)? > 1mm",
+        "let _own = for _ in 0..2 if a > 15mm && near(a, b)? > 1mm { 1mm }",
+        "let _own = for _ in 0..0 { near(a, b)? }",
+        "let _own = if more { Some(near(a, b)?) } else { None }",
+        "let _own = match near(a, b: 6mm) { Ok(_far) => Ok(near(a, b)?), Err(why) => Err(why) }",
+        "if a < 15mm { return design(parts: [part(\"small\", box(width: a, depth: 5mm, height: 5mm, center: (0mm, 0mm, 0mm))?)?]) }\n    let _own = near(a, b)?",
+    ] {
+        assert_eq!(kept_checks(lines), [], "{lines}");
     }
 }
 
