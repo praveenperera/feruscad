@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use eyre::{Result, bail, ensure, eyre};
 use feruscad_kernel::trig::tan;
 use feruscad_kernel::{
-    Face, FaceName as Part, FaceSpot, Solid as Shape, Surface as Skin, Topology, v3,
+    Bounds, Face, FaceName as Part, FaceSpot, Solid as Shape, Surface as Skin, Topology, V3, v3,
 };
 
 use super::structure::solid::{FaceName, FaceNames, Solid, Surface};
@@ -241,8 +241,7 @@ fn is_around(
 ) -> Result<bool> {
     // a whole ball or ring has no rim. The file cuts a ring open along a seam, which the engine has
     // not
-    let mut edges = topology.edges().iter();
-    let has_rim = edges.any(|edge| edge.face_ids().contains(&face.id()));
+    let has_rim = !topology.edges_of(face)?.as_slice().is_empty();
     if !has_rim || corners.is_empty() {
         return Ok(!has_rim);
     }
@@ -261,7 +260,21 @@ fn is_at_border(
     meet: f64,
 ) -> Result<bool> {
     let at = v3(x * CM, y * CM, z * CM);
+    if is_beyond(at, face.bounds(), meet + SPECK) {
+        return Ok(false);
+    }
     Ok(topology.spot_on(face, at, meet)? == FaceSpot::Border)
+}
+
+/// Whether a place is farther than this from a box along one of the axes, and so from all in it
+fn is_beyond(at: V3, room: Bounds, far: f64) -> bool {
+    let axes = [
+        (at.x, room.low.x, room.high.x),
+        (at.y, room.low.y, room.high.y),
+        (at.z, room.low.z, room.high.z),
+    ];
+    axes.iter()
+        .any(|&(at, low, high)| at < low - far || at > high + far)
 }
 
 /// Whether a face of a file lies on a surface of the engine with its material on the same side
