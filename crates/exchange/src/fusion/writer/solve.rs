@@ -1,7 +1,13 @@
 //! Moves the points of a sketch until its rules hold for the sizes of today
 
+mod groups;
+
+use std::collections::BTreeMap;
+
 use eyre::{OptionExt, Result, bail, ensure, eyre};
 use feruscad_kernel::{Pin, Sketch as Solver, SketchRule, V2, v2};
+
+use groups::groups;
 
 use super::recipe::{Along, Curve, CurveId, Part, PointId, Recipe, Rule, Size, Sketch};
 
@@ -47,8 +53,14 @@ fn threaded(sketch: &Sketch) -> Vec<Threaded> {
 /// The sketch with better guesses for the centers of flat arcs, which are far away from the places
 /// that they follow from. The rest of the sketch is solved for these places first
 fn centered(sketch: &Sketch, arcs: &[Threaded], sizes: &Recipe) -> Result<Sketch> {
-    let mut work = Work::new(sketch);
-    work.arcs(|center| arcs.iter().all(|arc| arc.center != center));
+    let mut work = Work::new(sketch, sketch.points().map(|(point, _)| point));
+    for (_, curve) in sketch.curves() {
+        if let Curve::Arc { center, start, end } = curve
+            && arcs.iter().all(|arc| arc.center != center)
+        {
+            work.arc([center, start, end]);
+        }
+    }
     for &rule in sketch.all_rules() {
         let is_of_arc = match rule {
             Rule::Coincident(_, Part::Curve(curve)) | Rule::Radius(curve, _) => {
@@ -65,7 +77,7 @@ fn centered(sketch: &Sketch, arcs: &[Threaded], sizes: &Recipe) -> Result<Sketch
         .solve()
         .map_err(|e| eyre!("the places of the sketch have no solution: {e}"))?;
     let place = |point: PointId| {
-        let at = places.place(work.pins[point.index()])?;
+        let at = places.place(work.pins[&point])?;
         Ok::<_, eyre::Report>([at.x, at.y])
     };
     sketch.moved(
@@ -100,25 +112,33 @@ pub fn middle_of([[ax, ay], [bx, by], [cx, cy]]: [[f64; 2]; 3]) -> [f64; 2] {
 }
 
 fn settled(sketch: &Sketch, sizes: &Recipe) -> Result<Sketch> {
-    let mut work = Work::new(sketch);
-    work.arcs(|_| true);
-    let mut radii = Vec::new();
-    for &rule in sketch.all_rules() {
-        work.require(rule, sizes, &mut radii)?;
+    let (mut places, mut radii, mut freedom) = (BTreeMap::new(), Vec::new(), 0);
+    for group in groups(sketch) {
+        let mut work = Work::new(sketch, group.points.iter().copied());
+        for arc in group.arcs {
+            work.arc(arc);
+        }
+        for rule in group.rules {
+            work.require(rule, sizes, &mut radii)?;
+        }
+        let solved = work.solver.solve();
+        let solved = solved.map_err(|e| eyre!("the sketch has no solution: {e}"))?;
+        freedom += solved.freedom();
+        for point in group.points {
+            let place = solved.place(work.pins[&point])?;
+            places.insert(point, [place.x, place.y].map(tidy));
+        }
     }
-    let places = work
-        .solver
-        .solve()
-        .map_err(|e| eyre!("the sketch has no solution: {e}"))?;
     ensure!(
-        places.freedom() == 0,
-        "the rules of the sketch leave {} ways to move",
-        places.freedom()
+        freedom == 0,
+        "the rules of the sketch leave {freedom} ways to move"
     );
     sketch.moved(
         |point| {
-            let place = places.place(work.pins[point.index()])?;
-            Ok([place.x, place.y].map(tidy))
+            places
+                .get(&point)
+                .copied()
+                .ok_or_eyre("a point is in no group")
         },
         |circle| {
             let found = radii.iter().find(|(of, _)| *of == circle);
@@ -140,14 +160,17 @@ fn tidy(mm: f64) -> f64 {
 struct Work<'a> {
     sketch: &'a Sketch,
     solver: Solver,
-    pins: Vec<Pin>,
+    pins: BTreeMap<PointId, Pin>,
     origin: Option<Pin>,
 }
 
 impl<'a> Work<'a> {
-    fn new(sketch: &'a Sketch) -> Self {
+    fn new(sketch: &'a Sketch, points: impl Iterator<Item = PointId>) -> Self {
         let mut solver = Solver::new();
-        let pins = sketch.points().map(|(_, [x, y])| solver.pin(v2(x, y)));
+        let pins = points.map(|point| {
+            let [x, y] = sketch.place(point);
+            (point, solver.pin(v2(x, y)))
+        });
         let pins = pins.collect();
         Self {
             sketch,
@@ -157,16 +180,10 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Both ends of an arc are as far from its center, for the centers that count
-    fn arcs(&mut self, counts: impl Fn(PointId) -> bool) {
-        for (_, curve) in self.sketch.curves() {
-            if let Curve::Arc { center, start, end } = curve
-                && counts(center)
-            {
-                let [center, a, b] = [center, start, end].map(|point| self.point(point).0);
-                self.as_far([center, a], [center, b]);
-            }
-        }
+    /// Both ends of an arc are as far from its center
+    fn arc(&mut self, arc: [PointId; 3]) {
+        let [center, a, b] = arc.map(|point| self.point(point).0);
+        self.as_far([center, a], [center, b]);
     }
 
     fn origin(&mut self) -> Pin {
@@ -188,7 +205,7 @@ impl<'a> Work<'a> {
 
     fn point(&self, point: PointId) -> (Pin, V2) {
         let [x, y] = self.sketch.place(point);
-        (self.pins[point.index()], v2(x, y))
+        (self.pins[&point], v2(x, y))
     }
 
     fn part(&mut self, part: Part) -> Result<(Pin, V2)> {
