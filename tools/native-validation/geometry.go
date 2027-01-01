@@ -11,6 +11,7 @@ import (
 )
 
 type plate struct {
+	Faces   int     `json:"faces"`
 	BoreX   float64 `json:"bore_x_from_edge_mm"`
 	Through float64 `json:"through_length_mm"`
 	Blind   float64 `json:"blind_depth_mm"`
@@ -60,17 +61,29 @@ func analytic(path string, s state, offset float64, low, high []float64) (plate,
 	planes := [3][]float64{{offset, offset + s.Width}, {offset, offset + 40}, {0, 4, s.Thickness}}
 	scanner := bufio.NewScanner(f)
 	surfaces := make(map[string]bool)
-	faces := 0
+	faces := make(map[string]bool)
+	var shell []string
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.Contains(line, "=ADVANCED_FACE(") {
+		if _, list, ok := strings.Cut(line, "=CLOSED_SHELL('',("); ok {
+			if shell != nil || !strings.HasSuffix(list, "));") {
+				return g, fmt.Errorf("unexpected plate shell: %s", line)
+			}
+			shell = strings.Split(strings.TrimSuffix(list, "));"), ",")
+			continue
+		}
+		if face, _, ok := strings.Cut(line, "=ADVANCED_FACE("); ok {
 			// every face must use one of the checked planes or cylinders
 			_, tail, ok := strings.Cut(line, "),")
 			id, _, _ := strings.Cut(tail, ",")
 			if !ok || !surfaces[id] {
 				return g, fmt.Errorf("unrecognized plate face: %s", line)
 			}
-			faces++
+			if faces[face] {
+				return g, fmt.Errorf("duplicate plate face %s", face)
+			}
+			faces[face] = true
+			delete(surfaces, id)
 			continue
 		}
 		match := record.FindStringSubmatch(line)
@@ -159,8 +172,20 @@ func analytic(path string, s state, offset float64, low, high []float64) (plate,
 	if err := scanner.Err(); err != nil {
 		return g, err
 	}
-	if faces < 10 {
-		return g, fmt.Errorf("incomplete plate with %d faces", faces)
+	if len(faces) < 10 {
+		return g, fmt.Errorf("incomplete plate with %d faces", len(faces))
+	}
+	if len(surfaces) != 0 {
+		return g, fmt.Errorf("%d unused plate surfaces", len(surfaces))
+	}
+	if len(shell) != len(faces) {
+		return g, fmt.Errorf("shell lists %d of %d plate faces", len(shell), len(faces))
+	}
+	for _, id := range shell {
+		if !faces[id] {
+			return g, fmt.Errorf("unknown or repeated shell face %s", id)
+		}
+		delete(faces, id)
 	}
 	for _, v := range planes {
 		if len(v) > 0 {
@@ -179,5 +204,5 @@ func analytic(path string, s state, offset float64, low, high []float64) (plate,
 	if math.Abs(volume-want) > 1e-4 {
 		return g, fmt.Errorf("analytic volume %g, want %g", volume, want)
 	}
-	return plate{bore.x, bore.height, blind.height, corner.radius, volume}, nil
+	return plate{len(shell), bore.x, bore.height, blind.height, corner.radius, volume}, nil
 }

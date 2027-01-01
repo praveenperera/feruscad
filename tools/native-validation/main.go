@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -73,12 +74,14 @@ type reopened struct {
 }
 
 type nativeEvidence struct {
-	Schema              int
-	App, Version, Error string
-	Native              bool `json:"native_app_run"`
-	OK                  bool
-	States              []reopened
-	Hashes              map[string]string `json:"sha256"`
+	Schema                int
+	Stage                 string
+	ProgressWritesSkipped int `json:"progress_writes_skipped,omitempty"`
+	App, Version, Error   string
+	Native                bool `json:"native_app_run"`
+	OK                    bool
+	States                []reopened
+	Hashes                map[string]string `json:"sha256"`
 }
 
 type report struct {
@@ -105,10 +108,47 @@ func digest(path string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
+	n, err := io.Copy(h, f)
+	if err != nil {
 		return "", err
 	}
+	if n == 0 {
+		return "", fmt.Errorf("%s is empty", filepath.Base(path))
+	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// encoding/json otherwise merges repeated objects and accepts the last scalar.
+func uniqueFields(d *json.Decoder) error {
+	tok, err := d.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('{') && tok != json.Delim('[') {
+		return nil
+	}
+	var seen []string
+	for d.More() {
+		if tok == json.Delim('{') {
+			key, err := d.Token()
+			if err != nil {
+				return err
+			}
+			name := key.(string)
+			// Match encoding/json's Unicode case folding for struct fields.
+			for _, prev := range seen {
+				if strings.EqualFold(prev, name) {
+					return fmt.Errorf("duplicate native field %q", name)
+				}
+			}
+			seen = append(seen, name)
+		}
+		if err := uniqueFields(d); err != nil {
+			return err
+		}
+	}
+	_, err = d.Token()
+	return err
 }
 
 func (r runner) evidence(out *report) error {
@@ -117,14 +157,25 @@ func (r runner) evidence(out *report) error {
 	if err != nil {
 		return err
 	}
-	if err = json.Unmarshal(data, &e); err != nil {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err = d.Decode(&e); err != nil {
 		return err
 	}
-	if e.Schema != 2 || e.App != r.name || !e.Native || e.Version == "" {
+	if _, err = d.Token(); err != io.EOF {
+		return errors.New("trailing native evidence")
+	}
+	if err = uniqueFields(json.NewDecoder(bytes.NewReader(data))); err != nil {
+		return err
+	}
+	if e.Schema != 2 || e.App != r.name || !e.Native || strings.TrimSpace(e.Version) == "" {
 		return errors.New("missing or incompatible native app evidence")
 	}
 	if !e.OK || e.Error != "" {
 		return fmt.Errorf("native workflow failed: %s", e.Error)
+	}
+	if e.Stage != "" && e.Stage != "complete" {
+		return fmt.Errorf("unfinished native stage %q", e.Stage)
 	}
 	steps := plan()
 	if len(e.States) != len(steps) {
@@ -147,6 +198,9 @@ func (r runner) evidence(out *report) error {
 				return fmt.Errorf("%s reopened %s: got %g, want %g mm", s.Name, param.key, got, param.want)
 			}
 		}
+		if len(row.MM) != 6 {
+			return fmt.Errorf("%s unexpected reopened parameters", s.Name)
+		}
 	}
 	if err := r.checkFiles(steps, e.Hashes); err != nil {
 		return err
@@ -161,11 +215,17 @@ func (r runner) checkFiles(steps []state, hashes map[string]string) error {
 	if err != nil {
 		return err
 	}
-	names := []string{"input." + r.ext}
-	for _, s := range steps {
-		names = append(names, s.Name+"."+r.ext, s.Name+".step")
+	type artifact struct {
+		state
+		ext string
 	}
-	for _, name := range names {
+	files := []artifact{{state{Name: "input"}, r.ext}}
+	for _, s := range steps {
+		files = append(files, artifact{s, r.ext}, artifact{s, "step"})
+	}
+	seen := map[string]artifact{}
+	for i, file := range files {
+		name := file.Name + "." + file.ext
 		sum, err := digest(filepath.Join(r.dir, name))
 		if err != nil {
 			return err
@@ -173,15 +233,22 @@ func (r runner) checkFiles(steps []state, hashes map[string]string) error {
 		if hashes[name] != sum {
 			return fmt.Errorf("%s: missing or mismatched SHA-256", name)
 		}
-		if name == names[0] {
+
+		if i == 0 {
 			if sum != input {
 				return errors.New("input SHA-256 differs from original pack")
 			}
-		} else if sum == input {
+			continue
+		}
+		if sum == input {
 			return fmt.Errorf("%s is byte-identical to the pack input", name)
 		}
+		if prev, ok := seen[sum]; ok && (file.ext != prev.ext || file.Width != prev.Width || file.Thickness != prev.Thickness || file.Fillet != prev.Fillet) {
+			return fmt.Errorf("%s reuses incompatible %s.%s", name, prev.Name, prev.ext)
+		}
+		seen[sum] = file
 	}
-	if len(hashes) != len(names) {
+	if len(hashes) != len(files) {
 		return errors.New("unexpected files in SHA-256 manifest")
 	}
 	return nil
