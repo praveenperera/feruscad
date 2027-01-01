@@ -16,7 +16,7 @@ use super::equation::Sizes;
 use super::stand::{Hold, Occurrence};
 use super::{FusionAssembly, SPECK, distance, place_of};
 use crate::fusion::writer::joint::{Along, Freedom, Stands};
-use crate::fusion::writer::readback::bindings;
+use crate::fusion::writer::readback::{self, JoinedMove, bindings};
 use crate::fusion::writer::structure::assembly::dimension_links;
 use crate::fusion::writer::structure::assembly::layout::Design;
 use crate::fusion::writer::structure::assembly::stored::{self, Stored, With};
@@ -72,12 +72,15 @@ fn stands(joint: &stored::Joint, sizes: &Sizes) -> Result<Stands> {
 
 pub(super) fn archive(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
     let package = Package::read(bytes)?;
-    records(of, &package)?;
-    decoded(of, bytes)
+    let moves = records(of, &package)?;
+    decoded(of, bytes, &moves)
 }
 
 /// Compares what the records state
-fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
+pub(super) fn records(
+    of: &FusionAssembly,
+    package: &Package,
+) -> Result<BTreeMap<usize, JoinedMove>> {
     for ending in [".smb", ".smbh"] {
         let all = package.find("Breps.BlobParts", ending);
         ensure!(
@@ -97,7 +100,7 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
     );
     let stored = Stored::read(&design)?;
     let listed = one_list(&design, &stored)?;
-    steps(of, &stored.steps, &design)?;
+    let moves = steps(of, &stored.steps, &design)?;
 
     let sizes = Sizes::read(&stored.sizes, &BTreeMap::new())?;
     sizes.check(&stored.sizes)?;
@@ -136,7 +139,7 @@ fn records(of: &FusionAssembly, package: &Package) -> Result<()> {
         let place = places.get(&own.record).ok_or_eyre(missing())?;
         occurrence(of, own, (found, *place), &sizes)?;
     }
-    Ok(())
+    Ok(moves)
 }
 
 /// Follow the checked part's bindings in the joined design. This covers emitted
@@ -211,7 +214,11 @@ fn one_list(design: &Segment, stored: &Stored) -> Result<BTreeMap<u64, String>> 
 }
 
 /// Checks that each component has its own steps, and that all occurrences come after them
-fn steps(of: &FusionAssembly, found: &[String], design: &Segment) -> Result<()> {
+fn steps(
+    of: &FusionAssembly,
+    found: &[String],
+    design: &Segment,
+) -> Result<BTreeMap<usize, JoinedMove>> {
     use stored::{JOINT, PASTED, PLACED};
     let mut wanted = Vec::new();
     for own in &of.components {
@@ -225,6 +232,7 @@ fn steps(of: &FusionAssembly, found: &[String], design: &Segment) -> Result<()> 
     wanted.extend(std::iter::repeat_n(JOINT, joints));
     ensure!(found == wanted, "the timeline is {found:?}");
     let (timeline, identities) = stored::step_tables(design)?;
+    let mut moves = BTreeMap::new();
     let mut rest = timeline.as_slice();
     for component in &of.components {
         let (_, after_placement) = rest
@@ -234,11 +242,18 @@ fn steps(of: &FusionAssembly, found: &[String], design: &Segment) -> Result<()> 
             .split_at_checked(component.steps.len())
             .ok_or_eyre("missing component steps")?;
         if let Some(recipe) = &component.recipe {
-            bindings::component_moves(recipe, design, ids, &identities)?;
+            bindings::component_moves(
+                recipe,
+                design,
+                ids,
+                &identities,
+                timeline.len() - after_placement.len(),
+                &mut moves,
+            )?;
         }
         rest = next;
     }
-    Ok(())
+    Ok(moves)
 }
 
 fn occurrence(
@@ -308,7 +323,7 @@ fn occurrence(
 }
 
 /// Compares what an independent reader of the format sees
-fn decoded(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
+fn decoded(of: &FusionAssembly, bytes: &[u8], moves: &BTreeMap<usize, JoinedMove>) -> Result<()> {
     let read = F3dCodec.decode(&mut Cursor::new(bytes), &fusion::archive::own_options())?;
     let ir = read.ir();
     let report = validate_neutral(ir)?;
@@ -341,6 +356,7 @@ fn decoded(of: &FusionAssembly, bytes: &[u8]) -> Result<()> {
         of.occurrences.len()
     );
     motions(of, ir)?;
+    readback::joined_moves(ir, moves)?;
 
     let index = ModelIndex::new_model_only(ir);
     let mut left: Vec<&Occurrence> = of.occurrences.iter().collect();

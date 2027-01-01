@@ -233,7 +233,7 @@ set picks = body region place edge
 kind wrapper 2DF7DA30-A4E4-4260-AFD1-D9C7154CB44B 0 component
   z10 flag flag z1
 kind body 9716F783-676D-42E0-93F9-EBF273E7C035 1 component
-  z10 u32 step u32 ref(recipe) u32 text text u32 z4 n(ref(identity)) n(ref(node)) u32 u8 z9 :cost z1
+  z10 u32 step u32 ref(recipe) u32 text text u32 z4 n(ref(identity)) nodes=n(ref(node)) u32 u8 z9 :cost z1
   owner=ref(cut turned swept hole move combine) :owned-end
 kind region 4BD53E5A-0B3E-45E5-AE8B-02044306485A 0 component
   z10 ref(curves) u32 text idtext(sketch-container) u32 z4 n(ref(identity)) z4 u32 z10 :cost z1

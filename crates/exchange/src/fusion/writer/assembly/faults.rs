@@ -728,8 +728,7 @@ fn a_place_is_computed_from_its_joint() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_component_move_cannot_borrow_an_equal_transform() -> Result<()> {
+fn moved_discs() -> Result<FusionAssembly> {
     let disc = |name, height, place| {
         disc_on(
             name,
@@ -749,6 +748,77 @@ fn a_component_move_cannot_borrow_an_equal_transform() -> Result<()> {
     let model = ParametricModel::new(key("pair"), parts)?;
     let of = write_fusion_assembly(&model.rebuild()?, HistoryMode::Strict)?;
     of.check(&of.export.bytes)?;
+    Ok(of)
+}
+
+#[test]
+fn the_joined_decoder_checks_selections_and_move_states() -> Result<()> {
+    use super::super::readback::joined_moves;
+    use cadmpeg_ir::{
+        Codec,
+        design::{
+            evaluation::StateBase,
+            feature::FeatureOperation,
+            refs::{Evaluated, Member, Position},
+        },
+    };
+    let of = moved_discs()?;
+    let bytes = &of.export.bytes;
+    let moves = super::check::records(&of, &Package::read(bytes)?)?;
+    let read = cadmpeg_codec_f3d::F3dCodec.decode(
+        &mut std::io::Cursor::new(bytes),
+        &crate::fusion::archive::own_options(),
+    )?;
+    let mut ir = read.into_parts().0;
+    joined_moves(&ir, &moves)?;
+    let mut wrong = ir.clone();
+    let mut motions = wrong.design.features.iter_mut().filter_map(|feature| {
+        match &mut feature.definition.operation {
+            FeatureOperation::TransformBodies(motion) => Some((feature.id.clone(), motion)),
+            _ => None,
+        }
+    });
+    let (a, first) = motions.next().ok_or_eyre("missing first Move")?;
+    let (b, other) = motions.next().ok_or_eyre("missing other Move")?;
+    first.bodies.picks = other.bodies.picks.clone();
+    let why = joined_moves(&wrong, &moves).unwrap_err();
+    assert_eq!(why.to_string(), "decoded Move body reference changed");
+    let after = [a, b].map(|id| Evaluated::State(Position::After(Member::Feature(id))));
+    let states = &mut ir.design.evaluations;
+    let index = states
+        .iter()
+        .position(|e| after.contains(&e.of))
+        .ok_or_eyre("missing Move state")?;
+    let removed = states.remove(index);
+    let base = StateBase::Evaluation(removed.id);
+    let prior = states
+        .iter_mut()
+        .filter_map(|state| state.content.as_mut())
+        .find(|content| content.base == base)
+        .ok_or_eyre("missing predecessor of Move state")?;
+    prior.base = removed
+        .content
+        .ok_or_eyre("missing Move state content")?
+        .base;
+    let why = joined_moves(&ir, &moves).unwrap_err();
+    assert_eq!(why.to_string(), "missing state after an intermediate Move");
+    Ok(())
+}
+
+#[test]
+fn a_component_move_cannot_borrow_an_equal_transform() -> Result<()> {
+    let of = moved_discs()?;
+    assert_noticed(&of, "Move browser node", |design| {
+        let records = Design::of(design)?;
+        let bodies = records.all_named("body")?;
+        let [left, right] = bodies.as_slice() else {
+            eyre::bail!("expected two body inputs")
+        };
+        let own = records.read(*left)?.links("nodes")?;
+        let other = records.read(*right)?.links("nodes")?;
+        assert_ne!(own, other);
+        set(design, *left, &[("nodes", New::List(&other))])
+    })?;
     assert_noticed(&of, "wrong motion", |design| {
         let records = Design::of(design)?;
         let id = records.all_named("move")?[0];

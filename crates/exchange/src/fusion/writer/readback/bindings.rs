@@ -268,7 +268,7 @@ impl<'a> Scope<'a> {
     }
 
     /// The group selected by the Move can disagree with the bodies in its dependency list.
-    fn motion(&self, body: BodyId, by: Placement, identities: &Identities) -> Result<()> {
+    fn motion(&self, body: BodyId, by: Placement, identities: &Identities) -> Result<u64> {
         let mut inputs = Reader::at(&self.feature.body, 9);
         ensure!(
             inputs.u8()? == 1 && inputs.u32()? == 0,
@@ -283,7 +283,22 @@ impl<'a> Scope<'a> {
             members.u8()? == 0 && members.u32()? == 1,
             "a Move needs one body in its group"
         );
-        self.record(link(&mut members)?, item::BODY.guid())?;
+        let selected = self.record(link(&mut members)?, item::BODY.guid())?;
+        let mut pick = Reader::at(&selected.body, 26);
+        link(&mut pick)?;
+        pick.u32()?;
+        pick.utf16()?;
+        pick.utf16()?;
+        pick.take(8)?;
+        ensure!(
+            pick.u32()? == 0 && pick.u32()? == 1,
+            "invalid Move browser selection"
+        );
+        let maker = entry_body(self.segment, link(&mut pick)?)?;
+        ensure!(
+            self.items.makers.get(&body) == Some(&maker),
+            "wrong Move browser node"
+        );
 
         const FREE_MOTION: u32 = 5;
         let mut values = Reader::at(&record.body, 32);
@@ -317,7 +332,7 @@ impl<'a> Scope<'a> {
             owner == self.feature.id && at(record, footer)? == owner,
             "the transform belongs to another Move"
         );
-        Ok(())
+        Ok(selected.id)
     }
 
     fn combination(&self, op: Boolean, target: BodyId, tool: BodyId) -> Result<()> {
@@ -485,7 +500,7 @@ impl<'a> Scope<'a> {
                 rest.take(1 + 4 + 36)?;
                 self.region(&mut rest, sketch, body)
             }
-            Step::Move { body, by } => self.motion(body, by, &Table::of(self.segment)?.1),
+            Step::Move { body, by } => self.motion(body, by, &Table::of(self.segment)?.1).map(drop),
             Step::Combine { body, tool, op } => self.combination(op, body, tool),
             Step::Hole {
                 body,
@@ -511,24 +526,38 @@ pub(crate) fn component_moves(
     segment: &Segment,
     ids: &[u64],
     identities: &Identities,
+    start: usize,
+    moves: &mut BTreeMap<usize, super::JoinedMove>,
 ) -> Result<()> {
     ensure!(
         ids.len() == recipe.steps().count(),
         "incomplete component timeline"
     );
     let mut items = Items::default();
-    for (step, &id) in recipe.steps().zip(ids) {
+    for (position, (step, &id)) in recipe.steps().zip(ids).enumerate() {
         if let Some(body) = step.made() {
             items.makers.insert(body, id);
         }
         if let Step::Move { body, by } = *step {
-            Scope {
+            let input = Scope {
                 recipe,
                 segment,
                 feature: segment.get(id)?,
                 items: &items,
             }
             .motion(body, by, identities)?;
+            let maker = ids[..position]
+                .iter()
+                .position(|record| Some(record) == items.makers.get(&body))
+                .ok_or_eyre("the Move has no earlier body maker")?;
+            moves.insert(
+                start + position,
+                super::JoinedMove {
+                    maker: start + maker,
+                    input,
+                    by,
+                },
+            );
         }
     }
     Ok(())

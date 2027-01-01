@@ -27,6 +27,7 @@ use cadmpeg_ir::design::container::{Container, OrderedKind};
 use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{FeatureId, SketchEntityId, SketchId as DecodedId};
+use cadmpeg_ir::design::names::NativeNameValue;
 use cadmpeg_ir::design::ops::body::{PatternInstances, PatternSeeds, TransformMode};
 use cadmpeg_ir::design::ops::datum::DatumElement;
 use cadmpeg_ir::design::ops::dressup::FilletSet;
@@ -778,8 +779,94 @@ fn verify_sketch(
     eyre::bail!("wrong geometric sketch constraints")
 }
 
+/// Positions in the joined timeline, and the body input record after renumbering.
+pub(super) struct JoinedMove {
+    maker: usize,
+    input: u64,
+    by: Placement,
+}
+
+impl JoinedMove {
+    fn selected<'a>(
+        &self,
+        ir: &CadIr,
+        id: &FeatureId,
+        steps: &[ReadFeature<'_>],
+        first: &'a BTreeMap<DecodedBody, FeatureId>,
+    ) -> Result<&'a DecodedBody> {
+        let feature = ir
+            .design
+            .features
+            .iter()
+            .find(|f| f.id == *id)
+            .ok_or_eyre("missing joined Move")?;
+        let FeatureOperation::TransformBodies(motion) = &feature.definition.operation else {
+            eyre::bail!("expected a joined Move");
+        };
+        ensure!(
+            matches!(motion.mode, Some(TransformMode::Move))
+                && motion
+                    .transformation
+                    .resolved
+                    .is_some_and(|matrix| is_motion(self.by, &matrix.affine_rows())),
+            "decoded joined motion changed"
+        );
+        let Picks::Named(members) = &motion.bodies.picks else {
+            eyre::bail!("expected a named Move body");
+        };
+        let [pick] = members.as_slice() else {
+            eyre::bail!("expected one joined Move body")
+        };
+        let native = pick
+            .native
+            .as_ref()
+            .ok_or_eyre("missing Move body reference")?;
+        ensure!(
+            matches!(pick.target, PickTarget::Native { within: None })
+                && native.codec.as_str() == "f3d"
+                && matches!(&native.value, NativeNameValue::Integers(ids) if ids.as_slice() == [i64::try_from(self.input)?]),
+            "decoded Move body reference changed"
+        );
+        // The decoder may leave earlier components' picks in native form. Their
+        // maker still has to introduce exactly one body in the stored states.
+        let maker = steps[self.maker].0;
+        let mut made = first.iter().filter(|(_, step)| *step == maker);
+        let (body, _) = made.next().ok_or_eyre("missing joined Move body maker")?;
+        ensure!(made.next().is_none(), "ambiguous joined Move body maker");
+        if let Some(resolved) = pick.resolved.as_deref() {
+            ensure!(
+                matches!(resolved, [EntityRef::Body(found)] if found == body),
+                "decoded joined Move selected another body"
+            );
+        }
+        Ok(body)
+    }
+}
+
+pub(super) fn joined_moves(ir: &CadIr, moves: &BTreeMap<usize, JoinedMove>) -> Result<()> {
+    let steps = decoded_steps(ir);
+    let count = ir
+        .design
+        .features
+        .iter()
+        .filter(|f| matches!(f.definition.operation, FeatureOperation::TransformBodies(_)))
+        .count();
+    ensure!(
+        count == moves.len() && moves.keys().all(|&index| index < steps.len()),
+        "incomplete joined Move timeline"
+    );
+    if !moves.is_empty() {
+        first_steps(ir, &steps, moves)?;
+    }
+    Ok(())
+}
+
 /// The first step of a timeline after which each body is there
-fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<DecodedBody, FeatureId>> {
+fn first_steps(
+    ir: &CadIr,
+    steps: &[ReadFeature<'_>],
+    joined: &BTreeMap<usize, JoinedMove>,
+) -> Result<BTreeMap<DecodedBody, FeatureId>> {
     let limits = own_options().policy.limits;
     let mut states = ir.state_bodies();
     let mut first = BTreeMap::new();
@@ -788,7 +875,12 @@ fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<Decoded
         let after = Evaluated::State(Position::After(Member::Feature((*id).clone())));
         let evaluations = ir.design.evaluations.iter().enumerate();
         let mut own = evaluations.filter(|(_, own)| own.of == after && own.content.is_some());
-        if let ReadStep::Move { body, .. } = step {
+        let selected = match (joined.get(&position), step) {
+            (Some(own), _) => Some(own.selected(ir, id, steps, &first)?),
+            (None, ReadStep::Move { body, .. }) => Some(body),
+            _ => None,
+        };
+        if let Some(body) = selected {
             let Some((index, _)) = own.next() else {
                 ensure!(
                     position + 1 == steps.len(),
@@ -820,7 +912,7 @@ fn first_steps(ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<BTreeMap<Decoded
 
 /// Moves and combinations keep the identity of a body through changes to its shape.
 fn check_body_inputs(recipe: &Recipe, ir: &CadIr, steps: &[ReadFeature<'_>]) -> Result<()> {
-    let first = first_steps(ir, steps)?;
+    let first = first_steps(ir, steps, &BTreeMap::new())?;
     let mut makers = BTreeMap::new();
     for (step, (id, read)) in recipe.steps().zip(steps) {
         if let Some(body) = step.made() {

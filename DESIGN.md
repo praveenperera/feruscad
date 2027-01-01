@@ -718,8 +718,11 @@ The same feature writes F3D parts.
   After joining the components it checks the values and equations of shared and renamed sizes, including
   aliases and unnamed dimensions on sketches and features. It follows the ordered links from each step to
   its dimension owners and back to their parameters. For each Move it verifies that the transform, body
-  group and selected body belong to that step and agree with its inputs. It uses the component timeline
-  to check the body's maker and the free motion matrix against the recipe again. This check does not compare
+  group and selected body belong to that step and agree with its inputs. The browser entry and body
+  recipe must identify the same maker. The decoded Move must name that input and reproduce the
+  component's matrix. When a pick has only a native record number, the maker must introduce a single
+  body in the decoded history. Any resolved selection must agree with that identity. Each intermediate
+  Move preserves the full inventory of body IDs. This check does not compare
   extent flags or which sketch entities a dimension measures. It computes the frames from their equations
   and axes, and every place where the file repeats one has
   to agree. It also compares the places and bodies of all occurrences as the decoder resolves them.
