@@ -578,9 +578,12 @@ The same feature writes F3D parts.
   fixed plane normal. For a centered circular pad spanning the vector, the endpoints can also trade places.
   The disc stays in the same plane and the signed projection onto its original normal drives the extrusion.
   On either cap of a signed extrusion, the sign of the height relative to its initial sign drives
-  both the outward normal and the sketch Y axis. The face uses a projected world axis, so a pocket
-  on a diagonal rod can also turn in the plane relative to the rod sketch. Circular and polygonal pockets follow the face
-  using coordinates and axis-aligned dimensions. A one-sided through cut starts at the support
+  both the outward normal and the sketch Y axis. Circular and polygonal pockets can use coordinates
+  on either cap. When the face axes align with the sketch axes in the file, distances along a
+  horizontal or vertical constraint can also position the pocket. A diagonal rod can rotate the
+  face axes in the sketch plane. On such a reversible cap the writer refuses distance dimensions
+  but supports coordinate-positioned pockets, round drills, counterbores and countersinks.
+  A one-sided through cut starts at the support
   and reaches far enough to clear the stock in either orientation. A countersink exchanges its
   starting radius and reverses its taper. A sketch on an authored plane keeps the plane's own axes.
   Pads and more complex sketches require a support with a fixed normal

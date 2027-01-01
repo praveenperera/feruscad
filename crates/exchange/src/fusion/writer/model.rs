@@ -677,11 +677,18 @@ impl<'a> Translation<'a> {
             _ => None,
         };
         let is_upright = drawn.sketch.rules().iter().find_map(is_along);
-        let is_upright = is_upright.filter(|_| laid.spin.is_none()).ok_or_else(|| {
-            eyre!(
+        let is_upright = match (&laid.flip, &laid.spin, is_upright) {
+            (_, None, Some(axis)) => axis,
+            (Some(_), Some(_), _) => bail!(
+                "a rotated reversible face cannot use a distance dimension between {a} and {b}"
+            ),
+            (Some(_), None, None) => bail!(
+                "the distance between {a} and {b} on a reversible face needs a horizontal or vertical constraint"
+            ),
+            (None, _, _) => bail!(
                 "nothing in the source keeps the distance between {a} and {b} above 0, and it does not run along an axis"
-            )
-        })?;
+            ),
+        };
         let ends = [drawing.point(a)?, drawing.point(b)?];
         let [from, to] = ends.map(|own| drawing.sketch.place(own));
         let (along, far) = if is_upright {

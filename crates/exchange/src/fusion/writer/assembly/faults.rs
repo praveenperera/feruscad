@@ -862,10 +862,27 @@ fn a_component_move_cannot_borrow_an_equal_transform() -> Result<()> {
 
 #[test]
 fn moves_in_similar_components_keep_their_own_states() -> Result<()> {
+    use super::super::structure::kernel::{Stream, Token, name, values};
+
     let of = moved_stack(&[4., 5., 6., 7., 8.], Formula::mm(50.))?;
     assert_eq!(of.components.len(), 5);
-    let moves = super::check::records(&of, &Package::read(&of.export.bytes)?)?;
+    let package = Package::read(&of.export.bytes)?;
+    let moves = super::check::records(&of, &package)?;
     assert_eq!(moves.len(), 5);
+    let mut states = std::collections::BTreeSet::new();
+    for path in package.find("Breps.BlobParts", ".smbh") {
+        let history = Stream::read(package.get(path)?)?;
+        let deltas = history.entities.iter().filter(|e| name(e) == "delta_state");
+        let before = states.len();
+        for delta in deltas {
+            let Token::Int(id) = values(delta)[0] else {
+                panic!("missing state number")
+            };
+            assert!(states.insert(id), "duplicate history state {id}");
+        }
+        assert_eq!(states.len() - before, 3);
+    }
+    assert_eq!(states.len(), 15);
     if let Some(dir) = std::env::var_os("FUSION_SAMPLES") {
         std::fs::write(
             std::path::PathBuf::from(dir).join("stack.f3d"),

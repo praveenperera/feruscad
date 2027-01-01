@@ -76,10 +76,12 @@ revolution about their line keeps the endpoints and radius driven.
 When the endpoints travel along a fixed line, a centered disc can extrude in
 either direction as the endpoints exchange order. They must remain distinct.
 On either end of a signed pad or reversible rod, round and polygonal pockets
-positioned by coordinates or axis-aligned dimensions follow the face when it
-reverses. On a diagonal rod the cut follows the face's own sketch axes.
+positioned by coordinates follow the face when it reverses. Axis-aligned caps
+also accept distance dimensions along horizontal or vertical constraints.
+If the cap's sketch axes rotate in the plane, as on a diagonal rod, the writer
+refuses distance dimensions. Coordinates still work for pockets and round
+drills, including counterbores and countersinks.
 One-sided through cuts preserve the stock behind their starting plane.
-Round drills also follow the face, including counterbores and countersinks.
 Pads and more complex sketches need a face whose normal stays fixed.
 
 On straight planetary gears, a sun or planet bore follows its diameter parameter in the blank sketch.

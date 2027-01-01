@@ -429,6 +429,7 @@ impl Frame {
 
 /// An angle that sizes turn a sketch by, counterclockwise in the file, if any do
 pub type Spun = Option<Formula>;
+
 /// An angle after a fixed one
 pub(super) fn turned_ahead(angle: Option<Formula>, degrees: f64) -> Result<Formula> {
     let fixed = Formula::amount(degrees.abs(), Kind::Angle)?;

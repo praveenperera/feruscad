@@ -110,8 +110,7 @@ fn drill_heads_follow_both_caps_of_a_signed_pad() {
     }
 }
 
-#[test]
-fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
+fn rectangle_with_span(to: &str, length: Formula) -> PlannedSketch {
     let names = ["a", "b", "c", "d"].map(key);
     let [a, b, c, d] = names.clone();
     let points = names
@@ -122,7 +121,7 @@ fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
             near: v2(x, y),
         })
         .collect();
-    let rectangle = PlannedSketch::new(
+    PlannedSketch::new(
         points,
         vec![
             PlannedRule::At {
@@ -145,8 +144,8 @@ fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
             PlannedRule::Vertical { a: b.clone(), b: c },
             PlannedRule::Distance {
                 a: a.clone(),
-                b,
-                length: mm(6.),
+                b: key(to),
+                length,
             },
             PlannedRule::Distance {
                 a,
@@ -157,12 +156,16 @@ fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
         PlannedLoop::Polygon(names.to_vec()),
         vec![],
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
     let cut = step(
         "seat",
         Work::Pocket {
             on: Support::face_with_offset(FaceName::feature("stock").end(), mm(-2.)),
-            sketch: rectangle,
+            sketch: rectangle_with_span("b", mm(6.)),
             depth: Depth::Through,
         },
     );
@@ -182,6 +185,57 @@ fn a_one_sided_cut_leaves_stock_behind_a_reversing_face_offset() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn a_reversing_diagonal_cap_refuses_a_dimensioned_rectangle() {
+    let normal = [of("reach") * 3., of("reach"), of("reach") * 2.];
+    let [x, y, z] = normal.clone();
+    let stock = FirstFeature {
+        name: key("stock"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::Axial {
+                origin: Box::new([mm(0.), mm(0.), mm(0.)]),
+                normal: Box::new(PlannedDirection::Vector(normal)),
+            },
+            sketch: circle(15.),
+            height: (x.squared() + y.squared() + z.squared()).sqrt(),
+            origin: StepOrigin::Authored,
+        },
+    };
+    let seat = step(
+        "seat",
+        Work::Pocket {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch: rectangle_with_span("b", mm(6.)),
+            depth: Depth::Blind(mm(2.)),
+        },
+    );
+    let model = part(
+        stock,
+        vec![seat],
+        vec![("reach", mm(10.)), ("width", mm(5.))],
+    );
+    let why = refusal(&model);
+    assert!(
+        why.contains("a rotated reversible face cannot use a distance dimension between a and b"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_reversing_face_requires_an_axis_for_a_distance() {
+    let seat = step(
+        "seat",
+        Work::Pocket {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch: rectangle_with_span("c", mm(feruscad_trig::hypot(6., 5.))),
+            depth: Depth::Blind(mm(2.)),
+        },
+    );
+    let model = plate(mm(0.), &[("thick", 10.), ("width", 5.)], vec![seat]);
+    let why = refusal(&model);
+    assert!(why.contains("the distance between a and c on a reversible face needs a horizontal or vertical constraint"), "{why}");
 }
 
 #[test]
