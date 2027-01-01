@@ -5,15 +5,17 @@
 //! one cuts its form out of a block that always holds it, as only an extrusion or a revolution makes a
 //! body here, and the others join theirs
 
+use std::collections::BTreeSet;
+
 use eyre::{OptionExt, Result, bail, ensure};
 use feruscad_files::parametric::{
-    Boolean, Formula, Key, PlannedLoop, PlannedProfile2d, PlannedSection, PlannedSegment2d,
-    PlannedSketch, SketchState,
+    Boolean, Formula, Key, Origin as SourceOrigin, PlannedLoop, PlannedProfile2d, PlannedSection,
+    PlannedSegment2d, PlannedSketch, SketchState,
 };
 use feruscad_kernel::{FaceName, Placement};
 
 use super::super::formula::{Function, Kind};
-use super::super::recipe::{BodyId, Curve, Part, Rule, Sketch, SketchId};
+use super::super::recipe::{BodyId, Curve, Part, Recipe, Rule, Sketch, SketchId};
 use super::grow::{Chain, Drawn, Grown};
 use super::outline::plain;
 use super::place::{Extent, Extents, Frame, LEANS, Laid, Shift, Span};
@@ -173,12 +175,7 @@ impl<'a> Translation<'a> {
                 let [x, y] = middle.get_or_insert_with(|| own.clone());
                 ensure!(x.is_always(&own[0])? && y.is_always(&own[1])?, NO_AXIS);
             }
-            let breadth = self.breadth(drawn, laid)?;
-            let is_still = |own: &Option<Span>| {
-                let own = own.as_ref();
-                own.is_some_and(|own| own.low.is_fixed() && own.high.is_fixed())
-            };
-            let moves = !breadth.iter().all(is_still);
+            let moves = follows_sizes(&sketch, &self.recipe);
             is_driven |= moves;
             ensure!(
                 own <= MOST_DRIVEN || !moves,
@@ -193,7 +190,7 @@ impl<'a> Translation<'a> {
             floors.push(Floor {
                 sketch: self.recipe.sketch_at(sketch, level.transpose()?)?,
                 level: laid.level.clone(),
-                breadth,
+                breadth: self.breadth(drawn, laid)?,
             });
         }
         self.filled(name, &floors, frame)
@@ -441,6 +438,23 @@ impl<'a> Translation<'a> {
         let drawn = self.recipe.sketch(sketch)?;
         self.recipe.extrude(drawn, start.transpose()?, tall)
     }
+}
+
+/// Whether a size of the source moves anything in a sketch. Sizes that only the file has can follow
+/// others
+fn follows_sizes(sketch: &Sketch, recipe: &Recipe) -> bool {
+    let mut left: Vec<_> = sketch.all_rules().iter().filter_map(Rule::size).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(size) = left.pop() {
+        let own = recipe.named(size);
+        if own.origin() != SourceOrigin::Generated {
+            return true;
+        }
+        if seen.insert(size) {
+            left.extend(own.formula().sizes());
+        }
+    }
+    false
 }
 
 /// How many sides a section has. A circle has one

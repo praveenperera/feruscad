@@ -952,3 +952,37 @@ fn too_many_sections_or_edges_are_refused() {
         "parameters move corners of the loft and its sections have more than 1536 edges together",
     );
 }
+
+/// The breadth of such a polygon is fixed, and the corners still move
+#[test]
+fn a_size_that_turns_a_polygon_moves_its_corners() {
+    let turned = |sides: f64, turn: Formula| {
+        let own = PlannedProfile2d::RegularPolygon {
+            center: [mm(0.), mm(0.)],
+            radius: mm(50.),
+            sides: Formula::number(sides),
+            rotation: turn,
+        };
+        let own = PlannedLoop::Profile2d(Box::new(own));
+        PlannedSketch::new(vec![], vec![], own, vec![]).unwrap()
+    };
+    let loft = |sides: f64, levels: u32, turn: Formula| {
+        let sections = (0..levels).map(|n| {
+            section(
+                at(5. * f64::from(n)),
+                turned(sides, turn.clone() * f64::from(n + 1)),
+            )
+        });
+        model(&[("turn", 1.)], lofted(sections.collect()), vec![])
+    };
+    let driven = Formula::degrees(1.) * (of("turn") / mm(1.));
+    assert_refused(
+        &loft(257., 2, driven.clone()),
+        "section 1 of the loft has 257 edges that follow parameters, and at most 256 are supported",
+    );
+    assert_refused(
+        &loft(200., 8, driven),
+        "parameters move corners of the loft and its sections have more than 1536 edges together",
+    );
+    check("a fixed turn", &loft(257., 2, Formula::degrees(1.)));
+}
