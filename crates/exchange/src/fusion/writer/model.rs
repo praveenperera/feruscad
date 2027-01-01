@@ -10,6 +10,7 @@ mod outline;
 mod pattern;
 mod place;
 mod preflight;
+mod short;
 mod thread;
 mod tilted;
 mod turned;
@@ -284,24 +285,19 @@ impl<'a> Translation<'a> {
 
     /// The formula with sizes of their own for parts of one that is too long for a file
     fn shortened(&mut self, mut expr: Expr, name: &str) -> Result<Expr> {
-        let long = |work: &Self, own: &Expr| work.recipe.words(own).chars().count();
-        while long(self, &expr) > MOST_WORDS {
-            let parts = expr.parts().into_iter().filter(|part| {
-                !matches!(part, Expr::Amount(_) | Expr::Size(_))
-                    && !part.is_fixed()
-                    && self.recipe.kind_of(part).is_ok()
-            });
-            let parts = parts.map(|part| (long(self, part), part));
-            let part = parts
-                .filter(|(long, _)| *long <= MOST_WORDS)
-                .max_by_key(|(long, _)| *long);
-            let (_, part) =
+        loop {
+            let words = |own: &Expr| self.recipe.words(own);
+            if !short::is_longer(&expr, MOST_WORDS, words) {
+                return Ok(expr);
+            }
+            let can_be_size = |own: &Expr| !own.is_fixed() && self.recipe.kind_of(own).is_ok();
+            let part = short::longest_part(&expr, MOST_WORDS, words, can_be_size);
+            let part =
                 part.ok_or_else(|| Unsupported("an equation is too long for a file".into()))?;
             let part = part.clone();
             let size = self.generated(part.clone(), &format!("{name}_part"))?;
             expr = expr.with_size(&part, size);
         }
-        Ok(expr)
     }
 
     /// An amount of a step without a name of its own
