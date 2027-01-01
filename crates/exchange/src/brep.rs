@@ -630,7 +630,7 @@ fn parasolid_error(error: ParasolidWriteError) -> Refusal {
     }
 }
 
-fn same_place(a: Placement, b: Placement) -> bool {
+pub(super) fn same_place(a: Placement, b: Placement) -> bool {
     let (a, b) = (a.map().columns(), b.map().columns());
     a.into_iter().zip(b).all(|(a, b)| a.distance_to(b) < 1e-6)
 }

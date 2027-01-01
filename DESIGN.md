@@ -915,6 +915,53 @@ per-stage ShapeManager SAB readback.
 The writer verifies the saved compound file and SAB states offline. There have been **0 native
 Autodesk Inventor runs**. Opening and rebuilding the files in Inventor remain unverified.
 
+## CADIR documents
+
+With the `fusion` or `inventor` feature, the `cadir` module of `feruscad-exchange` translates a
+`ParametricModel` and its rebuild to a validated CADIR document and back. Equations, primitive
+profiles and the mates of flat assemblies stay editable. Each other step keeps its solid and is
+reported as a loss of history. `CadirTranslationMode::Strict` refuses any such loss, and
+`AllowLossy` returns the same list with the result.
+
+Export imports its finished document and compares the two models by values, geometry, steps, places,
+mates and order. What differs and is not yet a loss becomes one. A warning of the CADIR validator
+about the document is a loss too.
+
+The `primitive` module is the one definition of the boxes, cylinders, cones, spheres and tori that
+both directions use. It reads a planned step by meaning: a plane by its origin and axes, and a size
+as a sum of parameters. A dimension holds a number, a parameter or a negated parameter. A place holds
+only numbers, so a box that is centred on a driven size keeps its solid. A dimension can use only the
+parameters of its own scope, and parameters belong to the model, so they cannot drive a part of an
+assembly. They are not copied into the scope of the part, because the copies could drift apart.
+
+A CADIR size is above zero. An imported step checks that for a size from a parameter, where a pad
+of its own would take a negative height.
+
+A CADIR `Distance` has no sign, and the offset of a `Coincident` joint has one. The distance between
+flat faces is such an offset, and the distance between axes is a `Distance`.
+
+A CADIR design scope holds history, parameters or placed occurrences. A part with none of these
+gets no scope of its own, and the scope that spans the part lists its body as one that no step
+produces.
+
+The stored solid and the stored placement decide about geometry. A primitive becomes editable only
+when its rebuild has the same faces, edges and vertices as the stored solid. Facets do not count, as
+they can lie elsewhere on the same surface. All mates are solved together, and they stay if every
+occurrence keeps its stored place. If not, each mate is checked alone between its two occurrences.
+The rest is split into groups that are connected through occurrences that can move, and each group is
+solved on its own. A group that fails loses all its mates, also the valid ones, and the other groups
+keep theirs. A group also fails if the solver, started from its own solution, ends at other places.
+Otherwise the stored geometry stays and the step or mate is reported as a loss.
+
+Literals come back as the numbers that were written. The `amount` module keeps formula constants in
+FerusCAD units where CADIR can express them. It recovers a canonical value as the shortest decimal
+that converts to it exactly. Two angles in degrees can share one value in radians, so such an angle
+mate also carries its degrees in the native option `feruscad:degrees`.
+
+A finished CADIR document sorts its records by identity as text. The identities hold zero-padded
+numbers, so parts, occurrences, parameters and mates keep the order of the model. Import keeps
+definitions without an occurrence when the document places at least one other part.
+
 ## FreeCAD documents
 
 `export --fcstd` captures the whole model with `lower` or one definition with `lower_part` for

@@ -4,6 +4,13 @@
 //! become a plan. Execution publishes bytes to the caller after target readback succeeds
 
 mod brep;
+#[cfg(any(feature = "fusion", feature = "inventor"))]
+pub mod cadir;
+#[cfg(any(feature = "fusion", feature = "inventor"))]
+pub use cadir::{
+    CadirExport, CadirImport, CadirTranslationError, CadirTranslationMode,
+    export_parametric_to_cadir, import_parametric_from_cadir, import_parametric_from_cadir_json,
+};
 mod drawing;
 #[cfg(any(feature = "fusion", feature = "inventor"))]
 mod exact;

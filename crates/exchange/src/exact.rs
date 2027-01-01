@@ -228,7 +228,6 @@ impl ExactBody {
 
 // a different chord subdivision can change volume by the area of the
 // boundary times the combined distance of the facets from that boundary
-#[cfg(any(feature = "inventor", feature = "solidworks"))]
 pub(super) fn check_volume(source: &Solid, saved: &Solid, distance: f64) -> Result<()> {
     let delta = (source.volume() - saved.volume()).abs();
     ensure!(

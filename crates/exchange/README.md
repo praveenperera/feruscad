@@ -12,6 +12,86 @@ Portable, offline inspection and conversion of CAD solids, meshes, and 2D drawin
   - `inventor`: Autodesk Inventor (`.ipt`, `.iam`) reader with `InventorHistory` inspection, plus fixed and editable `export_inventor` writers.
   - `solidworks`: SOLIDWORKS (`.sldprt`, `.sldasm`) reader with `SolidworksHistory` inspection, plus `write_solidworks` and `write_solidworks_fixed` writers.
 
+## Translating a parametric model through CADIR
+
+Enable either `fusion` or `inventor` to use the `cadir` module. Pass a model
+and its current rebuild to `export_parametric_to_cadir`. The result contains
+the neutral document, its canonical JSON and a transfer report.
+Use `import_parametric_from_cadir` for a typed document or
+`import_parametric_from_cadir_json` to include reader diagnostics.
+
+`CadirTranslationMode::Strict` refuses a translation that loses intent.
+`AllowLossy` returns usable geometry and lists what changed. Inspect
+`partition_losses(&result.transfers)` for fixed history, unsupported items
+and mesh approximations. If no usable part survives import, `NoUsableModel`
+includes the recorded losses.
+
+Export reads its own document back before it returns it. Each difference in
+parameters, geometry, steps, places or mates is a loss with the reason
+`readback_difference`, so a strict export gives a document that a strict import
+accepts.
+
+Equations, primitives and the mates of flat assemblies can remain editable. The
+primitives are boxes, cylinders, cones, spheres and tori that stand upright at a
+fixed place. Their sizes can be numbers or parameters, however the plane or the
+sketch is written. These cases keep the solid and report a loss of history:
+
+- A box whose place depends on its size, such as a centred box with a parameter
+  as its width. A CADIR box starts at a corner, and a CADIR place cannot hold half
+  of a parameter. Every `Solid::block` of the SDK is such a box, because the SDK
+  makes its sizes parameters. A centred box with fixed sizes in a `.fcad` model
+  stays editable.
+- A size from a parameter in a part of an assembly. CADIR lets a dimension use
+  only the parameters of its own part, so the part reports
+  `parameter_outside_part_scope`. Parts with fixed sizes stay editable. A model of
+  one part that is neither held nor moved is no assembly, so its parameters stay.
+- A rectangle that does not start at its lowest corner, or does not run
+  counterclockwise from there. It reports `feature_history_unsupported`.
+- A size that CADIR does not allow, such as a height of zero or less. It reports
+  `size_not_positive`. After an import, a size from a parameter refuses such
+  values too.
+
+An equation nested more deeply than CADIR allows keeps its value and reports
+`expression_replaced_by_value`.
+
+A step replaces the stored solid only when it rebuilds the same faces, edges
+and vertices. Otherwise import keeps the stored solid and reports
+`feature_geometry_mismatch`.
+
+Import first tries all joints together as mates. If they do not hold, a joint
+that contradicts the stored placements is left out. The others form groups that
+are connected through occurrences that can move, and each group is checked on
+its own. A group that fails loses all its mates, also the valid ones, but takes
+none from another group. This happens when a lost mate lets the solver move a
+part, such as one that only a `Concentric` mate still holds. It also happens when
+the solver does not stay at the places that it found before, as with some loops
+of `Concentric` mates. These mates report `joint_placement_mismatch`, and a group
+that leads to no fixed part reports `joint_unanchored`.
+
+A step that was inferred or generated reports `step_origin_unsupported`,
+because it reads back as authored. A body without steps, such as an imported
+solid, passes strict mode in both directions if its step has the name `Imported`.
+CADIR does not hold another name, so export reports it as a loss.
+An occurrence comes back at the place that the mates gave it, so an imported
+model starts from there and not from the places before the mates.
+Nested instances export at their solved world poses. Their hierarchy, local
+mates and mechanical couplings are reported as losses. Unsupported sketch
+relations, split seams and print instructions also appear in the report.
+Import composes parent and child placements and skips instances that require
+an unavailable external prototype or a non-rigid transform. Parts that no
+occurrence uses stay in the model as definitions. Parts, occurrences,
+parameters and mates keep their order.
+
+FerusCAD uses millimetres, tonnes, degrees and seconds. CADIR stores canonical
+quantities in millimetres, kilograms, radians and seconds. Each literal comes
+back as the number that was written. Where the radians of an angle joint do
+not determine the degrees, the joint also carries a `feruscad:degrees`
+option, which import checks against the stored angle. An evaluable
+formula without a cached value stays editable with a
+`parameter_value_unverified` report. When the formula disagrees with the
+stored quantity, permissive import keeps the usable stored value as a
+constant and reports the mismatch.
+
 ## Exporting a parametric part
 
 Part exports list omitted subassemblies, occurrences, local mates and mechanical

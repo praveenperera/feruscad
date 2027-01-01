@@ -13,7 +13,6 @@ use cadmpeg_ir::{
     units::{FinitePoint3, OrthonormalFrame3, UnitVector3},
 };
 use eyre::{OptionExt, Result, bail, ensure};
-#[cfg(feature = "fusion")]
 use feruscad_kernel::{Affine, Placement};
 use feruscad_kernel::{
     Axis, Direction, EdgeCurve, EdgeSpline, EdgeUse, Surface, SurfaceSpline, TrimmedBody,
@@ -216,6 +215,7 @@ pub(super) fn build(
             .surfaces(face.surface.as_str(), StandardIndex)
             .ok_or_eyre("Missing surface")?;
         let surface = trimmed(&carrier.geometry, face.sense == Sense::Reversed)?;
+        let mut is_whole_ring = false;
         let mut pole = |id: &VertexId| -> Result<()> {
             let at = vertex(id)?;
             match &surface {
@@ -231,6 +231,21 @@ pub(super) fn build(
                         (at.distance_to(*center) - radius).abs() < 1e-6,
                         "invalid sphere pole"
                     );
+                }
+                TrimmedSurface::Plain(Surface::Torus {
+                    axis,
+                    ring_radius,
+                    tube_radius,
+                    ..
+                }) => {
+                    ensure!(ring_radius > tube_radius, "ring without a hole");
+                    let along = (at - axis.through).dot(axis.direction.vector());
+                    let across = (at - axis.through - axis.direction.vector() * along).len();
+                    ensure!(
+                        (v3(across - ring_radius, along, 0.).len() - tube_radius).abs() < 1e-6,
+                        "invalid ring point"
+                    );
+                    is_whole_ring = true;
                 }
                 TrimmedSurface::Spline { .. } => {}
                 _ => bail!("point loop on unsupported surface"),
@@ -308,6 +323,10 @@ pub(super) fn build(
                 outlines.push(ring)
             }
         }
+        ensure!(
+            !is_whole_ring || outlines.is_empty(),
+            "ring with both edges and a point loop"
+        );
         // STEP can delimit a cone with its base ellipse split into arcs.
         // The missing second loop collapses to the analytic apex
         if let TrimmedSurface::Plain(Surface::Cone { axis, .. }) = &surface
@@ -331,7 +350,6 @@ pub(super) fn build(
     crate::ExactBody::with_point_loops(b, tips, tolerance)
 }
 
-#[cfg(feature = "fusion")]
 pub(super) fn placement(a: [[f64; 4]; 3]) -> Result<Placement> {
     let col = |i: usize| v3(a[0][i], a[1][i], a[2][i]);
     Ok(Placement::new(Affine::from_columns(
