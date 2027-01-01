@@ -7,6 +7,7 @@
 
 pub(super) mod bindings;
 mod loft;
+mod pick;
 
 use super::{
     super::archive::own_options,
@@ -24,6 +25,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 use loft::ReadLoft;
+use pick::{Pick, by_last_pick};
 
 use cadmpeg_ir::design::construction::InputReference;
 use cadmpeg_ir::design::container::{Container, OrderedKind};
@@ -684,7 +686,8 @@ fn verify_sketch(
         decoded_curves: &'a [&'a SketchEntity<Planar>],
         curve_candidates: &'a [Vec<usize>],
         point_candidates: &'a [(PointId, Vec<usize>)],
-        dims: &'a [DimCheck<'a>],
+        dims: BTreeMap<Option<Pick>, Vec<&'a DimCheck<'a>>>,
+        geom: BTreeMap<Option<Pick>, Vec<Rule>>,
         geom_expected: &'a [Rule],
         geom_actual: &'a [&'a SketchRelation<Planar>],
         used_curves: Vec<bool>,
@@ -692,10 +695,30 @@ fn verify_sketch(
         curves: Vec<SketchEntityId>,
         points: Vec<SketchEntityId>,
         first_dim_error: Option<String>,
-        saw_mapping: bool,
+        saw_wrong_rule: bool,
     }
 
     impl Search<'_> {
+        /// Whether the rules that wait for no other pick than this one are in the file. Points at one
+        /// place only differ in their rules, and without this check every pick after a wrong one
+        /// would double the time
+        fn allows(&mut self, last: Option<Pick>) -> bool {
+            let map = SketchMap {
+                points: &self.points,
+                curves: &self.curves,
+            };
+            let mut dims = self.dims.get(&last).into_iter().flatten();
+            if let Some((name, ..)) = dims.find(|(_, rule, own)| !map.matches(*rule, own)) {
+                self.first_dim_error.get_or_insert_with(|| name.clone());
+                return false;
+            }
+            let mut rules = self.geom.get(&last).into_iter().flatten();
+            let is_there = |rule: &Rule| self.geom_actual.iter().any(|own| map.matches(*rule, own));
+            let are_there = rules.all(is_there);
+            self.saw_wrong_rule |= !are_there;
+            are_there
+        }
+
         fn assign_curves(&mut self, index: usize) -> bool {
             if index == self.curve_candidates.len() {
                 return self.assign_points(0);
@@ -706,7 +729,7 @@ fn verify_sketch(
                 }
                 self.used_curves[cand] = true;
                 self.curves.push(self.decoded_curves[cand].id.clone());
-                if self.assign_curves(index + 1) {
+                if self.allows(Some(Pick::Curve(index))) && self.assign_curves(index + 1) {
                     return true;
                 }
                 self.curves.pop();
@@ -717,21 +740,15 @@ fn verify_sketch(
 
         fn assign_points(&mut self, index: usize) -> bool {
             if index == self.point_candidates.len() {
-                self.saw_mapping = true;
                 let map = SketchMap {
                     points: &self.points,
                     curves: &self.curves,
                 };
-                for (name, rule, relation) in self.dims {
-                    if !map.matches(*rule, relation) {
-                        if self.first_dim_error.is_none() {
-                            self.first_dim_error = Some(name.clone());
-                        }
-                        return false;
-                    }
-                }
                 let mut used = vec![false; self.geom_actual.len()];
-                return match_geometric(&map, self.geom_expected, self.geom_actual, &mut used);
+                let are_there =
+                    match_geometric(&map, self.geom_expected, self.geom_actual, &mut used);
+                self.saw_wrong_rule |= !are_there;
+                return are_there;
             }
             let (point, cands) = &self.point_candidates[index];
             for &cand in cands {
@@ -744,7 +761,7 @@ fn verify_sketch(
                 }
                 self.used_points[cand] = true;
                 self.points.push(entity.id.clone());
-                if self.assign_points(index + 1) {
+                if self.allows(Some(Pick::Point(index))) && self.assign_points(index + 1) {
                     return true;
                 }
                 self.points.pop();
@@ -760,7 +777,8 @@ fn verify_sketch(
         decoded_curves: &decoded_curves,
         curve_candidates: &curve_candidates,
         point_candidates: &point_candidates,
-        dims,
+        dims: by_last_pick(dims.iter(), |own| own.1),
+        geom: by_last_pick(geom_expected.iter().copied(), |own| own),
         geom_expected: &geom_expected,
         geom_actual,
         used_curves: vec![false; decoded_curves.len()],
@@ -768,15 +786,15 @@ fn verify_sketch(
         curves: Vec::with_capacity(curve_candidates.len()),
         points: Vec::with_capacity(point_candidates.len()),
         first_dim_error: None,
-        saw_mapping: false,
+        saw_wrong_rule: false,
     };
-    if search.assign_curves(0) {
+    if search.allows(None) && search.assign_curves(0) {
         return Ok(());
     }
     if let Some(name) = search.first_dim_error {
         eyre::bail!("wrong sketch members or direction for {name}");
     }
-    if !search.saw_mapping {
+    if !search.saw_wrong_rule {
         if let Some((name, _, _)) = dims.first() {
             eyre::bail!("wrong sketch members or direction for {name}");
         }

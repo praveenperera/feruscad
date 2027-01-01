@@ -730,6 +730,14 @@ fn a_toothed_wheel_follows_each_size() {
     }
 }
 
+/// The corners of opposite teeth have helping points at one place, which only their sizes tell apart
+#[test]
+fn a_wheel_with_many_points_at_one_place_is_written() {
+    let out = check("ten teeth", &wheel(10, 8));
+    let lofts = timeline(&out).iter().filter(|own| **own == "Loft").count();
+    assert_eq!(lofts, 7);
+}
+
 #[test]
 fn an_assembly_with_lofts_follows_its_sizes() {
     let tower = tower();

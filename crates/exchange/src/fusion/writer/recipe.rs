@@ -276,6 +276,23 @@ impl Rule {
             | Self::SameLength(..) => None,
         }
     }
+
+    /// What the rule is about
+    pub fn parts(&self) -> Vec<Part> {
+        match *self {
+            Self::Coincident(a, b)
+            | Self::Level(a, b)
+            | Self::Plumb(a, b)
+            | Self::Distance(a, b, ..) => vec![a, b],
+            Self::Parallel(a, b)
+            | Self::Perpendicular(a, b)
+            | Self::SameLength(a, b)
+            | Self::Angle(a, b, _) => vec![Part::Curve(a), Part::Curve(b)],
+            Self::Horizontal(own) | Self::Vertical(own) | Self::Radius(own, _) => {
+                vec![Part::Curve(own)]
+            }
+        }
+    }
 }
 
 /// Points, curves and rules on the XY plane or on one parallel to it

@@ -74,20 +74,7 @@ fn points_of(curve: Curve) -> Vec<PointId> {
 
 /// The points that a rule is about
 fn points_under(sketch: &Sketch, rule: Rule) -> Vec<PointId> {
-    let parts = match rule {
-        Rule::Coincident(a, b)
-        | Rule::Level(a, b)
-        | Rule::Plumb(a, b)
-        | Rule::Distance(a, b, ..) => vec![a, b],
-        Rule::Parallel(a, b)
-        | Rule::Perpendicular(a, b)
-        | Rule::SameLength(a, b)
-        | Rule::Angle(a, b, _) => vec![Part::Curve(a), Part::Curve(b)],
-        Rule::Horizontal(own) | Rule::Vertical(own) | Rule::Radius(own, _) => {
-            vec![Part::Curve(own)]
-        }
-    };
-    let points = parts.into_iter().flat_map(|part| match part {
+    let points = rule.parts().into_iter().flat_map(|part| match part {
         Part::Origin => Vec::new(),
         Part::Point(point) => vec![point],
         Part::Curve(curve) => points_of(sketch.curve_of(curve)),
