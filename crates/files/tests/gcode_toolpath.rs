@@ -1173,3 +1173,124 @@ fn breaks_are_found_between_the_same_layers_that_need_a_wall() {
     assert_eq!(breaks(&thin, 0.2, 0.222).len(), 1);
     assert_eq!(layers_in(&thin, 0.2, 0.2215), [1, 2]);
 }
+
+/// Two squares 1 mm apart on two layers, with the comments of a slicer before and after each
+fn two_squares(labels: impl Fn(usize, bool) -> String) -> Toolpath {
+    let mut code = String::from("G90\nM83\nG92 E0\nG28\n");
+    for layer in 0..2 {
+        let z = 0.2 * f64::from(layer + 1);
+        write!(
+            code,
+            ";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\nG1 Z{z:.1}\n;TYPE:Outer wall\n;WIDTH:0.4\n"
+        )
+        .unwrap();
+        for side in 0..2 {
+            // the squares change places in the order, as slicers do it to save travel
+            let object = if layer == 0 { side } else { 1 - side };
+            let x = 10.0 + 21.4 * object as f64;
+            let (before, after) = (labels(object, true), labels(object, false));
+            write!(
+                code,
+                "{before}G1 X{} Y30 E0.4\nG1 X{} Y30 E0.4\nG1 X{} Y10 E0.4\nG1 X{x} Y10 E0.4\n{after}",
+                x,
+                x + 20.0,
+                x + 20.0,
+            )
+            .unwrap();
+        }
+    }
+    read(&code)
+}
+
+fn square_labels(path: &Toolpath) -> Vec<Option<&str>> {
+    let beads = path.layers().iter().flat_map(|l| &l.segments);
+    beads
+        .map(|b| b.object.map(|id| path.object_name(id)))
+        .collect()
+}
+
+#[test]
+fn a_late_stop_of_one_object_keeps_the_label_of_the_next() {
+    const NAMES: [&str; 2] = ["left id:0 copy 0", "right id:1 copy 0"];
+    // OrcaSlicer names an object at once, and writes the numbers on its first move
+    let waiting = std::cell::Cell::new("");
+    let path = two_squares(|object, is_start| {
+        let (name, x, y) = (NAMES[object], 10.0 + 21.4 * object as f64, 10);
+        if !is_start {
+            waiting.set(
+                [
+                    "; stop printing object, unique label id: 8\nM625\n",
+                    "; stop printing object, unique label id: 12\nM625\n",
+                ][object],
+            );
+            return format!("; stop printing object {name}\n");
+        }
+        let (late, number) = (waiting.take(), [8, 12][object]);
+        format!(
+            "; printing object {name}\nG1 X{x} Y{y} F6000\n{late}; start printing object, unique label id: {number}\nM624 CAAAAAAAAAA=\n"
+        )
+    });
+    let [left, right] = NAMES.map(Some);
+    let expected = [[left; 4], [right; 4], [right; 4], [left; 4]].concat();
+    assert_eq!(square_labels(&path), expected);
+    assert_eq!(path.coverage().unlabeled_segments, 0);
+    let gap = |least| ToolpathExpectations {
+        clearances: vec![
+            ClearanceSpec::new(
+                "slide",
+                NAMES[0],
+                NAMES[1],
+                least,
+                ZRange::new(0.2, 0.4).unwrap(),
+            )
+            .unwrap(),
+        ],
+        ..Default::default()
+    };
+    // the middles of the walls are 1.4 mm apart, and each wall is 0.4 mm wide
+    assert!(check(&path, &gap(0.9)).passed());
+    let report = check(&path, &gap(1.1));
+    assert_eq!(report.uncheckable(), []);
+    assert_eq!(report.findings()[0].kind, FindingKind::NarrowGap);
+    near(report.findings()[0].measured_mm, 1.0);
+}
+
+#[test]
+fn a_stop_without_a_name_ends_the_object_where_no_stop_has_one() {
+    // Bambu Studio for the printers of others: only the start has a name too
+    let numbered = two_squares(|object, is_start| {
+        let x = 10.0 + 21.4 * object as f64;
+        if is_start {
+            format!(
+                "; start printing object, unique label id: {object}\n; printing object square_id_{object}_copy_0\nG1 X{x} Y10\n"
+            )
+        } else {
+            format!(
+                "; stop printing object, unique label id: {object}\n;TYPE:Inner wall\nG1 X{x} Y12 E0.1\n"
+            )
+        }
+    });
+    let [a, b] = ["square_id_0_copy_0", "square_id_1_copy_0"].map(Some);
+    let expected = [a, a, a, a, None, b, b, b, b, None];
+    assert_eq!(square_labels(&numbered)[..10], expected);
+
+    for (stop, label) in [
+        ("; stop printing object", None),
+        ("; stop printing object part_a", None),
+        ("; stop printing object part_b", Some("part_a")),
+        ("; stop printing object part_a copy 1", Some("part_a")),
+        ("; STOP PRINTING OBJECT part_a", None),
+    ] {
+        let code = format!(
+            "M83\nG0 Z0.2\n; printing object part_a\nG1 X10 E1\n{stop}\nG1 X20 E1\n; stop printing object z"
+        );
+        let path = read(&code);
+        assert_eq!(square_labels(&path), [Some("part_a"), label], "{stop}");
+    }
+    // numbers only, as on the printers of Bambu Lab, name nothing
+    let path = read(
+        "M83\nG0 Z0.2\n; start printing object, unique label id: 7\nG1 X10 E1\n; stop printing object, unique label id: 7",
+    );
+    assert!(!path.coverage().object_labels);
+    assert_eq!(square_labels(&path), [None]);
+}

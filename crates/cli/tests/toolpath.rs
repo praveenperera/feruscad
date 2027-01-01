@@ -191,9 +191,17 @@ fn missing_object_labels_do_not_hide_measured_failures() {
             "findings: 2, uncheckable: 1",
             "missing_bore_wall for axle",
             "too_few_wall_lines for fin",
-            "uncheckable object_labels: slide, layer 1",
+            "uncheckable object_labels: slide, layer 1: one of the two objects has no plastic here",
         ],
     );
+    fs::write(
+        folder.0.join("plate.gcode"),
+        PLATE.replace("printing object", "object"),
+    )
+    .unwrap();
+    let result = answer(&folder, &EXPECT, 1);
+    let message = result["uncheckable"][0]["message"].as_str().unwrap();
+    assert_has(message, &["the file names no objects", "`Label objects`"]);
 }
 
 #[test]

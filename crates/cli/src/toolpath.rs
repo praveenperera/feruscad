@@ -252,7 +252,7 @@ fn finding(kind: FindingKind) -> (&'static str, Option<(usize, usize)>) {
     }
 }
 
-fn explain(reason: &Uncheckable) -> (&'static str, String) {
+fn explain(reason: &Uncheckable, has_labels: bool) -> (&'static str, String) {
     match reason {
         Uncheckable::NoExpectations => (
             "no_expectations",
@@ -267,9 +267,15 @@ fn explain(reason: &Uncheckable) -> (&'static str, String) {
             layer_index,
         } => (
             "object_labels",
-            format!(
-                "{feature_name}, layer {layer_index}: enable object labels and use the full names of both objects printed at this height"
-            ),
+            if has_labels {
+                format!(
+                    "{feature_name}, layer {layer_index}: one of the two objects has no plastic here, or some plastic of a part has no label. Compare both names and the z_range with the `printing object` comments"
+                )
+            } else {
+                format!(
+                    "{feature_name}, layer {layer_index}: the file names no objects. Turn on `Label objects` in the slicer. Bambu Studio writes only numbers for its own printers, which this check cannot use"
+                )
+            },
         ),
         Uncheckable::FeatureLabels {
             feature_name,
@@ -402,7 +408,7 @@ fn text(c: &Coverage, report: &CheckReport) -> String {
         out.push('\n');
     }
     for reason in report.uncheckable() {
-        let (kind, message) = explain(reason);
+        let (kind, message) = explain(reason, c.object_labels);
         let _ = writeln!(out, "uncheckable {kind}: {}", safe_text(&message));
     }
     out
@@ -436,7 +442,13 @@ fn json(c: &Coverage, report: &CheckReport) -> String {
         ),
         (
             "uncheckable",
-            Json::List(report.uncheckable().iter().map(reason_json).collect()),
+            Json::List(
+                report
+                    .uncheckable()
+                    .iter()
+                    .map(|reason| reason_json(reason, c.object_labels))
+                    .collect(),
+            ),
         ),
     ])
 }
@@ -462,8 +474,8 @@ fn finding_json(hit: &ToolpathFinding) -> Json {
     Json::Object(fields)
 }
 
-fn reason_json(reason: &Uncheckable) -> Json {
-    let (kind, message) = explain(reason);
+fn reason_json(reason: &Uncheckable, has_labels: bool) -> Json {
+    let (kind, message) = explain(reason, has_labels);
     let mut fields = vec![("kind", kind.into()), ("message", message.into())];
     match reason {
         Uncheckable::NoLayers(name) | Uncheckable::WorkLimit(name) => {
@@ -546,9 +558,11 @@ mod tests {
             (Uncheckable::WorkLimit("bore".into()), "work_limit"),
         ];
         for (reason, name) in reasons {
-            let (got, msg) = explain(&reason);
-            assert_eq!(got, name);
-            assert!(!msg.is_empty());
+            for has_labels in [true, false] {
+                let (got, msg) = explain(&reason, has_labels);
+                assert_eq!(got, name);
+                assert!(!msg.is_empty());
+            }
         }
     }
 

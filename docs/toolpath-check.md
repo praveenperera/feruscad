@@ -87,7 +87,7 @@ line when known. Both lists must be empty for a pass.
 | `kind` | Meaning |
 | --- | --- |
 | `no_layers` | No printed layer overlaps the check's `z_range` |
-| `object_labels` | Missing object labels, or one of the two clearance objects has no plastic at that layer |
+| `object_labels` | Missing object labels, plastic of a part without one, or one of the two clearance objects has no plastic at that layer |
 | `feature_labels` | Missing slicer `TYPE` or `FEATURE` comments on plastic needed for the check |
 | `extrusion_mode` | Firmware extrusion mode (`G90`/`G91`/`M82`/`M83`) is ambiguous at `line` |
 | `layer_height` | Layer thickness above a gap could not be determined from comments |
@@ -205,6 +205,9 @@ therefore never pass. A contact between them is still a finding.
 - Layers begin at the slicer's layer comments (`LAYER_CHANGE`, `CHANGE_LAYER` or
   `LAYER:`). Small changes of Z inside one do not split it. In a file without
   them, every new Z is a layer, so scarf seams need these comments.
+- A `; printing object` comment gives the plastic behind it a label. A `; stop printing object`
+  comment ends only the object that it names. Comments with a `unique label id` name no object, so
+  they end one only in a file that has no stop with a name.
 - Heights are those of the slicer, without the `z_offset` of the printer.
 - Start and end G-code is not part of the print. That is plastic before the
   first layer comment without a slicer feature, and `Custom` plastic before

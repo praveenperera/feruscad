@@ -73,6 +73,39 @@ fn is_layer_marker(comment: &str) -> bool {
         })
 }
 
+/// Which object a comment ends
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop<'a> {
+    /// The one with this label
+    Named(&'a str),
+    /// One that the slicer only numbers
+    ///
+    /// Bambu Studio has no other stop, and it comes before the next start. OrcaSlicer adds it to the names, and only
+    /// writes it on the first move of the next object
+    Numbered,
+    /// Whatever is printing
+    Any,
+}
+
+impl<'a> Stop<'a> {
+    fn read(comment: &'a str) -> Option<Self> {
+        const STOP: &str = "stop printing object";
+        let (words, rest) = comment.split_at_checked(STOP.len())?;
+        if !words.eq_ignore_ascii_case(STOP) {
+            return None;
+        }
+        Some(if rest.trim().is_empty() {
+            Self::Any
+        } else if rest.starts_with(char::is_whitespace) {
+            Self::Named(rest.trim())
+        } else if rest.to_ascii_lowercase().starts_with(", unique label id:") {
+            Self::Numbered
+        } else {
+            Self::Any
+        })
+    }
+}
+
 /// What the profile and the whole file tell before the first move is read
 #[derive(Default)]
 struct Settings {
@@ -82,6 +115,8 @@ struct Settings {
     // the printer adds this to every height, and the layers of the slicer do not have it
     z_offset: f64,
     has_layer_markers: bool,
+    /// Names alone then tell where each object ends
+    has_named_stops: bool,
     flavor: StatedFlavor,
     lines: usize,
 }
@@ -95,6 +130,7 @@ impl Settings {
             out.flavor.line(line);
             if let Some(comment) = comment(line) {
                 out.has_layer_markers |= is_layer_marker(comment);
+                out.has_named_stops |= matches!(Stop::read(comment), Some(Stop::Named(_)));
                 out.setting(comment).map_err(|reason| ParseError::Line {
                     line: i + 1,
                     reason,
@@ -251,8 +287,10 @@ impl<'a> Machine<'a> {
             }
             self.object = Some(self.object_id(label)?);
             self.path.coverage.object_labels = true;
-        } else if lower.starts_with("stop printing object") {
-            self.object = None;
+        } else if let Some(stop) = Stop::read(text) {
+            if self.is_ended_by(stop) {
+                self.object = None;
+            }
         } else if let Some((tag, raw)) = lower.split_once(':') {
             let tag = tag.trim();
             if matches!(tag, "type" | "feature") {
@@ -290,6 +328,16 @@ impl<'a> Machine<'a> {
             }
         }
         Ok(())
+    }
+
+    fn is_ended_by(&self, stop: Stop<'_>) -> bool {
+        match stop {
+            Stop::Named(label) => self
+                .object
+                .is_some_and(|own| self.path.object_name(own) == label),
+            Stop::Numbered => !self.settings.has_named_stops,
+            Stop::Any => true,
+        }
     }
 
     fn object_id(&mut self, label: &str) -> Read<ObjectId> {
