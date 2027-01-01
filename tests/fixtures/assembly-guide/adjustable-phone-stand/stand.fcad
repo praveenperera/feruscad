@@ -1,0 +1,118 @@
+//! Adjustable phone stand with a through-bolt friction hinge
+
+/// Width of the tilting phone clamp between the friction washers
+input width: Length = 64mm in 64mm..=74mm
+/// Thickness of each upright arm
+input thickness: Length = 6mm in 6mm..=8mm
+/// Backward tilt from upright
+input tilt: Angle = 10deg in 0deg..=15deg
+/// Replace the specified locknut with an unidentified clearance envelope
+input incomplete: Bool = false
+
+let friction = 0.5mm
+let flat = washer(.M6)
+let nut_height = 6mm
+let inner = width / 2 + friction
+let outer = inner + thickness
+let seat = outer + flat.thickness()
+let pivot = 32mm
+
+fn build() -> Result<Design> {
+    let deck = box(width: 2 * outer + 12mm, depth: 100mm, height: 8mm, center: (0mm, 0mm, 4mm))?
+    let slots = for side in [-1, 1] {
+        box(width: thickness + 0.6mm, depth: 16.6mm, height: 10mm,
+            center: (side * (inner + thickness / 2), 0mm, 4mm))?
+    }
+    let base = part("base", deck.cut_all(slots)?, print: turn(0deg, around: X))?
+
+    // The tenons drop into the slots until the shoulders meet the deck.
+    let upright = box(width: thickness, depth: 24mm, height: 36mm, center: (0mm, 0mm, 26mm))?
+    let tab = box(width: thickness, depth: 16mm, height: 8mm, center: (0mm, 0mm, 5mm))?
+    let arm = upright.join(tab)?.cut(axle(low: -outer, high: outer, radius: 3.4mm)?)?
+    let left = part("left-arm", arm, place: (-inner - thickness / 2, 0mm, 0mm),
+        print: turn(90deg, around: Y))?
+    let right = part("right-arm", arm, place: (inner + thickness / 2, 0mm, 0mm),
+        print: turn(-90deg, around: Y))?
+
+    // Print on the broad back. The shelf supports the phone below the hinge.
+    let back = box(width, depth: 16mm, height: 90mm, center: (0mm, 0mm, 65mm))?
+    let shelf = box(width, depth: 19mm, height: 5mm, center: (0mm, -16.5mm, 22.5mm))?
+    let cradle = back.join(shelf)?.cut(axle(low: -outer, high: outer, radius: 3.4mm)?)?
+    let pose = turn(-tilt, around: X).then(Z * pivot)
+    let clamp = part("clamp", cradle.moved(-Z * pivot)?, place: pose,
+        print: turn(-90deg, around: X))?
+
+    let lf = reference("left-friction-washer", ring(low: -inner, high: -width / 2, radius: 8mm)?)?
+    let rf = reference("right-friction-washer", ring(low: width / 2, high: inner, radius: 8mm)?)?
+    let along_x = turn(90deg, around: Y)
+    let lw = reference("left-flat-washer", flat.solid()?, place: along_x.then((-seat, 0mm, pivot)))?
+    let rw = reference("right-flat-washer", flat.solid()?, place: along_x.then((outer, 0mm, pivot)))?
+
+    // Stock lengths allow at least 2 mm past the nominal retainer envelope.
+    let needed = 2 * seat + nut_height + 2mm
+    let length = if needed <= 90mm { 90mm } else if needed <= 100mm { 100mm } else { 110mm }
+    let cap = screw(.SocketHeadCap, .M6, length)?
+    let bolt = reference("bolt", cap.solid()?.moved(cap.place(at: (-seat, 0mm, pivot), into: X)?)?)?
+    // Smooth clearance bore only. No thread contact is represented.
+    let nut = if incomplete {
+        reference("retainer", ring(low: seat, high: seat + nut_height, radius: 6mm)?)?
+    } else {
+        let hex = regular(sides: 6, across: 10mm)?.extrude(nut_height, on: SIDE.moved((seat, 0mm, pivot))?)?
+        reference("m6-locknut", hex.cut(axle(low: seat - 1mm, high: seat + nut_height + 1mm, radius: 3.2mm)?)?)?
+    }
+
+    let order = assembly_order(base: [base], steps: [
+        insert_step(left, -Z, 120mm)?,
+        insert_step(lf, -X, 120mm)?,
+        insert_step(clamp, -Z, 120mm)?,
+        insert_step(rf, -X, 120mm)?,
+        insert_step(right, -Z, 120mm)?,
+        insert_step(lw, X, 120mm)?,
+        insert_step(bolt, X, length + 10mm)?,
+        insert_step(rw, -X, 120mm)?,
+        insert_step(nut, -X, 120mm)?,
+    ])?
+    design(
+        parts: [base, left, right, clamp, bolt, lw, lf, rf, rw, nut],
+        fits: [
+            left.rests_on(base)?, right.rests_on(base)?,
+            lw.seats(left)?, lf.seats(left)?, lf.seats(clamp)?,
+            rf.seats(clamp)?, rf.seats(right)?, rw.seats(right)?,
+            bolt.seats(lw)?, nut.seats(rw)?,
+        ],
+        requirements: [order],
+    )
+}
+
+fn axle(low: Length, high: Length, radius: Length) -> Result<Solid> {
+    cylinder_along(from: (low, 0mm, pivot), to: (high, 0mm, pivot), radius)?
+}
+
+fn ring(low: Length, high: Length, radius: Length) -> Result<Solid> {
+    axle(low, high, radius)?.cut(axle(low: low - 1mm, high: high + 1mm, radius: 3.2mm)?)
+}
+
+test "narrow" {
+    holds
+    size x of "bolt" between 95.99mm and 96.01mm
+    size x of "base" between 88.99mm and 89.01mm
+}
+
+test "thicker arms" {
+    given thickness = 8mm
+    holds
+    size x of "bolt" between 105.99mm and 106.01mm
+}
+
+test "unidentified retainer" {
+    given incomplete = true
+    holds
+    has part "retainer"
+}
+
+test "wide" {
+    given width = 74mm
+    holds
+    size x of "bolt" between 105.99mm and 106.01mm
+    size x of "base" between 98.99mm and 99.01mm
+}
