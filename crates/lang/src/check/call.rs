@@ -1051,7 +1051,14 @@ impl Checker<'_> {
     fn only_value(&mut self, name: &Name, arguments: &[Argument]) -> Result<(), Told> {
         let before = self.problems.len();
         let signature = format!("{}(value)", name.text);
-        self.named_places(&name.text, &["value"], &signature, arguments, &mut [true]);
+        self.named_places(
+            &name.text,
+            &["value"],
+            &signature,
+            arguments,
+            &mut [true],
+            None,
+        );
         if self.has_error_since(before) {
             self.check_loose(arguments);
             return Err(Told);
@@ -1170,7 +1177,8 @@ impl Checker<'_> {
             .map(|own| format!("{}: {}", own.name, own.ty))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut places = self.named_places(function, &names, &signature, arguments, &mut open);
+        let mut places =
+            self.named_places(function, &names, &signature, arguments, &mut open, host);
         // a variable that is named like a parameter
         let mut elsewhere: Vec<(usize, usize)> = Vec::new();
         for (index, (place, argument)) in places.iter_mut().zip(arguments).enumerate() {
@@ -1409,6 +1417,7 @@ impl Checker<'_> {
         signature: &str,
         arguments: &[Argument],
         open: &mut [bool],
+        host: Option<&Function>,
     ) -> Vec<Option<usize>> {
         let mut places = vec![None; arguments.len()];
         for (place, argument) in places.iter_mut().zip(arguments) {
@@ -1426,7 +1435,7 @@ impl Checker<'_> {
                     );
                     self.tell(problem.hint("leave one of them out"));
                 }
-                None => self.unknown_argument(function, names, signature, name, open),
+                None => self.unknown_argument(function, names, signature, name, open, host),
             }
         }
         places
@@ -1693,6 +1702,7 @@ impl Checker<'_> {
         signature: &str,
         name: &Name,
         open: &[bool],
+        host: Option<&Function>,
     ) {
         let left: Vec<&str> = names
             .iter()
@@ -1707,18 +1717,21 @@ impl Checker<'_> {
                     .to_string()
             }
             Some(near) => format!("write `{near}:`"),
-            None if left.is_empty() => format!(
-                "leave it out. `{function}` takes {}",
-                if names.is_empty() {
-                    "nothing".to_string()
-                } else {
-                    names.join(", ")
+            None => {
+                let names = match left.as_slice() {
+                    [] if names.is_empty() => {
+                        format!("leave it out. `{function}` takes nothing")
+                    }
+                    [] => format!("leave it out. `{function}` takes {}", names.join(", ")),
+                    [one] => format!("the only name that is left is `{one}`"),
+                    left => format!("the names that are left are {}", left.join(", ")),
+                };
+                // only the functions of the SDK get new arguments with a new version
+                match host {
+                    Some(_) => format!("{names}. {MAYBE_NEWER}"),
+                    None => names,
                 }
-            ),
-            None => match left.as_slice() {
-                [one] => format!("the only name that is left is `{one}`"),
-                left => format!("the names that are left are {}", left.join(", ")),
-            },
+            }
         };
         let problem = Diagnostic::new(
             ErrorCode::UnknownArgument,
@@ -2065,6 +2078,9 @@ const LEAN: &str = "write `lean: .Helical(20deg, .Right)` or `lean: .Herringbone
 
 /// An outline with equal sides
 const REGULAR: &str = "write `regular(sides: 6, across: 7mm)?`, with the size from flat to flat. It stands on a side, and `drawing.turned(30deg)?` puts it on a corner";
+
+/// Why an argument of the manual can be unknown here
+const MAYBE_NEWER: &str = "If a manual has it, that manual may be newer than this program, whose version `feruscad --version` tells";
 
 /// What to write for an argument that a call has elsewhere, and here has another name or form
 fn argument_habit(function: &str, name: &str) -> Option<&'static str> {

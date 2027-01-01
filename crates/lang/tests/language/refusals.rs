@@ -565,6 +565,18 @@ fn a_name_that_no_parameter_has_is_refused_in_every_call() {
             "the names that are left are condition, reason",
         ),
         (
+            "let _a = circle(radius: 1mm, smooth: 6)?",
+            "unknown_argument",
+            "smooth",
+            "the only name that is left is `at`. If a manual has it, that manual may be newer than this program, whose version `feruscad --version` tells",
+        ),
+        (
+            "fn five(a: Length) -> Length { a }\nfn w() -> Length { five(a: 1mm, smooth: 6) }",
+            "unknown_argument",
+            "smooth",
+            "leave it out. `five` takes a",
+        ),
+        (
             "let _a = max(a: 1mm, a: 2mm)",
             "duplicate_argument",
             "a",
