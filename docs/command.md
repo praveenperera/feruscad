@@ -825,16 +825,25 @@ removes the files of plates that are no longer needed, and `regenerate` removes 
 modified file. Such a file has the parts in their old positions, so do not use it together with the new ones. After `--layout regenerate` or
 `--anew` its part numbers do not match either.
 
-`--only PART` exports only the chosen printed part(s) in the slicer files (`.3mf`, `.stl`, `parts.json`), pictures, `viewer.html`, and any
-`--dxf`/`--svg` drawing. Repeat it for several parts (such as `--only clip --only pin`); duplicate names are ignored. For a split part, its
-name selects all of its pieces and a piece name selects that piece alone. Full design checks (overlap, clearance, motion, assembly order and
-other requirements) still run on the whole design so a broken assembly is not exported, while plate layout, plate count and bed checks cover
-only the chosen parts. The text report, `--json` (`export.exported_parts` and `export.omitted_parts`) and `report.json` (`omitted_parts`)
-list which parts were exported and which were left out. An unknown or reference part name exits with 2 and lists the available printed parts.
-A partial export lays out the chosen parts from scratch without rewriting `part-order.json`, so `check` reports that folder as stale until a
-full export replaces it; use `--anew` or `--out` to clean or separate leftover files. `--only` cannot be combined with `--viewer-only`,
-`--layout preserve`, `--layout repack`, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`,
-`--glb` or `--certificate` (use `--cad-part` for single-part CAD files).
+`--only PART` exports only that printed part for the slicer, for example to print it again after a change. Repeat it for several parts; a name
+that is there twice counts once. The name of a split part selects all of its pieces, and the name of a piece selects that piece alone.
+With `--dxf` or `--svg`, `--only` picks the part to draw and nothing else, so the slicer files have all parts.
+
+- The `.3mf` and `.stl` files, `parts.json`, the pictures and `viewer.html` have only the chosen parts, and no reference parts
+- All checks of the design still run on all parts, such as overlaps, clearances, motions and the assembly order, so a broken assembly is not
+  exported. Plates and bed checks cover only the chosen parts
+- The output names the parts that were exported and left out. They are also in `export.exported_parts` and `export.omitted_parts` of the JSON
+  and in `omitted_parts` of `report.json`
+- An unknown name or a reference part exits with 2 and lists the printed parts. A part that fails to build exits with 1 and its report
+- The chosen parts get a new layout, and keep the slicer settings that `--layout repack` carried over for them. `part-order.json` stays as it
+  was, so the next full export puts every part back in its place, with its settings
+- Files of the other parts from an earlier export stay, and they can be older than the design. Use `--anew` to remove them, or `--out` for
+  another folder. An OrcaSlicer project that refers to the files of a full export needs the partial one in another folder, because a partial export has
+  other part numbers
+- Until the next full export, `check` says that the folder has only some of the parts, and names the others
+
+Without a drawing, `--only` cannot be combined with `--viewer-only`, `--layout preserve`, `--layout repack`, `--step`, `--fcstd`, `--ipt`,
+`--sldprt`, `--f3d`, `--history`, `--glb` or `--certificate`, which are about the whole design. Use `--cad-part` for a CAD file of one part.
 
 `--viewer-only` runs the usual checks and then writes only `viewer.html` and `report.json`, without slicer files or
 pictures. It ignores earlier part positions, and it cannot be combined with `--layout`, `--anew`, `--only`, `--step`, `--fcstd`,
@@ -1004,7 +1013,7 @@ the outline of each printed part seen from above, in its assembled position.
 - `--view front` changes the view direction: `top`, `bottom`, `front`, `back`, `left` or `right`
 - `--section z=2` draws a cross-section instead. A `z` section is seen from above, `y` from the front and `x` from the right. Parts
   that the plane misses are omitted. A plane that coincides with a flat face shows the section immediately behind that face
-- `--only plate` selects only that part for both the slicer files and the flat drawings. Repeat it for each part. The name of a split part selects all of its pieces
+- `--only plate` draws only that part, and the slicer files still have all parts. Repeat it for each part. The name of a split part selects all of its pieces
 - `--svg-look picture` fills the areas and draws black edges, for display. Without it the SVG file has hairlines for a machine
 
 Each part has a layer with its name, and its holes have their own layer, such as `plate` and `plate--holes`. In an SVG file they are groups

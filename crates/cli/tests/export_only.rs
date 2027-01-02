@@ -501,6 +501,48 @@ fn a_chosen_part_that_cannot_be_made_is_no_unknown_name() {
 }
 
 #[test]
+fn with_a_drawing_only_picks_the_drawn_part_and_the_slicer_files_have_all() {
+    let folder = Folder::new("only-drawn", &[("widget.fcad", THREE_PARTS)]);
+    let drawn = [
+        "export",
+        "widget.fcad",
+        "--out",
+        "out",
+        "--dxf",
+        "a.dxf",
+        "--only",
+        "clip",
+    ];
+    let (exit, text) = folder.told(&[&drawn[..], &["--json"]].concat());
+    assert_eq!(exit, 0, "{text}");
+    let out = json_of(&text);
+    assert_eq!(out["export"]["dxf"]["layers"], serde_json::json!(["clip"]));
+    assert_eq!(out["export"]["omitted_parts"], serde_json::json!([]));
+    assert_eq!(out["parts"].as_array().unwrap().len(), 3);
+    assert!(folder.0.join("out/plate-2.3mf").is_file());
+    let xml = read_3mf_model(&folder.0.join("out/widget.3mf"));
+    assert!(xml.contains("name=\"base\"") && xml.contains("name=\"clip\""));
+
+    let more = [
+        "--step",
+        "a.step",
+        "--glb",
+        "a.glb",
+        "--history",
+        "a.json",
+        "--certificate",
+        "b.json",
+        "--layout",
+        "repack",
+    ];
+    let (exit, text) = folder.told(&[&drawn[..], &more].concat());
+    assert_eq!(exit, 0, "{text}");
+    for file in ["a.step", "a.glb", "a.json", "b.json"] {
+        assert!(folder.0.join(file).is_file(), "{file}");
+    }
+}
+
+#[test]
 fn conflicting_options_with_only_fail_clearly() {
     let folder = Folder::new("only-conflicts", &[("widget.fcad", THREE_PARTS)]);
 

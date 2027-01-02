@@ -593,25 +593,10 @@ pub struct ExportArgs {
     /// For --dxf and --svg: the side to look from. Without it, `top`
     #[arg(long, value_enum, value_name = "SIDE", requires = "flat")]
     pub view: Option<Side>,
-    /// Export only the printed part of this name, and draw only it in --dxf and --svg. Repeat for each part
-    #[arg(
-        long,
-        value_name = "PART",
-        conflicts_with_all = [
-            "viewer_only",
-            "step",
-            "fcstd",
-            "ipt",
-            "sldprt",
-            "f3d",
-            "cad_part",
-            "cad_history",
-            "history",
-            "glb",
-            "certificate"
-        ]
-    )]
-    pub only: Vec<String>,
+    /// Export only the printed part of this name for the slicer. With --dxf or --svg, it picks the part to draw instead, and the
+    /// slicer files have all parts. Repeat for each part
+    #[arg(long, value_name = "PART")]
+    only: Vec<String>,
     /// What the SVG file is for. Without it, `cut`
     #[arg(long, value_enum, value_name = "LOOK", requires = "svg")]
     pub svg_look: Option<FlatLook>,
@@ -623,6 +608,82 @@ pub struct ExportArgs {
     /// no pictures, and places in the files of an earlier export do not count
     #[arg(long, conflicts_with_all = ["anew", "layout", "only", "step", "fcstd", "ipt", "sldprt", "f3d", "cad_part", "cad_history", "history", "glb", "dxf", "svg", "certificate"])]
     pub viewer_only: bool,
+}
+
+/// What the parts that a caller names with `--only` are for
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickedParts<'a> {
+    /// Nobody named any, so everything has all parts
+    All,
+    /// A drawing shows only these, and the files for a slicer have all parts
+    Drawing(Vec<&'a str>),
+    /// The files for a slicer have only these
+    Slicer(Vec<&'a str>),
+}
+
+impl ExportArgs {
+    /// An export of a model with no more files than those for a slicer
+    pub fn plain(model: ModelArgs, layout: LayoutArgs) -> Self {
+        Self {
+            set: Vec::new(),
+            model,
+            layout,
+            step: StepArgs::default(),
+            fcstd: None,
+            cad: CadArgs::default(),
+            history: None,
+            glb: None,
+            dxf: None,
+            svg: None,
+            section: None,
+            view: None,
+            only: Vec::new(),
+            svg_look: None,
+            certificate: None,
+            viewer_only: false,
+        }
+    }
+
+    pub fn picked(&self) -> PickedParts<'_> {
+        let names = || self.only.iter().map(String::as_str).collect();
+        if self.only.is_empty() {
+            PickedParts::All
+        } else if self.dxf.is_some() || self.svg.is_some() {
+            PickedParts::Drawing(names())
+        } else {
+            PickedParts::Slicer(names())
+        }
+    }
+
+    /// The layout policy. Fails with a message when options say different things
+    pub fn policy(&self, json: bool) -> Result<LayoutPolicy, crate::Answer> {
+        let policy = self.layout.policy("export", json)?;
+        if !matches!(self.picked(), PickedParts::Slicer(_)) {
+            return Ok(policy);
+        }
+        let whole = [
+            ("--step", self.step.step.is_some()),
+            ("--fcstd", self.fcstd.is_some()),
+            ("--ipt", self.cad.ipt.is_some()),
+            ("--sldprt", self.cad.sldprt.is_some()),
+            ("--f3d", self.cad.f3d.is_some()),
+            ("--history", self.history.is_some()),
+            ("--glb", self.glb.is_some()),
+            ("--certificate", self.certificate.is_some()),
+        ];
+        let message = if let Some((name, _)) = whole.iter().find(|(_, is_there)| *is_there) {
+            format!(
+                "'--only <PART>' cannot be used with '{name} <FILE>', which is about the whole design, unless '--dxf' or '--svg' draws the part"
+            )
+        } else if matches!(self.layout.layout, Some(Layout::Preserve | Layout::Repack)) {
+            format!(
+                "'--only <PART>' cannot be used with '--layout {policy}', as a partial export lays out only the chosen parts"
+            )
+        } else {
+            return Ok(policy);
+        };
+        Err(conflict("export", message, json))
+    }
 }
 
 #[derive(ClapArgs, Default)]
@@ -729,47 +790,35 @@ impl LayoutArgs {
 
     /// Fails with a message when the two options say different things
     pub fn policy(self, command: &str, json: bool) -> Result<LayoutPolicy, crate::Answer> {
-        self.policy_with_only(command, false, json)
-    }
-
-    /// Fails when `--anew` conflicts with `--layout`, or when `--only` is paired with an explicit layout that assumes all parts
-    pub fn policy_with_only(
-        self,
-        command: &str,
-        has_only: bool,
-        json: bool,
-    ) -> Result<LayoutPolicy, crate::Answer> {
         let policy = match self.layout {
             None if self.anew => LayoutPolicy::Regenerate,
             None | Some(Layout::Preserve) => LayoutPolicy::Preserve,
             Some(Layout::Repack) => LayoutPolicy::RepackKeepingIdentity,
             Some(Layout::Regenerate) => LayoutPolicy::Regenerate,
         };
-        let conflict = if self.anew && policy != LayoutPolicy::Regenerate {
-            Some(format!(
+        if self.anew && policy != LayoutPolicy::Regenerate {
+            let message = format!(
                 "'--anew' cannot be used with '--layout {policy}', as it stands for '--layout regenerate'"
-            ))
-        } else if has_only && matches!(self.layout, Some(Layout::Preserve | Layout::Repack)) {
-            Some(format!(
-                "'--only' cannot be used with '--layout {policy}', as a partial export lays out only the chosen parts"
-            ))
-        } else {
-            None
-        };
-        if let Some(message) = conflict {
-            let mut whole = Args::command();
-            whole.build();
-            let command = whole
-                .find_subcommand_mut(command)
-                .expect("a layout command");
-            let error = command.error(ErrorKind::ArgumentConflict, message);
-            if json {
-                return Err(crate::misused(&error));
-            }
-            error.exit();
+            );
+            return Err(conflict(command, message, json));
         }
         Ok(policy)
     }
+}
+
+/// Tells that options of a command say different things, as the parser does for all others. It ends the
+/// program for a caller who reads text
+fn conflict(command: &str, message: String, json: bool) -> crate::Answer {
+    let mut whole = Args::command();
+    whole.build();
+    let command = whole
+        .find_subcommand_mut(command)
+        .expect("a layout command");
+    let error = command.error(ErrorKind::ArgumentConflict, message);
+    if json {
+        return crate::misused(&error);
+    }
+    error.exit()
 }
 
 #[derive(ClapArgs)]

@@ -1,6 +1,6 @@
 //! The plate that measures a printer
 
-use crate::args::{CalibrateArgs, ExportArgs, LayoutArgs, ModelArgs, StepArgs};
+use crate::args::{CalibrateArgs, ExportArgs, LayoutArgs, ModelArgs};
 use crate::model::{Session, export_of};
 use crate::{Answer, End};
 
@@ -12,33 +12,16 @@ pub const FILE: &str = "calibration.fcad";
 
 /// Writes its files, after the same checks as for any export
 pub fn calibrate(args: &CalibrateArgs) -> Answer {
-    let export = ExportArgs {
-        set: Vec::new(),
-        model: ModelArgs {
-            sizes: args.sizes.clone(),
-            printer: args.printer.clone(),
-            out: args.out.clone(),
-            seconds: args.seconds,
-            ..ModelArgs::of(FILE.into(), args.json)
-        },
-        layout: LayoutArgs::anew(args.anew),
-        step: StepArgs::default(),
-        fcstd: None,
-        cad: Default::default(),
-        history: None,
-        glb: None,
-        dxf: None,
-        svg: None,
-        section: None,
-        view: None,
-        only: Vec::new(),
-        svg_look: None,
-        certificate: None,
-        viewer_only: false,
+    let model = ModelArgs {
+        sizes: args.sizes.clone(),
+        printer: args.printer.clone(),
+        out: args.out.clone(),
+        seconds: args.seconds,
+        ..ModelArgs::of(FILE.into(), args.json)
     };
+    let export = ExportArgs::plain(model, LayoutArgs::anew(args.anew));
     let session = Session::of_plate(&export.model);
-    let answer = session
-        .and_then(|own| export_of(&own, &export, export.layout.policy("export", args.json)?));
+    let answer = session.and_then(|own| export_of(&own, &export, export.policy(args.json)?));
     let mut answer = answer.unwrap_or_else(|refusal| refusal);
     if answer.end == End::Done && !args.json {
         answer.text.push_str("Print calibration.3mf, and read it as `feruscad guide printers.md#print-the-calibration-plate` says. The numbers go into printer.json beside your models, each as { \"value\": 0.15, \"source\": \"measured\" }. A plain number counts as an estimate\n");

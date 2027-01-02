@@ -22,7 +22,7 @@ use feruscad_lang::{
     without_noise,
 };
 
-use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, Side};
+use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, PickedParts, Side};
 use crate::blame::{AtDefault, Blame, Tried, blame, is_blamable};
 use crate::bought::Bought;
 use crate::cad_export::{CadExportWanted, CadFile, CadRequest, FreeCadFile};
@@ -527,7 +527,10 @@ impl<'a> FlatWanted<'a> {
                 || FlatShow::Outline(args.view.unwrap_or_default()),
                 FlatShow::Section,
             ),
-            only: args.only.iter().map(String::as_str).collect(),
+            only: match args.picked() {
+                PickedParts::Drawing(names) => names,
+                PickedParts::All | PickedParts::Slicer(_) => Vec::new(),
+            },
             dxf,
             svg: svg.map(|path| (path, look)),
         })
@@ -840,6 +843,7 @@ pub struct Session {
     values: Option<Values>,
     runs: Runs,
     certify_motion: bool,
+    /// The parts that the files for a slicer have, or all if it is empty
     only: Vec<String>,
     /// The files that the model has read, with what was in them. It is nothing for one that could not be read
     seen: Mutex<BTreeMap<PathBuf, Option<Vec<u8>>>>,
@@ -1562,17 +1566,16 @@ fn check_all(args: &CheckArgs) -> Result<Answer, Answer> {
 }
 
 pub fn export(args: &ExportArgs) -> Answer {
-    let layout =
-        match args
-            .layout
-            .policy_with_only("export", !args.only.is_empty(), args.model.json)
-        {
-            Ok(layout) => layout,
-            Err(answer) => return answer,
-        };
-    let session = Session::open(&args.model).map(|mut own| {
-        own.only.clone_from(&args.only);
-        own
+    let layout = match args.policy(args.model.json) {
+        Ok(layout) => layout,
+        Err(answer) => return answer,
+    };
+    let session = Session::open(&args.model).map(|own| match args.picked() {
+        PickedParts::Slicer(names) => Session {
+            only: names.into_iter().map(Into::into).collect(),
+            ..own
+        },
+        PickedParts::All | PickedParts::Drawing(_) => own,
     });
     let answer = session.and_then(|own| export_of(&own, args, layout));
     answer.unwrap_or_else(|answer| answer)
