@@ -8,6 +8,7 @@ use feruscad_kernel::{
 mod motion {
     mod checks;
     mod cured;
+    mod depths;
     mod drives;
     mod errors;
     mod insertions;

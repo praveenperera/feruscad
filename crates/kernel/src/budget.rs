@@ -170,6 +170,16 @@ impl Watch {
         own.map(|limit| self.reach(limit)).or(outer)
     }
 
+    /// The time until this budget or one around it is over. None without a limit
+    #[cfg(not(target_arch = "wasm32"))]
+    fn time_left(&self) -> Option<Duration> {
+        let outer = self.outer.as_ref().and_then(|w| w.time_left());
+        let own = self
+            .ends
+            .map(|end| end.saturating_duration_since(Instant::now()));
+        own.into_iter().chain(outer).min()
+    }
+
     fn reach(&self, limit: Limit) -> Limit {
         *self.reached.get_or_init(|| limit)
     }
@@ -273,6 +283,21 @@ pub fn outside_budget<R>(work: impl FnOnce() -> R) -> Result<R, Limit> {
 /// only say that the work did not finish, and nothing about the shape
 pub fn limit_now() -> Option<Limit> {
     WATCH.with(|w| w.borrow().as_ref().and_then(|w| w.look()))
+}
+
+/// Whether the budget of this thread has less time left than this. Work that nobody needs can leave it
+/// to the rest then, before the limit ends the whole run
+pub(crate) fn is_short_of(time: Duration) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = time;
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    WATCH.with(|w| {
+        let left = w.borrow().as_ref().and_then(|w| w.time_left());
+        left.is_some_and(|left| left < time)
+    })
 }
 
 /// Fails once the budget that this thread works in is used up. Long loops ask this now and then
