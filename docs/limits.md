@@ -43,7 +43,7 @@ Beam-strain checks also omit three common printed-latch failures:
 - **Shallow catches:** the nozzle rounds the sharp edges of a hook, and use wears them down, so a
   shallow hook holds less than its drawing says.
 
-As far as we know, nobody has printed a part made with FerusCAD yet. The numbers on this page come from the program, or are common rules
+The numbers on this page come from the program, or are common rules
 where the page says so.
 
 ## What the checks warn about

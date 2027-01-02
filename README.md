@@ -15,7 +15,7 @@ npx skills add praveenperera/feruscad --skill feruscad
 feruscad demo
 ```
 
-FerusCAD is early software shipped in small releases. Known bugs and missing features remain, names may change, and nobody has printed a part made with FerusCAD yet. Prebuilt installers pull the latest published release from [GitHub Releases](https://github.com/praveenperera/feruscad/releases), crates.io, and npm. Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is published, [build from source](docs/install.md#build-from-source).
+FerusCAD is early software shipped in small releases. Known bugs and missing features remain, and names may change. Prebuilt installers pull the latest published release from [GitHub Releases](https://github.com/praveenperera/feruscad/releases), crates.io, and npm. Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is published, [build from source](docs/install.md#build-from-source).
 
 Convert CAD files locally in your browser at [feruscad.com/convert](https://feruscad.com/convert/) (zero uploads) or on the command line with `feruscad inspect`, `feruscad convert`, and `feruscad formats` ([docs/convert.md](docs/convert.md)). Conversion reads back the output to verify it. Use `feruscad export` when you want a verified 3D-print project or editable CAD files.
 
