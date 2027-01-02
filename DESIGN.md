@@ -591,10 +591,17 @@ The same feature writes F3D parts.
   A section is one loop of straight sides, with as many of them as the others have, or one of two circles on one axis.
   The limits are 64 sections, 512 edges in each and 2048 in all. Where parameters move corners they are 256 and 1536,
   so that FerusCAD can read the file. The file does not say which edges a wall joins. The `loft_edge_order` transfer
-  reports that Fusion has to find the same ones
-- The model of a part has no inverse angles, and it folds a formula of fixed sizes that it cannot hold to a number. The
+  reports that Fusion has to find the same ones. Fusion 2707.1.38 did so in five sample files with up to 6 sections and
+  36 corners, after each edit and after save and reopen. No edit there changed how far a section turns
+- The model of a part has no formula for `asin`, `acos`, `atan`, `atan2`, `angle_to`, `exp`, `ln`, `pow` and `round`, and
+  the capture works them out with the present sizes. It does the same for `floor` and `ceil` of fixed sizes, for a
+  comparison that no input can change, for the number of rounds of a loop, and for a long formula without an input. The
   capture of a `loft` says which named sizes its sections lost that way, with a transfer for `equations` that is
-  `fixed`. Strict refuses such a loft
+  `fixed`. Strict refuses such a loft. A name keeps its value together with what the value lost (`expand::Named`), as
+  each call of a helper binds its names again
+- A condition or a count without an input that picks between whole solids keeps the solid that the present sizes pick,
+  for a `loft` as for every other solid, and this is no loss. The Inventor, SOLIDWORKS and Fusion writers list a size
+  that only steers such a choice as not used by the part
 - A round body is refused if parameters tilt every plane through its axis, as a sketch needs a plane that keeps its
   direction
 - A vector whose components keep their ratio and whose leading component stays on one side of zero gives a

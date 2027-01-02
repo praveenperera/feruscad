@@ -1105,7 +1105,7 @@ The transfers explain which steps and sizes you can change and what was lost.
 `editable_history` means editable construction, `editable_history_with_lost_sizes` means the same with
 named sizes that are only numbers in the steps, `checked_intermediate_solid` means a fixed base with
 editable steps, and `fixed_solid` means only the final shape. All checks are offline.
-`native_verified` is false. There were 0 native Inventor/SOLIDWORKS/Fusion runs.
+`native_verified` is false, as an export never starts Inventor, SOLIDWORKS or Fusion.
 
 ### Lofts in Fusion
 
@@ -1114,16 +1114,33 @@ as the others. Two circles on one axis work too. Levels and corners follow their
 feature for each two neighboring sections, so the walls stay straight between them.
 
 A loft can have 64 sections, 512 sides in each and 2048 sides in all. If parameters move corners, it can have 256 sides in
-each and 1536 in all. No Fusion run has confirmed that an edit keeps the same corners joined, so check a twisted loft
-after the first edit.
+each and 1536 in all.
+
+In Fusion 2707.1.38, five sample files with up to 6 sections and 36 corners kept the same corners joined after each edit,
+and after save and reopen. No sample changed how far a section turns, so check a twisted loft after such an edit.
 
 Strict mode refuses smooth lofts, and lofts between planes that are not parallel, sections with holes or curved sides,
 other numbers of sides or more than two circles.
 
-Corners from `asin`, `acos`, `atan` or `atan2` only keep the present values of the sizes in these calls. The transfers
-name the sizes, and strict mode refuses the loft in every format. By default the file keeps its steps and all other
-sizes editable, and its editability is `editable_history_with_lost_sizes`. If an `input` is in such a call, no file
-keeps the loft as an editable step.
+### Sizes that a loft loses
+
+The sections of a `loft` only keep the present values of these sizes, so they do not follow an edit correctly:
+
+- sizes in `asin`, `acos`, `atan`, `atan2`, `angle_to`, `exp`, `ln`, `pow` or `round`
+- sizes without an input in `floor` or `ceil`
+- sizes in a comparison that has the same result for all values of the inputs, as in `if depth > limit { 15deg } else { 10deg }`
+- sizes that set how many corners or sections a loop makes
+- sizes in a long formula without an input
+
+The transfers name the sizes, and strict mode refuses the loft in every format. By default the file keeps its steps and
+all other sizes editable, and its editability is `editable_history_with_lost_sizes`. A name for the result, as in
+`let half = asin(depth / reach)`, stays editable itself. If an `input` is in a call of the first entry, no file keeps the
+loft as an editable step.
+
+A condition or a count without an input can also pick between whole solids, as in
+`if depth > limit { tower(..)? } else { slab(..)? }`. Every file then keeps the solid that the present sizes pick, for lofts as
+for all other solids, and strict mode accepts it. Inventor, SOLIDWORKS and Fusion exports list a size that only steers
+such a choice as not used by the part.
 
 ## Flat drawings for a laser cutter
 
