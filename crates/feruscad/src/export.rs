@@ -403,29 +403,30 @@ impl Verified {
         let lock = Lock::of(folder)?;
         let is_partial = self.selection.is_partial();
         let is_repack = !is_partial && layout == LayoutPolicy::RepackKeepingIdentity;
-        let mut before = match layout {
+        let before = match layout {
             LayoutPolicy::Preserve | LayoutPolicy::RepackKeepingIdentity => Order::read(folder)?,
-            LayoutPolicy::Regenerate => Order::default(),
+            LayoutPolicy::Regenerate => None,
         };
-        // without parts from before there is nothing to pack again, so all policies do the same
-        let goes_on = !before.is_empty();
+        // an order without parts is one too, as exports of some parts leave it
+        let has_order = before.is_some();
+        let mut before = before.unwrap_or_default();
         let path = format!("{}.3mf", self.design().name());
-        let theirs = if is_repack && goes_on {
-            lock.changed(&path)?
+        let theirs = if is_repack && has_order {
+            lock.changed(&path)?.map(|theirs| {
+                let copy = format!("{}-tuned-{}.3mf", self.design().name(), &theirs.sha256[..8]);
+                (theirs, copy)
+            })
         } else {
             None
         };
         let mut notes = Vec::new();
-        if let Some(theirs) = &theirs {
-            let ids = before.ids();
+        if let Some((theirs, copy)) = &theirs {
+            let mut ids = before.ids();
+            ids.extend(self.printed_names());
             let there = folder.join(&path);
             let found = TunedProject::read(&there, &theirs.bytes, &ids, &print::asked_in(folder))?;
-            notes.extend(
-                found
-                    .notes
-                    .into_iter()
-                    .map(|text| format!("{path}: {text}")),
-            );
+            let told = self.told_of(&found, copy);
+            notes.extend(told.into_iter().map(|text| format!("{path}: {text}")));
             before = before.with_tuned(found.parts);
         }
         let Arranged {
@@ -439,11 +440,7 @@ impl Verified {
             self.arranged_after(&before, is_repack, folder)?
         };
         let mut files = self.files_on(&plates, &order, &report, &moved)?;
-        if let Some(theirs) = theirs {
-            let copy = format!("{}-tuned-{}.3mf", self.design().name(), &theirs.sha256[..8]);
-            notes.push(format!(
-                "{path}: somebody changed it, so it stays as {copy}. The settings of its parts are in the new one, and those of the whole project, such as the process, are only in the copy"
-            ));
+        if let Some((theirs, copy)) = theirs {
             files = files
                 .into_iter()
                 .map(|f| match f.path() == path {
@@ -470,7 +467,7 @@ impl Verified {
         .map_err(|fault| {
             let project = folder.join(&path).display().to_string();
             if layout == LayoutPolicy::Preserve
-                && goes_on
+                && has_order
                 && fault.code == FaultCode::NotOurs
                 && fault.subject == project
                 && matches!(lock.changed(&path), Ok(Some(_)))
@@ -495,6 +492,55 @@ impl Verified {
             delta,
             omitted: self.selection.omitted().to_vec(),
         })
+    }
+
+    /// The names of the printed pieces, as files have them
+    fn printed_names(&self) -> impl Iterator<Item = &str> {
+        self.set.pieces.iter().map(|piece| piece.name.as_str())
+    }
+
+    /// What became of a project that somebody saved and that stays as `copy`
+    fn told_of(&self, found: &TunedProject, copy: &str) -> Vec<String> {
+        let is_in_design = |name: &str| {
+            self.design()
+                .parts()
+                .iter()
+                .any(|part| part.name().as_str() == name)
+        };
+        let strangers = found.strangers.iter().map(|name| {
+            let why = if is_in_design(name) {
+                "is in the design, but not as one printed part"
+            } else {
+                "is no part of the design"
+            };
+            format!("the object \"{name}\" {why}, so it was left out")
+        });
+        let mut told: Vec<String> = strangers.chain(found.notes.iter().cloned()).collect();
+
+        let tuned = found.parts.iter().filter(|(_, tuned)| !tuned.is_empty());
+        let (new, gone): (Vec<&str>, Vec<&str>) = tuned
+            .map(|(name, _)| name.as_str())
+            .partition(|name| self.printed_names().any(|own| own == *name));
+        let incomplete: Vec<&str> = found.incomplete.iter().map(String::as_str).collect();
+        let mut text = format!("somebody changed it, so it stays as {copy}");
+        if !new.is_empty() {
+            text += &format!(
+                ". The new one has the settings of {}, except where the design has its own",
+                new.join(", ")
+            );
+        }
+        if !gone.is_empty() {
+            text += &format!(
+                ". part-order.json keeps those of {}, which the new files do not have",
+                gone.join(", ")
+            );
+        }
+        if !incomplete.is_empty() {
+            text += &format!(". Not all settings of {} came along", incomplete.join(", "));
+        }
+        text += ". The settings of the whole project, such as the process, are only in the copy";
+        told.push(text);
+        told
     }
 
     /// The selected parts on plates of their own. They say nothing about the order of the design, so the

@@ -95,7 +95,7 @@ fn read(parts: Value) -> Result<Order> {
     let folder = TempDir::new().unwrap();
     let order = json!({"format": "kit-part-order", "version": 1, "parts": parts});
     fs::write(folder.path().join("part-order.json"), order.to_string()).unwrap();
-    Order::read(folder.path())
+    Order::read(folder.path()).map(|order| order.expect("the list is there"))
 }
 
 /// Parts with their plates from before, and no places
@@ -374,7 +374,8 @@ fn an_order_that_this_program_never_wrote_is_refused() {
         assert_eq!(read(bad).unwrap_err().code, FaultCode::NotOurs);
     }
     let folder = TempDir::new().unwrap();
-    assert_eq!(Order::read(folder.path()).unwrap(), Order::default());
+    assert_eq!(Order::read(folder.path()).unwrap(), None);
+    assert_eq!(read(json!([])).unwrap(), Order::default());
     let other = json!({"format": "other", "version": 1, "parts": []}).to_string();
     let newer = json!({"format": "kit-part-order", "version": 2, "parts": []}).to_string();
     let far = json!({"plates": [{"number": 37, "parts": ["a"]}]}).to_string();

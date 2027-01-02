@@ -1,6 +1,6 @@
 //! What somebody chose for single parts in OrcaSlicer, which a new layout takes along
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use feruscad_files::{SlicerObject, read_slicer_objects};
@@ -76,6 +76,10 @@ pub(crate) struct Asked {
 #[derive(Debug, Default)]
 pub(crate) struct TunedProject {
     pub(crate) parts: BTreeMap<String, Tuned>,
+    /// The names of the objects that are none of the known parts
+    pub(crate) strangers: Vec<String>,
+    /// The names of all objects of which something does not come along
+    pub(crate) incomplete: BTreeSet<String>,
     pub(crate) notes: Vec<String>,
 }
 
@@ -97,17 +101,25 @@ impl TunedProject {
         let mut found = Self::default();
         for object in objects {
             let name = &object.name;
+            let own = asked.get(name).cloned().unwrap_or_default();
             if !ids.contains(&name.as_str()) {
-                let text =
-                    format!("the object \"{name}\" is no part of the design, so it was left out");
-                found.notes.push(text);
+                let mut lost = Self::default();
+                let tuned = lost.of_object(&object, &own);
+                if !tuned.is_empty() || !lost.notes.is_empty() {
+                    found.incomplete.insert(name.clone());
+                }
+                found.strangers.push(object.name);
             } else if found.parts.contains_key(name) {
                 let text =
                     format!("part {name} is there more than once, and the first one counted");
                 found.notes.push(text);
+                found.incomplete.insert(object.name);
             } else {
-                let own = asked.get(name).cloned().unwrap_or_default();
+                let told = found.notes.len();
                 let tuned = found.of_object(&object, &own);
+                if found.notes.len() > told {
+                    found.incomplete.insert(name.clone());
+                }
                 found.parts.insert(object.name, tuned);
             }
         }

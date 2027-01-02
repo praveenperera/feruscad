@@ -281,8 +281,9 @@ impl RawKnown {
 }
 
 impl Order {
-    /// What an earlier export left in a folder. One of another program has only `parts.json`
-    pub(crate) fn read(folder: &Path) -> Result<Self> {
+    /// What an earlier export left in a folder, or nothing where no list of parts is. One of another
+    /// program has only `parts.json`. After exports of some parts alone, the list is there and empty
+    pub(crate) fn read(folder: &Path) -> Result<Option<Self>> {
         let path = folder.join(ORDER);
         if let Some(raw) = read_if_there::<RawOrder>(&path)? {
             let is_known = raw.format == FORMAT && raw.version == 1;
@@ -292,17 +293,19 @@ impl Order {
                     is_repacked: raw.is_repacked,
                     ..own
                 })
+                .map(Some)
                 .ok_or_else(|| stray(&path));
         }
         let path = folder.join("parts.json");
-        let list = read_if_there::<RawList>(&path)?;
-        let plates = list.map_or_else(Vec::new, |list| list.plates);
-        let known = plates.into_iter().flat_map(|p| {
+        let Some(list) = read_if_there::<RawList>(&path)? else {
+            return Ok(None);
+        };
+        let known = list.plates.into_iter().flat_map(|p| {
             let plate = p.number;
             let parts = p.parts.into_iter();
             parts.map(move |id| RawKnown::new(id, plate))
         });
-        Self::checked(known).ok_or_else(|| stray(&path))
+        Self::checked(known).map(Some).ok_or_else(|| stray(&path))
     }
 
     fn checked(parts: impl IntoIterator<Item = RawKnown>) -> Option<Self> {

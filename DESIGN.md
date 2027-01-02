@@ -253,7 +253,9 @@ Inputs (declared sizes with ranges) + Printer
 - A project that somebody saved over `<design>.3mf` is only replaced by a repack. It reads the settings of single parts and bodies, writes
   them into the new project and keeps them in `part-order.json` for later exports. The saved file stays as `<design>-tuned-<hash>.3mf`,
   which is there before the new one takes its place. Names, filaments and what the slicer notes for itself are no settings. Each setting that the
-  design has itself, such as `walls`, replaces the saved one of the part and of all of its bodies, as OrcaSlicer lets a body override its part
+  design has itself, such as `walls`, replaces the saved one of the part and of all of its bodies, as OrcaSlicer lets a body override its part.
+  The known parts are those of the order and the printed ones of the design now, since a partial export adds none to the order. An order without
+  parts is still one. Only a folder without any list of parts cannot tell whose settings they are, so there even a repack is refused
 - A `BedMargin` is never below zero and always leaves room on the bed, which `Printer` checks for every bed and margin. Packing and the
   check of the bed share one `PrintArea`. An edge without a margin has none that a part or its brim could reach into
 - The clearance bias of a material goes on top of each class of fit, and every body between two sides has a say in it, also one without a

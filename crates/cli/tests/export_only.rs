@@ -4,7 +4,7 @@
 mod folder;
 
 use std::fs;
-use std::io::Read as _;
+use std::io::{Cursor, Read as _, Write as _};
 use std::path::Path;
 
 use folder::{Folder, assert_has};
@@ -754,4 +754,174 @@ fn split_part_name_or_piece_name_and_valid_assembly_order_viewer_work() {
     assert_eq!(order["ok"], true);
     assert_eq!(order["export"]["notes"], serde_json::json!([]));
     assert!(folder.0.join("base-only/viewer.html").is_file());
+}
+
+/// Opens a project, gives each of these parts a setting, and saves it as a slicer does
+fn tune(project: &Path, parts: &[(&str, &str)]) {
+    let mut old = zip::ZipArchive::new(fs::File::open(project).unwrap()).unwrap();
+    let mut new = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..old.len() {
+        let mut file = old.by_index(i).unwrap();
+        let name = file.name().unwrap().into_owned();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        if name == CONFIG {
+            for (part, setting) in parts {
+                let line = format!("\n  <metadata key=\"name\" value=\"{part}\"/>\n");
+                assert_eq!(text.matches(&line).count(), 1, "{part} in {text}");
+                let more = format!("{line}  {setting}\n");
+                text = text.replace(&line, &more);
+            }
+        }
+        new.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        new.write_all(text.as_bytes()).unwrap();
+    }
+    fs::write(project, new.finish().unwrap().into_inner()).unwrap();
+}
+
+const CONFIG: &str = "Metadata/model_settings.config";
+
+const SEVEN_LOOPS: &str = "<metadata key=\"wall_loops\" value=\"7\"/>";
+const FOUR_LOOPS: &str = "<metadata key=\"wall_loops\" value=\"4\"/>";
+const DENSE: &str = "<metadata key=\"sparse_infill_density\" value=\"40%\"/>";
+
+/// What the project asks of the slicer for one part
+fn object_settings(project: &Path, part: &str) -> String {
+    let mut zip = zip::ZipArchive::new(fs::File::open(project).unwrap()).unwrap();
+    let mut text = String::new();
+    zip.by_name(CONFIG)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    let name = format!("<metadata key=\"name\" value=\"{part}\"/>");
+    let mut objects = text.split("</object>").filter(|own| own.contains(&name));
+    objects.next().expect("the part is there").to_owned()
+}
+
+fn kept_settings(folder: &Path, part: &str) -> Value {
+    let order = json_of(&fs::read_to_string(folder.join("part-order.json")).unwrap());
+    let mut parts = order["parts"].as_array().unwrap().iter();
+    let own = parts.find(|own| own["id"] == part).expect("a known part");
+    own["settings"].clone()
+}
+
+const HINT: &str = "export all parts with the layout repack first";
+
+#[test]
+fn a_repack_keeps_the_settings_of_a_part_that_only_a_partial_export_had() {
+    let folder = Folder::new("only-hook", &[("widget.fcad", THREE_PARTS)]);
+    let export = |more: &[&str]| {
+        let all = ["export", "widget.fcad", "--out", "out"];
+        folder.told(&[&all[..], more].concat())
+    };
+    let out = folder.0.join("out");
+    let project = out.join("widget.3mf");
+    let (exit, text) = export(&[]);
+    assert_eq!(exit, 0, "{text}");
+
+    // the design gets a hook, and only the hook is printed
+    let more = THREE_PARTS
+        .replace(
+            "    design(parts: [",
+            "    let hook = box(width: 20mm, depth: 20mm, height: 8mm, center: (60mm, 0mm, 40mm))?\n    design(parts: [",
+        )
+        .replace(
+            "part(\"clip\", clip)?,",
+            "part(\"clip\", clip)?,\n        part(\"hook\", hook)?,",
+        );
+    fs::write(folder.0.join("widget.fcad"), more).unwrap();
+    let (exit, text) = export(&["--only", "hook"]);
+    assert_eq!(exit, 0, "{text}");
+    tune(&project, &[("hook", SEVEN_LOOPS)]);
+    for wanted in [&["--only", "hook"][..], &["--only", "clip"]] {
+        let (exit, text) = export(wanted);
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &["not_ours", HINT]);
+    }
+
+    let (exit, text) = export(&["--layout", "repack"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            ". The new one has the settings of hook, except where the design has its own. The settings of the whole project",
+        ],
+    );
+    assert!(!text.contains("is no part of the design"), "{text}");
+    assert!(object_settings(&project, "hook").contains(SEVEN_LOOPS));
+    assert!(!object_settings(&project, "clip").contains("wall_loops"));
+    assert_eq!(
+        kept_settings(&out, "hook"),
+        serde_json::json!({"wall_loops": "7"})
+    );
+
+    // the way is free again, and the hook still has them
+    let (exit, text) = export(&["--only", "hook"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(object_settings(&project, "hook").contains(SEVEN_LOOPS));
+
+    // without the hook, its settings wait in the order, and nobody says that they are in the project
+    tune(&project, &[("hook", DENSE)]);
+    fs::write(folder.0.join("widget.fcad"), THREE_PARTS).unwrap();
+    let (exit, text) = export(&["--layout", "repack"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[". part-order.json keeps those of hook, which the new files do not have. "],
+    );
+    assert!(!text.contains("The new one has the settings"), "{text}");
+    assert_eq!(
+        kept_settings(&out, "hook"),
+        serde_json::json!({"wall_loops": "7", "sparse_infill_density": "40%"})
+    );
+}
+
+#[test]
+fn a_repack_keeps_the_settings_in_a_folder_that_only_had_partial_exports() {
+    let folder = Folder::new("only-partial", &[("widget.fcad", THREE_PARTS)]);
+    let export = |more: &[&str]| {
+        let all = ["export", "widget.fcad", "--out", "out"];
+        folder.told(&[&all[..], more].concat())
+    };
+    let out = folder.0.join("out");
+    let project = out.join("widget.3mf");
+    let (exit, text) = export(&["--only", "clip", "--only", "lid"]);
+    assert_eq!(exit, 0, "{text}");
+    tune(&project, &[("clip", SEVEN_LOOPS), ("lid", FOUR_LOOPS)]);
+
+    let (exit, text) = export(&["--only", "clip"]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &["not_ours", HINT]);
+    let (exit, text) = export(&[]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &["not_ours", "export with the layout repack to keep"],
+    );
+    let (exit, text) = export(&["--anew"]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &["not_ours"]);
+    assert!(!text.contains("layout repack"), "{text}");
+
+    // the lid goes away before the repack, so its settings have no place
+    let is_lid = |line: &&str| line.contains("let lid = ") || line.contains("part(\"lid\"");
+    let less: Vec<&str> = THREE_PARTS.lines().filter(|line| !is_lid(line)).collect();
+    fs::write(folder.0.join("widget.fcad"), less.join("\n")).unwrap();
+    let (exit, text) = export(&["--layout", "repack"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "the object \"lid\" is no part of the design, so it was left out",
+            ". The new one has the settings of clip, except where the design has its own. Not all settings of lid came along. ",
+        ],
+    );
+    assert!(object_settings(&project, "clip").contains(SEVEN_LOOPS));
+    assert!(!object_settings(&project, "base").contains("wall_loops"));
+    assert_eq!(
+        kept_settings(&out, "clip"),
+        serde_json::json!({"wall_loops": "7"})
+    );
+    assert_eq!(kept_settings(&out, "base"), Value::Null);
 }
