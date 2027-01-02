@@ -96,6 +96,17 @@ These calls move one part, or a few, while all others stay fixed:
 - `part_play(part, along: Z, at_least: 5mm)?` requires at least that much play. The alternatives are `at_most`, `locked` for both directions of a line or a turn,
   and no limit argument for a part that must be free. It takes `along` or `around`, `together_with` and `without`
 
+When something stops the part, the answer also says how deep that contact is: `until it meets base, which reaches at least 0.45mm into its way`.
+As long as no place of the two moves aside by that much, across the way, the part cannot get past.
+
+- All parts count as rigid. Compare the depth with how far an arm, a hook or a rim [can bend out of the way](#a-part-held-by-something-that-bends)
+- If several contacts stop the part, the deepest one counts. Two arms with a bead behind each give the depth of one side, as each arm moves by itself
+- On a slanted or round contact and in a thread, the depth is how far the two overlap as seen along the way. For a turn, it is measured from the axis and
+  along it. Anything deeper than 10 mm is given as 10 mm
+- The depth is never more than there is, but it can be less, above all where round faces have very fine facets. So moving aside by that much need not free the part
+- There is no limit for it and no warning, as it says nothing about force or strength. In an M3 thread with 0.1 mm of clearance it is 0.167 mm
+- A press fit has no depth, since the fit holds the part and not a stop. The answer also leaves it out if the time of the checks is nearly over
+
 ## A part held by something that bends
 
 **FerusCAD treats every part of a `.fcad` model as rigid.** Where a bead, hook or latch holds a part by something that bends, such as a long thin arm, a `part_play` that
@@ -135,7 +146,7 @@ fn build() -> Result<Design> {
 ```
 
 `feruscad check held.fcad` holds, and `feruscad check held.fcad arms=Spread` refuses the model: the beads reach 0.4 mm into arms that can move 0.5 mm, so the
-plug comes out. With `bead=0.8mm` both scenes hold. `--ends` checks every scene.
+plug comes out. The answer of the first scene states that depth of 0.4 mm. With `bead=0.8mm` both scenes hold. `--ends` checks every scene.
 
 - Move the arms as far as something lets them go, and not as far as you expect them to bend. If nothing stops them, add a stop or tell the user
 - What counts is how far an arm moves beside the bead. One that is stopped lower down moves farther at its tip

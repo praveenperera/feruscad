@@ -182,6 +182,52 @@ fn parts_that_are_joined_move_alike_and_a_bought_one_is_named() {
     );
 }
 
+/// A plug between two arms that stand aside by this much, with a bead of 0.45 mm in a groove of each
+fn plug_between_arms(aside: f64) -> String {
+    let arm = |side: f64| {
+        let (middle, inner) = (side * (11.2 + aside), side * (10.0 + aside));
+        format!(
+            "box(width: 2.4mm, depth: 12mm, height: 60mm, center: ({middle}mm, 0mm, 30mm))?.cut(box(width: 1.1mm, depth: 14mm, height: 1.2mm, center: ({inner}mm, 0mm, 54mm))?)?"
+        )
+    };
+    let (right, left) = (arm(1.0), arm(-1.0));
+    format!(
+        "
+    let foot = box(width: 40mm, depth: 20mm, height: 3mm, center: (0mm, 0mm, -1.4mm))?
+    let base = part(\"base\", foot.join({right})?.join({left})?)?
+    let body = box(width: 19.7mm, depth: 10mm, height: 9mm, center: (0mm, 0mm, 54.5mm))?
+    let beads = box(width: 20.9mm, depth: 10mm, height: 0.6mm, center: (0mm, 0mm, 54mm))?
+    let plug = part(\"plug\", body.join(beads)?)?
+    let parts = [base, plug]
+"
+    )
+}
+
+#[test]
+fn a_part_that_is_held_tells_how_deep() {
+    let ask = |aside: f64| {
+        let parts = plug_between_arms(aside);
+        answer(&parts, "part_play(plug, along: Z, at_most: 0.5mm)?")
+    };
+    for (aside, depth) in [(0.0, "0.45mm"), (0.3, "0.15mm")] {
+        let held = ask(aside);
+        assert!(matches!(held.verdict, Verdict::Holds(_)), "{held}");
+        assert_eq!(
+            held.text,
+            format!("toward +z, until it meets base, which reaches at least {depth} into its way")
+        );
+        let found = held.stop_depth.expect("a depth");
+        assert_eq!(
+            (found.part.as_str(), found.at_least.to_string().as_str()),
+            ("base", depth)
+        );
+    }
+    let free = ask(0.5);
+    assert!(matches!(free.verdict, Verdict::Fails(_)), "{free}");
+    assert_eq!(free.stop_depth, None);
+    assert!(free.text.ends_with("and then it is free"), "{free}");
+}
+
 #[test]
 fn a_part_slides_out_or_stops() {
     let rule = |rule: &str| answer(ENCLOSURE, rule);

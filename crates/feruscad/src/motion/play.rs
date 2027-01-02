@@ -12,7 +12,7 @@ use crate::name::Name;
 use crate::part::Part;
 use crate::place::{Axis, Direction};
 use crate::report::{
-    Answer, AnswerKey, Basis, Detail, Limits, PlayLimit, PlayWay, Subject, Verdict,
+    Answer, AnswerKey, Basis, Detail, Limits, PlayLimit, PlayWay, StopDepth, Subject, Verdict,
 };
 use crate::require::{PartFit, Requirement};
 use crate::text::tidy;
@@ -95,6 +95,12 @@ enum Missed {
 impl From<MotionError> for Missed {
     fn from(e: MotionError) -> Self {
         Self::Motion(e)
+    }
+}
+
+impl From<kernel::ShapeError> for Missed {
+    fn from(e: kernel::ShapeError) -> Self {
+        Self::Motion(e.into())
     }
 }
 
@@ -445,8 +451,12 @@ impl PartPlay {
         travel: Travel,
     ) -> Answer {
         let Travel { step, text, .. } = travel;
-        let mut answer = match self.went(step, parts, fits) {
-            Ok(went) => judged(reach, &went, self.going.len() > 1),
+        let found = self.went(step, parts, fits).and_then(|went| {
+            let depth = self.depth(step, parts, &went)?;
+            Ok((went, depth))
+        });
+        let mut answer = match found {
+            Ok((went, depth)) => judged(reach, &went, depth, self.going.len() > 1),
             Err(Missed::Motion(MotionError::Unproven { second, value, .. })) => unclear(format!(
                 "nothing is known from {} on, as it stays too close to {second} for too long. Leave a wider gap between them",
                 D::of_count(rough(value))
@@ -459,6 +469,53 @@ impl PartPlay {
                 "it starts as modeled, goes straight or in a circle, and all others stay where they are".into(),
             );
         answer
+    }
+
+    /// How deep the contact is that stopped them. None without one, as in a press fit, and where the
+    /// search for it fails, since how far they went is known without it. Only a stop from another thread
+    /// ends the answer too
+    fn depth(
+        &self,
+        step: PartMove,
+        parts: &[Part],
+        went: &Went<'_>,
+    ) -> std::result::Result<Option<StopDepth>, Missed> {
+        let (Some(travel), Some(stopped)) = (went.travel, &went.stopped) else {
+            return Ok(None);
+        };
+        if stopped.is_pressed {
+            return Ok(None);
+        }
+        let solids = |is_going: bool| {
+            let is_there = |p: &&Part| !self.taken.contains(p.name());
+            parts
+                .iter()
+                .filter(is_there)
+                .filter(|p| self.going.contains(p.name()) == is_going)
+                .map(|p| Ok((p.name(), p.placed_whole()?)))
+                .collect::<Result<Vec<_>>>()
+        };
+        let (Ok(going), Ok(others)) = (solids(true), solids(false)) else {
+            return Ok(None);
+        };
+        let going: Vec<&kernel::Solid> = going.iter().map(|(_, s)| &**s).collect();
+        let in_the_way: Vec<(&str, &kernel::Solid)> =
+            others.iter().map(|(n, s)| (n.as_str(), &**s)).collect();
+        let found = match kernel::stop_depth(&going, &in_the_way, step, travel) {
+            Ok(found) => found,
+            Err(kernel::DepthError::Stopped) => {
+                return Err(kernel::ShapeError::from(kernel::Limit::Stopped).into());
+            }
+            Err(kernel::DepthError::NoTime | kernel::DepthError::Shape(_)) => None,
+        };
+        Ok(found.and_then(|own| {
+            let at_least = rounded_down(own.depth);
+            let (by, _) = others.iter().find(|(name, _)| name.as_str() == own.part)?;
+            (at_least > 0.0).then(|| StopDepth {
+                part: (*by).clone(),
+                at_least: Length::mm(at_least),
+            })
+        }))
     }
 
     /// The one that is stopped first stops all that go along, and without a stop all come out
@@ -537,7 +594,18 @@ pub(super) fn is_pressed(fits: &[PartFit], [a, b]: [&str; 2]) -> bool {
     })
 }
 
-fn judged<D: Drive>(reach: Reach<D>, went: &Went<'_>, are_several: bool) -> Answer {
+/// A size in whole thousandths, and no more than it is but for the rounding of its calculation
+fn rounded_down(size: f64) -> f64 {
+    const ROUNDING: f64 = 5e-6;
+    tidy(((size + ROUNDING) * 1000.0).floor() / 1000.0)
+}
+
+fn judged<D: Drive>(
+    reach: Reach<D>,
+    went: &Went<'_>,
+    stop_depth: Option<StopDepth>,
+    are_several: bool,
+) -> Answer {
     // a contact is found just before it happens, and nothing should fail over that
     let travel = went.travel.map(|x| tidy(rough(x)));
     let went = Went {
@@ -550,6 +618,13 @@ fn judged<D: Drive>(reach: Reach<D>, went: &Went<'_>, are_several: bool) -> Answ
         (Some(s), _) => {
             let who = if are_several { s.who.as_str() } else { "it" };
             let mut text = format!("until {who} meets {}", s.by);
+            if let Some(StopDepth { part, at_least }) = &stop_depth {
+                text += &if part == s.by {
+                    format!(", which reaches at least {at_least} into its way")
+                } else {
+                    format!(", and {part} reaches at least {at_least} into its way")
+                };
+            }
             if !is_right && reach == Reach::Free {
                 text += ". It should come free";
             }
@@ -566,6 +641,7 @@ fn judged<D: Drive>(reach: Reach<D>, went: &Went<'_>, are_several: bool) -> Answ
         measured: travel.map(|x| -> Quantity { D::of_count(x).into() }),
         limits,
         place: went.stopped.and_then(|s| s.place).map(Into::into),
+        stop_depth,
         ..Answer::new(Subject::Play, verdict, text)
     }
 }

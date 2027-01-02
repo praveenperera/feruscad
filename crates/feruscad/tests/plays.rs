@@ -1,10 +1,12 @@
 //! How far the parts of a design should go, and what holds them
 
+use std::time::Duration;
+
 use feruscad::Basis;
 
 use feruscad::{
-    Answer, Axis, Design, Direction, Exceptions, FaultCode, Follow, Length, Limits, Motion, Move,
-    Part, PartFit, PartPlay, Point3, Pressure, Printer, Pushed, Reach, Requirement,
+    Answer, Axis, Budget, Design, Direction, Exceptions, FaultCode, Follow, Length, Limits, Motion,
+    Move, Part, PartFit, PartPlay, Point3, Pressure, Printer, Pushed, Reach, Requirement,
     SnapLatchOptions, SnapLatchSizes, Solid, SpringMaterial, Subject, Verdict, degrees, mm,
 };
 
@@ -73,6 +75,54 @@ fn assert_text(a: &Answer, verdict: Verdict, travel: Option<Length>, text: &str)
     assert_eq!(found, (verdict, travel.map(Into::into), text));
 }
 
+/// An answer about a part that is stopped, with the one that stops it and how deep it does
+#[track_caller]
+fn assert_stop(a: &Answer, verdict: Verdict, travel: f64, text: &str, (by, depth): (&str, f64)) {
+    let found = a.stop_depth.as_ref().expect("a depth");
+    assert_eq!(found.part.as_str(), by);
+    let at_least = found.at_least.in_mm();
+    assert!(
+        at_least <= depth && at_least >= depth * 0.96,
+        "{at_least} instead of {depth}"
+    );
+    let wanted = text.replace("{depth}", &format!("at least {}", found.at_least));
+    assert_text(a, verdict, Some(mm(travel)), &wanted);
+}
+
+#[test]
+fn an_answer_about_play_does_not_need_time_for_its_depth() {
+    let parts = chest();
+    let design = || {
+        let rule = PartPlay::along(&parts[1], -Direction::X, Reach::AtMost(mm(0.5))).unwrap();
+        Design::new(
+            &Printer::unmeasured(),
+            parts.to_vec(),
+            vec![],
+            vec![rule.into()],
+        )
+    };
+    let answer = |budget: Budget| {
+        let report = budget.run(|| {
+            let made = design()?.verify(&Exceptions::none());
+            Ok(made.map_or_else(|refused| refused.report, |own| own.report().clone()))
+        });
+        let all = report.expect("the run ends in time").answers;
+        all.into_iter()
+            .find(|a| a.subject == Subject::Play)
+            .unwrap()
+    };
+    let whole = answer(Budget::new());
+    assert!(whole.stop_depth.is_some(), "{whole}");
+    // the search for the depth leaves the last second to the other checks
+    let short = answer(Budget::new().time(Duration::from_millis(990)));
+    assert_eq!(short.stop_depth, None);
+    assert_eq!(
+        (short.verdict, short.measured),
+        (whole.verdict, whole.measured)
+    );
+    assert!(short.verdict.is_holds());
+}
+
 #[test]
 fn a_drawer_is_locked_by_its_pin_and_comes_out_without_it() {
     let parts = chest();
@@ -95,11 +145,13 @@ fn a_drawer_is_locked_by_its_pin_and_comes_out_without_it() {
     );
     assert_eq!(found.len(), 6);
     let holds = Verdict::Holds(Basis::Bounded);
-    assert_text(
+    // one half of the pin and one half of the hole that it is in, of 2 mm and 2.2 mm
+    assert_stop(
         &found[0],
         holds,
-        Some(mm(0.2)),
-        "toward -x, until it meets pin",
+        0.2,
+        "toward -x, until it meets pin, which reaches {depth} into its way",
+        ("pin", 4.2),
     );
     assert_eq!(found[0].id(), "play:drawer/-x/at-most");
     assert_eq!(found[0].limits, Some(Limits::AtMost(mm(0.5).into())));
@@ -112,11 +164,12 @@ fn a_drawer_is_locked_by_its_pin_and_comes_out_without_it() {
         Some(mm(37.0)),
         "toward -x, and then it is free",
     );
-    assert_text(
+    assert_stop(
         &found[2],
         holds,
-        Some(mm(0.3)),
-        "toward +y, until it meets case",
+        0.3,
+        "toward +y, until it meets case, which reaches {depth} into its way",
+        ("case", 10.0),
     );
     assert_text(
         &found[3],
@@ -124,17 +177,19 @@ fn a_drawer_is_locked_by_its_pin_and_comes_out_without_it() {
         Some(mm(9.5)),
         "toward +z, and then it is free",
     );
-    assert_text(
+    assert_stop(
         &found[4],
         holds,
-        Some(mm(0.2)),
-        "toward +x, until pin meets case",
+        0.2,
+        "toward +x, until pin meets case, which reaches {depth} into its way",
+        ("case", 3.0),
     );
-    assert_text(
+    assert_stop(
         &found[5],
         holds,
-        Some(mm(0.2)),
-        "toward -x, until pin meets case",
+        0.2,
+        "toward -x, until pin meets case, which reaches {depth} into its way",
+        ("case", 3.0),
     );
     assert_eq!(found[5].id(), "play:drawer+pin/-x/at-most");
 }
@@ -163,19 +218,21 @@ fn a_part_that_goes_too_far_or_does_not_come_out_fails_with_what_stops_it() {
         Verdict::Holds(Basis::Bounded),
         Verdict::Fails(Basis::Bounded),
     );
-    let come_free = "toward -x, until it meets pin. It should come free";
-    assert_text(&found[0], fails, Some(mm(0.2)), come_free);
+    let come_free =
+        "toward -x, until it meets pin, which reaches {depth} into its way. It should come free";
+    assert_stop(&found[0], fails, 0.2, come_free, ("pin", 4.2));
     assert_text(
         &found[1],
         fails,
         Some(mm(37.0)),
         "toward -x, and then it is free",
     );
-    assert_text(
+    assert_stop(
         &found[2],
         fails,
-        Some(mm(1.0)),
-        "toward +x, until it meets case",
+        1.0,
+        "toward +x, until it meets case, which reaches {depth} into its way",
+        ("case", 10.0),
     );
     // it is out long before that, and so nothing stops it
     assert_text(
@@ -313,6 +370,7 @@ fn a_pressed_pin_holds_its_block_and_moves_with_it() {
             Some(mm(0.0)),
             "toward +z, until it meets pin. It should come free. The two are pressed together, so name the other one too if it goes along",
         );
+        assert!(found.iter().all(|a| a.stop_depth.is_none()));
         assert!(found.len() == 3 && found[1..].iter().all(|a| a.verdict.is_holds()));
 
         // in a motion they are one, so the overlap is in nobody's way, and they cannot part

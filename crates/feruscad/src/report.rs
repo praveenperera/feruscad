@@ -9,7 +9,7 @@ pub use value::ReportValue;
 
 use std::fmt;
 
-use feruscad_units::Quantity;
+use feruscad_units::{Length, Quantity};
 
 use crate::answers::Answers;
 use crate::digest::Digest;
@@ -597,6 +597,22 @@ pub struct Answer {
     pub evidence: Option<PlayEvidence>,
     /// The bound, the samples and the contributors of a tolerance stack
     pub stack: Option<Box<StackReport>>,
+    /// How deep the contact is that stops a part, for an answer about its play. None where nothing stops
+    /// it, where a press fit does, and where the search for it came to no end
+    pub stop_depth: Option<StopDepth>,
+}
+
+/// How deep the contact is that stops a part, as plain geometry of rigid parts
+///
+/// As long as no place of the faces that meet moves aside by this much against the other face, the part
+/// cannot get past. It says nothing about force or strength
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct StopDepth {
+    /// The part that reaches the farthest into the way, which another one can touch a little earlier
+    pub part: Name,
+    /// The depth, or less. The search ends at 10 mm, and after a fixed amount of work
+    pub at_least: Length,
 }
 
 impl Answer {
@@ -616,6 +632,7 @@ impl Answer {
             assumptions: Vec::new(),
             evidence: None,
             stack: None,
+            stop_depth: None,
         }
     }
 

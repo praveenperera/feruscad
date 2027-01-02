@@ -262,7 +262,7 @@ pub use repair::{
 };
 pub use report::{
     Answer, Basis, Detail, Evidence, HardwareAsk, Limits, Note, PlayLimit, PlayWay,
-    ProcedureCoverage, Report, ReportValue, Subject, Tally, Verdict,
+    ProcedureCoverage, Report, ReportValue, StopDepth, Subject, Tally, Verdict,
 };
 pub use require::{FitSide, PartFit, Requirement, RestOptions, Sides};
 pub use shell::{WallWay, Walled};

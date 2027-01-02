@@ -273,6 +273,7 @@ The proof treats these as collisions:
   extend into each other by about half as much. Something up to a tenth thinner can count as well
 - A moving part in `play_along`, `play_around` and `PartPlay`: anything that extends 0.02 mm deep into both. An overlap just under that lets the part
   slide on. From there on, the proof covers overlaps of 0.026 mm and more. Overlaps between the two depths are looked for every 0.2 mm, or at 720 places on a
-  long way, so a short one can be missed
+  long way, so a short one can be missed. The answer of `PartPlay` also has a `stop_depth`, which says
+  [how deep the contact is](motion.md#whether-one-part-is-free). Faces that meet within 0.05 mm of the stop belong to it
 - When two parts stay too close together for too long for the proof to separate them, the fault is `undecided` and names the drive value where this starts. This does not
   prove that they are free. A slightly larger gap helps

@@ -342,7 +342,10 @@ fn hardware_stops_a_part_and_is_stopped_by_one() {
         assert_eq!(found.len(), 1, "{told}");
         assert_eq!(found[0].verdict, Verdict::Holds(Basis::Bounded));
         assert_eq!(found[0].measured, Some(mm(1.0).into()));
-        assert_eq!(found[0].text, "toward +x, until it meets frame");
+        assert_eq!(
+            found[0].text,
+            "toward +x, until it meets frame, which reaches at least 10mm into its way"
+        );
     }
 }
 
