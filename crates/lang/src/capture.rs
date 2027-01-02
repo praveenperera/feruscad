@@ -69,6 +69,13 @@ impl Syntax<'_> {
             .map(|(_, declaration)| *declaration)
     }
 
+    /// Where the source reads a declaration, by the first byte of each place
+    pub(crate) fn reads_of(&self, declaration: Span) -> impl Iterator<Item = u32> {
+        let all = self.syntax.reads.iter();
+        all.filter(move |(_, own)| **own == declaration)
+            .map(|(at, _)| *at)
+    }
+
     /// Declarations read by the arguments of all calls of SDK functions with one of these names
     pub(crate) fn read_by_calls(&self, names: &[&str]) -> std::collections::BTreeSet<Span> {
         let calls = self.syntax.capture.iter().flatten();

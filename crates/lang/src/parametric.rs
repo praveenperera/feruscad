@@ -1037,7 +1037,7 @@ impl CheckParams {
     fn new(
         formulas: &[(Span, Key, Formula)],
         scope: &Scope,
-        input_keys: &BTreeSet<Key>,
+        other_inputs: &BTreeSet<Key>,
         rules: &BTreeMap<Key, printer::Rule>,
     ) -> Self {
         let part_scope = matches!(scope, Scope::Part { .. });
@@ -1052,7 +1052,7 @@ impl CheckParams {
                     needed.insert(key.clone());
                     available.insert(key.clone());
                     touches_body.insert(key.clone());
-                } else if !input_keys.contains(key) {
+                } else if !other_inputs.contains(key) {
                     let deps = choices::dependencies(rules, key, formula);
                     if deps.is_subset(&available) {
                         available.insert(key.clone());
@@ -1595,6 +1595,40 @@ impl Lower<'_> {
         k
     }
 
+    /// The inputs that nothing but requirements reads, directly or through names
+    fn only_in_limits(&self) -> BTreeSet<Key> {
+        let holds = |outer: Span, inner: Span| outer.start <= inner.start && inner.end <= outer.end;
+        let guards = self.demands.iter().filter_map(|demand| match demand.what {
+            Demanded::Guard(_) => Some(demand.span),
+            Demanded::Spring(_) => None,
+        });
+        let guards: Vec<_> = guards.collect();
+        let (statements, _) = self.syntax.build();
+        // the message of a requirement can read the limit too
+        let steps = statements.iter().filter_map(|step| match step {
+            Statement::Do(own) => Some(own.span),
+            Statement::Let(_) => None,
+        });
+        let steps = steps.filter(|step| guards.iter().any(|guard| holds(*step, *guard)));
+        let mut limits: Vec<_> = steps.chain(guards.iter().copied()).collect();
+        let is_limit = |limits: &[Span], declaration: Span| {
+            let mut reads = self.syntax.reads_of(declaration);
+            reads.all(|at| limits.iter().any(|own| own.start <= at && at < own.end))
+        };
+        // a name comes after all that it reads, so its readers are known first
+        for step in statements.iter().rev() {
+            if let Statement::Let(own) = step
+                && let Target::Name(name) = &own.target
+                && is_limit(&limits, name.span)
+            {
+                limits.push(own.value.span);
+            }
+        }
+        let inputs = self.syntax.inputs();
+        let inputs = inputs.filter(|(_, span, _)| is_limit(&limits, *span));
+        inputs.filter_map(|(name, ..)| name.parse().ok()).collect()
+    }
+
     fn bind(&mut self, b: &Binding) {
         let span = b.value.span;
         let name = match &b.target {
@@ -1939,7 +1973,7 @@ impl Lower<'_> {
                 };
                 match self.scope {
                     Scope::Design => self.require(reason, check),
-                    Scope::Part { .. } => bounds.push((span, reason, check)),
+                    Scope::Part { .. } => bounds.push((k.clone(), reason, check)),
                 }
             }
         }
@@ -2008,6 +2042,9 @@ impl Lower<'_> {
             }
             trace(self.syntax, &self.definitions, reached, missing);
         }
+        // a limit that no part reads belongs to the design, and not to another part
+        let limits = self.only_in_limits();
+        input_keys.retain(|key| !limits.contains(key));
         let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys, &self.rules);
         if let Some(design) = &design {
             self.design_requirements(design, &captured, &mut checks);
@@ -2055,8 +2092,8 @@ impl Lower<'_> {
             .filter(|(_, key, _)| checks.includes(key))
             .map(|(_, key, formula)| (key, formula))
             .collect();
-        for (span, reason, check) in bounds {
-            if self.scope.includes(&Owner::Binding(span)) {
+        for (key, reason, check) in bounds {
+            if checks.includes(&key) {
                 self.require(reason, check);
             }
         }

@@ -1124,6 +1124,32 @@ fn build() -> Result<Design> {
     let model = partial.into_partial_model();
     assert_eq!(model.parameters().formulas().len(), 1);
 
+    // nothing but the requirement reads the limit, so it is about the pin and no other part
+    let own_limit = Source::new(
+        "own_limit.fcad",
+        r#"//! Limit of its own
+/// Pin height
+input tall: Length = 5mm in 1mm..=9mm
+/// Least height
+input least: Length = 2mm in 1mm..=4mm
+fn build() -> Result<Design> {
+    let limit = least * 2
+    let other = part("other", rectangle(width: 20mm, height: 4mm, at: (30mm, 2mm))?.extrude(4mm)?)?
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(tall)?)?
+    require tall >= limit, "high enough"
+    design(parts: [pin, other])
+}"#,
+    );
+    let model = lower_part(&own_limit, k("own_limit"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let names = model.parameters().formulas().iter();
+    let names: Vec<_> = names.map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["tall", "least", "limit"]);
+    // the two ends of each input and the requirement
+    assert_eq!(model.requirements().count(), 5);
+
     let verify_source = Source::new(
         "underscore_verify.fcad",
         r#"//! Named discard verify
