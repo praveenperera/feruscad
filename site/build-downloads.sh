@@ -138,7 +138,7 @@ fi
 
 # FreeCAD feature documents can require a native recompute before any shape is readable.
 if export_design --fcstd "$fcstd" &&
-    class=$(jq -er '.export.fcstd_history.editability | select(.=="editable_history" or .=="numeric_features" or .=="numeric_and_fixed" or .=="fixed_solid")' "$work/result") &&
+    class=$(jq -er '.export.fcstd_history.editability | select(.=="editable_history" or .=="editable_history_with_lost_sizes" or .=="numeric_features" or .=="numeric_and_fixed" or .=="fixed_solid")' "$work/result") &&
     readback "$fcstd" fcstd "$bodies"; then
     record "$fcstd" fcstd "$class"
 elif [[ -f $work/files/$slug.step ]]; then
@@ -171,7 +171,7 @@ part_files() {
         file=$work/$stem.$format
         if class=$(jq -er --arg part "$part" --arg format "$format" --arg file "$file" '
             .export.cad[] | select(.part==$part and .format==$format and .path==$file)
-            | .editability | select(.=="editable_history" or .=="checked_intermediate_solid" or .=="fixed_solid")' "$work/result") &&
+            | .editability | select(.=="editable_history" or .=="editable_history_with_lost_sizes" or .=="checked_intermediate_solid" or .=="fixed_solid")' "$work/result") &&
             readback "$file" "$format" "$solids"; then
             record "$file" "$format" "$class" "$label"
         else

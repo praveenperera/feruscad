@@ -886,6 +886,7 @@ const FORMAT_LABELS = {
 
 const EDITABILITY_LABELS = {
   editable_history: "Editable history",
+  editable_history_with_lost_sizes: "Editable history, some sizes fixed",
   numeric_features: "Numeric features",
   numeric_and_fixed: "Numeric + fixed solid",
   checked_intermediate_solid: "Intermediate solid",
