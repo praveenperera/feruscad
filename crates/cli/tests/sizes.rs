@@ -905,7 +905,7 @@ fn build() -> Result<Design> {
         "{warning}"
     );
 
-    // When as-given already has one warning and ends introduce another, both counts are distinguished
+    // the sizes as given have a warning of the model and one of its report, and an end brings another one
     let both = r#"//! A thin rib with a projecting ledge
 
 /// Thickness of the rib
@@ -914,6 +914,7 @@ input wall: Length = 0.3mm in 0.3mm..=0.4mm
 input reach: Length = 1mm in 1mm..=6mm
 
 fn build() -> Result<Design> {
+    let nobody = 1mm
     let post = box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
     let rib = box(width: 16mm, depth: wall, height: 5mm, center: (0mm, 0mm, 11.5mm))?
     let base = post.join(rib)?
@@ -932,12 +933,12 @@ fn build() -> Result<Design> {
     assert_eq!(exit, 0, "{text}");
     assert_has(
         &text,
-        &["\nok, with 1 warning, and 1 more at the ends of ranges, "],
+        &["\nok, with 2 warnings, and 1 more at the ends of ranges, "],
     );
     let (exit, json_text) = folder.told(&["check", "both.fcad", "--ends", "--json"]);
     assert_eq!(exit, 0, "{json_text}");
     let ends = &parsed(&json_text)["ends"];
-    assert_eq!(ends["warnings_as_given"], 1);
+    assert_eq!(ends["warnings_as_given"], 2);
     assert_eq!(ends["warnings_at_ends"], 1);
 }
 

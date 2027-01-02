@@ -15,7 +15,7 @@ use feruscad_lang::json::Json;
 use feruscad_lang::{InputInfo, InputRuleViolation};
 
 use crate::list::shell_word;
-use crate::show::{answer_fields, counted};
+use crate::show::{WarningCounts, answer_fields, counted};
 use search::{Lever, LeverEnd, Search, Side};
 use warnings::{CachedBuild, ProbeCaps, Warnings};
 
@@ -362,7 +362,8 @@ impl Ends {
         self.warnings.text(out);
     }
 
-    pub fn json(&self) -> Json {
+    /// `counts` are those of the last line
+    pub fn json(&self, counts: WarningCounts) -> Json {
         let builds = |all: &[EndBuild]| Json::List(all.iter().map(EndBuild::to_json).collect());
         let own = &self.together;
         Json::Object(vec![
@@ -383,8 +384,8 @@ impl Ends {
                     ("sets", builds(&own.sets)),
                 ]),
             ),
-            ("warnings_as_given", self.warnings.as_given().into()),
-            ("warnings_at_ends", self.warnings.new_at_ends().into()),
+            ("warnings_as_given", counts.as_given.into()),
+            ("warnings_at_ends", counts.at_ends.into()),
             ("warnings", self.warnings.json()),
         ])
     }

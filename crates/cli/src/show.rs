@@ -1,6 +1,7 @@
 //! Results as text for people and as JSON for programs, with the same content
 
 use std::fmt::Write as _;
+use std::iter::Sum;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -185,14 +186,7 @@ impl Shown<'_> {
         }
         let good = all.iter().filter(|own| own.is_good).count();
         let _ = if good == all.len() {
-            let warnings =
-                all.iter()
-                    .map(warnings_of)
-                    .fold(WarningCounts::default(), |acc, own| WarningCounts {
-                        as_given: acc.as_given + own.as_given,
-                        at_ends: acc.at_ends + own.at_ends,
-                    });
-            let warned = warnings.text();
+            let warned = all.iter().map(warnings_of).sum::<WarningCounts>().text();
             writeln!(out, "\nok: all {good} variants{warned}")
         } else {
             let what = match self.command {
@@ -433,7 +427,7 @@ impl Shown<'_> {
         fields.push(("blame", blame.map_or(Json::Null, Blame::json)));
         let ends = match &done.ends {
             EndsTried::NotAsked | EndsTried::LeftOut | EndsTried::Skipped => Json::Null,
-            EndsTried::Tried(ends) => ends.json(),
+            EndsTried::Tried(ends) => ends.json(warnings_of(done)),
         };
         fields.push(("ends", ends));
         let files = done.written.as_ref().map(|written| match &written.result {
@@ -1246,10 +1240,25 @@ fn report_text(out: &mut String, report: &Report) {
     let _ = writeln!(out, "{report}\n{}", report.tally());
 }
 
-#[derive(Clone, Copy, Default)]
-struct WarningCounts {
-    as_given: usize,
-    at_ends: usize,
+/// How many warnings there are, for the last line and for a program
+#[derive(Clone, Copy)]
+pub struct WarningCounts {
+    pub as_given: usize,
+    /// Those that the sizes as given do not have
+    pub at_ends: usize,
+}
+
+impl Sum for WarningCounts {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        let none = Self {
+            as_given: 0,
+            at_ends: 0,
+        };
+        all.fold(none, |sum, own| Self {
+            as_given: sum.as_given + own.as_given,
+            at_ends: sum.at_ends + own.at_ends,
+        })
+    }
 }
 
 impl WarningCounts {

@@ -12,6 +12,7 @@ use feruscad_lang::{InputInfo, InputRule, InputRuleViolation};
 
 use super::warnings::ProbeCaps;
 use super::{EndBuild, Ends, Moved, Outcome, try_ends, try_ends_with_caps};
+use crate::show::WarningCounts;
 
 /// A whole number from 1 to 3 that stands at 2
 fn number(name: &str) -> InputInfo {
@@ -458,7 +459,11 @@ fn overhang_warning(area_mm2: f64, width_mm: f64) -> Answer {
 }
 
 fn json_value(ends: &Ends) -> serde_json::Value {
-    serde_json::from_str(&ends.json().to_string()).expect("valid JSON")
+    let counts = WarningCounts {
+        as_given: 0,
+        at_ends: ends.new_warnings(),
+    };
+    serde_json::from_str(&ends.json(counts).to_string()).expect("valid JSON")
 }
 
 #[test]

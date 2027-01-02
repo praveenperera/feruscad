@@ -286,14 +286,6 @@ impl Warnings {
         self.all.iter().map(|own| &own.first.answer)
     }
 
-    /// Unique warnings already present on the sizes as given
-    pub fn as_given(&self) -> usize {
-        self.all
-            .iter()
-            .filter(|own| own.first.is_as_given())
-            .count()
-    }
-
     /// Unique warnings that appeared only at range ends, not on the sizes as given
     pub fn new_at_ends(&self) -> usize {
         self.all
