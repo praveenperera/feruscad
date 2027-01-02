@@ -467,7 +467,7 @@ impl Translation<'_> {
                 "twist_direction",
             )
             .detail(
-                "A twist above 0 is taken to turn counterclockwise as seen from the end of the path. No reference file shows a sweep that turns, so the hand of the thread has to be checked after the first edit in Fusion",
+                "A twist above 0 turns counterclockwise as seen from the end of the path. Autodesk Fusion 2707.1.38 kept the hand of right-handed and left-handed threads and worms when it computed them again",
             ),
         );
         self.assumptions.push(
@@ -479,7 +479,7 @@ impl Translation<'_> {
                 "stored_flanks",
             )
             .detail(
-                "The flanks are stored as free-form faces in the form that reference files have. No such file with a thread was opened in Fusion, so compute the design again if a flank is missing",
+                "The flanks are stored as free-form faces in the form that reference files have. Autodesk Fusion 2707.1.38 showed them on opening files with threads and worms, and made them again after edits of the sizes",
             ),
         );
     }

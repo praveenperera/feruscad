@@ -585,7 +585,9 @@ The same feature writes F3D parts.
 - A threaded rod or a thread cutter is a sketch of the section that a Sweep turns along the edge of a small core.
   The number of turns is an equation, and cones cut the lead-ins. The rod is within 0.03 mm of the source. The
   file stores the flanks as spline faces (`exact_spl_sur`) with a curve over the face for each edge, in the form that
-  the CC0 files have. The `twist_direction` and `stored_flanks` transfers say what no reference confirms
+  the CC0 files have. No CC0 file has a sweep that turns. Autodesk Fusion 2707.1.38 rebuilt rods of both hands and a
+  threaded hole after edits of diameter, pitch, length and clearance, which the `twist_direction` and `stored_flanks`
+  transfers report
 - No reference shows how Fusion names the walls of a Sweep of several arcs. Until a native run confirms that, a
   sketch or a finish that refers to any face of a thread other than its two ends is refused. Joins, cuts and
   intersections of a whole thread need no such name and are supported
@@ -830,8 +832,9 @@ left the sketch at its old size and position. The fitted residual was 0.0007 mm 
 against the expected one. The region now keeps its angle. A turn of a thread is the same as a shift along its axis, so
 sizes move the level where the sweep starts instead, by 0.25 to 1.25 turns below the worm, and an intersection with a
 cylinder cuts both ends flat. Autodesk Fusion 2707.1.38 rebuilt this form after edits of the module, the diameter, the
-length, the thickness of the wheel, the play and a driven tilt, and again after save and reopen. Its faces were within
-0.009 mm of a fresh build of the source in all 254 states, and no parameter kept an old value.
+length, the thickness and the teeth of the wheel, the play, the pressure angle, the root clearance, the bore and a
+driven turn, one by one and all at once, and again after save and reopen. Its faces were within 0.009 mm of a fresh
+build of the source, and no parameter kept an old value.
 
 Offline tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
 kernel and compare it with a rebuild of the source. Repeat native open, edit, recompute, save and reopen checks

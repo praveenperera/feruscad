@@ -1081,12 +1081,14 @@ Besides the steps above, Fusion keeps these editable:
   shift stay editable. The file is within 0.03 mm of the source. An edit cannot change whether the feet of the
   teeth are undercut, so export the part again for that
 - `threaded_rod` and `thread_cutter`, with diameter, pitch, length, clearance, `crest`, `root` and `depth`.
-  The file is within 0.03 mm of the source. No Fusion run has confirmed the direction of the thread, so check it
-  after the first edit
+  The file is within 0.03 mm of the source. Autodesk Fusion 2707.1.38 rebuilt right-handed and left-handed rods and a
+  right-handed hole after edits of diameter, pitch, length and clearance, and kept the direction of the thread
 - the worm of `worm_gears` with one thread, also with shafts that are joined to it and with cuts. Module, pressure angle,
-  diameter, length, backlash and the thickness of the wheel stay editable, and the worm stays in mesh. The file is
-  within 0.03 mm of the source. Fusion does not refuse sizes that undercut the teeth of the wheel, which the
-  `undercut_not_refused` transfer reports, so build the drive again after such an edit
+  root clearance, diameter, length, bore, backlash, and the teeth and thickness of the wheel stay editable, and the worm
+  stays in mesh. The file is within 0.03 mm of the source. Autodesk Fusion 2707.1.38 rebuilt worms after edits of each
+  of these sizes within 0.01 mm of a fresh build, also after save and reopen. Fusion does not refuse sizes that undercut
+  the teeth of the wheel, which the `undercut_not_refused` transfer reports, so build the drive again after such an edit.
+  It also takes a bore that is too wide for the worm. A `worm_limits` transfer gives the widest one that the source takes
 - a `loft` with straight walls between parallel sections, see [Lofts in Fusion](#lofts-in-fusion)
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve`, a loft or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
@@ -1120,7 +1122,7 @@ Fusion strict mode refuses:
 - a `revolve` whose angle follows a parameter and is 180° or 360° now, or that a parameter also tilts
 - a drill or through pocket that enters the body at an angle, and a countersink that reaches the floor of its hole
 - profile offsets, ellipses and splines
-- the wheel of a worm, and a worm with more than one thread
+- the wheel of a worm, and a worm with more than one thread or with a number of threads that follows a parameter
 - helical and herringbone gears, and planets whose feet are hollowed to give way
 - linear and grid patterns, and rings of other tools or of whole bodies
 - springs, sweeps, shells and other lofts
