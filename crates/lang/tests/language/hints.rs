@@ -8,6 +8,9 @@ use std::time::Duration;
 use feruscad::{Budget, FaultCode, Point3, Solid, mm};
 use feruscad_lang::{calls, hint_of, said_here};
 
+/// Commands that a hint can name
+const COMMANDS: [&str; 2] = ["export", "guide"];
+
 /// Names in advice about steps that the language does not have yet, or in a panic about the engine itself
 const NOT_REACHED: [&str; 11] = [
     "solid()",
@@ -68,7 +71,10 @@ fn every_name_in_a_hint_of_the_sdk_works_here() {
     let mut wrong = Vec::new();
     for (file, text) in &files {
         for name in text.lines().flat_map(names) {
-            let is_command = name.starts_with("feruscad guide ");
+            let command = name.strip_prefix("feruscad ");
+            let is_command = command
+                .and_then(|own| own.split(' ').next())
+                .is_some_and(|own| COMMANDS.contains(&own));
             if name.contains('{') || is_command || NOT_REACHED.contains(&&*name) {
                 continue;
             }
