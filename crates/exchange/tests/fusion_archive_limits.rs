@@ -4,8 +4,9 @@
 use std::io::{Cursor, Read, Write};
 
 use feruscad_exchange::{
-    Exchange, ExchangeError, FusionEditability::CheckedFixedSolid, Inputs, Limits, Outcome,
-    Refusal, write_fusion,
+    Exchange, ExchangeError,
+    FusionEditability::{CheckedFixedSolid, EditableHistory},
+    Inputs, Limits, Outcome, Refusal, write_fusion,
 };
 use feruscad_files::parametric::{
     Formula, HistoryMode, Key, ModelParts, Parameters, ParametricModel, PlannedPart, PlannedSolid,
@@ -20,8 +21,8 @@ fn key(name: &str) -> Key {
     name.parse().unwrap()
 }
 
-/// A longer worm has more spline faces along its flanks. Only its body is stored, as it has two threads.
-fn worm(length: f64) -> ParametricModel {
+/// A longer worm has more spline faces along its flanks. Only the body of one with two threads is stored.
+fn worm(length: f64, threads: f64) -> ParametricModel {
     let mm = Formula::mm;
     let mut spec = PlannedWorm::new(
         Formula::number(20.),
@@ -29,7 +30,7 @@ fn worm(length: f64) -> ParametricModel {
         mm(0.2),
         [mm(16.), Formula::of(&key("length")), mm(8.)],
     );
-    spec.starts = Formula::number(2.).into();
+    spec.starts = Formula::number(threads).into();
     let solid = PlannedSolid::Worm {
         member: WormMember::MeshedWorm,
         spec: Box::new(spec),
@@ -58,7 +59,7 @@ fn largest(bytes: &[u8]) -> usize {
 #[test]
 fn a_large_fixed_worm_opens_with_the_default_limits() {
     // A fixed body stores the flanks only once, so use enough turns for a large stream.
-    let rebuilt = worm(360.).rebuild().unwrap();
+    let rebuilt = worm(360., 2.).rebuild().unwrap();
     let out = write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed).unwrap();
     assert_eq!(out.editability, CheckedFixedSolid);
     assert!(
@@ -78,6 +79,16 @@ fn a_large_fixed_worm_opens_with_the_default_limits() {
         ..Limits::default()
     };
     refused("worm.f3d", &out.bytes, tight);
+}
+
+#[test]
+fn an_editable_worm_opens_with_the_default_limits() {
+    let rebuilt = worm(60., 1.).rebuild().unwrap();
+    let out = write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let source = Inputs::new("worm.f3d", &out.bytes);
+    let opened = Exchange::open(source, Limits::default()).unwrap();
+    assert_eq!(opened.inspect().definitions.known, 1);
 }
 
 fn refused(name: &str, bytes: &[u8], limits: Limits) {
@@ -114,7 +125,7 @@ fn swollen(bytes: &[u8], size: usize) -> Vec<u8> {
 
 #[test]
 fn a_small_archive_with_a_huge_stream_is_refused() {
-    let rebuilt = worm(6.).rebuild().unwrap();
+    let rebuilt = worm(6., 2.).rebuild().unwrap();
     let out = write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed).unwrap();
     let forged = swollen(&out.bytes, 257 * MIB);
     assert!(forged.len() < MIB);
