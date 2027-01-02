@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "feruscad-check",
  "feruscad-files",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-check"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "libm",
  "mimalloc",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-files"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "feruscad-kernel",
  "feruscad-units",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-kernel"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "feruscad-trig",
  "rayon",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-lang"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "feruscad",
  "feruscad-files",
@@ -395,21 +395,21 @@ dependencies = [
 
 [[package]]
 name = "feruscad-trig"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "feruscad-units"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "feruscad-trig",
 ]
 
 [[package]]
 name = "feruscad-view"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "clap",
  "feruscad-files",

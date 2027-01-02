@@ -4,7 +4,7 @@ exclude = ["proofs"]
 resolver = "3"
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/praveenperera/feruscad"
@@ -14,16 +14,16 @@ publish = false
 [workspace.dependencies]
 # crates.io only takes a crate that names the versions of the others, and all of them are released together.
 # npm/scripts/npm.mjs changes these with the version above
-feruscad = { version = "=0.5.0", path = "crates/feruscad" }
-feruscad-check = { version = "=0.5.0", path = "crates/check" }
-feruscad-cli = { version = "=0.5.0", path = "crates/cli" }
-feruscad-exchange = { version = "=0.5.0", path = "crates/exchange" }
-feruscad-files = { version = "=0.5.0", path = "crates/files" }
-feruscad-kernel = { version = "=0.5.0", path = "crates/kernel" }
-feruscad-lang = { version = "=0.5.0", path = "crates/lang" }
-feruscad-trig = { version = "=0.5.0", path = "crates/trig" }
-feruscad-units = { version = "=0.5.0", path = "crates/units" }
-feruscad-view = { version = "=0.5.0", path = "crates/view" }
+feruscad = { version = "=0.5.1", path = "crates/feruscad" }
+feruscad-check = { version = "=0.5.1", path = "crates/check" }
+feruscad-cli = { version = "=0.5.1", path = "crates/cli" }
+feruscad-exchange = { version = "=0.5.1", path = "crates/exchange" }
+feruscad-files = { version = "=0.5.1", path = "crates/files" }
+feruscad-kernel = { version = "=0.5.1", path = "crates/kernel" }
+feruscad-lang = { version = "=0.5.1", path = "crates/lang" }
+feruscad-trig = { version = "=0.5.1", path = "crates/trig" }
+feruscad-units = { version = "=0.5.1", path = "crates/units" }
+feruscad-view = { version = "=0.5.1", path = "crates/view" }
 clap = { version = "4.6", features = ["derive"] }
 # on Linux it reads a long list by default, which takes too long for a look every few milliseconds
 memory-stats = { version = "1.2", features = ["always_use_statm"] }
