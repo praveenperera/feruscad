@@ -1,10 +1,17 @@
 use std::cell::RefCell;
+use std::sync::LazyLock;
+use std::time::Duration;
 
+use feruscad::{
+    Answer, Area, Design, Exceptions, Input, InputValue, Part, Point3, Printer, Quantity, Solid,
+    Subject, mm,
+};
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::source::Span;
 use feruscad_lang::{InputInfo, InputRule, InputRuleViolation};
 
-use super::{EndBuild, Ends, Moved, Outcome, try_ends};
+use super::warnings::ProbeCaps;
+use super::{EndBuild, Ends, Moved, Outcome, try_ends, try_ends_with_caps};
 
 /// A whole number from 1 to 3 that stands at 2
 fn number(name: &str) -> InputInfo {
@@ -47,13 +54,23 @@ fn ruled_out(text: &str, inputs: &[&str]) -> Outcome {
     Outcome::RuledOut(vec![InputRuleViolation { rule, values }])
 }
 
+fn stand_of(own: &InputInfo) -> Input {
+    let value = match own.ty.as_str() {
+        "Bool" => InputValue::Switch(own.default == "true"),
+        "Int" => InputValue::Count(own.default.parse().expect("int default")),
+        _ => InputValue::Quantity(Quantity::parse(&own.default).expect("quantity default")),
+    };
+    Input::new(own.name.clone(), value)
+}
+
 /// Tries a model that is a rule about its sizes, and gives the builds that it took
 fn tried(
     inputs: &[InputInfo],
     most: usize,
     rule: impl Fn(&dyn Fn(&str) -> i32) -> Outcome,
 ) -> (Ends, Vec<Moved>) {
-    let stands: Vec<(String, String)> = inputs
+    let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
+    let stand_strings: Vec<(String, String)> = inputs
         .iter()
         .map(|own| (own.name.clone(), own.default.clone()))
         .collect();
@@ -61,7 +78,7 @@ fn tried(
     let mut build = |moved: Moved| {
         builds.borrow_mut().push(moved.clone());
         let value = |name: &str| {
-            let mut all = moved.iter().chain(&stands);
+            let mut all = moved.iter().chain(&stand_strings);
             let (_, value) = all.find(|(own, _)| own == name).expect("a size");
             value.parse().unwrap_or(i32::from(value == "true"))
         };
@@ -397,4 +414,236 @@ fn rules_and_builds_are_counted_apart() {
             assert!(own.pairs_tried + own.pairs_ruled_out <= own.pairs);
         }
     }
+}
+
+fn length(name: &str, default: &str, low: &str, high: &str) -> InputInfo {
+    InputInfo {
+        name: name.into(),
+        doc: String::new(),
+        ty: "Length".into(),
+        default: default.into(),
+        range: Some((low.into(), high.into())),
+        choices: Vec::new(),
+        edges: vec![low.into(), high.into()],
+    }
+}
+
+fn overhang_warning(area_mm2: f64, width_mm: f64) -> Answer {
+    static TEMPLATE: LazyLock<Answer> = LazyLock::new(|| {
+        let post =
+            Solid::block(mm(20.0), mm(20.0), mm(20.0), (mm(0.0), mm(0.0), mm(10.0))).expect("post");
+        let shelf = Solid::block(mm(10.0), mm(6.0), mm(4.0), (mm(0.0), mm(-12.0), mm(15.0)))
+            .expect("shelf");
+        let joined = post.join(&shelf).expect("join");
+        let part = Part::new("post", &joined).expect("part");
+        let verified = Design::new(&Printer::unmeasured(), vec![part], Vec::new(), Vec::new())
+            .expect("design")
+            .verify(&Exceptions::none())
+            .expect("verify");
+        verified
+            .report()
+            .answers
+            .iter()
+            .find(|own| own.subject == Subject::Overhang && own.is_warning)
+            .expect("overhang warning")
+            .clone()
+    });
+    let mut own = TEMPLATE.clone();
+    own.measured = Some(Area::mm2(area_mm2).into());
+    own.place = Some(Point3::new(mm(width_mm / 2.0), mm(-15.0), mm(13.0)));
+    own.text = format!(
+        "warning: faces down within 40 degrees of level, and {area_mm2} mm2 of it may need supports. Those faces lie inside {width_mm} x 5 x 0 mm"
+    );
+    own
+}
+
+fn json_value(ends: &Ends) -> serde_json::Value {
+    serde_json::from_str(&ends.json().to_string()).expect("valid JSON")
+}
+
+#[test]
+fn onset_bisection_finds_approximate_start_and_respects_caps() {
+    let inputs = [length("reach", "1mm", "1mm", "6mm")];
+    let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
+    let run = |caps: ProbeCaps| {
+        let count = RefCell::new(0usize);
+        let mut build = |moved: Moved| {
+            *count.borrow_mut() += 1;
+            let reach = Quantity::parse(&moved[0].1)
+                .expect("length")
+                .in_usual_unit()
+                .0;
+            let warnings = if reach > 4.0 {
+                vec![overhang_warning((reach - 1.0) * 10.0, 10.0)]
+            } else {
+                Vec::new()
+            };
+            EndBuild {
+                outcome: Outcome::Holds,
+                warnings: Some(warnings),
+                trouble: String::new(),
+                json: Vec::new(),
+                moved,
+            }
+        };
+        let ends = try_ends_with_caps(&inputs, &stands, Vec::new(), 40, caps, &mut build);
+        (ends, *count.borrow())
+    };
+
+    let (ends, builds) = run(ProbeCaps::default());
+    // 1 end build + 6 bisection probes
+    assert_eq!(builds, 7);
+    let shown = text(&ends);
+    assert!(
+        shown.contains("first with reach=6mm (starts around reach=4.05mm, clean at 3.97mm):"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("hint: the sizes as given have no such warning; narrow the input range"),
+        "{shown}"
+    );
+    let json = json_value(&ends);
+    assert_eq!(json["warnings_as_given"], 0);
+    assert_eq!(json["warnings_at_ends"], 1);
+    let w = &json["warnings"][0];
+    assert_eq!(w["only_at_ends"], true);
+    assert_eq!(w["onset"]["input"], "reach");
+    assert_eq!(w["onset"]["approximate"], true);
+    assert_eq!(w["onset"]["steps"], 6);
+    assert_eq!(w["onset"]["clean"], "3.96875mm");
+    assert_eq!(w["onset"]["warns"], "4.046875mm");
+
+    // Exhausted build cap falls back cleanly without misstating an onset
+    let zero_builds = ProbeCaps {
+        bisect_builds: 0,
+        ..ProbeCaps::default()
+    };
+    let (capped, builds) = run(zero_builds);
+    assert_eq!(builds, 1);
+    assert!(
+        !text(&capped).contains("starts around"),
+        "{}",
+        text(&capped)
+    );
+    assert!(json_value(&capped)["warnings"][0]["onset"].is_null());
+
+    // Exhausted time cap falls back cleanly without extra builds
+    let zero_time = ProbeCaps {
+        bisect_time: Duration::ZERO,
+        ..ProbeCaps::default()
+    };
+    let (timed_out, builds) = run(zero_time);
+    assert_eq!(builds, 1);
+    assert!(json_value(&timed_out)["warnings"][0]["onset"].is_null());
+}
+
+#[test]
+fn discrete_and_multi_input_warnings_skip_1d_bisection() {
+    // Discrete Int input: no float bisection
+    let inputs = [number("count")];
+    let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
+    let builds = RefCell::new(0usize);
+    let mut build = |moved: Moved| {
+        *builds.borrow_mut() += 1;
+        let warns = moved[0].1 == "3";
+        EndBuild {
+            outcome: Outcome::Holds,
+            warnings: Some(if warns {
+                vec![overhang_warning(20.0, 10.0)]
+            } else {
+                Vec::new()
+            }),
+            trouble: String::new(),
+            json: Vec::new(),
+            moved,
+        }
+    };
+    let ends = try_ends(&inputs, &stands, Vec::new(), 40, &mut build);
+    assert_eq!(*builds.borrow(), 2);
+    assert!(json_value(&ends)["warnings"][0]["onset"].is_null());
+    // Int has a range, so range-narrowing hint still applies
+    assert!(
+        text(&ends).contains("narrow the input range"),
+        "{}",
+        text(&ends)
+    );
+
+    // Bool input without a range: no onset and no range-narrowing hint
+    let bool_inputs = [switch("flag")];
+    let bool_stands: Vec<Input> = bool_inputs.iter().map(stand_of).collect();
+    let mut bool_build = |moved: Moved| EndBuild {
+        outcome: Outcome::Holds,
+        warnings: Some(vec![overhang_warning(20.0, 10.0)]),
+        trouble: String::new(),
+        json: Vec::new(),
+        moved,
+    };
+    let bool_ends = try_ends(&bool_inputs, &bool_stands, Vec::new(), 40, &mut bool_build);
+    assert!(!text(&bool_ends).contains("narrow the input range"));
+    assert!(json_value(&bool_ends)["warnings"][0]["hint"].is_null());
+    assert!(json_value(&bool_ends)["warnings"][0]["onset"].is_null());
+}
+
+#[test]
+fn worst_case_attribution_drops_only_proven_irrelevant_inputs() {
+    let inputs = [
+        length("reach", "1mm", "1mm", "6mm"),
+        length("wide", "10mm", "8mm", "20mm"),
+        length("tall", "20mm", "15mm", "30mm"),
+    ];
+    let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
+    let run = |caps: ProbeCaps| {
+        let mut build = |moved: Moved| {
+            let get = |name: &str, default: f64| {
+                moved
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, v)| Quantity::parse(v).expect("length").in_usual_unit().0)
+                    .unwrap_or(default)
+            };
+            let reach = get("reach", 1.0);
+            let wide = get("wide", 10.0);
+            // `tall` changes nothing about the overhang warning
+            let warnings = if reach > 4.0 {
+                vec![overhang_warning((reach - 1.0) * wide, wide)]
+            } else {
+                Vec::new()
+            };
+            EndBuild {
+                outcome: Outcome::Holds,
+                warnings: Some(warnings),
+                trouble: String::new(),
+                json: Vec::new(),
+                moved,
+            }
+        };
+        try_ends_with_caps(&inputs, &stands, Vec::new(), 40, caps, &mut build)
+    };
+
+    let ends = run(ProbeCaps::default());
+    let json = json_value(&ends);
+    let w = &json["warnings"][0];
+    assert_eq!(w["worst"]["sizes"], "reach=6mm wide=20mm");
+    assert_eq!(w["worst_inputs"], serde_json::json!(["reach", "wide"]));
+    assert_eq!(w["worst_inputs_verified"], true);
+    let shown = text(&ends);
+    assert!(shown.contains("worst with reach=6mm wide=20mm:"), "{shown}");
+    assert!(
+        !shown.contains("worst with reach=6mm wide=20mm tall="),
+        "{shown}"
+    );
+
+    // With zero attribution budget, untested inputs stay in the worst case and verified is false
+    let no_attr = ProbeCaps {
+        attr_builds: 0,
+        ..ProbeCaps::default()
+    };
+    let capped = run(no_attr);
+    let capped_w = &json_value(&capped)["warnings"][0];
+    assert_eq!(capped_w["worst"]["sizes"], "reach=6mm wide=20mm tall=30mm");
+    assert_eq!(
+        capped_w["worst_inputs"],
+        serde_json::json!(["reach", "wide", "tall"])
+    );
+    assert_eq!(capped_w["worst_inputs_verified"], false);
 }

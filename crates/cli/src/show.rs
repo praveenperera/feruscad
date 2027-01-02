@@ -185,8 +185,14 @@ impl Shown<'_> {
         }
         let good = all.iter().filter(|own| own.is_good).count();
         let _ = if good == all.len() {
-            let warnings = all.iter().map(warnings_of).sum();
-            let warned = with_warnings(warnings);
+            let warnings =
+                all.iter()
+                    .map(warnings_of)
+                    .fold(WarningCounts::default(), |acc, own| WarningCounts {
+                        as_given: acc.as_given + own.as_given,
+                        at_ends: acc.at_ends + own.at_ends,
+                    });
+            let warned = warnings.text();
             writeln!(out, "\nok: all {good} variants{warned}")
         } else {
             let what = match self.command {
@@ -318,7 +324,7 @@ impl Shown<'_> {
                     (Some(pass), Some(ready)) => pass.text(&done.run.out.join(&ready.project)),
                     _ => "ok".to_string(),
                 };
-                format!("{start}{}", with_warnings(warnings_of(done)))
+                format!("{start}{}", warnings_of(done).text())
             }
             Judged::ModelRefuses(_) => "refused by the model itself".to_string(),
             Judged::RuledOut => {
@@ -1240,8 +1246,30 @@ fn report_text(out: &mut String, report: &Report) {
     let _ = writeln!(out, "{report}\n{}", report.tally());
 }
 
+#[derive(Clone, Copy, Default)]
+struct WarningCounts {
+    as_given: usize,
+    at_ends: usize,
+}
+
+impl WarningCounts {
+    fn text(self) -> String {
+        match (self.as_given, self.at_ends) {
+            (0, 0) => String::new(),
+            (given, 0) => with_warnings(given),
+            (0, ends) => {
+                format!(", no warning with the sizes as given, {ends} at the ends of ranges")
+            }
+            (given, ends) => format!(
+                "{}, and {ends} more at the ends of ranges",
+                with_warnings(given)
+            ),
+        }
+    }
+}
+
 /// Everything that somebody should look at though nothing is wrong: in the lines of the model, in what its design has to hold, and at the ends of its ranges
-fn warnings_of(done: &Done<'_>) -> usize {
+fn warnings_of(done: &Done<'_>) -> WarningCounts {
     let build = &done.build;
     let problems = build.outcome.checked.problems.iter();
     let of_model = problems.filter(|own| !own.is_error()).count();
@@ -1255,14 +1283,17 @@ fn warnings_of(done: &Done<'_>) -> usize {
         EndsTried::Tried(ends) => ends.new_warnings(),
         EndsTried::NotAsked | EndsTried::LeftOut | EndsTried::Skipped => 0,
     };
-    of_model
+    let as_given = of_model
         + report.map_or(0, |own| {
             own.answers
                 .iter()
                 .filter(|a| a.is_warning && !a.verdict.is_open())
                 .count()
-        })
-        + of_ends
+        });
+    WarningCounts {
+        as_given,
+        at_ends: of_ends,
+    }
 }
 
 /// Behind a word that sounds as if nothing was left to do

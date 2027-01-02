@@ -5,9 +5,11 @@ mod search;
 mod tests;
 mod warnings;
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::time::Instant;
 
-use feruscad::{Answer as Found, Evidence};
+use feruscad::{Answer as Found, Evidence, Input};
 use feruscad_lang::diagnostic::Diagnostic;
 use feruscad_lang::json::Json;
 use feruscad_lang::{InputInfo, InputRuleViolation};
@@ -15,7 +17,7 @@ use feruscad_lang::{InputInfo, InputRuleViolation};
 use crate::list::shell_word;
 use crate::show::{answer_fields, counted};
 use search::{Lever, LeverEnd, Search, Side};
-use warnings::Warnings;
+use warnings::{CachedBuild, ProbeCaps, Warnings};
 
 /// The most builds of sizes that move together, unless the caller says otherwise
 pub const MOST_BUILDS: usize = 40;
@@ -204,18 +206,36 @@ struct Together {
 /// with 180 pairs need about ten. `stands` has the sizes where they stand, `first` is the build of these
 pub fn try_ends(
     inputs: &[InputInfo],
-    stands: &[(String, String)],
+    stands: &[Input],
     first: Vec<Found>,
     most: usize,
+    build: &mut dyn FnMut(Moved) -> EndBuild,
+) -> Ends {
+    try_ends_with_caps(inputs, stands, first, most, ProbeCaps::default(), build)
+}
+
+pub(crate) fn try_ends_with_caps(
+    inputs: &[InputInfo],
+    stands: &[Input],
+    first: Vec<Found>,
+    most: usize,
+    caps: ProbeCaps,
     build: &mut dyn FnMut(Moved) -> EndBuild,
 ) -> Ends {
     let mut warnings = Warnings::new(first);
     let mut alone = Vec::new();
     let mut levers = Vec::new();
+    let mut cache: HashMap<Moved, CachedBuild> = HashMap::new();
+    let mut run_cached = |moved: Moved| {
+        let start = Instant::now();
+        let own = build(moved.clone());
+        cache.insert(moved, CachedBuild::from_build(&own, start.elapsed()));
+        own
+    };
     for input in inputs {
         let mut ends = Vec::new();
         for (value, side) in ends_of(input, stands) {
-            let own = build(vec![(input.name.clone(), value.clone())]);
+            let own = run_cached(vec![(input.name.clone(), value.clone())]);
             warnings.add(&own);
             // one that fails alone says nothing new beside another
             if !own.fails() {
@@ -234,7 +254,8 @@ pub fn try_ends(
             });
         }
     }
-    let together = Search::new(levers, most, &mut warnings, build).run();
+    let together = Search::new(levers, most, &mut warnings, &mut run_cached).run();
+    warnings.refine(inputs, stands, &mut cache, caps, build);
     Ends {
         alone,
         together,
@@ -243,9 +264,12 @@ pub fn try_ends(
 }
 
 /// The ends of an input besides the value where it stands, since that one is built already
-fn ends_of(input: &InputInfo, stands: &[(String, String)]) -> Vec<(String, Option<Side>)> {
-    let stand = stands.iter().find(|(name, _)| *name == input.name);
-    let is_stand = |own: &str| stand.is_some_and(|(_, value)| value == own);
+fn ends_of(input: &InputInfo, stands: &[Input]) -> Vec<(String, Option<Side>)> {
+    let stand = stands
+        .iter()
+        .find(|own| own.name() == input.name)
+        .map(|own| own.value().to_string());
+    let is_stand = |own: &str| stand.as_deref() == Some(own);
     let mut ends: Vec<(String, Option<Side>)> = Vec::new();
     for (at, value) in input.edges.iter().enumerate() {
         // only what has an order has a low and a high end
@@ -359,6 +383,8 @@ impl Ends {
                     ("sets", builds(&own.sets)),
                 ]),
             ),
+            ("warnings_as_given", self.warnings.as_given().into()),
+            ("warnings_at_ends", self.warnings.new_at_ends().into()),
             ("warnings", self.warnings.json()),
         ])
     }

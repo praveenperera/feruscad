@@ -785,13 +785,18 @@ fn build() -> Result<Design> {
     assert_has(
         &text,
         &[
-            &format!("warns body-width:part at 1 of 3 sizes, first with rib=0.2mm: {told}"),
-            "ok, with 1 warning, ",
+            "warns body-width:part at 1 of 3 sizes, first with rib=0.2mm (starts around rib=",
+            &format!("): {told}"),
+            "  hint: the sizes as given have no such warning; narrow the input range if you do not need those ends\n",
+            "ok, no warning with the sizes as given, 1 at the ends of ranges, ",
         ],
     );
     let (exit, text) = folder.told(&["check", "rib.fcad", "--ends", "--json"]);
     assert_eq!(exit, 0, "{text}");
-    let warning = &parsed(&text)["ends"]["warnings"][0]["worst"];
+    let rib_json = parsed(&text);
+    assert_eq!(rib_json["ends"]["warnings_as_given"], 0);
+    assert_eq!(rib_json["ends"]["warnings_at_ends"], 1);
+    let warning = &rib_json["ends"]["warnings"][0]["worst"];
     assert_eq!(
         (&warning["measured"], &warning["limits"]),
         (&json!("0.2mm"), &json!("at least 0.5mm"))
@@ -815,9 +820,125 @@ fn build() -> Result<Design> {
     assert_has(
         &text,
         &[
-            ", first with rib=0.4mm, worst with low=0.3mm: 0.3mm (should be at least 0.5mm) warning: wide at the narrowest place",
+            ", first with rib=0.4mm (starts around rib=",
+            "), worst with low=0.3mm: 0.3mm (should be at least 0.5mm) warning: wide at the narrowest place",
+            "ok, no warning with the sizes as given, 1 at the ends of ranges, ",
         ],
     );
+}
+
+#[test]
+fn end_only_warnings_report_consistent_worst_onset_and_minimal_inputs() {
+    // A generic block with a projecting ledge and an unrelated height input
+    let shelf = r#"//! A post with a projecting ledge
+
+/// How far the ledge sticks out
+input reach: Length = 1mm in 1mm..=6mm
+/// Width of the ledge
+input wide: Length = 10mm in 8mm..=20mm
+/// Height of the post above the ledge
+input extra: Length = 2mm in 2mm..=12mm
+
+fn build() -> Result<Design> {
+    let post = box(width: 20mm, depth: 20mm, height: 18mm + extra, center: (0mm, 0mm, (18mm + extra) / 2))?
+    let under = reach - 1mm
+    if under < 0.01mm { return design(parts: [part("post", post)?]) }
+    let ledge = box(width: wide, depth: under + 1mm, height: 4mm, center: (0mm, -10mm - (under - 1mm) / 2, 15mm))?
+    design(parts: [part("post", post.join(ledge)?)?])
+}
+"#;
+    let folder = Folder::new("shelf-ends", &[("shelf.fcad", shelf)]);
+    let (exit, text) = folder.told(&["check", "shelf.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "warns overhang:post at ",
+            "first with reach=6mm (starts around reach=2.02mm, clean at 1.94mm), worst with reach=6mm wide=20mm: 100mm2 (should be at most 1mm2) warning: ",
+            "and 100 mm2 of it may need supports.",
+            "20 x 5 x 0 mm around (0, -12.5, 13)",
+            "at (10, -15, 13)",
+            "  hint: the sizes as given have no such warning; narrow the input range if you do not need those ends\n",
+            "\nok, no warning with the sizes as given, 1 at the ends of ranges, ",
+        ],
+    );
+    // The warning line must not mix worst-case amount with first-case area/dimensions
+    let warning_line = text
+        .lines()
+        .find(|line| line.starts_with("warns overhang:post "))
+        .expect("overhang warning line");
+    assert!(!warning_line.contains("50 mm2"), "{warning_line}");
+    assert!(!warning_line.contains("10 x 5 x 0 mm"), "{warning_line}");
+    // Irrelevant `extra` input must be omitted from the worst-case sizes after verification
+    assert!(!warning_line.contains("extra="), "{warning_line}");
+
+    let (exit, json_text) = folder.told(&["check", "shelf.fcad", "--ends", "--json"]);
+    assert_eq!(exit, 0, "{json_text}");
+    let told = parsed(&json_text);
+    let ends = &told["ends"];
+    assert_eq!(ends["warnings_as_given"], 0);
+    assert_eq!(ends["warnings_at_ends"], 1);
+    let warning = &ends["warnings"][0];
+    assert_eq!(warning["id"], "overhang:post");
+    assert_eq!(warning["only_at_ends"], true);
+    assert_eq!(warning["onset"]["input"], "reach");
+    assert_eq!(warning["onset"]["approximate"], true);
+    assert_eq!(warning["onset"]["clean"], "1.9375mm");
+    assert_eq!(warning["onset"]["warns"], "2.015625mm");
+    assert_eq!(warning["onset"]["steps"], 6);
+    assert_eq!(warning["worst"]["sizes"], "reach=6mm wide=20mm");
+    assert_eq!(warning["worst"]["measured"], "100mm2");
+    assert!(
+        warning["worst"]["text"]
+            .as_str()
+            .expect("worst text")
+            .contains("20 x 5 x 0 mm"),
+        "{warning}"
+    );
+    assert_eq!(warning["worst_inputs"], json!(["reach", "wide"]));
+    assert_eq!(warning["worst_inputs_verified"], true);
+    assert!(
+        warning["hint"]
+            .as_str()
+            .expect("hint")
+            .contains("narrow the input range"),
+        "{warning}"
+    );
+
+    // When as-given already has one warning and ends introduce another, both counts are distinguished
+    let both = r#"//! A thin rib with a projecting ledge
+
+/// Thickness of the rib
+input wall: Length = 0.3mm in 0.3mm..=0.4mm
+/// How far the ledge sticks out
+input reach: Length = 1mm in 1mm..=6mm
+
+fn build() -> Result<Design> {
+    let post = box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let rib = box(width: 16mm, depth: wall, height: 5mm, center: (0mm, 0mm, 11.5mm))?
+    let base = post.join(rib)?
+    let under = reach - 1mm
+    let body = if under < 0.01mm {
+        base
+    } else {
+        let ledge = box(width: 10mm, depth: under + 1mm, height: 4mm, center: (0mm, -10mm - (under - 1mm) / 2, 7mm))?
+        base.join(ledge)?
+    }
+    design(parts: [part("post", body)?])
+}
+"#;
+    fs::write(folder.0.join("both.fcad"), both).expect("a file");
+    let (exit, text) = folder.told(&["check", "both.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["\nok, with 1 warning, and 1 more at the ends of ranges, "],
+    );
+    let (exit, json_text) = folder.told(&["check", "both.fcad", "--ends", "--json"]);
+    assert_eq!(exit, 0, "{json_text}");
+    let ends = &parsed(&json_text)["ends"];
+    assert_eq!(ends["warnings_as_given"], 1);
+    assert_eq!(ends["warnings_at_ends"], 1);
 }
 
 #[test]

@@ -1237,15 +1237,9 @@ impl Session {
             self.build(&sizes, &exceptions)
                 .into_end(&self.source, moved)
         };
-        let stands: Vec<(String, String)> = verified
-            .design()
-            .inputs()
-            .iter()
-            .map(|input| (input.name().to_string(), input.value().to_string()))
-            .collect();
         EndsTried::Tried(try_ends(
             &first.outcome.checked.inputs,
-            &stands,
+            verified.design().inputs(),
             warnings(verified.report()),
             most,
             &mut build,

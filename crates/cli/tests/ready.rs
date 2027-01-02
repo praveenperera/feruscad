@@ -237,7 +237,7 @@ fn build() -> Result<Design> {
         &text,
         &[
             "warns body-width:part at 1 of 3 sizes, first with rib=0.2mm",
-            "NOT OPENED IN ORCASLICER, all else passed. To look at it, open out/rib/rib.3mf there, with 1 warning, ",
+            "NOT OPENED IN ORCASLICER, all else passed. To look at it, open out/rib/rib.3mf there, no warning with the sizes as given, 1 at the ends of ranges, ",
         ],
     );
 
@@ -249,9 +249,9 @@ fn build() -> Result<Design> {
     assert_has(
         &text,
         &[
-            "open out/rib/thick/rib.3mf there, with 1 warning, ",
+            "open out/rib/thick/rib.3mf there, no warning with the sizes as given, 1 at the ends of ranges, ",
             "open out/rib/thin/rib.3mf there, with 1 warning, ",
-            "\nok: all 2 variants, with 2 warnings\n",
+            "\nok: all 2 variants, with 1 warning, and 1 more at the ends of ranges\n",
         ],
     );
 }

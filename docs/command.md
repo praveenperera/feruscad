@@ -430,7 +430,8 @@ then combines ends. Testing every combination would take too many builds, so it 
   with other ends. If the rules exclude every end, the check fails, because nothing is known about the ends
 - Everything else fails the check: a step that produces no shape, a requirement that fails or cannot be decided, and an exhausted limit
 - When several ends fail in combination, the output names the smallest set that fails
-- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit
+- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit. For a worst-case combination of several inputs, FerusCAD tests resetting each input to its standing value (within a tight build and time budget) and omits an input only after a build shows that the warning and its severity do not change
+- When a warning appears only at range ends and not on the sizes as given, the summary line distinguishes clean defaults from end-only warnings (such as `ok, no warning with the sizes as given, 1 at the ends of ranges`) and adds a hint that the input range can be narrowed if those ends are not needed. When the warning begins along one continuous input range, a bounded 1D bisection estimates an approximate onset (`starts around X=.., clean at ..`)
 
 In the JSON, `ends` is `null` without the option or when the sizes as given do not pass. Otherwise it looks like this:
 
@@ -440,7 +441,11 @@ In the JSON, `ends` is `null` without the option or when the sizes as given do n
  "alone": [{"sizes": [{"name": "width", "value": "300mm"}], "result": "holds", "evidence": "sampled", ..}],
  "together": {"builds": 14, "ruled_out": 3, "most_builds": 40, "combinations": 474, "pairs": 50, "pairs_tried": 48, "pairs_ruled_out": 2,
               "warned_again": 0, "sets": [..]},
- "warnings": [{"id": "body-width:wall", "times": 3, "of": 9, "first": {"sizes": "as given", ..}, "worst": {"sizes": "wall=0.2mm", ..}}]}
+ "warnings_as_given": 1,
+ "warnings_at_ends": 0,
+ "warnings": [{"id": "body-width:wall", "only_at_ends": false, "times": 3, "of": 9,
+               "first": {"sizes": "as given", ..}, "onset": null,
+               "worst": {"sizes": "wall=0.2mm", ..}, "worst_inputs": ["wall"], "worst_inputs_verified": true, "hint": null}]}
 ```
 
 `result` is `holds`, `model_refuses`, `ruled_out` or `fails`, next to the same fields that a check has for its own build, from `problems` to `verify_ms`.
@@ -449,8 +454,9 @@ A hold, model refusal, or established check failure gives a sample at those size
 `none`. The build's `problems` and individual report answers give the details. Even trying every corner leaves sizes between those corners untested.
 `sets` has all sizes low, all high, and each combination that fails or produces a new warning. `warned_again` counts the combinations that only
 repeat a warning. `ruled_out` counts the combinations that were considered and that a rule excludes, and `pairs_ruled_out` the pairs
-among them. `all_ruled_out` is true when no end could be built. A warning has `times`, the number of builds with it, `of`, the number of builds that
-produced a design, and `first` and `worst` with the answers there.
+among them. `all_ruled_out` is true when no end could be built. `warnings_as_given` and `warnings_at_ends` count unique warnings present on the
+sizes as given and unique warnings that appear only at range ends. Each warning in `warnings` has `only_at_ends`, `times` (builds with it),
+`of` (builds that produced a design), `first` and `worst` (with the answers from those exact sizes), `onset` (`{"input", "approximate", "clean", "warns", "steps"}` or `null`), `worst_inputs` (the inputs named in `worst`), `worst_inputs_verified` (`true` when every remaining input was verified necessary, `false` if the probe budget stopped early), and `hint` (range-narrowing advice when `only_at_ends` applies to a ranged input, else `null`).
 
 ## Slice a verified design
 
