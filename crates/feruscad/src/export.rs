@@ -216,6 +216,17 @@ pub struct Export {
 /// How to keep a project that somebody saved over the one of an export
 const TUNED_HINT: &str = "export with the layout repack to keep the settings of its parts in the new project, with a copy of yours beside it";
 
+/// The same for an export of some parts, which packs nothing again
+const TUNED_BEFORE_PARTIAL_HINT: &str = "export all parts with the layout repack first, which keeps the settings of its parts and a copy of yours, or write these parts to another folder";
+
+/// How the parts lie in the files for a folder, and what its part order says from then on
+struct Arranged<'a> {
+    plates: Plates,
+    report: Cow<'a, Report>,
+    order: Order,
+    moved: Vec<MovedPart>,
+}
+
 impl PieceSet {
     /// Refuses to go on while a part is missing, as files would lack it too
     fn check_whole(&self) -> Result<()> {
@@ -298,7 +309,8 @@ impl Verified {
     /// - `parts/` has the bodies the way they print, and `assembled/` where they go in the finished
     ///   object. A [reference](crate::Part::reference) part is only in `assembled/` and `assembly.3mf`
     /// - `parts.json` says which file is which part and where it goes, `report.json` what the
-    ///   checks found, and `part-order.json` which parts the folder ever had
+    ///   checks found, and `part-order.json` which parts the exports of the whole design ever had. One
+    ///   of [some parts](crate::Design::prepare_only) passes that list on as it was
     /// - `pictures/` has what [`pictures`](Self::pictures) draws
     /// - `viewer.html` has the self-contained offline interactive 3D viewer from
     ///   [`viewer`](Self::viewer)
@@ -391,15 +403,9 @@ impl Verified {
         let lock = Lock::of(folder)?;
         let is_partial = self.selection.is_partial();
         let is_repack = !is_partial && layout == LayoutPolicy::RepackKeepingIdentity;
-        let mut before = if is_partial {
-            Order::default()
-        } else {
-            match layout {
-                LayoutPolicy::Preserve | LayoutPolicy::RepackKeepingIdentity => {
-                    Order::read(folder)?
-                }
-                LayoutPolicy::Regenerate => Order::default(),
-            }
+        let mut before = match layout {
+            LayoutPolicy::Preserve | LayoutPolicy::RepackKeepingIdentity => Order::read(folder)?,
+            LayoutPolicy::Regenerate => Order::default(),
         };
         // without parts from before there is nothing to pack again, so all policies do the same
         let goes_on = !before.is_empty();
@@ -422,26 +428,16 @@ impl Verified {
             );
             before = before.with_tuned(found.parts);
         }
-        let (plates, report) = if !goes_on {
-            (self.plates.clone()?, Cow::Borrowed(self.report()))
+        let Arranged {
+            plates,
+            report,
+            order,
+            moved,
+        } = if is_partial {
+            self.arranged_alone(before)?
         } else {
-            let area = self.design().printer().area();
-            let plates = if is_repack {
-                self.set.repacked(area, &before)?
-            } else {
-                self.set.plates(area, &before)?
-            };
-            let report = self.report_on(plates.iter())?;
-            (plates, Cow::Owned(report))
+            self.arranged_after(&before, is_repack, folder)?
         };
-        let now = Order::of(&plates, &self.set.pieces);
-        let order = if is_repack && goes_on {
-            let listing: Vec<usize> = plates.iter().flatten().map(|l| l.piece).collect();
-            before.repacked_by(now, &listing, folder)?
-        } else {
-            before.followed_by(now, folder)?
-        };
-        let moved = before.moved(&order, &plates);
         let mut files = self.files_on(&plates, &order, &report, &moved)?;
         if let Some(theirs) = theirs {
             let copy = format!("{}-tuned-{}.3mf", self.design().name(), &theirs.sha256[..8]);
@@ -479,7 +475,11 @@ impl Verified {
                 && fault.subject == project
                 && matches!(lock.changed(&path), Ok(Some(_)))
             {
-                fault.hint(TUNED_HINT)
+                fault.hint(if is_partial {
+                    TUNED_BEFORE_PARTIAL_HINT
+                } else {
+                    TUNED_HINT
+                })
             } else {
                 fault
             }
@@ -497,11 +497,62 @@ impl Verified {
         })
     }
 
+    /// The selected parts on plates of their own. They say nothing about the order of the design, so the
+    /// one from before stays, with the settings of every part
+    fn arranged_alone(&self, before: Order) -> Result<Arranged<'_>> {
+        Ok(Arranged {
+            plates: self.plates.clone()?,
+            report: Cow::Borrowed(self.report()),
+            order: before,
+            moved: Vec::new(),
+        })
+    }
+
+    /// The whole design, in a layout that goes on from the one before
+    fn arranged_after(
+        &self,
+        before: &Order,
+        is_repack: bool,
+        folder: &Path,
+    ) -> Result<Arranged<'_>> {
+        let goes_on = !before.is_empty();
+        let (plates, report) = if !goes_on {
+            (self.plates.clone()?, Cow::Borrowed(self.report()))
+        } else {
+            let area = self.design().printer().area();
+            let plates = if is_repack {
+                self.set.repacked(area, before)?
+            } else {
+                self.set.plates(area, before)?
+            };
+            let report = self.report_on(plates.iter())?;
+            (plates, Cow::Owned(report))
+        };
+        let now = Order::of(&plates, &self.set.pieces);
+        let order = if is_repack && goes_on {
+            let listing: Vec<usize> = plates.iter().flatten().map(|l| l.piece).collect();
+            before.repacked_by(now, &listing, folder)?
+        } else {
+            before.followed_by(now, folder)?
+        };
+        let moved = before.moved(&order, &plates);
+        Ok(Arranged {
+            plates,
+            report,
+            order,
+            moved,
+        })
+    }
+
     /// The files of the first export of a folder, without writing them. The same design gives the
     /// same bytes
     pub fn files(&self) -> Result<Vec<File>> {
         let plates = self.plates.clone()?;
-        let order = Order::of(&plates, &self.set.pieces);
+        let order = if self.selection.is_partial() {
+            Order::default()
+        } else {
+            Order::of(&plates, &self.set.pieces)
+        };
         let mut files = self.files_on(&plates, &order, self.report(), &[])?;
         files.extend(self.pictures_on(&plates)?.files);
         match self.viewer_on(&plates) {
@@ -541,18 +592,11 @@ impl Verified {
     ) -> Result<Vec<File>> {
         let project = self.project(plates, order)?;
         let mut files = project.threemf_files()?;
-        let counts = if self.selection.is_partial() {
-            report::counts_selected(&self.set.pieces, self.selection.included())
-        } else {
-            report::counts(self.design().parts())
-        };
-        files.extend(project.parts_files_with_printed_count(counts.printed)?);
-        if !self.selection.is_partial() {
-            files.push(order.file()?);
-        }
+        files.extend(project.parts_files_with_printed_count(self.selection.part_count())?);
+        files.push(order.file()?);
         // it lists all others, so it comes last. Pictures follow it, since one that is not written
         // would make it wrong
-        files.push(report::file(self, report, &project, moved, &files, counts)?);
+        files.push(report::file(self, report, &project, moved, &files)?);
         Ok(files)
     }
 

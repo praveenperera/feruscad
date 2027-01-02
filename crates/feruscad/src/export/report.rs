@@ -9,8 +9,8 @@ use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::input::{Input, InputValue};
 use crate::json::pretty;
 use crate::name::Name;
-use crate::part::{Brim, Infill, Part, PartRole, Supports, WallLoops};
-use crate::piece::{Piece, PrintedPiece, measure_walls};
+use crate::part::{Brim, Infill, PartRole, Supports, WallLoops};
+use crate::piece::{PrintedPiece, measure_walls};
 use crate::plates::{MovedPart, PartPlace};
 use crate::point::Point3;
 use crate::print::{Body, File, Listed, Project};
@@ -48,8 +48,8 @@ struct RawReport<'a> {
     printer: RawPrinter<'a>,
     /// Those that the design chose, by slot
     filaments: Vec<RawFilament<'a>>,
-    /// How many parts the design has of each role. A split part counts once here, and `parts` has each of
-    /// its pieces
+    /// How many parts of each role it is about. A split part counts once here, and `parts` has each of its
+    /// pieces
     part_counts: RawCounts,
     /// Everything that prints in the order of the files, and then the parts that nobody prints
     parts: Vec<RawEntry<'a>>,
@@ -120,8 +120,8 @@ struct RawFilament<'a> {
 }
 
 #[derive(Serialize)]
-pub(super) struct RawCounts {
-    pub(super) printed: usize,
+struct RawCounts {
+    printed: usize,
     reference: usize,
 }
 
@@ -305,23 +305,15 @@ pub(super) fn file(
     project: &Project,
     moved: &[MovedPart],
     others: &[File],
-    part_counts: RawCounts,
 ) -> Result<File> {
     measure_walls(verified.pieces());
     kernel::check_budget().step("report")?;
-    written(verified, report, project, Some(others), moved, part_counts)
+    written(verified, report, project, Some(others), moved)
 }
 
 /// The report beside a viewer alone
 pub(super) fn preview(verified: &Verified, report: &Report, project: &Project) -> Result<File> {
-    written(
-        verified,
-        report,
-        project,
-        None,
-        &[],
-        counts(verified.design().parts()),
-    )
+    written(verified, report, project, None, &[])
 }
 
 /// A preview has no other files
@@ -331,7 +323,6 @@ fn written(
     project: &Project,
     others: Option<&[File]>,
     moved: &[MovedPart],
-    part_counts: RawCounts,
 ) -> Result<File> {
     let design = verified.design();
     let raw = RawReport {
@@ -345,7 +336,7 @@ fn written(
         inputs: design.inputs().iter().map(input).collect(),
         printer: printer(design.printer()),
         filaments: filaments(project),
-        part_counts,
+        part_counts: counts(verified),
         parts: parts(project, verified, others.is_some())?,
         moved: moved.iter().map(RawMoved::from).collect(),
         answers: report
@@ -422,25 +413,13 @@ fn filaments(project: &Project) -> Vec<RawFilament<'_>> {
     .collect()
 }
 
-pub(super) fn counts(parts: &[Part]) -> RawCounts {
-    let reference = parts.iter().filter(|p| p.is_reference()).count();
+/// A selection has no reference parts
+fn counts(verified: &Verified) -> RawCounts {
+    let parts = verified.design().parts().iter();
+    let reference = parts.filter(|part| part.is_reference() && verified.is_part_selected(part));
     RawCounts {
-        printed: parts.len() - reference,
-        reference,
-    }
-}
-
-pub(super) fn counts_selected(pieces: &[Piece], included: &[usize]) -> RawCounts {
-    let mut parents = Vec::new();
-    for &index in included {
-        let parent = pieces[index].item.part();
-        if !parents.contains(&parent) {
-            parents.push(parent);
-        }
-    }
-    RawCounts {
-        printed: parents.len(),
-        reference: 0,
+        printed: verified.selection.part_count(),
+        reference: reference.count(),
     }
 }
 

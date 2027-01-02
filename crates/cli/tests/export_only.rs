@@ -427,7 +427,13 @@ fn reprint_in_existing_folder_preserves_full_export_order_and_anew_cleans_leftov
 
     let (exit, text) = folder.told(&["export", "widget.fcad", "--only", "clip", "--out", "out"]);
     assert_eq!(exit, 0, "{text}");
-    assert_has(&text, &["exported parts: clip (omitted: base, lid)"]);
+    assert_has(
+        &text,
+        &[
+            "exported parts: clip (omitted: base, lid)",
+            "base.stl: it is of an earlier export, and this one has only the chosen parts. It can be older than this design\n",
+        ],
+    );
 
     let (exit, text) = folder.told(&["export", "widget.fcad", "--out", "out"]);
     assert_eq!(exit, 0, "{text}");
@@ -445,6 +451,18 @@ fn reprint_in_existing_folder_preserves_full_export_order_and_anew_cleans_leftov
     assert!(folder.0.join("out/parts/clip.stl").is_file());
     assert!(!folder.0.join("out/parts/base.stl").exists());
     assert!(!folder.0.join("out/parts/lid.stl").exists());
+
+    // a partial export, also as the first one of a folder, never stands in the way of the whole design
+    for out in ["out", "fresh"] {
+        let only = ["export", "widget.fcad", "--only", "clip", "--out", out];
+        let (exit, text) = folder.told(&only);
+        assert_eq!(exit, 0, "{text}");
+        let (exit, text) = folder.told(&["export", "widget.fcad", "--out", out]);
+        assert_eq!(exit, 0, "{text}");
+        assert!(folder.0.join(out).join("parts/base.stl").is_file());
+        let (_, check) = folder.told(&["check", "widget.fcad", "--out", out, "--json"]);
+        assert_eq!(json_of(&check)["files_there"]["state"], "of_this_design");
+    }
 }
 
 #[test]

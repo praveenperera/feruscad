@@ -16,8 +16,9 @@ use crate::print::{File, MOST_PLATES, Settings, Tuned};
 use crate::text::{plain, settled, tidy};
 use feruscad_units::Length;
 
-/// The file that remembers every part that a folder ever had, also those that a later version left
-/// out
+/// The file that remembers every part that exports of the whole design ever had in a folder, also those
+/// that a later version left out. It has no parts after an export of some parts into a new folder, as
+/// those say nothing about the order of the design
 const ORDER: &str = "part-order.json";
 
 const FORMAT: &str = "kit-part-order";

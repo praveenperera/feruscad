@@ -246,6 +246,10 @@ Inputs (declared sizes with ranges) + Printer
   remembers every part that a folder ever had, and a `LayoutPolicy` says how an export goes on from there. `Preserve` keeps the plates and
   refuses another order. `RepackKeepingIdentity` packs all parts again and keeps the place of each one in the list, also where that is no
   longer the order of the design, which `is_repacked` notes. `Regenerate` starts anew. In a folder without files all three write the same
+- `Design::prepare_only` selects parts for the slicer. The checks of the design still see all parts, and `Selection` only limits the plates and
+  the files. Such an export knows nothing about the order of the design, so it writes the `part-order.json` of the folder as it was, with the settings
+  of every part, or one without parts into a new folder. A later export of the whole design goes on from there and never from `parts.json`, which has
+  only the selection. `omitted_parts` in `report.json` marks the folder, so `Design::files_in` gives `FilesIn::SomeOfThis`
 - A project that somebody saved over `<design>.3mf` is only replaced by a repack. It reads the settings of single parts and bodies, writes
   them into the new project and keeps them in `part-order.json` for later exports. The saved file stays as `<design>-tuned-<hash>.3mf`,
   which is there before the new one takes its place. Names, filaments and what the slicer notes for itself are no settings. Each setting that the
@@ -265,8 +269,8 @@ Inputs (declared sizes with ranges) + Printer
   pairs may overlap and how deep, and `parts.json` has them as `overlaps`. The checker measures the depth on its own and only takes the limit
 - An `Input` keeps its kind and its unit (whole counts as exact JSON integers), and a file puts its path in `value` and its SHA-256
   and byte size under `file` in `report.json` (version 2). The digest still covers `"path sha256:..."` for files and ignores `is_default`
-- `part-order.json` is new before any 3MF file is, and goes back after all of them, so it knows every part of a project on disk
-  also when the program is killed. It may then know a part that no project has. A fresh export that is cut off is followed
+- `part-order.json` is new before any 3MF file is, and goes back after all of them, so it knows every part of a project of the whole design
+  on disk also when the program is killed. It may then know a part that no project has. A fresh export that is cut off is followed
   only by another one
 - All files are made before the first one is written. Files that somebody changed are never replaced without a copy, two exports never mix,
   and one that is stopped leaves each file whole, old or new. A loss of power is not covered. The same design gives the same bytes

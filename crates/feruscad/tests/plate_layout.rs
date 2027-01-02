@@ -888,3 +888,103 @@ fn walls_and_infill_are_in_every_project_and_only_whole_numbers_that_a_slicer_ta
         part.with_walls(walls).unwrap().with_infill(infill).unwrap();
     }
 }
+
+fn selected(parts: Vec<Part>, only: &[&str]) -> Verified {
+    let design = design(&Printer::unmeasured(), parts);
+    let judged = design.verify_only(only, &Exceptions::none()).unwrap();
+    judged.unwrap_or_else(|refused| panic!("{refused}"))
+}
+
+fn three_parts() -> Vec<Part> {
+    ["one", "two", "three"]
+        .map(|name| square(name, 112.0))
+        .into()
+}
+
+#[test]
+fn an_export_of_some_parts_says_nothing_about_the_order_of_the_design() {
+    let whole = verified(&Printer::unmeasured(), three_parts());
+    let last = selected(three_parts(), &["three"]);
+    let all = ["one", "two", "three"];
+
+    // a folder that only ever had some parts takes the whole design
+    let folder = TempDir::new().unwrap();
+    last.export(folder.path()).unwrap();
+    assert_eq!(ids(folder.path()), [""; 0]);
+    whole.export(folder.path()).unwrap();
+    assert_eq!(ids(folder.path()), all);
+
+    // one that had all of them still knows their places
+    let before = fs::read(folder.path().join("part-order.json")).unwrap();
+    last.export(folder.path()).unwrap();
+    assert_eq!(
+        fs::read(folder.path().join("part-order.json")).unwrap(),
+        before
+    );
+    let swapped = ["two", "one", "three"].map(|name| square(name, 112.0));
+    let swapped = verified(&Printer::unmeasured(), swapped.into());
+    assert_eq!(
+        refusal(swapped.export(folder.path())).code,
+        FaultCode::OrderChanged
+    );
+
+    // a fresh start with some parts forgets the places
+    last.export_with(folder.path(), Regenerate).unwrap();
+    assert_eq!(ids(folder.path()), [""; 0]);
+    whole.export(folder.path()).unwrap();
+    assert_eq!(ids(folder.path()), all);
+    assert_eq!(
+        whole.files().unwrap().len(),
+        whole.export(folder.path()).unwrap().files.len()
+    );
+}
+
+#[test]
+fn an_export_of_some_parts_has_their_slicer_settings_and_keeps_those_of_the_others() {
+    let folder = TempDir::new().unwrap();
+    let out = folder.path();
+    let project = out.join("design.3mf");
+    let whole = verified(&Printer::unmeasured(), three_parts());
+    whole.export(out).unwrap();
+    let tuned = |id: &str, loops: &str| {
+        tune(&project, |config| {
+            set(&config, id, &setting("wall_loops", loops))
+        });
+    };
+    tuned("one", "5");
+    whole.export_with(out, RepackKeepingIdentity).unwrap();
+
+    let first = selected(three_parts(), &["one"]);
+    first.export(out).unwrap();
+    for file in ["design.3mf", "plate-1.3mf"] {
+        let all = config(&out.join(file));
+        assert_eq!(objects(&all), ["one"]);
+        assert!(
+            object(&all, "one").contains(&setting("wall_loops", "5")),
+            "{all}"
+        );
+    }
+    selected(three_parts(), &["three"]).export(out).unwrap();
+    assert!(!config(&project).contains("wall_loops"));
+
+    // what somebody sets in a project of some parts is never replaced without a copy
+    tuned("three", "3");
+    let refused = refusal(first.export(out));
+    assert_eq!(refused.code, FaultCode::NotOurs);
+    assert!(
+        refused
+            .hints
+            .iter()
+            .any(|h| h.contains("export all parts with the layout repack first")),
+        "{refused:?}"
+    );
+    whole.export_with(out, RepackKeepingIdentity).unwrap();
+    let all = config(&project);
+    for (id, loops) in [("one", "5"), ("three", "3")] {
+        assert!(
+            object(&all, id).contains(&setting("wall_loops", loops)),
+            "{all}"
+        );
+    }
+    assert!(!object(&all, "two").contains("wall_loops"));
+}
