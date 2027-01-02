@@ -1,9 +1,10 @@
 //! Synthetic snap clips. The core ends at X = 0 and the arms point along X.
 
 use feruscad::{
-    Basis, CantileverBeam, CantileverSizes, Direction, FlexCheck, FlexError, FlexEvidence,
-    FlexInstall, Length, PathChain, PathCheck, PathLeg, Plane, Pressure, ServiceRelease, Solid,
-    SpringMaterial, StrainBasis, Verdict, mm,
+    Basis, CantileverBeam, CantileverSizes, Direction, FailingTravel, FlexCheck, FlexError,
+    FlexEvidence, FlexInstall, Length, MIN_FILLET_RATIO, PathChain, PathCheck, PathLeg, Plane,
+    Pressure, RootStress, RootTransition, ServiceRelease, Solid, SpringMaterial, StrainBasis,
+    Verdict, mm,
 };
 
 const PASS: Verdict = Verdict::Holds(Basis::Bounded);
@@ -530,4 +531,188 @@ fn a_blocked_probe_decides_release_in_either_beam_order() {
         assert_eq!(report.service_release, ServiceRelease::Checked(FAIL));
         assert_eq!(report.verdict(), FAIL);
     }
+}
+
+#[test]
+fn root_fillet_computes_monotonic_kt_and_sharp_root_flags_warning() {
+    let sharp = arm();
+    assert_eq!(sharp.root_transition(), RootTransition::Sharp);
+    let sharp_report = clip(core(), vec![sharp], screening())
+        .check(&[("lip", &lip())])
+        .unwrap();
+    let sharp_strain = &sharp_report.beams[0].strain;
+    assert_eq!(sharp_strain.root_stress, RootStress::SharpCorner);
+    assert_eq!(sharp_strain.concentrated_peak, None);
+    assert!(sharp_strain.has_root_warning());
+    assert!(sharp_strain.note.contains("sharp 90-degree root"));
+    assert_eq!(sharp_strain.verdict, Verdict::NotClear);
+
+    // Check monotonic decrease of K_t across r/t >= 0.05
+    let radii = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0];
+    let mut factors = Vec::new();
+    for r in radii {
+        let beam = arm().with_root_fillet(mm(r)).unwrap();
+        assert_eq!(beam.root_transition(), RootTransition::Filleted(mm(r)));
+        let report = clip(core(), vec![beam], screening())
+            .check(&[("lip", &lip())])
+            .unwrap();
+        let strain = &report.beams[0].strain;
+        let RootStress::Filleted { ratio, factor } = strain.root_stress else {
+            panic!("expected Filleted for r={r}, got {:?}", strain.root_stress);
+        };
+        assert!((ratio - r).abs() < 1e-12);
+        assert!(factor > 1.0);
+        assert!(!strain.has_root_warning());
+        let conc = strain.concentrated_peak.expect("concentrated peak");
+        assert!((conc - strain.peak * factor).abs() < 1e-12);
+        factors.push(factor);
+    }
+    for pair in factors.windows(2) {
+        assert!(
+            pair[0] > pair[1],
+            "K_t must decrease monotonically: {factors:?}"
+        );
+    }
+    assert!(
+        (factors[0] - 2.30).abs() < 0.05,
+        "r/t=0.05 K_t={}",
+        factors[0]
+    );
+    assert!(
+        (1.10..=1.25).contains(&factors[4]),
+        "r/t=1.0 K_t={}",
+        factors[4]
+    );
+}
+
+#[test]
+fn root_concentration_can_fail_an_arm_that_nominally_passes() {
+    // L = 20, t = 1, y = 1.5 -> nominal peak = 0.005625.
+    // With r = 0.1 -> r/t = 0.10 -> K_t ~= 1.823 -> concentrated ~= 0.01025 > 0.008.
+    let tight_limit = FlexEvidence::AnalyticScreening {
+        material: SpringMaterial {
+            allowed_strain: 0.008,
+            modulus: Pressure::mpa(2000.0),
+        },
+    };
+    let filleted = arm().with_root_fillet(mm(0.1)).unwrap();
+    let report = clip(core(), vec![filleted], tight_limit.clone())
+        .check(&[("lip", &lip())])
+        .unwrap();
+    let strain = &report.beams[0].strain;
+    assert!(strain.peak < 0.008);
+    assert!(strain.concentrated_peak.unwrap() > 0.008);
+    assert_eq!(strain.failing_travel, Some(FailingTravel::Nominal));
+    assert!(!strain.screening_passed());
+    assert_eq!(strain.verdict, FAIL);
+    assert_eq!(report.verdict(), FAIL);
+
+    // Increasing fillet to r = 0.5 (r/t = 0.50, K_t ~= 1.284 -> concentrated ~= 0.00722 <= 0.008) passes screening
+    let larger_fillet = arm().with_root_fillet(mm(0.5)).unwrap();
+    let ok_report = clip(core(), vec![larger_fillet], tight_limit)
+        .check(&[("lip", &lip())])
+        .unwrap();
+    let ok_strain = &ok_report.beams[0].strain;
+    assert!(ok_strain.concentrated_peak.unwrap() < 0.008);
+    assert_eq!(ok_strain.failing_travel, None);
+    assert!(ok_strain.screening_passed());
+    assert_eq!(ok_strain.verdict, Verdict::NotClear);
+}
+
+#[test]
+fn small_fillet_below_domain_flags_warning_and_extrapolates_kt() {
+    let tiny = arm().with_root_fillet(mm(0.02)).unwrap();
+    let report = clip(core(), vec![tiny], screening())
+        .check(&[("lip", &lip())])
+        .unwrap();
+    let strain = &report.beams[0].strain;
+    let RootStress::SmallFillet { ratio, factor } = strain.root_stress else {
+        panic!("expected SmallFillet, got {:?}", strain.root_stress);
+    };
+    assert!(ratio < MIN_FILLET_RATIO);
+    assert!(factor > 2.5);
+    assert!(strain.has_root_warning());
+    assert!(strain.note.contains("r/t < 0.05"));
+    assert!(strain.concentrated_peak.unwrap() > strain.peak * 2.5);
+}
+
+#[test]
+fn dual_envelope_passes_nominal_but_fails_excessive_max_travel() {
+    // L = 20, t = 1, y_nom = 1.5, r = 0.5 (K_t ~= 1.284):
+    // nominal conc ~= 0.00722 <= 0.010, max_travel = 3.0 -> conc ~= 0.01445 > 0.010 -> FAIL.
+    let limit = FlexEvidence::AnalyticScreening {
+        material: SpringMaterial {
+            allowed_strain: 0.010,
+            modulus: Pressure::mpa(2000.0),
+        },
+    };
+    let beam = arm()
+        .with_root_fillet(mm(0.5))
+        .unwrap()
+        .with_max_travel(mm(3.0))
+        .unwrap();
+    assert_eq!(beam.max_travel(), Some(mm(3.0)));
+    let report = clip(core(), vec![beam], limit.clone())
+        .check(&[("lip", &lip())])
+        .unwrap();
+    let strain = &report.beams[0].strain;
+    assert!(strain.concentrated_peak.unwrap() < 0.010);
+    let max_t = strain.max_travel.expect("max_travel strain");
+    assert_eq!(max_t.deflection, mm(3.0));
+    assert!(max_t.within_small_deflection);
+    assert!(max_t.concentrated_peak.unwrap() > 0.010);
+    assert_eq!(strain.failing_travel, Some(FailingTravel::MaxTravel));
+    assert!(strain.note.contains("Maximum over-travel"));
+    assert!(!strain.screening_passed());
+    assert_eq!(strain.verdict, FAIL);
+    assert_eq!(report.verdict(), FAIL);
+
+    // Adding a travel stop at 2.0 mm (conc ~= 0.00963 <= 0.010) passes screening
+    let stopped = arm()
+        .with_root_fillet(mm(0.5))
+        .unwrap()
+        .with_max_travel(mm(2.0))
+        .unwrap();
+    let ok = clip(core(), vec![stopped], limit)
+        .check(&[("lip", &lip())])
+        .unwrap();
+    assert_eq!(ok.beams[0].strain.failing_travel, None);
+    assert!(!ok.beams[0].strain.is_unstopped());
+    assert!(ok.beams[0].strain.screening_passed());
+    assert_eq!(ok.beams[0].strain.verdict, Verdict::NotClear);
+}
+
+#[test]
+fn root_fillet_and_max_travel_reject_invalid_inputs() {
+    for bad_r in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            arm().with_root_fillet(mm(bad_r)),
+            Err(FlexError::InvalidLength)
+        ));
+    }
+    assert!(matches!(
+        arm().with_root_fillet(mm(20.0)),
+        Err(FlexError::InvalidFillet)
+    ));
+    assert!(matches!(
+        arm().with_root_fillet(mm(25.0)),
+        Err(FlexError::InvalidFillet)
+    ));
+
+    for bad_t in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            arm().with_max_travel(mm(bad_t)),
+            Err(FlexError::InvalidLength)
+        ));
+    }
+    // Less than nominal deflection (1.5 mm)
+    assert!(matches!(
+        arm().with_max_travel(mm(1.0)),
+        Err(FlexError::InvalidMaxTravel)
+    ));
+    // Reaches unit strain (1.5 * 1 * 300 / 400 = 1.125 >= 1.0)
+    assert!(matches!(
+        arm().with_max_travel(mm(300.0)),
+        Err(FlexError::ImpossibleStrain)
+    ));
 }

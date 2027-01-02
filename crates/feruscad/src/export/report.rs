@@ -238,6 +238,9 @@ struct RawAnswer<'a> {
     /// Only for a clearance with play
     #[serde(skip_serializing_if = "Option::is_none")]
     play_evidence: Option<ReportValue<'a>>,
+    /// Only for a cantilever flex-arm screening check
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cantilever_flex: Option<ReportValue<'a>>,
 }
 
 #[derive(Serialize)]
@@ -553,6 +556,7 @@ fn answer(a: &Answer, is_excepted: bool) -> RawAnswer<'_> {
         assumptions: &a.assumptions,
         tolerance_stack: a.stack.as_deref().map(ReportValue::from),
         play_evidence: a.evidence.as_ref().map(ReportValue::from),
+        cantilever_flex: a.flex_screen.as_deref().map(ReportValue::from),
     }
 }
 

@@ -52,6 +52,8 @@ pub enum Sort {
     Play,
     AssemblyOrder,
     IndependentParts,
+    /// A cantilever flex-arm strain screen, optionally distinguished by its label hash
+    CantileverFlex(Option<u64>),
     /// A screw or a spring. Two of them in the same parts differ by what they are, where, and which way
     /// they point, as three numbers each
     Placed {
@@ -69,6 +71,16 @@ pub enum Hardware {
 }
 
 impl Sort {
+    /// A cantilever flex-arm screening requirement, keyed by optional arm label
+    pub fn cantilever_flex(label: Option<&str>) -> Self {
+        let hash = label.map(|name| {
+            let mut hasher = DefaultHasher::new();
+            name.hash(&mut hasher);
+            hasher.finish()
+        });
+        Self::CantileverFlex(hash)
+    }
+
     /// Hardware at a point, with the way that a screw goes in or a spring stands up
     pub fn placed(hardware: Hardware, at: Point3, way: Direction) -> Self {
         // a zero below zero is the same place

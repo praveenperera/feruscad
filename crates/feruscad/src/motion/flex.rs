@@ -12,9 +12,14 @@
 
 mod beam;
 mod evidence;
+mod screen;
 
-pub use beam::{CantileverBeam, CantileverSizes};
-pub use evidence::{FlexEvidence, FlexStrain, StrainBasis};
+pub use beam::{CantileverBeam, CantileverSizes, RootTransition};
+pub use evidence::{
+    FailingTravel, FlexEvidence, FlexStrain, MIN_FILLET_RATIO, RootStress, StrainBasis,
+    TravelStrain,
+};
+pub use screen::{CantileverFlex, FlexScreenReport};
 
 use crate::{
     Basis, Direction, Fault, Length, PathChain, PathCheck, PathLeg, PathTravel, Solid, Verdict, mm,
@@ -34,6 +39,12 @@ pub enum FlexError {
     /// The declared bend would reach unit strain or give an invalid result.
     #[error("expected peak bending strain strictly between zero and one")]
     ImpossibleStrain,
+    /// The root fillet radius is not shorter than the free length.
+    #[error("root fillet radius must be shorter than the free length")]
+    InvalidFillet,
+    /// Maximum over-travel must be at least the nominal deflection.
+    #[error("maximum over-travel must be at least the nominal deflection")]
+    InvalidMaxTravel,
     /// The release pusher cannot bear squarely on the pad.
     #[error("release probe exceeds the width or length of the hook pad")]
     ProbeSize,
@@ -329,7 +340,9 @@ impl FlexInstall {
                 beam_entry,
                 spring_room,
                 seated_return,
-                strain: self.evidence.check(beam.sizes),
+                strain: self
+                    .evidence
+                    .check(beam.sizes, beam.root_transition, beam.max_travel),
             });
         }
         let mut report = FlexReport {

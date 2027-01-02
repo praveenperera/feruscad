@@ -7,7 +7,7 @@ What a printer can do, and what FerusCAD cannot check. **Geometric clearance alo
 | Not checked | What to do |
 | --- | --- |
 | A part, a hook or a clip is too weak | Print it, and load it carefully. Parts split most easily between two layers, so orient the part to carry the load along the layers |
-| A clip does not bend far enough, or breaks | A `.fcad` assembly order treats the clip as rigid. For a cantilever clip you pinch before insertion, see [`FlexInstall` in Rust](motion.md#cantilever-clips-in-rust) |
+| A clip does not bend far enough, or breaks | Screen nominal and over-travel bending strain with [`cantilever_flex`](motion.md#cantilever-flex-arm-screening-in-fcad) in `.fcad` or [`FlexInstall`](motion.md#cantilever-clips-in-rust) in Rust. A `.fcad` assembly order treats parts as rigid, and analytic screening cannot replace a physical print test |
 | A spring is too soft or too stiff | Print it and try |
 | A part has no way into its place | A static `clearance` checks only the modeled position. Add an [`assembly_order`](motion.md#the-order-of-assembly) with one `insert_step` per part. Check for short strokes and omissions in [procedure coverage](motion.md#procedure-coverage). For a part that changes orientation during insertion, see [multi-move paths](motion.md#tilt-and-multi-move-paths) |
 | A hinge, a slide or a lid jams in use | Add a `motion` (`keeps_clear`), `slide`, `turn` or `mechanism` check along the travel path. These `.fcad` checks omit friction, torque, elastic deformation and unmodeled tilt |
@@ -21,10 +21,12 @@ Rust's [`SnapFitOptions` and `SnapLatchOptions`](joints.md#what-the-check-proves
 room to flex separately from insertion at full deflection. They omit the intermediate bending path.
 
 `FlexInstall` checks that the rigid core and pinched arms clear a straight path and the arms have room
-to spring back at the seat. Analytic screening can flag excessive strain but cannot confirm installation.
-A pass requires a printed coupon matching the arm's material and orientation. Its tests must cover the
-required strain, travel and cycles. The coupon and arm must both fit the beam model, and the arm must
-stay within the safe strain limit.
+to spring back at the seat. Declare `with_root_fillet` for stepped-bar bending `K_t` and `with_max_travel`
+for worst-case over-travel screening; unfilleted roots record `RootStress::SharpCorner`. Analytic screening
+(in `FlexInstall` or `.fcad`'s `cantilever_flex`) flags excessive strain, sharp unfilleted roots, and
+unstopped over-travel, but cannot confirm print survival. A Rust `FlexInstall` pass requires a printed
+coupon matching the arm's material and orientation. Its tests must cover the required strain, travel and
+cycles. The coupon and arm must both fit the beam model, and the arm must stay within the safe strain limit.
 
 For removal, request a separate check of straight pusher access to every arm and withdrawal along the
 entry path. It assumes you can keep the arms pinched on the way out.

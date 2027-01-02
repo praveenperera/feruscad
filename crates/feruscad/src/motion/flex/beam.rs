@@ -19,11 +19,23 @@ pub struct CantileverSizes {
     pub deflection: Length,
 }
 
+/// Geometry where the cantilever root joins the rigid core.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RootTransition {
+    /// Unfilleted 90-degree re-entrant corner at the clamp.
+    #[default]
+    Sharp,
+    /// Circular fillet of radius `r` at the root transition.
+    Filleted(Length),
+}
+
 /// Three inseparable solids generated in the seated frame of the rigid core.
 #[derive(Clone, Debug)]
 pub struct CantileverBeam {
     root: Plane,
     pub(super) sizes: CantileverSizes,
+    pub(super) root_transition: RootTransition,
+    pub(super) max_travel: Option<Length>,
     pub(super) offset: Length,
     rest: Solid,
     pinched: Solid,
@@ -70,12 +82,50 @@ impl CantileverBeam {
         Ok(Self {
             root,
             sizes,
+            root_transition: RootTransition::Sharp,
+            max_travel: None,
             offset,
             rest: sizes.profile(plane, zero, zero)?,
             pinched: sizes.profile(plane, offset, offset)?,
             room: sizes.profile(plane, low, high)?,
             probe: None,
         })
+    }
+
+    /// Declare a circular root fillet of `radius` at the clamp transition.
+    /// The radius must be positive and shorter than the free length.
+    pub fn with_root_fillet(mut self, radius: Length) -> Result<Self, FlexError> {
+        positive(radius)?;
+        if radius >= self.sizes.length {
+            return Err(FlexError::InvalidFillet);
+        }
+        self.root_transition = RootTransition::Filleted(radius);
+        Ok(self)
+    }
+
+    /// Declare the maximum over-travel / travel-stop tip deflection.
+    /// Must be at least the nominal deflection and remain below unit nominal strain.
+    pub fn with_max_travel(mut self, max_travel: Length) -> Result<Self, FlexError> {
+        positive(max_travel)?;
+        if max_travel < self.sizes.deflection {
+            return Err(FlexError::InvalidMaxTravel);
+        }
+        let strain = peak_strain(self.sizes.length, self.sizes.thickness, max_travel);
+        if !(strain > 0.0 && strain < 1.0) {
+            return Err(FlexError::ImpossibleStrain);
+        }
+        self.max_travel = Some(max_travel);
+        Ok(self)
+    }
+
+    /// Root transition geometry declared for this arm.
+    pub fn root_transition(&self) -> RootTransition {
+        self.root_transition
+    }
+
+    /// Maximum over-travel / travel-stop deflection declared for this arm, if any.
+    pub fn max_travel(&self) -> Option<Length> {
+        self.max_travel
     }
 
     /// Request access for a square-ended pusher centered on the hook pad.

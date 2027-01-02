@@ -782,8 +782,8 @@ A design also has to declare how its parts meet, and `check` measures that in th
 - `tolerance_stack(clearance_stack("lid-gap", cup, lid, .AtLeast(0.1mm), tolerances: [part_tolerance("lid-size", lid, 0.05mm)])?)` is a requirement
   that the gap holds over all [tolerances](tolerance.md). It passes only when that is proven
 
-Turning and sliding parts and assembly sequences are covered in [motion.md](motion.md), with
-`motion(0deg, 90deg)?`, `part.slides_free(Z)?` and `assembly_order(base: [box], steps)?`.
+Turning and sliding parts, cantilever flex-arm screening and assembly sequences are covered in [motion.md](motion.md), with
+`motion(0deg, 90deg)?`, `part.slides_free(Z)?`, `cantilever_flex(clip, length: 20mm, thickness: 1.2mm, deflection: 1.5mm, allowed_strain: 0.015, max_travel: 2.5mm, root_fillet: 0.6mm)?` and `assembly_order(base: [box], steps)?`.
 
 Parts that never go together, such as the samples of a test print or spares on one plate, need no order. Say so with `independent_parts("samples of one test print")?` in
 `requirements`. The report then gives this reason in place of the note about a missing `assembly_order`. The reason cannot be empty, and a design cannot have both.

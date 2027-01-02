@@ -15,6 +15,7 @@ use crate::answers::Answers;
 use crate::digest::Digest;
 use crate::displacement::PlayEvidence;
 use crate::fit::AskedFit;
+use crate::motion::flex::FlexScreenReport;
 use crate::name::Name;
 use crate::place::{Axis, Direction};
 use crate::point::Point3;
@@ -100,6 +101,8 @@ pub enum Subject {
     Spring,
     /// What a length comes to over all tolerances
     ToleranceStack,
+    /// Bending strain screening for a cantilever flex arm
+    CantileverFlex,
 }
 
 impl Subject {
@@ -142,6 +145,7 @@ impl Subject {
             Self::ToolAccess => "tool-access",
             Self::Spring => "spring",
             Self::ToleranceStack => "tolerance-stack",
+            Self::CantileverFlex => "cantilever-flex",
         }
     }
 }
@@ -193,7 +197,8 @@ impl Group {
             | Subject::Fastener
             | Subject::ToolAccess
             | Subject::ToleranceStack
-            | Subject::Spring => Self::Requirements,
+            | Subject::Spring
+            | Subject::CantileverFlex => Self::Requirements,
         }
     }
 }
@@ -415,6 +420,8 @@ pub enum Detail {
     },
     /// The name of a tolerance stack, as in `tolerance-stack:box+lid/lid-gap`
     Stack(Name),
+    /// Optional label for a cantilever flex arm, as in `cantilever-flex:clip/left-arm`
+    FlexArm(Name),
     /// Which move, removed parts and limit a play check asks about, as in
     /// `play:drawer/-x/at-most`, `play:drawer/-x/without:pin/free` or
     /// `play:right/ccw/-y/0,0,0/at-least`
@@ -496,7 +503,7 @@ impl fmt::Display for Detail {
                 let moving = if *is_moving { "moving/" } else { "" };
                 write!(f, "{moving}loose:{}", parts.join("+"))
             }
-            Self::Stack(name) => write!(f, "{name}"),
+            Self::Stack(name) | Self::FlexArm(name) => write!(f, "{name}"),
             Self::DrivenPlay {
                 way,
                 without,
@@ -597,6 +604,8 @@ pub struct Answer {
     pub evidence: Option<PlayEvidence>,
     /// The bound, the samples and the contributors of a tolerance stack
     pub stack: Option<Box<StackReport>>,
+    /// Structured screening details for a cantilever flex arm
+    pub flex_screen: Option<Box<FlexScreenReport>>,
 }
 
 impl Answer {
@@ -616,6 +625,7 @@ impl Answer {
             assumptions: Vec::new(),
             evidence: None,
             stack: None,
+            flex_screen: None,
         }
     }
 
@@ -623,6 +633,14 @@ impl Answer {
     pub(crate) fn with_stack(self, stack: StackReport) -> Self {
         Self {
             stack: Some(Box::new(stack)),
+            ..self
+        }
+    }
+
+    /// The same with structured cantilever flex-arm screening details
+    pub(crate) fn with_flex_screen(self, flex_screen: FlexScreenReport) -> Self {
+        Self {
+            flex_screen: Some(Box::new(flex_screen)),
             ..self
         }
     }

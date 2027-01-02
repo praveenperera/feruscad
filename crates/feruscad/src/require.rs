@@ -16,6 +16,7 @@ use crate::hardware::{FastenerInstall, SpringInstall};
 use crate::item::PartItem;
 use crate::joints::latch::LatchRule;
 use crate::measure::MaterialDensity;
+use crate::motion::flex::CantileverFlex;
 use crate::motion::independent::IndependentParts;
 use crate::motion::order::AssemblyOrder;
 use crate::motion::play::PartPlay;
@@ -1302,6 +1303,7 @@ enum Asked {
     Fastener(Box<FastenerInstall>),
     Spring(Box<SpringInstall>),
     Stack(Box<ToleranceStack>),
+    CantileverFlex(Box<CantileverFlex>),
 }
 
 /// What has to hold for one part
@@ -1365,6 +1367,10 @@ impl Digested for Requirement {
             Asked::Stack(stack) => {
                 d.text("tolerance stack");
                 stack.digest_into(d);
+            }
+            Asked::CantileverFlex(flex) => {
+                d.text("cantilever flex");
+                flex.digest_into(d);
             }
         }
     }
@@ -1460,6 +1466,10 @@ impl Requirement {
         Self(Asked::Spring(Box::new(install)))
     }
 
+    pub(crate) fn of_cantilever_flex(flex: CantileverFlex) -> Self {
+        Self(Asked::CantileverFlex(Box::new(flex)))
+    }
+
     /// Bind each question to the design before any findings can be combined
     pub(crate) fn bind(
         &self,
@@ -1501,6 +1511,7 @@ impl Requirement {
             Asked::Latch(rule) => rule.key(),
             Asked::Fastener(install) => return Ok(install.keys()),
             Asked::Spring(install) => install.key(),
+            Asked::CantileverFlex(flex) => flex.key(),
         };
         Ok(vec![key])
     }
@@ -1559,6 +1570,7 @@ impl Requirement {
             Asked::Play(play) => Some(play.part()),
             Asked::Latch(rule) => Some(&rule.part),
             Asked::Spring(install) => Some(install.on()),
+            Asked::CantileverFlex(flex) => Some(flex.part()),
             Asked::Motion(_)
             | Asked::Stack(_)
             | Asked::Order(_)
@@ -1603,6 +1615,7 @@ impl Requirement {
                     .key()
                     .apply(stack.report(parts, printer).into_answer()),
             ],
+            Asked::CantileverFlex(flex) => vec![flex.answer()],
         }
     }
 
@@ -1610,6 +1623,14 @@ impl Requirement {
     pub fn stack(&self) -> Option<&ToleranceStack> {
         match &self.0 {
             Asked::Stack(stack) => Some(stack),
+            _ => None,
+        }
+    }
+
+    /// The cantilever flex-arm screening requirement, if it is one
+    pub fn cantilever_flex(&self) -> Option<&CantileverFlex> {
+        match &self.0 {
+            Asked::CantileverFlex(flex) => Some(flex),
             _ => None,
         }
     }
@@ -1627,6 +1648,7 @@ impl Requirement {
             Asked::Fastener(_) => "fastener",
             Asked::Spring(_) => "spring",
             Asked::Stack(_) => "tolerance stack",
+            Asked::CantileverFlex(_) => "cantilever flex",
         }
     }
 

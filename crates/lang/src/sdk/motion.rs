@@ -1,8 +1,8 @@
 //! Parts that move and parts that go together, as something that a design has to hold
 
 use feruscad::{
-    Angle, AssemblyOrder, Axis, Direction, Drive, Fault, FaultCode, Follow, Length, Motion, Part,
-    PartPlay, Pushed, Reach, Requirement, Result, Solid,
+    Angle, AssemblyOrder, Axis, CantileverFlex, Direction, Drive, Fault, FaultCode, Follow, Length,
+    Motion, Part, PartPlay, Pushed, Reach, Requirement, Result, Solid,
 };
 
 use super::{Describe, Member, way};
@@ -182,6 +182,7 @@ pub(super) fn register(all: &mut Registry) {
     moves(all);
     plays(all);
     orders(all);
+    flex_arms(all);
 }
 
 fn motions<D: Driven + Value>(all: &mut Registry)
@@ -509,6 +510,45 @@ fn orders(all: &mut Registry) {
         |reason: String| {
             let own = Requirement::independent_parts(&reason)?;
             Ok(About::new(own, Sort::IndependentParts, []))
+        },
+    );
+}
+
+fn flex_arms(all: &mut Registry) {
+    all.function(
+        "cantilever_flex",
+        "screens bending strain of a uniform rectangular cantilever flex arm on `part` at nominal `deflection` and optional worst-case over-travel stop `max_travel`, applying stepped-bar root stress concentration `K_t` for `root_fillet`. Fails when strain exceeds `allowed_strain` or beam limits (`L < 3t`, `y/L > 0.20`), warns when `root_fillet` or `max_travel` is omitted or `r/t < 0.05`, and uses `label` when a part has multiple arms",
+        [
+            "part",
+            "length",
+            "thickness",
+            "deflection",
+            "allowed_strain",
+            "!max_travel",
+            "!root_fillet",
+            "!label",
+        ],
+        |part: Part,
+         length: Length,
+         thickness: Length,
+         deflection: Length,
+         allowed_strain: f64,
+         max_travel: Option<Length>,
+         root_fillet: Option<Length>,
+         label: Option<String>| {
+            let mut flex =
+                CantileverFlex::new(&part, length, thickness, deflection, allowed_strain)?;
+            if let Some(travel) = max_travel {
+                flex = flex.with_max_travel(travel)?;
+            }
+            if let Some(radius) = root_fillet {
+                flex = flex.with_root_fillet(radius)?;
+            }
+            if let Some(ref name) = label {
+                flex = flex.with_label(name)?;
+            }
+            let sort = Sort::cantilever_flex(label.as_deref());
+            Ok(About::new(Requirement::from(flex), sort, [&part]))
         },
     );
 }
