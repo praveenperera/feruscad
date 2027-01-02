@@ -30,10 +30,11 @@ pub struct SnapLatchSizes {
     pub grip: Length,
 }
 
-/// What the data sheet of a filament says about a part that springs
+/// How a filament behaves in a part that springs
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringMaterial {
-    /// The share by which the material may stretch each time. 0.02 is 2 percent
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
+    /// percent
     pub allowed_strain: f64,
     /// How stiff the material is: its Young's modulus
     pub modulus: Pressure,

@@ -292,10 +292,9 @@ allow for hook rotation and tip shortening as the arms bend and spring back.
 For a uniform arm of free length `L`, thickness `t` and tip travel `y`, the strain model
 requires `L >= 3t` and `y/L <= 0.20`. Choose the basis for the strain check with `FlexEvidence`.
 
-- `AnalyticScreening` uses elastic / cyclic strain limits (not a filament data sheet's elongation
-  at break). Even a successful screen leaves installation unconfirmed, and the beam check does not
-  account for sharp-root stress concentration, manual over-travel past the pinch stroke, or nozzle
-  corner rounding and wear on shallow catch teeth.
+- `AnalyticScreening` uses the strain that the material takes again and again, not the elongation at
+  break from a data sheet. Even a successful screen leaves installation unconfirmed. It does not cover
+  sharp arm roots, bending farther than the pinch, or [worn and rounded hooks](limits.md).
 - `CouponCalibrated` can establish a pass using a test piece printed in the same material and
   orientation. Its tested strain, travel and cycle count must cover the arm's requirements,
   and the arm must stay within the safe strain limit.

@@ -41,7 +41,7 @@ pub enum HingePin {
     /// A printed pin with a head at one end and two prongs at the other, which spring apart behind
     /// a step in the last knuckle
     Snaps {
-        /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+        /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
         /// percent
         allowed_strain: f64,
     },

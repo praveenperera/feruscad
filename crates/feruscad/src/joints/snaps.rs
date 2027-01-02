@@ -20,7 +20,7 @@ pub struct SnapFitSizes {
     pub width: Length,
     /// How far the hook grips behind the ledge
     pub grip: Length,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
 }
@@ -80,7 +80,7 @@ pub struct SnapRingSizes {
     pub grip: Length,
     /// How long the plug is above its flange
     pub height: Length,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
 }
@@ -137,7 +137,7 @@ pub struct SnapTongueSizes {
     pub wall: Length,
     /// How far the hook reaches into the window
     pub grip: Length,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
 }
@@ -231,7 +231,7 @@ pub struct BallJointSizes {
     pub grip: Length,
     /// How far the stem reaches from the middle of the ball
     pub reach: Length,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
 }

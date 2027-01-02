@@ -31,7 +31,7 @@ pub struct BallJointSizes {
     pub grip: f64,
     /// How far the stem reaches from the middle of the ball
     pub reach: f64,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
 }
@@ -47,7 +47,7 @@ pub struct BallJointSpec {
     pub grip: f64,
     /// How far the stem reaches from the middle of the ball
     pub reach: f64,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
     /// The wall of the socket

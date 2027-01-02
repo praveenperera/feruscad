@@ -30,7 +30,7 @@ pub struct SnapFitSizes {
     pub width: f64,
     /// How far the hook grips behind the ledge
     pub grip: f64,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
 }
@@ -49,7 +49,7 @@ pub struct SnapFitSpec {
     pub width: f64,
     /// How far the hook grips behind the ledge
     pub grip: f64,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
     /// The gap between the hook and the parts around it
@@ -199,7 +199,7 @@ pub struct SnapRingSizes {
     pub grip: f64,
     /// How long the plug is above its flange
     pub height: f64,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
 }
@@ -213,7 +213,7 @@ pub struct SnapRingSpec {
     pub grip: f64,
     /// How long the plug is above its flange
     pub height: f64,
-    /// The share by which the material may stretch for a moment, from its data sheet. 0.02 is 2
+    /// The share by which the material may stretch each time, not its elongation at break. 0.01 is 1
     /// percent
     pub allowed_strain: f64,
     /// The least gap between both

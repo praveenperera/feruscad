@@ -98,7 +98,7 @@ let gap = 0.3mm
 fn build() -> Result<Design> {
     let block = box(width, depth: 30mm, height, center: (0mm, 0mm, height / 2))?.named("outer")?
     let body = block.shell(open: faces().facing(Z), wall)?
-    // bevel the inner rim so the filleted arm roots keep their clearance
+    // makes room for the rounded roots of the arms
     let rim = edges().between(faces().facing(Z), faces().not(faces().named("outer"))).convex()
     let body = body.chamfer(rim, size: 1mm)?
     // one cutter goes through both walls
@@ -119,7 +119,7 @@ fn build() -> Result<Design> {
     let arm = polygon(side)?.extrude(8mm, on: FRONT.moved((0mm, 4mm, 0mm))?)?
     let plate = box(width, depth: 30mm, height: wall, center: (0mm, 0mm, height + gap + wall / 2))?
     let cover = plate.join_all([arm, arm.moved(turn(180deg, around: Z))?])?
-    // round the arm roots to avoid sharp 90-degree inner corners that concentrate bending stress
+    // arms crack first in a sharp corner at their root
     let cover = cover.fillet(edges().concave().beside(faces().facing(-Z)), radius: 1mm)?
 
     let body = part("body", printed(body)?)?
@@ -139,10 +139,9 @@ fn printed(solid: Solid) -> Result<Solid> {
 The report notes that this design has no `assembly_order`, and here none can help: an order moves rigid parts in straight lines, so it refuses arms that have to bend
 past the wall as a collision. Leave the order out, and print the test piece first.
 
-The arm roots are filleted instead of left as sharp 90° inner corners, and the box's inner rim is beveled to clear those fillets. For clips you pinch or press by hand
-to release, add a physical over-travel stop behind each arm so fingers cannot over-bend it into an oversized relief gap and leave it permanently bent. Also keep in mind
-that nozzle corner rounding and surface wear eat into shallow catch teeth over repeated cycles, so verify that the hooks still hold after opening and closing the test
-piece several times.
+The roots of the arms are rounded, as a sharp inner corner there cracks first, and the rim of the box is beveled to make room for that. This box has no stop behind
+its arms: press them in only as far as the hooks need, or the arms can stay bent. For a clip that is opened often by hand, add a stop. The nozzle rounds small hooks and
+use wears them down, so open and close the test piece several times and check that it still holds.
 
 ### A small test piece of a joint
 
