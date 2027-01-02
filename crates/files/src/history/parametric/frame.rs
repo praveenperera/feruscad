@@ -1,11 +1,13 @@
 //! Parametric directions and datum planes for sketch supports
 
+use std::collections::BTreeSet;
+
 use feruscad_kernel::{Affine, Axis, Direction, Placement, Plane, PlaneName, ShapeError, v3};
 use feruscad_units::Dimension;
 
 use super::formula::Parameters;
 use super::sketch::Sized;
-use super::{Formula, FormulaError};
+use super::{Formula, FormulaError, Key};
 
 /// How close a plane normal can get to world Z before it counts as level, matching `feruscad::Plane::facing`
 const LEVEL: f64 = 1e-4;
@@ -72,6 +74,12 @@ pub enum PlannedTransform {
 }
 
 impl PlannedTransform {
+    /// Every parameter that the change follows
+    pub fn parameters(&self) -> BTreeSet<Key> {
+        let all = self.sizes().into_iter();
+        all.flat_map(|own| own.formula.parameters()).collect()
+    }
+
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
             Self::Translate([x, y, z]) => vec![

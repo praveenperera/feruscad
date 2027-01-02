@@ -145,6 +145,6 @@ pub fn recipe(part: &str) -> Result<Recipe> {
         ..Default::default()
     };
     let rebuilt = ParametricModel::new(key("both"), own)?.rebuild()?;
-    let (_, recipe) = write_part(&rebuilt, &key(part), HistoryMode::Strict)?;
+    let (_, recipe) = write_part(&rebuilt, &key(part), None, HistoryMode::Strict)?;
     recipe.ok_or_eyre("the part has no steps")
 }

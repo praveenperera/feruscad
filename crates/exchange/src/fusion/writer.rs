@@ -365,6 +365,8 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
 
 struct Part<'a> {
     model: &'a ParametricModel,
+    /// The parameters that the file can have
+    names: &'a model::Names,
     key: &'a Key,
     body: model::Body<'a>,
 }
@@ -527,7 +529,7 @@ pub fn write_fusion(
     key: &Key,
     mode: HistoryMode,
 ) -> Result<FusionExport, Error> {
-    let (mut out, _) = write_part(rebuilt, key, mode)?;
+    let (mut out, _) = write_part(rebuilt, key, None, mode)?;
     let model = rebuilt.model();
     let part = model
         .part(key)
@@ -538,10 +540,12 @@ pub fn write_fusion(
 }
 
 /// Writes a part like [`write_fusion`] and reports only about its construction. Gives its recipe too
-/// when the file has any step
+/// when the file has any step. The names are those of the file that the part becomes a component of,
+/// and none for a file of its own
 fn write_part(
     rebuilt: &Rebuilt,
     key: &Key,
+    names: Option<&model::Names>,
     mode: HistoryMode,
 ) -> Result<(FusionExport, Option<Recipe>), Error> {
     let model = rebuilt.model();
@@ -593,7 +597,11 @@ fn write_part(
         let built = built.ok_or_else(unknown)?;
         let mut refused = Vec::new();
         if has_steps && (mode == HistoryMode::AllowFixed || losses.certain.is_empty()) {
-            let own = solids::Solids { model, source };
+            let own = solids::Solids {
+                model,
+                names,
+                source,
+            };
             match own.history(&built.solid) {
                 Ok((mut out, recipe)) => {
                     let losses = losses.after(&out.transfers);
@@ -641,10 +649,16 @@ fn write_part(
             reasons: losses.certain,
         });
     }
+    let body = model::Body::of(rebuilt, key).ok_or_else(unknown)?;
+    let names = match names {
+        Some(names) => names,
+        None => &body.names(model),
+    };
     let part = Part {
         model,
+        names,
         key,
-        body: model::Body::of(rebuilt, key).ok_or_else(unknown)?,
+        body,
     };
     let (mut out, recipe) = match part.history(0, "") {
         Ok((out, recipe)) => (out, Some(recipe)),
@@ -744,7 +758,8 @@ impl Part<'_> {
             milestones,
             assumptions,
             relations,
-        } = model::translate(self.model, &self.body, prefix).map_err(Failure::Refused)?;
+        } = model::translate((self.model, self.names), &self.body, prefix)
+            .map_err(Failure::Refused)?;
         let (written, body) = write::write(&recipe, &milestones)?;
         let mut items = self
             .items(Some((&recipe, prefix, relations)), why)

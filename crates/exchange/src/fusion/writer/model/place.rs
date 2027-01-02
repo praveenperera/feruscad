@@ -1003,6 +1003,7 @@ pub fn moved_level(level: &Shift, by: Placement) -> Result<Option<Shift>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Names;
     use super::*;
 
     fn length(value: f64) -> Formula {
@@ -1060,7 +1061,8 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let mut work = Translation::new(&model, contract::required(&model))?;
+        let names = Names::of_assembly(&model);
+        let mut work = Translation::new(&model, names.clone(), contract::required(&model, &names))?;
         let mut stays = |level: Input| -> Result<bool> {
             let low = work.shift(&level)?;
             Ok(Stack {

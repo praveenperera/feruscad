@@ -18,6 +18,7 @@ use eyre::{OptionExt, Result, ensure};
 use feruscad_files::parametric::{HistoryMode, Key, ParametricModel, PlannedPart, Rebuilt};
 use feruscad_kernel::{Affine, Placement, Solid, v3};
 
+use super::model::Names;
 use super::model::assembly::{Shared, parameters, place};
 use super::recipe::{Recipe, SizeId};
 use super::structure::assembly::stored::Stored;
@@ -153,6 +154,7 @@ pub fn write_fusion_assembly(
     }
     let Shared {
         recipe: mut shared,
+        names,
         omitted,
     } = parameters(model).map_err(encoding)?;
     for (name, why) in omitted {
@@ -166,11 +168,14 @@ pub fn write_fusion_assembly(
         );
         refusals.transfers.push(lost.detail(why));
     }
-    refusals.transfers.extend(shared_parameters(model, &shared));
+    refusals
+        .transfers
+        .extend(shared_parameters(model, &names, &shared));
 
     let mut parts = Parts {
         rebuilt,
         sizes: shared.clone(),
+        names,
         written: Vec::new(),
     };
     let mut uses = BTreeMap::new();
@@ -306,9 +311,21 @@ pub fn write_fusion_assembly(
 }
 
 /// What becomes of the parameters of the model, which the file has once for all parts
-fn shared_parameters(model: &ParametricModel, shared: &Recipe) -> Vec<Transfer> {
+fn shared_parameters(model: &ParametricModel, names: &Names, shared: &Recipe) -> Vec<Transfer> {
     let mut found = Vec::new();
     for (name, _) in model.parameters().formulas() {
+        if !names.has(name) {
+            let left_out = evidence(
+                name.as_str(),
+                "parameter",
+                Origin::Authored,
+                Outcome::Unsupported,
+                "only_a_limit",
+            );
+            let why = "No step and no place reads it. The equations rely on its value of now in a requirement";
+            found.push(left_out.detail(why));
+            continue;
+        }
         let Some(id) = shared.parameter(name.as_str()) else {
             continue;
         };
@@ -385,6 +402,8 @@ struct Parts<'a> {
     rebuilt: &'a Rebuilt,
     /// The sizes that all places can use
     sizes: Recipe,
+    /// The parameters that the file can have
+    names: Names,
     written: Vec<Written>,
 }
 
@@ -448,7 +467,7 @@ impl Parts<'_> {
         part: &PlannedPart,
         mode: HistoryMode,
     ) -> Result<usize, Error> {
-        let (export, recipe) = write_part(rebuilt, &part.name, mode)?;
+        let (export, recipe) = write_part(rebuilt, &part.name, Some(&self.names), mode)?;
         // the steps can follow a curve of the model within an error that the export reports
         let solid = match &recipe {
             Some(recipe) => replay::solid(recipe).map_err(encoding)?,

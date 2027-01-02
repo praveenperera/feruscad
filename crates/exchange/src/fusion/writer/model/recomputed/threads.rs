@@ -210,7 +210,9 @@ fn no_step_refers_to_a_wall_of_a_thread() {
     let rebuilt = model.rebuild().unwrap();
     let body = Body::of(&rebuilt, &key("part")).unwrap();
     let chain = body.chain(&model, 0, None).unwrap();
-    let mut work = Translation::new(&model, body.facts(&model)).unwrap();
+    let names = body.names(&model);
+    let facts = body.facts(&model, &names);
+    let mut work = Translation::new(&model, names, facts).unwrap();
     let grown = work.grow(&chain, Frame::default()).unwrap();
 
     let (plate, screw) = (FaceName::feature("plate"), FaceName::feature("screw"));

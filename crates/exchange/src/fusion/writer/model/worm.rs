@@ -99,6 +99,24 @@ pub(super) fn guarantees(own: &PlannedWorm) -> Vec<(Formula, &'static str)> {
     all
 }
 
+/// The sizes that the steps of a worm read. One on the origin has nothing of its wheel
+pub(super) fn sizes(own: &PlannedWorm, place: Place) -> Vec<&Formula> {
+    let mut all = vec![
+        &own.module.0,
+        &own.worm_diameter.0,
+        &own.worm_length.0,
+        &own.pressure_angle.0,
+        &own.clearance.0,
+        &own.backlash.0,
+    ];
+    all.extend(own.worm_bore.iter().map(|own| &own.0));
+    match place {
+        Place::Upright => {}
+        Place::Meshed => all.extend([&own.wheel_teeth.0, &own.wheel_thickness.0]),
+    }
+    all
+}
+
 /// How far an involute turns away from a line that touches its base circle, in radians
 fn unrolled(roll: &Expr) -> Result<Expr> {
     let turned = radians(roll.clone().through(Function::Atan))?;

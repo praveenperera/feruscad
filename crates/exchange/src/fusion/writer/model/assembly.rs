@@ -16,7 +16,7 @@ use super::super::recipe::{Recipe, Stated};
 use super::grow::{Drawn, Motion};
 use super::outline::{loops, plain};
 use super::place::{Laid, is_same_turn, turn_of, turned_ahead};
-use super::{Translation, contract};
+use super::{Names, Translation, contract};
 use crate::parametric::JointKind;
 
 pub(in super::super) use super::place::{
@@ -56,15 +56,22 @@ pub(in super::super) type Omitted = (Key, String);
 pub(in super::super) struct Shared {
     /// The sizes, each once
     pub recipe: Recipe,
+    /// The parameters that the file can have
+    pub names: Names,
     /// Parameters that nothing in the file can use
     pub omitted: Vec<Omitted>,
 }
 
 /// All parameters of a model that the file can compute
 pub(in super::super) fn parameters(model: &ParametricModel) -> Result<Shared> {
-    let mut work = Translation::new(model, contract::required(model))?;
+    let names = Names::of_assembly(model);
+    let promised = contract::required(model, &names);
+    let mut work = Translation::new(model, names.clone(), promised)?;
     let mut omitted = Vec::new();
     for (name, _) in model.parameters().formulas() {
+        if !names.has(name) {
+            continue;
+        }
         let own = feruscad_files::parametric::Formula::of(name);
         if let Err(error) = work.expr(&own) {
             omitted.push((name.clone(), format!("{error:#}")));
@@ -72,6 +79,7 @@ pub(in super::super) fn parameters(model: &ParametricModel) -> Result<Shared> {
     }
     Ok(Shared {
         recipe: work.recipe,
+        names,
         omitted,
     })
 }
@@ -110,7 +118,9 @@ fn within<'a, T>(
     recipe: &mut Recipe,
     by: impl FnOnce(&mut Translation<'a>) -> Result<T>,
 ) -> Result<T> {
-    let mut work = Translation::new(model, contract::required(model))?;
+    let names = Names::of_assembly(model);
+    let promised = contract::required(model, &names);
+    let mut work = Translation::new(model, names, promised)?;
     work.recipe = recipe.clone();
     let made = by(&mut work)?;
     *recipe = work.recipe;

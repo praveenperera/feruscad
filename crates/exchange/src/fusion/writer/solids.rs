@@ -5,7 +5,7 @@ use feruscad_files::parametric::{ParametricModel, SolidRecipe};
 use feruscad_kernel::Solid;
 
 use super::FusionEditability::EditableHistory;
-use super::model::{Loose, Relation, SolidSteps, Translated};
+use super::model::{Loose, Names, Relation, SolidSteps, Translated};
 use super::recipe::Recipe;
 use super::write;
 use super::{
@@ -16,6 +16,8 @@ use crate::{Origin, Outcome, Transfer};
 /// A part whose only body is a recipe of solid operations
 pub struct Solids<'a> {
     pub model: &'a ParametricModel,
+    /// The parameters that the file can have, or nothing for those of the part alone
+    pub names: Option<&'a Names>,
     pub source: &'a SolidRecipe,
 }
 
@@ -52,12 +54,16 @@ impl Solids<'_> {
         steps: &SolidSteps<'_>,
         solid: &Solid,
     ) -> Result<(FusionExport, Recipe), Failure> {
+        let names = match self.names {
+            Some(names) => names,
+            None => &steps.names(),
+        };
         let Translated {
             recipe,
             milestones,
             assumptions,
             relations,
-        } = steps.translate(solid).map_err(Failure::Refused)?;
+        } = steps.translate(names, solid).map_err(Failure::Refused)?;
         let (written, body) = write::write(&recipe, &milestones)?;
         let mut items = self.items(&recipe, &relations);
         items.extend(assumptions);

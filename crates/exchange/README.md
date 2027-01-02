@@ -269,6 +269,10 @@ the edit. The writer therefore needs a proof for each of them:
   source writes the terms, which names it gives them, or that the writer splits long equations
 - A limit on a name that only the requirement reads counts as one on the formula of that name. The file
   does not get the name
+- A limit can come through a size of its own, as in `let least = 1mm` with `require a - b >= least`. If
+  no step and no place reads that size, the file does not have it, and the limit counts with the value of
+  now. Otherwise an edit in Fusion could take it to 0, so it proves nothing. All parts of a file count.
+  An input that another part reads does not count for a file with one part either
 - Two points that both move, such as neighbors on a path, have no range that keeps them apart, as each
   coordinate of their difference can be 0. A model that divides by their distance, as for a unit vector,
   has to state the least distance: `require from.distance_to(to) >= 1mm`. A limit above 0 is enough, and

@@ -650,9 +650,7 @@ impl PlannedPart {
             let mut split = split.clone();
             keys.extend(split.formulas_mut().iter().flat_map(|own| own.parameters()));
         }
-        for body in self.bodies() {
-            body.collect_parameters(&mut keys);
-        }
+        keys.extend(self.bodies().flat_map(PlannedBody::parameters));
         for print in self.print.iter().chain(&self.place) {
             keys.extend(driving(print.sizes(), None));
         }
@@ -987,14 +985,16 @@ impl PlannedBody {
         rules.into_iter()
     }
 
-    fn collect_parameters(&self, keys: &mut BTreeSet<Key>) {
-        keys.extend(driving(self.first.sizes(), self.first.sketch()));
+    /// The parameters that the sizes and sketches of its steps name
+    pub fn parameters(&self) -> BTreeSet<Key> {
+        let mut keys = driving(self.first.sizes(), self.first.sketch());
         for step in &self.then {
             if let Some(tool) = step.construction() {
-                tool.collect_parameters(keys);
+                keys.extend(tool.parameters());
             }
             keys.extend(driving(step.sizes(), step.sketch()));
         }
+        keys
     }
 
     /// Face names from stock that a driven operation can relocate.

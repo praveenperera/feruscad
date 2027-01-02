@@ -442,6 +442,126 @@ fn a_limit_on_a_name_that_no_part_reads_counts_for_fusion() {
         assert!(own == plain, "{name}: the name changes the file");
     }
 
+    // a limit through a size that the file does not have counts with the value of now
+    let plain = two_free_sides(&format!("require a - b >= 1mm\n    {wide}"));
+    let plain = Folder::new("cad-plain-least", &[("model.fcad", &plain)]);
+    export(&plain, &STRICT_FUSION);
+    let plain = std::fs::read(plain.0.join("a.f3d")).unwrap();
+    let gap = "let gap = a - b\n    require gap >= least";
+    let input = "/// Least gap\ninput least: Length = 1mm in 1mm..=5mm\n";
+    let with_top = |top: &str, lines: &str| {
+        let own = two_free_sides(&format!("{lines}\n    {wide}"));
+        own.replace("fn build()", &format!("{top}fn build()"))
+    };
+    for (name, top, lines) in [
+        ("constant", "", &*format!("let least = 1mm\n    {gap}")),
+        ("top", "let least = 1mm\n", gap),
+        ("input", input, gap),
+        ("plain", input, "require a - b >= least"),
+        ("turned", input, "require least <= a - b"),
+        (
+            "through",
+            input,
+            "let more = least * 2 - 1mm\n    require a - b >= more",
+        ),
+    ] {
+        let source = with_top(top, lines);
+        let folder = Folder::new(&format!("cad-least-{name}"), &[("model.fcad", &source)]);
+        let report = export(&folder, &STRICT_FUSION);
+        assert_eq!(source_limits(&report), [apart], "{name}");
+        let own = std::fs::read(folder.0.join("a.f3d")).unwrap();
+        assert!(own == plain, "{name}: the limit changes the file");
+    }
+    let zero = input.replace("1mm in 1mm", "0mm in 0mm");
+    for (name, source) in [
+        ("zero", with_top("let least = 0mm\n", gap)),
+        ("zero-input", with_top(&zero, gap)),
+        (
+            "read",
+            with_top(input, gap).replace("height: 5mm", "height: 4mm + least"),
+        ),
+        (
+            "read-through",
+            with_top(input, &format!("let high = least * 5\n    {gap}"))
+                .replace("height: 5mm", "height: high"),
+        ),
+    ] {
+        assert_has(
+            &fusion_refusal(&format!("cad-least-{name}"), &source),
+            &["divides by a_value - b, which nothing in the source keeps away from 0"],
+        );
+    }
+
+    // the same goes for a part made of solid operations, whose worm has nothing of its wheel
+    let solid = |top: &str, lines: &str, sizes: &str| {
+        let plate = wide
+            .trim_start_matches("let plate = ")
+            .trim_end_matches('?');
+        let own = with_top(top, lines);
+        let own = own.replace(
+            wide,
+            &format!(
+                "let gears = worm_gears(wheel_teeth: 20, module: 2mm, backlash: 0.2mm, worm_diameter: 16mm, {sizes})?
+    let plate = gears.drive().second().join({plate}?)?"
+            ),
+        );
+        assert!(own.contains("gears.drive()"));
+        own
+    };
+    let still = "worm_length: 22mm, wheel_thickness: 8mm";
+    let of_wheel = "worm_length: 22mm, wheel_thickness: 7mm + least";
+    let of_worm = "worm_length: 21mm + least, wheel_thickness: 8mm";
+    let plain = solid("", "require a - b >= 1mm", still);
+    let plain_solid = Folder::new("cad-plain-solid", &[("model.fcad", &plain)]);
+    let plain_report = export(&plain_solid, &STRICT_FUSION);
+    let limits = source_limits(&plain_report);
+    assert!(limits.contains(&("base_2_p0_x", "a_value - b stays away from 0")));
+    let plain = std::fs::read(plain_solid.0.join("a.f3d")).unwrap();
+    for (name, top, sizes) in [
+        ("constant", "let least = 1mm\n", still),
+        ("input", input, still),
+        ("wheel", input, of_wheel),
+    ] {
+        let name = format!("cad-solid-{name}");
+        let folder = Folder::new(&name, &[("model.fcad", &solid(top, gap, sizes))]);
+        let report = export(&folder, &STRICT_FUSION);
+        assert_eq!(source_limits(&report), limits, "{name}");
+        let own = std::fs::read(folder.0.join("a.f3d")).unwrap();
+        assert!(own == plain, "{name}: the limit changes the file");
+    }
+    for (name, source) in [
+        ("zero", solid(&zero, gap, still)),
+        ("read", solid(input, gap, of_worm)),
+    ] {
+        assert_has(
+            &fusion_refusal(&format!("cad-solid-{name}"), &source),
+            &["divides by a_value - b, which nothing in the source keeps away from 0"],
+        );
+    }
+
+    // all parts of a file share its sizes, so a limit that one of them reads is a size for all
+    let both = |height: &str| {
+        let other = format!(
+            "design(parts: [part(\"other\", box(width: a, depth: 9mm, height: {height}, center: (0mm, 60mm, 0mm))?)?, "
+        );
+        let own = with_top(input, gap).replace("design(parts: [", &other);
+        assert!(own.contains("other"));
+        own
+    };
+    let apart_parts = Folder::new("cad-least-parts", &[("model.fcad", &both("9mm"))]);
+    let chosen = ["--cad-part", "plate"];
+    let report = export(&apart_parts, &[&STRICT_FUSION[..], &chosen].concat());
+    assert_eq!(source_limits(&report), [apart]);
+    let report = export(&apart_parts, &STRICT_FUSION);
+    let own = &report["export"]["cad"][0];
+    assert_eq!(own["editability"], "editable_history");
+    let mut all = own["transfers"].as_array().unwrap().iter();
+    assert!(all.any(|own| own["item"] == "least" && own["reason"] == "only_a_limit"));
+    assert_has(
+        &fusion_refusal("cad-least-read-beside", &both("4mm + least")),
+        &["divides by a_value - b, which nothing in the source keeps away from 0"],
+    );
+
     // a limit that lets the value be 0 says no more through a name
     for (name, lines) in [
         ("zero", "let gap = a - b\n    require gap >= 0mm"),
@@ -477,17 +597,21 @@ fn rod(from: Point3, to: Point3) -> Result<Solid> {
     let text = fusion_refusal("cad-name-rod-free", &rods("require apart >= 0mm"));
     assert_has(&text, &["the distance between two points"]);
     let one = rods("require apart >= 1mm, \"apart\"");
+    let least = rods("let least = 1mm\n    require apart >= least, \"apart\"");
+    let least = Folder::new("cad-name-rod-least", &[("model.fcad", &least)]);
     let two = one.replace(
         "design(parts: [",
         "design(parts: [part(\"other\", box(width: a, depth: 9mm, height: 9mm, center: (0mm, 60mm, 0mm))?)?, ",
     );
     assert_ne!(one, two);
     let own = Folder::new("cad-name-rod", &[("model.fcad", &one)]);
-    let report = export(&own, &STRICT_FUSION);
-    assert_eq!(
-        report["export"]["cad"][0]["editability"],
-        "editable_history"
-    );
+    for own in [own, least] {
+        let report = export(&own, &STRICT_FUSION);
+        assert_eq!(
+            report["export"]["cad"][0]["editability"],
+            "editable_history"
+        );
+    }
     let both = Folder::new("cad-name-rods", &[("model.fcad", &two)]);
     for chosen in [&[][..], &["--cad-part", "plate"]] {
         let report = export(&both, &[&STRICT_FUSION[..], chosen].concat());

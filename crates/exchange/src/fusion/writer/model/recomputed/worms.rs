@@ -97,7 +97,7 @@ fn recipe(model: &ParametricModel) -> Recipe {
     let source = model.parts()[0].first_recipe().unwrap();
     let solid = &rebuilt.parts()[0].single_body().unwrap().solid;
     let steps = super::super::SolidSteps::read(model, source);
-    let made = steps.and_then(|own| own.translate(solid));
+    let made = steps.and_then(|own| own.translate(&own.names(), solid));
     made.unwrap_or_else(|why| panic!("{why:?}")).recipe
 }
 

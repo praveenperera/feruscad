@@ -1,8 +1,10 @@
 //! Writes a solid that the source makes from worms, plain shapes, motions and combinations
 
+use std::collections::BTreeSet;
+
 use eyre::{Result, WrapErr, bail};
 use feruscad_files::parametric::{
-    Boolean, FirstFeature, FirstWork, Key, ModelParts, Operand, Origin, ParametricModel,
+    Boolean, FirstFeature, FirstWork, Formula, Key, ModelParts, Operand, Origin, ParametricModel,
     PlannedBody, PlannedPart, PlannedSolid, PlannedSolidEdit, PlannedTransform, PlannedWorm,
     SolidEdit, SolidOp, SolidRecipe, StepOrigin, WormMember,
 };
@@ -13,8 +15,8 @@ use super::body::Body;
 use super::grow::{Fit, Grown, Milestone, Motion};
 use super::loose::Loose;
 use super::place::{Driven, Extent, Extents, Frame, is_same_turn};
-use super::worm::Place;
-use super::{Translated, Translation, Unsupported, contract};
+use super::worm::{self, Place};
+use super::{Names, Translated, Translation, Unsupported, contract};
 use crate::Outcome;
 
 /// A plain body of the source, built again on its own
@@ -48,15 +50,36 @@ enum Node<'a> {
 impl Node<'_> {
     /// What the source guarantees about the sizes of all solids in it. It makes either all of them or
     /// none, so each guarantee holds for the others too
-    fn facts(&self, model: &ParametricModel, all: &mut Vec<contract::Fact>) {
+    fn facts(&self, model: &ParametricModel, names: &Names, all: &mut Vec<contract::Fact>) {
         match self {
-            Self::Stock(own) => all.extend(own.body.facts(model)),
-            Self::Worm(_, spec, _) => all.extend(contract::of_worm(model, spec)),
-            Self::Moved(_, base, _) => base.facts(model, all),
+            Self::Stock(own) => all.extend(own.body.facts(model, names)),
+            Self::Worm(_, spec, _) => all.extend(contract::of_worm(model, names, spec)),
+            Self::Moved(_, base, _) => base.facts(model, names, all),
             Self::Combined(base, _, tools) => {
-                base.facts(model, all);
+                base.facts(model, names, all);
                 for tool in tools {
-                    tool.facts(model, all);
+                    tool.facts(model, names, all);
+                }
+            }
+        }
+    }
+
+    /// The parameters that the steps of all solids in it can read
+    fn parameters(&self, all: &mut BTreeSet<Key>) {
+        match self {
+            Self::Stock(own) => all.extend(own.body.parameters()),
+            Self::Worm(_, spec, place) => {
+                let sizes = worm::sizes(spec, *place).into_iter();
+                all.extend(sizes.flat_map(Formula::parameters));
+            }
+            Self::Moved(_, base, by) => {
+                all.extend(by.parameters());
+                base.parameters(all);
+            }
+            Self::Combined(base, _, tools) => {
+                base.parameters(all);
+                for tool in tools {
+                    tool.parameters(all);
                 }
             }
         }
@@ -201,11 +224,18 @@ impl<'a> SolidSteps<'a> {
         all
     }
 
+    /// The names of a file with nothing but this body
+    pub fn names(&self) -> Names {
+        let mut read = BTreeSet::new();
+        self.last.parameters(&mut read);
+        Names::behind(self.model, read)
+    }
+
     /// The steps as a recipe, with the solid that it has to give in the end
-    pub fn translate(&self, solid: &Solid) -> Result<Translated> {
-        let mut promised = contract::required(self.model);
-        self.last.facts(self.model, &mut promised);
-        let mut work = Translation::new(self.model, promised)?;
+    pub fn translate(&self, names: &Names, solid: &Solid) -> Result<Translated> {
+        let mut promised = contract::required(self.model, names);
+        self.last.facts(self.model, names, &mut promised);
+        let mut work = Translation::new(self.model, names.clone(), promised)?;
         let mut grown = work.solid(&self.last, Frame::default())?;
         work.put_up(&mut grown)?;
         work.milestones.push(Milestone {

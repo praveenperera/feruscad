@@ -14,7 +14,7 @@ use super::super::recipe::Source;
 use super::grow::Drawn;
 use super::loose::Loose;
 use super::relations::{Fate, Kept, Relation};
-use super::{contract, preflight};
+use super::{Names, contract, preflight};
 
 /// A body of plain features in the forms that its file needs
 pub(in super::super) struct Body<'a> {
@@ -58,9 +58,19 @@ impl<'a> Body<'a> {
         &self.built
     }
 
+    /// The parameters that its steps can read
+    pub(super) fn parameters(&self) -> BTreeSet<Key> {
+        &self.source.parameters() | &self.plan.parameters()
+    }
+
+    /// The names of a file with nothing but this body
+    pub fn names(&self, model: &ParametricModel) -> Names {
+        Names::behind(model, self.parameters())
+    }
+
     /// What the source guarantees about the sizes of the body
-    pub(super) fn facts(&self, model: &ParametricModel) -> Vec<contract::Fact> {
-        contract::of_body(model, &self.source)
+    pub(super) fn facts(&self, model: &ParametricModel, names: &Names) -> Vec<contract::Fact> {
+        contract::of_body(model, names, &self.source)
     }
 
     /// The steps to write, once it is known that the file can hold what they need. A stored block

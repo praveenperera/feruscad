@@ -8,123 +8,294 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
-    Check, Depth, FirstWork, Formula, FormulaExpr, Key, Limit, Operand, ParametricModel,
+    Check, Depth, FirstWork, Formula, FormulaExpr, FormulaOp, Key, Limit, Operand, ParametricModel,
     PatternLayout, PatternOp, PlannedBody, PlannedDrillHead, PlannedGear, PlannedGearKind,
-    PlannedLoop, PlannedMechanical, PlannedProfile2d, PlannedRule, PlannedShape, PlannedSketch,
-    PlannedTrainMember, PlannedWorm, Work,
+    PlannedLoop, PlannedMateRule, PlannedMechanical, PlannedProfile2d, PlannedRule, PlannedShape,
+    PlannedSketch, PlannedTrainMember, PlannedWorm, Work,
 };
 
 use super::super::range::Range;
 use super::outline::loops;
 use super::worm;
 
+/// The most operations of a guarantee with the formulas of names that the file does not have
+const MOST_PARTS: usize = 4096;
+
 /// Bounds that every value of a formula stays in
-#[derive(Clone)]
 pub(super) struct Fact {
     pub of: Formula,
     pub bounds: Range,
-    /// The parameters that the formula names
+    /// The parameters that the formula names, all of which the file has in the end
     pub needs: BTreeSet<Key>,
-    /// The parameters that it follows in the end, which follow no others, until the recipe has them
-    pub sources: Option<BTreeSet<Key>>,
 }
 
-/// The parameters that each one follows in the end, by name. One that follows no other is its own
-struct Sources<'a> {
+/// The parameters of a model with their formulas in the file
+struct Equations<'a> {
     model: &'a ParametricModel,
-    found: BTreeMap<Key, BTreeSet<Key>>,
+    own: BTreeMap<&'a Key, Cow<'a, Formula>>,
 }
 
-impl<'a> Sources<'a> {
-    fn new(model: &'a ParametricModel) -> Self {
+impl<'a> Equations<'a> {
+    fn of(model: &'a ParametricModel) -> Self {
+        let own = model.parameters().formulas().iter();
+        let own = own.map(|(name, formula)| (name, in_file(model, name, formula)));
         Self {
             model,
-            found: BTreeMap::new(),
+            own: own.collect(),
         }
     }
 
-    fn of(&mut self, needs: &BTreeSet<Key>) -> BTreeSet<Key> {
-        needs.iter().flat_map(|name| self.of_one(name)).collect()
+    /// All of these parameters and what they follow
+    fn all_behind(&self, names: BTreeSet<Key>) -> BTreeSet<Key> {
+        let mut found = BTreeSet::new();
+        let mut open: Vec<_> = names.into_iter().collect();
+        while let Some(name) = open.pop() {
+            if let Some(own) = self.own.get(&name) {
+                open.extend(own.parameters());
+                found.insert(name);
+            }
+        }
+        found
     }
 
-    fn of_one(&mut self, name: &Key) -> BTreeSet<Key> {
-        if let Some(known) = self.found.get(name) {
-            return known.clone();
-        }
-        let needs = parameter(self.model, name).map(|own| own.parameters());
-        let own = match needs {
-            Some(needs) if !needs.is_empty() => self.of(&needs),
-            _ => BTreeSet::from([name.clone()]),
-        };
-        self.found.insert(name.clone(), own.clone());
-        own
+    /// Those of these parameters, and of what they follow, that follow no other
+    fn ends_behind(&self, names: BTreeSet<Key>) -> BTreeSet<Key> {
+        let mut all = self.all_behind(names);
+        all.retain(|name| self.own[name].parameters().is_empty());
+        all
+    }
+
+    /// Whether a formula follows nothing but parameters, and no text or drawing
+    fn knows(&self, of: &Formula) -> bool {
+        of.parameters()
+            .iter()
+            .all(|name| self.own.contains_key(name))
+    }
+
+    /// The value now of a formula
+    fn now(&self, of: &Formula) -> Option<Formula> {
+        let value = self.model.parameters().value_of(of).ok()?;
+        Some(Formula::value(value))
     }
 }
 
 /// The formula of a parameter in the file, where a hole has the size that the printer needs
-pub(super) fn parameter<'a>(model: &'a ParametricModel, name: &Key) -> Option<Cow<'a, Formula>> {
-    let parameters = model.parameters();
-    if let Some(hole) = crate::parametric::printer_hole(parameters, name) {
-        return Some(Cow::Owned(hole));
+fn in_file<'a>(model: &ParametricModel, name: &Key, formula: &'a Formula) -> Cow<'a, Formula> {
+    match crate::parametric::printer_hole(model.parameters(), name) {
+        Some(hole) => Cow::Owned(hole),
+        None => Cow::Borrowed(formula),
     }
-    let mut all = parameters.formulas().iter();
+}
+
+/// The formula in the file of the parameter with a name
+pub(super) fn parameter<'a>(model: &'a ParametricModel, name: &Key) -> Option<Cow<'a, Formula>> {
+    let mut all = model.parameters().formulas().iter();
     all.find(|(own, _)| own == name)
-        .map(|(_, formula)| Cow::Borrowed(formula))
+        .map(|(name, formula)| in_file(model, name, formula))
+}
+
+/// The parameters that a file can have, with all that they follow. Every other one keeps the value
+/// that it has now, as nobody can edit it in the file
+#[derive(Clone, Debug)]
+pub(in super::super) struct Names(BTreeSet<Key>);
+
+impl Names {
+    /// Those of a file whose steps read these and nothing else
+    pub fn behind(model: &ParametricModel, read: BTreeSet<Key>) -> Self {
+        Self(Equations::of(model).all_behind(read))
+    }
+
+    /// Those of a file with all parts of a model. It also has parameters that no step and no place
+    /// reads, except for those that a requirement compares with something that is read: an edit of
+    /// such a limit in the file would let the sizes go where the equations have no value
+    pub fn of_assembly(model: &ParametricModel) -> Self {
+        let equations = Equations::of(model);
+        let parts = model.parts().iter().flat_map(|own| own.parameters());
+        let mates = model.mates().iter().filter_map(|own| match &own.rule {
+            PlannedMateRule::Distance(size) | PlannedMateRule::Angle(size) => Some(size),
+            _ => None,
+        });
+        let read = parts.chain(mates.flat_map(Formula::parameters));
+        let read = equations.all_behind(read.collect());
+        let compared = comparisons(model).map(|(left, _, right)| {
+            let both = &left.parameters() | &right.parameters();
+            equations.ends_behind(both)
+        });
+        let compared = compared.filter(|ends| !ends.is_disjoint(&read));
+        let limits: BTreeSet<_> = compared
+            .flatten()
+            .filter(|own| !read.contains(own))
+            .collect();
+        let all = equations.own.keys().filter(|name| {
+            limits.is_empty() || {
+                let ends = equations.ends_behind(BTreeSet::from([Key::clone(name)]));
+                ends.is_disjoint(&limits)
+            }
+        });
+        Self(all.map(|name| Key::clone(name)).collect())
+    }
+
+    /// Whether the file can have a parameter
+    pub fn has(&self, name: &Key) -> bool {
+        self.0.contains(name)
+    }
+}
+
+/// The requirements that compare formulas exactly, each with the bounds of the left side less the
+/// right one
+fn comparisons(model: &ParametricModel) -> impl Iterator<Item = (&Formula, Range, &Formula)> {
+    model.requirements().filter_map(|(own, _)| {
+        let Check::Formula { left, limit, right } = &own.check else {
+            return None;
+        };
+        let bounds = match limit {
+            Limit::GreaterOrEqual => Range::NOT_BELOW_ZERO,
+            Limit::Greater => Range::ABOVE_ZERO,
+            Limit::LessOrEqual => -Range::NOT_BELOW_ZERO,
+            Limit::Less => -Range::ABOVE_ZERO,
+            Limit::NotEqual => Range::NOT_ZERO,
+            // the first two allow for the error of a measurement
+            Limit::AtLeast | Limit::AtMost | Limit::Equal => return None,
+        };
+        Some((left, bounds, right))
+    })
+}
+
+/// The names that a formula in terms of the file has
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Terms {
+    /// All names that the file has
+    Names,
+    /// Only names that follow no other, so that the formula counts before the file has the others
+    Ends,
+}
+
+/// Writes one formula of the source in terms of the file
+struct Writer<'a> {
+    equations: &'a Equations<'a>,
+    names: &'a Names,
+    terms: Terms,
+    /// How many more operations the formula can have
+    left: usize,
+}
+
+impl Writer<'_> {
+    fn write(&mut self, of: &FormulaExpr) -> Option<Formula> {
+        self.left = self.left.checked_sub(1)?;
+        Some(match of {
+            FormulaExpr::Value(own) => Formula::value(*own),
+            FormulaExpr::Parameter(name) => self.parameter(name)?,
+            FormulaExpr::Negative(of) => -self.write(of)?,
+            FormulaExpr::Absolute(of) => self.write(of)?.abs(),
+            FormulaExpr::Squared(of) => self.write(of)?.squared(),
+            FormulaExpr::Sin(of) => self.write(of)?.sin(),
+            FormulaExpr::Cos(of) => self.write(of)?.cos(),
+            FormulaExpr::Tan(of) => self.write(of)?.tan(),
+            FormulaExpr::Sqrt(of) => self.write(of)?.sqrt(),
+            FormulaExpr::Floor(of) => self.write(of)?.floor(),
+            FormulaExpr::PositiveLength(of) => match self.terms {
+                Terms::Names => self.write(of)?.positive_length(),
+                Terms::Ends => self.write(of)?,
+            },
+            FormulaExpr::Both(left, op, right) => {
+                let (left, right) = (self.write(left)?, self.write(right)?);
+                match op {
+                    FormulaOp::Plus => left + right,
+                    FormulaOp::Minus => left - right,
+                    FormulaOp::Times => left * right,
+                    FormulaOp::Over => left / right,
+                    FormulaOp::Maximum => left.max(right),
+                    FormulaOp::Minimum => left.min(right),
+                }
+            }
+        })
+    }
+
+    fn parameter(&mut self, name: &Key) -> Option<Formula> {
+        let own = self.equations.own.get(name)?;
+        let is_end = own.parameters().is_empty();
+        if self.names.has(name) && (is_end || self.terms == Terms::Names) {
+            return Some(Formula::of(name));
+        }
+        if is_end {
+            return self.equations.now(own);
+        }
+        self.equations.knows(own).then(|| self.write(own.view()))?
+    }
 }
 
 /// The requirements that compare formulas, which hold for each part of a model
-pub(super) fn required(model: &ParametricModel) -> Vec<Fact> {
-    let mut all = Facts::new(model);
-    all.requirements(model);
+pub(super) fn required(model: &ParametricModel, names: &Names) -> Vec<Fact> {
+    let equations = Equations::of(model);
+    let mut all = Facts::new(&equations, names);
+    all.requirements();
     all.found
 }
 
 /// The guarantees about the sizes of a body that follow parameters
-pub(super) fn of_body(model: &ParametricModel, body: &PlannedBody) -> Vec<Fact> {
-    let mut all = Facts::new(model);
+pub(super) fn of_body(model: &ParametricModel, names: &Names, body: &PlannedBody) -> Vec<Fact> {
+    let equations = Equations::of(model);
+    let mut all = Facts::new(&equations, names);
     all.body(body);
     all.found
 }
 
 /// The guarantees about the sizes of a worm drive that follow parameters
-pub(super) fn of_worm(model: &ParametricModel, drive: &PlannedWorm) -> Vec<Fact> {
-    let mut all = Facts::new(model);
+pub(super) fn of_worm(model: &ParametricModel, names: &Names, drive: &PlannedWorm) -> Vec<Fact> {
+    let equations = Equations::of(model);
+    let mut all = Facts::new(&equations, names);
     for (size, _) in worm::guarantees(drive) {
         all.above(&size);
     }
     all.above(&drive.wheel_thickness.0);
-    all.note(drive.backlash.0.clone(), Range::NOT_BELOW_ZERO);
+    all.note(&drive.backlash.0, Range::NOT_BELOW_ZERO);
     all.found
 }
 
 struct Facts<'a> {
     found: Vec<Fact>,
-    sources: Sources<'a>,
+    equations: &'a Equations<'a>,
+    names: &'a Names,
 }
 
 impl<'a> Facts<'a> {
-    fn new(model: &'a ParametricModel) -> Self {
+    fn new(equations: &'a Equations<'a>, names: &'a Names) -> Self {
         Self {
             found: Vec::new(),
-            sources: Sources::new(model),
+            equations,
+            names,
         }
     }
 
-    fn note(&mut self, of: Formula, bounds: Range) {
-        let needs = of.parameters();
-        if !needs.is_empty() {
-            let sources = Some(self.sources.of(&needs));
-            self.found.push(Fact {
-                of,
-                bounds,
-                needs,
-                sources,
-            });
+    /// A formula in terms of the file, unless it follows something that no file has as a size
+    fn in_file(&self, of: &Formula, terms: Terms) -> Option<Formula> {
+        let mut writer = Writer {
+            equations: self.equations,
+            names: self.names,
+            terms,
+            left: MOST_PARTS,
+        };
+        self.equations.knows(of).then(|| writer.write(of.view()))?
+    }
+
+    /// A limit counts as soon as the file has the ends that it follows. The names between them bound
+    /// the sizes themselves, so it also counts with these
+    fn note(&mut self, of: &Formula, bounds: Range) {
+        let mut all: Vec<Formula> = Vec::new();
+        for terms in [Terms::Names, Terms::Ends] {
+            let own = self.in_file(of, terms);
+            all.extend(own.filter(|own| !all.contains(own)));
+        }
+        for of in all {
+            let needs = of.parameters();
+            if !needs.is_empty() {
+                self.found.push(Fact { of, bounds, needs });
+            }
         }
     }
 
     fn above(&mut self, of: &Formula) {
-        self.note(of.clone(), Range::ABOVE_ZERO);
+        self.note(of, Range::ABOVE_ZERO);
     }
 
     /// An extrusion can go to both sides of its plane unless the source asks for a length above 0
@@ -134,28 +305,23 @@ impl<'a> Facts<'a> {
         }
     }
 
-    fn requirements(&mut self, model: &ParametricModel) {
-        for (own, _) in model.requirements() {
-            let Check::Formula { left, limit, right } = &own.check else {
+    fn requirements(&mut self) {
+        let equations = self.equations;
+        for (left, bounds, right) in comparisons(equations.model) {
+            let both = [left, right].map(|own| self.in_file(own, Terms::Names));
+            let [Some(left), Some(right)] = both else {
                 continue;
             };
-            let bounds = match limit {
-                Limit::GreaterOrEqual => Range::NOT_BELOW_ZERO,
-                Limit::Greater => Range::ABOVE_ZERO,
-                Limit::LessOrEqual => -Range::NOT_BELOW_ZERO,
-                Limit::Less => -Range::ABOVE_ZERO,
-                Limit::NotEqual => Range::NOT_ZERO,
-                // the first two allow for the error of a measurement
-                Limit::AtLeast | Limit::AtMost | Limit::Equal => continue,
-            };
-            for (own, end, bounds) in [(left, right, bounds), (right, left, -bounds)] {
-                let end = end.is_fixed().then(|| model.parameters().value_of(end));
+            for (own, end, bounds) in [(&left, &right, bounds), (&right, &left, -bounds)] {
+                let end = end
+                    .is_fixed()
+                    .then(|| equations.model.parameters().value_of(end));
                 if let Some(Ok(end)) = end {
-                    self.note(own.clone(), bounds + Range::point(end.value));
+                    self.note(own, bounds + Range::point(end.value));
                 }
             }
             // only the difference says that the limit itself is out of the range
-            self.note(left.clone() - right.clone(), bounds);
+            self.note(&(left - right), bounds);
         }
     }
 
@@ -178,7 +344,7 @@ impl<'a> Facts<'a> {
                         PatternOp::Body => {}
                     }
                     if let PatternLayout::Ring { count, .. } = &*own.layout {
-                        self.note(count.clone(), Range::at_least(1.0));
+                        self.note(count, Range::at_least(1.0));
                     }
                 }
                 Work::Boolean { tool, .. } => self.operand(tool),
@@ -219,7 +385,7 @@ impl<'a> Facts<'a> {
                     PlannedDrillHead::Plain => {}
                     PlannedDrillHead::Counterbore { depth, .. } => self.above(depth),
                     PlannedDrillHead::Countersink { radius, angle } => {
-                        self.note(angle.clone(), Range::BELOW_HALF_A_TURN);
+                        self.note(angle, Range::BELOW_HALF_A_TURN);
                         // the drill refuses a head that is no wider than its hole
                         if let PlannedLoop::Circle { radius: shank, .. } = sketch.outline() {
                             self.above(&(radius.clone() - shank.clone()));
@@ -245,7 +411,7 @@ impl<'a> Facts<'a> {
                 } else {
                     Range::NOT_BELOW_ZERO
                 };
-                self.note(length.clone(), bounds);
+                self.note(length, bounds);
             }
         }
         for own in loops(sketch) {
@@ -262,7 +428,7 @@ impl<'a> Facts<'a> {
                 radius,
                 ..
             } => {
-                self.note(radius.clone(), Range::NOT_BELOW_ZERO);
+                self.note(radius, Range::NOT_BELOW_ZERO);
                 for side in [width, height] {
                     self.above(side);
                     self.above(&(side.clone() - radius.clone() * 2.0));
@@ -291,7 +457,7 @@ impl<'a> Facts<'a> {
             } => {
                 self.above(height);
                 for radius in [bottom_radius, top_radius] {
-                    self.note(radius.clone(), Range::NOT_BELOW_ZERO);
+                    self.note(radius, Range::NOT_BELOW_ZERO);
                 }
             }
             PlannedShape::Sphere { radius, .. } => self.above(radius),
@@ -331,7 +497,7 @@ impl<'a> Facts<'a> {
                 if let Some(depth) = &profile.depth {
                     self.above(depth);
                 }
-                self.note(clearance.clone(), Range::NOT_BELOW_ZERO);
+                self.note(clearance, Range::NOT_BELOW_ZERO);
             }
             PlannedMechanical::Gear(gear) => self.gear(gear),
             PlannedMechanical::Spring { .. } => {}
@@ -343,9 +509,9 @@ impl<'a> Facts<'a> {
         let tooth = &gear.tooth;
         self.above(&tooth.module);
         self.above(&gear.thickness);
-        self.note(tooth.pressure_angle.clone(), Range::BELOW_A_RIGHT_ANGLE);
+        self.note(&tooth.pressure_angle, Range::BELOW_A_RIGHT_ANGLE);
         for size in [&tooth.backlash, &tooth.clearance, &tooth.tip_cut] {
-            self.note(size.clone(), Range::NOT_BELOW_ZERO);
+            self.note(size, Range::NOT_BELOW_ZERO);
         }
         let (counts, length) = match &gear.kind {
             PlannedGearKind::External { teeth, .. } => (vec![teeth], None),
@@ -361,7 +527,7 @@ impl<'a> Facts<'a> {
             ),
         };
         for teeth in counts {
-            self.note(teeth.clone(), Range::at_least(LEAST_TEETH));
+            self.note(teeth, Range::at_least(LEAST_TEETH));
         }
         if let Some(length) = length {
             self.above(length);

@@ -166,7 +166,8 @@ fn grown(
 fn written(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
     let body = Body::of(&rebuilt, &key("part")).unwrap();
-    let Translated { recipe, .. } = translate(model, &body, 0).unwrap();
+    let names = body.names(model);
+    let Translated { recipe, .. } = translate((model, &names), &body, 0).unwrap();
     recipe
 }
 
