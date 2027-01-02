@@ -10,6 +10,7 @@ use clap::ValueEnum;
 use feruscad::optimize::{
     Evaluation, Material, Objective, Options, Orientation, ProblemError, SearchBudget, SearchResult,
 };
+use feruscad::slicer::OrcaSlicer;
 use feruscad::{Density, Verdict};
 use feruscad_lang::diagnostic::Code;
 use feruscad_lang::json::Json;
@@ -21,7 +22,8 @@ use crate::file::read;
 use crate::list::shell_word;
 use crate::model::{design_name, read_model};
 use crate::printer::{Chosen, For};
-use crate::show::{failure, from_report, report_json};
+use crate::show::{failure, from_report, json_line, plain_lines, report_json};
+use crate::slice::slice_error;
 use crate::{Answer, End};
 
 pub fn optimize(args: &OptimizeArgs) -> Answer {
@@ -83,6 +85,13 @@ pub fn optimize(args: &OptimizeArgs) -> Answer {
     let price_per_kg = args
         .price_per_kg
         .or_else(|| slicer.as_ref()?.price_per_kg());
+    // without one price for all, each design costs what its own filaments do
+    if objective == Objective::Cost
+        && price_per_kg.is_none()
+        && let Some(Err(error)) = slicer.as_ref().map(OrcaSlicer::clear_filaments)
+    {
+        return slice_error(&error, args.json);
+    }
     let options = Options {
         orientations,
         objective,
@@ -130,7 +139,7 @@ pub fn optimize(args: &OptimizeArgs) -> Answer {
         Err(OptimizeError::Problem(ProblemError::MissingPrice)) => failure(
             Code::BadCommand,
             "cost requires a positive --price-per-kg or filament_cost in the filament profile",
-            "supply a price per kilogram",
+            "supply a price per kilogram, with --price-per-kg or --set filament_cost=25",
             args.json,
         ),
         Err(OptimizeError::Problem(error)) => failure(
@@ -173,10 +182,20 @@ fn replay(args: &OptimizeArgs, evaluation: &Evaluation) -> Vec<String> {
         ("--printer-profile", &args.slicer.printer_profile),
         ("--filament-profile", &args.slicer.filament_profile),
         ("--process-profile", &args.slicer.process_profile),
+        ("--settings-from", &args.slicer.settings_from),
     ] {
         if let Some(path) = path {
             command.extend([flag.into(), path.display().to_string()]);
         }
+    }
+    for setting in &args.slicer.set {
+        command.extend(["--set".into(), setting.to_string()]);
+    }
+    if let Some(pick) = &args.slicer.filament {
+        command.extend(["--filament".into(), pick.to_string()]);
+    }
+    if args.slicer.allow_scripts {
+        command.push("--allow-scripts".into());
     }
     command.extend(["--".into(), args.file.display().to_string()]);
     command.extend(
@@ -239,10 +258,10 @@ fn answer(
             "printer": from_report(printer.json()),
             "density_g_cm3": args.density,
             "price_per_kg": price_per_kg,
-            "slicer": if args.slicer.printer_profile.is_some() { "OrcaSlicer" } else { "not_run" },
+            "slicer": if args.slicer.is_configured() { "OrcaSlicer" } else { "not_run" },
             "required_strength": args.strength,
         });
-        format!("{value}\n")
+        json_line(&value)
     } else {
         let mut text = format!("{}\n", printer.text());
         describe(&mut text, "Baseline", result.baseline());
@@ -255,7 +274,7 @@ fn answer(
             result.budget.evaluations,
             result.budget.time.as_secs()
         );
-        if args.slicer.printer_profile.is_some() {
+        if args.slicer.is_configured() {
             for (i, evaluation) in result.evaluations.iter().enumerate() {
                 if let Some(estimate) = &evaluation.estimate {
                     let _ = writeln!(
@@ -268,7 +287,7 @@ fn answer(
         } else {
             text.push_str("No slicer check was run.\n");
         }
-        if args.slicer.printer_profile.is_none()
+        if !args.slicer.is_configured()
             && matches!(result.objective, Objective::Mass | Objective::Cost)
         {
             let _ = writeln!(
@@ -319,7 +338,11 @@ fn answer(
             }
         }
         for (verdict, name, detail) in caveats {
-            let _ = writeln!(text, "{verdict} {name} — {detail}");
+            let _ = writeln!(
+                text,
+                "{}",
+                plain_lines(&format!("{verdict} {name} — {detail}"))
+            );
         }
         if let Some(report) = best.and_then(|evaluation| evaluation.report.as_ref()) {
             for warning in report.answers.iter().filter(|answer| answer.is_warning) {

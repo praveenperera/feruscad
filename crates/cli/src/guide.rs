@@ -488,7 +488,7 @@ Common commands:
   plate        feruscad plate a.3mf:clip b.3mf --out combined.3mf [--viewer v.html --picture p.png]
   editable CAD feruscad export part.fcad --fcstd|--ipt|--sldprt|--f3d OUT [--cad-part NAME] [--cad-history strict|allow-fixed]
   ready        feruscad ready part.fcad [--no-slicer]
-  slice        feruscad slice part.fcad --printer-profile M --filament-profile F --process-profile P
+  slice        feruscad slice part.fcad --settings-from OLD.gcode.3mf|--printer-profile M --filament-profile F --process-profile P [--set KEY=VALUE] [--out NEW.gcode.3mf]
   optimize     feruscad optimize part.fcad --goal mass --orientations --json
   convert      feruscad formats | inspect FILE | convert FILE --to FORMAT [-o OUT]
 ",

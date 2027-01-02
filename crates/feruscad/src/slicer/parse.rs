@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use super::{Cost, Error, Estimate, Inputs, PackedPlate, StructuredWarnings, Warning};
+use super::profile::Price;
+use super::{Cost, Error, Estimate, Job, PackedPlate, StructuredWarnings, Warning};
+use crate::visible::ForeignText;
 use feruscad_files::gcode::{Flavor, StatedFlavor};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -195,8 +197,8 @@ struct Plate {
 #[derive(Default)]
 struct Metadata {
     warnings: Vec<Warning>,
-    version: Option<String>,
-    currency: Option<String>,
+    version: Option<ForeignText>,
+    currency: Option<ForeignText>,
 }
 
 impl Metadata {
@@ -219,7 +221,7 @@ impl Metadata {
                 .next()
                 .map(|v| v.trim_start_matches('v'))
                 .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
-                .map(String::from);
+                .map(ForeignText::from);
         }
     }
 }
@@ -342,7 +344,7 @@ impl Plate {
                             .map_or((value, None), |(a, b)| (a, Some(b)));
                         self.cost = Some(amounts(amount)?);
                         if let Some(unit) = unit {
-                            if meta.currency.as_deref().is_some_and(|c| c != unit) {
+                            if meta.currency.as_ref().is_some_and(|c| *c != unit) {
                                 return Err(invalid("mixed currencies"));
                             }
                             meta.currency = Some(unit.into());
@@ -462,7 +464,7 @@ fn diagnostics(dir: &Path, warnings: Option<Vec<String>>) -> String {
 pub(super) fn read(
     dir: &Path,
     packed: &[PackedPlate],
-    inputs: &Inputs,
+    job: Job,
     status: ExitStatus,
     deadline: &super::Deadline,
 ) -> Result<Estimate, Error> {
@@ -482,7 +484,7 @@ pub(super) fn read(
         for message in warnings {
             meta.warnings.push(Warning {
                 source: "result.json".into(),
-                message,
+                message: message.into(),
             });
         }
         StructuredWarnings::Checked
@@ -539,11 +541,13 @@ pub(super) fn read(
             .transpose()
     };
     let reported = total(|p| p.cost)?.filter(|amount| *amount > 0.0);
-    let amount = inputs
-        .price
-        .map(|price| mass_grams / 1000.0 * price)
-        .or(reported);
-    let currency = match (&inputs.currency, meta.currency) {
+    let amount = match job.price {
+        Price::PerKilogram(price) => Some(mass_grams / 1000.0 * price),
+        Price::OfSlicer => reported,
+        Price::Unknown => None,
+    };
+    let amount = amount.map(checked).transpose()?;
+    let currency = match (&job.currency, meta.currency) {
         (Some(unit), Some(other)) if *unit != other => {
             return Err(invalid("profile and output currencies differ"));
         }
@@ -551,23 +555,24 @@ pub(super) fn read(
         (_, unit) => unit,
     };
     let cost = amount
-        .map(checked)
-        .transpose()?
         .zip(currency)
         .map(|(amount, currency)| Cost { amount, currency });
     Ok(Estimate {
         slicer: "OrcaSlicer",
         version: meta.version,
-        profiles: inputs.profiles.clone(),
+        profiles: job.profiles,
         mass_grams,
         length_mm: total(|p| p.length)?,
         cost,
+        price: amount,
         time,
         supports_generated,
         support_mm3: total(|p| p.volume)?,
         support_grams: total(|p| p.support_mass)?,
         structured_warnings,
         warnings: meta.warnings,
+        overrides: job.changed,
+        settings_from: job.archive,
     })
 }
 

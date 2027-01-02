@@ -16,6 +16,9 @@ feruscad export models/starter.fcad --only lid                      # export onl
 feruscad plate bracket.3mf:clip spacer.3mf --out combined.3mf       # combine parts from several designs onto one print plate
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
+feruscad slice models/starter.fcad --settings-from prev.gcode.3mf \
+  --set brim_type=outer_only --set initial_layer_speed=25 \
+  --out starter.gcode.3mf                                           # with the settings of an earlier print, and two changes
 feruscad check-toolpath plate.gcode --expect checks.json --support  # check sliced features and access to support
 feruscad optimize models/starter.fcad --goal mass --orientations    # find a lighter verified design within a budget
 feruscad ready models/starter.fcad                                   # all pre-print checks including OrcaSlicer, then write the files
@@ -501,18 +504,86 @@ were built. None of them changes `ok`, so read them too.
 ```sh
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json --json
+feruscad slice models/starter.fcad --settings-from prev.gcode.3mf \
+  --set brim_type=outer_only --set initial_layer_speed=25 \
+  --out starter.gcode.3mf --json
 feruscad optimize models/starter.fcad --goal print-time --evaluations 4 \
   --slicer ./orca-slicer --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json --seconds 120
 ```
 
-Use three flattened OrcaSlicer JSON presets. Each needs a nonempty `name`, a `type`
+The print settings come from three flattened OrcaSlicer JSON presets, or with
+`--settings-from` from a 3MF file.
+
+Each of the three presets needs a nonempty `name`, a `type`
 and a `from`. Set `type` to `machine` for the printer, `filament` for the material and
 `process` for the print settings. OrcaSlicer 2.5.4 accepts `User`, `user` and `system`
 for `from`. Include the settings from any parent preset in the file. Omit `inherits` or
 set it to `""`. One filament profile applies to every slot. It must give a positive
 finite density in g/cm³, for example `"filament_density": ["1.24"]`. The `walls` and `infill`
 of a part take precedence over the process profile, for that part alone.
+
+### Settings from a 3MF file
+
+`--settings-from FILE` takes the settings of a sliced `.gcode.3mf` or a saved OrcaSlicer
+`.3mf` project, and nothing else from it. FerusCAD reads `Metadata/project_settings.config`
+and gives each setting to the machine, process or filament preset that OrcaSlicer 2.6
+keeps it in. OrcaSlicer also gets the settings that are not in its table of names, and the answer
+lists them. What the file notes about its presets, such as their parents, stays behind.
+A setting under the name of an earlier version, such as `wall_filament`, gets its present name, with the value that it has
+under that name. The answer uses only present names.
+
+A file may have several filaments. A design gets
+
+- the filaments of `--filament`, by their numbers in the file: `--filament 2` for all slots, or
+  `--filament 2,4` with one for each slot
+- otherwise the only filament of the file
+- otherwise the filament of the same number in each slot, if the file has as many as the design has slots
+- otherwise the only filament that the sliced job in the file used
+
+Without any of these `slice` refuses and lists the filaments. A filament keeps its
+values for every nozzle type. Process settings that count filaments, such as
+`flush_volumes_matrix` or `support_filament`, follow the filaments into their slots. The answer lists those
+that name another slot then, and those that are left out because no slot has their filament.
+FerusCAD refuses a file with more than 64 filaments, the most that OrcaSlicer can have, and one whose common filament settings
+are too long to copy into each filament.
+
+OrcaSlicer does not take every value that earlier versions wrote. It leaves out a percentage for
+`outer_wall_speed`, `initial_layer_speed`, `internal_solid_infill_speed`, `top_surface_speed`, `support_interface_speed`,
+`initial_layer_print_height` or `support_object_xy_distance`, and prints with its default. The answer lists such settings of the
+process with the value in the file and what OrcaSlicer uses instead. `--set` refuses such a value.
+
+Settings can start programs on your computer, such as with `post_process`. `slice` and `optimize`
+refuse a 3MF file with such settings (`scripts_refused`, exit 2). Clear the setting with `--set post_process=`, or pass
+`--allow-scripts` if you trust the file. The answer shows the programs, and the start of each
+G-code text such as `machine_start_gcode`. FerusCAD knows the settings that hold programs or
+G-code in OrcaSlicer 2.6, and judges a later setting by its name. Three profiles of your own start their
+scripts without a flag, and the answer does not list them.
+
+### Changes to single settings
+
+`--set KEY=VALUE` changes one setting for this run. Repeat it for more. It works with a 3MF file and
+with three profiles, and the files stay as they are.
+
+- `KEY=VALUE` gives all entries of a list the same value. A speed of `["30", "30"]`
+  for two nozzles becomes `["25", "25"]` with `--set initial_layer_speed=25`
+- `KEY=["25","30"]` gives each entry its own value, and needs as many as the setting has
+- `KEY=` clears a text, such as `--set post_process=`. A number or a switch cannot be empty
+
+A setting changes in the preset that OrcaSlicer keeps it in, even if another profile has an entry of that name. One that OrcaSlicer 2.6
+lacks changes in the profiles that have it.
+The change counts for the slots of the design. With a 3MF file, a filament setting changes in every filament that
+the design gets, numbers of filaments mean slots, and a list such as `flush_volumes_vector` needs the values of the slots alone.
+An earlier name works too, and keeps its earlier meaning: `wall_filament=1` is any filament, so
+it becomes `outer_wall_filament_id=0`. A key that neither the profiles nor OrcaSlicer have is refused, with the closest name that there is.
+The answer lists each setting that changed, with both values.
+
+### Keep the sliced file
+
+`slice --out FILE` keeps the `.gcode.3mf` that OrcaSlicer wrote. The name ends in `.3mf`. It cannot be one of the input
+files, and FerusCAD writes it only after the slice succeeded.
+
+### Bed checks and local execution
 
 FerusCAD uses `--printer` for verification and plate layout. The machine profile
 must list the four corners of a rectangular bed with its lower left corner at
@@ -551,26 +622,42 @@ of the directory to remove. On interruption, look for this path on standard erro
 A refused model returns 1. If
 OrcaSlicer reports a refusal in `result.json`, the `slicer_refused` error includes its code and reason.
 For refusals and other nonzero exits, `slice` and `optimize` show up to six nonempty lines from
-the last 4 KiB of each output stream.
+the last 4 KiB of each output stream, each behind a `|`.
 Profile, execution, interruption, timeout and incomplete output errors return 2.
 
+### Slice output and JSON
+
 The text estimate rounds measurements to six decimal places. JSON keeps full precision.
-With `--json`, a successful answer has `ok`, `printer`, `report` and `slice`. The latter contains totals for all
+With `--json`, a successful answer has `ok`, `printer`, `report`, `slice` and `out`
+(the saved `.gcode.3mf` path, or `null` without `--out`). `slice` contains totals for all
 plates in `mass_grams`, `length_mm`, `time_seconds`, `supports_generated`, `support_mm3` and
 `support_grams`. Missing optional measurements are `null`. Support enabled in a preset
 alone says nothing about whether the slicer generated any. Material `cost` gives `amount`
 and `currency` when both are known. Set `filament_cost` per kilogram and `currency` or
 `filament_cost_currency` in the filament JSON, for example `"filament_cost": ["25"], "currency": "EUR"`.
 Zero or negative profile prices count as unknown. Without a known price or unit,
-`cost` is `null`. Each entry in `warnings` has a `source` and `message`.
+`cost` is `null`, also when only some of the slots have a price or their currencies differ. Each entry in `warnings` has a `source` and `message`.
 When OrcaSlicer replaces an unknown profile value, the warning shows the file,
 setting, original value and replacement. Refusals also include these warnings.
 `structured_warnings` is `checked` when FerusCAD read the warning list in `result.json`,
 even if the list was empty. Some OrcaSlicer builds outside Linux omit the file.
 Then `structured_warnings` is `unavailable` and only the process output and G-code
 can supply warnings. The answer identifies the `slicer`, its `version` when reported, and the
-name, path and SHA-256 of each of the three `profiles`. In JSON, `slice` and `optimize`
+name, path and SHA-256 of each of the three `profiles`. `sha256` is that of the file at `path`. When OrcaSlicer got
+other settings than that file, from a 3MF file or after `--set`, `settings_sha256` is that of its JSON. In JSON, `slice` and `optimize`
 show invalid UTF-8 in paths as `�`. The digest still identifies the exact file contents.
+
+`slice.overrides` lists the changed settings with `key`, `profile`, `from` and `to`, and `filament` for one of a 3MF file.
+Both values are those for the slots of the design.
+With `--settings-from`, `slice.settings_from` has
+
+- `filaments` with one for each slot, and `unused_filaments`, each with its `number`, `name` and `material`
+- `reason` for the choice: `picked`, `only_one`, `only_one_used` or `same_count`
+- `adapted` with the settings of the process that count filaments and changed, and those whose value OrcaSlicer does not take, each with `key`, `from`, `to` and `reason`. `to` is `null` for one that is left out
+- `hooks` with every program and G-code text in full, each with `kind` (`program` or `gcode`), `profile`, `key`, `values` and the number of its `filament`
+- `unknown_settings` with the keys that OrcaSlicer 2.6 does not have
+
+Text from a file or the slicer appears with codes such as `\u{1b}` in place of characters that a terminal obeys or does not show.
 
 ## Check sliced toolpaths
 
@@ -616,11 +703,15 @@ Named bed faces remain mandatory and split pieces keep any individual print turn
 
 Each candidate goes through full verification. Every check must hold and the command accepts
 no exceptions. Printer defaults are visible in the report. A named `--strength NAME` requirement
-remains unsupported and blocks feasibility. With the three [slicer profiles](#slice-a-verified-design),
+remains unsupported and blocks feasibility. With [slicer settings](#slice-a-verified-design),
 each verified candidate is sliced within the remaining search time. The `mass` and
 `print-time` goals use sliced grams and seconds. The `cost` score uses sliced kilograms
 times a positive `--price-per-kg` or a positive `filament_cost` from the profile.
-If neither supplies a positive price, the search cannot start. An explicit scoring price overrides
+With a 3MF file it is the price of the filaments that `slice` takes for the design, and with different prices in its slots
+the total of OrcaSlicer. The search refuses to start if neither supplies a positive price, if
+only an unused filament of the file has one, or if the filaments
+of the file have different prices and only the slots of the design could tell which ones it gets. Pick them with `--filament` then.
+`price_per_kg` in JSON is `null` without one price for every filament. An explicit scoring price overrides
 the profile price for ranking only. Volume and height remain geometric. Failed slicing
 makes a candidate ineligible. Each successful evaluation includes its full `slice`
 in JSON. Replay uses the original paths, so compare the digests if presets may have changed.

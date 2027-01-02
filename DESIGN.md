@@ -1118,8 +1118,37 @@ array and a comma-separated string give four corners in perimeter order. The fil
 needs a positive finite `filament_density`. A process preset cannot disable
 `gcode_label_objects`. The reader checks the
 nozzle and filament dimensions, price, layer heights, wall count and infill
-when present. OrcaSlicer interprets other settings. The bytes passed to every run are
-the bytes hashed for its report. The measured printer stays part of the verified design.
+when present. OrcaSlicer interprets other settings. The measured printer stays part of the verified design.
+
+`slicer::OrcaSlicer::open` also takes a 3MF project or sliced job of OrcaSlicer, and changes to single settings.
+`slicer/orca-keys.txt` is the one table of what OrcaSlicer knows about its settings: the preset of each key, what the entries of its
+list count, whether it may be empty, and whether it holds G-code or names a program. It comes from the source of one
+version, which the file names. The split of a project into presets, `--set`, the report of scripts and
+the hint for a mistyped key all read it. A key that it lacks goes to OrcaSlicer and into the report.
+The table also has the names of earlier versions. Reading a preset or a change moves them to those of today, with the conversions of OrcaSlicer's
+`handle_legacy` and in the same order, so no later code meets an older name. Only a value that OrcaSlicer leaves out keeps its
+older name, until the job takes it out and reports it. A change with such a value is refused.
+
+A project becomes one machine, one process and a list of filaments, each with the values of all its nozzle types
+(`filament_self_index` says whose they are). Which of them a design gets depends on its slots, so every slice asks for a job with a
+number of slots. A job picks the filaments first, then moves the process settings that count filaments to the slots, and applies the
+changes of the caller last, so a change and its report mean the slots. Opening the settings applies the changes once without
+slots, and refuses what no design could make right. When it is not clear which filament a slot gets, there is no job, and the error lists them.
+Three profiles go the same way with one filament for all slots, and a file that no change touches stays as it is, byte by byte.
+A search for the least cost scores each design with the price of its own job.
+
+A project comes from elsewhere. `feruscad-files` reads two entries of it through the bounded archive reader that models use.
+The split refuses more filaments than OrcaSlicer can have, and takes the copies of values for several filaments or slots from one bounded room.
+Settings that start a program are refused unless the caller allows them or sets them. G-code goes only to
+the printer, so it is reported and not refused. Three profiles are files that the caller chose one by one,
+so their scripts run as before, without a report.
+
+A text from a file or from the slicer is a `visible::ForeignText`. As a message it is one line with the code of each hidden character
+and line break, and only serialization gives the text itself. Errors show paths and reasons the same way, and quote
+each line that the slicer wrote behind a mark. The CLI escapes what JSON leaves raw.
+
+A profile in the report has the SHA-256 of the file at its path. When OrcaSlicer gets other bytes than that file, a second digest identifies
+them. The bytes of every run are those that were checked.
 
 `OrcaSlicer::slice` takes a `Verified` and a duration. It compares the width and depth
 of the profile bed with the verified printer bed before packing. OrcaSlicer can
@@ -1142,6 +1171,8 @@ group. It reaps the child on every exit path. After reading any results it retri
 directory removal for up to 1.5 seconds to allow AppImage mounts to detach.
 If removal fails, the error names the directory. If an enclosing budget discards
 the result, the runner also writes that error to standard error.
+`slice_archive` gives the exported 3MF along with the estimate, read before the directory goes. The CLI replaces
+the file of `--out` only then, and never one that it read.
 The export and the child wait distinguish timeout from cancellation.
 The runner keeps OrcaSlicer's refusal code, reason and the end of each output
 stream even after a failed process exit.

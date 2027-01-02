@@ -1,16 +1,23 @@
 //! Headless slicing of verified designs with explicit OrcaSlicer profiles
 
 #[cfg(not(target_arch = "wasm32"))]
+mod archive;
+#[cfg(not(target_arch = "wasm32"))]
 mod coverage;
+#[cfg(not(target_arch = "wasm32"))]
+mod keys;
+#[cfg(not(target_arch = "wasm32"))]
+mod overrides;
 #[cfg(not(target_arch = "wasm32"))]
 mod parse;
 mod profile;
+mod settings;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
@@ -30,25 +37,111 @@ use thiserror::Error;
 use crate::Fault;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::optimize::{Slice, SlicerCheck};
+use crate::visible::{ForeignText, Shown};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Basis, Verdict, Verified};
 #[cfg(not(target_arch = "wasm32"))]
 use coverage::PackedPlate;
 #[cfg(not(target_arch = "wasm32"))]
+pub use keys::setting_names;
+#[cfg(not(target_arch = "wasm32"))]
 pub use parse::PlateStatistics;
 #[cfg(not(target_arch = "wasm32"))]
-use profile::Inputs;
+use profile::{Inputs, Job};
 pub use profile::{Profile, Profiles};
+pub use settings::{
+    AdaptedSetting, ArchiveSettings, EmbeddedHook, FilamentPick, FilamentReason, HookKind,
+    ListedFilament, ProfileKind, SETTINGS_VERSION, ScriptPolicy, SettingDiff, SettingOverride,
+};
+
+/// Where OrcaSlicer's three presets come from
+#[derive(Clone, Copy, Debug)]
+pub enum ProfileSource<'a> {
+    /// Three explicit flattened OrcaSlicer JSON preset files
+    Files {
+        /// Machine profile JSON path
+        printer: &'a Path,
+        /// Filament profile JSON path
+        filament: &'a Path,
+        /// Process profile JSON path
+        process: &'a Path,
+    },
+    /// A sliced `.gcode.3mf` or saved OrcaSlicer `.3mf` project archive
+    ThreeMf(ThreeMfSource<'a>),
+}
+
+/// An OrcaSlicer project whose settings a slice takes
+#[derive(Clone, Copy, Debug)]
+pub struct ThreeMfSource<'a> {
+    /// The path of the file
+    pub path: &'a Path,
+    /// The filaments to use, when the file has several
+    pub filaments: Option<&'a FilamentPick>,
+    /// Whether the settings may start programs
+    pub scripts: ScriptPolicy,
+}
+
+/// Configuration for opening an [`OrcaSlicer`] instance
+#[derive(Clone, Copy, Debug)]
+pub struct SlicerOptions<'a> {
+    /// Source of machine, filament and process settings
+    pub source: ProfileSource<'a>,
+    /// Changes to single settings, in their order
+    pub overrides: &'a [SettingOverride],
+}
+
+/// Completed slice estimate paired with the sliced `.gcode.3mf` archive written by OrcaSlicer
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SlicedArchive {
+    /// What the slice says
+    pub estimate: Estimate,
+    /// Raw bytes of the exported sliced `.3mf` archive
+    pub archive: Vec<u8>,
+}
+
+/// Why no filament of a 3MF file goes into a slot
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilamentProblem {
+    /// The caller picked one that the file does not have
+    NotThere,
+    /// The file has several, and nobody knows the slots of the design yet
+    NotClear,
+    /// It is not clear which ones a design with this number of slots gets
+    NotClearFor(usize),
+}
 
 /// Why no complete estimate is available
 #[derive(Debug, Error)]
 pub enum Error {
     /// Profile could not be opened or read
-    #[error("cannot read slicer profile {0}: {1}")]
+    #[error("cannot read slicer profile {path}: {1}", path = shown(.0))]
     ReadProfile(PathBuf, #[source] std::io::Error),
     /// JSON or settings were malformed
-    #[error("invalid slicer profile {0}: {1}")]
+    #[error("invalid slicer profile {}: {}", shown(.0), Shown(.1))]
     Profile(PathBuf, String),
+    /// A per-job override did not match the profile shape or type
+    #[error("invalid slicer setting override: {}", Shown(.0))]
+    Override(String),
+    /// A change names a setting that neither the profiles nor OrcaSlicer have
+    #[error(
+        "OrcaSlicer {SETTINGS_VERSION} has no setting {}, and the profiles do not have it either", Shown(.0)
+    )]
+    UnknownSetting(String),
+    /// A 3MF file has several filaments, and it is not clear which ones the design gets
+    #[error("{}", tell_filaments(*.why, .listed))]
+    Filaments {
+        /// What is wrong with the choice
+        why: FilamentProblem,
+        /// The filaments of the file
+        listed: Vec<ListedFilament>,
+    },
+    /// The settings of a 3MF file start programs, and nobody allowed it
+    #[error("refusing to run the scripts in the 3MF file without --allow-scripts: {}", tell_scripts(.scripts))]
+    ScriptsRefused {
+        /// Every program that the settings name
+        scripts: Vec<EmbeddedHook>,
+    },
     /// Verified plates could not be packed
     #[error("cannot export slicer project: {0}")]
     Export(#[from] crate::Fault),
@@ -56,10 +149,10 @@ pub enum Error {
     #[error("OrcaSlicer I/O error: {0}")]
     Io(#[from] std::io::Error),
     /// The run directory still needs to be removed
-    #[error("cannot remove OrcaSlicer run directory {0}: {1}")]
+    #[error("cannot remove OrcaSlicer run directory {path}: {1}", path = shown(.0))]
     Cleanup(PathBuf, #[source] std::io::Error),
     /// Process failed to start
-    #[error("cannot run {0}: {1}")]
+    #[error("cannot run {path}: {1}", path = shown(.0))]
     Start(PathBuf, #[source] std::io::Error),
     /// Time allowed for this evaluation expired
     #[error("OrcaSlicer timed out")]
@@ -68,8 +161,7 @@ pub enum Error {
     #[error("OrcaSlicer interrupted")]
     Interrupted,
     /// OrcaSlicer reported a refusal in result.json
-    #[error("OrcaSlicer refused the project (code {code}): {message}{separator}{diagnostics}",
-        separator = if .diagnostics.is_empty() { "" } else { "\n" })]
+    #[error("OrcaSlicer refused the project (code {code}): {}{}", Shown(.message), quoted(.diagnostics))]
     Refused {
         /// OrcaSlicer return code before conversion to a process exit status
         code: i64,
@@ -79,10 +171,10 @@ pub enum Error {
         diagnostics: String,
     },
     /// Unsuccessful process exit with captured diagnostics
-    #[error("OrcaSlicer {0}: {1}")]
+    #[error("OrcaSlicer {0}{lines}", lines = quoted(.1))]
     Exit(std::process::ExitStatus, String),
     /// Missing, malformed or incomplete results
-    #[error("invalid OrcaSlicer output: {0}")]
+    #[error("invalid OrcaSlicer output: {}", Shown(.0))]
     Output(String),
 }
 
@@ -113,7 +205,7 @@ pub struct Cost {
     /// Amount for all plates
     pub amount: f64,
     /// Currency or unit reported by the profile or slicer
-    pub currency: String,
+    pub currency: ForeignText,
 }
 
 /// One diagnostic retained with its origin
@@ -121,9 +213,9 @@ pub struct Cost {
 #[non_exhaustive]
 pub struct Warning {
     /// Stream or output file
-    pub source: String,
+    pub source: ForeignText,
     /// Full diagnostic line or result message
-    pub message: String,
+    pub message: ForeignText,
 }
 
 /// Measurements for all plates together
@@ -133,7 +225,7 @@ pub struct Estimate {
     /// Slicer name
     pub slicer: &'static str,
     /// Version when identified in the output
-    pub version: Option<String>,
+    pub version: Option<ForeignText>,
     /// Original inputs and their digests
     pub profiles: Profiles,
     /// Total including supports
@@ -142,6 +234,9 @@ pub struct Estimate {
     pub length_mm: Option<f64>,
     /// Total material price when amount and unit are known
     pub cost: Option<Cost>,
+    /// The same amount when its unit is not known either
+    #[serde(skip)]
+    pub price: Option<f64>,
     /// Time for all plates in seconds
     #[serde(rename = "time_seconds", serialize_with = "seconds")]
     pub time: Duration,
@@ -155,6 +250,44 @@ pub struct Estimate {
     pub structured_warnings: StructuredWarnings,
     /// Diagnostics from the process and its output
     pub warnings: Vec<Warning>,
+    /// Settings changed from the base profiles for this run
+    pub overrides: Vec<SettingDiff>,
+    /// What came from a 3MF file, absent with three profiles
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_from: Option<ArchiveSettings>,
+}
+
+fn shown(path: &Path) -> Shown<std::path::Display<'_>> {
+    Shown(path.display())
+}
+
+/// Each line that a program wrote behind a mark, so that none of them looks like a line of this one
+fn quoted(lines: &str) -> String {
+    let lines = lines.lines().map(|own| format!("\n  | {}", Shown(own)));
+    lines.collect()
+}
+
+fn tell_scripts(scripts: &[EmbeddedHook]) -> String {
+    let scripts = scripts
+        .iter()
+        .map(|own| format!("{} ({}): {:?}", own.key, own.profile, own.values));
+    scripts.collect::<Vec<_>>().join("; ")
+}
+
+fn tell_filaments(why: FilamentProblem, listed: &[ListedFilament]) -> String {
+    let why = match why {
+        FilamentProblem::NotClearFor(1) => "the design has one material, and it is not clear which filament of the 3MF file it gets".into(),
+        FilamentProblem::NotClearFor(slots) => format!(
+            "the design has {slots} slots, and it is not clear which filaments of the 3MF file they get"
+        ),
+        FilamentProblem::NotThere => "the 3MF file has no such filament".into(),
+        FilamentProblem::NotClear => "the 3MF file has several filaments, and it is not clear which ones a design gets".into(),
+    };
+    let listed: Vec<_> = listed.iter().map(ListedFilament::to_string).collect();
+    format!(
+        "{why}. It has {}. Pick one for all slots with --filament N, or one for each with --filament N,N",
+        listed.join(", ")
+    )
 }
 
 fn seconds<S: serde::Serializer>(time: &Duration, s: S) -> Result<S::Ok, S::Error> {
@@ -178,6 +311,21 @@ impl OrcaSlicer {
         filament: &Path,
         process: &Path,
     ) -> Result<Self, Error> {
+        Self::open(
+            program,
+            SlicerOptions {
+                source: ProfileSource::Files {
+                    printer,
+                    filament,
+                    process,
+                },
+                overrides: &[],
+            },
+        )
+    }
+
+    /// Read the settings once from three profiles or a 3MF file, and change single ones
+    pub fn open(program: impl Into<PathBuf>, options: SlicerOptions<'_>) -> Result<Self, Error> {
         let program = program.into();
         let program = if program.components().count() > 1 {
             std::path::absolute(program)?
@@ -186,17 +334,42 @@ impl OrcaSlicer {
         };
         Ok(Self {
             program,
-            inputs: Inputs::read(printer, filament, process)?,
+            inputs: Inputs::open(options)?,
         })
     }
 
-    /// The configured price per kilogram, if any
+    /// The configured price per kilogram, if every filament that a design may get has the same
     pub fn price_per_kg(&self) -> Option<f64> {
         self.inputs.price
     }
 
-    /// Slice all verified plates with one material profile applied to every slot
+    /// Refuses a 3MF file whose filaments only the slots of a design could make clear
+    pub fn clear_filaments(&self) -> Result<(), Error> {
+        self.inputs.clear_filaments()
+    }
+
+    /// Slice all verified plates. A filament profile applies to every slot
     pub fn slice(&self, design: &Verified, timeout: Duration) -> Result<Estimate, Error> {
+        Ok(self.slice_and(design, timeout, |_| Ok(()))?.0)
+    }
+
+    /// Slice all verified plates and keep the exported `.gcode.3mf` archive bytes
+    pub fn slice_archive(
+        &self,
+        design: &Verified,
+        timeout: Duration,
+    ) -> Result<SlicedArchive, Error> {
+        let (estimate, archive) = self.slice_and(design, timeout, exported_3mf)?;
+        Ok(SlicedArchive { estimate, archive })
+    }
+
+    /// Slices and takes something from the folder of the output before it goes
+    fn slice_and<T>(
+        &self,
+        design: &Verified,
+        timeout: Duration,
+        take: impl FnOnce(&Path) -> Result<T, Error>,
+    ) -> Result<(Estimate, T), Error> {
         let deadline = Deadline {
             start: Instant::now(),
             timeout,
@@ -218,8 +391,9 @@ impl OrcaSlicer {
                 project.filaments().last().map_or(1, |m| m.slot()),
             ))
         })??;
+        let job = self.inputs.for_slots(slots)?;
         let temp = tempfile::tempdir()?;
-        let result = self.run(temp.path(), file.bytes(), slots, &plates, &deadline);
+        let result = self.run(temp.path(), file.bytes(), job, &plates, &deadline, take);
         cleanup(temp).inspect_err(|error| {
             // an enclosing budget discards the result on cancellation
             if limit_now().is_some() {
@@ -230,19 +404,20 @@ impl OrcaSlicer {
         result
     }
 
-    fn run(
+    fn run<T>(
         &self,
         dir: &Path,
         project: &[u8],
-        slots: u32,
+        job: Job,
         plates: &[PackedPlate],
         deadline: &Deadline,
-    ) -> Result<Estimate, Error> {
+        take: impl FnOnce(&Path) -> Result<T, Error>,
+    ) -> Result<(Estimate, T), Error> {
         let out = dir.join("out");
         fs::create_dir(&out)?;
         let scratch = dir.join("tmp");
         fs::create_dir(&scratch)?;
-        self.inputs.write(dir)?;
+        job.write(dir)?;
         fs::write(dir.join("parts.3mf"), project)?;
         let mut command = Command::new(&self.program);
         command
@@ -256,7 +431,7 @@ impl OrcaSlicer {
                 "machine.json;process.json",
                 "--load-filaments",
             ])
-            .arg(vec!["filament.json"; slots as usize].join(";"))
+            .arg(job.spools.join(";"))
             .args(["--arrange", "0", "--slice", "0", "--outputdir"])
             .arg(&out)
             .args([
@@ -275,10 +450,30 @@ impl OrcaSlicer {
             .spawn()
             .map_err(|e| Error::Start(self.program.clone(), e))?;
         let status = deadline.wait(child)?;
-        let estimate = parse::read(dir, plates, &self.inputs, status, deadline)?;
+        let estimate = parse::read(dir, plates, job, status, deadline)?;
+        let taken = take(&out)?;
         deadline.remaining()?;
-        Ok(estimate)
+        Ok((estimate, taken))
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn exported_3mf(out: &Path) -> Result<Vec<u8>, Error> {
+    let file = match fs::File::open(out.join("out.3mf")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::Output("OrcaSlicer wrote no sliced 3MF file".into()));
+        }
+        other => other?,
+    };
+    let most = feruscad_files::MOST_BYTES;
+    let mut bytes = Vec::new();
+    file.take(most as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > most {
+        let most = most >> 20;
+        let why = format!("the sliced 3MF file has more than {most} MiB");
+        return Err(Error::Output(why));
+    }
+    Ok(bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -364,6 +559,10 @@ impl Deadline {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SlicerCheck for OrcaSlicer {
+    fn has_price(&self) -> bool {
+        self.inputs.has_price
+    }
+
     fn check(&self, design: &Verified, remaining: Duration) -> Slice {
         self.check_with_estimate(design, remaining).0
     }
@@ -387,7 +586,7 @@ impl SlicerCheck for OrcaSlicer {
                     warnings: estimate
                         .warnings
                         .iter()
-                        .map(|w| w.message.clone())
+                        .map(|w| w.message.to_string())
                         .collect(),
                 };
                 (slice, Some(estimate))

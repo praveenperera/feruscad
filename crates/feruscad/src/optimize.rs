@@ -55,10 +55,17 @@ pub struct Options {
 impl Options {
     /// Check material settings and the objective before spending the search budget
     pub fn validate(&self) -> Result<(), ProblemError> {
+        self.validate_with(None)
+    }
+
+    /// The same for a search with a slicer, which may know the price of the material itself
+    pub fn validate_with(&self, slicer: Option<&dyn SlicerCheck>) -> Result<(), ProblemError> {
         self.material.validate()?;
-        if self.objective == Objective::Cost
-            && self.material.price_per_kg.is_none_or(|price| price == 0.0)
-        {
+        let is_priced = match self.material.price_per_kg {
+            Some(price) => price > 0.0,
+            None => slicer.is_some_and(SlicerCheck::has_price),
+        };
+        if self.objective == Objective::Cost && !is_priced {
             return Err(ProblemError::MissingPrice);
         }
         Ok(())
@@ -213,7 +220,7 @@ pub fn optimize(
 ) -> Result<SearchResult, ProblemError> {
     let start = Instant::now();
     let options = &problem.options;
-    options.validate()?;
+    options.validate_with(slicer)?;
     let space = Space::new(problem)?;
     let mut search = Search {
         result: SearchResult {
@@ -462,7 +469,10 @@ fn measure(
 
     let goal = options.objective;
     evaluation.metric = match (&evaluation.slice, goal, estimator) {
-        (Some(slice), goal, _) if goal.uses_slicer() => options.material.sliced(goal, slice),
+        (Some(slice), goal, _) if goal.uses_slicer() => {
+            let price = evaluation.estimate.as_ref().and_then(|own| own.price);
+            options.material.sliced(goal, slice, price)
+        }
         (None, Objective::PrintTime, Some(estimator)) => {
             let answer = estimator.estimate(verified, remaining.saturating_sub(start.elapsed()));
             evaluation.notes.push(answer.detail);

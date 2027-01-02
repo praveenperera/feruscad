@@ -120,6 +120,7 @@ mod tips;
 mod tolerance;
 mod topology;
 mod verify;
+pub mod visible;
 mod walls;
 mod wire;
 

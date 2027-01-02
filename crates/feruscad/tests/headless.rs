@@ -7,7 +7,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use feruscad::slicer::{Error, Estimate, OrcaSlicer, StructuredWarnings};
+use feruscad::slicer::{
+    Error, Estimate, FilamentPick, FilamentProblem, FilamentReason, OrcaSlicer, ProfileSource,
+    ScriptPolicy, SlicerOptions, StructuredWarnings, ThreeMfSource,
+};
 use feruscad::{Budget, Design, Exceptions, FaultCode, Part, Printer, Solid, Verified, mm};
 use tempfile::TempDir;
 
@@ -654,4 +657,112 @@ fn archived_gcode_uses_the_flavor_behind_its_moves() {
         matches!(slice("marlin2"), Err(Error::Output(why)) if why.contains("extrusion for part block"))
     );
     assert_eq!(slice("klipper").unwrap().mass_grams, 8.2);
+}
+
+#[test]
+fn a_3mf_file_gives_the_profiles_and_the_sliced_file_is_kept() {
+    let folder = setup(
+        r#"
+cp filament.json "$base/got"
+echo '; printing object block id:0 copy 0
+G1 X1 Y1 E1
+; total filament used [g] = 10
+; total estimated time: 2m 10s' > "$out/plate_1.gcode"
+printf sliced > "$out/out.3mf"
+"#,
+    );
+    let dir = folder.path();
+    let path = dir.join("earlier.gcode.3mf");
+    let settings = serde_json::json!({
+        "printer_settings_id": "Workshop 0.4",
+        "print_settings_id": "0.20mm Quality",
+        "filament_settings_id": ["Shop PETG", "Shop PLA"],
+        "filament_colour": ["#111111", "#222222"],
+        "filament_density": ["1.27", "1.24"],
+        "filament_cost": ["30", "20"],
+        "currency": "CAD",
+        "printable_area": ["0x0", "256x0", "256x256", "0x256"],
+        "post_process": ["/bin/tool"],
+    });
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    zip.start_file(
+        "Metadata/project_settings.config",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(settings.to_string().as_bytes()).unwrap();
+    zip.finish().unwrap();
+
+    let open = |filaments, scripts| {
+        let options = SlicerOptions {
+            source: ProfileSource::ThreeMf(ThreeMfSource {
+                path: &path,
+                filaments,
+                scripts,
+            }),
+            overrides: &[],
+        };
+        OrcaSlicer::open(dir.join("fake orca"), options)
+    };
+    let refused = open(None, ScriptPolicy::Refuse).unwrap_err();
+    assert!(matches!(refused, Error::ScriptsRefused { scripts } if scripts.len() == 1));
+    let unclear = open(None, ScriptPolicy::Allow).unwrap();
+    assert_eq!(unclear.price_per_kg(), None);
+    let early = unclear.clear_filaments().unwrap_err();
+    assert!(matches!(
+        early,
+        Error::Filaments {
+            why: FilamentProblem::NotClear,
+            ..
+        }
+    ));
+    let error = unclear.slice(&block(), Duration::from_secs(5)).unwrap_err();
+    assert!(
+        matches!(error, Error::Filaments { why: FilamentProblem::NotClearFor(1), listed } if listed.len() == 2),
+        "the file has two filaments"
+    );
+
+    let pick = FilamentPick::parse("2").unwrap();
+    let orca = open(Some(&pick), ScriptPolicy::Allow).unwrap();
+    assert_eq!(orca.price_per_kg(), Some(20.0));
+    let sliced = orca
+        .slice_archive(&block(), Duration::from_secs(5))
+        .unwrap();
+    cleaned(dir);
+    assert_eq!(sliced.archive, b"sliced");
+    assert_eq!(sliced.estimate.cost.unwrap().amount, 0.2);
+    assert_eq!(sliced.estimate.profiles.filament.name, "Shop PLA");
+    let from = sliced.estimate.settings_from.unwrap();
+    assert_eq!(from.reason, FilamentReason::Picked);
+    assert_eq!(from.hooks.len(), 1);
+    let got = fs::read_to_string(dir.join("got")).unwrap();
+    assert!(
+        got.contains("Shop PLA") && !got.contains("Shop PETG"),
+        "{got}"
+    );
+}
+
+#[test]
+fn three_profiles_keep_their_scripts() {
+    let folder = setup(
+        r#"
+cmp process.json "$base/process"
+echo '; printing object block id:0 copy 0
+G1 X1 Y1 E1
+; total filament used [g] = 10
+; total estimated time: 2m 10s' > "$out/plate_1.gcode"
+"#,
+    );
+    let dir = folder.path();
+    fs::write(
+        dir.join("process"),
+        r#"{"type":"process","from":"system","name":"Fine","post_process":["/bin/tool"]}"#,
+    )
+    .unwrap();
+    let result = load(dir)
+        .unwrap()
+        .slice(&block(), Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(result.mass_grams, 10.0);
+    assert!(result.settings_from.is_none());
 }

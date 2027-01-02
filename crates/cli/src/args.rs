@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::error::ErrorKind;
 use clap::{Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum, value_parser};
+use feruscad::slicer::{FilamentPick, SettingOverride};
 use feruscad::{BedMargin, LayoutPolicy, Length, StepSchema};
 use feruscad_lang::Limits;
 
@@ -50,7 +51,7 @@ pub enum Command {
     Plate(PlateArgs),
     /// Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
     Ready(ReadyArgs),
-    /// Estimate one verified build with local OrcaSlicer and three JSON profiles
+    /// Estimate one verified build with local OrcaSlicer profiles or a 3MF project
     Slice(SliceArgs),
     /// Check bores, walls, gaps or support access in sliced G-code
     CheckToolpath(ToolpathArgs),
@@ -305,8 +306,12 @@ pub struct ToolpathArgs {
 
 /// One build to estimate with OrcaSlicer
 #[derive(ClapArgs)]
+#[command(mut_arg("out", |own| own
+    .help("Keep the sliced .gcode.3mf at this path")
+    .value_name("FILE")
+    .value_parser(threemf_file)))]
 pub struct SliceArgs {
-    /// Model and verification settings
+    /// Model and verification settings. Here `out` is a file
     #[command(flatten)]
     pub model: ModelArgs,
     /// Executable and profiles to use for each verified design
@@ -316,9 +321,13 @@ pub struct SliceArgs {
 
 /// Local slicer flags shared with optimization
 #[derive(ClapArgs)]
+#[command(group(
+    clap::ArgGroup::new("slicer_profiles")
+        .args(["printer_profile", "settings_from"])
+))]
 pub struct SlicerArgs {
     /// Local OrcaSlicer executable, default orca-slicer
-    #[arg(long, value_name = "PATH", requires = "printer_profile")]
+    #[arg(long, value_name = "PATH", requires = "slicer_profiles")]
     pub slicer: Option<PathBuf>,
     /// OrcaSlicer machine JSON, separate from the measured --printer
     #[arg(long, value_name = "FILE", requires_all = ["filament_profile", "process_profile"])]
@@ -329,6 +338,44 @@ pub struct SlicerArgs {
     /// OrcaSlicer print process JSON
     #[arg(long, value_name = "FILE", requires = "printer_profile")]
     pub process_profile: Option<PathBuf>,
+    /// Read machine, filament and process presets from a sliced .gcode.3mf or saved OrcaSlicer .3mf project
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["printer_profile", "filament_profile", "process_profile"]
+    )]
+    pub settings_from: Option<PathBuf>,
+    /// The filament of the 3MF file to use, by its number there, such as 2. A design with several slots takes one for each, such as 1,3
+    #[arg(
+        long,
+        value_name = "N[,N]",
+        value_parser = FilamentPick::parse,
+        requires = "settings_from",
+        conflicts_with_all = ["printer_profile", "filament_profile", "process_profile"]
+    )]
+    pub filament: Option<FilamentPick>,
+    /// Change a slicer setting for this run, such as brim_type=outer_only. KEY= clears a text. Repeat it for more settings
+    #[arg(
+        long,
+        value_name = "KEY=VALUE",
+        value_parser = SettingOverride::parse,
+        requires = "slicer_profiles"
+    )]
+    pub set: Vec<SettingOverride>,
+    /// Let OrcaSlicer start the scripts that the 3MF file names, such as in post_process
+    #[arg(
+        long,
+        requires = "settings_from",
+        conflicts_with_all = ["printer_profile", "filament_profile", "process_profile"]
+    )]
+    pub allow_scripts: bool,
+}
+
+impl SlicerArgs {
+    /// Whether the caller requested local OrcaSlicer slicing
+    pub fn is_configured(&self) -> bool {
+        self.printer_profile.is_some() || self.settings_from.is_some()
+    }
 }
 
 #[derive(ClapArgs)]
@@ -497,7 +544,7 @@ fn usual_seconds() -> u64 {
 }
 
 /// A model with the sizes to build it in
-#[derive(ClapArgs)]
+#[derive(ClapArgs, Clone)]
 pub struct ModelArgs {
     /// The model, a file that ends in .fcad
     pub file: PathBuf,
@@ -1175,6 +1222,42 @@ mod tests {
             ["plate.gcode", "checks.json"].map(PathBuf::from)
         );
         assert!(checks.is_json());
+    }
+
+    #[test]
+    fn slicer_settings_come_in_one_whole_way() {
+        let flags = [
+            "--printer-profile=m.json",
+            "--filament-profile=f.json",
+            "--process-profile=p.json",
+            "--settings-from=old.3mf",
+            "--filament=2",
+            "--allow-scripts",
+            "--slicer=orca",
+            "--set=brim_type=outer_only",
+        ];
+        let goals = [
+            &["feruscad", "slice", "part.fcad"][..],
+            &["feruscad", "optimize", "part.fcad", "--goal=mass"],
+        ];
+        for bits in 0..1_usize << flags.len() {
+            let has = |i: usize| bits >> i & 1 == 1;
+            let given: Vec<_> = (0..flags.len())
+                .filter(|i| has(*i))
+                .map(|i| flags[i])
+                .collect();
+            let profiles = [0, 1, 2].into_iter().filter(|i| has(*i)).count();
+            let is_whole = match (profiles, has(3)) {
+                (3, false) => !has(4) && !has(5),
+                (0, true) => true,
+                (0, false) => given.is_empty(),
+                _ => false,
+            };
+            for goal in goals {
+                let parsed = Args::try_parse_from(goal.iter().chain(&given));
+                assert_eq!(parsed.is_ok(), is_whole, "{goal:?} {given:?}");
+            }
+        }
     }
 
     #[test]

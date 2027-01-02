@@ -6,6 +6,7 @@ mod fate;
 mod model;
 mod names;
 mod parts;
+mod project_settings;
 mod settings;
 mod write;
 
@@ -30,6 +31,7 @@ pub use parts::{
     BodyFilament, Losses, PartsError, PrintSetting, SlotFilament, ThreeMfBody, ThreeMfPrint,
     read_threemf_parts,
 };
+pub use project_settings::{ProjectSettings, read_orca_project_settings};
 pub use settings::{SlicerObject, SlicerPart, read_slicer_objects};
 pub use write::{ThreeMfObject, ThreeMfWriteError, threemf_name, write_threemf};
 

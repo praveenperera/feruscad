@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use feruscad::visible::is_hidden;
 use feruscad_lang::json::Json;
 use feruscad_lang::{Checked, InputInfo, check_only};
 
@@ -113,6 +114,14 @@ pub fn shell_word(text: &str) -> String {
         |c: char| c.is_alphanumeric() || matches!(c, '+' | ',' | '-' | '.' | '/' | ':' | '@' | '_');
     if !text.is_empty() && text.chars().all(is_plain) {
         text.into()
+    } else if text.chars().any(is_hidden) {
+        // bash and zsh read the codes of such a word, and a terminal obeys none of them
+        let codes = text.chars().map(|own| match own {
+            '\'' | '\\' => format!("\\{own}"),
+            _ if is_hidden(own) => format!("\\U{:08X}", u32::from(own)),
+            _ => own.into(),
+        });
+        format!("$'{}'", codes.collect::<String>())
     } else {
         // a single quote ends the quoted part, so it goes between two such parts
         format!("'{}'", text.replace('\'', r"'\''"))
@@ -127,6 +136,10 @@ mod tests {
     fn a_value_can_be_copied_into_a_shell() {
         for (text, word) in [
             ("Ada", "Ada"),
+            (
+                "a\u{1b}[2J\n'b\u{202e}",
+                r"$'a\U0000001B[2J\U0000000A\'b\U0000202E'",
+            ),
             ("80mm", "80mm"),
             ("1.24g/cm3", "1.24g/cm3"),
             ("Øé-1.5/2", "Øé-1.5/2"),

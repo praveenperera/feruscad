@@ -35,7 +35,10 @@ pub fn optimize(
     slicer: Option<&(dyn SlicerCheck + Sync)>,
 ) -> Result<SearchResult, OptimizeError> {
     let start = Instant::now();
-    options.validate().map_err(OptimizeError::Problem)?;
+    let hook = slicer.map(|hook| hook as &dyn SlicerCheck);
+    options
+        .validate_with(hook)
+        .map_err(OptimizeError::Problem)?;
     on_big_stack(|| {
         let budget = options.budget;
         let remaining = || budget.time.saturating_sub(start.elapsed());

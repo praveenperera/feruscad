@@ -152,7 +152,13 @@ impl Material {
         }
     }
 
-    pub(super) fn sliced(self, goal: Objective, slice: &Slice) -> Option<Metric> {
+    /// `price` is what the slicer says for all plates, and counts without a price for a kilogram
+    pub(super) fn sliced(
+        self,
+        goal: Objective,
+        slice: &Slice,
+        price: Option<f64>,
+    ) -> Option<Metric> {
         use MetricBasis::*;
         let mass = || {
             slice
@@ -162,7 +168,11 @@ impl Material {
         match goal {
             Objective::Mass => Metric::new(mass()?, SlicedMass),
             Objective::Cost => {
-                Metric::new(mass()? / 1000.0 * self.price_per_kg?, SlicedMaterialCost)
+                let amount = match self.price_per_kg {
+                    Some(own) => mass()? / 1000.0 * own,
+                    None => price?,
+                };
+                Metric::new(amount, SlicedMaterialCost)
             }
             Objective::PrintTime => Metric::new(slice.time?.as_secs_f64(), SlicedTime),
             _ => None,
@@ -205,6 +215,11 @@ pub trait SlicerCheck {
     /// Check the exact build. Implementations must enforce the remaining time, including
     /// cancelling subprocesses, and return `NotClear` on an incomplete run.
     fn check(&self, design: &Verified, remaining: Duration) -> Slice;
+
+    /// Whether its estimates have a material price without one from the caller
+    fn has_price(&self) -> bool {
+        false
+    }
 
     /// Return the full estimate alongside the verdict when the slicer provides one
     fn check_with_estimate(

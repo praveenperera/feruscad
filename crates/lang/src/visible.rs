@@ -1,34 +1,9 @@
 //! Characters that nobody sees, which come along when a text is copied from a page
 
-/// All that Unicode lists as `Default_Ignorable_Code_Point`, marks for the direction of text, line breaks and other control
-/// characters, private characters, and those that are none. Each pair has its first and its last
-const HIDDEN: [(u32, u32); 21] = [
-    (0x0, 0x1f),
-    (0x7f, 0x9f),
-    (0xad, 0xad),
-    (0x34f, 0x34f),
-    (0x61c, 0x61c),
-    (0x115f, 0x1160),
-    (0x17b4, 0x17b5),
-    (0x180b, 0x180f),
-    (0x200b, 0x200f),
-    (0x2028, 0x202e),
-    (0x2060, 0x206f),
-    (0x3164, 0x3164),
-    (0xe000, 0xf8ff),
-    (0xfdd0, 0xfdef),
-    (0xfe00, 0xfe0f),
-    (0xfeff, 0xfeff),
-    (0xffa0, 0xffa0),
-    (0xfff0, 0xffff),
-    (0x1bca0, 0x1bca3),
-    (0x1d173, 0x1d17a),
-    // behind it are only tags, more marks for the character before them, and private ones
-    (0xe0000, 0x0010_ffff),
-];
+use feruscad::visible::{Shown, is_hidden};
 
 /// Why somebody who reads a text in one line does not see what it holds
-pub enum Unseen {
+pub(crate) enum Unseen {
     /// This character shows nothing, or breaks the line. The place counts from 1
     Hidden { place: usize, character: char },
     /// It has only blanks
@@ -37,7 +12,7 @@ pub enum Unseen {
 
 /// Looks for what does not show in one line of text. A text without characters hides nothing, and a font may still lack some of
 /// them
-pub fn unseen(text: &str) -> Option<Unseen> {
+pub(crate) fn unseen(text: &str) -> Option<Unseen> {
     let mut places = (1..).zip(text.chars());
     if let Some((place, character)) = places.find(|(_, own)| is_hidden(*own)) {
         return Some(Unseen::Hidden { place, character });
@@ -49,10 +24,17 @@ pub fn unseen(text: &str) -> Option<Unseen> {
 
 /// A text with the code in place of each character that nobody sees, so that a message shows it and a terminal obeys none
 pub fn with_codes(text: &str) -> String {
+    Shown(text).to_string()
+}
+
+/// JSON with an escape in place of each such character, which changes nothing for a program that reads it
+pub fn with_json_codes(json: &str) -> String {
     let mut out = String::new();
-    for own in text.chars() {
-        if is_hidden(own) {
-            out.extend(own.escape_unicode());
+    for own in json.chars() {
+        // JSON has escapes for the first 32 already, and breaks between its lines are no part of a text
+        if own >= ' ' && is_hidden(own) {
+            let units = own.encode_utf16(&mut [0; 2]).to_vec();
+            out.extend(units.iter().map(|unit| format!("\\u{unit:04x}")));
         } else {
             out.push(own);
         }
@@ -60,16 +42,9 @@ pub fn with_codes(text: &str) -> String {
     out
 }
 
-fn is_hidden(own: char) -> bool {
-    let code = u32::from(own);
-    HIDDEN
-        .iter()
-        .any(|(low, high)| (*low..=*high).contains(&code))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Unseen, unseen, with_codes};
+    use super::{Unseen, unseen, with_codes, with_json_codes};
 
     fn told(text: &str) -> String {
         match unseen(text) {
@@ -110,5 +85,11 @@ mod tests {
     fn a_message_has_the_code_in_its_place() {
         let text = with_codes("a=\u{1b}[31m\u{200b} é");
         assert_eq!(text, "a=\\u{1b}[31m\\u{200b} é");
+    }
+
+    #[test]
+    fn json_has_an_escape_in_its_place() {
+        let json = with_json_codes("{\"a\":\"\u{9b}é\u{202e}\u{e0041}\"}\n");
+        assert_eq!(json, "{\"a\":\"\\u009bé\\u202e\\udb40\\udc41\"}\n");
     }
 }

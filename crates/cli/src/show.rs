@@ -1,6 +1,6 @@
 //! Results as text for people and as JSON for programs, with the same content
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 use std::iter::Sum;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +13,7 @@ use feruscad::{
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::json::Json;
 use feruscad_lang::source::Source;
+use feruscad_lang::visible::{with_codes, with_json_codes};
 use feruscad_lang::{
     InputInfo, InputRule, Limits as RunLimits, Outcome, hint_of, place_text, said_here,
     without_noise,
@@ -55,7 +56,18 @@ pub fn from_report(json: Json) -> serde_json::Value {
 
 /// One JSON object on a line of its own
 pub fn line(fields: Vec<(&'static str, Json)>) -> String {
-    format!("{}\n", Json::Object(fields))
+    json_line(&Json::Object(fields))
+}
+
+/// The same for any JSON. What nobody sees in its texts has an escape, as a terminal may obey it
+pub fn json_line(json: &impl Display) -> String {
+    with_json_codes(&format!("{json}\n"))
+}
+
+/// Lines for a terminal, which show the code of what nobody sees and obey none
+pub fn plain_lines(text: &str) -> String {
+    let lines: Vec<_> = text.split('\n').map(with_codes).collect();
+    lines.join("\n")
 }
 
 /// The answer of a command that could not start
@@ -77,7 +89,7 @@ pub fn failure_of(code: &str, message: &str, hint: &str, json: bool) -> Answer {
             ("problems", Json::List(vec![problem])),
         ])
     } else {
-        format!("error[{code}]: {message}\n  hint: {hint}\n")
+        plain_lines(&format!("error[{code}]: {message}\n  hint: {hint}\n"))
     };
     Answer {
         text,
