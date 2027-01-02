@@ -64,6 +64,23 @@ impl PartItem {
         }
     }
 
+    /// Whether a piece or a loose pin of a split part could have this name. Only the cut tells how many
+    /// of them there are
+    pub(crate) fn may_be_named(part: &Part, name: &str) -> bool {
+        let numbered = |what: &str, which: fn(usize) -> Which| {
+            let digits = name
+                .strip_prefix(part.name().as_str())?
+                .strip_prefix(what)?;
+            let item = Self {
+                part: part.name().clone(),
+                which: which(digits.parse().ok().filter(|&number| number > 0)?),
+            };
+            (item.to_string() == name).then_some(())
+        };
+        part.cut().is_some()
+            && (numbered("-", Which::Piece).is_some() || numbered("-pin-", Which::Pin).is_some())
+    }
+
     /// The same for a part of a design, which may not be split any more
     pub(crate) fn of(&self, part: &Part) -> Result<Self> {
         match self.which {

@@ -424,6 +424,41 @@ fn reprint_in_existing_folder_preserves_full_export_order_and_anew_cleans_leftov
 }
 
 #[test]
+fn a_chosen_part_that_cannot_be_made_is_no_unknown_name() {
+    let turned = SPLIT_AND_CLIP.replace(
+        "joint: .Flat)?)?",
+        "joint: .Flat)?, prints: [turn(90deg, around: X), turn(90deg, around: X), turn(90deg, around: X)])?",
+    );
+    assert_ne!(turned, SPLIT_AND_CLIP);
+    let folder = Folder::new("only-failed", &[("split.fcad", &turned)]);
+    let export = |only: &str| folder.told(&["export", "split.fcad", "--only", only, "--json"]);
+    let failure = |text: &str| {
+        let out = json_of(text);
+        let answers = out["report"]["answers"].as_array().unwrap().clone();
+        let mut failed = answers.iter().filter(|own| own["id"] == "pieces:beam");
+        failed.next().unwrap_or_else(|| panic!("{text}"))["text"].clone()
+    };
+    let (exit, whole) = export("clip");
+    assert_eq!(exit, 1, "{whole}");
+    for only in ["beam", "beam-1", "beam-pin-2"] {
+        let (exit, text) = export(only);
+        assert_eq!(exit, 1, "{only}: {text}");
+        assert_eq!(failure(&text), failure(&whole));
+        assert!(!text.contains("unknown_part"), "{text}");
+        let out = json_of(&text);
+        assert_eq!(out["parts"][0]["name"], "beam");
+        assert_eq!(out["solid"]["volume_mm3"], 7200);
+    }
+    let (_, text) = folder.told(&["export", "split.fcad", "--only", "beam"]);
+    assert_has(&text, &["only beam selected for export; left out: clip"]);
+    for only in ["nope", "beam-0", "beam-x", "clip-1"] {
+        let (exit, text) = export(only);
+        assert_eq!(exit, 2, "{only}: {text}");
+        assert_has(&text, &["unknown_part", "take one of: beam, clip"]);
+    }
+}
+
+#[test]
 fn conflicting_options_with_only_fail_clearly() {
     let folder = Folder::new("only-conflicts", &[("widget.fcad", THREE_PARTS)]);
 

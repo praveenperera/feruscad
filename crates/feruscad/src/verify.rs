@@ -132,26 +132,12 @@ impl Verified {
 
     /// Whether `part` is included in this export selection
     pub fn is_part_selected(&self, part: &Part) -> bool {
-        if !self.selection.is_partial() {
-            return true;
-        }
-        self.selection
-            .included()
-            .iter()
-            .any(|&index| self.set.pieces[index].item.part() == part.name())
+        self.selection.has_part(part)
     }
 
     /// Rough solid volume and mass for the selected printed pieces
     pub fn solid_estimate(&self) -> SolidEstimate {
-        if !self.selection.is_partial() {
-            return self.design.solid_estimate();
-        }
-        SolidEstimate::from_bodies(
-            self.selection
-                .included()
-                .iter()
-                .flat_map(|&index| &self.set.pieces[index].nominal),
-        )
+        self.design.estimate_of(&self.set, &self.selection)
     }
 }
 
@@ -169,7 +155,6 @@ pub struct Refused {
     pieces: Vec<PrintedPiece>,
     selection: Selection,
     selected_estimate: SolidEstimate,
-    selected_parts: Vec<Name>,
 }
 
 impl Refused {
@@ -196,7 +181,7 @@ impl Refused {
 
     /// Whether `part` is included in this selection
     pub fn is_part_selected(&self, part: &Part) -> bool {
-        !self.selection.is_partial() || self.selected_parts.contains(part.name())
+        self.selection.has_part(part)
     }
 
     /// Rough solid volume and mass for the selected printed pieces
@@ -267,23 +252,7 @@ impl Prepared {
         };
         let pieces = set.printed_for(&selection, plates.as_ref().ok());
         if !unknown.is_empty() || report.open().next().is_some() {
-            let selected_estimate = if selection.is_partial() {
-                SolidEstimate::from_bodies(
-                    selection
-                        .included()
-                        .iter()
-                        .flat_map(|&index| &set.pieces[index].nominal),
-                )
-            } else {
-                design.solid_estimate()
-            };
-            let mut selected_parts = Vec::new();
-            for &index in selection.included() {
-                let parent = set.pieces[index].item.part();
-                if !selected_parts.contains(parent) {
-                    selected_parts.push(parent.clone());
-                }
-            }
+            let selected_estimate = design.estimate_of(&set, &selection);
             Err(Box::new(Refused {
                 design,
                 report,
@@ -291,7 +260,6 @@ impl Prepared {
                 pieces,
                 selection,
                 selected_estimate,
-                selected_parts,
             }))
         } else {
             Ok(Verified {
@@ -314,7 +282,7 @@ impl Design {
     #[must_use]
     pub fn prepare(self) -> Prepared {
         let set = self.piece_set();
-        let selection = Selection::all(&set.pieces);
+        let selection = Selection::all(&self.parts, &set);
         let plates = set.plates_for(&selection, self.printer.area(), &Order::default());
         Prepared {
             design: self,
@@ -327,10 +295,14 @@ impl Design {
     /// Cuts split parts into their pieces and lays only the chosen printed parts on plates.
     ///
     /// Full design checks still run on all parts during [`Prepared::verify`]; plate packing,
-    /// bed checks, and exported slicer files apply only to the selected subset.
+    /// bed checks, and exported slicer files apply only to the selected subset. Files of the finished
+    /// object, such as [`Verified::step_assembly`], still have all parts.
+    ///
+    /// A name that no printed part or piece has is refused with [`FaultCode::UnknownPart`]. A part that
+    /// cannot be laid or cut is not, as [`Prepared::verify`] says what is wrong with it.
     pub fn prepare_only(self, only: &[&str]) -> Result<Prepared> {
         let set = self.piece_set();
-        let selection = Selection::only(&set.pieces, &set.references, only)?;
+        let selection = Selection::only(&self.parts, &set, only)?;
         let plates = set.plates_for(&selection, self.printer.area(), &Order::default());
         Ok(Prepared {
             design: self,
@@ -354,6 +326,25 @@ impl Design {
         exceptions: &Exceptions,
     ) -> Result<std::result::Result<Verified, Box<Refused>>> {
         Ok(self.prepare_only(only)?.verify(exceptions))
+    }
+
+    /// What the selected pieces would weigh as full plastic. A selected part that could not be made counts
+    /// as it was modeled
+    fn estimate_of(&self, set: &PieceSet, selection: &Selection) -> SolidEstimate {
+        if !selection.is_partial() {
+            return self.solid_estimate();
+        }
+        let pieces = || selection.included().iter().map(|&index| &set.pieces[index]);
+        let is_missing = |part: &&Part| {
+            selection.has_part(part) && pieces().all(|p| p.item.part() != part.name())
+        };
+        let missing: Vec<_> = self
+            .parts
+            .iter()
+            .filter(is_missing)
+            .flat_map(Part::bodies)
+            .collect();
+        SolidEstimate::from_bodies(pieces().flat_map(|piece| &piece.nominal).chain(&missing))
     }
 
     /// The report, and which parts the fits let into each other
@@ -405,18 +396,13 @@ impl Design {
         }
         notes.extend(self.tips(set, &answers));
         if selection.is_partial() {
-            let chosen: Vec<&str> = selection
-                .included()
-                .iter()
-                .map(|&index| set.pieces[index].name.as_str())
-                .collect();
-            let omitted: Vec<&str> = selection.omitted().iter().map(Name::as_str).collect();
+            let names = |all: &[Name]| all.iter().map(Name::as_str).collect::<Vec<_>>().join(", ");
             notes.push(Note {
                 part: None,
                 text: format!(
                     "only {} selected for export; left out: {}",
-                    chosen.join(", "),
-                    omitted.join(", ")
+                    names(selection.chosen()),
+                    names(selection.omitted())
                 ),
             });
         }

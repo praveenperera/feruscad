@@ -33,7 +33,7 @@ impl Verified {
     pub fn blueprint(&self, view: BlueprintView, only: &[&str]) -> Result<Blueprint> {
         self.set.check_whole()?;
         let pieces = self.set.printed_pieces();
-        let selection = Selection::only(pieces, &self.set.references, only)?;
+        let selection = Selection::only(self.design().parts(), &self.set, only)?;
         let title = self.design().name().as_str();
         let mut all = Blueprint::new(title)?;
         for &index in selection.included() {

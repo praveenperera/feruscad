@@ -253,69 +253,135 @@ impl<'a> AssemblyPiece<'a> {
     }
 }
 
+/// An object of a design that a caller can choose to print
+#[derive(Clone, Copy)]
+enum Choice<'a> {
+    Made {
+        index: usize,
+        piece: &'a Piece,
+    },
+    /// A part that could not be laid or cut, so nobody knows its pieces
+    Missing(&'a Part),
+}
+
+impl<'a> Choice<'a> {
+    /// All of them in the order of the design
+    fn all(parts: &'a [Part], set: &'a PieceSet) -> Vec<Self> {
+        let mut pieces = set.pieces.iter().enumerate().peekable();
+        let mut all = Vec::with_capacity(set.pieces.len());
+        for part in parts.iter().filter(|part| !part.is_reference()) {
+            let before = all.len();
+            while let Some((index, piece)) =
+                pieces.next_if(|(_, piece)| piece.item.part() == part.name())
+            {
+                all.push(Self::Made { index, piece });
+            }
+            if all.len() == before {
+                all.push(Self::Missing(part));
+            }
+        }
+        all
+    }
+
+    fn part(self) -> &'a Name {
+        match self {
+            Self::Made { piece, .. } => piece.item.part(),
+            Self::Missing(part) => part.name(),
+        }
+    }
+
+    fn name(self) -> &'a Name {
+        match self {
+            Self::Made { piece, .. } => &piece.name,
+            Self::Missing(part) => part.name(),
+        }
+    }
+
+    /// Whether somebody who gives this name means it. The name of a split part stands for all of its
+    /// pieces
+    fn answers_to(self, name: &str) -> bool {
+        let is_piece = match self {
+            Self::Made { piece, .. } => piece.name.as_str() == name,
+            Self::Missing(part) => PartItem::may_be_named(part, name),
+        };
+        is_piece || self.part().as_str() == name
+    }
+}
+
 /// Which printed pieces of a design are selected for layout and export
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
     /// Strictly ascending indices into `PieceSet::pieces`
     included: Vec<usize>,
-    /// Printed piece names left out, in design order
+    /// The names of those, and of selected parts that could not be made, in design order
+    chosen: Vec<Name>,
+    /// The printed parts that have something in `chosen`, in design order
+    parts: Vec<Name>,
+    /// The same as `chosen` for what is left out
     omitted: Vec<Name>,
 }
 
 impl Selection {
-    pub(crate) fn all(pieces: &[Piece]) -> Self {
-        Self {
-            included: (0..pieces.len()).collect(),
-            omitted: Vec::new(),
-        }
+    pub(crate) fn all(parts: &[Part], set: &PieceSet) -> Self {
+        Self::of(Choice::all(parts, set), |_| true)
     }
 
-    pub(crate) fn only(pieces: &[Piece], references: &[Bought], wanted: &[&str]) -> Result<Self> {
+    /// Selects by the names of parts and of their pieces. A part that could not be made is no unknown
+    /// name, since the report says why it is missing
+    pub(crate) fn only(parts: &[Part], set: &PieceSet, wanted: &[&str]) -> Result<Self> {
         if wanted.is_empty() {
-            return Ok(Self::all(pieces));
+            return Ok(Self::all(parts, set));
         }
-        if pieces.is_empty() {
-            return Err(Fault::new(
-                FaultCode::UnknownPart,
-                wanted[0],
-                "this design has no printed parts",
-            ));
+        let choices = Choice::all(parts, set);
+        let is_known = |name: &str| choices.iter().any(|own| own.answers_to(name));
+        if let Some(name) = wanted.iter().find(|name| !is_known(name)) {
+            return Err(Self::unknown(parts, &choices, name));
         }
-        let matches =
-            |p: &Piece, name: &str| p.name.as_str() == name || p.item.part().as_str() == name;
-        if let Some(&name) = wanted
-            .iter()
-            .find(|&&name| !pieces.iter().any(|p| matches(p, name)))
-        {
-            let mut available = Vec::with_capacity(pieces.len());
-            for piece in pieces {
-                let parent = piece.item.part().as_str();
-                if parent != piece.name.as_str() && !available.contains(&parent) {
-                    available.push(parent);
-                }
-                let own = piece.name.as_str();
+        Ok(Self::of(choices, |own| {
+            wanted.iter().any(|name| own.answers_to(name))
+        }))
+    }
+
+    fn of(choices: Vec<Choice<'_>>, is_wanted: impl Fn(Choice<'_>) -> bool) -> Self {
+        let mut own = Self {
+            included: Vec::with_capacity(choices.len()),
+            chosen: Vec::with_capacity(choices.len()),
+            parts: Vec::new(),
+            omitted: Vec::new(),
+        };
+        for choice in choices {
+            if !is_wanted(choice) {
+                own.omitted.push(choice.name().clone());
+                continue;
+            }
+            own.chosen.push(choice.name().clone());
+            if own.parts.last() != Some(choice.part()) {
+                own.parts.push(choice.part().clone());
+            }
+            if let Choice::Made { index, .. } = choice {
+                own.included.push(index);
+            }
+        }
+        own
+    }
+
+    fn unknown(parts: &[Part], choices: &[Choice<'_>], name: &str) -> Fault {
+        let mut available: Vec<&str> = Vec::with_capacity(choices.len());
+        for choice in choices {
+            for own in [choice.part().as_str(), choice.name().as_str()] {
                 if !available.contains(&own) {
                     available.push(own);
                 }
             }
-            let reason = if references.iter().any(|r| r.piece.name.as_str() == name) {
-                "it is a reference part and is not printed"
-            } else {
-                "no printed part has this name"
-            };
-            return Err(Fault::new(FaultCode::UnknownPart, name, reason)
-                .hint(format!("take one of: {}", available.join(", "))));
         }
-        let mut included = Vec::new();
-        let mut omitted = Vec::new();
-        for (index, piece) in pieces.iter().enumerate() {
-            if wanted.iter().any(|&name| matches(piece, name)) {
-                included.push(index);
-            } else {
-                omitted.push(piece.name.clone());
-            }
-        }
-        Ok(Self { included, omitted })
+        let is_reference = |part: &Part| part.is_reference() && part.name().as_str() == name;
+        let reason = if parts.iter().any(is_reference) {
+            "it is a reference part and is not printed"
+        } else {
+            "no printed part has this name"
+        };
+        Fault::new(FaultCode::UnknownPart, name, reason)
+            .hint(format!("take one of: {}", available.join(", ")))
     }
 
     pub(crate) fn is_partial(&self) -> bool {
@@ -326,8 +392,31 @@ impl Selection {
         &self.included
     }
 
+    pub(crate) fn chosen(&self) -> &[Name] {
+        &self.chosen
+    }
+
     pub(crate) fn omitted(&self) -> &[Name] {
         &self.omitted
+    }
+
+    /// Whether a part has something in the export. Reference parts only go with the whole design
+    pub(crate) fn has_part(&self, part: &Part) -> bool {
+        !self.is_partial() || self.parts.contains(part.name())
+    }
+
+    /// How many printed parts it has, where a split part counts once
+    pub(crate) fn part_count(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// The name of a design over what only shows the selection
+    pub(crate) fn title(&self, design: &Name) -> String {
+        if !self.is_partial() {
+            return design.to_string();
+        }
+        let (count, all) = (self.chosen.len(), self.chosen.len() + self.omitted.len());
+        format!("{design}, {count} of {all} printed parts")
     }
 }
 

@@ -52,7 +52,7 @@ pub enum Judged {
     Refused(Box<Refused>),
     /// An exception names no answer, so the caller thinks of something that is not looked at
     Misnamed(Box<Misnamed>),
-    /// A `--only` selection names no printed part of the design
+    /// The caller wants a part for the slicer that the design does not print
     BadSelection(Fault),
     /// The checks used up their budget
     Stopped(Fault),
