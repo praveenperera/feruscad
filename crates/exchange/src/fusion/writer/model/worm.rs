@@ -82,6 +82,21 @@ impl Rise {
     }
 }
 
+/// The sizes that the source keeps above 0 before it makes a worm, each with why
+pub(super) fn guarantees(own: &PlannedWorm) -> Vec<(Formula, &'static str)> {
+    let mut all = vec![
+        (own.module.0.clone(), "the module of a worm is above 0"),
+        (
+            own.worm_diameter.0.clone(),
+            "the diameter of a worm is above 0",
+        ),
+        (own.worm_length.0.clone(), "the length of a worm is above 0"),
+    ];
+    let flatness = Rise::of(own).flatness;
+    all.extend(flatness.map(|own| (own, "the module of a worm is below its diameter")));
+    all
+}
+
 /// How far an involute turns away from a line that touches its base circle, in radians
 fn unrolled(roll: &Expr) -> Result<Expr> {
     let turned = radians(roll.clone().through(Function::Atan))?;
@@ -233,22 +248,9 @@ impl Translation<'_> {
         );
         let rise = Rise::of(own);
         let now = self.flank_now(own, &rise)?;
-        for (size, why) in [
-            (&own.module.0, "the module of a worm is above 0"),
-            (&own.worm_diameter.0, "the diameter of a worm is above 0"),
-            (&own.worm_length.0, "the length of a worm is above 0"),
-        ] {
-            let size = self.expr(size)?;
+        for (size, why) in guarantees(own) {
+            let size = self.expr(&size)?;
             self.holds(&size, Range::ABOVE_ZERO, name.as_str(), why)?;
-        }
-        if let Some(flatness) = &rise.flatness {
-            let flatness = self.expr(flatness)?;
-            self.holds(
-                &flatness,
-                Range::ABOVE_ZERO,
-                name.as_str(),
-                "the module of a worm is below its diameter",
-            )?;
         }
 
         let on = Self::bottom(own, &rise, place);

@@ -14,7 +14,7 @@ mod worms;
 use super::super::assembly::replay;
 use super::super::formula::Kind;
 use super::super::recipe::{Recipe, Step};
-use super::{Translated, translate, with_through_drills};
+use super::{Body, Translated, translate};
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Check, Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
     ModelParts, Operand, Parameters, ParametricModel, PlannedDirection, PlannedDrillHead,
@@ -165,10 +165,8 @@ fn grown(
 /// The recipe that an export of the model writes
 fn written(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
-    let (cuts, built) = rebuilt.extrusions(&key("part")).unwrap();
-    let source = model.parts()[0].single_body().unwrap();
-    let plan = with_through_drills(&cuts, source);
-    let Translated { recipe, .. } = translate(model, source, &plan, &built, 0).unwrap();
+    let body = Body::of(&rebuilt, &key("part")).unwrap();
+    let Translated { recipe, .. } = translate(model, &body, 0).unwrap();
     recipe
 }
 

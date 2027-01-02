@@ -4,21 +4,25 @@ use eyre::{Result, WrapErr, bail};
 use feruscad_files::parametric::{
     Boolean, FirstFeature, FirstWork, Key, ModelParts, Operand, Origin, ParametricModel,
     PlannedBody, PlannedPart, PlannedSolid, PlannedSolidEdit, PlannedTransform, PlannedWorm,
-    RebuiltBody, SolidEdit, SolidOp, SolidRecipe, StepOrigin, WormMember,
+    SolidEdit, SolidOp, SolidRecipe, StepOrigin, WormMember,
 };
 use feruscad_kernel::Solid;
 
 use super::super::recipe::Source;
-use super::grow::{Chain, Fit, Grown, Milestone, Motion};
+use super::body::Body;
+use super::grow::{Fit, Grown, Milestone, Motion};
 use super::place::{Driven, Extent, Extents, Frame, is_same_turn};
 use super::worm::Place;
-use super::{Translated, Translation, Unsupported, contract, preflight, with_through_drills};
+use super::{Translated, Translation, Unsupported, contract};
 use crate::Outcome;
 
 /// A plain body of the source, built again on its own
 struct Stock {
-    plan: PlannedBody,
-    built: RebuiltBody,
+    /// The step of the source that needs it
+    step: Key,
+    /// The name that it has in the file
+    name: Key,
+    body: Body<'static>,
 }
 
 /// A solid of the source with the parts that steps of the file can make
@@ -27,6 +31,24 @@ enum Node<'a> {
     Worm(Key, &'a PlannedWorm, Place),
     Moved(&'a Key, Box<Self>, &'a PlannedTransform),
     Combined(Box<Self>, Boolean, Vec<Self>),
+}
+
+impl Node<'_> {
+    /// What the source guarantees about the sizes of all solids in it. It makes either all of them or
+    /// none, so each guarantee holds for the others too
+    fn facts(&self, model: &ParametricModel, all: &mut Vec<contract::Fact>) {
+        match self {
+            Self::Stock(own) => all.extend(own.body.facts(model)),
+            Self::Worm(_, spec, _) => all.extend(contract::of_worm(model, spec)),
+            Self::Moved(_, base, _) => base.facts(model, all),
+            Self::Combined(base, _, tools) => {
+                base.facts(model, all);
+                for tool in tools {
+                    tool.facts(model, all);
+                }
+            }
+        }
+    }
 }
 
 /// Reads the solids of a body, each with a name of its own
@@ -78,8 +100,8 @@ impl<'a> Reader<'a> {
     }
 
     /// A plain body in the form in which the other parts of a model are written
-    fn stock(&mut self, name: &Key, own: &Operand) -> Result<Stock> {
-        let name = self.fresh(name)?;
+    fn stock(&mut self, step: &Key, own: &Operand) -> Result<Stock> {
+        let name = self.fresh(step)?;
         let work = |work| PlannedBody {
             name: name.clone(),
             first: FirstFeature {
@@ -101,21 +123,21 @@ impl<'a> Reader<'a> {
         };
         let parts = ModelParts {
             parameters: self.model.parameters().clone(),
-            parts: vec![PlannedPart::from_body(name.clone(), source.clone())],
+            parts: vec![PlannedPart::from_body(name.clone(), source)],
             ..ModelParts::default()
         };
         let alone = ParametricModel::new(name.clone(), parts)?;
         let rebuilt = alone
             .rebuild()
             .wrap_err_with(|| format!("{name} alone makes no body"))?;
-        let Some((plan, built)) = rebuilt.extrusions(&name) else {
+        let Some(body) = Body::of(&rebuilt, &name) else {
             bail!("{name} is no single body");
         };
-        let plan = with_through_drills(&plan, &source).into_owned();
-        preflight(&alone, &plan, &built).map_err(|(_, why)| why)?;
+        let body = body.into_owned();
         Ok(Stock {
-            plan,
-            built: built.into_owned(),
+            step: step.clone(),
+            name,
+            body,
         })
     }
 }
@@ -137,7 +159,9 @@ pub(in super::super) fn translate(
     solid: &Solid,
 ) -> Result<Translated> {
     let node = Reader { model, count: 0 }.recipe(source)?;
-    let mut work = Translation::new(model, contract::required(model))?;
+    let mut promised = contract::required(model);
+    node.facts(model, &mut promised);
+    let mut work = Translation::new(model, promised)?;
     let mut grown = work.solid(&node, Frame::default())?;
     work.put_up(&mut grown)?;
     work.milestones.push(Milestone {
@@ -151,6 +175,7 @@ pub(in super::super) fn translate(
         recipe: work.recipe,
         milestones: work.milestones,
         assumptions: work.assumptions,
+        relations: work.relations,
     })
 }
 
@@ -165,15 +190,10 @@ impl<'a> Translation<'a> {
     fn solid(&mut self, node: &'a Node<'a>, beside: Frame) -> Result<Grown> {
         match node {
             Node::Stock(own) => {
-                self.promised.extend(contract::facts(self.model, &own.plan));
-                self.keep_promises()?;
-                let chain = Chain {
-                    plan: &own.plan,
-                    built: &own.built,
-                    prefix: 0,
-                    stage: Some(0),
-                };
-                self.grow(&chain, beside)
+                let chain = own.body.chain(self.model, 0, Some(0))?;
+                let grown = self.grow(&chain, beside)?;
+                self.finished(own);
+                Ok(grown)
             }
             Node::Worm(name, spec, place) => {
                 self.recipe.next_steps_are(AUTHORED);
@@ -195,6 +215,18 @@ impl<'a> Translation<'a> {
                 }
                 Ok(grown)
             }
+        }
+    }
+
+    /// Takes note of the relations that the file holds of a plain body. Its steps may have the names of
+    /// steps in the next one
+    fn finished(&mut self, own: &Stock) {
+        let kept = std::mem::take(&mut self.kept);
+        for mut relation in own.body.relations(&kept, 0) {
+            if relation.step == own.name {
+                relation.step = own.step.clone();
+            }
+            self.relations.push(relation);
         }
     }
 

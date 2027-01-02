@@ -2,6 +2,7 @@
 
 pub(super) mod assembly;
 mod axial;
+mod body;
 mod contract;
 mod gear;
 mod grow;
@@ -11,6 +12,7 @@ mod outline;
 mod pattern;
 mod place;
 mod preflight;
+mod relations;
 mod short;
 mod solids;
 mod thread;
@@ -19,15 +21,13 @@ mod turned;
 mod worm;
 
 use crate::{Outcome, Transfer};
-use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
-use std::borrow::Cow;
+use eyre::{Result, WrapErr, bail, ensure, eyre};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use feruscad_files::parametric::{
-    Check, Depth, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Limit, Origin,
-    ParametricModel, PlannedBody, PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedRule,
-    RebuiltBody, Support, Work,
+    Check, EdgeName, Formula, FormulaExpr, FormulaOp as Op, Key, Limit, Origin, ParametricModel,
+    PlannedFeature, PlannedLoop, PlannedRule,
 };
 use feruscad_kernel::{Direction, Solid, Surface, v3};
 
@@ -39,14 +39,17 @@ use super::recipe::{
 };
 use feruscad_units::Dimension;
 
-use grow::{Chain, Drawn, Grown};
+use body::Chain;
+use grow::{Drawn, Grown};
 use outline::Sheet;
 use place::{Frame, Laid, Shift, Way};
+use relations::Kept;
 
 use super::tolerance::SPECK;
 
+pub(super) use body::Body;
 pub(super) use grow::{Fit, Milestone};
-pub(super) use preflight::preflight;
+pub(super) use relations::Relation;
 pub(super) use solids::translate as translate_solids;
 
 const HALF: f64 = 180.0;
@@ -95,78 +98,31 @@ impl FailedStep {
 #[error("intermediate solid cannot be stored as a block")]
 pub(super) struct NonBlockBase;
 
-/// Preserve the author's plane and the two-sided reach of plain drills.
-///
-/// Such a drill cuts on both sides of its mouth. The plan that all writers share has a pocket from
-/// the mouth instead when the stock lies below it now, but an edit can raise the stock above it
-pub(super) fn with_through_drills<'a>(
-    plan: &'a PlannedBody,
-    source: &PlannedBody,
-) -> Cow<'a, PlannedBody> {
-    let mut plan = Cow::Borrowed(plan);
-    for (index, step) in source.then.iter().enumerate() {
-        if let Work::Pocket {
-            on: on @ Support::Plane(_),
-            ..
-        } = &step.work
-            && matches!(
-                plan.then[index].work,
-                Work::Pocket {
-                    on: Support::Face(_),
-                    ..
-                }
-            )
-            && let Work::Pocket { on: target, .. } = &mut plan.to_mut().then[index].work
-        {
-            *target = on.clone();
-        }
-        if let Work::Pocket {
-            depth:
-                drill @ Depth::Drill {
-                    depth: None,
-                    head: PlannedDrillHead::Plain,
-                },
-            ..
-        } = &step.work
-            && matches!(&plan.then[index].work, Work::Pocket { depth, .. } if depth != drill)
-            && let Work::Pocket { depth, .. } = &mut plan.to_mut().then[index].work
-        {
-            *depth = drill.clone();
-        }
-    }
-    plan
-}
-
 /// A part as a recipe, with the solids that it has to give on the way
 pub(super) struct Translated {
     pub recipe: Recipe,
     pub milestones: Vec<Milestone>,
     pub assumptions: Vec<Transfer>,
+    pub relations: Vec<Relation>,
 }
 
 pub(super) fn translate(
     model: &ParametricModel,
-    source: &PlannedBody,
-    part: &PlannedBody,
-    built: &RebuiltBody,
+    body: &Body<'_>,
     prefix: usize,
 ) -> Result<Translated> {
-    preflight::sketch_rules(source, prefix)?;
-    let mut work = Translation::new(model, contract::facts(model, source))?;
-    let chain = Chain {
-        plan: part,
-        built,
-        prefix,
-        stage: None,
-    };
+    let chain = body.chain(model, prefix, None)?;
+    let mut promised = contract::required(model);
+    promised.extend(body.facts(model));
+    let mut work = Translation::new(model, promised)?;
     let mut grown = work.grow(&chain, Frame::default())?;
     if !grown.frame().is_upright() {
         work.put_up(&mut grown)?;
         work.milestones.push(Milestone {
             after: work.recipe.item_count(),
             body: grown.body(),
-            stage: part.then.len(),
-            solid: Solid::clone(&built.solid),
+            stage: chain.plan().then.len(),
+            solid: Solid::clone(&chain.built().solid),
             fit: grown.fit(),
         });
     }
@@ -174,6 +130,7 @@ pub(super) fn translate(
         recipe: work.recipe,
         milestones: work.milestones,
         assumptions: work.assumptions,
+        relations: body.relations(&work.kept, prefix),
     })
 }
 
@@ -193,6 +150,10 @@ struct Translation<'a> {
     recipe: Recipe,
     milestones: Vec<Milestone>,
     assumptions: Vec<Transfer>,
+    /// The relations of the body that is being written
+    kept: Kept,
+    /// The relations of the plain bodies that are written
+    relations: Vec<Relation>,
     /// The features that a sweep makes as a thread
     threads: BTreeSet<Key>,
     /// Coordinates shared by several driven endpoints.
@@ -407,6 +368,7 @@ impl<'a> Translation<'a> {
     /// A sketch with its points where the model has them now
     fn drawing(&mut self, drawn: Drawn<'_>, laid: &Laid, outline: &Outline) -> Result<Drawing> {
         let Drawn {
+            source,
             step,
             state,
             sketch: planned,
@@ -463,6 +425,7 @@ impl<'a> Translation<'a> {
         for rule in planned.rules() {
             self.rule(&mut drawing, drawn, rule, laid)?;
         }
+        self.kept.keep(source, planned.rules());
         Ok(drawing)
     }
 
@@ -787,6 +750,8 @@ impl<'a> Translation<'a> {
             recipe: Recipe::with_names(names.map(|(name, _)| name.as_str()))?,
             milestones: Vec::new(),
             assumptions: Vec::new(),
+            kept: Kept::default(),
+            relations: Vec::new(),
             threads: BTreeSet::new(),
             places: Vec::new(),
             promised,
@@ -805,10 +770,7 @@ impl Translation<'_> {
         edges: &[EdgeName],
         index: usize,
     ) -> Result<Vec<PointId>> {
-        let before = chain
-            .built
-            .stage_solid(index)
-            .ok_or_eyre("missing edge support")?;
+        let before = chain.solid(index)?;
         let topology = before.topology()?;
         let sketch = self.recipe.sketch_of_body(grown.body());
         let levels = self.recipe.levels(grown.body())?;

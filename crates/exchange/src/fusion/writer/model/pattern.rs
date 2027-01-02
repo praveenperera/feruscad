@@ -159,6 +159,7 @@ impl<'a> Translation<'a> {
                 let mut sketches = built.sketches.iter();
                 let state = sketches.find(|own| own.feature == *name);
                 let drawn = Drawn {
+                    source: name,
                     step: name,
                     state: state.ok_or_eyre("its sketch was not solved")?,
                     sketch,

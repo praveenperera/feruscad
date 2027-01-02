@@ -4,7 +4,7 @@ use super::super::super::recipe::Curve;
 use super::super::super::verify::close;
 use super::super::gear::FIT;
 use super::*;
-use crate::{FusionEditability, FusionExportError};
+use crate::{FusionEditability, FusionExportError, Outcome};
 use feruscad_files::parametric::solid_op::{GearHand, ToothPlane};
 use feruscad_files::parametric::{PlannedSolid, PlannedWorm, WormMember};
 
@@ -293,4 +293,119 @@ fn a_wheel_is_refused_by_its_name() {
     let names: Vec<_> = reasons.iter().map(|own| own.reason).collect();
     assert!(names.contains(&"worm_wheel"), "{names:?}");
     assert!(!names.contains(&"unknown_kernel_shape"), "{names:?}");
+}
+
+#[test]
+fn a_shaft_follows_its_worm_in_either_order() {
+    let shaft = || prism(circle(4.), -of("length") / 2. - mm(6.), of("length"));
+    let edits: &[(&str, &[f64])] = &[("module", &[2.3]), ("diameter", &[18.])];
+    for (label, solid) in [
+        ("worm first", worm().with(Boolean::Join, shaft())),
+        ("shaft first", shaft().with(Boolean::Join, worm())),
+    ] {
+        assert_solid(label, &alone(solid), edits);
+    }
+}
+
+/// A circle beside a datum, whose middle is at the place that the last rules give
+fn beside_datum(rules: Vec<PlannedRule>) -> PlannedSketch {
+    let points = [("datum", 0.), ("middle", 5.)];
+    let datum = PlannedRule::At {
+        point: key("datum"),
+        x: mm(0.),
+        y: of("play") - mm(0.2),
+    };
+    PlannedSketch::new(
+        points
+            .map(|(name, x)| PlannedPoint {
+                name: key(name),
+                near: v2(x, 0.),
+            })
+            .to_vec(),
+        std::iter::once(datum).chain(rules).collect(),
+        PlannedLoop::Circle {
+            center: key("middle"),
+            radius: mm(3.),
+        },
+        vec![],
+    )
+    .unwrap()
+}
+
+/// The same extrusion that sizes tilt, as a solid operation and as the steps of a plain body
+fn tilted_twice(sketch: &PlannedSketch) -> [ParametricModel; 2] {
+    let by = || turn(CardinalAxis::PosX, of("lean"));
+    let solid = PlannedSolid::stock(Operand::Prism {
+        on: PlannedPlane::xy(),
+        sketch: sketch.clone(),
+        height: of("length"),
+    });
+    let first = FirstFeature {
+        name: key("screw"),
+        work: FirstWork::Pad {
+            on: PlannedPlane::xy(),
+            sketch: sketch.clone(),
+            height: of("length"),
+            origin: StepOrigin::Authored,
+        },
+    };
+    let sizes = vec![
+        ("play", mm(0.2)),
+        ("aside", mm(5.)),
+        ("length", mm(22.)),
+        ("lean", Formula::degrees(25.)),
+    ];
+    [
+        alone(moved(solid, vec![by()])),
+        part(first, vec![step("tilt", Work::Move(by()))], sizes),
+    ]
+}
+
+#[test]
+fn a_tilted_circle_cannot_discard_a_sketch_relation() {
+    let [a, b] = ["datum", "middle"].map(key);
+    let sketch = beside_datum(vec![
+        PlannedRule::DistanceX {
+            a: a.clone(),
+            b: b.clone(),
+            offset: of("aside"),
+        },
+        PlannedRule::DistanceY {
+            a,
+            b,
+            offset: mm(0.),
+        },
+    ]);
+    for model in tilted_twice(&sketch) {
+        let rebuilt = model.rebuild().unwrap();
+        let why = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap_err();
+        let why = format!("{why:?}");
+        assert!(
+            why.contains("unsupported Fusion sketch constraint"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn only_relations_that_the_file_holds_are_reported_as_kept() {
+    let sketch = beside_datum(vec![PlannedRule::At {
+        point: key("middle"),
+        x: of("aside"),
+        y: mm(0.),
+    }]);
+    for model in tilted_twice(&sketch) {
+        let rebuilt = model.rebuild().unwrap();
+        let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+        let relations = file.transfers.iter();
+        let relations = relations.filter(|own| own.property == "constraint");
+        let found: Vec<_> = relations
+            .map(|own| (own.item.as_str(), own.outcome, own.reason))
+            .collect();
+        let expected = [
+            ("screw/1", Outcome::Unsupported, "sketch_relation_not_kept"),
+            ("screw/2", Outcome::Translated, "sketch_relation"),
+        ];
+        assert_eq!(found, expected);
+    }
 }

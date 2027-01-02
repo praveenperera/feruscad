@@ -2,9 +2,8 @@
 
 use super::super::super::verify::close;
 use super::super::gear::FIT;
-use super::super::grow::Chain;
 use super::super::place::Frame;
-use super::super::{EdgeName, Translation, contract};
+use super::super::{EdgeName, Translation};
 use super::*;
 use feruscad_files::parametric::{PlannedMechanical, PlannedPlane, PlannedThreadProfile};
 use feruscad_kernel::FaceName;
@@ -209,15 +208,9 @@ fn no_step_refers_to_a_wall_of_a_thread() {
     let steps = vec![boolean(Boolean::Join, rod(above, false, profile(true)))];
     let model = part(plate_of_40(), steps, sizes(&[("thick", mm(9.))]));
     let rebuilt = model.rebuild().unwrap();
-    let (_, built) = rebuilt.extrusions(&key("part")).unwrap();
-    let chain = Chain {
-        plan: model.parts()[0].single_body().unwrap(),
-        built: &built,
-        prefix: 0,
-        stage: None,
-    };
-    let facts = contract::facts(&model, chain.plan);
-    let mut work = Translation::new(&model, facts).unwrap();
+    let body = Body::of(&rebuilt, &key("part")).unwrap();
+    let chain = body.chain(&model, 0, None).unwrap();
+    let mut work = Translation::new(&model, body.facts(&model)).unwrap();
     let grown = work.grow(&chain, Frame::default()).unwrap();
 
     let (plate, screw) = (FaceName::feature("plate"), FaceName::feature("screw"));
@@ -229,7 +222,7 @@ fn no_step_refers_to_a_wall_of_a_thread() {
         let why = work.corners(&chain, &grown, &[edge], 1).unwrap_err();
         assert!(why.to_string().contains("a wall of the thread screw"));
 
-        let state = &built.sketches[0];
+        let state = &body.built().sketches[0];
         let why = work.laid(&grown, &Support::Face(refused), state);
         let why = why.unwrap_err().to_string();
         assert!(why.contains("a wall of the thread screw"), "{why}");

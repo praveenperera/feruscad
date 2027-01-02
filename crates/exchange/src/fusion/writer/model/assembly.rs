@@ -422,6 +422,7 @@ impl<'s> Steps<'s> {
         let mut sketches = self.built.sketches.iter();
         let state = sketches.find(|own| own.feature == *step);
         Ok(Drawn {
+            source: step,
             step,
             state: state.ok_or_eyre("its sketch was not solved")?,
             sketch,

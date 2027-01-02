@@ -31,9 +31,7 @@ use crate::{Origin, Outcome, Transfer};
 use eyre::{Result, ensure};
 use feruscad_files::{
     RoundFaces,
-    parametric::{
-        HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, Rebuilt, RebuiltBody,
-    },
+    parametric::{HistoryMode, Key, Origin as Source, ParametricModel, Rebuilt},
 };
 use feruscad_kernel::{Placement, Solid};
 use formula::{Formula as Equation, Sign};
@@ -368,10 +366,7 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
 struct Part<'a> {
     model: &'a ParametricModel,
     key: &'a Key,
-    /// The body as it was written, which still asks for lengths above 0
-    source: &'a PlannedBody,
-    plan: &'a PlannedBody,
-    built: &'a RebuiltBody,
+    body: model::Body<'a>,
 }
 
 // a replay replaces the stored prefix with one base extrusion. Advance
@@ -594,11 +589,7 @@ fn write_part(
         let built = rebuilt.part(key).and_then(|own| own.single_body());
         let built = built.ok_or_else(unknown)?;
         if Losses::are_avoidable(&losses) {
-            let own = solids::Solids {
-                model,
-                planned,
-                source,
-            };
+            let own = solids::Solids { model, source };
             match own.history(&built.solid) {
                 Ok((out, recipe)) => return Ok((out, Some(recipe))),
                 Err(Failure::Fault(error)) => return Err(error),
@@ -641,21 +632,12 @@ fn write_part(
             reasons: losses.certain,
         });
     }
-    let (cuts, built) = rebuilt.extrusions(key).ok_or_else(unknown)?;
-    let source = planned.single_body().ok_or_else(unknown)?;
-    let plan = model::with_through_drills(&cuts, source);
     let part = Part {
         model,
         key,
-        source,
-        plan: &plan,
-        built: &built,
+        body: model::Body::of(rebuilt, key).ok_or_else(unknown)?,
     };
-    let (first, attempt) = match model::preflight(model, &cuts, part.built) {
-        Ok(()) => (1, part.history(0, "")),
-        Err((prefix, why)) => (prefix, Err(Failure::Refused(why))),
-    };
-    let (mut out, recipe) = match attempt {
+    let (mut out, recipe) = match part.history(0, "") {
         Ok((out, recipe)) => (out, Some(recipe)),
         Err(Failure::Fault(error)) => return Err(error),
         Err(Failure::Refused(error)) => {
@@ -669,10 +651,10 @@ fn write_part(
                     reasons,
                 });
             }
-            let mut prefix = first.max(next_prefix(&error, 0));
+            let mut prefix = next_prefix(&error, 0);
             let mut replay = None;
             let mut reported_non_block = false;
-            while prefix < part.built.stage_count() {
+            while prefix < part.body.built().stage_count() {
                 let tried = prefix;
                 match part.history(tried, &why) {
                     Ok(history) => {
@@ -686,10 +668,13 @@ fn write_part(
                             if !reported_non_block {
                                 reported_non_block = true;
                                 let (name, origin) = if tried >= 2 {
-                                    let item = &part.plan.then[tried - 2];
+                                    let item = &part.body.plan().then[tried - 2];
                                     (item.name.as_str(), item.origin.into())
                                 } else {
-                                    (part.plan.first.name.as_str(), part.plan.first.origin())
+                                    (
+                                        part.body.plan().first.name.as_str(),
+                                        part.body.plan().first.origin(),
+                                    )
                                 };
                                 refusals.push(
                                     evidence(
@@ -708,7 +693,7 @@ fn write_part(
                             .downcast_ref::<model::FailedStep>()
                             .map(|step| step.prefix)
                             .unwrap_or(prefix);
-                        let item = &part.plan.then[blamed - 2];
+                        let item = &part.body.plan().then[blamed - 2];
                         refusals.push(
                             evidence(
                                 item.name.as_str(),
@@ -728,7 +713,7 @@ fn write_part(
             } else {
                 let mut out = write_fusion_fixed(
                     key.as_str(),
-                    &crate::parametric::boundary(part.plan, &part.built.solid),
+                    &crate::parametric::boundary(part.body.plan(), &part.body.built().solid),
                     Placement::STILL,
                 )?;
                 out.transfers.extend(part.items(None, &why)?);
@@ -749,11 +734,11 @@ impl Part<'_> {
             recipe,
             milestones,
             assumptions,
-        } = model::translate(self.model, self.source, self.plan, self.built, prefix)
-            .map_err(Failure::Refused)?;
+            relations,
+        } = model::translate(self.model, &self.body, prefix).map_err(Failure::Refused)?;
         let (written, body) = write::write(&recipe, &milestones)?;
         let mut items = self
-            .items(Some((&recipe, prefix)), why)
+            .items(Some((&recipe, prefix, relations)), why)
             .map_err(Failure::Fault)?;
         items.extend(assumptions);
         resolved(&recipe, &mut items);
@@ -763,7 +748,7 @@ impl Part<'_> {
         } else {
             items.push(
                 evidence(
-                    self.plan.name.as_str(),
+                    self.body.plan().name.as_str(),
                     "support",
                     Origin::Inferred,
                     Outcome::Translated,
@@ -773,7 +758,7 @@ impl Part<'_> {
             );
             items.push(
                 evidence(
-                    self.plan.name.as_str(),
+                    self.body.plan().name.as_str(),
                     "dependency",
                     Origin::Authored,
                     Outcome::Invalidated,
@@ -788,9 +773,19 @@ impl Part<'_> {
         Ok((out, recipe))
     }
 
-    fn items(&self, history: Option<(&Recipe, usize)>, why: &str) -> Result<Vec<Transfer>, Error> {
-        let prefix = history.map_or(self.built.stage_count(), |(_, n)| n);
-        let part = self.plan;
+    fn items(
+        &self,
+        history: Option<(&Recipe, usize, Vec<model::Relation>)>,
+        why: &str,
+    ) -> Result<Vec<Transfer>, Error> {
+        let (recipe, prefix, relations) = match history {
+            Some((recipe, prefix, relations)) => (Some(recipe), prefix, relations),
+            None => {
+                let stages = self.body.built().stage_count();
+                (None, stages, self.body.stored_relations())
+            }
+        };
+        let part = self.body.plan();
         let mut fixed = BTreeSet::new();
         let mut items = Vec::new();
         for member in part.members() {
@@ -824,7 +819,7 @@ impl Part<'_> {
                 });
             }
         }
-        for state in &self.built.sketches {
+        for state in &self.body.built().sketches {
             if state.freedom > 0 {
                 items.push(
                     evidence(
@@ -838,22 +833,9 @@ impl Part<'_> {
                 );
             }
         }
-        for (i, (step, origin, _)) in part.constraints().enumerate() {
-            let (outcome, reason) = if fixed.contains(step) {
-                (Outcome::Invalidated, "fixed_sketch")
-            } else {
-                (Outcome::Translated, "sketch_relation")
-            };
-            items.push(evidence(
-                &format!("{step}/{}", i + 1),
-                "constraint",
-                origin.into(),
-                outcome,
-                reason,
-            ));
-        }
+        items.extend(model::Relation::transfers(&relations));
         for (name, _) in self.model.parameters().formulas() {
-            let translated = history.and_then(|(recipe, _)| {
+            let translated = recipe.and_then(|recipe| {
                 let id = recipe.parameter(name.as_str())?;
                 Some(recipe.named(id).name())
             });

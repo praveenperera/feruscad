@@ -16,7 +16,8 @@ use feruscad_kernel::{FaceName, Placement};
 
 use super::super::formula::{Function, Kind};
 use super::super::recipe::{BodyId, Curve, Part, Recipe, Rule, Sketch, SketchId};
-use super::grow::{Chain, Drawn, Grown};
+use super::body::Chain;
+use super::grow::{Drawn, Grown};
 use super::outline::plain;
 use super::place::{Extent, Extents, Frame, LEANS, Laid, Shift, Span};
 use super::turned::laying;
@@ -116,7 +117,7 @@ impl<'a> Chain<'a> {
     /// The sections of a step with their solved points, which the rebuild lists one after the other
     fn sections(&self, step: &'a Key, sections: &'a [PlannedSection]) -> Result<Vec<Drawn<'a>>> {
         let states = self
-            .built
+            .built()
             .sketches
             .iter()
             .filter(|own| own.feature == *step);
@@ -128,6 +129,7 @@ impl<'a> Chain<'a> {
             sections.len()
         );
         let drawn = sections.iter().zip(states).map(|(section, state)| Drawn {
+            source: step,
             step,
             state,
             sketch: &section.sketch,

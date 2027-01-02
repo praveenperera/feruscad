@@ -1070,7 +1070,8 @@ Besides the steps above, Fusion keeps these editable:
 - translations and rotations. One that follows a parameter moves or turns the sketches before it. The
   `translation_in_sketch_positions` and `rotation_in_sketch_positions` transfers report this. A rotation around
   the normal of the sketch works for every outline. One that tilts the sketch works for round bodies, and for
-  rectangles with sides along the axis of the rotation
+  rectangles with sides along the axis of the rotation. Such a step takes only the places that it needs from the
+  sketch. The `sketch_relation_not_kept` transfer names each relation that they do not follow from
 - offsets that are 0 now. An edit can move them to both sides
 - rounded rectangles, paths of lines and arcs, slots and regular polygons, also as holes of a sketch
 - cones, spheres and `revolve`, as the first body or as a tool, also on a construction plane. A `revolve` by
@@ -1082,6 +1083,9 @@ Besides the steps above, Fusion keeps these editable:
 - `threaded_rod` and `thread_cutter`, with diameter, pitch, length, clearance, `crest`, `root` and `depth`.
   The file is within 0.03 mm of the source. No Fusion run has confirmed the direction of the thread, so check it
   after the first edit
+- the worm of `worm_gears` with one thread, also with shafts that are joined to it and with cuts. Module, pressure angle,
+  diameter, length, backlash and the thickness of the wheel stay editable, and the worm stays in mesh. The file is
+  within 0.03 mm of the source
 - a `loft` with straight walls between parallel sections, see [Lofts in Fusion](#lofts-in-fusion)
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve`, a loft or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas
@@ -1115,6 +1119,7 @@ Fusion strict mode refuses:
 - a `revolve` whose angle follows a parameter and is 180° or 360° now, or that a parameter also tilts
 - a drill or through pocket that enters the body at an angle, and a countersink that reaches the floor of its hole
 - profile offsets, ellipses and splines
+- the wheel of a worm, and a worm with more than one thread
 - helical and herringbone gears, and planets whose feet are hollowed to give way
 - linear and grid patterns, and rings of other tools or of whole bodies
 - springs, sweeps, shells and other lofts

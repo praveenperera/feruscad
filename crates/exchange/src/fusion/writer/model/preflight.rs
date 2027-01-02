@@ -66,14 +66,14 @@ struct Cut {
 }
 
 /// Find the last step that must be stored before building any history solids
-pub(in super::super) fn preflight(
+pub(super) fn steps(
     model: &ParametricModel,
     part: &PlannedBody,
     built: &RebuiltBody,
-) -> Result<(), (usize, eyre::Report)> {
+) -> Result<()> {
     let steps = part.then.iter().enumerate().rev();
     for (i, step) in steps {
-        supported(&step.work).map_err(|error| (i + 2, error.wrap_err(step.name.to_string())))?;
+        supported(&step.work).wrap_err_with(|| FailedStep::at(i, step))?;
     }
     // combined and moved bodies have no single outline that could be compared with the cuts
     if is_one_block(part) {
@@ -146,11 +146,7 @@ fn first_sketch(work: &FirstWork) -> Option<&PlannedSketch> {
 }
 
 /// Refuses cuts that leave the outline or cross each other
-fn apart(
-    model: &ParametricModel,
-    part: &PlannedBody,
-    built: &RebuiltBody,
-) -> Result<(), (usize, eyre::Report)> {
+fn apart(model: &ParametricModel, part: &PlannedBody, built: &RebuiltBody) -> Result<()> {
     let solved = |name: &Key| {
         built
             .sketches
@@ -216,18 +212,17 @@ fn apart(
         }))
     };
     for (i, step) in part.then.iter().enumerate().rev() {
-        let cut = match check(i, step) {
-            Ok(Some(cut)) => cut,
-            Ok(None) => continue,
-            Err(error) => return Err((i + 2, error.wrap_err(step.name.to_string()))),
+        let blamed = || FailedStep::at(i, step);
+        let Some(cut) = check(i, step).wrap_err_with(blamed)? else {
+            continue;
         };
         let boundary = match &base {
             Some(outline) => outline,
-            None => base.insert(base_outline().map_err(|e| (i + 2, e))?),
+            None => base.insert(base_outline().wrap_err_with(blamed)?),
         };
         Profile::with_holes(boundary.clone(), vec![cut.outline.clone()])
-            .wrap_err_with(|| Unsupported(format!("{}: cut outside the base outline", step.name)))
-            .map_err(|e| (i + 2, e))?;
+            .wrap_err_with(|| Unsupported("cut outside the base outline".into()))
+            .wrap_err_with(blamed)?;
         // crossing or touching tools can change the faces named by the later cut,
         // while strictly nested cuts (counterbores, stepped pockets, holes in pockets) work
         let bounds = cut.outline.bounds();
@@ -254,11 +249,9 @@ fn apart(
                             .is_ok())
                 };
                 if !apart && !nested {
-                    let name = &part.then[other.index].name;
-                    return Err((
-                        other.index + 2,
-                        Unsupported(format!("{name}: overlapping cuts with {}", step.name)).into(),
-                    ));
+                    let why = Unsupported(format!("overlapping cuts with {}", step.name));
+                    let later = FailedStep::at(other.index, &part.then[other.index]);
+                    return Err(why).wrap_err(later);
                 }
             }
         }

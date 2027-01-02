@@ -11,11 +11,12 @@ use feruscad_files::parametric::{
     Check, Depth, FirstWork, Formula, FormulaExpr, Key, Limit, Operand, ParametricModel,
     PatternLayout, PatternOp, PlannedBody, PlannedDrillHead, PlannedGear, PlannedGearKind,
     PlannedLoop, PlannedMechanical, PlannedProfile2d, PlannedRule, PlannedShape, PlannedSketch,
-    PlannedTrainMember, Work,
+    PlannedTrainMember, PlannedWorm, Work,
 };
 
 use super::super::range::Range;
 use super::outline::loops;
+use super::worm;
 
 /// Bounds that every value of a formula stays in
 #[derive(Clone)]
@@ -78,11 +79,21 @@ pub(super) fn required(model: &ParametricModel) -> Vec<Fact> {
     all.found
 }
 
-/// All guarantees about the sizes of a body that follow parameters
-pub(super) fn facts(model: &ParametricModel, body: &PlannedBody) -> Vec<Fact> {
+/// The guarantees about the sizes of a body that follow parameters
+pub(super) fn of_body(model: &ParametricModel, body: &PlannedBody) -> Vec<Fact> {
     let mut all = Facts::new(model);
-    all.requirements(model);
     all.body(body);
+    all.found
+}
+
+/// The guarantees about the sizes of a worm drive that follow parameters
+pub(super) fn of_worm(model: &ParametricModel, drive: &PlannedWorm) -> Vec<Fact> {
+    let mut all = Facts::new(model);
+    for (size, _) in worm::guarantees(drive) {
+        all.above(&size);
+    }
+    all.above(&drive.wheel_thickness.0);
+    all.note(drive.backlash.0.clone(), Range::NOT_BELOW_ZERO);
     all.found
 }
 

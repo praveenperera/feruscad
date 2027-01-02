@@ -1,12 +1,10 @@
 //! Follows the steps of a body and its tools, and writes each as steps of the file
 
-use std::sync::Arc;
-
 use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::parametric::{
-    Boolean, Depth, FirstWork, Formula, Key, Operand, Origin, PlannedBody, PlannedDirection,
-    PlannedDrillHead, PlannedFeature, PlannedLoop, PlannedPlane, PlannedProfile2d, PlannedRule,
-    PlannedShape, PlannedSketch, PlannedTransform, RebuiltBody, SketchState, Support, Work,
+    Boolean, Depth, FirstWork, Formula, Key, Operand, Origin, PlannedDirection, PlannedDrillHead,
+    PlannedFeature, PlannedLoop, PlannedPlane, PlannedProfile2d, PlannedRule, PlannedShape,
+    PlannedSketch, PlannedTransform, SketchState, Support, Work,
 };
 use feruscad_kernel::{
     Affine, Axis, Direction, FaceName, Placement, PlaneName, Solid, Surface, v3,
@@ -14,7 +12,8 @@ use feruscad_kernel::{
 
 use super::super::formula::{Extreme, Formula as Expr, Function, Kind, Sign};
 use super::super::range::{Range, Side};
-use super::super::recipe::{BodyId, PointId, Source};
+use super::super::recipe::{BodyId, PointId};
+use super::body::Chain;
 use super::outline::{is_one_simple_loop, plain};
 use super::place::{
     Driven, Extent, Extents, Frame, Laid, Shift, Span, Spin, Stack, Way, is_same_turn, moved_level,
@@ -92,46 +91,15 @@ struct Moving<'a> {
     left: Driven,
 }
 
-/// The chain of a body with its solved stages
-pub(super) struct Chain<'a> {
-    pub plan: &'a PlannedBody,
-    pub built: &'a RebuiltBody,
-    /// How many steps are stored as one block
-    pub prefix: usize,
-    /// The step of the part that needs the body as a tool, or nothing for the part itself
-    pub stage: Option<usize>,
-}
-
 /// The sketch of a step with its solved points
 #[derive(Clone, Copy)]
 pub(super) struct Drawn<'a> {
+    /// The step of the source that has it
+    pub source: &'a Key,
+    /// What the file calls the step that it is for
     pub step: &'a Key,
     pub state: &'a SketchState,
     pub sketch: &'a PlannedSketch,
-}
-
-impl<'a> Chain<'a> {
-    fn source(&self, origin: Origin, own: usize) -> Source {
-        Source {
-            origin,
-            stage: self.stage.unwrap_or(own),
-        }
-    }
-
-    fn drawn(&self, step: &'a Key, sketch: &'a PlannedSketch) -> Result<Drawn<'a>> {
-        let mut sketches = self.built.sketches.iter();
-        let state = sketches.find(|own| own.feature == *step);
-        Ok(Drawn {
-            step,
-            state: state.ok_or_eyre("its sketch was not solved")?,
-            sketch,
-        })
-    }
-
-    fn solid(&self, stage: usize) -> Result<&Arc<Solid>> {
-        let solid = self.built.stage_solid(stage);
-        solid.ok_or_eyre("missing intermediate body")
-    }
 }
 
 /// How far an extrusion goes
@@ -212,8 +180,8 @@ impl<'a> Translation<'a> {
             driven: mut left,
             turn: beside,
         } = beside;
-        let plan = chain.plan;
-        let first_step = chain.prefix.saturating_sub(1);
+        let plan = chain.plan();
+        let first_step = chain.prefix().saturating_sub(1);
         let mut steps = Vec::new();
         for (index, step) in plan.then.iter().enumerate().skip(first_step) {
             let motions = self
@@ -237,7 +205,7 @@ impl<'a> Translation<'a> {
         moving.reverse();
         self.recipe
             .next_steps_are(chain.source(plan.first.origin(), 0));
-        let mut grown = if chain.prefix > 0 {
+        let mut grown = if chain.prefix() > 0 {
             self.recipe
                 .next_steps_are(chain.source(Origin::Generated, first_step));
             self.stored(chain.solid(first_step)?, left)?
@@ -262,7 +230,7 @@ impl<'a> Translation<'a> {
 
     /// The body that the first work of a chain makes
     fn first(&mut self, chain: &Chain<'a>, frame: Frame) -> Result<Grown> {
-        let first = &chain.plan.first;
+        let first = &chain.plan().first;
         match &first.work {
             FirstWork::Pad {
                 on, sketch, height, ..
@@ -309,7 +277,7 @@ impl<'a> Translation<'a> {
         self.milestones.push(Milestone {
             after: self.recipe.item_count(),
             body: grown.body,
-            stage: chain.stage.unwrap_or(own),
+            stage: chain.stage_of(own),
             solid,
             fit: grown.fit,
         });
@@ -635,7 +603,8 @@ impl<'a> Translation<'a> {
         laid: &Laid,
         name: &Key,
     ) -> Result<Option<[Shift; 2]>> {
-        if let [Some(x), Some(y)] = followed(drawn, name) {
+        if let Some(([x, y], read)) = followed(drawn, name) {
+            self.kept.keep(drawn.source, read);
             return self.in_file(laid, [&x, &y]).map(Some);
         }
         if !drawn.sketch.rules().iter().all(is_fixed_rule) {
@@ -645,6 +614,7 @@ impl<'a> Translation<'a> {
         let Some((_, at)) = places.find(|(own, _)| own == name) else {
             return Ok(None);
         };
+        self.kept.keep(drawn.source, drawn.sketch.rules());
         laid.placed([Shift::fixed(at.x)?, Shift::fixed(at.y)?])
             .map(Some)
     }
@@ -763,7 +733,7 @@ impl<'a> Translation<'a> {
                     self.go(grown, &step.name, motion)?;
                 }
             }
-            Work::Pattern(own) => self.repeated(&step.name, own, chain.built, grown)?,
+            Work::Pattern(own) => self.repeated(&step.name, own, chain.built(), grown)?,
             Work::Pad { on, sketch, height } => {
                 let drawn = chain.drawn(&step.name, sketch)?;
                 let height = self.travel(height)?;
@@ -791,13 +761,7 @@ impl<'a> Translation<'a> {
                         self.standing(drawn, on, height, frame)?
                     }
                     Operand::Construction(plan) => {
-                        let built = chain.built.tool(&step.name);
-                        let own = Chain {
-                            plan,
-                            built: built.ok_or_eyre("the tool was not rebuilt")?,
-                            prefix: 0,
-                            stage: Some(chain.stage.unwrap_or(index + 1)),
-                        };
+                        let own = chain.tool(&step.name, index, plan)?;
                         let outer = chain.source(step.origin.into(), index + 1);
                         let tool = self.grow(&own, frame)?;
                         self.recipe.next_steps_are(outer);
@@ -1333,9 +1297,18 @@ fn is_round(sketch: &PlannedSketch) -> bool {
     sketch.holes().is_empty() && matches!(plain(sketch.outline()), PlannedLoop::Circle { .. })
 }
 
+/// A coordinate of a point that follows from what rules state
+struct Known<'a> {
+    point: &'a Key,
+    place: Formula,
+    /// The rules that lead to it from another point, or state it
+    by: Vec<&'a PlannedRule>,
+    from: Option<&'a Key>,
+}
+
 /// The coordinates of a point as far as they follow from places that rules state, over lines along the
-/// axes of the sketch
-fn followed(drawn: Drawn<'_>, name: &Key) -> [Option<Formula>; 2] {
+/// axes of the sketch, with the rules that they follow from
+fn followed<'a>(drawn: Drawn<'a>, name: &Key) -> Option<([Formula; 2], Vec<&'a PlannedRule>)> {
     let rules = drawn.sketch.rules();
     let is_along = |rule: &PlannedRule, axis: usize, ends: [&Key; 2]| match rule {
         PlannedRule::Horizontal { a, b } => axis == 0 && ([a, b] == ends || [b, a] == ends),
@@ -1347,57 +1320,86 @@ fn followed(drawn: Drawn<'_>, name: &Key) -> [Option<Formula>; 2] {
         let (_, at) = places.find(|(own, _)| own == of)?;
         Some([at.x, at.y][axis])
     };
-    let mut known: [Vec<(&Key, Formula)>; 2] = Default::default();
+    let mut known: [Vec<Known<'a>>; 2] = Default::default();
     for rule in rules {
         if let PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } = rule {
-            known[0].push((point, x.clone()));
-            known[1].push((point, y.clone()));
+            for (known, place) in known.iter_mut().zip([x, y]) {
+                known.push(Known {
+                    point,
+                    place: place.clone(),
+                    by: vec![rule],
+                    from: None,
+                });
+            }
         }
     }
-    let of = |known: &[(&Key, Formula)], name: &Key| {
-        let mut all = known.iter();
-        all.find(|(own, _)| *own == name).map(|own| own.1.clone())
-    };
     // each round finds a place or is the last one
     loop {
         let mut found = Vec::new();
         for rule in rules {
-            let (axes, [a, b], length) = match rule {
-                PlannedRule::Horizontal { a, b } => ([false, true], [a, b], None),
-                PlannedRule::Vertical { a, b } => ([true, false], [a, b], None),
+            let (along, [a, b], length) = match rule {
+                PlannedRule::Horizontal { a, b } => ([None, Some(vec![rule])], [a, b], None),
+                PlannedRule::Vertical { a, b } => ([Some(vec![rule]), None], [a, b], None),
                 PlannedRule::Distance { a, b, length } => {
-                    let runs = |axis| rules.iter().any(|own| is_along(own, axis, [a, b]));
+                    let runs = |axis| {
+                        let line = rules.iter().find(|own| is_along(own, axis, [a, b]))?;
+                        Some(vec![rule, line])
+                    };
                     ([runs(0), runs(1)], [a, b], Some(length))
                 }
                 _ => continue,
             };
-            for axis in (0..2).filter(|&axis| axes[axis]) {
+            for (axis, by) in along.iter().enumerate() {
+                let Some(by) = by else { continue };
                 for (from, to) in [(a, b), (b, a)] {
-                    let (Some(start), None) = (of(&known[axis], from), of(&known[axis], to)) else {
+                    let (Some(start), None) =
+                        (known_at(&known[axis], from), known_at(&known[axis], to))
+                    else {
                         continue;
                     };
                     let (Some(here), Some(there)) = (now(from, axis), now(to, axis)) else {
                         continue;
                     };
+                    let start = start.place.clone();
                     let place = match length {
                         None => start,
                         Some(length) if there < here => start - length.clone(),
                         Some(length) => start + length.clone(),
                     };
-                    found.push((axis, to, place));
+                    let own = Known {
+                        point: to,
+                        place,
+                        by: by.clone(),
+                        from: Some(from),
+                    };
+                    found.push((axis, own));
                 }
             }
         }
         if found.is_empty() {
             break;
         }
-        for (axis, point, place) in found {
-            if of(&known[axis], point).is_none() {
-                known[axis].push((point, place));
+        for (axis, own) in found {
+            if known_at(&known[axis], own.point).is_none() {
+                known[axis].push(own);
             }
         }
     }
-    known.map(|own| of(&own, name))
+    let [x, y] = known.each_ref().map(|all| known_at(all, name));
+    let places = [x?.place.clone(), y?.place.clone()];
+    let mut read = Vec::new();
+    for all in &known {
+        let mut next = Some(name);
+        while let Some(own) = next.and_then(|point| known_at(all, point)) {
+            read.extend(&own.by);
+            next = own.from;
+        }
+    }
+    Some((places, read))
+}
+
+fn known_at<'k, 'a>(all: &'k [Known<'a>], point: &Key) -> Option<&'k Known<'a>> {
+    all.iter().find(|own| own.point == point)
 }
 
 /// Whether no size drives a rule of a sketch
