@@ -829,7 +829,9 @@ angle. Changing `module` from 2 mm to 2.4 mm then moved the axis by 4 mm and the
 left the sketch at its old size and position. The fitted residual was 0.0007 mm against the old section and 0.50 mm
 against the expected one. The region now keeps its angle. A turn of a thread is the same as a shift along its axis, so
 sizes move the level where the sweep starts instead, by 0.25 to 1.25 turns below the worm, and an intersection with a
-cylinder cuts both ends flat. Autodesk Fusion has not run this form yet.
+cylinder cuts both ends flat. Autodesk Fusion 2707.1.38 rebuilt this form after edits of the module, the diameter, the
+length, the thickness of the wheel, the play and a driven tilt, and again after save and reopen. Its faces were within
+0.009 mm of a fresh build of the source in all 254 states, and no parameter kept an old value.
 
 Offline tests change parameters in the written recipe, evaluate its equations, build it again with the FerusCAD
 kernel and compare it with a rebuild of the source. Repeat native open, edit, recompute, save and reopen checks
