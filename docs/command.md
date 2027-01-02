@@ -808,8 +808,8 @@ the STL and 3MF files, including the plates. STEP keeps the original outline thr
 
 The files go to `out/` plus the name of the model, or to `--out FOLDER`. `check` reports when files there are stale, meaning that they come from
 another design, such as the model before its last change. It also names files that were modified by hand. With `--json`, `state` in `files_there` is
-`nothing`, `of_this_design`, `stale`, `incomplete` when files are missing, `changed`, or `unknown` when it cannot be determined, with `reason` and `hint`. The
-lists `stale`, `missing` and `changed` name the files. A second export keeps each part at its index in the files, because OrcaSlicer projects
+`nothing`, `of_this_design`, `some_parts` after an export with `--only`, `stale`, `incomplete` when files are missing, `changed`, or `unknown` when it cannot be
+determined, with `reason` and `hint`. The lists `stale`, `missing` and `changed` name the files, and `omitted_parts` the parts that an export left out. A second export keeps each part at its index in the files, because OrcaSlicer projects
 refer to parts by index. A part also stays in its position while it has room there. A line that begins with `moved` names each part that does
 not, with the old and the new position and the reason. `--layout repack` [packs all parts again](printers.md#lay-the-plates-out-again) and still keeps
 the index of each part, with `layout` and `moved` in `export` of the JSON, where each part has its `reason`. `--layout regenerate`, or `--anew` for short, creates a new layout from

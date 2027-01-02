@@ -294,6 +294,9 @@ pub struct Compared {
     pub missing: Vec<PathBuf>,
     /// Somebody changed them by hand
     pub changed: Vec<PathBuf>,
+    /// Parts of this design that an export left out on purpose, so the folder has no files of them that
+    /// are surely of this design
+    pub omitted: Vec<Name>,
 }
 
 impl FilesThere {
@@ -301,6 +304,15 @@ impl FilesThere {
         let (others, changed) = match files {
             FilesIn::Nothing => return Self::Nothing,
             FilesIn::OfThis(_) => return Self::Compared(Compared::default()),
+            FilesIn::SomeOfThis {
+                changed, omitted, ..
+            } => {
+                return Self::Compared(Compared {
+                    changed,
+                    omitted,
+                    ..Compared::default()
+                });
+            }
             FilesIn::Stale { files, changed } => (files, changed),
             FilesIn::Changed { files } => (Vec::new(), files),
         };
@@ -312,6 +324,7 @@ impl FilesThere {
             stale,
             missing,
             changed,
+            omitted: Vec::new(),
         })
     }
 }
@@ -363,8 +376,12 @@ impl Written {
     /// Files of an earlier export that are still in the folder though the design no longer has them, and what that means
     pub fn left(&self) -> impl Iterator<Item = (PathBuf, &'static str)> {
         let saved = self.result.iter().map(|own| &own.export.saved);
+        let is_partial = self
+            .result
+            .as_ref()
+            .is_ok_and(|own| !own.export.omitted.is_empty());
         let files = saved.flat_map(|own| own.leftover.iter().map(move |file| (file, own)));
-        files.map(|(file, saved)| {
+        files.map(move |(file, saved)| {
             let is_edited = saved.edited.contains(file);
             let meaning = match self.scope {
                 Scope::Viewer => "it is of an earlier export, and a preview does not replace it. Export again before you print",
@@ -373,6 +390,9 @@ impl Written {
                 }
                 _ if is_edited => {
                     "somebody changed it, so it stays. It belongs to the parts as they lay before, and its part numbers no longer fit, so do not open it together with the new files"
+                }
+                _ if is_partial => {
+                    "it is of an earlier export, and this one has only the chosen parts. It can be older than this design"
                 }
                 _ => "it is of an earlier export, and this design no longer has it",
             };

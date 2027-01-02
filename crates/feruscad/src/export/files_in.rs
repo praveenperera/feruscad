@@ -7,6 +7,7 @@ use serde::Deserialize;
 use super::report::{FORMAT, MOST_BYTES, PATH, VERSION};
 use crate::design::Design;
 use crate::fault::{Fault, FaultCode, Result};
+use crate::name::Name;
 use crate::pictures::VIEWER;
 use crate::print::{Listed, Reading, State, read_limited};
 
@@ -22,6 +23,16 @@ pub enum FilesIn {
     Nothing,
     /// All files of an export of this very design, as they were written, the report last
     OfThis(Vec<PathBuf>),
+    /// Files of an export of [some parts](crate::Design::prepare_only) of this very design. Other files
+    /// in the folder are of earlier exports, and nobody tells here of which design
+    SomeOfThis {
+        /// All that the export wrote and nobody changed, the report last
+        files: Vec<PathBuf>,
+        /// Files of it that somebody changed since, which no export replaces
+        changed: Vec<PathBuf>,
+        /// The printed parts and pieces that it left out, and never none
+        omitted: Vec<Name>,
+    },
     /// Files of another design or of another state of this one are there, or some are gone. An
     /// export writes them anew, unless one of them was changed by hand. It is also refused for a
     /// changed file that this design needs and the report does not name, which is not among these
@@ -56,8 +67,21 @@ struct RawOrigin {
     #[serde(default)]
     is_preview: bool,
     #[serde(default)]
-    omitted_parts: Vec<String>,
+    omitted_parts: Vec<OmittedPart>,
     files: Vec<Listed>,
+}
+
+/// A name that is checked as it is read
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct OmittedPart(Name);
+
+impl TryFrom<String> for OmittedPart {
+    type Error = Fault;
+
+    fn try_from(text: String) -> Result<Self> {
+        Name::new(&text).map(Self)
+    }
 }
 
 impl RawOrigin {
@@ -114,7 +138,7 @@ impl Design {
         if origin.is_preview {
             return beside_preview(folder, &reading, report);
         }
-        let is_ours = origin.digest == self.digest().to_string() && origin.omitted_parts.is_empty();
+        let is_ours = origin.digest == self.digest().to_string();
         let (mut all, mut stale, mut changed) = (Vec::new(), Vec::new(), Vec::new());
         let others = origin
             .files
@@ -130,7 +154,16 @@ impl Design {
             }
             all.push(path);
         }
+        let omitted: Vec<Name> = origin.omitted_parts.into_iter().map(|own| own.0).collect();
         Ok(match (stale.is_empty(), changed.is_empty()) {
+            (true, _) if !omitted.is_empty() => FilesIn::SomeOfThis {
+                files: all
+                    .into_iter()
+                    .filter(|file| !changed.contains(file))
+                    .collect(),
+                changed,
+                omitted,
+            },
             (true, true) => FilesIn::OfThis(all),
             (true, false) => FilesIn::Changed { files: changed },
             (false, _) => FilesIn::Stale {

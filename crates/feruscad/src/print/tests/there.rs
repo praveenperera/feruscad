@@ -336,6 +336,7 @@ impl<'a> Place<'a> {
         let (said, stale, changed) = match own.design().files_in(self.folder.path()) {
             Ok(FilesIn::Nothing) => ("nothing", vec![], vec![]),
             Ok(FilesIn::OfThis(_)) => ("of this", vec![], vec![]),
+            Ok(some @ FilesIn::SomeOfThis { .. }) => panic!("the model has no word for {some:?}"),
             Ok(FilesIn::Stale { files, changed }) => ("stale", files, changed),
             Ok(FilesIn::Changed { files }) => ("changed", vec![], files),
             Err(fault) if fault.code == FaultCode::File => ("no report", vec![], vec![]),

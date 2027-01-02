@@ -90,7 +90,7 @@ impl Verified {
         let bed = self.design().printer().bed();
         let bed = Bed::new(bed.width.in_mm(), bed.depth.in_mm()).map_err(refused("the bed"));
         let album = Album {
-            title: self.design().name().as_str(),
+            title: self.selection.title(self.design().name()),
             set: &self.set,
             first: self.set.first_color(),
             hanging: self.design().printer().max_overhang().in_degrees(),
@@ -165,7 +165,7 @@ fn viewer_page(
     let bed = design.printer().bed();
     let bed = Bed::new(bed.width.in_mm(), bed.depth.in_mm()).map_err(refused_viewer("the bed"))?;
     let album = Album {
-        title: design.name().as_str(),
+        title: selection.title(design.name()),
         set,
         first: set.first_color(),
         hanging: design.printer().max_overhang().in_degrees(),
@@ -195,7 +195,7 @@ fn viewer_page(
             AssemblyPiece::Reference(_) => part.as_reference(),
         });
     }
-    let html = Viewer::new(design.name().as_str(), viewer_parts)
+    let html = Viewer::new(album.title, viewer_parts)
         .with_bed(bed)
         .with_tracks(tracks_of(design.requirements(), &scene))
         .render()
@@ -273,7 +273,7 @@ fn drawn<'a, T: Sync, R: Send>(
 
 /// What every picture of a design needs
 struct Album<'a> {
-    title: &'a str,
+    title: String,
     set: &'a PieceSet,
     /// The color of the filament in slot 1, which OrcaSlicer takes where nobody chose one
     first: Option<Color>,

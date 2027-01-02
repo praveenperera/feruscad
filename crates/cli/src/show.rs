@@ -810,6 +810,7 @@ fn there_text(out: &mut String, start: &str, folder: &Path, there: &FilesThere) 
         }
         State::Incomplete => "are not complete. Export again",
         State::Changed => "are of this design or of a preview, but for what somebody changed since",
+        State::SomeParts => "are of this design, and have only some of its parts",
     };
     let _ = writeln!(out, "{start}The files in {folder} {headline}");
     for (files, word, meaning) in [
@@ -829,6 +830,14 @@ fn there_text(out: &mut String, start: &str, folder: &Path, there: &FilesThere) 
             let _ = writeln!(out, "{word} {}: {meaning}", file.display());
         }
     }
+    if !own.omitted.is_empty() {
+        let names: Vec<&str> = own.omitted.iter().map(Name::as_str).collect();
+        let _ = writeln!(
+            out,
+            "left out: {}. Files of these parts there are of an earlier export and can be older than this design. Export without --only to have all parts",
+            names.join(", ")
+        );
+    }
 }
 
 /// What a reader has to know first about files that were compared
@@ -838,6 +847,8 @@ enum State {
     Stale,
     Incomplete,
     Changed,
+    /// Nothing is wrong with the files, and they are not all of the design
+    SomeParts,
 }
 
 /// The worst that is true of any of them
@@ -848,6 +859,8 @@ fn state(own: &Compared) -> State {
         State::Incomplete
     } else if !own.changed.is_empty() {
         State::Changed
+    } else if !own.omitted.is_empty() {
+        State::SomeParts
     } else {
         State::OfThisDesign
     }
@@ -864,6 +877,7 @@ fn there_json(folder: &Path, there: &FilesThere) -> Json {
                 State::Stale => "stale",
                 State::Incomplete => "incomplete",
                 State::Changed => "changed",
+                State::SomeParts => "some_parts",
             };
             (name, own, None)
         }
@@ -874,6 +888,15 @@ fn there_json(folder: &Path, there: &FilesThere) -> Json {
         ("stale", paths_json(&own.stale)),
         ("missing", paths_json(&own.missing)),
         ("changed", paths_json(&own.changed)),
+        (
+            "omitted_parts",
+            Json::List(
+                own.omitted
+                    .iter()
+                    .map(|name| name.as_str().into())
+                    .collect(),
+            ),
+        ),
         (
             "reason",
             Json::text_or_null(unknown.map(|(why, _)| why.clone())),

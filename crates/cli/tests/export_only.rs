@@ -227,7 +227,31 @@ fn single_part_export_packs_one_plate_and_reports_omitted_parts() {
     let (exit, check_json) = folder.told(&["check", "widget.fcad", "--out", "sub", "--json"]);
     assert_eq!(exit, 0, "{check_json}");
     let checked = json_of(&check_json);
-    assert_eq!(checked["files_there"]["state"], "stale");
+    assert_eq!(checked["files_there"]["state"], "some_parts");
+    assert_eq!(
+        checked["files_there"]["omitted_parts"],
+        serde_json::json!(["base", "lid"])
+    );
+    let (exit, text) = folder.told(&["check", "widget.fcad", "--out", "sub"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "The files in sub are of this design, and have only some of its parts\n",
+            "left out: base, lid. ",
+        ],
+    );
+    let page = fs::read_to_string(sub.join("viewer.html")).unwrap();
+    assert_has(&page, &["<title>widget, 1 of 3 printed parts</title>"]);
+
+    // somebody who changes the design makes them stale like any others
+    let taller = THREE_PARTS.replace(
+        "height: 8mm, center: (0mm, 0mm, 40mm)",
+        "height: 9mm, center: (0mm, 0mm, 40mm)",
+    );
+    fs::write(folder.0.join("widget.fcad"), taller).unwrap();
+    let (_, check_json) = folder.told(&["check", "widget.fcad", "--out", "sub", "--json"]);
+    assert_eq!(json_of(&check_json)["files_there"]["state"], "stale");
 }
 
 #[test]

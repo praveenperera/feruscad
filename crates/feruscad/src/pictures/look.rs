@@ -237,7 +237,7 @@ impl Design {
         }
         let ways = apart(&bounds);
         let album = Album {
-            title: self.name().as_str(),
+            title: self.name().to_string(),
             set: &set,
             first: set.first_color(),
             hanging: self.printer().max_overhang().in_degrees(),
