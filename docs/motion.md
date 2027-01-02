@@ -187,7 +187,7 @@ Drawn edges are sharper than printed ones, and use wears them down. So add wear 
   An edge that lies along the layers comes out stepped instead of round
 - **Wear** is the sum for the hook and its catch. No check knows it, so measure a used test print, or state what you assume
 - Never count on the nozzle to round the root of an arm. An inner corner stays sharp, so give it a fillet
-- **No check says anything about force or strength.** A latch that opens by hand can also open under load. A square or undercut face holds better than a slanted one. Pull on a test print
+- **No check in a `.fcad` model says anything about force or strength.** A latch that opens by hand can also open under load. A square or undercut face holds better than a slanted one. Pull on a test print
 
 ## The order of assembly
 
