@@ -307,7 +307,7 @@ Inputs (declared sizes with ranges) + Printer
   somebody sets it, so that older designs keep theirs. A digest that has to change gets another mark at its start
 - An export compares its report with the one that it replaces, read under the lock of the folder, and `Export::delta` tells what grew. It
   is in no file, as the same design gives the same bytes whatever was there before. A report that cannot be read costs the comparison and
-  nothing else. It shows growth and never limits it
+  nothing else. It shows growth and never limits it. What one of the two left out as a partial export is `not_compared`
 - `SolidEstimate` is the mass of full parts and is always called rough. No verdict rests on it, so a density that is only read from the
   name of a filament is good enough there. `Requirement::mass_at_most` takes one from the model
 - A verdict is `Holds(Basis)`, `Fails(Basis)`, `NotClear` (the check could not decide), `NotSupported` (outside the model),

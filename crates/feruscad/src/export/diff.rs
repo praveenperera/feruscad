@@ -38,6 +38,8 @@ pub struct ReportFile {
     digest: String,
     /// In the order of the files
     parts: Vec<Printed>,
+    /// What the design has too and a partial export left out, in the order of the design
+    omitted: Vec<Name>,
 }
 
 /// One object that prints
@@ -54,6 +56,8 @@ struct RawReport {
     version: u64,
     design: String,
     digest: String,
+    #[serde(default)]
+    omitted_parts: Vec<String>,
     filaments: Vec<RawFilament>,
     parts: Vec<RawPart>,
 }
@@ -127,10 +131,19 @@ impl ReportFile {
                 estimate: SolidEstimate::of(bodies),
             });
         }
+        let mut omitted = Vec::with_capacity(raw.omitted_parts.len());
+        for own in &raw.omitted_parts {
+            let name = name_of(own)?;
+            if !names.insert(own.as_str()) {
+                return Err(refused(format!("the part {name} is in it twice")));
+            }
+            omitted.push(name);
+        }
         let report = Self {
             design: name_of(&raw.design)?,
             digest: raw.digest,
             parts,
+            omitted,
         };
         // Body volumes and estimated masses are nonnegative, so a finite total also bounds each part.
         if !report.volume().in_mm3().is_finite() {
@@ -168,13 +181,21 @@ impl ReportFile {
     }
 
     fn volume(&self) -> Volume {
-        self.parts.iter().map(|part| part.estimate.volume).sum()
+        volume_of(&self.parts)
     }
 
     fn rough_solid_mass(&self) -> Mass {
-        let masses = self.parts.iter().map(|part| part.estimate.rough_solid_mass);
-        masses.sum()
+        mass_of(&self.parts)
     }
+}
+
+fn volume_of<'a>(parts: impl IntoIterator<Item = &'a Printed>) -> Volume {
+    parts.into_iter().map(|part| part.estimate.volume).sum()
+}
+
+fn mass_of<'a>(parts: impl IntoIterator<Item = &'a Printed>) -> Mass {
+    let masses = parts.into_iter().map(|part| part.estimate.rough_solid_mass);
+    masses.sum()
 }
 
 /// A value before and after
@@ -226,7 +247,8 @@ impl PartDelta {
 ///
 /// It only tells. No number of parts, volume or growth is too much here, as only the person who makes
 /// the design can say what it is worth. All of it is about what prints, so a split part counts with each
-/// piece and each loose pin
+/// piece and each loose pin. A part that one of the exports left out on purpose is in
+/// [`not_compared`](Self::not_compared) and in nothing else
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DesignDelta {
@@ -246,6 +268,9 @@ pub struct DesignDelta {
     pub removed: Vec<Name>,
     /// Those with another size: at least 0.1 mm on a side, or 1% of the volume
     pub resized: Vec<PartDelta>,
+    /// Those that the design has and that an export of [some parts](crate::Design::prepare_only) left
+    /// out, in this one or in the one before. Nothing here tells whether they changed
+    pub not_compared: Vec<Name>,
 }
 
 impl DesignDelta {
@@ -277,6 +302,9 @@ impl DesignDelta {
 
 /// Compares two exports by their reports. Parts are the same when they have the same name
 ///
+/// Where one of them is an export of [some parts](crate::Design::prepare_only), only what neither left out
+/// counts, as [`DesignDelta::not_compared`] tells
+///
 /// ```no_run
 /// use std::path::Path;
 ///
@@ -290,12 +318,22 @@ impl DesignDelta {
 /// ```
 pub fn diff_reports(previous: &ReportFile, current: &ReportFile) -> DesignDelta {
     let (old, new) = (previous.by_name(), current.by_name());
-    let not_in = |report: &ReportFile, others: &HashMap<&str, &Printed>| -> Vec<Name> {
-        let names = report.parts.iter().map(|part| &part.name);
+    let mut left_out = HashSet::new();
+    let omitted = current.omitted.iter().chain(&previous.omitted);
+    let not_compared = omitted.filter(|name| left_out.insert(name.as_str()));
+    let not_compared: Vec<Name> = not_compared.cloned().collect();
+    let compared = |report: &'_ ReportFile| -> Vec<Printed> {
+        let parts = report.parts.iter();
+        let parts = parts.filter(|part| !left_out.contains(part.name.as_str()));
+        parts.cloned().collect()
+    };
+    let (before, after) = (compared(previous), compared(current));
+    let not_in = |parts: &[Printed], others: &HashMap<&str, &Printed>| -> Vec<Name> {
+        let names = parts.iter().map(|part| &part.name);
         let missing = names.filter(|name| !others.contains_key(name.as_str()));
         missing.cloned().collect()
     };
-    let resized = current.parts.iter().filter_map(|part| {
+    let resized = after.iter().filter_map(|part| {
         let before = old.get(part.name.as_str())?;
         let delta = PartDelta {
             name: part.name.clone(),
@@ -317,20 +355,21 @@ pub fn diff_reports(previous: &ReportFile, current: &ReportFile) -> DesignDelta 
         },
         is_same_design: previous.digest == current.digest,
         part_count: Change {
-            before: previous.parts.len(),
-            after: current.parts.len(),
+            before: before.len(),
+            after: after.len(),
         },
         volume: Change {
-            before: previous.volume(),
-            after: current.volume(),
+            before: volume_of(&before),
+            after: volume_of(&after),
         },
         rough_solid_mass: Change {
-            before: previous.rough_solid_mass(),
-            after: current.rough_solid_mass(),
+            before: mass_of(&before),
+            after: mass_of(&after),
         },
         resized: resized.collect(),
-        added: not_in(current, &old),
-        removed: not_in(previous, &new),
+        added: not_in(&after, &old),
+        removed: not_in(&before, &new),
+        not_compared,
     }
 }
 
@@ -365,6 +404,16 @@ fn from_to(before: &str, after: &str, unit: &str) -> String {
     }
 }
 
+/// The first names, and how many more there are
+fn told(names: &[Name]) -> String {
+    let first: Vec<&str> = names.iter().take(MOST_TOLD).map(Name::as_str).collect();
+    let first = first.join(", ");
+    match names.len().saturating_sub(MOST_TOLD) {
+        0 => first,
+        more => format!("{first} and {more} more"),
+    }
+}
+
 /// Lines for a person, without an end of line behind the last one
 ///
 /// ```text
@@ -385,6 +434,24 @@ impl fmt::Display for DesignDelta {
         };
         if self.is_same_design {
             return write!(f, "no change since {last}. It is the same design");
+        }
+        let last = match &self.not_compared[..] {
+            [] => last,
+            left_out => format!(
+                "{last} (not compared, as an export left them out: {})",
+                told(left_out)
+            ),
+        };
+        if self.part_count
+            == (Change {
+                before: 0,
+                after: 0,
+            })
+        {
+            return write!(
+                f,
+                "nobody can tell what changed since {last}: no part is in both"
+            );
         }
         if !self.has_changes() {
             // a hole that moved is in none of these numbers
@@ -427,11 +494,7 @@ impl fmt::Display for DesignDelta {
             if names.is_empty() {
                 continue;
             }
-            let told: Vec<&str> = names.iter().take(MOST_TOLD).map(Name::as_str).collect();
-            write!(f, "\n  {word}: {}", told.join(", "))?;
-            if names.len() > MOST_TOLD {
-                write!(f, " and {} more", names.len() - MOST_TOLD)?;
-            }
+            write!(f, "\n  {word}: {}", told(names))?;
         }
         Ok(())
     }

@@ -81,6 +81,7 @@ pub fn delta_json(delta: &DesignDelta) -> Json {
         ("added", names(&delta.added)),
         ("removed", names(&delta.removed)),
         ("resized", Json::List(resized.collect())),
+        ("not_compared", names(&delta.not_compared)),
         ("text", delta.to_string().into()),
     ])
 }

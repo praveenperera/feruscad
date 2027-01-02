@@ -1073,11 +1073,13 @@ whether a change is acceptable.
 - A part is listed when a side of its bounding box changed by 0.1 mm or its volume by 1%. The box is measured in print orientation, and the
   footprint is its area on the bed
 - An unchanged design prints `no change`. If only something else differs, such as the position of a hole, the line says so
+- After an export with `--only`, or before one, only the parts that neither export left out count. The first line names the others, and they
+  are never listed as added or removed
 - The first export into a folder has nothing to compare with, and neither does one whose `report.json` is missing. If `report.json` cannot be read,
   for example because a newer version wrote it, the export continues with a `note`. A `report.json` modified by hand is never replaced, like any other file
 
 In the JSON it is `delta` in `export`, or `null`: `is_same_design`, `design`, `parts`, `volume_mm3` and `rough_solid_mass_g` with `before` and
-`after`, the names in `added` and `removed`, `resized` with `name`, `size_mm`, `volume_mm3` and `footprint_percent`, and the lines above in
+`after`, the names in `added`, `removed` and `not_compared`, `resized` with `name`, `size_mm`, `volume_mm3` and `footprint_percent`, and the lines above in
 `text`. It is not in `report.json`, because the same design must produce identical bytes regardless of the previous contents of the folder. In Rust,
 `Export::delta` has it, and `diff_reports` compares the reports of any two folders.
 

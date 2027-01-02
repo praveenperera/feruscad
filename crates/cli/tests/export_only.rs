@@ -466,6 +466,69 @@ fn reprint_in_existing_folder_preserves_full_export_order_and_anew_cleans_leftov
 }
 
 #[test]
+fn the_change_summary_compares_only_what_both_exports_have() {
+    let folder = Folder::new("only-delta", &[("widget.fcad", THREE_PARTS)]);
+    let export = |more: &[&str]| {
+        let all = ["export", "widget.fcad", "--out", "out", "--json"];
+        let (exit, text) = folder.told(&[&all[..], more].concat());
+        assert_eq!(exit, 0, "{text}");
+        json_of(&text)["export"]["delta"].clone()
+    };
+    let size = |clip: &str, lid: &str| {
+        let text = THREE_PARTS
+            .replace("width: 20mm", &format!("width: {clip}"))
+            .replace(
+                "center: (0mm, 0mm, 20mm)",
+                &format!("center: (0mm, 0mm, {lid})"),
+            );
+        fs::write(folder.0.join("widget.fcad"), text).unwrap();
+    };
+    export(&[]);
+
+    // both the clip and the lid change, and the partial export can only tell of the clip
+    size("25mm", "21mm");
+    let less = export(&["--only", "clip"]);
+    let one = serde_json::json!({"before": 1, "after": 1});
+    assert_eq!(less["parts"], one);
+    assert_eq!(
+        less["volume_mm3"],
+        serde_json::json!({"before": 3200, "after": 4000})
+    );
+    assert_eq!(less["removed"], serde_json::json!([]));
+    assert_eq!(less["not_compared"], serde_json::json!(["base", "lid"]));
+    assert_eq!(less["resized"][0]["name"], "clip");
+    let text = less["text"].as_str().unwrap();
+    assert_has(
+        text,
+        &[
+            "changes since the last export (not compared, as an export left them out: base, lid):\n  parts: 1, as before\n",
+            "clip: 20 x 20 x 8 -> 25 x 20 x 8mm",
+        ],
+    );
+    assert!(!text.contains("removed"), "{text}");
+
+    size("30mm", "21mm");
+    let more = export(&[]);
+    assert_eq!(more["parts"], one);
+    assert_eq!(more["added"], serde_json::json!([]));
+    assert_eq!(more["not_compared"], serde_json::json!(["base", "lid"]));
+    assert_eq!(more["resized"].as_array().unwrap().len(), 1);
+
+    // without a part in both, nobody can tell
+    export(&["--only", "base"]);
+    size("35mm", "21mm");
+    let apart = export(&["--only", "clip"]);
+    assert_eq!(apart["parts"], serde_json::json!({"before": 0, "after": 0}));
+    assert_has(
+        apart["text"].as_str().unwrap(),
+        &[
+            "nobody can tell what changed since the last export",
+            "no part is in both",
+        ],
+    );
+}
+
+#[test]
 fn a_chosen_part_that_cannot_be_made_is_no_unknown_name() {
     let turned = SPLIT_AND_CLIP.replace(
         "joint: .Flat)?)?",
