@@ -595,10 +595,14 @@ The same feature writes F3D parts.
   36 corners, after each edit and after save and reopen. No edit there changed how far a section turns
 - The model of a part has no formula for `asin`, `acos`, `atan`, `atan2`, `angle_to`, `exp`, `ln`, `pow` and `round`, and
   the capture works them out with the present sizes. It does the same for `floor` and `ceil` of fixed sizes, for a
-  comparison that no input can change, for the number of rounds of a loop, and for a long formula without an input. The
-  capture of a `loft` says which named sizes its sections lost that way, with a transfer for `equations` that is
-  `fixed`. Strict refuses such a loft. A name keeps its value together with what the value lost (`expand::Named`), as
-  each call of a helper binds its names again
+  comparison that no input can change, for a number of rounds that follows from measured sizes, and for a long formula
+  without an input. The capture of a `loft` says which named sizes its sections lost that way, with a transfer for
+  `equations` that is `fixed`. Strict refuses such a loft. A name keeps its value together with what the value lost
+  (`expand::Named`), as each call of a helper binds its names again. What is tried and then dropped, such as a branch
+  that is not selected, loses nothing
+- Only lengths, angles and other measured values are lost this way. A whole number without an input, such as
+  `let teeth = 8`, is never a parameter of a CAD model. It is a fixed number in every file, for a `loft` as for every
+  other solid. No transfer names it, and strict accepts it
 - A condition or a count without an input that picks between whole solids keeps the solid that the present sizes pick,
   for a `loft` as for every other solid, and this is no loss. The Inventor, SOLIDWORKS and Fusion writers list a size
   that only steers such a choice as not used by the part

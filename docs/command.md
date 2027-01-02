@@ -1124,18 +1124,22 @@ other numbers of sides or more than two circles.
 
 ### Sizes that a loft loses
 
-The sections of a `loft` only keep the present values of these sizes, so they do not follow an edit correctly:
+The sections of a `loft` only keep the present values of these sizes, so they do not follow an edit correctly. This is
+about lengths, angles and other measured values, not about whole numbers:
 
 - sizes in `asin`, `acos`, `atan`, `atan2`, `angle_to`, `exp`, `ln`, `pow` or `round`
 - sizes without an input in `floor` or `ceil`
 - sizes in a comparison that has the same result for all values of the inputs, as in `if depth > limit { 15deg } else { 10deg }`
-- sizes that set how many corners or sections a loop makes
+- measured sizes that set how many corners or sections a loop makes, as in `floor(width / pitch)`
 - sizes in a long formula without an input
 
 The transfers name the sizes, and strict mode refuses the loft in every format. By default the file keeps its steps and
 all other sizes editable, and its editability is `editable_history_with_lost_sizes`. A name for the result, as in
 `let half = asin(depth / reach)`, stays editable itself. If an `input` is in a call of the first entry, no file keeps the
 loft as an editable step.
+
+A whole number without an input, such as `let teeth = 8`, is a fixed number in every CAD file, for lofts as for all other
+solids. No transfer names it, and strict mode accepts it, also in `360deg / teeth * n` or `if teeth > limit`.
 
 A condition or a count without an input can also pick between whole solids, as in
 `if depth > limit { tower(..)? } else { slab(..)? }`. Every file then keeps the solid that the present sizes pick, for lofts as
