@@ -139,7 +139,7 @@ history/origin.rs is_loss 0376ea8e3b0c0c7c
 history/origin.rs as_str f75c52ad0307acc8
 history/origin.rs is_fixed_choice b24fec0a6ee80671
 history/origin.rs is_lost_size 2c5c1515cfd96cd4
-history/parametric.rs module 68137cae8aeef8cd
+history/parametric.rs module 57313bbae5205ed8
 history/parametric.rs unique bf4de4b12777f91e
 history/parametric.rs part b9e634de2066474e
 history/parametric.rs occurrence b5b77f9554f31690
@@ -154,7 +154,7 @@ history/parametric.rs with a867a96ac2ea0e95
 history/parametric.rs has 9824317e8184f488
 history/parametric.rs formula_error 69e92f4aa4d682a9
 history/parametric.rs has_face b21f80c62a2bc480
-history/parametric.rs new 3e6a2ebdc93646ec
+history/parametric.rs new 327f587ccae56867
 history/parametric.rs name 41892c645872c969
 history/parametric.rs parameters c8f435657d31eb1c
 history/parametric.rs parts c31bd7d2a170c293
@@ -177,7 +177,7 @@ history/parametric.rs requirements 95e3b797e789e4c3
 history/parametric.rs status d1c92b2cf55de6a9
 history/parametric.rs open_requirements bb9c4d44a4bb16d5
 history/parametric.rs requirement a7cfcd88beff55d4
-history/parametric.rs changed 6689df23e627300a
+history/parametric.rs changed 3479692023fff2d6
 history/parametric.rs invalidate_verdicts 7abe65b34e29b269
 history/parametric.rs with_output 3f81cfb320f91c27
 history/parametric.rs with_parameter 95f1cb1b4148491a
@@ -190,6 +190,8 @@ history/parametric.rs without_feature 379447a9eb6874ce
 history/parametric.rs without_body_feature bd6d15e0379abf93
 history/parametric.rs with_claim 856bba7f615b106d
 history/parametric.rs with_note 78c3c2fb0844263f
+history/parametric.rs with_source_names d83e822e00cfd300
+history/parametric.rs source_names 47d7302952de20bb
 history/parametric.rs clear_verdict_notes bbb5cfe17b8af5f2
 history/parametric.rs transfers ae2748ffbd8ec65f
 history/parametric.rs selected_transfers 4fc4690a1e6d2588
@@ -492,7 +494,7 @@ history/parametric/drawing.rs formulas_mut 8c14b91c8c222a11
 history/parametric/drawing.rs check 501be06c7ab172ca
 history/parametric/drawing.rs check_leaves caaa9030d5a9beab
 history/parametric/drawing.rs drawn 90552559432cc8de
-history/parametric/feature.rs module 6f89f7f733340112
+history/parametric/feature.rs module 0db59c85d5e20578
 history/parametric/feature.rs formulas_mut 72758f4e894a1c85
 history/parametric/feature.rs face_with_offset 680cefea9bf04ecf
 history/parametric/feature.rs has_zero_offset 3c480815d982114e
@@ -531,7 +533,7 @@ history/parametric/feature.rs imported_solids_mut fc734dc87b62d4b2
 history/parametric/feature.rs formulas_mut d68c151a9b1babfa
 history/parametric/feature.rs placement_driven fd2c062ac8b86cb8
 history/parametric/feature.rs driven_recipes 74c9cb412ebff91a
-history/parametric/feature.rs parameters 4e3e4ad6f5857391
+history/parametric/feature.rs parameters 30912b95821b8b4d
 history/parametric/feature.rs affected_by 4cbe099b3f1f716d
 history/parametric/feature.rs constraints 4e4abbad1741918f
 history/parametric/feature.rs origin bdf91f4ba978ccb0
@@ -551,7 +553,7 @@ history/parametric/feature.rs collect_members b10fd678e330c959
 history/parametric/feature.rs formulas_mut 5e09be6c491058c4
 history/parametric/feature.rs step bfa47cd24c9c0c4b
 history/parametric/feature.rs constraints 6536a4ba1dc6380b
-history/parametric/feature.rs collect_parameters a91a35e1a1690ad8
+history/parametric/feature.rs parameters 1d5c18192940fd18
 history/parametric/feature.rs moved_faces 17625f795e07039e
 history/parametric/feature.rs driven bd3db15c7be81ac8
 history/parametric/feature.rs face_owners 593ffbed2ccf1e0d
@@ -655,9 +657,10 @@ history/parametric/formula.rs expect_dimension 1b4c9ea719c95859
 history/parametric/formula.rs renamed 67e00a910e59dcda
 history/parametric/formula.rs driven_by 6ce83b6dcb3149f3
 history/parametric/formula.rs solve f6dbc413c2d162e8
-history/parametric/frame.rs module 68502196abb2238f
+history/parametric/frame.rs module 113f08190ec03228
 history/parametric/frame.rs direction 19a10890d53457ec
 history/parametric/frame.rs reversed e29fe055cab1ba59
+history/parametric/frame.rs parameters aaf1ed5e0553d7fe
 history/parametric/frame.rs sizes dbd912cc870ad55e
 history/parametric/frame.rs formulas_mut 6bbbe7447c22268b
 history/parametric/frame.rs resolve fd73fd4f90e72840
