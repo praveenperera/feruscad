@@ -392,19 +392,13 @@ impl<'a> Probes<'a> {
     }
 }
 
-/// `holds` is whether the build with the input does. Then one that fails is no other way to show its warning
+/// `holds` is whether the build with the input does. Then one that fails says nothing about its warning
 fn without<'a>(came: Option<&'a Came>, answer: &Answer, holds: bool) -> Without<'a> {
-    let Some(came) = came.filter(|own| own.warned().is_some()) else {
+    let Some(came) = came.filter(|own| own.warned().is_some() && (own.holds() || !holds)) else {
         return Without::Unknown;
     };
     match came.same(answer) {
-        Some(own) if same_severity(own, answer) || is_worse(own, answer) => {
-            if holds && !came.holds() {
-                Without::Unknown
-            } else {
-                Without::Stays(own)
-            }
-        }
+        Some(own) if same_severity(own, answer) || is_worse(own, answer) => Without::Stays(own),
         _ => Without::Changes,
     }
 }

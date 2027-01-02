@@ -780,6 +780,10 @@ fn a_size_that_fails_on_the_way_is_told_and_changes_no_verdict() {
     let (ends, _) = ledge(&inputs, tries, rule);
     assert!(ends.is_good());
     assert_eq!(ends.fails_inside().as_deref(), Some("a=3mm reach=6mm"));
+    // a failure says nothing about the warning, so nobody has shown that it needs `b`
+    let warning = &json_value(&ends)["warnings"][0];
+    assert_eq!(warning["worst"]["sizes"], "a=3mm b=3mm reach=6mm");
+    assert_eq!(warning["worst_inputs_verified"], false);
 }
 
 #[test]

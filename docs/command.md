@@ -445,7 +445,8 @@ then combines ends. Testing every combination would take too many builds, so it 
   or `ok, with 1 warning, and 2 more at the ends of ranges`
 
 The place and the inputs of a warning take more builds, up to 18 for each of the two questions, and at most about 10 seconds for each with a slow model.
-These builds can show something that no end has. None of it changes the exit code, which depends only on the sizes as given and the ends:
+These builds are at sizes between the ends, or at combinations of ends that the search did not build. They can show something that no other
+build has. None of it changes the exit code, which depends only on the sizes as given and the ends that the search built:
 
 - A size that fails gets a line such as `fails inside the ranges with reach=3.5mm: fails ..`, and the last line then says
   `ok, but it fails inside the ranges with reach=3.5mm, ..`. Change the model or the range so that every size in the range works
@@ -478,8 +479,8 @@ In the JSON, `ends` is `null` without the option or when the sizes as given do n
 The range summary's `evidence` is `sampled` when it has completed samples and `none` when it has no result from the ends.
 A hold, model refusal, or established check failure gives a sample at those sizes. An inconclusive or interrupted build carries
 `none`. The build's `problems` and individual report answers give the details. Even trying every corner leaves sizes between those corners untested.
-`sets` has all sizes low, all high, and each combination that fails or produces a new warning. `warned_again` counts the combinations that only
-repeat a warning. `ruled_out` counts the combinations that were considered and that a rule excludes, and `pairs_ruled_out` the pairs
+`sets` has all sizes low, all high, and each combination that fails or produces a new warning in the search. `warned_again` counts the
+combinations that only repeat a warning. `ruled_out` counts the combinations that were considered and that a rule excludes, and `pairs_ruled_out` the pairs
 among them. `all_ruled_out` is true when no end could be built. `warnings_as_given` and `warnings_at_ends` are
 the numbers of the last line: all warnings of the sizes as given, including those about the text of the model, and the warnings that only the ends have.
 
@@ -489,8 +490,8 @@ and the ends, and `first` and `worst` with the answers at exactly those sizes. `
 showed that the warning needs it. It is `false` if no builds were left, or if the sizes without one of them fail or are not allowed. `hint` has the
 advice about the range, or `null`.
 
-`fails_inside` lists the builds that fail at other sizes inside the ranges, in the same form as `alone`. `refused_inside` lists those that the model
-refuses for a reason that no end has. `warns_inside` lists the warnings that only such sizes have, each with its answer at the worst `sizes` that
+`fails_inside` lists the other builds that fail inside the ranges, between the ends or at a combination of ends that is not in `sets`, in the
+same form as `alone`. `refused_inside` lists those that the model refuses for a reason that no end has. `warns_inside` lists the warnings that only such sizes have, each with its answer at the worst `sizes` that
 were built. None of them changes `ok`, so read them too.
 
 ## Slice a verified design
