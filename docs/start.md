@@ -121,6 +121,8 @@ default after `=` in the file. Before you share the file, test both ends of ever
 feruscad check bitstand.fcad --ends
 ```
 
+The last line counts warnings at the ends apart from those with your sizes, as in `ok, no warning with the sizes as given, 1 at the ends of ranges`.
+
 ## Write the files
 
 ```sh

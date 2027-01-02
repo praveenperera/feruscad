@@ -430,33 +430,52 @@ then combines ends. Testing every combination would take too many builds, so it 
   with other ends. If the rules exclude every end, the check fails, because nothing is known about the ends
 - Everything else fails the check: a step that produces no shape, a requirement that fails or cannot be decided, and an exhausted limit
 - When several ends fail in combination, the output names the smallest set that fails
-- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit. For a worst-case combination of several inputs, FerusCAD tests resetting each input to its standing value (within a tight build and time budget) and omits an input only after a build shows that the warning and its severity do not change
-- When a warning appears only at range ends and not on the sizes as given, the summary line distinguishes clean defaults from end-only warnings (such as `ok, no warning with the sizes as given, 1 at the ends of ranges`) and adds a hint that the input range can be narrowed if those ends are not needed. When the warning begins along one continuous input range, a bounded 1D bisection estimates an approximate onset (`starts around X=.., clean at ..`)
+- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit. FerusCAD sets the inputs of that
+  combination back to the sizes as given, one after the other, and names only those without which the warning changes
+- When one length, angle or `Number` brings a warning by itself, FerusCAD halves the way to that end a few times to find where the warning
+  begins: `starts around reach=2.04mm, clean at 1.96mm`. The model was built at both sizes. The place is approximate, since nothing between them
+  was built
+- When the sizes as given are clean and the warning is gone without the inputs that have a range, a hint says that the range can be made narrower
+- The last line counts the warnings of the sizes as given apart from those that only the ends have: `ok, no warning with the sizes as given, 1 at the ends of ranges`,
+  or `ok, with 1 warning, and 2 more at the ends of ranges`
+
+The place and the inputs of a warning take more builds, up to 18 for each of the two questions, and at most about 10 seconds for each with a slow model.
+A size that fails in one of these builds gets a line such as `fails inside the ranges with reach=3.5mm: fails ..`, and the last line then says
+`ok, but it fails inside the ranges with reach=3.5mm, ..`. It does not change the exit code, which depends only on the sizes as given and the ends.
+Change the model or the range so that every size in the range works.
 
 In the JSON, `ends` is `null` without the option or when the sizes as given do not pass. Otherwise it looks like this:
 
 ```text
 {"all_ruled_out": false,
  "evidence": "sampled",
- "alone": [{"sizes": [{"name": "width", "value": "300mm"}], "result": "holds", "evidence": "sampled", ..}],
+ "alone": [{"sizes": [{"name": "width", "value": "300mm"}], "result": "holds", "evidence": "sampled", "why": null, ..}],
  "together": {"builds": 14, "ruled_out": 3, "most_builds": 40, "combinations": 474, "pairs": 50, "pairs_tried": 48, "pairs_ruled_out": 2,
               "warned_again": 0, "sets": [..]},
  "warnings_as_given": 1,
  "warnings_at_ends": 0,
  "warnings": [{"id": "body-width:wall", "only_at_ends": false, "times": 3, "of": 9,
                "first": {"sizes": "as given", ..}, "onset": null,
-               "worst": {"sizes": "wall=0.2mm", ..}, "worst_inputs": ["wall"], "worst_inputs_verified": true, "hint": null}]}
+               "worst": {"sizes": "wall=0.2mm", ..}, "worst_inputs": ["wall"], "worst_inputs_verified": true, "hint": null}],
+ "fails_inside": []}
 ```
 
 `result` is `holds`, `model_refuses`, `ruled_out` or `fails`, next to the same fields that a check has for its own build, from `problems` to `verify_ms`.
+`why` has the reason in one line when a build does not hold.
 The range summary's `evidence` is `sampled` when it has completed samples and `none` when it has no result from the ends.
 A hold, model refusal, or established check failure gives a sample at those sizes. An inconclusive or interrupted build carries
 `none`. The build's `problems` and individual report answers give the details. Even trying every corner leaves sizes between those corners untested.
 `sets` has all sizes low, all high, and each combination that fails or produces a new warning. `warned_again` counts the combinations that only
 repeat a warning. `ruled_out` counts the combinations that were considered and that a rule excludes, and `pairs_ruled_out` the pairs
-among them. `all_ruled_out` is true when no end could be built. `warnings_as_given` and `warnings_at_ends` count unique warnings present on the
-sizes as given and unique warnings that appear only at range ends. Each warning in `warnings` has `only_at_ends`, `times` (builds with it),
-`of` (builds that produced a design), `first` and `worst` (with the answers from those exact sizes), `onset` (`{"input", "approximate", "clean", "warns", "steps"}` or `null`), `worst_inputs` (the inputs named in `worst`), `worst_inputs_verified` (`true` when every remaining input was verified necessary, `false` if the probe budget stopped early), and `hint` (range-narrowing advice when `only_at_ends` applies to a ranged input, else `null`).
+among them. `all_ruled_out` is true when no end could be built. `warnings_as_given` and `warnings_at_ends` are
+the numbers of the last line: all warnings of the sizes as given, including those about the text of the model, and the warnings that only the ends have.
+
+Each entry of `warnings` has `only_at_ends`, `times` (builds with it), `of` (builds that produced a design), and `first` and `worst` with the answers
+at exactly those sizes. `onset` is `null` or has `input`, `approximate`, the built sizes `clean` and `warns`, and `steps`. `worst_inputs` names the
+inputs in `worst`. `worst_inputs_verified` is `true` only if a build without each of them showed that the warning needs it. It is `false` if no
+builds were left, or if a rule or the model refuses the sizes without one of them. `hint` has the advice about the range, or `null`.
+
+`fails_inside` lists the builds that fail at other sizes inside the ranges, in the same form as `alone`. It does not change `ok`, so read it too.
 
 ## Slice a verified design
 
@@ -677,9 +696,9 @@ the line says `assumed`. Fiber, wood or metal content in a filament is not count
 `mass_at_most(part, limit, density)?` with your own density. In the JSON, only printed entries in `parts` have `rough_solid_mass_g`.
 The printed total `solid` has `volume_mm3`, `rough_solid_mass_g`, `plastics`, `is_assumed` and `meaning`, or is `null` without a design.
 
-A line that begins with `warns` flags something to look at before the print. The last line can say `ok, with 2 warnings, ..` and
-still exit 0. JSON marks warnings with `is_warning`. The `report.counts` fields are `holds`, `warnings` (holds with a warning),
-`skipped`, `excepted` and `open`. Each answer counts once.
+A line that begins with `warns` flags something to look at before the print. The last line can say `ok, with 2 warnings, ..`, or
+with `--ends` also `ok, no warning with the sizes as given, 1 at the ends of ranges, ..`, and still exit 0. JSON marks warnings with `is_warning`. The
+`report.counts` fields are `holds`, `warnings` (holds with a warning), `skipped`, `excepted` and `open`. Each answer counts once.
 
 Every answer in `check`, `check --json` and exported `report.json` version 2 names its evidence. In JSON, `evidence` is one of
 `proof` for an analytic or certified result, `exhaustive` for every discrete case, `bounded` for a conservative bound, `sampled`
