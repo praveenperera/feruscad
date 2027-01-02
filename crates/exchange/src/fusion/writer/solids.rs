@@ -7,7 +7,9 @@ use feruscad_kernel::Solid;
 use super::FusionEditability::EditableHistory;
 use super::recipe::Recipe;
 use super::write;
-use super::{Failure, FusionExport, evidence, finish, model, name_refusal, parameter, resolved};
+use super::{
+    Failure, FusionExport, domain, evidence, finish, model, name_refusal, parameter, resolved,
+};
 use crate::{Origin, Outcome, Transfer};
 
 /// A part whose only body is a recipe of solid operations
@@ -29,6 +31,7 @@ impl Solids<'_> {
         let mut items = self.items(&recipe, &relations);
         items.extend(assumptions);
         resolved(&recipe, &mut items);
+        items.extend(domain::limits(recipe.equations(), &recipe));
         let bodies = std::slice::from_ref(&body);
         let out = finish(written, bodies, Some(&recipe), EditableHistory, items)
             .map_err(Failure::Fault)?;

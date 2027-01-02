@@ -157,6 +157,21 @@ fn a_turned_tower_follows_its_levels_and_sides() {
 }
 
 #[test]
+fn a_loft_keeps_the_relations_of_all_sections() {
+    let sizes = [("a", 30.), ("b", 20.)];
+    let sections = vec![
+        (PlannedPlane::xy(), turned("a", 30., 0., [0., 0.])),
+        (high(mm(12.)), turned("b", 20., 10., [0., 2.])),
+    ];
+    let rebuilt = lofted(&sizes, sections).rebuild().unwrap();
+    let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+    let relations = file.transfers.iter();
+    let relations = relations.filter(|own| own.property == "constraint");
+    let reasons: Vec<_> = relations.map(|own| own.reason).collect();
+    assert_eq!(reasons, ["sketch_relation"; 8]);
+}
+
+#[test]
 fn a_loft_goes_down_or_sideways() {
     let sizes = [("a", 30.), ("b", 20.), ("deep", 12.), ("on", 18.)];
     let edits = [("a", 18.), ("b", 33.), ("deep", 5.), ("on", 40.)];

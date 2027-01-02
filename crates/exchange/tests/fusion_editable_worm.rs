@@ -151,8 +151,10 @@ fn assert_driven(source: &ParametricModel, unused: &[&str]) {
         };
         assert_eq!(reason, wanted, "{name}");
     }
-    let mut noted = out.transfers.iter();
-    assert!(noted.any(|own| own.reason == "start_level_of_sweep"));
+    for reason in ["start_level_of_sweep", "source_limits"] {
+        let mut noted = out.transfers.iter();
+        assert!(noted.any(|own| own.reason == reason), "{reason}");
+    }
 }
 
 #[test]

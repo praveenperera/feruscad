@@ -69,11 +69,6 @@ pub struct Losses {
 }
 
 impl Losses {
-    /// Whether a complete history avoids all of them
-    pub fn are_avoidable(all: &[Transfer]) -> bool {
-        all.iter().all(|loss| Kept::of(loss.reason).is_some())
-    }
-
     pub fn of(all: Vec<Transfer>) -> Self {
         let is_kept = |loss: &Transfer| Kept::of(loss.reason).is_some();
         // a form that is built from others is only as good as all of them
@@ -110,6 +105,11 @@ impl Losses {
             .detail(note.why)
         }));
         self
+    }
+
+    /// The losses of an export without any step
+    pub fn all(self) -> Vec<Transfer> {
+        self.certain.into_iter().chain(self.avoided).collect()
     }
 
     /// The losses of an export with these transfers, which name every stored feature

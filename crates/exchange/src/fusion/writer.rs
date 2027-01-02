@@ -585,17 +585,27 @@ fn write_part(
         }
         return Err(Error::Unsupported(detail));
     }
+    let losses = Losses::of(losses);
+    let has_steps = losses.certain.is_empty();
+    let losses = losses.with_lost_sizes(model, key);
     if let Some(source) = planned.first_recipe() {
         let built = rebuilt.part(key).and_then(|own| own.single_body());
         let built = built.ok_or_else(unknown)?;
-        if Losses::are_avoidable(&losses) {
+        let mut refused = Vec::new();
+        if has_steps && (mode == HistoryMode::AllowFixed || losses.certain.is_empty()) {
             let own = solids::Solids { model, source };
             match own.history(&built.solid) {
-                Ok((out, recipe)) => return Ok((out, Some(recipe))),
+                Ok((mut out, recipe)) => {
+                    let losses = losses.after(&out.transfers);
+                    out.transfers.extend(losses);
+                    return Ok((out, Some(recipe)));
+                }
                 Err(Failure::Fault(error)) => return Err(error),
-                Err(Failure::Refused(error)) => losses.extend(own.refused(&error)),
+                Err(Failure::Refused(error)) => refused = own.refused(&error),
             }
         }
+        let mut losses = losses.all();
+        losses.extend(refused);
         if mode == HistoryMode::Strict {
             if losses.is_empty() {
                 losses.push(
@@ -625,7 +635,6 @@ fn write_part(
         );
         return Ok((out, None));
     }
-    let losses = Losses::of(losses).with_lost_sizes(model, key);
     if mode == HistoryMode::Strict && !losses.certain.is_empty() {
         return Err(Error::StrictHistoryRefused {
             part: key.clone(),

@@ -204,3 +204,27 @@ fn another_loss_does_not_hide_lost_sizes() {
     assert_eq!(file["editability"], SOME_LOST, "{file:#}");
     assert_names_only(file, "`reach`");
 }
+
+#[test]
+fn a_worm_with_a_loft_names_the_lost_sizes() {
+    let model = design(
+        r#"
+    let worm = worm_gears(
+        wheel_teeth: 20,
+        module: 2mm,
+        backlash: 0.2mm,
+        worm_diameter: 16mm,
+        worm_length: width,
+        wheel_thickness: 8mm,
+    )?.drive().second()
+    let reach = 20mm
+    design(parts: [part("wheel", worm.join(wheel(reach: reach, lead: lead)?)?)?])
+"#,
+    );
+    let folder = Folder::new("cad-lost-worm", &[("model.fcad", &model)]);
+    assert_refused(&folder, &["--f3d", "no.f3d"]);
+    let out = export(&folder, &["--f3d", "out.f3d"]);
+    let file = &out["cad"][0];
+    assert_eq!(file["editability"], SOME_LOST, "{file:#}");
+    assert_names_only(file, "`reach`");
+}
