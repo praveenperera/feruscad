@@ -229,6 +229,70 @@ fn a_part_that_is_held_tells_how_deep() {
 }
 
 #[test]
+fn a_part_stays_in_only_if_its_stop_is_deeper_than_the_arms_can_give() {
+    let parts = plug_between_arms(0.0);
+    for call in [
+        "part_play(plug, along: Z, at_most: 0.5mm, deeper_than: {give})?",
+        "plug.stops_at(0.5mm, along: Z, deeper_than: {give})?",
+    ] {
+        let ask = |give: &str| answer(&parts, &call.replace("{give}", give));
+        let held = ask("0.4mm");
+        assert!(matches!(held.verdict, Verdict::Holds(_)), "{held}");
+        let loose = ask("0.5mm");
+        assert!(matches!(loose.verdict, Verdict::Fails(_)), "{loose}");
+        assert!(
+            loose.text.ends_with(
+                "which reaches at least 0.45mm into its way. The stop should reach more than 0.5mm, which is how far the parts can give"
+            ),
+            "{loose}"
+        );
+    }
+    for (rule, code) in [
+        ("at_least: 0.1mm, deeper_than: 0.1mm", "bad_options"),
+        ("deeper_than: 0.1mm", "bad_options"),
+        ("at_most: 0.5mm, deeper_than: 0mm", "out_of_range"),
+        ("locked: 0.5mm, deeper_than: -1mm", "out_of_range"),
+        ("at_most: 0.5mm, deeper_than: 10mm", "out_of_range"),
+    ] {
+        let told = refusal(&parts, &format!("part_play(plug, along: Z, {rule})?"));
+        assert!(told.contains(&format!("error[{code}]")), "{told}");
+    }
+}
+
+/// A tooth that starts just past the end of a rail, goes away from it and meets a shelf that covers
+/// 0.3 mm of it
+const TOOTH: &str = r#"
+    let draft = 0.1mm
+    let prof = box(width: 10mm, depth: 10mm, height: 10mm - draft, center: (0mm, 5mm, 5mm - draft / 2))?
+    let ramp = box(width: 10mm, depth: 30mm, height: 5mm, center: (0mm, 0mm, 0mm))?
+    let ramp = ramp.moved(turn(atan(draft / 10mm), around: X))?.moved((0mm, 10mm, 7.5mm))?
+    let keep = box(width: 10mm, depth: 10mm, height: 30mm, center: (0mm, 5mm, 5mm))?
+    let floor = box(width: 10mm, depth: 30mm, height: 3mm, center: (0mm, 15mm, 1.5mm))?
+    let rail = part("rail", ramp.common(keep)?.join(prof)?.join(floor)?)?
+    let tooth = part("tooth", box(width: 8mm, depth: 1mm, height: 8mm, center: (0mm, 10.7mm, 10mm))?)?
+    let shelf = part("shelf", box(width: 8mm, depth: 5mm, height: 5mm, center: (0mm, 14mm, 16.2mm))?)?
+    let parts = [rail, tooth, shelf]
+"#;
+
+#[test]
+fn a_part_is_not_held_by_a_slanted_face_that_it_left_behind() {
+    for draft in ["0mm", "0.05mm", "0.1mm"] {
+        let parts = TOOTH.replace("draft = 0.1mm", &format!("draft = {draft}"));
+        let ask = |give: &str| {
+            let rule = "part_play(tooth, along: Y, at_most: 0.5mm, deeper_than: GIVE)?";
+            answer(&parts, &rule.replace("GIVE", give))
+        };
+        let held = ask("0.25mm");
+        assert!(matches!(held.verdict, Verdict::Holds(_)), "{held}");
+        let depth = held.stop_depth.unwrap();
+        assert_eq!(depth.part.as_str(), "shelf", "{draft}");
+        assert_eq!(depth.at_least.to_string(), "0.3mm", "{draft}");
+        let loose = ask("1mm");
+        assert!(matches!(loose.verdict, Verdict::Fails(_)), "{loose}");
+    }
+}
+
+#[test]
 fn a_part_slides_out_or_stops() {
     let rule = |rule: &str| answer(ENCLOSURE, rule);
     let held = rule("inner.stops_at(8.1mm, along: Z)?");

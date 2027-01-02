@@ -106,9 +106,9 @@ fn every_check_fails_and_holds_again() {
 fn an_edit_affects_all_checks_that_depend_on_it() {
     let model = model();
     let placed_lid = [
-        "seated", "pressed", "stopped", "roomy", "locked", "free", "glued", "swept",
+        "seated", "pressed", "stopped", "roomy", "locked", "free", "glued", "deep", "swept",
     ];
-    let expected: [(&str, &[&str]); 14] = [
+    let expected: [(&str, &[&str]); 15] = [
         ("lift", &placed_lid),
         ("overlap", &["pressed", "glued", "swept"]),
         ("plug_height", &["pressed", "glued", "swept"]),
@@ -123,6 +123,7 @@ fn an_edit_affects_all_checks_that_depend_on_it() {
         ("pitch", &["grippy"]),
         ("slack", &["glued"]),
         ("apart", &["spaced"]),
+        ("give", &["deep"]),
     ];
     for (size, all) in expected {
         let affected = model.affected_by(&key(size)).unwrap().requirements;
@@ -163,11 +164,12 @@ fn an_incremental_rebuild_gives_the_same_verdicts() {
 
 #[test]
 fn all_named_parts_have_to_be_there() {
-    let of: [(&str, &[&str]); 10] = [
+    let of: [(&str, &[&str]); 11] = [
         ("seated", &["lid", "base"]),
         ("pressed", &["plug", "lid"]),
         ("stopped", &["lid", "base", "roof"]),
         ("glued", &["lid", "plug"]),
+        ("deep", &["lid", "roof"]),
         ("swept", &["base", "lid", "plug", "roof"]),
         ("screwed", &["cover", "post", "base", "roof"]),
         ("spaced", &["base", "lid", "roof"]),
@@ -219,6 +221,7 @@ fn motions_and_plays_that_make_no_sense() {
         pressed,
         way: Travel::Along(PlannedDirection::Cardinal(CardinalAxis::PosZ)),
         limit: PlayLimit::Free,
+        deeper_than: None,
     };
     assert!(with(play(&["lid"], &["roof"], vec![pair("lid", "roof")])).is_ok());
     refuse(play(&[], &["roof"], Vec::new()));
@@ -475,6 +478,7 @@ fn play_looks_at_its_limit_and_its_axis_first() {
             PlannedDirection::Cardinal(CardinalAxis::PosZ),
         ),
         limit,
+        deeper_than: None,
     };
     let at_most = |own| PlayLimit::AtMost(Formula::degrees(own));
     assert_eq!(failure(parts(), turn(0., at_most(1.))), "");
@@ -483,6 +487,29 @@ fn play_looks_at_its_limit_and_its_axis_first() {
     assert_eq!(failure(parts(), turn(-1e6, at_most(1.))), "");
     let told = failure(parts(), turn(-1.1e6, at_most(1.)));
     assert!(told.contains("more than 1 km away"), "{told}");
+}
+
+#[test]
+fn a_stop_is_as_deep_as_it_has_to_be_or_tells_why_not() {
+    let play = |pressed: &[[&str; 2]], limit, give| AssemblyCheck::Play {
+        moving: vec![key("lid")],
+        obstacles: vec![key("roof"), key("plug")],
+        pressed: pressed.iter().map(|own| own.map(key)).collect(),
+        way: Travel::Along(PlannedDirection::Cardinal(CardinalAxis::PosZ)),
+        limit,
+        deeper_than: Some(give),
+    };
+    let at_most = || PlayLimit::AtMost(mm(20.));
+    let told = failure(parts(), play(&[["lid", "plug"]], at_most(), mm(1.)));
+    assert!(told.contains("a press fit holds them"), "{told}");
+    let told = failure(parts(), play(&[], at_most(), mm(10.)));
+    assert!(told.contains("no stop is known to be deeper"), "{told}");
+    for limit in [PlayLimit::Free, PlayLimit::AtLeast(mm(1.))] {
+        refuse(play(&[], limit, mm(1.)));
+    }
+    for give in [mm(0.), mm(-1.), Formula::degrees(1.)] {
+        refuse(play(&[], at_most(), give));
+    }
 }
 
 #[test]

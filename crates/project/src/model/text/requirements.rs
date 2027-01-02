@@ -148,7 +148,14 @@ archived! {
             touching: Vec<([Name; 2], FormulaText)>,
             test: TestText,
         },
-        StopsAt { moving: Vec<Name>, obstacles: Vec<Name>, way: TravelText, limit: FormulaText },
+        StopsAt {
+            moving: Vec<Name>,
+            obstacles: Vec<Name>,
+            way: TravelText,
+            limit: FormulaText,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            deeper_than: Option<FormulaText>,
+        },
         GearGap {
             tooth: ToothText,
             train: TrainText,
@@ -201,6 +208,8 @@ archived! {
             pressed: Vec<[Name; 2]>,
             way: TravelText,
             limit: PlayText,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            deeper_than: Option<FormulaText>,
         },
         Joined { motion: Box<MotionText>, pressed: Vec<[Name; 2]> },
         Procedure {

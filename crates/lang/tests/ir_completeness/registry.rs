@@ -231,7 +231,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
     (
         Captured(Fixture::Motion),
         &[
-            "stops_at(part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>",
+            "stops_at(part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>, deeper_than: Option<Length>) -> Result<Requirement>",
             "shell(solid: Solid, open: FaceChoice, wall: Length) -> Result<Solid>",
             "stays_down(motion: TurnMotion, held: List<Member>, ways: List<WayUp>, climb: Length) -> Result<Requirement>",
             "way_up(name: Text, up: Direction) -> WayUp",
@@ -896,7 +896,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "painted(solid: Solid) -> Painted",
             "painted_body(name: Text, shape: Painted, filaments: List<Filament>) -> Result<Body>",
             "pair(first: Member, second: Member) -> MemberPair",
-            "part_play(part: Part, along: Option<Direction>, around: Option<Axis>, at_most: Option<PlayLimit>, at_least: Option<PlayLimit>, locked: Option<PlayLimit>, together_with: Option<List<Part>>, without: Option<List<Part>>) -> Result<Requirement>",
+            "part_play(part: Part, along: Option<Direction>, around: Option<Axis>, at_most: Option<PlayLimit>, at_least: Option<PlayLimit>, locked: Option<PlayLimit>, together_with: Option<List<Part>>, without: Option<List<Part>>, deeper_than: Option<Length>) -> Result<Requirement>",
             "part_tolerance(name: Text, part: Part, tolerance: Tolerance) -> PartTolerance",
             "parts(group: RigidGroup) -> Result<List<Part>>",
             "place_of(assembly: Assembly, of: Member) -> Result<Move>",

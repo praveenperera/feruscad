@@ -247,6 +247,18 @@ fn a_part_held_by_arms_that_bend_fails_in_the_scene_with_the_arms_at_their_stop(
         assert_has(&text, &[says]);
         assert!(!text.contains("warning:"), "{text}");
     }
+
+    let page = include_str!("../../../docs/motion.md");
+    let stated = "part_play(plug, along: Z, at_most: 0.5mm, deeper_than: room)?";
+    assert!(page.contains(stated));
+    let text = text.replace("part_play(plug, along: Z, at_most: 0.5mm)?", stated);
+    let folder = Folder::new("discover-stated", &[("held.fcad", &text)]);
+    let shallow = "which reaches at least 0.4mm into its way. The stop should reach more than 0.5mm, which is how far the parts can give";
+    for (given, exits, says) in [(&[][..], 1, shallow), (&["bead=0.8mm"], 0, held)] {
+        let (exit, text) = folder.told(&[&["check", "held.fcad"], given].concat());
+        assert_eq!(exit, exits, "{text}");
+        assert_has(&text, &[says]);
+    }
 }
 
 #[test]

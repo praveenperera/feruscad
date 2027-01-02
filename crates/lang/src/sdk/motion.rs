@@ -353,23 +353,23 @@ fn plays(all: &mut Registry) {
         "asks that nothing stops a part that slides along a direction, so that it comes out of the object. Parts in `without` were taken out before, such as screws, and those in `together_with` go along",
         ["part", "along", "!together_with", "!without"],
         |part: Part, along: Direction, together_with: Option<List<Part>>, without: Option<List<Part>>| {
-            played(part, Way::Along(along), Wish::Free, together_with, without)
+            played(part, Way::Along(along), Wish::Free, [together_with, without], None)
         },
     );
     all.function(
         "stops_at",
-        "asks that something stops a part before it has gone farther than `limit`: a length `along` a direction, or an angle `around` an axis",
-        ["part", "limit", "!along", "!around", "!together_with", "!without"],
-        |part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>| {
+        "asks that something stops a part before it has gone farther than `limit`: a length `along` a direction, or an angle `around` an axis. `deeper_than` is how far the parts can give where they meet, and the stop has to reach farther into the way than that. You state it, and no check measures it",
+        ["part", "limit", "!along", "!around", "!together_with", "!without", "!deeper_than"],
+        |part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>, deeper_than: Option<Length>| {
             let way = way_of(&part, along, around)?;
-            played(part, way, Wish::AtMost(limit), together_with, without)
+            played(part, way, Wish::AtMost(limit), [together_with, without], deeper_than)
         },
     );
     all.function(
         "part_play",
-        "asks how far a part goes `along` a direction or `around` an axis until another one stops it: `at_most` so far, `at_least` so far, or `locked` to so much both ways. Without any of these it comes free. The others stay where they are",
-        ["part", "!along", "!around", "!at_most", "!at_least", "!locked", "!together_with", "!without"],
-        |part: Part, along: Option<Direction>, around: Option<Axis>, at_most: Option<PlayLimit>, at_least: Option<PlayLimit>, locked: Option<PlayLimit>, together_with: Option<List<Part>>, without: Option<List<Part>>| {
+        "asks how far a part goes `along` a direction or `around` an axis until another one stops it: `at_most` so far, `at_least` so far, or `locked` to so much both ways. Without any of these it comes free. The others stay where they are. With `at_most` or `locked`, `deeper_than` is how far the parts can give where they meet, and the stop has to reach farther into the way than that. You state it, and no check measures it",
+        ["part", "!along", "!around", "!at_most", "!at_least", "!locked", "!together_with", "!without", "!deeper_than"],
+        |part: Part, along: Option<Direction>, around: Option<Axis>, at_most: Option<PlayLimit>, at_least: Option<PlayLimit>, locked: Option<PlayLimit>, together_with: Option<List<Part>>, without: Option<List<Part>>, deeper_than: Option<Length>| {
             let way = way_of(&part, along, around)?;
             let wish = match (at_most, at_least, locked) {
                 (None, None, None) => Wish::Free,
@@ -381,7 +381,7 @@ fn plays(all: &mut Registry) {
                     return Err(options(&part, reason).hint("take a second `part_play` for the other one"));
                 }
             };
-            played(part, way, wish, together_with, without)
+            played(part, way, wish, [together_with, without], deeper_than)
         },
     );
 }
@@ -418,8 +418,8 @@ fn played(
     part: Part,
     way: Way,
     wish: Wish,
-    together_with: Option<List<Part>>,
-    without: Option<List<Part>>,
+    [together_with, without]: [Option<List<Part>>; 2],
+    deeper_than: Option<Length>,
 ) -> Result<About<Requirement>> {
     let play = match way {
         Way::Along(way) => {
@@ -444,6 +444,10 @@ fn played(
     let play = play
         .with(&going.iter().collect::<Vec<_>>())?
         .without(&taken.iter().collect::<Vec<_>>())?;
+    let play = match deeper_than {
+        Some(give) => play.deeper_than(give)?,
+        None => play,
+    };
     let parts = [&part].into_iter().chain(&going).chain(&taken);
     Ok(About::new(play.into(), Sort::Play, parts))
 }

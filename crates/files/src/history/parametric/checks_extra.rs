@@ -108,7 +108,24 @@ pub enum PlayLimit {
     Free,
 }
 
+/// A question about how far parts go, as [`AssemblyCheck::Play`] has it
+pub(super) struct PlannedPlay<'a> {
+    pub(super) moving: &'a [Key],
+    pub(super) obstacles: &'a [Key],
+    pub(super) pressed: &'a [[Key; 2]],
+    pub(super) way: &'a Travel,
+    pub(super) limit: &'a PlayLimit,
+    pub(super) deeper_than: Option<&'a Formula>,
+}
+
 impl PlayLimit {
+    fn has_to_stop(&self) -> bool {
+        match self {
+            Self::AtMost(_) | Self::Locked(_) => true,
+            Self::AtLeast(_) | Self::Free => false,
+        }
+    }
+
     fn formula(&self) -> Option<&Formula> {
         match self {
             Self::AtMost(own) | Self::AtLeast(own) | Self::Locked(own) => Some(own),
@@ -281,6 +298,9 @@ pub enum AssemblyCheck {
         way: Travel,
         /// How far that should be
         limit: PlayLimit,
+        /// What stops them has to reach farther than this into their way. Only for a limit that needs a
+        /// stop
+        deeper_than: Option<Formula>,
     },
     /// A motion with parts that a press fit holds together. They go as one, and are not compared
     Joined {
@@ -497,10 +517,15 @@ impl AssemblyCheck {
                 moving,
                 obstacles,
                 pressed,
+                limit,
+                deeper_than,
                 ..
             } => {
                 if moving.is_empty() {
                     return bad("play needs a moving part");
+                }
+                if deeper_than.is_some() && !limit.has_to_stop() {
+                    return bad("only a part that has to stop can ask how deep its stop is");
                 }
                 let is_pair = |[a, b]: &[Key; 2]| moving.contains(a) && obstacles.contains(b);
                 if !pressed.iter().all(is_pair) {
@@ -598,9 +623,16 @@ impl AssemblyCheck {
                     all
                 }
             },
-            Self::Play { way, limit, .. } => {
+            Self::Play {
+                way,
+                limit,
+                deeper_than,
+                ..
+            } => {
                 let mut all = way.sizes();
                 all.extend(limit.formula().map(|own| way.drive().size(own)));
+                let give = deeper_than.iter();
+                all.extend(give.map(|own| Sized::positive("deeper_than", own)));
                 all
             }
             Self::Joined { motion, .. } => motion.sizes(),
@@ -674,9 +706,15 @@ impl AssemblyCheck {
                     all
                 }
             },
-            Self::Play { way, limit, .. } => {
+            Self::Play {
+                way,
+                limit,
+                deeper_than,
+                ..
+            } => {
                 let mut all = way.formulas_mut();
                 all.extend(limit.formula_mut());
+                all.extend(deeper_than);
                 all
             }
             Self::Joined { motion, .. } => motion.formulas_mut(),
@@ -732,7 +770,15 @@ impl Rebuilt {
                 pressed,
                 way,
                 limit,
-            } => self.play(moving, obstacles, pressed, way, limit),
+                deeper_than,
+            } => self.play(&PlannedPlay {
+                moving,
+                obstacles,
+                pressed,
+                way,
+                limit,
+                deeper_than: deeper_than.as_ref(),
+            }),
             AssemblyCheck::Joined { motion, pressed } => self.motion_with_joined(motion, pressed),
             AssemblyCheck::Procedure(own) => own.judge(self),
             AssemblyCheck::Fastener(own) => self.fastener(own),

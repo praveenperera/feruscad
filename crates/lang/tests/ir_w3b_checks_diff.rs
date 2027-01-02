@@ -450,6 +450,13 @@ fn plays_along_and_around() {
         Edit("wide", 9.8),
         play(),
     );
+    // the block meets a wall of 5 mm with a side of the same height, and covers less of it once lifted
+    for asked in [
+        "block.stops_at(1mm, along: X, deeper_than: lift + 4mm)",
+        "part_play(block, along: X, locked: 1mm, deeper_than: lift + 4mm)",
+    ] {
+        check_design(&with(asked), Edit("lift", 0.3), Edit("lift", 2.), play());
+    }
 }
 
 #[test]
@@ -971,6 +978,15 @@ fn a_press_fit_holds_the_parts_of_a_slide() {
     ));
     let own = complete(&loose).rebuild().unwrap();
     assert_eq!(edited(&loose, &own, Edit("radius", 4.7)), BTreeSet::new());
+
+    // the length that a stop has to be deeper than stays with a press fit, and no such fit has a depth
+    let asked = design(&pressed(
+        "",
+        "design(parts: [ring, pin], fits: [press(ring, pin, overlap: 0.2mm)?], requirements: [pin.stops_at(1mm, along: Z, deeper_than: 0.1mm)?])",
+    ));
+    let own = complete(&asked).rebuild().unwrap();
+    compare_with_new_build(&own, &asked, &[]);
+    assert_eq!(faults_of(&own), BTreeSet::from([about("play", ["pin"])]));
 
     // a stop is where the press fit is
     check_design(

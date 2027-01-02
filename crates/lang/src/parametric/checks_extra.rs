@@ -388,6 +388,12 @@ impl Node {
         }
     }
 
+    /// The length in a slot that a call can leave out. None if it is no length of the shared model
+    pub(super) fn optional_length(&self, at: usize) -> Option<Option<Formula>> {
+        self.arg(at)
+            .map_or(Some(None), |own| own.length().map(Some))
+    }
+
     /// Which way a part goes, along slot `at` or around the one after it
     fn way(&self, at: usize) -> Option<Travel> {
         match (self.arg(at), self.arg(at + 1)) {
@@ -954,9 +960,15 @@ impl Lower<'_> {
             }
             "slides_free" if !item.extra(4) => {
                 let way = Travel::Along(item.arg(1)?.direction()?);
-                self.play(target(0)?, way, PlayLimit::Free, targets(2)?, targets(3)?)?
+                self.play(
+                    target(0)?,
+                    way,
+                    PlayLimit::Free,
+                    [targets(2)?, targets(3)?],
+                    None,
+                )?
             }
-            "part_play" if !item.extra(8) => {
+            "part_play" if !item.extra(9) => {
                 let limit = match (item.arg(3), item.arg(4), item.arg(5)) {
                     (None, None, None) => PlayLimit::Free,
                     (Some(most), None, None) => PlayLimit::AtMost(most.scalar()?),
@@ -964,7 +976,9 @@ impl Lower<'_> {
                     (None, None, Some(most)) => PlayLimit::Locked(most.scalar()?),
                     _ => return None,
                 };
-                self.play(target(0)?, item.way(1)?, limit, targets(6)?, targets(7)?)?
+                let give = item.optional_length(8)?;
+                let named = [targets(6)?, targets(7)?];
+                self.play(target(0)?, item.way(1)?, limit, named, give)?
             }
             // the model has the solid before the relief of its first layer
             "mass_at_most" if !item.extra(3) && !self.is_relieved(item.arg(0)?) => {
@@ -986,10 +1000,7 @@ impl Lower<'_> {
                 if is_repeated(stack.iter().chain(&without)) {
                     return None;
                 }
-                let limit = |slot| match item.arg(slot) {
-                    Some(own) => own.length().map(Some),
-                    None => Some(None),
-                };
+                let limit = |slot| item.optional_length(slot);
                 AssemblyCheck::Fastener(Box::new(PlannedInstall {
                     at: item.arg(1)?.coords::<3>()?.map(folded),
                     into: item.arg(2)?.direction()?,
@@ -1201,8 +1212,8 @@ impl Lower<'_> {
         first: Key,
         way: Travel,
         limit: PlayLimit,
-        together: Vec<Key>,
-        without: Vec<Key>,
+        [together, without]: [Vec<Key>; 2],
+        deeper_than: Option<Formula>,
     ) -> Option<AssemblyCheck> {
         let mut moving = vec![first];
         moving.extend(together);
@@ -1216,6 +1227,7 @@ impl Lower<'_> {
                 pressed: Vec::new(),
                 way,
                 limit,
+                deeper_than,
             }
         })
     }
@@ -1466,6 +1478,7 @@ fn press(motion: &mut MotionCheck, pair: &[Key; 2]) -> Result<bool, &'static str
             obstacles,
             way,
             limit,
+            deeper_than,
         } => {
             let Some(own) = crossing(moving, obstacles) else {
                 return Ok(false);
@@ -1476,6 +1489,7 @@ fn press(motion: &mut MotionCheck, pair: &[Key; 2]) -> Result<bool, &'static str
                 pressed: vec![own],
                 way: way.clone(),
                 limit: PlayLimit::AtMost(limit.clone()),
+                deeper_than: deeper_than.clone(),
             }
         }
         MotionCheck::Assembly(own) => {

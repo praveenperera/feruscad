@@ -1,7 +1,7 @@
 //! Continuous motion and play evaluated on the final assembly.
 use super::{
-    AssemblyCheck, Formula, Key, Limit, ModelError, PlannedDirection, PlannedTrainMesh, Rebuilt,
-    Sized,
+    AssemblyCheck, Formula, Key, Limit, ModelError, PlannedDirection, PlannedPlay,
+    PlannedTrainMesh, PlayLimit, Rebuilt, Sized,
 };
 use feruscad_kernel::{self as k, Axis, Motion, PartMove, v3};
 use feruscad_units::Dimension;
@@ -76,6 +76,8 @@ pub enum MotionCheck {
         obstacles: Vec<Key>,
         way: Travel,
         limit: Formula,
+        /// What stops them has to reach farther than this into their way
+        deeper_than: Option<Formula>,
     },
     GearGap {
         mesh: Box<PlannedTrainMesh>,
@@ -248,9 +250,19 @@ impl MotionCheck {
                     }
                 }
             }
-            Self::StopsAt { way, limit, .. } => {
+            Self::StopsAt {
+                way,
+                limit,
+                deeper_than,
+                ..
+            } => {
                 all.extend(way.sizes());
                 all.push(way.drive().size(limit));
+                all.extend(
+                    deeper_than
+                        .iter()
+                        .map(|f| Sized::positive("deeper_than", f)),
+                );
             }
             Self::GearGap { mesh, size, .. } => {
                 all.extend(mesh.sizes());
@@ -290,9 +302,15 @@ impl MotionCheck {
                     }
                 }
             }
-            Self::StopsAt { way, limit, .. } => {
+            Self::StopsAt {
+                way,
+                limit,
+                deeper_than,
+                ..
+            } => {
                 all.extend(way.formulas_mut());
                 all.push(limit);
+                all.extend(deeper_than);
             }
             Self::GearGap { mesh, size, .. } => {
                 all.extend(mesh.formulas_mut());
@@ -406,30 +424,15 @@ impl Rebuilt {
                 obstacles,
                 way,
                 limit,
-            } => {
-                let others = obstacles
-                    .iter()
-                    .map(|name| self.whole(name))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let refs = others
-                    .iter()
-                    .map(|o| (o.name, o.solid.as_ref()))
-                    .collect::<Vec<_>>();
-                let limit = value(limit)?;
-                let step = way.movement(self, 1.)?;
-                let mut travel = f64::INFINITY;
-                for name in moving {
-                    let play = k::play_of(&self.whole(name)?.solid, &refs, step).map_err(text)?;
-                    if play.stop.is_some() {
-                        travel = travel.min(play.travel);
-                    }
-                }
-                if (travel * 1000.).round() / 1000. <= limit {
-                    Ok(())
-                } else {
-                    Err(format!("no stop within {limit}"))
-                }
-            }
+                deeper_than,
+            } => self.play(&PlannedPlay {
+                moving,
+                obstacles,
+                pressed: &[],
+                way,
+                limit: &PlayLimit::AtMost(limit.clone()),
+                deeper_than: deeper_than.as_ref(),
+            }),
             MotionCheck::GearGap { mesh, limit, size } => {
                 self.within(mesh.gap("the train", p).map_err(text)?, *limit, size)
             }

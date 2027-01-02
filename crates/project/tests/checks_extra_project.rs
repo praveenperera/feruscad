@@ -277,6 +277,9 @@ fn malformed_checks_do_not_open() {
         ("stopped", "/play/moving", json!([])),
         ("stopped", "/play/obstacles/0", gone.clone()),
         ("stopped", "/play/limit", json!("sideways")),
+        // a part that has to come free has no stop
+        ("deep", "/play/limit", json!("free")),
+        ("deep", "/play/deeper_than", json!("far")),
         ("glued", "/play/pressed/0/1", json!("roof")),
         ("swept", "/joined/pressed/0/0", json!("cover")),
         (

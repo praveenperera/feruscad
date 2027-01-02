@@ -111,6 +111,7 @@ fn play(way: Travel, limit: PlayLimit) -> AssemblyCheck {
         pressed: Vec::new(),
         way,
         limit,
+        deeper_than: None,
     }
 }
 
@@ -280,8 +281,21 @@ pub fn checks() -> Vec<(&'static str, AssemblyCheck, [Edit; 2])> {
                 pressed: vec![pair("lid", "plug")],
                 way: Travel::Around([0., 0., 0.].map(mm), way(CardinalAxis::PosZ)),
                 limit: PlayLimit::AtMost(of("slack")),
+                deeper_than: None,
             },
             [("slack", -1.), ("slack", 1.)],
+        ),
+        (
+            "deep",
+            AssemblyCheck::Play {
+                moving: vec![key("lid")],
+                obstacles: vec![key("roof")],
+                pressed: Vec::new(),
+                way: along(CardinalAxis::PosZ),
+                limit: PlayLimit::AtMost(mm(16.)),
+                deeper_than: Some(of("give")),
+            },
+            [("give", 10.), ("give", 9.)],
         ),
         (
             "swept",
@@ -393,6 +407,7 @@ pub fn parts() -> ModelParts {
         ("stroke", 2.),
         ("relief", 0.6),
         ("pitch", 3.),
+        ("give", 4.),
     ];
     let numbers = [("pairs", 1.)];
     let slack = (key("slack"), Formula::degrees(0.));

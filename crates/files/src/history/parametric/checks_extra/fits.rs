@@ -9,10 +9,19 @@ use super::super::{
     Check, FitClass, Formula, Key, ParametricModel, PlannedRequirement, Rebuilt, RebuiltPart,
     Travel,
 };
-use super::{HeldFit, PlayLimit, WallMeasure, WallTarget, text};
+use super::{HeldFit, PlannedPlay, PlayLimit, WallMeasure, WallTarget, text};
 
 /// The densest known material has about 22.6 g/cm³, and the SDK refuses more than 100 g/cm³
 const MOST_DENSITY: f64 = 1e-7;
+
+/// What stops a part that goes
+struct Stop<'a> {
+    /// How far it goes until then, in mm or degrees, in whole thousandths
+    far: f64,
+    by: &'a Key,
+    /// The same as the kernel found it. None for a press fit, which holds from the start
+    travel: Option<f64>,
+}
 
 /// How far the volume of a part may be off in mm³, as every face can move by its own error
 fn volume_error(part: &RebuiltPart) -> f64 {
@@ -274,14 +283,10 @@ impl Rebuilt {
         Ok(())
     }
 
-    pub(super) fn play(
-        &self,
-        moving: &[Key],
-        obstacles: &[Key],
-        pressed: &[[Key; 2]],
-        way: &Travel,
-        limit: &PlayLimit,
-    ) -> Result<(), String> {
+    pub(in super::super) fn play(&self, play: &PlannedPlay<'_>) -> Result<(), String> {
+        let PlannedPlay {
+            moving, way, limit, ..
+        } = play;
         let count = |formula: &Formula| -> Result<f64, String> {
             let wanted = way.drive().size(formula);
             let value = self.model().parameters();
@@ -303,37 +308,43 @@ impl Rebuilt {
                 }
             }
         }
-        let stop = |ratio| self.stop(moving, obstacles, pressed, way, ratio);
-        let no_farther = |stop: Option<(f64, &Key)>, most: f64| match stop {
-            Some((far, _)) if far <= most => Ok(()),
-            Some((far, by)) => Err(format!(
+        let give = play.deeper_than.map(|own| self.length(own)).transpose()?;
+        if let Some(give) = give.filter(|own| *own >= k::DEEPEST_STOP) {
+            return Err(format!(
+                "no stop is known to be deeper than {} mm, and {give} mm is asked",
+                k::DEEPEST_STOP
+            ));
+        }
+        let held = |ratio, most: f64| match self.stop(play, ratio)? {
+            Some(stop) if stop.far <= most => match give {
+                Some(give) => self.is_deep(play, &stop, ratio, give),
+                None => Ok(()),
+            },
+            Some(Stop { far, by, .. }) => Err(format!(
                 "{} goes {far} until it meets {by}, and {most} is allowed",
                 moving[0]
             )),
             None => Err(format!("nothing stops {}", moving[0])),
         };
         match limit {
-            PlayLimit::AtMost(most) => {
-                let most = count(most)?;
-                no_farther(stop(1.)?, most)
-            }
+            PlayLimit::AtMost(most) => held(1., count(most)?),
             PlayLimit::Locked(most) => {
                 let most = count(most)?;
-                no_farther(stop(1.)?, most)?;
-                no_farther(stop(-1.)?, most)
+                held(1., most)?;
+                held(-1., most)
             }
             PlayLimit::AtLeast(least) => {
                 let least = count(least)?;
-                match stop(1.)? {
-                    Some((far, by)) if far < least => Err(format!(
+                match self.stop(play, 1.)? {
+                    Some(Stop { far, by, .. }) if far < least => Err(format!(
                         "{} goes {far} until it meets {by}, and it should go {least}",
                         moving[0]
                     )),
                     _ => Ok(()),
                 }
             }
-            PlayLimit::Free => match stop(1.)? {
-                Some((far, by)) => Err(format!(
+            PlayLimit::Free => match self.stop(play, 1.)? {
+                Some(Stop { far, by, .. }) => Err(format!(
                     "{} goes {far} until it meets {by}, and it should come free",
                     moving[0]
                 )),
@@ -342,21 +353,19 @@ impl Rebuilt {
         }
     }
 
-    /// How far the parts go until one of them meets another part, in mm or degrees. None if they come free
-    fn stop<'a>(
-        &self,
-        moving: &[Key],
-        obstacles: &'a [Key],
-        pressed: &[[Key; 2]],
-        way: &Travel,
-        ratio: f64,
-    ) -> Result<Option<(f64, &'a Key)>, String> {
+    /// Where one of the parts that go meets another part first. None if they come free
+    fn stop<'a>(&self, play: &PlannedPlay<'a>, ratio: f64) -> Result<Option<Stop<'a>>, String> {
         // a press fit holds however little the two overlap
-        let held = |by: &&Key| pressed.iter().any(|[_, own]| own == *by);
-        if let Some(by) = obstacles.iter().find(held) {
-            return Ok(Some((0., by)));
+        let held = |by: &&Key| play.pressed.iter().any(|[_, own]| own == *by);
+        if let Some(by) = play.obstacles.iter().find(held) {
+            return Ok(Some(Stop {
+                far: 0.,
+                by,
+                travel: None,
+            }));
         }
-        let others = obstacles
+        let others = play
+            .obstacles
             .iter()
             .map(|name| self.whole(name))
             .collect::<Result<Vec<_>, _>>()?;
@@ -367,19 +376,57 @@ impl Rebuilt {
             .iter()
             .map(|own| (own.name, own.solid.as_ref()))
             .collect();
-        let step = way.movement(self, ratio)?;
+        let step = play.way.movement(self, ratio)?;
         let mut first: Option<(f64, &'a Key)> = None;
-        for name in moving {
+        for name in play.moving {
             let found = k::play_of(&self.whole(name)?.solid, &in_the_way, step).map_err(text)?;
             if let Some(stop) = found.stop
                 && first.is_none_or(|(far, _)| found.travel < far)
             {
-                let by = obstacles.iter().find(|own| own.as_str() == stop.part);
+                let by = play.obstacles.iter().find(|own| own.as_str() == stop.part);
                 first = Some((found.travel, by.ok_or("an unknown part is in the way")?));
             }
         }
         // a contact is found just before it happens, and nothing should fail over that
-        Ok(first.map(|(far, by)| (tidy((far * 1000.).round() / 1000.), by)))
+        Ok(first.map(|(travel, by)| Stop {
+            far: tidy((travel * 1000.).round() / 1000.),
+            by,
+            travel: Some(travel),
+        }))
+    }
+
+    /// Whether what stops the parts reaches farther into their way than they can give
+    fn is_deep(
+        &self,
+        play: &PlannedPlay<'_>,
+        stop: &Stop<'_>,
+        ratio: f64,
+        give: f64,
+    ) -> Result<(), String> {
+        let short = |why: &dyn std::fmt::Display| {
+            let (who, by) = (&play.moving[0], stop.by);
+            format!("{who} meets {by}, which should reach more than {give} mm into its way: {why}")
+        };
+        let Some(travel) = stop.travel else {
+            return Err(short(&"a press fit holds them, which has no depth"));
+        };
+        // in the order of the design, as the SDK has them, since a search can use up its work
+        let of = |names: &[Key]| {
+            let there = self.placed().iter().map(|own| &own.name);
+            there
+                .filter(|name| names.contains(name))
+                .map(|name| self.whole(name))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let (going, others) = (of(play.moving)?, of(play.obstacles)?);
+        let going: Vec<&Solid> = going.iter().map(|own| own.solid.as_ref()).collect();
+        let others: Vec<(&str, &Solid)> = others
+            .iter()
+            .map(|own| (own.name, own.solid.as_ref()))
+            .collect();
+        let step = play.way.movement(self, ratio)?;
+        let found = k::stop_depth(&going, &others, step, travel).map_err(|why| short(&why))?;
+        found.prove_deeper_than(give).map_err(|why| short(&why))
     }
 
     pub(super) fn mass_at_most(

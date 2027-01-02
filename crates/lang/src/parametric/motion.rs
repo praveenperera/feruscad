@@ -59,7 +59,7 @@ impl Lower<'_> {
                 .map(|p| target(p))
                 .collect::<Option<Vec<_>>>()
         };
-        if item.call() == "stops_at" && !item.extra(6) {
+        if item.call() == "stops_at" && !item.extra(7) {
             if !matches!(self.scope, Scope::Design)
                 || self
                     .notes
@@ -89,6 +89,7 @@ impl Lower<'_> {
                 obstacles,
                 way,
                 limit: item.arg(1)?.scalar()?,
+                deeper_than: item.optional_length(6)?,
             })));
         }
         let test = match item.call() {
