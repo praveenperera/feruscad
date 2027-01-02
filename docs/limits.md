@@ -41,7 +41,9 @@ Beam-strain checks also omit three common printed-latch failures:
   break then. It stays bent a little and no longer snaps back. A rough common rule for PLA that bends
   many times is 0.5–1% strain, far below the elongation at break in a data sheet.
 - **Shallow catches:** the nozzle rounds the sharp edges of a hook, and use wears them down, so a
-  shallow hook holds less than its drawing says.
+  shallow hook holds less than its drawing says. In a `.fcad` model, `deeper_than` refuses a hook that
+  catches less than [the length that you state](motion.md#the-length-for-a-latch). It says nothing about
+  the force that the hook holds.
 
 The numbers on this page come from the program, or are common rules
 where the page says so.

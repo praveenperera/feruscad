@@ -93,7 +93,11 @@ input width: Length = 50mm in 30mm..=120mm
 let wall = 2mm
 let height = 30mm
 /// Clearance between the cover and the box
-let gap = 0.3mm
+let gap = 0.2mm
+/// How far a hook stands out from its arm
+let reach = 1mm
+/// What use can take off a hook and the edge of its window, both together
+let wear = 0.05mm
 
 fn build() -> Result<Design> {
     let block = box(width, depth: 30mm, height, center: (0mm, 0mm, height / 2))?.named("outer")?
@@ -111,8 +115,8 @@ fn build() -> Result<Design> {
         (inner - 1.6mm, height + 1mm),
         (inner - 1.6mm, 10mm),
         (inner, 11mm),
-        (inner + 1mm, 13mm),
-        (inner + 1mm, 15mm - gap),
+        (inner + reach, 13mm),
+        (inner + reach, 15mm - gap),
         (inner, 15mm - gap),
         (inner, height + 1mm),
     ]
@@ -124,7 +128,9 @@ fn build() -> Result<Design> {
 
     let body = part("body", printed(body)?)?
     let cover = part("cover", printed(cover)?, print: turn(180deg, around: X))?
-    design(parts: [body, cover], fits: [clearance(body, cover, gap)?])
+    // the cover can move to one side by the gap, and wear and the nozzle take some off the edges
+    let held = part_play(cover, along: Z, at_most: 0.5mm, deeper_than: gap + wear + printer.nozzle())?
+    design(parts: [body, cover], fits: [clearance(body, cover, gap)?], requirements: [held])
 }
 
 /// All of a solid, or what a test piece keeps of it
@@ -140,8 +146,12 @@ The report notes that this design has no `assembly_order`, and here none can hel
 past the wall as a collision. Leave the order out, and print the test piece first.
 
 The roots of the arms are rounded, as a sharp inner corner there cracks first, and the rim of the box is beveled to make room for that. This box has no stop behind
-its arms: press them in only as far as the hooks need, or the arms can stay bent. For a clip that is opened often by hand, add a stop. The nozzle rounds small hooks and
-use wears them down, so open and close the test piece several times and check that it still holds.
+its arms: press them in only as far as the hooks need, or the arms can stay bent. For a clip that is opened often by hand, add a stop.
+
+**Hooks have to catch deep enough.** Each one reaches 0.8 mm under the edge of its window, which is `reach` less the gap. `deeper_than` asks for more than 0.65 mm: 0.2 mm that
+the cover can move to the side, 0.05 mm of wear, and one line width of a 0.4 mm nozzle for edges that print less sharp than they are drawn. With `reach = 0.8mm` the check fails, and with a 0.6 mm nozzle
+in the printer profile too. A hook that stands out more than 1 mm gets a warning, as its flat top may need supports. This length is for a latch that opens by hand, so it holds while nobody presses the hooks.
+[Another length](motion.md#the-length-for-a-latch) is right for one that must never open. The check says nothing about force: open and close the test piece several times, pull on it, and see whether it still holds.
 
 ### A small test piece of a joint
 
@@ -152,7 +162,7 @@ feruscad export snap.fcad scene=TestPiece --out out/snap-test
 ```
 
 It is the same joint, as `printed` cuts the slice out of the finished parts: the hooks, the windows and the gap are those of the whole box, and the same
-`clearance` is checked in both scenes. For another joint:
+checks of the gap and the depth of the hooks run in both scenes. For another joint:
 
 - Add an `enum` with a scene for the test piece, build all parts as usual, and cut them with `common` as the last step. Never draw the joint a second time
 - Keep what bends at its full length, with the wall or plate that it starts from

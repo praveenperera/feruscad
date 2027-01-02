@@ -74,7 +74,7 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
 
    Use `insert_step_driven` for a modeled screw or `insert_step_threaded` with `thread_fit` for a tapped hole. Both reject `without` because `assembly_order` supplies the obstacles automatically. Add `with_handle` for driver swing and `with_removal` for service. See `feruscad guide motion.md#driven-screws-and-driver-swing`.
 
-   **FerusCAD treats every part of a model as rigid.** For a part held by a bead, hook or latch on something that bends, add a scene with the arms moved to their stop and ask for `part_play` there too, or state with `deeper_than` how far the arms can move, plus the play to the side of the part that they hold. Holding at rest does not show that the part stays in. See `feruscad guide motion.md#a-part-held-by-something-that-bends`.
+   **FerusCAD treats every part of a model as rigid.** For a part held by a bead, hook or latch on something that bends, add a scene with the arms moved to their stop and ask for `part_play` there too, or state with `deeper_than` how far the arms can move, plus the play to the side of the part that they hold. Holding at rest does not show that the part stays in. For a latch that opens by hand, state only `play + wear + printer.nozzle()`, without the way of the arm: it then holds while nobody moves the arm. No check says anything about force or strength. See `feruscad guide motion.md#a-part-held-by-something-that-bends` and `feruscad guide motion.md#the-length-for-a-latch`.
 
    For a soft or squeezable reference part, ask whether each size was measured loose or under load. Make the size an input whose range covers both, and check its `part_play` at both ends with `--ends`.
 

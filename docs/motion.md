@@ -171,6 +171,24 @@ way of the plug, but the bead reaches 0.4 mm. With `bead=0.8mm` it holds.
 - Without a proven depth, the check never holds. It fails for a press fit, and if the search finds no faces that meet at the stop, as often
   on a taper of only a few degrees. It also fails if the search for the depth ended early, and then the answer says that the depth may be larger. With too little time left for the search, the answer is not clear
 
+### The length for a latch
+
+Drawn edges are sharper than printed ones, and use wears them down. So add wear and the rounding of the print to the play to the side. Whether the way of the arm counts too depends on the latch:
+
+| The latch | `deeper_than` |
+| --- | --- |
+| Must never open by bending, as something blocks its arms after assembly | The full way of an arm to its stop, plus play, wear and rounding |
+| Opens by hand | Only play, wear and rounding: `play + wear + printer.nozzle()`. It holds while nobody moves the arm. With the full way, each latch that opens would fail, and rightly so |
+
+[The cover with two clips](recipes.md#a-lid-that-snaps-on-with-clips) is a complete program for the second case.
+
+- **Rounding** is one line width, `printer.nozzle()`. A round line cannot fill an outer corner, so the corner loses up to half a line as seen from above, and two edges meet in a latch: the hook and its catch.
+  The length follows the nozzle in the [printer profile](printers.md#the-bed-margin-and-what-the-printer-can-do). It comes from geometry and not from measured prints. Add some if your slicer draws lines wider than the nozzle.
+  An edge that lies along the layers comes out stepped instead of round
+- **Wear** is the sum for the hook and its catch. No check knows it, so measure a used test print, or state what you assume
+- Never count on the nozzle to round the root of an arm. An inner corner stays sharp, so give it a fillet
+- **No check says anything about force or strength.** A latch that opens by hand can also open under load. A square or undercut face holds better than a slanted one. Pull on a test print
+
 ## The order of assembly
 
 A part can fit in its final position and still be impossible to insert. For an assembly check, use `assembly_order` to start from a base and put one part in place per step.
