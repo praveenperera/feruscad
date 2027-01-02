@@ -300,6 +300,7 @@ fn capture_scope(
             scope,
             definitions: BTreeMap::new(),
             parameter_names: BTreeSet::new(),
+            source_names: BTreeSet::new(),
             formulas: vec![],
             parts: ModelParts::default(),
             notes: vec![],
@@ -329,6 +330,7 @@ fn capture_scope(
             let lost = lost.map(|(_, loft)| lost_sizes::transfer(source, ItemId::Model, loft));
             Error::Model(e, losses.chain(lost).collect())
         })?;
+        model = model.with_source_names(state.source_names);
         let lost = lost.iter().map(|(part, loft)| {
             let part = model.part_id(part).map_or(ItemId::Model, ItemId::Part);
             lost_sizes::transfer(source, part, loft)
@@ -356,6 +358,7 @@ struct Lower<'a> {
     scope: Scope,
     definitions: BTreeMap<Span, Definition>,
     parameter_names: BTreeSet<Key>,
+    source_names: BTreeSet<Key>,
     formulas: Vec<(Span, Key, Formula)>,
     parts: ModelParts,
     notes: Vec<(Owner, Transfer)>,
@@ -1629,6 +1632,33 @@ impl Lower<'_> {
         inputs.filter_map(|(name, ..)| name.parse().ok()).collect()
     }
 
+    /// The parameters that a new line in `build` can name, as their name stands for nothing else there
+    fn names_in_build(&self) -> BTreeSet<Key> {
+        let inputs = self.syntax.inputs();
+        let inputs = inputs.map(|(name, span, _)| (name, Some(span)));
+        let (statements, _) = self.syntax.build();
+        let direct = statements.iter().filter_map(|step| match step {
+            Statement::Let(own) => Some(own),
+            Statement::Do(_) => None,
+        });
+        let bound = self.syntax.globals().chain(direct).flat_map(|own| {
+            let (names, value) = match &own.target {
+                Target::Name(name) => (std::slice::from_ref(name), Some(own.value.span)),
+                Target::Parts(names, _) => (names.as_slice(), None),
+            };
+            names.iter().map(move |name| (&*name.text, value))
+        });
+        let mut places: BTreeMap<&str, Vec<Option<Span>>> = BTreeMap::new();
+        for (name, value) in inputs.chain(bound) {
+            places.entry(name).or_default().push(value);
+        }
+        let own = self.formulas.iter().filter(|(value, key, _)| {
+            let places = places.get(key.as_str());
+            places.is_some_and(|all| *all == [Some(*value)])
+        });
+        own.map(|(_, key, _)| key.clone()).collect()
+    }
+
     fn bind(&mut self, b: &Binding) {
         let span = b.value.span;
         let name = match &b.target {
@@ -2085,6 +2115,7 @@ impl Lower<'_> {
             self.hold_pressed_parts(design, &captured);
             self.discarded(&seen);
         }
+        self.source_names = self.names_in_build();
         let raw_formulas = std::mem::take(&mut self.formulas);
         checks.close_dependencies(&raw_formulas, &self.rules);
         let formulas: Vec<(Key, Formula)> = raw_formulas

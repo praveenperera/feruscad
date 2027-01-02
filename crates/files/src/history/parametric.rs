@@ -268,6 +268,8 @@ pub struct ParametricModel {
     status: Vec<Status>,
     /// What was known elsewhere and is not in this model
     noted: Vec<Transfer>,
+    /// The parameters that a new line of the source can name
+    source_names: BTreeSet<Key>,
 }
 
 /// The ids of all that is in a model
@@ -617,6 +619,7 @@ impl ParametricModel {
             own,
             status,
             noted: Vec::new(),
+            source_names: BTreeSet::new(),
         })
     }
 
@@ -828,6 +831,7 @@ impl ParametricModel {
             status,
             assembly: self.assembly.clone(),
             noted: noted.cloned().collect(),
+            source_names: self.source_names.clone(),
             own,
             ids,
         })
@@ -1023,6 +1027,18 @@ impl ParametricModel {
         }
         self.noted.push(note);
         Ok(self)
+    }
+
+    /// The model with the parameters that a new line of its source can name
+    pub fn with_source_names(mut self, names: BTreeSet<Key>) -> Self {
+        self.source_names = names;
+        self
+    }
+
+    /// The parameters whose name means the same in a new line of the source. All others have a name
+    /// that only this model has, or none that can be told apart. Empty without a source
+    pub fn source_names(&self) -> &BTreeSet<Key> {
+        &self.source_names
     }
 
     /// Drops stored invalidation notes for the named requirements without changing item IDs

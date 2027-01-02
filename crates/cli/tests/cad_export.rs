@@ -255,11 +255,10 @@ fn apart(from: Point3, to: Point3) -> Result<Length> {
         assert_eq!(exit, 1, "{text}");
         assert_has(
             &text,
-            &[
-                "the distance between two points",
-                "`require from.distance_to(to) >= 1mm`",
-            ],
+            &["For two points `from` and `to`, a limit on `from.distance_to(to)` says the same"],
         );
+        // the coordinates of both balls would fill many lines
+        assert!(!text.contains("such as"), "{text}");
         assert!(!folder.0.join("chain.f3d").exists());
     }
 
@@ -595,7 +594,7 @@ fn rod(from: Point3, to: Point3) -> Result<Solid> {
         own.replace("plate)?]", "plate, least_contact: 0mm2)?]")
     };
     let text = fusion_refusal("cad-name-rod-free", &rods("require apart >= 0mm"));
-    assert_has(&text, &["the distance between two points"]);
+    assert_has(&text, &["a limit on `from.distance_to(to)` says the same"]);
     let one = rods("require apart >= 1mm, \"apart\"");
     let least = rods("let least = 1mm\n    require apart >= least, \"apart\"");
     let least = Folder::new("cad-name-rod-least", &[("model.fcad", &least)]);
@@ -629,6 +628,12 @@ fn the_limit_that_a_fusion_refusal_shows_works_when_it_is_copied() {
     };
     let long = (1..=4).map(|i| format!("(a - b * 0.{i}1) * (a + b * {i}.11)"));
     let long = long.collect::<Vec<_>>().join(" + ");
+    let helper = r#"
+fn far(a: Length, b: Length) -> Length {
+    let wall = 2mm
+    1mm * (1mm / (a - b - wall))
+}
+"#;
     for (name, lines, wanted, stricter) in [
         (
             "area",
@@ -684,8 +689,89 @@ fn the_limit_that_a_fusion_refusal_shows_works_when_it_is_copied() {
             &format!("require {long} >= 0mm2"),
             None,
         ),
+        (
+            "factor",
+            format!(
+                "require a * a - b * b >= 0mm2\n    {}",
+                at("40mm * (1 / (((a * a - b * b) / (1mm * 1mm)).sqrt() * 2 - b / 1mm))")
+            ),
+            "require ((a * a - b * b) / (1mm * 1mm)).sqrt() * 2 - b / 1mm > 0",
+            None,
+        ),
+        (
+            "second-of-a-name",
+            format!(
+                "let k = a * 3\n    let k = a - b + k * 0\n    {}",
+                at("40mm * (1mm / k)")
+            ),
+            "require a - b + a * 3 * 0 > 0mm",
+            None,
+        ),
+        (
+            "first-of-a-name",
+            format!(
+                "let k = a - b\n    let far = 40mm * (1mm / k)\n    let k = a * 3\n    {}",
+                at("far + k * 0")
+            ),
+            "require a - b > 0mm",
+            None,
+        ),
+        (
+            "name",
+            format!("let gap = a - b\n    {}", at("40mm * (1mm / gap)")),
+            "require gap > 0mm",
+            Some(">= 1mm"),
+        ),
+        (
+            "constant",
+            format!(
+                "let wall = 2mm\n    {}",
+                at("40mm * (1mm / (a - b - wall))")
+            ),
+            "require a - b - wall > 0mm",
+            None,
+        ),
+        (
+            "hole",
+            at("40mm * (1mm / (a - printer.hole(b)))"),
+            "require a - (b + 0.2mm) > 0mm",
+            None,
+        ),
+        (
+            "no-points",
+            at("40mm * (1 / ((a - b).hypot(a - 20mm) / 1mm))"),
+            "require ((a - b) * (a - b) + (a - 20mm) * (a - 20mm)).sqrt() / 1mm > 0",
+            Some("> 0.5"),
+        ),
+        (
+            "points",
+            format!(
+                "let from = (b, a, 0mm)\n    let to = (a, b, 0mm)\n    let apart = from.distance_to(to)\n    {}",
+                at("40mm * (1mm / apart)")
+            ),
+            "require apart > 0mm",
+            Some(">= 1mm"),
+        ),
+        (
+            "helper",
+            at("far(a: a, b: b)"),
+            "require a - b - 2mm > 0mm",
+            None,
+        ),
     ] {
-        let text = fusion_refusal(&format!("cad-advice-{name}"), &two_free_sides(&lines));
+        let with_helper = |lines: &str| {
+            let own = two_free_sides(lines);
+            if name == "helper" { own + helper } else { own }
+        };
+        let text = fusion_refusal(&format!("cad-advice-{name}"), &with_helper(&lines));
+        let has_points = ["no-points", "points"].contains(&name);
+        assert_eq!(
+            text.contains(
+                "For two points `from` and `to`, a limit on `from.distance_to(to)` says the same"
+            ),
+            has_points,
+            "{name}: {text}"
+        );
         let (_, shown) = text.split_once("such as `").expect(&text);
         let (shown, _) = shown.split_once('`').unwrap();
         assert_eq!(shown, wanted, "{name}: {text}");
@@ -693,7 +779,8 @@ fn the_limit_that_a_fusion_refusal_shows_works_when_it_is_copied() {
         let limit = &shown[shown.len() - limit.len() - 1..];
         let stricter = stricter.map(|own| shown.replace(limit, own));
         for line in std::iter::once(shown.to_owned()).chain(stricter) {
-            let source = two_free_sides(&format!("{line}\n    {lines}"));
+            let lines = lines.replace("let plate =", &format!("{line}\n    let plate ="));
+            let source = with_helper(&lines);
             let folder = Folder::new(&format!("cad-copied-{name}"), &[("model.fcad", &source)]);
             let report = export(&folder, &STRICT_FUSION);
             assert_eq!(
@@ -701,6 +788,23 @@ fn the_limit_that_a_fusion_refusal_shows_works_when_it_is_copied() {
                 "{line}"
             );
         }
+    }
+
+    // a line that the source does not have words for would not work
+    for (name, lines) in [
+        ("inverse", at("40mm * ((0.01 / 1mm) / (1 / b - 1 / a))")),
+        (
+            "other-input",
+            format!("let b = b + 1mm\n    {}", at("40mm * (1mm / (a - b))")),
+        ),
+        (
+            "printer",
+            at("40mm * (1mm / (a - b - printer.gap(.Sliding)))"),
+        ),
+    ] {
+        let text = fusion_refusal(&format!("cad-no-words-{name}"), &two_free_sides(&lines));
+        assert_has(&text, &["State a limit for it in the source"]);
+        assert!(!text.contains("such as"), "{name}: {text}");
     }
 }
 

@@ -19,7 +19,7 @@ use super::formula::{Formula, Kind, NameError, ParameterName, Quantity};
 use super::meaning::Meanings;
 use super::range::{Range, Side};
 use super::solve::solved;
-use super::source_words;
+use super::source_words::{self, Said};
 use super::tolerance::SPECK;
 
 #[path = "loft.rs"]
@@ -739,12 +739,18 @@ struct Entry {
 /// Fusion reads some names as a function, a constant or a unit. Such a parameter gets another name,
 /// which no other parameter has
 #[derive(Clone, Debug, Default, PartialEq)]
-struct SourceNames(BTreeMap<String, ParameterName>);
+struct SourceNames {
+    /// The names in the file of those that Fusion cannot read
+    renamed: BTreeMap<String, ParameterName>,
+    /// Those that mean the same in a new line of the source
+    known: BTreeSet<String>,
+}
 
 impl SourceNames {
     /// The names for all parameters of the source, given all names that are in use
     fn new<'a>(
         names: impl Iterator<Item = &'a str>,
+        known: impl Iterator<Item = &'a str>,
         taken: &mut BTreeSet<String>,
     ) -> Result<Self, NameError> {
         let mut own = BTreeMap::new();
@@ -760,15 +766,20 @@ impl SourceNames {
             }
             own.insert(name.to_owned(), free.parse()?);
         }
-        Ok(Self(own))
+        Ok(Self {
+            renamed: own,
+            known: known.map(str::to_owned).collect(),
+        })
     }
 
     fn of<'a>(&'a self, source: &'a str) -> &'a str {
-        self.0.get(source).map_or(source, ParameterName::as_str)
+        self.renamed
+            .get(source)
+            .map_or(source, ParameterName::as_str)
     }
 
     fn source_of<'a>(&'a self, name: &'a str) -> &'a str {
-        let mut all = self.0.iter();
+        let mut all = self.renamed.iter();
         all.find(|(_, own)| own.as_str() == name)
             .map_or(name, |(source, _)| source)
     }
@@ -846,12 +857,16 @@ impl Known for Recipe {
         Self::amount_now(self, formula).ok()
     }
 
-    fn source_words(&self, formula: &Formula) -> String {
+    fn source_words(&self, formula: &Formula) -> Option<String> {
         source_words::of(formula, &|id| {
             let own = &self.sizes[id.0];
-            match own.origin {
-                Origin::Generated => Err(&own.formula),
-                _ => Ok(self.names.source_of(own.name())),
+            let source = self.names.source_of(own.name());
+            if own.origin == Origin::Authored && self.names.known.contains(source) {
+                Said::Name(source)
+            } else if own.formula.is_fixed() {
+                Said::Nothing
+            } else {
+                Said::Formula(&own.formula)
             }
         })
     }
@@ -872,11 +887,15 @@ impl Recipe {
         Ok(())
     }
 
-    /// Reserve source names before allocating any local dimensions
-    pub fn with_names<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Result<Self> {
+    /// Reserve source names before allocating any local dimensions. The known ones mean the same in a
+    /// new line of the source
+    pub fn with_names<'a>(
+        names: impl Iterator<Item = &'a str> + Clone,
+        known: impl Iterator<Item = &'a str>,
+    ) -> Result<Self> {
         let mut taken = names.clone().map(str::to_ascii_lowercase).collect();
         Ok(Self {
-            names: SourceNames::new(names, &mut taken)?,
+            names: SourceNames::new(names, known, &mut taken)?,
             taken,
             ..Self::default()
         })

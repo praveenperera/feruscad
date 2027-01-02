@@ -24,8 +24,8 @@ pub trait Known {
     fn words(&self, formula: &Formula) -> String;
     /// The value now, whatever it counts
     fn amount_now(&self, formula: &Formula) -> Option<Quantity>;
-    /// A formula in the words that the source would have for it
-    fn source_words(&self, formula: &Formula) -> String;
+    /// A formula in words that mean the same in the source, if it has them
+    fn source_words(&self, formula: &Formula) -> Option<String>;
 }
 
 /// What a part of a formula needs to have a value
@@ -84,7 +84,7 @@ fn example(of: &Formula, needs: Needs, known: &impl Known) -> Option<String> {
         Needs::NotZero if now.value < 0.0 => "<",
         Needs::NotZero => ">",
     };
-    let words = known.source_words(of);
+    let words = known.source_words(of)?;
     Some(format!("`require {words} {limit} 0{unit}`"))
 }
 
@@ -95,8 +95,11 @@ enum Needs {
     NotBelow,
 }
 
+/// The most letters of a line about the coordinates of two points. `distance_to` says it in fewer
+const WIDEST_DISTANCE: usize = 120;
+
 fn advice(example: Option<String>) -> String {
-    let such = example.map_or_else(String::new, |own| format!(", such as {own}"));
+    let such = example.map_or_else(String::new, |own| format!(", such as {own} in `build`"));
     format!("State a limit for it in the source{such}")
 }
 
@@ -106,11 +109,13 @@ pub fn check(formula: &Formula, known: &impl Known) -> Result<()> {
     match Need::all(formula).find(|own| !own.is_met(|of| known.range(of))) {
         None => Ok(()),
         Some(Need::Divisor { whole, by }) => {
-            let advice = if known.is_distance(by) {
-                "This is the distance between two points. State in the source how far apart they stay, such as `require from.distance_to(to) >= 1mm`, with these two points and the least distance of the design".into()
-            } else {
-                advice(example(by, Needs::NotZero, known))
-            };
+            let is_distance = known.is_distance(by);
+            let example = example(by, Needs::NotZero, known);
+            let mut advice =
+                advice(example.filter(|own| !is_distance || own.len() <= WIDEST_DISTANCE));
+            if is_distance {
+                advice += ". For two points `from` and `to`, a limit on `from.distance_to(to)` says the same";
+            }
             bail!(
                 "{} divides by {}, which nothing in the source keeps away from 0, and Fusion keeps old sizes without a word when it is 0. {advice}",
                 known.words(whole),

@@ -742,10 +742,11 @@ impl<'a> Translation<'a> {
     ) -> Result<Self> {
         let all = model.parameters().formulas().iter();
         let all = all.map(|(name, _)| name.as_str());
+        let known = model.source_names().iter().map(Key::as_str);
         Ok(Self {
             model,
             names,
-            recipe: Recipe::with_names(all)?,
+            recipe: Recipe::with_names(all, known)?,
             milestones: Vec::new(),
             assumptions: Vec::new(),
             kept: Kept::default(),

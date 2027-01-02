@@ -274,11 +274,12 @@ fn a_limit_above_zero_is_enough() {
 #[test]
 fn points_that_can_meet_are_refused_with_the_missing_requirement() {
     let why = refusal(&chain(|_| None));
-    assert!(why.contains("the distance between two points"), "{why}");
     assert!(
-        why.contains("`require from.distance_to(to) >= 1mm`"),
+        why.contains("a limit on `from.distance_to(to)` says the same"),
         "{why}"
     );
+    // the model has no source whose words a line could take
+    assert!(!why.contains("such as"), "{why}");
 }
 
 #[test]

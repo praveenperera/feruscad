@@ -359,13 +359,17 @@ impl Formula {
         }
     }
 
+    /// Whether it is 1 mm, which only counts others
+    pub fn is_one_mm(&self) -> bool {
+        matches!(self, Self::Amount(own) if own.kind == Kind::Length && own.number == 1.0)
+    }
+
     /// The area that a root is taken of, if its square mm are only counted for Fusion as in
     /// [`Self::root`]
     pub fn counted_area(&self) -> Option<&Self> {
-        let one = |own: &Self| matches!(own, Self::Amount(own) if own.kind == Kind::Length && own.number == 1.0);
         match self {
             Self::Both(area, Sign::Over, square) => match &**square {
-                Self::Both(a, Sign::Times, b) if one(a) && one(b) => Some(area),
+                Self::Both(a, Sign::Times, b) if a.is_one_mm() && b.is_one_mm() => Some(area),
                 _ => None,
             },
             _ => None,

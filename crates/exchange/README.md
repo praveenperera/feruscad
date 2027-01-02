@@ -263,8 +263,11 @@ the edit. The writer therefore needs a proof for each of them:
   point on the negative side, so the dimension stays above 0 on both sides
 - Where Fusion has no such construction, such as for the bend of an arc or an angle between lines,
   an unproven side is refused
-- A divisor whose range can reach 0 and a root whose range can go below 0 are refused. The reason shows
-  a requirement that is missing in the words of the source, such as `require a * a - b * b >= 0mm2`
+- A divisor whose range can reach 0 and a root whose range can go below 0 are refused. If the source has
+  words for all of it, the reason shows a requirement for `build` that is enough, such as
+  `require a * a - b * b >= 0mm2`. It shows none for an input whose name `build` gives to
+  something else, for a gap of the printer, or for a value without a unit in the language, such as
+  `1 / b - 1 / a`
 - A limit holds for every formula that always has the same value. It does not matter in which order the
   source writes the terms, which names it gives them, or that the writer splits long equations
 - A limit on a name that only the requirement reads counts as one on the formula of that name. The file
