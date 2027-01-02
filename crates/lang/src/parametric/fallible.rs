@@ -65,13 +65,13 @@ impl Lower<'_> {
     /// The value of a `match` that only hands errors on
     pub(super) fn fallible(&mut self, value: &Expr, arms: &[Arm]) -> Option<Value> {
         let (name, then) = success(arms)?;
-        let value = self.expr(value);
-        if matches!(value.kind, Kind::Unknown) {
-            self.omitted(self.active.clone(), IntentKind::Features, value.span);
-            return Some(value);
+        let own = self.trailed(value);
+        if matches!(own.value.kind, Kind::Unknown) {
+            self.omitted(self.active.clone(), IntentKind::Features, own.value.span);
+            return Some(own.value);
         }
-        value.calls(&mut self.calls, &self.active);
-        self.with_local(name.span, value, |s| Some(s.expr(then)))
+        own.value.calls(&mut self.calls, &self.active);
+        self.with_local(name.span, own, |s| Some(s.expr(then)))
     }
 
     /// A case of an enum of the model itself, which has no call

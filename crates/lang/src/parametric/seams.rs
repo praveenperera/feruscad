@@ -1,7 +1,12 @@
 //! Seams that split a part, the joints that hold its pieces, and piece counts
 use super::{
     Block, Expr, ExprKind, Formula, Key, Kind, Lower, Node, PlannedDirection, Resolved, Span,
-    Value, bare, key, numbers::formula, printer::Rule, provenance::Switches,
+    Value, bare,
+    expand::{Named, Trail},
+    key,
+    numbers::formula,
+    printer::Rule,
+    provenance::Switches,
 };
 use crate::syntax::{For, Target};
 use feruscad::{Dovetails, Length, Pins};
@@ -376,6 +381,7 @@ impl Lower<'_> {
         span: Span,
         [from, pieces]: [&Value; 2],
         to: &Expr,
+        trail: &Trail,
     ) -> Option<Value> {
         let (Target::Name(index), ExprKind::Name(count)) = (&step.target, &bare(to).kind) else {
             return None;
@@ -391,8 +397,10 @@ impl Lower<'_> {
             }
             own
         }));
-        let [at, all] = [(index.span, 0), (count, 1)]
-            .map(|(span, i)| self.node(span, Kind::Scalar(Formula::of(&rounds.0[i]))));
+        let [at, all] = [(index.span, 0), (count, 1)].map(|(span, i)| {
+            let value = self.node(span, Kind::Scalar(Formula::of(&rounds.0[i])));
+            Named::new(value, trail)
+        });
         // the steps of the pattern round leave no trace in the model
         let before = self.checkpoint();
         let calls = self.calls.clone();

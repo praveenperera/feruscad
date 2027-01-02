@@ -25,8 +25,8 @@ use feruscad_files::parametric::{
 };
 
 use super::{
-    BTreeMap, Binary, Block, Expr, ExprKind, Formula, Kind, Lower, Node, Parameters, Piece,
-    PlannedDirection, Series, Site, Span, Statement, Value, axis_step, profiles2d::path,
+    BTreeMap, BTreeSet, Binary, Block, Expr, ExprKind, Formula, Key, Kind, Lower, Node, Parameters,
+    Piece, PlannedDirection, Series, Site, Span, Statement, Value, axis_step, profiles2d::path,
 };
 
 type Length3 = [Formula; 3];
@@ -159,24 +159,28 @@ fn block_prints(block: &Block) -> bool {
     block.statements.iter().all(is_printed) && block.result.as_deref().is_none_or(only_prints)
 }
 
-/// Fixed numbers for the questions about a file
-struct Fixed(std::rc::Rc<Parameters>);
+/// What is known before a rebuild, and the sizes that only went in as the numbers they have now
+struct Fixed {
+    known: Rc<Parameters>,
+    lost: BTreeSet<Key>,
+}
 
 impl Fixed {
-    fn number(&self, size: &Formula) -> Option<f64> {
-        self.0.value_of(size).ok().map(|own| own.value)
+    fn number(&mut self, size: &Formula) -> Option<f64> {
+        self.lost.extend(size.parameters());
+        self.known.value_of(size).ok().map(|own| own.value)
     }
 
-    fn place(&self, at: &Length3) -> Option<Point3> {
+    fn place(&mut self, at: &Length3) -> Option<Point3> {
         let [x, y, z] = at.each_ref().map(|own| self.number(own).map(mm));
         Some(Point3::new(x?, y?, z?))
     }
 
-    fn way(&self, way: &PlannedDirection) -> Option<Direction> {
+    fn way(&mut self, way: &PlannedDirection) -> Option<Direction> {
         Direction::toward(self.place(&along(way, Formula::mm(1.)))?).ok()
     }
 
-    fn finder(&self, query: &FeatureQuery<Planned>) -> Option<FeatureFinder> {
+    fn finder(&mut self, query: &FeatureQuery<Planned>) -> Option<FeatureFinder> {
         query.rules.iter().try_fold(features(), |own, rule| {
             Some(match rule {
                 FeatureRule::Is { shape } => match shape {
@@ -250,12 +254,26 @@ impl Lower<'_> {
         );
     }
 
+    /// What follows from the sizes as they are now, which they are lost in
+    fn as_now<T>(&mut self, work_out: impl FnOnce(&mut Fixed) -> Option<T>) -> Option<T> {
+        let mut fixed = Fixed {
+            known: self.constants(),
+            lost: BTreeSet::new(),
+        };
+        let found = work_out(&mut fixed)?;
+        self.expansion.lose_all(fixed.lost);
+        Some(found)
+    }
+
     /// The answer of a call on something from a file, unless it stays a call
     pub(super) fn measured_on_file(&mut self, call: &Node) -> Option<Value> {
         if call.call() == "angle_to" {
-            let fixed = Fixed(self.constants());
-            let way = |i| fixed.way(&call.arg(i)?.direction()?);
-            let angle = Formula::fixed(way(0)?.angle_to(way(1)?));
+            let ways = [0, 1].map(|i| call.arg(i).and_then(Node::direction));
+            let [Some(from), Some(to)] = ways else {
+                return None;
+            };
+            let angle = self.as_now(|fixed| Some(fixed.way(&from)?.angle_to(fixed.way(&to)?)))?;
+            let angle = Formula::fixed(angle);
             return Some(self.node(call.span, Kind::Scalar(angle)));
         }
         let Kind::Given(own) = &call.arg(0)?.kind else {
@@ -346,14 +364,13 @@ impl Lower<'_> {
                 return Some(self.node(span, Kind::Scalar(volume)));
             }
             "find_feature" | "nearest_feature" => {
-                let fixed = Fixed(self.constants());
                 let query = call.arg(1)?.feature_query()?;
-                let finder = fixed.finder(&query)?;
+                let finder = self.as_now(|fixed| fixed.finder(&query))?;
                 let (feature, pick) = if call.call() == "find_feature" {
                     (solid.find_feature(&finder).ok()?, FeaturePick::Only {})
                 } else {
                     let place = call.arg(2)?.coords()?;
-                    let to = fixed.place(&place)?;
+                    let to = self.as_now(|fixed| fixed.place(&place))?;
                     let topology = solid.topology().ok()?;
                     let pick = FeaturePick::Nearest {
                         place: Point(place),
@@ -372,7 +389,7 @@ impl Lower<'_> {
                     Some(finder) => finder.feature_query()?,
                     None => FeatureQuery { rules: vec![] },
                 };
-                let finder = Fixed(self.constants()).finder(&query)?;
+                let finder = self.as_now(|fixed| fixed.finder(&query))?;
                 let found = solid.topology().ok()?.find_features(&finder).ok()?;
                 if found.is_empty() && call.call() == "find_features" {
                     return None;

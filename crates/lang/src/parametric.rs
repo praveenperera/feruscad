@@ -29,6 +29,7 @@ mod surface_detail;
 mod text_inputs;
 
 use bounds::Bounds;
+use expand::{Named, Trail};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -351,7 +352,7 @@ struct Lower<'a> {
     drawing_calls: BTreeMap<Key, Value>,
     syntax: &'a Syntax<'a>,
     scope: Scope,
-    definitions: BTreeMap<Span, Resolved>,
+    definitions: BTreeMap<Span, Definition>,
     parameter_names: BTreeSet<Key>,
     formulas: Vec<(Span, Key, Formula)>,
     parts: ModelParts,
@@ -487,6 +488,22 @@ enum Kind {
 struct Resolved {
     written: Span,
     value: Value,
+}
+
+/// A name outside of helpers, with the expression that states it
+struct Definition {
+    written: Span,
+    named: Named,
+}
+
+impl Definition {
+    /// A value that the source states itself, as an input
+    fn given(span: Span, value: Value) -> Self {
+        Self {
+            written: span,
+            named: Named::new(value, &Trail::default()),
+        }
+    }
 }
 
 impl Resolved {
@@ -1100,7 +1117,7 @@ fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
 // A loop evaluates every row, but only the selected row's formulas drive its part.
 fn trace(
     syntax: &Syntax<'_>,
-    definitions: &BTreeMap<Span, Resolved>,
+    definitions: &BTreeMap<Span, Definition>,
     reached: &mut BTreeSet<Span>,
     mut pending: Vec<Span>,
 ) {
@@ -1180,14 +1197,10 @@ impl Lower<'_> {
         let kind = match &e.kind {
             ExprKind::Name(n) => {
                 if let Some(declaration) = self.syntax.declaration(n.span) {
-                    self.expansion.read(declaration);
-                    if let Some(value) = self.expansion.local(declaration) {
-                        return self.resolved_switch(value);
-                    }
-                    if let Some(definition) = self.definitions.get(&declaration) {
-                        return self.resolved_switch(definition.value.clone());
-                    }
-                    return Resolved::unknown(e.span).value;
+                    return match self.read(declaration) {
+                        Some(value) => self.resolved_switch(value),
+                        None => Resolved::unknown(e.span).value,
+                    };
                 }
                 match n.text.as_ref() {
                     "X" => Kind::Direction(PlannedDirection::Cardinal(CardinalAxis::PosX)),
@@ -1311,13 +1324,8 @@ impl Lower<'_> {
                         Binary::Less | Binary::More | Binary::AtLeast | Binary::AtMost
                     )
                     .then(|| {
-                        if let Some(holds) = self.bounded_comparison(&a, *operator, &b) {
-                            for side in [&a, &b].into_iter().filter_map(|side| side.scalar()) {
-                                self.lose(&side);
-                            }
-                            return Some(Kind::Truth(holds));
-                        }
-                        self.driven_comparison(&a, *operator, &b)
+                        self.bounded_comparison(&a, *operator, &b)
+                            .or_else(|| self.driven_comparison(&a, *operator, &b))
                     })
                     .flatten()
                     .or_else(|| self.along_whole_skin(&a, *operator, &b))
@@ -1584,8 +1592,7 @@ impl Lower<'_> {
                     Owner::Binding(span)
                 };
                 let previous = std::mem::replace(&mut self.active, owner.clone());
-                let (value, trail) = self.trailed(&b.value);
-                self.expansion.record_target(&b.target, trail);
+                let Named { value, trail } = self.trailed(&b.value);
                 self.active = previous;
                 if let Some(items) = value.items().filter(|xs| {
                     xs.len() == names.len() && xs.iter().all(|x| !matches!(x.kind, Kind::Unknown))
@@ -1594,18 +1601,17 @@ impl Lower<'_> {
                     for (name, item) in names.iter().zip(items) {
                         let item = self.decided(item.clone(), &value.chosen_by);
                         let value = self.named_lookup(&b.value, name, &item).unwrap_or(item);
-                        self.definitions.insert(
-                            name.span,
-                            Resolved {
-                                written: span,
-                                value,
-                            },
-                        );
+                        let named = Named::new(value, &trail);
+                        let written = span;
+                        self.definitions
+                            .insert(name.span, Definition { written, named });
                     }
                     return;
                 }
                 for name in names.iter().filter(|name| !name.is_nothing()) {
-                    self.definitions.insert(name.span, Resolved::unknown(span));
+                    let value = Resolved::unknown(span).value;
+                    self.definitions
+                        .insert(name.span, Definition::given(span, value));
                 }
                 self.omitted(owner, IntentKind::Equations, span);
                 return;
@@ -1617,8 +1623,10 @@ impl Lower<'_> {
             Owner::Binding(span)
         };
         let previous = std::mem::replace(&mut self.active, owner.clone());
-        let (mut v, trail) = self.bound_value(b);
-        self.expansion.record_target(&b.target, trail);
+        let Named {
+            value: mut v,
+            trail,
+        } = self.bound_value(b);
         self.active = previous;
         if !name.is_nothing() {
             v = self.named_drawing(&name.text, v);
@@ -1650,13 +1658,10 @@ impl Lower<'_> {
         }
         // keep the effects of a binding even after its name is shadowed
         v.calls(&mut self.calls, &owner);
-        self.definitions.insert(
-            name.span,
-            Resolved {
-                written: span,
-                value: v,
-            },
-        );
+        let named = Named { value: v, trail };
+        let written = span;
+        self.definitions
+            .insert(name.span, Definition { written, named });
     }
 
     fn discarded(&mut self, represented: &BTreeMap<Site, (&'static str, Owner)>) {
@@ -1808,13 +1813,8 @@ impl Lower<'_> {
                     },
                 );
                 let value = self.node(span, Kind::Choice(k.clone()));
-                self.definitions.insert(
-                    span,
-                    Resolved {
-                        written: span,
-                        value,
-                    },
-                );
+                self.definitions
+                    .insert(span, Definition::given(span, value));
                 continue;
             }
             if let Ok(k) = &key
@@ -1831,13 +1831,8 @@ impl Lower<'_> {
                     },
                 );
                 let value = self.node(span, Kind::Switch(k.clone(), true));
-                self.definitions.insert(
-                    span,
-                    Resolved {
-                        written: span,
-                        value,
-                    },
-                );
+                self.definitions
+                    .insert(span, Definition::given(span, value));
                 continue;
             }
             // a font has no field to edit, so its key does not have to be its name
@@ -1850,13 +1845,8 @@ impl Lower<'_> {
                 && let Some(kind) = self.content_input(input, k, span)
             {
                 let value = self.node(span, kind);
-                self.definitions.insert(
-                    span,
-                    Resolved {
-                        written: span,
-                        value,
-                    },
-                );
+                self.definitions
+                    .insert(span, Definition::given(span, value));
                 continue;
             }
             if input.ty == "File"
@@ -1866,42 +1856,33 @@ impl Lower<'_> {
                 let bytes = bytes.into();
                 let given = freeform_topo::Given::File { name, bytes };
                 let value = self.node(span, Kind::Given(given));
-                self.definitions.insert(
-                    span,
-                    Resolved {
-                        written: span,
-                        value,
-                    },
-                );
+                self.definitions
+                    .insert(span, Definition::given(span, value));
                 continue;
             }
             let integer = key.as_ref().ok().and_then(|k| integers.input(input, k));
             let values = values.or(integer);
             let (Ok(k), Some([value, lo, hi])) = (key, values) else {
                 self.omitted(Owner::Binding(span), IntentKind::Equations, span);
-                self.definitions.insert(span, Resolved::unknown(span));
+                let value = Resolved::unknown(span).value;
+                self.definitions
+                    .insert(span, Definition::given(span, value));
                 continue;
             };
             input_keys.insert(k.clone());
             self.formulas.push((span, k.clone(), Formula::fixed(value)));
             let left = Formula::of(&k);
-            self.definitions.insert(
-                span,
-                Resolved {
-                    written: span,
-                    value: Rc::new(Node::synthetic(
-                        span,
-                        if integer.is_some() {
-                            Kind::Integer(
-                                left.clone(),
-                                Bounds::new([lo.value as i64, hi.value as i64]),
-                            )
-                        } else {
-                            Kind::Scalar(left.clone())
-                        },
-                    )),
-                },
-            );
+            let kind = if integer.is_some() {
+                Kind::Integer(
+                    left.clone(),
+                    Bounds::new([lo.value as i64, hi.value as i64]),
+                )
+            } else {
+                Kind::Scalar(left.clone())
+            };
+            let value = Rc::new(Node::synthetic(span, kind));
+            self.definitions
+                .insert(span, Definition::given(span, value));
             for (limit, end) in [(Limit::GreaterOrEqual, lo), (Limit::LessOrEqual, hi)] {
                 let reason = format!("{name} {} {end}", limit.as_str());
                 let check = Check::Formula {

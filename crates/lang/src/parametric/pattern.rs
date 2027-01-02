@@ -1,7 +1,8 @@
 //! Solid arrays and the affine subset of list comprehensions and folds.
 use super::{
     Binary, Bounds, CardinalAxis, Expr, ExprKind, Formula, Key, Kind, Lower, Node, Parameters,
-    PlannedDirection, Resolved, Series, Span, Statement, Target, Value, axis_step, bare, expand,
+    PlannedDirection, Resolved, Series, Span, Statement, Target, Value, axis_step, bare,
+    expand::{self, Named, Trail},
 };
 use crate::{
     check::{InputKind, ProgramInput},
@@ -568,9 +569,9 @@ impl Lower<'_> {
         &mut self,
         step: &For,
         span: Span,
-        start: &Node,
-        end: &Node,
+        [start, end]: [&Node; 2],
         inclusive: bool,
+        trail: &Trail,
     ) -> Option<Value> {
         let outer = Range::new(start, end, inclusive)?;
         let Target::Name(index) = &step.target else {
@@ -600,12 +601,13 @@ impl Lower<'_> {
                         bounds: Some(outer.bounds.clone()),
                     })),
                 );
+                let own = Named::new(value, trail);
                 let range = Range {
                     count: (outer.count.clone() + odd.clone() * if i == 0 { 1. } else { -1. }) / 2.,
                     ..outer.clone()
                 };
                 let (seed, layout, None, false) =
-                    self.with_local(index.span, value, |s| s.loop_body(step, &range, None))?
+                    self.with_local(index.span, own, |s| s.loop_body(step, &range, None))?
                 else {
                     return None;
                 };
@@ -614,9 +616,9 @@ impl Lower<'_> {
             return Some(self.node(span, call("alternating", pair)));
         }
         let initial = step.state.as_ref().map(|(_, init)| self.expr(init));
-        let value = outer.index(self, index.span, 0);
+        let own = Named::new(outer.index(self, index.span, 0), trail);
         let (seed, layout, op, nested) =
-            self.with_local(index.span, value, |s| s.loop_body(step, &outer, None))?;
+            self.with_local(index.span, own, |s| s.loop_body(step, &outer, None))?;
         if let Some(body) = initial {
             let pattern = self.array(span, "pattern", seed, layout);
             Some(self.node(span, call(op?, [body, pattern])))
@@ -675,17 +677,16 @@ impl Lower<'_> {
             if !self.pure(from) || !self.pure(to) {
                 return None;
             }
-            let range = Range::new(&self.expr(from), &self.expr(to), *with_end)?;
+            let ((start, end), trail) = self.with_trail(|own| (own.expr(from), own.expr(to)));
+            let range = Range::new(&start, &end, *with_end)?;
             if !range.copies.fits_pattern(&outer.copies) {
                 return None;
             }
             let Target::Name(index) = &next.target else {
                 return None;
             };
-            let value = range.index(self, index.span, 1);
-            return self.with_local(index.span, value, |s| {
-                s.loop_body(next, outer, Some(&range))
-            });
+            let own = Named::new(range.index(self, index.span, 1), &trail);
+            return self.with_local(index.span, own, |s| s.loop_body(next, outer, Some(&range)));
         }
         let op = if state.is_some() {
             let (name, args) = self.syntax.call(result)?;

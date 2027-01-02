@@ -1,6 +1,6 @@
 use super::{
     Expr, ExprKind, Formula, Kind, Lower, Node, Span, Value, bare,
-    expand::{MAX_ITEMS, fits},
+    expand::{MAX_ITEMS, Named, Trail, fits},
     sketch::Sketch,
 };
 use crate::syntax::For;
@@ -20,6 +20,7 @@ impl Lower<'_> {
         span: Span,
         to: &Expr,
         end: &Node,
+        trail: &Trail,
     ) -> Option<Value> {
         let Kind::Integer(driver, bounds) = &end.kind else {
             return None;
@@ -39,9 +40,12 @@ impl Lower<'_> {
             return None;
         }
         let declaration = self.syntax.declaration(n.span)?;
+        let (_, counted) = self.with_trail(|own| own.lose_fixed(driver));
+        let mut trail = trail.clone();
+        trail.join(&counted);
         let mut cases = vec![];
         for count in low..=high {
-            let local = self.node(declaration, Kind::Whole(count));
+            let local = Named::new(self.node(declaration, Kind::Whole(count)), &trail);
             let result = self.with_local(declaration, local, |s| s.unroll(step, span))?;
             cases.push(result.items()?.to_vec());
         }

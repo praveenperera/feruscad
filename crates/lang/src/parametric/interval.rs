@@ -96,7 +96,7 @@ impl Lower<'_> {
         if let Some([_, lo, hi]) = domain {
             return Some([lo.value, hi.value]);
         }
-        match &self.definitions.get(span)?.value.kind {
+        match &self.definitions.get(span)?.named.value.kind {
             Kind::Integer(_, bounds) => {
                 let [lo, hi] = bounds.hull();
                 Some([lo as f64, hi as f64])

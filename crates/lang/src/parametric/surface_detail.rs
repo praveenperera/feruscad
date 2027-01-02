@@ -4,7 +4,7 @@ mod heights;
 use super::freeform_topo::{long, number, on as plane, or_usual, way};
 use super::{
     Binary, Binding, Expr, Formula, IntentKind, Key, Kind, Lower, Node, Outcome, Resolved, Span,
-    Target, Value, expand, expand::Trail, solid::FeatureNames,
+    Target, Value, expand, solid::FeatureNames,
 };
 use feruscad::{Length, Texture, TextureSpan};
 use feruscad_files::parametric::Parameters;
@@ -395,11 +395,12 @@ impl Lower<'_> {
     }
 
     /// The value of a `let`. One that a height map reads has more numbers than formulas can hold
-    pub(super) fn bound_value(&mut self, binding: &Binding) -> (Value, Trail) {
+    pub(super) fn bound_value(&mut self, binding: &Binding) -> expand::Named {
         if let Target::Name(name) = &binding.target
             && self.maps.contains(&name.span)
         {
-            return (self.map_rows(&binding.value), Trail::default());
+            let (value, trail) = self.with_trail(|own| own.map_rows(&binding.value));
+            return expand::Named { value, trail };
         }
         self.trailed(&binding.value)
     }

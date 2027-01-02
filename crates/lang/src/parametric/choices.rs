@@ -182,7 +182,7 @@ impl Lower<'_> {
     }
 
     /// A comparison of sizes that an input drives, unless its result is known for all of them
-    pub(super) fn driven_comparison(&self, a: &Node, op: Binary, b: &Node) -> Option<Kind> {
+    pub(super) fn driven_comparison(&mut self, a: &Node, op: Binary, b: &Node) -> Option<Kind> {
         let (a, b) = (a.scalar()?, b.scalar()?);
         // whether the first is at least the second, and whether the result is the opposite of that
         let (more, less, is_opposite) = match op {
@@ -199,11 +199,13 @@ impl Lower<'_> {
             .max(Formula::number(0.))
             .min(one());
         let holds = if is_opposite { one() - holds } else { holds };
-        Some(match self.whole_range(&holds) {
-            Some([1, _]) => Kind::Truth(true),
-            Some([_, 0]) => Kind::Truth(false),
-            _ => Kind::Test(holds),
-        })
+        let always = match self.whole_range(&holds) {
+            Some([1, _]) => true,
+            Some([_, 0]) => false,
+            _ => return Some(Kind::Test(holds)),
+        };
+        self.lose_fixed(&holds);
+        Some(Kind::Truth(always))
     }
 
     /// The value of the branch that a driven comparison takes. Both are worked out for every size,

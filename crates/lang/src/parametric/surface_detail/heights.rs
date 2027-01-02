@@ -268,11 +268,8 @@ impl Plan<'_, '_> {
                     return Some(Step::Slot(*slot));
                 }
                 let lower = self.lower;
-                let value = lower.expansion.local(declaration).or_else(|| {
-                    let definition = lower.definitions.get(&declaration);
-                    definition.map(|own| own.value.clone())
-                })?;
-                Step::Fixed(self.known(&value)?)
+                let own = lower.named(declaration)?;
+                Step::Fixed(self.known(&own.value)?)
             }
             ExprKind::Unary(Unary::Minus, of) => Step::Minus(self.boxed(of)?),
             ExprKind::Unary(Unary::Not, of) => Step::Not(self.boxed(of)?),

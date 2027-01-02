@@ -174,17 +174,26 @@ fn is_lost_size(own: &&Transfer) -> bool {
     (own.what, own.outcome) == (IntentKind::Equations, Outcome::Fixed)
 }
 
-/// The parts that a capture of the whole design says lost `reach`
-fn parts_with_a_loss(source: &str) -> Vec<String> {
+/// Each part that a capture of the whole design says lost sizes, with these sizes
+fn losses_by_part(source: &str) -> Vec<(String, String)> {
     let model = match captured(source) {
         Capture::Complete(model) => model,
         Capture::Partial(partial) => partial.into_partial_model(),
     };
     let all = model.transfers();
     let lost = all.iter().filter(is_lost_size).map(|own| {
-        assert!(own.why.ends_with("present values of `reach`"), "{own:?}");
         assert!(matches!(own.of, ItemId::Part(_)), "{own:?}");
-        model.name_of(own.of).unwrap()
+        let (_, names) = own.why.split_once("present values of ").unwrap();
+        (model.name_of(own.of).unwrap(), names.replace('`', ""))
+    });
+    lost.collect()
+}
+
+/// The parts that a capture of the whole design says lost `reach`
+fn parts_with_a_loss(source: &str) -> Vec<String> {
+    let lost = losses_by_part(source).into_iter().map(|(part, names)| {
+        assert_eq!(names, "reach", "{part}");
+        part
     });
     lost.collect()
 }
@@ -258,4 +267,191 @@ fn a_loft_that_no_part_uses_loses_nothing() {
     );
     assert_eq!(parts_with_a_loss(&source), [""; 0]);
     assert_eq!(losses_of(&source, "plate"), (0, false));
+}
+
+/// Spikes with three walls, where `half` turns the upper section, and `width` is an input
+fn spikes(build: &str) -> String {
+    format!(
+        r#"//! Spikes from one helper
+/// Width of the row
+input width: Length = 42mm in 40mm..=44mm
+fn spike(size: Length, half: Angle) -> Result<Solid> {{
+    let sections = for level in 0..=1 {{
+        let corners = for n in 0..3 {{ polar(size, angle: 120deg * n + half * level) }}
+        section(polygon(corners: corners)?, on: GROUND.moved(Z * (10mm * level))?)
+    }}
+    loft(sections)
+}}
+fn with_spike(half: Angle, others: List<Solid>) -> Result<List<Solid>> {{
+    Ok(others.concat([spike(size: 20mm, half: half)?]))
+}}
+fn checked(half: Angle) -> Result<Angle> {{ Ok(half) }}
+fn build() -> Result<Design> {{
+    let tall = 10mm
+    let each = 3mm
+    {build}
+}}"#
+    )
+}
+
+/// A design of one spike whose upper section turns by `half`
+fn spike(sizes: &str, half: &str) -> String {
+    let build = format!(
+        r#"{sizes}
+    design(parts: [part("spike", spike(size: 20mm, half: {half})?)?])"#
+    );
+    spikes(&build)
+}
+
+fn losses<const N: usize>(all: [(&str, &str); N]) -> Vec<(String, String)> {
+    all.map(|(part, names)| (part.to_owned(), names.to_owned()))
+        .into()
+}
+
+#[test]
+fn a_call_inside_the_arguments_of_the_same_helper_keeps_its_own_losses() {
+    let lossy = "asin(each / tall)";
+    for (outer, inner, expected) in [
+        (lossy, "30deg", losses([("outer", "tall, each")])),
+        ("30deg", lossy, losses([("inner", "tall, each")])),
+        ("30deg", "20deg", losses([])),
+        (
+            lossy,
+            lossy,
+            losses([("inner", "tall, each"), ("outer", "tall, each")]),
+        ),
+    ] {
+        let source = spikes(&format!(
+            r#"let all = with_spike(half: {outer}, others: with_spike(half: {inner}, others: [])?)?
+    design(parts: [part("inner", all[0])?, part("outer", all[1])?])"#
+        ));
+        assert_eq!(losses_by_part(&source), expected, "{outer}, {inner}");
+    }
+}
+
+#[test]
+fn calls_after_each_other_keep_their_own_losses() {
+    let lossy = "asin(each / tall)";
+    for (first, second, lost) in [(lossy, "30deg", "first"), ("30deg", lossy, "second")] {
+        let source = spikes(&format!(
+            r#"let first = spike(size: 20mm, half: {first})?
+    let second = spike(size: 20mm, half: {second})?
+    design(parts: [part("first", first)?, part("second", second)?])"#
+        ));
+        assert_eq!(losses_by_part(&source), losses([(lost, "tall, each")]));
+    }
+}
+
+#[test]
+fn a_loop_variable_loses_what_the_ends_of_its_range_lost() {
+    for range in [
+        "first..=4",
+        "0..first",
+        "start..start + first",
+        "start - first..start",
+    ] {
+        let source = spikes(&format!(
+            r#"let first = round(tall / each)
+    let start = floor(width / 10mm)
+    let all = for n in {range} {{ spike(size: 5mm * (n + 1), half: 30deg)? }}
+    design(parts: [part("row", join_all(all)?)?])"#
+        ));
+        let expected = losses([("row", "tall, each")]);
+        assert_eq!(losses_by_part(&source), expected, "{range}");
+    }
+}
+
+#[test]
+fn a_name_that_takes_a_result_keeps_its_losses() {
+    let source = spikes(
+        r#"let own = match checked(asin(each / tall)) {
+        Ok(half) => spike(size: 20mm, half: half)?
+        Err(_) => return Err(fault("no angle"))
+    }
+    design(parts: [part("spike", own)?])"#,
+    );
+    assert_eq!(losses_by_part(&source), losses([("spike", "tall, each")]));
+}
+
+#[test]
+fn a_number_of_corners_loses_the_fixed_sizes_that_it_follows() {
+    for corner in [
+        "polar(20mm, angle: 90deg * n)",
+        "[polar(20mm, angle: 90deg * n)]",
+    ] {
+        let flat = if corner.starts_with('[') {
+            ".flat()"
+        } else {
+            ""
+        };
+        let source = |by: &str| {
+            spikes(&format!(
+                r#"let ten = 10mm
+    let count = floor(width / {by})
+    let corners = for n in 0..count {{ {corner} }}
+    let sections = for level in 0..=1 {{
+        section(polygon(corners: corners{flat})?, on: GROUND.moved(Z * (10mm * level))?)
+    }}
+    design(parts: [part("block", loft(sections)?)?])"#
+            ))
+        };
+        let expected = losses([("block", "ten")]);
+        assert_eq!(losses_by_part(&source("ten")), expected, "{corner}");
+        assert_eq!(losses_by_part(&source("10mm")), losses([]), "{corner}");
+    }
+}
+
+#[test]
+fn a_comparison_with_one_result_for_all_inputs_loses_its_fixed_sizes() {
+    for (sizes, condition, names) in [
+        ("let limit = 3mm", "width > limit", "limit"),
+        ("let limit = 3mm", "width / 2 > limit", "limit"),
+        ("let limit = 90mm", "width * 2 <= limit", "limit"),
+        ("let share = width / each", "share > 2", "each"),
+    ] {
+        let half = format!("if {condition} {{ 15deg }} else {{ 10deg }}");
+        let expected = losses([("spike", names)]);
+        assert_eq!(
+            losses_by_part(&spike(sizes, &half)),
+            expected,
+            "{condition}"
+        );
+    }
+    for condition in ["width / 2 > 3mm", "width > limit", "width / 2 > limit / 2"] {
+        let half = format!("if {condition} {{ 15deg }} else {{ 10deg }}");
+        complete(&spike("let limit = 42mm", &half));
+    }
+}
+
+#[test]
+fn an_angle_between_fixed_directions_loses_their_sizes() {
+    let half = "direction(toward: (tall, each, 0mm))?.angle_to(X)";
+    let expected = losses([("spike", "tall, each")]);
+    assert_eq!(losses_by_part(&spike("", half)), expected);
+}
+
+#[test]
+fn a_whole_number_never_follows_a_distance_that_a_nested_call_hides() {
+    let plate = |raw: &str, below: &str| {
+        format!(
+            r#"//! A plate with steps
+fn steps(raw: Number, below: Int) -> Int {{ below + floor(raw) }}
+fn build() -> Result<Design> {{
+    let count = steps(raw: {raw}, below: {below})
+    let plate = rectangle(width: 30mm, height: 20mm)?.extrude(1mm * count)?
+    let other = rectangle(width: 30mm, height: 20mm)?.extrude(1mm)?.moved(X * 40mm)?
+    design(parts: [part("plate", plate)?, part("other", other)?])
+}}"#
+        )
+    };
+    let whole = "hypot(3mm, 4mm) / 1mm";
+    let inner = "steps(raw: 2.5, below: 0)";
+    complete(&plate("2.5", inner));
+    for below in ["0", inner] {
+        let all = lost(&plate(whole, below));
+        assert!(
+            all.iter().any(|own| own.outcome == Outcome::Unsupported),
+            "{below}: {all:?}"
+        );
+    }
 }

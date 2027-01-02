@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use super::{
     Binary, Binding, Block, Expr, Key, Kind, Lower, Node, Series, Site, Span, Statement, Target,
-    Value, provenance::Switches,
+    Value, choices::dependencies, provenance::Switches,
 };
 use crate::syntax::{For, Function};
 use feruscad_files::parametric::{Formula, FormulaExpr};
@@ -27,13 +27,31 @@ pub(super) struct Trail {
 }
 
 impl Trail {
-    fn join(&mut self, other: &Self) {
+    pub(super) fn join(&mut self, other: &Self) {
         self.measured |= other.measured;
         self.lost.extend(other.lost.iter().cloned());
     }
+}
 
-    fn shows_all(&self) -> bool {
-        !self.measured && self.lost.is_empty()
+/// What a name stands for. Each call of a helper binds its names again, so the trail belongs to the
+/// value and not to the place of the name in the source
+#[derive(Clone)]
+pub(super) struct Named {
+    pub(super) value: Value,
+    pub(super) trail: Trail,
+}
+
+impl Named {
+    pub(super) fn new(value: Value, trail: &Trail) -> Self {
+        Self {
+            value,
+            trail: trail.clone(),
+        }
+    }
+
+    pub(super) fn each_item(&self) -> Option<Vec<Self>> {
+        let items = self.value.items()?.iter().cloned();
+        Some(items.map(|item| Self::new(item, &self.trail)).collect())
     }
 }
 
@@ -46,7 +64,7 @@ pub(super) struct Constants {
 pub(super) struct Frame {
     expression: Span,
     condition: Option<Span>,
-    locals: BTreeMap<Span, Value>,
+    locals: BTreeMap<Span, Named>,
 }
 
 impl Frame {
@@ -80,8 +98,6 @@ pub(super) struct Expansion {
     /// What the current expression read that a switch decided
     pub(super) operands: Vec<Value>,
     trail: Trail,
-    /// The trails of names that do not show all
-    trails: BTreeMap<Span, Trail>,
 }
 
 /// The work for the selected values, and for the others that they are compared with. A selection
@@ -121,29 +137,9 @@ impl Expansion {
         self.trail.measured = true;
     }
 
-    pub(super) fn read(&mut self, name: Span) {
-        if let Some(own) = self.trails.get(&name) {
-            self.trail.join(own);
-        }
-    }
-
-    fn record(&mut self, name: Span, trail: Trail) {
-        if trail.shows_all() {
-            self.trails.remove(&name);
-        } else {
-            self.trails.insert(name, trail);
-        }
-    }
-
-    pub(super) fn record_target(&mut self, target: &Target, trail: Trail) {
-        match target {
-            Target::Name(name) => self.record(name.span, trail),
-            Target::Parts(names, _) => {
-                for name in names {
-                    self.record(name.span, trail.clone());
-                }
-            }
-        }
+    /// Notes that only the present numbers of these sizes go on
+    pub(super) fn lose_all(&mut self, sizes: BTreeSet<Key>) {
+        self.trail.lost.extend(sizes);
     }
 
     pub(super) fn visit(&mut self) -> bool {
@@ -164,12 +160,9 @@ impl Expansion {
         Some(())
     }
 
-    pub(super) fn local(&self, name: Span) -> Option<Value> {
-        self.frames
-            .iter()
-            .rev()
-            .find_map(|frame| frame.locals.get(&name))
-            .cloned()
+    fn local(&self, name: Span) -> Option<&Named> {
+        let mut frames = self.frames.iter().rev();
+        frames.find_map(|frame| frame.locals.get(&name))
     }
 }
 
@@ -216,27 +209,24 @@ impl Node {
 }
 
 struct DrivenRounds {
-    indices: Vec<Value>,
+    indices: Vec<Named>,
     /// Whether the rounds behind the end of the loop repeat its last one
     repeats: bool,
 }
 
-pub(super) fn bind(frame: &mut Frame, target: &Target, value: Value) -> Option<()> {
+pub(super) fn bind(frame: &mut Frame, target: &Target, own: Named) -> Option<()> {
     match target {
         Target::Name(n) => {
-            frame.locals.insert(n.span, value);
+            frame.locals.insert(n.span, own);
         }
         Target::Parts(names, _) => {
-            let items = value.items()?;
+            let items = own.each_item()?;
             if names.len() != items.len() {
                 return None;
             }
-            frame.locals.extend(
-                names
-                    .iter()
-                    .zip(items)
-                    .map(|(name, v)| (name.span, v.clone())),
-            );
+            frame
+                .locals
+                .extend(names.iter().map(|name| name.span).zip(items));
         }
     }
     Some(())
@@ -347,9 +337,27 @@ pub(super) fn additional_builtin(e: &Expr) -> Option<(&str, Vec<&Expr>)> {
 }
 
 impl Lower<'_> {
+    /// What a name stands for, in the innermost call that binds it
+    pub(super) fn named(&self, declaration: Span) -> Option<&Named> {
+        let global = || self.definitions.get(&declaration).map(|own| &own.named);
+        self.expansion.local(declaration).or_else(global)
+    }
+
+    /// The value of a name, whose trail goes on with all that is made of it
+    pub(super) fn read(&mut self, declaration: Span) -> Option<Value> {
+        let Named { value, trail } = self.named(declaration)?.clone();
+        self.expansion.trail.join(&trail);
+        Some(value)
+    }
+
     // The sign of e.g. +/-reach can select a helper branch when the
     // comparison holds throughout the declared input domain.
-    pub(super) fn bounded_comparison(&self, left: &Node, op: Binary, right: &Node) -> Option<bool> {
+    pub(super) fn bounded_comparison(
+        &mut self,
+        left: &Node,
+        op: Binary,
+        right: &Node,
+    ) -> Option<Kind> {
         let interval = |node: &Node| {
             let f = node.scalar()?;
             if let Ok(q) = self.constants().value_of(&f) {
@@ -376,7 +384,13 @@ impl Lower<'_> {
         let [a, b] = interval(left)?;
         let [c, d] = interval(right)?;
         let first = compare(&a, op, &d)?;
-        (first == compare(&b, op, &c)?).then_some(first)
+        if first != compare(&b, op, &c)? {
+            return None;
+        }
+        for side in [left, right].into_iter().filter_map(Node::scalar) {
+            self.lose(&side);
+        }
+        Some(Kind::Truth(first))
     }
 
     // Include fixed let aliases, but never substitute an input default.
@@ -476,7 +490,19 @@ impl Lower<'_> {
 
     /// Notes that only the present numbers of the sizes in a formula go on
     pub(super) fn lose(&mut self, formula: &Formula) {
-        self.expansion.trail.lost.extend(formula.parameters());
+        self.expansion.lose_all(formula.parameters());
+    }
+
+    /// Notes that a number holds for all values of the inputs in a formula, but only for the present
+    /// ones of the fixed sizes that it follows, also through names that an input drives
+    pub(super) fn lose_fixed(&mut self, formula: &Formula) {
+        let mut reached = formula.parameters();
+        for (_, name, own) in self.formulas.iter().rev() {
+            if reached.contains(name) {
+                reached.extend(dependencies(&self.rules, name, own));
+            }
+        }
+        self.expansion.lose_all(reached);
     }
 
     /// The named sizes that do not reach a value as names, in the order of the source, with those
@@ -508,9 +534,10 @@ impl Lower<'_> {
         Some(self.node(node.span, Kind::Items(vec![x, y])))
     }
 
-    /// The value with its trail
-    pub(super) fn trailed(&mut self, expr: &Expr) -> (Value, Trail) {
-        self.with_trail(|own| own.expr(expr))
+    /// What a name for this expression stands for
+    pub(super) fn trailed(&mut self, expr: &Expr) -> Named {
+        let (value, trail) = self.with_trail(|own| own.expr(expr));
+        Named { value, trail }
     }
 
     /// What a step gives with the trail of all that it evaluates
@@ -550,7 +577,7 @@ impl Lower<'_> {
     }
 
     pub(super) fn builtin(&mut self, name: &str, args: &[&Expr]) -> Option<Kind> {
-        let (a, trail) = self.trailed(args.first()?);
+        let Named { value: a, trail } = self.trailed(args.first()?);
         if let Some(kind) = super::pattern::builtin(name, &a) {
             return Some(kind);
         }
@@ -725,13 +752,12 @@ impl Lower<'_> {
         }
         let mut frame = Frame::new(caller);
         for (param, expr) in helper.parameters.iter().zip(args) {
-            let (value, trail) = self.trailed(expr);
-            if matches!(value.kind, Kind::Unknown) {
+            let own = self.trailed(expr);
+            if matches!(own.value.kind, Kind::Unknown) {
                 return None;
             }
-            value.calls(&mut self.calls, &self.active);
-            self.expansion.record(param.name.span, trail);
-            frame.locals.insert(param.name.span, value);
+            own.value.calls(&mut self.calls, &self.active);
+            frame.locals.insert(param.name.span, own);
         }
         self.expansion.helpers.push(helper.name.span);
         self.expansion.frames.push(frame);
@@ -778,22 +804,22 @@ impl Lower<'_> {
     }
 
     pub(super) fn bind_local(&mut self, binding: &Binding) -> Option<()> {
-        let (value, trail) = self.bound_value(binding);
-        if matches!(value.kind, Kind::Unknown) {
+        let own = self.bound_value(binding);
+        if matches!(own.value.kind, Kind::Unknown) {
             return None;
         }
-        if !self.always_builds(&value) {
-            value.calls(&mut self.calls, &self.active);
+        if !self.always_builds(&own.value) {
+            own.value.calls(&mut self.calls, &self.active);
         }
-        let value = self.spread(&binding.target, value)?;
-        self.expansion.record_target(&binding.target, trail);
-        bind(self.expansion.frames.last_mut()?, &binding.target, value)
+        let own = self.spread(&binding.target, own)?;
+        bind(self.expansion.frames.last_mut()?, &binding.target, own)
     }
 
     /// The value that names take apart, with the switches of the list on each item
-    fn spread(&mut self, target: &Target, value: Value) -> Option<Value> {
+    fn spread(&mut self, target: &Target, own: Named) -> Option<Named> {
+        let value = &own.value;
         if value.chosen_by.is_empty() || !matches!(target, Target::Parts(..)) {
-            return Some(value);
+            return Some(own);
         }
         let switches = value.chosen_by.clone();
         let items = value.items()?.to_vec();
@@ -801,17 +827,18 @@ impl Lower<'_> {
             .into_iter()
             .map(|item| self.decided(item, &switches))
             .collect();
-        Some(Rc::new(value.with_kind(Kind::Items(items))))
+        let value = Rc::new(value.with_kind(Kind::Items(items)));
+        Some(Named { value, ..own })
     }
 
     pub(super) fn with_local<T>(
         &mut self,
         name: Span,
-        value: Value,
+        own: Named,
         f: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
         let mut frame = Frame::new(name);
-        frame.locals.insert(name, value);
+        frame.locals.insert(name, own);
         self.expansion.frames.push(frame);
         let result = f(self);
         self.expansion.frames.pop();
@@ -834,9 +861,9 @@ impl Lower<'_> {
         &mut self,
         step: &For,
         span: Span,
-        start: &Node,
-        end: &Node,
+        [start, end]: [&Node; 2],
         with_end: bool,
+        trail: &Trail,
     ) -> Option<DrivenRounds> {
         let (from, to) = (start.bounds()?, end.bounds()?);
         let first = start.scalar()?;
@@ -851,6 +878,14 @@ impl Lower<'_> {
             .zip(self.linear_min(-behind))
             .filter(|(least, most)| *least == -most && least.fract() == 0.)
             .map(|(least, _)| least as i64 + 1);
+        let (_, counted) = self.with_trail(|own| {
+            if fixed.is_none() {
+                own.lose_fixed(&first);
+                own.lose_fixed(&last);
+            }
+        });
+        let mut trail = trail.clone();
+        trail.join(&counted);
         let [least, most] = match fixed {
             Some(count) => [count.max(0); 2],
             None => {
@@ -883,7 +918,7 @@ impl Lower<'_> {
                     index.min(last.clone())
                 };
                 let bounds = super::Bounds::new([low + round.min(least - 1), high + round]);
-                self.node(span, Kind::Integer(index, bounds))
+                Named::new(self.node(span, Kind::Integer(index, bounds)), &trail)
             })
             .collect();
         Some(DrivenRounds { indices, repeats })
@@ -895,19 +930,18 @@ impl Lower<'_> {
         let mut repeats = false;
         let values = match &step.source {
             Series::Range { from, to, with_end } => {
-                let start = self.expr(from);
-                let end = self.expr(to);
+                let ((start, end), trail) = self.with_trail(|own| (own.expr(from), own.expr(to)));
                 rounds.extend(start.chosen_by.iter().chain(&end.chosen_by).cloned());
                 if end.call() == "pieces_for" && !with_end {
-                    let result = self.even_seams(step, span, [&start, &end], to)?;
+                    let result = self.even_seams(step, span, [&start, &end], to, &trail)?;
                     return Some(self.decided(result, &rounds));
                 }
                 if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
                 {
                     let guards = self.guards.len();
                     let result = self
-                        .lift(step, span, &start, &end, *with_end)
-                        .or_else(|| self.list_cases(step, span, to, &end));
+                        .lift(step, span, [&start, &end], *with_end, &trail)
+                        .or_else(|| self.list_cases(step, span, to, &end, &trail));
                     // a requirement in the body is asked only as often as the loop runs
                     if self.guards.len() > guards {
                         self.guards.truncate(guards);
@@ -916,7 +950,8 @@ impl Lower<'_> {
                     if let Some(result) = result {
                         return Some(self.decided(result, &rounds));
                     }
-                    let driven = self.driven_rounds(step, span, &start, &end, *with_end)?;
+                    let driven =
+                        self.driven_rounds(step, span, [&start, &end], *with_end, &trail)?;
                     repeats = driven.repeats;
                     driven.indices
                 } else {
@@ -927,64 +962,65 @@ impl Lower<'_> {
                         return None;
                     }
                     (start..end)
-                        .map(|n| self.node(span, Kind::Whole(n)))
-                        .map(|n| n.with_switches(&rounds))
+                        .map(|n| self.node(span, Kind::Whole(n)).with_switches(&rounds))
+                        .map(|n| Named::new(n, &trail))
                         .collect()
                 }
             }
             Series::List(expr) => {
-                let (list, trail) = self.trailed(expr);
-                self.expansion.record_target(&step.target, trail);
-                list.calls(&mut self.calls, &self.active);
-                rounds.extend(list.chosen_by.iter().cloned());
-                list.items()?.to_vec()
+                let list = self.trailed(expr);
+                list.value.calls(&mut self.calls, &self.active);
+                rounds.extend(list.value.chosen_by.iter().cloned());
+                list.each_item()?
             }
         };
         if values.len() > MAX_SERIES.min(MAX_ROUNDS - self.expansion.rounds) {
             return None;
         }
         self.expansion.rounds += values.len();
-        let mut state = None;
-        if let Some((name, init)) = &step.state {
-            let (value, trail) = self.trailed(init);
-            self.expansion.record(name.span, trail);
-            state = Some(value);
-        }
-        if let Some(initial) = &state {
+        let mut state = step.state.as_ref().map(|(_, init)| self.trailed(init));
+        if let Some(Named { value: initial, .. }) = &state {
             if matches!(initial.kind, Kind::Unknown) {
                 return None;
             }
             initial.calls(&mut self.calls, &self.active);
         }
         let mut items = Vec::new();
-        for value in values {
+        for own in values {
             // an item that a switch leaves out leaves out its round as well
-            let round = value.chosen_by.clone();
-            let value = self.spread(&step.target, value)?;
+            let round = own.value.chosen_by.clone();
+            let own = self.spread(&step.target, own)?;
             let mut frame = Frame::new(span);
-            bind(&mut frame, &step.target, value)?;
+            bind(&mut frame, &step.target, own)?;
             if let (Some((name, _)), Some(previous)) = (&step.state, &state) {
                 frame.locals.insert(name.span, previous.clone());
             }
             self.expansion.frames.push(frame);
-            let guard = step.guard.as_ref().map(|expr| {
-                let test = self.expr(expr);
-                self.settle(test, expr.span)
+            let ((guard, is_taken, result), trail) = self.with_trail(|own| {
+                let guard = step.guard.as_ref().map(|expr| {
+                    let test = own.expr(expr);
+                    own.settle(test, expr.span)
+                });
+                let is_taken = guard.as_ref().map_or(Some(true), |test| test.truth());
+                let result = if is_taken == Some(true) {
+                    let mut switches = rounds.clone();
+                    switches.extend(round.iter().cloned());
+                    switches.extend(guard.iter().flat_map(|test| test.chosen_by.iter().cloned()));
+                    own.while_chosen_by(&switches, |s| s.block_value(&step.body))
+                } else {
+                    None
+                };
+                (guard, is_taken, result)
             });
-            let is_taken = guard.as_ref().map_or(Some(true), |test| test.truth());
-            let result = if is_taken == Some(true) {
-                let mut switches = rounds.clone();
-                switches.extend(round.iter().cloned());
-                switches.extend(guard.iter().flat_map(|test| test.chosen_by.iter().cloned()));
-                self.while_chosen_by(&switches, |s| s.block_value(&step.body))
-            } else {
-                None
-            };
             self.expansion.frames.pop();
             let guard = guard.map(|test| test.chosen_by.clone()).unwrap_or_default();
             rounds.extend(guard.iter().cloned());
             if !is_taken? {
-                state = state.map(|kept| self.decided(kept, &guard));
+                state = state.map(|mut kept| {
+                    kept.value = self.decided(kept.value, &guard);
+                    kept.trail.join(&trail);
+                    kept
+                });
                 continue;
             }
             let result = result?;
@@ -994,25 +1030,25 @@ impl Lower<'_> {
             if repeats
                 && !state
                     .as_ref()
-                    .is_some_and(|previous| result.only_joins_onto(previous))
+                    .is_some_and(|previous| result.only_joins_onto(&previous.value))
             {
                 return None;
             }
-            let result = self.decided_over(result, &guard, state.as_ref());
+            let previous = state.as_ref().map(|own| &own.value);
+            let result = self.decided_over(result, &guard, previous);
             let result = self.decided(result, &round);
             if state.is_some() {
                 result.calls(&mut self.calls, &self.active);
-                if let Some((name, _)) = &step.state {
-                    let trail = self.expansion.trail.clone();
-                    self.expansion.record(name.span, trail);
-                }
-                state = Some(result);
+                state = Some(Named {
+                    value: result,
+                    trail,
+                });
             } else {
                 items.push(result);
             }
         }
         Some(match state {
-            Some(last) => self.decided(last, &rounds),
+            Some(last) => self.decided(last.value, &rounds),
             None => {
                 let list = self.node(span, Kind::Items(items));
                 list.with_switches(&rounds)

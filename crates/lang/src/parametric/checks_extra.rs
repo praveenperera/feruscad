@@ -15,7 +15,7 @@ use feruscad_files::parametric::{
 };
 
 use super::choices::Clearance;
-use super::expand::{self, Frame};
+use super::expand::{self, Frame, Named};
 use super::freeform_topo;
 use super::printer::Rule;
 use super::{
@@ -526,7 +526,7 @@ impl Lower<'_> {
         }
         let values = match &step.source {
             Series::Range { from, to, with_end } => {
-                let (from, to) = (self.expr(from), self.expr(to));
+                let ((from, to), trail) = self.with_trail(|own| (own.expr(from), own.expr(to)));
                 let end = to.integer()?.checked_add(i64::from(*with_end))?;
                 if from.is_decided || to.is_decided {
                     return None;
@@ -535,18 +535,17 @@ impl Lower<'_> {
                 let count = usize::try_from(end.checked_sub(start)?.max(0)).ok()?;
                 self.expansion.take_rounds(count)?;
                 (start..end)
-                    .map(|n| self.node(span, Kind::Whole(n)))
+                    .map(|n| Named::new(self.node(span, Kind::Whole(n)), &trail))
                     .collect()
             }
             Series::List(list) => {
-                let (list, trail) = self.trailed(list);
+                let list = self.trailed(list);
                 // another selection could take another number of rounds
-                if list.is_decided {
+                if list.value.is_decided {
                     return None;
                 }
-                self.expansion.record_target(&step.target, trail);
-                list.calls(&mut self.calls, &self.active);
-                let items = list.items()?.to_vec();
+                list.value.calls(&mut self.calls, &self.active);
+                let items = list.each_item()?;
                 self.expansion.take_rounds(items.len())?;
                 items
             }
