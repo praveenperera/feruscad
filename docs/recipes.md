@@ -96,8 +96,11 @@ let height = 30mm
 let gap = 0.3mm
 
 fn build() -> Result<Design> {
-    let block = box(width, depth: 30mm, height, center: (0mm, 0mm, height / 2))?
+    let block = box(width, depth: 30mm, height, center: (0mm, 0mm, height / 2))?.named("outer")?
     let body = block.shell(open: faces().facing(Z), wall)?
+    // bevel the inner rim so the filleted arm roots keep their clearance
+    let rim = edges().between(faces().facing(Z), faces().not(faces().named("outer"))).convex()
+    let body = body.chamfer(rim, size: 1mm)?
     // one cutter goes through both walls
     let window = box(width: width + 2mm, depth: 8mm + 2 * gap, height: 5mm, center: (0mm, 0mm, 12.5mm))?
     let body = body.cut(window)?
@@ -116,6 +119,8 @@ fn build() -> Result<Design> {
     let arm = polygon(side)?.extrude(8mm, on: FRONT.moved((0mm, 4mm, 0mm))?)?
     let plate = box(width, depth: 30mm, height: wall, center: (0mm, 0mm, height + gap + wall / 2))?
     let cover = plate.join_all([arm, arm.moved(turn(180deg, around: Z))?])?
+    // round the arm roots to avoid sharp 90-degree inner corners that concentrate bending stress
+    let cover = cover.fillet(edges().concave().beside(faces().facing(-Z)), radius: 1mm)?
 
     let body = part("body", printed(body)?)?
     let cover = part("cover", printed(cover)?, print: turn(180deg, around: X))?
@@ -133,6 +138,11 @@ fn printed(solid: Solid) -> Result<Solid> {
 
 The report notes that this design has no `assembly_order`, and here none can help: an order moves rigid parts in straight lines, so it refuses arms that have to bend
 past the wall as a collision. Leave the order out, and print the test piece first.
+
+The arm roots are filleted instead of left as sharp 90° inner corners, and the box's inner rim is beveled to clear those fillets. For clips you pinch or press by hand
+to release, add a physical over-travel stop behind each arm so fingers cannot over-bend it into an oversized relief gap and leave it permanently bent. Also keep in mind
+that nozzle corner rounding and surface wear eat into shallow catch teeth over repeated cycles, so verify that the hooks still hold after opening and closing the test
+piece several times.
 
 ### A small test piece of a joint
 

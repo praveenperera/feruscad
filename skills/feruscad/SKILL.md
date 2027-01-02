@@ -78,7 +78,7 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
 
    For a soft or squeezable reference part, ask whether each size was measured loose or under load. Make the size an input whose range covers both, and check its `part_play` at both ends with `--ends`.
 
-   For a multi-move path or a snap that flexes, use the applicable Rust checks or disclose the unchecked step. Inspect hand clearance and sight lines separately.
+   For a multi-move path or a snap that flexes, use the applicable Rust checks or disclose the unchecked step. Inspect hand clearance and sight lines separately. For printed snap-fits and cantilever latches, fillet arm roots instead of leaving sharp 90° inner corners, add a physical over-travel stop behind finger-operated arms, allow for nozzle corner rounding and wear on shallow catch teeth, and use elastic/cyclic strain limits (~0.5–1% for PLA) rather than filament data-sheet elongation at break.
 4. **Inspect visually**, even while `check` refuses the model, and open the PNG path in `picture`:
 
    ```sh

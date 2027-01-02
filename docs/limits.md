@@ -30,6 +30,18 @@ For removal, request a separate check of straight pusher access to every arm and
 entry path. It assumes you can keep the arms pinched on the way out.
 Test the printed clip for release, holding force, layer strength and fatigue.
 
+Beam-strain checks also omit three common printed-latch failures:
+
+- **Sharp-root stress concentration:** unfilleted 90° inner corners at a cantilever root concentrate
+  bending stress and crack or take a permanent set well below the nominal beam strain. Fillet arm roots.
+- **Manual over-travel:** clearance behind a finger-operated arm lets a user over-bend it into an
+  oversized relief gap unless a physical stop limits travel. In toughened filaments such as PLA+,
+  exceeding the elastic limit (roughly 0.5–1% strain, not the much higher data-sheet elongation at
+  break) yields the arm quietly instead of breaking it, so it stops snapping back.
+- **Corner rounding and wear on shallow catch teeth:** a finite nozzle radius rounds sharp tooth
+  tips and mating edges, and repeated cycles wear them down, reducing effective catch overlap on
+  shallow hooks.
+
 As far as we know, nobody has printed a part made with FerusCAD yet. The numbers on this page come from the program, or are common rules
 where the page says so.
 

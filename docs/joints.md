@@ -30,8 +30,9 @@ fn main() -> feruscad::Result<()> {
     let lid = boxed([92.0, 61.0, 2.0], [0.0, 8.0, 0.0])?;
     let whole = hinge.join_first(&tray)?.join_second(&lid)?;
 
-    // a latch that is opened with a finger. Strain and stiffness are in the data sheet of the filament
-    let material = SpringMaterial { allowed_strain: 0.02, modulus: Pressure::mpa(2400.0) };
+    // a latch opened with a finger. Use the elastic / repeated-use strain limit (~0.5-1% for PLA),
+    // not the filament data sheet's elongation at break
+    let material = SpringMaterial { allowed_strain: 0.01, modulus: Pressure::mpa(2400.0) };
     let sizes = SnapLatchSizes {
         length: mm(26.0),
         thickness: mm(1.6),
@@ -57,7 +58,7 @@ fn main() -> feruscad::Result<()> {
         thickness: mm(1.6),
         width: mm(6.0),
         grip: mm(1.0),
-        allowed_strain: 0.02,
+        allowed_strain: 0.01,
     })
     .make()?;
     let stiff = hook.join_first(&boxed([9.0, 1.6, 3.0], [-1.0, 0.0, 5.0])?)?;
@@ -135,7 +136,8 @@ nearest one that does:
 
 - **Strength.** `bend` returns the deflection of a hook, a rim or a prong, and its strain from a formula for a straight beam or a thin ring. The
   forces of a latch come from the same formula. Prints break earlier across their layers and after repeated bending. Test one before you make many
-- `allowed_strain` is a fraction, so 0.02 is 2 percent. The library has no material data and does not guess
+- `allowed_strain` is a fraction, so `0.01` is 1 percent. The library has no material data and does not guess. Use the material's **elastic yield or cyclic creep limit** (roughly 0.5–1% for PLA), **not** the *elongation at break* listed on a filament technical data sheet (which can be ~20% for toughened filaments such as PLA+). High elongation at break does not keep a latch springy: once deflected past its elastic limit, it yields quietly and takes a permanent set over repeated cycles instead of snapping back
+- **Sharp roots and manual over-travel.** The beam formula does not capture stress concentration at sharp 90° inner corners or fingers pushing an arm past its nominal travel. Where you model your own arm or join a spring to a wall, fillet the root to avoid early cracking or yielding, and add a physical over-travel stop behind manually operated latches so a finger cannot over-bend the arm into an oversized relief gap
 - The path between rest and full deflection: parts are treated as rigid. The insertion path is proven with a spring at full deflection, and the space for the spring is proven separately
 - The path of each prong as it bends. The prongs of a pin are only proven to pass their hole
 - Tilting: parts move in a straight line. The check does not detect a lid that jams because it is tilted, or the effect of play in a loose joint
