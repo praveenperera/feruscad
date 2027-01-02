@@ -126,6 +126,57 @@ impl Plates {
         Ok(plates.because(pieces, all))
     }
 
+    /// Packs only the pieces at `included`, keeping each [`Laid::piece`] as its index in `pieces`
+    /// and compacting any plates left empty by omitted parts
+    pub(crate) fn of_selected(
+        pieces: &[Piece],
+        included: &[usize],
+        area: PrintArea,
+    ) -> Result<Self> {
+        if included.is_empty() {
+            return Err(Fault::new(FaultCode::BadCount, "design", "it has no parts"));
+        }
+        let floor = Floor::from(area);
+        let parcels: Vec<Parcel> = included
+            .iter()
+            .map(|&index| Parcel::of(&pieces[index], &floor))
+            .collect();
+        let packed = pack_anew(&parcels, &floor);
+        if let Some(&crowded) = packed.crowded.first() {
+            let subject = format!("part {}", pieces[included[crowded]].name);
+            let plate = packed.spots[crowded].plate;
+            let reason = format!("it has no room on plate {plate}, which the design puts it on");
+            let fault = Fault::new(FaultCode::NoRoom, subject, reason);
+            return Err(fault.hint("give it another plate, or none"));
+        }
+        let mut grouped = vec![Vec::new(); packed.plates];
+        for (local, &piece) in included.iter().enumerate() {
+            let spot = packed.spots[local];
+            grouped[spot.plate - 1].push(Laid { piece, spot });
+        }
+        let mut plates = Vec::new();
+        for mut on_plate in grouped {
+            if on_plate.is_empty() {
+                continue;
+            }
+            let plate_number = plates.len() + 1;
+            for laid in &mut on_plate {
+                laid.spot.plate = plate_number;
+            }
+            plates.push(on_plate);
+        }
+        if plates.len() > MOST_PLATES {
+            let count = plates.len();
+            let reason =
+                format!("the layout uses {count} plates, and a project has up to {MOST_PLATES}");
+            return Err(Fault::new(FaultCode::TooLarge, "design", reason));
+        }
+        Ok(Self {
+            plates,
+            reasons: BTreeMap::new(),
+        })
+    }
+
     /// Spreads pieces over plates again and keeps the place of each one in the list of the files from
     /// `before`. What the design puts somewhere stays there, and every other one may go anywhere
     pub(crate) fn repacked(pieces: &[Piece], area: PrintArea<'_>, before: &Order) -> Result<Self> {

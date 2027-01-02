@@ -45,6 +45,7 @@ impl Certified {
             Judged::NoDesign | Judged::ModelRefuses(_) | Judged::RuledOut => {
                 return Self::None("the model gives no design");
             }
+            Judged::BadSelection(_) => return Self::None("the selection names no printed part"),
             Judged::Stopped(_) => return Self::None("the checks came to no end"),
         };
         match found {

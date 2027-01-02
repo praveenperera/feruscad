@@ -52,6 +52,8 @@ pub enum Judged {
     Refused(Box<Refused>),
     /// An exception names no answer, so the caller thinks of something that is not looked at
     Misnamed(Box<Misnamed>),
+    /// A `--only` selection names no printed part of the design
+    BadSelection(Fault),
     /// The checks used up their budget
     Stopped(Fault),
     /// All of it holds, except what the caller goes on without
@@ -70,7 +72,11 @@ impl Judged {
     /// The design, if the model gave one that was judged
     pub fn design(&self) -> Option<&Design> {
         match self {
-            Self::NoDesign | Self::ModelRefuses(_) | Self::RuledOut | Self::Stopped(_) => None,
+            Self::NoDesign
+            | Self::ModelRefuses(_)
+            | Self::RuledOut
+            | Self::BadSelection(_)
+            | Self::Stopped(_) => None,
             Self::Refused(own) => Some(&own.design),
             Self::Misnamed(own) => Some(&own.design),
             Self::Verified(own) => Some(own.design()),
@@ -167,7 +173,9 @@ impl Build {
                 };
                 (outcome, None)
             }
-            Judged::Stopped(fault) => (stopped_at_end(fault_line(fault)), None),
+            Judged::BadSelection(fault) | Judged::Stopped(fault) => {
+                (stopped_at_end(fault_line(fault)), None)
+            }
         };
         EndBuild {
             moved,
@@ -812,6 +820,7 @@ pub struct Session {
     values: Option<Values>,
     runs: Runs,
     certify_motion: bool,
+    only: Vec<String>,
     /// The files that the model has read, with what was in them. It is nothing for one that could not be read
     seen: Mutex<BTreeMap<PathBuf, Option<Vec<u8>>>>,
 }
@@ -884,6 +893,7 @@ impl Session {
             runs,
             seen: Mutex::default(),
             certify_motion: false,
+            only: Vec::new(),
         })
     }
 
@@ -1081,11 +1091,18 @@ impl Session {
         let mut judged = match take_design(&mut outcome) {
             Err(reason) => reason,
             Ok(design) => {
-                match self
-                    .budget()
-                    .time(time)
-                    .run(|| Ok(design.with_name(&self.name)?.verify(exceptions)))
-                {
+                let only: Vec<&str> = self.only.iter().map(String::as_str).collect();
+                match self.budget().time(time).run(|| {
+                    let named = design.with_name(&self.name)?;
+                    if only.is_empty() {
+                        Ok(named.verify(exceptions))
+                    } else {
+                        named.verify_only(&only, exceptions)
+                    }
+                }) {
+                    Err(fault) if fault.code == FaultCode::UnknownPart => {
+                        Judged::BadSelection(fault)
+                    }
                     Err(fault) => Judged::Stopped(fault),
                     Ok(Err(refused)) => Judged::Refused(refused),
                     Ok(Ok(verified)) => Judged::Verified(Box::new(verified)),
@@ -1525,11 +1542,18 @@ fn check_all(args: &CheckArgs) -> Result<Answer, Answer> {
 }
 
 pub fn export(args: &ExportArgs) -> Answer {
-    let layout = match args.layout.policy("export", args.model.json) {
-        Ok(layout) => layout,
-        Err(answer) => return answer,
-    };
-    let session = Session::open(&args.model);
+    let layout =
+        match args
+            .layout
+            .policy_with_only("export", !args.only.is_empty(), args.model.json)
+        {
+            Ok(layout) => layout,
+            Err(answer) => return answer,
+        };
+    let session = Session::open(&args.model).map(|mut own| {
+        own.only.clone_from(&args.only);
+        own
+    });
     let answer = session.and_then(|own| export_of(&own, args, layout));
     answer.unwrap_or_else(|answer| answer)
 }
@@ -1664,12 +1688,16 @@ impl Session {
                 .is_some_and(|w| matches!(&w.result, Err(err) if !err.is_refusal()))
                 || !own.certificate.is_good()
         });
+        let has_bad_selection = all
+            .iter()
+            .any(|own| matches!(own.build.judged, Judged::BadSelection(_)));
         let end = if all.iter().all(|own| own.is_good) {
             End::Done
-        } else if all.iter().all(|own| own.build.is_good())
-            && (!has_write_refusal || has_write_fault)
+        } else if has_bad_selection
+            || (all.iter().all(|own| own.build.is_good())
+                && (!has_write_refusal || has_write_fault))
         {
-            // the designs are right, and their files could not be written
+            // the designs are right and their files could not be written, or a caller selection was unknown
             End::Failed
         } else {
             End::Refused

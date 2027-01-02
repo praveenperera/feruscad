@@ -25,7 +25,7 @@ use crate::certificate::Certified;
 use crate::ends::Ends;
 use crate::features;
 use crate::fit::note::note;
-use crate::growth::{delta_json, mass_field, total_json, total_text};
+use crate::growth::{delta_json, mass_field, total_json, total_json_of, total_text, total_text_of};
 use crate::list::shell_word;
 use crate::model::{
     Build, Compared, Done, EndsTried, ExportFailure, FcstdWritten, Files, FilesThere, FlatWritten,
@@ -237,8 +237,16 @@ impl Shown<'_> {
             ready.text(out, self.source);
         }
         if let Some(written) = &done.written {
+            let exported: Vec<&str> = match &done.build.judged {
+                Judged::Verified(verified) => verified
+                    .pieces()
+                    .iter()
+                    .map(|piece| piece.name.as_str())
+                    .collect(),
+                _ => Vec::new(),
+            };
             match &written.result {
-                Ok(files) => files_text(out, written, files),
+                Ok(files) => files_text(out, written, files, &exported),
                 Err(failure) => export_failure_text(out, failure),
             }
         }
@@ -348,6 +356,7 @@ impl Shown<'_> {
                 let words = counted(count, "exception names", "exceptions name");
                 format!("refused: {count} {words} no requirement")
             }
+            Judged::BadSelection(_) => "failed: unknown part in --only".to_string(),
             Judged::Stopped(_) => "refused: the checks came to no end".to_string(),
             Judged::Verified(_) if !build.motion_holds() => {
                 "refused: motion clearance was not certified".into()
@@ -385,7 +394,7 @@ impl Shown<'_> {
         }
         match &build.judged {
             Judged::NoDesign | Judged::ModelRefuses(_) | Judged::RuledOut => {}
-            Judged::Stopped(fault) => fault_text(out, fault),
+            Judged::BadSelection(fault) | Judged::Stopped(fault) => fault_text(out, fault),
             Judged::Misnamed(own) => {
                 parts_text(out, &own.design);
                 report_text(out, &own.report);
@@ -396,12 +405,24 @@ impl Shown<'_> {
                 }
             }
             Judged::Verified(verified) => {
-                parts_text(out, verified.design());
+                parts_text_selected(
+                    out,
+                    verified.design(),
+                    &verified.solid_estimate(),
+                    |part| verified.is_part_selected(part),
+                    verified.omitted_pieces(),
+                );
                 pieces_text(out, verified.design(), verified.pieces());
                 report_text(out, verified.report());
             }
             Judged::Refused(refused) => {
-                parts_text(out, &refused.design);
+                parts_text_selected(
+                    out,
+                    &refused.design,
+                    &refused.solid_estimate(),
+                    |part| refused.is_part_selected(part),
+                    refused.omitted_pieces(),
+                );
                 pieces_text(out, &refused.design, refused.pieces());
                 report_text(out, &refused.report);
                 open_text(out, &refused.report);
@@ -512,6 +533,27 @@ impl Shown<'_> {
                     "bought",
                     Json::List(bought.iter().map(Bought::json).collect()),
                 ),
+                (
+                    "exported_parts",
+                    Json::List(match &done.build.judged {
+                        Judged::Verified(verified) => verified
+                            .pieces()
+                            .iter()
+                            .map(|piece| piece.name.as_str().into())
+                            .collect(),
+                        _ => Vec::new(),
+                    }),
+                ),
+                (
+                    "omitted_parts",
+                    Json::List(
+                        export
+                            .omitted
+                            .iter()
+                            .map(|name| name.as_str().into())
+                            .collect(),
+                    ),
+                ),
                 ("write_ms", in_ms(written.time)),
             ]),
             Err(failure) => Json::Object(vec![("problem", export_failure_json(failure))]),
@@ -554,7 +596,16 @@ fn moved_json(own: &MovedPart) -> Json {
     ])
 }
 
-fn files_text(out: &mut String, written: &Written, files: &Files) {
+fn files_text(out: &mut String, written: &Written, files: &Files, exported: &[&str]) {
+    if !files.export.omitted.is_empty() {
+        let omitted: Vec<&str> = files.export.omitted.iter().map(Name::as_str).collect();
+        let _ = writeln!(
+            out,
+            "exported parts: {} (omitted: {})",
+            exported.join(", "),
+            omitted.join(", ")
+        );
+    }
     for file in &files.export.files {
         let _ = writeln!(out, "wrote {}", file.display());
     }
@@ -680,13 +731,13 @@ pub fn build_json(source: &Source, build: &Build) -> Vec<(&'static str, Json)> {
     let mut problems = problems_json(source, outcome);
     let broken = outcome.violations.iter().map(|own| own.to_json(source));
     let none = || Json::List(Vec::new());
-    let (parts, pieces, report) = match &build.judged {
+    let (parts, solid, pieces, report) = match &build.judged {
         Judged::NoDesign | Judged::ModelRefuses(_) | Judged::RuledOut => {
-            (none(), none(), Json::Null)
+            (none(), Json::Null, none(), Json::Null)
         }
-        Judged::Stopped(fault) => {
+        Judged::BadSelection(fault) | Judged::Stopped(fault) => {
             problems.push(fault_json(fault));
-            (none(), none(), Json::Null)
+            (none(), Json::Null, none(), Json::Null)
         }
         Judged::Misnamed(own) => {
             problems.extend(misnamed(own).map(|(message, hint)| {
@@ -697,15 +748,22 @@ pub fn build_json(source: &Source, build: &Build) -> Vec<(&'static str, Json)> {
                     ("hint", hint.into()),
                 ])
             }));
-            (parts_json(&own.design), none(), report_json(&own.report))
+            (
+                parts_json(&own.design),
+                total_json(Some(&own.design)),
+                none(),
+                report_json(&own.report),
+            )
         }
         Judged::Refused(refused) => (
-            parts_json(&refused.design),
+            parts_json_selected(&refused.design, |part| refused.is_part_selected(part)),
+            total_json_of(&refused.solid_estimate()),
             pieces_json(refused.pieces()),
             report_json(&refused.report),
         ),
         Judged::Verified(verified) => (
-            parts_json(verified.design()),
+            parts_json_selected(verified.design(), |part| verified.is_part_selected(part)),
+            total_json_of(&verified.solid_estimate()),
             pieces_json(verified.pieces()),
             report_json(verified.report()),
         ),
@@ -715,7 +773,7 @@ pub fn build_json(source: &Source, build: &Build) -> Vec<(&'static str, Json)> {
         ("broken_rules", Json::List(broken.collect())),
         ("log", log_json(source, outcome)),
         ("parts", parts),
-        ("solid", total_json(build.design())),
+        ("solid", solid),
         ("pieces", pieces),
         ("report", report),
         ("check_ms", in_ms(outcome.check_time)),
@@ -1302,7 +1360,11 @@ fn warnings_of(done: &Done<'_>) -> WarningCounts {
     let problems = build.outcome.checked.problems.iter();
     let of_model = problems.filter(|own| !own.is_error()).count();
     let report = match &build.judged {
-        Judged::NoDesign | Judged::ModelRefuses(_) | Judged::RuledOut | Judged::Stopped(_) => None,
+        Judged::NoDesign
+        | Judged::ModelRefuses(_)
+        | Judged::RuledOut
+        | Judged::BadSelection(_)
+        | Judged::Stopped(_) => None,
         Judged::Misnamed(own) => Some(&own.report),
         Judged::Refused(own) => Some(&own.report),
         Judged::Verified(own) => Some(own.report()),
@@ -1349,7 +1411,7 @@ pub fn trouble_text(source: &Source, build: &Build) -> String {
     }
     match &build.judged {
         Judged::NoDesign | Judged::ModelRefuses(_) | Judged::RuledOut | Judged::Verified(_) => {}
-        Judged::Stopped(fault) => fault_text(&mut out, fault),
+        Judged::BadSelection(fault) | Judged::Stopped(fault) => fault_text(&mut out, fault),
         Judged::Misnamed(own) => open_answers(&mut out, &own.report),
         Judged::Refused(refused) => open_answers(&mut out, &refused.report),
     }
@@ -1417,7 +1479,17 @@ fn change(subject: Subject) -> Option<&'static str> {
 
 /// What a reader compares with numbers of their own
 fn parts_text(out: &mut String, design: &feruscad::Design) {
-    for part in design.parts() {
+    parts_text_selected(out, design, &design.solid_estimate(), |_| true, &[]);
+}
+
+fn parts_text_selected(
+    out: &mut String,
+    design: &feruscad::Design,
+    estimate: &SolidEstimate,
+    is_selected: impl Fn(&feruscad::Part) -> bool,
+    omitted: &[Name],
+) {
+    for part in design.parts().iter().filter(|part| is_selected(part)) {
         for body in part.bodies() {
             let solid: &Solid = body.solid();
             let bounds = solid.bounds();
@@ -1456,7 +1528,13 @@ fn parts_text(out: &mut String, design: &feruscad::Design) {
             let _ = writeln!(out, "part {}: prints with {asked}", part.name());
         }
     }
-    total_text(out, design);
+    if omitted.is_empty() {
+        total_text(out, design);
+    } else {
+        total_text_of(out, estimate);
+        let names: Vec<&str> = omitted.iter().map(Name::as_str).collect();
+        let _ = writeln!(out, "omitted parts: {}", names.join(", "));
+    }
 }
 
 /// What a part asks the slicer to put into it, or none if it leaves that to the slicer
@@ -1526,44 +1604,55 @@ pub fn pieces_json(pieces: &[PrintedPiece]) -> Json {
 }
 
 fn parts_json(design: &feruscad::Design) -> Json {
-    let parts = design.parts().iter().map(|part| {
-        let bodies = part.bodies();
-        let body_fields = bodies.iter().map(|body| {
-            let solid: &Solid = body.solid();
-            let bounds = solid.bounds();
+    parts_json_selected(design, |_| true)
+}
+
+fn parts_json_selected(
+    design: &feruscad::Design,
+    is_selected: impl Fn(&feruscad::Part) -> bool,
+) -> Json {
+    let parts = design
+        .parts()
+        .iter()
+        .filter(|part| is_selected(part))
+        .map(|part| {
+            let bodies = part.bodies();
+            let body_fields = bodies.iter().map(|body| {
+                let solid: &Solid = body.solid();
+                let bounds = solid.bounds();
+                let mut told = vec![
+                    ("name", body.name().as_str().into()),
+                    (
+                        "filament",
+                        Json::text_or_null(body.filament().map(|own| own.name())),
+                    ),
+                ];
+                // those of its faces too, if they have others than the inside
+                let all = body.filaments();
+                if all.len() > 1 {
+                    let names = all.iter().map(|own| own.name().into());
+                    told.push(("filaments", Json::List(names.collect())));
+                }
+                told.extend([
+                    ("low_mm", point(bounds.low())),
+                    ("high_mm", point(bounds.high())),
+                    ("volume_mm3", Json::Number(solid.volume().in_mm3())),
+                    ("area_mm2", Json::Number(solid.area().in_mm2())),
+                    ("triangles", solid.triangle_count().into()),
+                ]);
+                Json::Object(told)
+            });
             let mut told = vec![
-                ("name", body.name().as_str().into()),
-                (
-                    "filament",
-                    Json::text_or_null(body.filament().map(|own| own.name())),
-                ),
+                ("name", part.name().as_str().into()),
+                ("role", part.role().as_str().into()),
+                ("bodies", Json::List(body_fields.collect())),
             ];
-            // those of its faces too, if they have others than the inside
-            let all = body.filaments();
-            if all.len() > 1 {
-                let names = all.iter().map(|own| own.name().into());
-                told.push(("filaments", Json::List(names.collect())));
+            if !part.is_reference() {
+                told.push(mass_field(&SolidEstimate::from_bodies(&bodies)));
             }
-            told.extend([
-                ("low_mm", point(bounds.low())),
-                ("high_mm", point(bounds.high())),
-                ("volume_mm3", Json::Number(solid.volume().in_mm3())),
-                ("area_mm2", Json::Number(solid.area().in_mm2())),
-                ("triangles", solid.triangle_count().into()),
-            ]);
+            told.extend(fill_fields(part.walls(), part.infill()));
             Json::Object(told)
         });
-        let mut told = vec![
-            ("name", part.name().as_str().into()),
-            ("role", part.role().as_str().into()),
-            ("bodies", Json::List(body_fields.collect())),
-        ];
-        if !part.is_reference() {
-            told.push(mass_field(&SolidEstimate::from_bodies(&bodies)));
-        }
-        told.extend(fill_fields(part.walls(), part.infill()));
-        Json::Object(told)
-    });
     Json::List(parts.collect())
 }
 

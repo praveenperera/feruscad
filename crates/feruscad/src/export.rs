@@ -24,9 +24,10 @@ use feruscad_kernel::{Affine, check_budget};
 
 use crate::checks::check_layout;
 use crate::fault::{Fault, FaultCode, InStep, Result};
+use crate::name::Name;
 use crate::part::Body;
 use crate::pictures::Pictures;
-use crate::piece::{Bought, Piece, PieceSet};
+use crate::piece::{Bought, Piece, PieceSet, Selection};
 use crate::plates::{Laid, MovedPart, Order, Plates, REPACK_HINT, Spot};
 use crate::print::{
     self, Extras, File, Leftovers, Lock, Mesh, PartId, Pose, Project, Saved, TunedProject,
@@ -110,6 +111,7 @@ pub struct ReadyExport {
     moved: Vec<MovedPart>,
     notes: Vec<String>,
     delta: Option<DesignDelta>,
+    omitted: Vec<Name>,
 }
 
 impl ReadyExport {
@@ -166,6 +168,7 @@ impl ReadyExport {
             moved,
             mut notes,
             delta,
+            omitted,
             ..
         } = self;
         let mut paths: Vec<String> = files.iter().map(|f| f.path().into()).collect();
@@ -179,6 +182,7 @@ impl ReadyExport {
             moved,
             notes,
             delta,
+            omitted,
         })
     }
 }
@@ -205,6 +209,8 @@ pub struct Export {
     ///
     /// It is not in `report.json`, as the same design gives the same bytes whatever was there before
     pub delta: Option<DesignDelta>,
+    /// Printed piece names omitted by a partial selection, in design order
+    pub omitted: Vec<Name>,
 }
 
 /// How to keep a project that somebody saved over the one of an export
@@ -229,6 +235,20 @@ impl PieceSet {
     pub(crate) fn plates(&self, area: PrintArea, before: &Order) -> Result<Plates> {
         self.check_whole()?;
         Plates::of(self.printed_pieces(), area, before)
+    }
+
+    pub(crate) fn plates_for(
+        &self,
+        selection: &Selection,
+        area: PrintArea,
+        before: &Order,
+    ) -> Result<Plates> {
+        if selection.is_partial() {
+            self.check_whole()?;
+            Plates::of_selected(self.printed_pieces(), selection.included(), area)
+        } else {
+            self.plates(area, before)
+        }
     }
 
     /// Lays them out again, and keeps the place of each one in the list of the files
@@ -355,6 +375,7 @@ impl Verified {
             moved: Vec::new(),
             delta: None,
             notes: Vec::new(),
+            omitted: self.selection.omitted().to_vec(),
         })
     }
 
@@ -368,10 +389,17 @@ impl Verified {
         // the order of the parts is read while nobody else can write there, so it is still true for
         // the last file
         let lock = Lock::of(folder)?;
-        let is_repack = layout == LayoutPolicy::RepackKeepingIdentity;
-        let mut before = match layout {
-            LayoutPolicy::Preserve | LayoutPolicy::RepackKeepingIdentity => Order::read(folder)?,
-            LayoutPolicy::Regenerate => Order::default(),
+        let is_partial = self.selection.is_partial();
+        let is_repack = !is_partial && layout == LayoutPolicy::RepackKeepingIdentity;
+        let mut before = if is_partial {
+            Order::default()
+        } else {
+            match layout {
+                LayoutPolicy::Preserve | LayoutPolicy::RepackKeepingIdentity => {
+                    Order::read(folder)?
+                }
+                LayoutPolicy::Regenerate => Order::default(),
+            }
         };
         // without parts from before there is nothing to pack again, so all policies do the same
         let goes_on = !before.is_empty();
@@ -465,6 +493,7 @@ impl Verified {
             moved,
             notes,
             delta,
+            omitted: self.selection.omitted().to_vec(),
         })
     }
 
@@ -512,9 +541,15 @@ impl Verified {
     ) -> Result<Vec<File>> {
         let project = self.project(plates, order)?;
         let mut files = project.threemf_files()?;
-        let counts = report::counts(self.design().parts());
+        let counts = if self.selection.is_partial() {
+            report::counts_selected(&self.set.pieces, self.selection.included())
+        } else {
+            report::counts(self.design().parts())
+        };
         files.extend(project.parts_files_with_printed_count(counts.printed)?);
-        files.push(order.file()?);
+        if !self.selection.is_partial() {
+            files.push(order.file()?);
+        }
         // it lists all others, so it comes last. Pictures follow it, since one that is not written
         // would make it wrong
         files.push(report::file(self, report, &project, moved, &files, counts)?);
@@ -545,15 +580,38 @@ impl Verified {
         let bed = self.design().printer().bed();
         let bed = print::Bed::new(bed.width.in_mm(), bed.depth.in_mm())?;
         let id = PartId::from(self.design().name());
-        let bought = self.set.references.iter().map(Bought::for_file);
         let project = Project::new(id, bed, plates.collect::<Result<_>>()?)?;
-        let overlaps = self.overlaps.iter().map(|own| {
-            let [one, two] = &own.parts;
-            print::Overlap::new([one.into(), two.into()], tidy(own.most.in_mm()))
-        });
-        project
-            .with_references(bought.collect::<Result<_>>()?)?
-            .with_overlaps(overlaps.collect::<Result<_>>()?)
+        let bought = if self.selection.is_partial() {
+            Vec::new()
+        } else {
+            self.set
+                .references
+                .iter()
+                .map(Bought::for_file)
+                .collect::<Result<_>>()?
+        };
+        let project = project.with_references(bought)?;
+        let overlaps = {
+            let included_ids: std::collections::HashSet<&str> = project
+                .plates()
+                .iter()
+                .flat_map(|plate| plate.parts().iter().map(print::Part::id))
+                .chain(project.references().iter().map(print::Reference::id))
+                .collect();
+            self.overlaps
+                .iter()
+                .filter(|own| {
+                    own.parts
+                        .iter()
+                        .all(|name| included_ids.contains(name.as_str()))
+                })
+                .map(|own| {
+                    let [one, two] = &own.parts;
+                    print::Overlap::new([one.into(), two.into()], tidy(own.most.in_mm()))
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        project.with_overlaps(overlaps)
     }
 }
 

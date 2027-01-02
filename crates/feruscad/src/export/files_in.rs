@@ -55,6 +55,8 @@ struct RawOrigin {
     digest: String,
     #[serde(default)]
     is_preview: bool,
+    #[serde(default)]
+    omitted_parts: Vec<String>,
     files: Vec<Listed>,
 }
 
@@ -112,7 +114,7 @@ impl Design {
         if origin.is_preview {
             return beside_preview(folder, &reading, report);
         }
-        let is_ours = origin.digest == self.digest().to_string();
+        let is_ours = origin.digest == self.digest().to_string() && origin.omitted_parts.is_empty();
         let (mut all, mut stale, mut changed) = (Vec::new(), Vec::new(), Vec::new());
         let others = origin
             .files

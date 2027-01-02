@@ -12,7 +12,10 @@ const MEANING: &str = "no sliced print mass, which depends on walls, infill and 
 
 /// All printed parts together
 pub fn total_text(out: &mut String, design: &Design) {
-    let own = design.solid_estimate();
+    total_text_of(out, &design.solid_estimate());
+}
+
+pub fn total_text_of(out: &mut String, own: &SolidEstimate) {
     let _ = writeln!(
         out,
         "printed parts: {own} ({}). It is {MEANING}",
@@ -31,6 +34,10 @@ pub fn total_json(design: Option<&Design>) -> Json {
     let Some(own) = design.map(Design::solid_estimate) else {
         return Json::Null;
     };
+    total_json_of(&own)
+}
+
+pub fn total_json_of(own: &SolidEstimate) -> Json {
     let plastics = own.plastics.iter().map(|plastic| {
         let density = tidy(plastic.density.in_grams_per_cm3());
         Json::Object(vec![
@@ -40,7 +47,7 @@ pub fn total_json(design: Option<&Design>) -> Json {
     });
     Json::Object(vec![
         ("volume_mm3", Json::Number(tidy(own.volume.in_mm3()))),
-        mass_field(&own),
+        mass_field(own),
         ("plastics", Json::List(plastics.collect())),
         ("is_assumed", Json::Bool(own.is_assumed)),
         (

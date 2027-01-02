@@ -484,7 +484,7 @@ Common commands:
   check        feruscad check part.fcad [--json] [--ends | --all-sizes]
   test         feruscad test part.fcad
   look         feruscad look part.fcad --view iso --cut y=0
-  export       feruscad export part.fcad [--step out.step --step-schema ap242]
+  export       feruscad export part.fcad [--only PART]... [--step out.step --step-schema ap242]
   editable CAD feruscad export part.fcad --fcstd|--ipt|--sldprt|--f3d OUT [--cad-part NAME] [--cad-history strict|allow-fixed]
   ready        feruscad ready part.fcad [--no-slicer]
   slice        feruscad slice part.fcad --printer-profile M --filament-profile F --process-profile P

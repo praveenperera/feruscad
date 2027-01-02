@@ -15,7 +15,7 @@ use crate::fault::{Fault, FaultCode, FaultPlace, Result};
 use crate::filament::Color;
 use crate::motion::playback::tracks_of;
 use crate::piece::AssemblyPiece;
-use crate::piece::{Colors, PLAIN_COLOR, Piece, PieceSet};
+use crate::piece::{Colors, PLAIN_COLOR, Piece, PieceSet, Selection};
 use crate::plates::{Laid, Plates};
 use crate::print::File;
 use crate::verify::{Prepared, Verified};
@@ -82,7 +82,7 @@ impl Verified {
 
     /// The same for somebody who wants nothing but the viewer, so that it is no spare file
     pub(crate) fn viewer_page(&self, plates: &Plates) -> Result<File> {
-        viewer_page(self.design(), &self.set, plates)
+        viewer_page(self.design(), &self.set, &self.selection, plates)
     }
 
     /// The same for another layout than the one that `verify` looked at
@@ -95,8 +95,15 @@ impl Verified {
             first: self.set.first_color(),
             hanging: self.design().printer().max_overhang().in_degrees(),
         };
-        let assembled = album.assembled();
-        let single = in_parallel(&self.set.pieces, |p| album.single(p));
+        let scene = self.set.scene_for(&self.selection);
+        let assembled = album.assembled_scene(&scene);
+        let selected: Vec<&Piece> = self
+            .selection
+            .included()
+            .iter()
+            .map(|&index| &self.set.pieces[index])
+            .collect();
+        let single = in_parallel(&selected, |p| album.single(p));
 
         let mut all = vec![("assembled".to_owned(), assembled.clone())];
         for (i, laid) in plates.iter().enumerate() {
@@ -104,7 +111,7 @@ impl Verified {
             let sheet = sheet.and_then(|bed| album.plate(i + 1, plates.iter().len(), laid, bed));
             all.push((format!("plate-{}", i + 1), sheet));
         }
-        let parts = self.set.pieces.iter().zip(&single);
+        let parts = selected.iter().zip(&single);
         all.extend(parts.map(|(p, sheet)| (format!("parts/{}", p.name), sheet.clone())));
 
         let mut out = Pictures {
@@ -126,7 +133,8 @@ impl Verified {
             });
             out.add(path, drawn)?;
         }
-        let overview = out.overview(assembled, single, self.set.references.is_empty());
+        let no_refs = self.selection.is_partial() || self.set.references.is_empty();
+        let overview = out.overview(assembled, single, no_refs);
         out.add(OVERVIEW.into(), overview)?;
         Ok(out)
     }
@@ -141,13 +149,19 @@ impl Prepared {
         viewer_page(
             &self.design,
             &self.set,
+            &self.selection,
             self.plates.as_ref().map_err(Clone::clone)?,
         )
         .map(File::spare)
     }
 }
 
-fn viewer_page(design: &Design, set: &PieceSet, plates: &Plates) -> Result<File> {
+fn viewer_page(
+    design: &Design,
+    set: &PieceSet,
+    selection: &Selection,
+    plates: &Plates,
+) -> Result<File> {
     let bed = design.printer().bed();
     let bed = Bed::new(bed.width.in_mm(), bed.depth.in_mm()).map_err(refused_viewer("the bed"))?;
     let album = Album {
@@ -156,7 +170,7 @@ fn viewer_page(design: &Design, set: &PieceSet, plates: &Plates) -> Result<File>
         first: set.first_color(),
         hanging: design.printer().max_overhang().in_degrees(),
     };
-    let scene = set.scene();
+    let scene = set.scene_for(selection);
     let mut spots = vec![None; set.printed_pieces().len()];
     for (i, laid) in plates.iter().enumerate() {
         for one in laid {
@@ -173,7 +187,7 @@ fn viewer_page(design: &Design, set: &PieceSet, plates: &Plates) -> Result<File>
         viewer_parts.push(match entry {
             AssemblyPiece::Printed(piece) => {
                 let part = part.with_assembled(piece.assemble);
-                match spots[i] {
+                match scene.piece_index(i).and_then(|index| spots[index]) {
                     Some((plate, by)) => part.with_plate(plate, by),
                     None => part,
                 }
@@ -268,8 +282,13 @@ struct Album<'a> {
 }
 
 impl Album<'_> {
-    fn assembled(&self) -> Result<Sheet> {
-        let all: Vec<&Piece> = self.set.finished().collect();
+    fn assembled_scene(&self, scene: &crate::piece::Scene<'_>) -> Result<Sheet> {
+        let all: Vec<&Piece> = scene
+            .entries
+            .iter()
+            .copied()
+            .map(AssemblyPiece::piece)
+            .collect();
         let parts = in_parallel(&all, |p| self.part(p, &p.placed, Affine::IDENTITY));
         let parts = parts.into_iter().collect::<Result<_>>()?;
         Ok(Sheet::new(&format!("{}, assembled", self.title), parts))

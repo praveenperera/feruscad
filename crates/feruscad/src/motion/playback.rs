@@ -24,7 +24,7 @@ pub(crate) fn tracks_of(requirements: &[Requirement], scene: &Scene<'_>) -> Vec<
             motions.push(same);
             tracks.extend(motion_track(rule, scene, &mut names));
         } else if let Some(order) = asked.order() {
-            tracks.push(order_track(order, scene, &mut names));
+            tracks.extend(order_track(order, scene, &mut names));
         }
     }
     tracks
@@ -67,17 +67,24 @@ fn motion_track(rule: &MotionRule, scene: &Scene<'_>, names: &mut Vec<String>) -
     })
 }
 
-fn order_track(order: &AssemblyOrder, scene: &Scene<'_>, names: &mut Vec<String>) -> Track {
-    let step = |own: &super::order::InsertStep| Insertion {
-        name: own.part_name().to_string(),
-        parts: scene.indices(own.part_name().as_str()),
-        toward: own.approach_direction().0,
-        distance: own.distance().in_mm(),
-    };
-    Track::Assembly {
+fn order_track(order: &AssemblyOrder, scene: &Scene<'_>, names: &mut Vec<String>) -> Option<Track> {
+    let steps: Vec<Insertion> = order
+        .steps()
+        .iter()
+        .filter_map(|own| {
+            let parts = scene.indices(own.part_name().as_str());
+            (!parts.is_empty()).then(|| Insertion {
+                name: own.part_name().to_string(),
+                parts,
+                toward: own.approach_direction().0,
+                distance: own.distance().in_mm(),
+            })
+        })
+        .collect();
+    (!steps.is_empty()).then(|| Track::Assembly {
         name: free_name("Assembly order".into(), names),
-        steps: order.steps().iter().map(step).collect(),
-    }
+        steps,
+    })
 }
 
 /// The same for all that is asked of one motion: its range, and which parts go which way

@@ -1,0 +1,575 @@
+//! Exporting a subset of printed parts with `feruscad export --only`
+
+#[path = "shared/folder.rs"]
+mod folder;
+
+use std::fs;
+use std::io::Read as _;
+use std::path::Path;
+
+use folder::{Folder, assert_has};
+use serde_json::Value;
+
+const THREE_PARTS: &str = r#"//! Two large parts (2 plates) and one small clip
+
+fn build() -> Result<Design> {
+    let base = box(width: 200mm, depth: 200mm, height: 8mm, center: (0mm, 0mm, 4mm))?
+    let lid = box(width: 200mm, depth: 200mm, height: 8mm, center: (0mm, 0mm, 20mm))?
+    let clip = box(width: 20mm, depth: 20mm, height: 8mm, center: (0mm, 0mm, 40mm))?
+    design(parts: [
+        part("base", base)?,
+        part("lid", lid)?,
+        part("clip", clip)?,
+    ])
+}
+"#;
+
+const BIG_AND_SMALL: &str = r#"//! One part larger than the default 256mm bed and one small part
+
+fn build() -> Result<Design> {
+    let frame = box(width: 300mm, depth: 300mm, height: 8mm, center: (0mm, 0mm, 4mm))?
+    let clip = box(width: 20mm, depth: 20mm, height: 8mm, center: (0mm, 0mm, 25mm))?
+    design(parts: [
+        part("frame", frame)?,
+        part("clip", clip)?,
+    ])
+}
+"#;
+
+const OVERLAPPING_DESIGN: &str = r#"//! Base and clip overlap; pin is separate
+
+fn build() -> Result<Design> {
+    let base = box(width: 30mm, depth: 30mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let clip = box(width: 20mm, depth: 20mm, height: 10mm, center: (5mm, 0mm, 5mm))?
+    let pin = box(width: 10mm, depth: 10mm, height: 10mm, center: (80mm, 0mm, 5mm))?
+    design(parts: [
+        part("base", base)?,
+        part("clip", clip)?,
+        part("pin", pin)?,
+    ])
+}
+"#;
+
+const WITH_REFERENCE: &str = r#"//! Printed parts alongside a reference part
+
+fn build() -> Result<Design> {
+    let base = box(width: 30mm, depth: 30mm, height: 8mm, center: (0mm, 0mm, 4mm))?
+    let clip = box(width: 15mm, depth: 15mm, height: 8mm, center: (40mm, 0mm, 4mm))?
+    let motor = box(width: 20mm, depth: 20mm, height: 20mm, center: (0mm, 40mm, 10mm))?
+    design(parts: [
+        part("base", base)?,
+        part("clip", clip)?,
+        reference("motor", motor)?,
+    ])
+}
+"#;
+
+const PINNED_PLATES: &str = r#"//! Two parts pinned to separate plates
+
+fn build() -> Result<Design> {
+    let first = box(width: 20mm, depth: 20mm, height: 8mm, center: (0mm, 0mm, 4mm))?
+    let second = box(width: 20mm, depth: 20mm, height: 8mm, center: (40mm, 0mm, 4mm))?
+    design(parts: [
+        part("first", first, plate: 1)?,
+        part("second", second, plate: 2)?,
+    ])
+}
+"#;
+
+const FAILED_ASSEMBLY_ORDER: &str = r#"//! Insertion of lid is blocked by base; clip is independent
+
+fn build() -> Result<Design> {
+    let base = part("base", box(width: 30mm, depth: 30mm, height: 10mm, center: (0mm, 0mm, 5mm))?)?
+    let lid = part("lid", box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 25mm))?)?
+    let clip = part("clip", box(width: 15mm, depth: 15mm, height: 8mm, center: (60mm, 0mm, 4mm))?)?
+    let order = assembly_order(base: [base], steps: [insert_step(lid, Z, 40mm)?])?
+    design(
+        parts: [base, lid, clip],
+        requirements: [order],
+    )
+}
+"#;
+
+const VALID_ASSEMBLY_ORDER: &str = r#"//! Valid assembly order where lid inserts from above
+
+fn build() -> Result<Design> {
+    let base = part("base", box(width: 30mm, depth: 30mm, height: 10mm, center: (0mm, 0mm, 5mm))?)?
+    let lid = part("lid", box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 25mm))?)?
+    let order = assembly_order(base: [base], steps: [insert_step(lid, -Z, 40mm)?])?
+    design(
+        parts: [base, lid],
+        requirements: [order],
+    )
+}
+"#;
+
+const SPLIT_AND_CLIP: &str = r#"//! A split beam alongside a separate clip
+
+fn build() -> Result<Design> {
+    let bar = box(width: 60mm, depth: 12mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let clip = box(width: 15mm, depth: 15mm, height: 8mm, center: (0mm, 30mm, 4mm))?
+    let beam = split("beam", bar, seams: bar.seams(along: X, pieces: 2, joint: .Flat)?)?
+    design(parts: [beam, part("clip", clip)?])
+}
+"#;
+
+fn json_of(text: &str) -> Value {
+    serde_json::from_str(text).expect("one JSON object")
+}
+
+fn read_3mf_model(path: &Path) -> String {
+    let file = fs::File::open(path).expect("a 3MF file");
+    let mut zip = zip::ZipArchive::new(file).expect("valid zip");
+    let mut model = String::new();
+    zip.by_name("3D/3dmodel.model")
+        .expect("3D/3dmodel.model")
+        .read_to_string(&mut model)
+        .expect("model XML");
+    model
+}
+
+#[test]
+fn single_part_export_packs_one_plate_and_reports_omitted_parts() {
+    let folder = Folder::new("only-one", &[("widget.fcad", THREE_PARTS)]);
+
+    let (exit, full_json) = folder.told(&["export", "widget.fcad", "--out", "full", "--json"]);
+    assert_eq!(exit, 0, "{full_json}");
+    let full = json_of(&full_json);
+    assert!(folder.0.join("full/plate-2.3mf").is_file());
+    assert_eq!(full["export"]["omitted_parts"], serde_json::json!([]));
+    assert_eq!(
+        full["export"]["exported_parts"],
+        serde_json::json!(["base", "lid", "clip"])
+    );
+
+    let (exit, text) = folder.told(&["export", "widget.fcad", "--only", "clip", "--out", "sub"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "part clip:",
+            "omitted parts: base, lid\n",
+            "holds bed:clip",
+            "holds plates: the parts take 1 plate",
+            "only clip selected for export; left out: base, lid",
+            "exported parts: clip (omitted: base, lid)\n",
+        ],
+    );
+    assert!(!text.contains("part base:"), "{text}");
+    assert!(!text.contains("part lid:"), "{text}");
+    assert!(!text.contains("bed:base"), "{text}");
+    assert!(!text.contains("bed:lid"), "{text}");
+
+    let sub = folder.0.join("sub");
+    assert!(sub.join("widget.3mf").is_file());
+    assert!(sub.join("plate-1.3mf").is_file());
+    assert!(!sub.join("plate-2.3mf").exists());
+    assert!(sub.join("parts/clip.stl").is_file());
+    assert!(!sub.join("parts/base.stl").exists());
+    assert!(!sub.join("parts/lid.stl").exists());
+    assert!(sub.join("assembled/clip.stl").is_file());
+    assert!(!sub.join("assembled/base.stl").exists());
+    assert!(!sub.join("assembled/lid.stl").exists());
+    assert!(sub.join("pictures/plate-1.png").is_file());
+    assert!(!sub.join("pictures/plate-2.png").exists());
+    assert!(sub.join("pictures/parts/clip.png").is_file());
+    assert!(!sub.join("pictures/parts/base.png").exists());
+
+    for file in ["widget.3mf", "plate-1.3mf", "assembly.3mf"] {
+        let xml = read_3mf_model(&sub.join(file));
+        assert!(xml.contains("name=\"clip\""), "{file} missing clip");
+        assert!(!xml.contains("name=\"base\""), "{file} should omit base");
+        assert!(!xml.contains("name=\"lid\""), "{file} should omit lid");
+    }
+
+    let manifest = json_of(&fs::read_to_string(sub.join("parts.json")).unwrap());
+    assert_eq!(manifest["part_counts"]["printed"], 1);
+    assert_eq!(manifest["plates"].as_array().unwrap().len(), 1);
+    assert_eq!(manifest["plates"][0]["parts"], serde_json::json!(["clip"]));
+
+    let written_report = json_of(&fs::read_to_string(sub.join("report.json")).unwrap());
+    assert_eq!(
+        written_report["omitted_parts"],
+        serde_json::json!(["base", "lid"])
+    );
+    assert_eq!(written_report["part_counts"]["printed"], 1);
+    assert_eq!(written_report["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(written_report["parts"][0]["id"], "clip");
+    assert_eq!(written_report["parts"][0]["plate"], 1);
+
+    let (exit, json_text) = folder.told(&[
+        "export",
+        "widget.fcad",
+        "--only",
+        "clip",
+        "--out",
+        "sub-json",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{json_text}");
+    let out = json_of(&json_text);
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(out["parts"][0]["name"], "clip");
+    assert_eq!(out["pieces"].as_array().unwrap().len(), 1);
+    assert_eq!(out["pieces"][0]["name"], "clip");
+    assert_eq!(out["pieces"][0]["plate"], 1);
+    assert_eq!(out["export"]["exported_parts"], serde_json::json!(["clip"]));
+    assert_eq!(
+        out["export"]["omitted_parts"],
+        serde_json::json!(["base", "lid"])
+    );
+    let answers = out["report"]["answers"].as_array().unwrap();
+    assert!(answers.iter().any(|a| a["id"] == "bed:clip"));
+    assert!(!answers.iter().any(|a| a["id"] == "bed:base"));
+    assert!(!answers.iter().any(|a| a["id"] == "bed:lid"));
+
+    let (exit, check_json) = folder.told(&["check", "widget.fcad", "--out", "sub", "--json"]);
+    assert_eq!(exit, 0, "{check_json}");
+    let checked = json_of(&check_json);
+    assert_eq!(checked["files_there"]["state"], "stale");
+}
+
+#[test]
+fn repeated_and_duplicate_only_flags_select_subset_cleanly() {
+    let folder = Folder::new("only-multi", &[("widget.fcad", THREE_PARTS)]);
+
+    let (exit, json_text) = folder.told(&[
+        "export",
+        "widget.fcad",
+        "--only",
+        "clip",
+        "--only",
+        "lid",
+        "--out",
+        "two",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{json_text}");
+    let out = json_of(&json_text);
+    assert_eq!(out["ok"], true);
+    assert_eq!(
+        out["export"]["exported_parts"],
+        serde_json::json!(["lid", "clip"])
+    );
+    assert_eq!(out["export"]["omitted_parts"], serde_json::json!(["base"]));
+    assert!(folder.0.join("two/parts/lid.stl").is_file());
+    assert!(folder.0.join("two/parts/clip.stl").is_file());
+    assert!(!folder.0.join("two/parts/base.stl").exists());
+
+    let (exit, dup_text) = folder.told(&[
+        "export",
+        "widget.fcad",
+        "--only",
+        "clip",
+        "--only",
+        "clip",
+        "--out",
+        "dup",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{dup_text}");
+    let dup = json_of(&dup_text);
+    assert_eq!(dup["ok"], true);
+    assert_eq!(dup["export"]["exported_parts"], serde_json::json!(["clip"]));
+    assert_eq!(
+        dup["export"]["omitted_parts"],
+        serde_json::json!(["base", "lid"])
+    );
+}
+
+#[test]
+fn bed_checks_apply_to_chosen_parts_only() {
+    let folder = Folder::new("only-bed", &[("big.fcad", BIG_AND_SMALL)]);
+
+    let (exit, full) = folder.told(&["export", "big.fcad", "--out", "full"]);
+    assert_eq!(exit, 1, "{full}");
+    assert_has(&full, &["fails bed:frame"]);
+
+    let (exit, small_json) = folder.told(&[
+        "export",
+        "big.fcad",
+        "--only",
+        "clip",
+        "--out",
+        "clip-only",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{small_json}");
+    let out = json_of(&small_json);
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["export"]["exported_parts"], serde_json::json!(["clip"]));
+    assert_eq!(out["export"]["omitted_parts"], serde_json::json!(["frame"]));
+    assert!(folder.0.join("clip-only/parts/clip.stl").is_file());
+
+    let (exit, big_fail) = folder.told(&["export", "big.fcad", "--only", "frame", "--out", "bad"]);
+    assert_eq!(exit, 1, "{big_fail}");
+    assert_has(&big_fail, &["fails bed:frame"]);
+    assert!(!folder.0.join("bad/parts/frame.stl").exists());
+}
+
+#[test]
+fn full_design_checks_remain_honest_when_filtering_with_only() {
+    let folder = Folder::new(
+        "only-honest",
+        &[
+            ("overlap.fcad", OVERLAPPING_DESIGN),
+            ("order.fcad", FAILED_ASSEMBLY_ORDER),
+        ],
+    );
+
+    let (exit, text) = folder.told(&["export", "overlap.fcad", "--only", "pin", "--out", "out1"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["fails overlap:base+clip"]);
+    assert!(!folder.0.join("out1/parts/pin.stl").exists());
+
+    let (exit, text) = folder.told(&["export", "order.fcad", "--only", "clip", "--out", "out2"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["fails assembly-order:base+lid"]);
+    assert!(!folder.0.join("out2/parts/clip.stl").exists());
+}
+
+#[test]
+fn unknown_or_reference_part_in_only_exits_two_and_lists_valid_parts() {
+    let folder = Folder::new("only-unknown", &[("drive.fcad", WITH_REFERENCE)]);
+
+    for (bad, extra_expect) in [
+        ("nope", "no printed part has this name"),
+        ("motor", "reference part and is not printed"),
+    ] {
+        let (exit, text) = folder.told(&["export", "drive.fcad", "--only", bad, "--out", "out"]);
+        assert_eq!(exit, 2, "{bad}: {text}");
+        assert_has(
+            &text,
+            &[
+                "error[unknown_part]",
+                extra_expect,
+                "take one of: base, clip",
+            ],
+        );
+        assert!(!folder.0.join("out/parts.json").exists());
+
+        let (exit, json_text) = folder.told(&[
+            "export",
+            "drive.fcad",
+            "--only",
+            bad,
+            "--out",
+            "out",
+            "--json",
+        ]);
+        assert_eq!(exit, 2, "{bad}: {json_text}");
+        let out = json_of(&json_text);
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["problems"][0]["code"], "unknown_part");
+        assert!(
+            out["problems"][0]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("base, clip")
+        );
+    }
+}
+
+#[test]
+fn pinned_plate_two_part_reprints_on_plate_one_alone() {
+    let folder = Folder::new("only-plate2", &[("pinned.fcad", PINNED_PLATES)]);
+
+    let (exit, json_text) = folder.told(&[
+        "export",
+        "pinned.fcad",
+        "--only",
+        "second",
+        "--out",
+        "sub",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{json_text}");
+    let out = json_of(&json_text);
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["pieces"][0]["name"], "second");
+    assert_eq!(out["pieces"][0]["plate"], 1);
+    assert!(folder.0.join("sub/plate-1.3mf").is_file());
+    assert!(!folder.0.join("sub/plate-2.3mf").exists());
+}
+
+#[test]
+fn reprint_in_existing_folder_preserves_full_export_order_and_anew_cleans_leftovers() {
+    let folder = Folder::new("only-folder", &[("widget.fcad", THREE_PARTS)]);
+
+    let (exit, text) = folder.told(&["export", "widget.fcad", "--out", "out"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(folder.0.join("out/parts/base.stl").is_file());
+
+    let (exit, text) = folder.told(&["export", "widget.fcad", "--only", "clip", "--out", "out"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["exported parts: clip (omitted: base, lid)"]);
+
+    let (exit, text) = folder.told(&["export", "widget.fcad", "--out", "out"]);
+    assert_eq!(exit, 0, "{text}");
+
+    let (exit, text) = folder.told(&[
+        "export",
+        "widget.fcad",
+        "--only",
+        "clip",
+        "--anew",
+        "--out",
+        "out",
+    ]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(folder.0.join("out/parts/clip.stl").is_file());
+    assert!(!folder.0.join("out/parts/base.stl").exists());
+    assert!(!folder.0.join("out/parts/lid.stl").exists());
+}
+
+#[test]
+fn conflicting_options_with_only_fail_clearly() {
+    let folder = Folder::new("only-conflicts", &[("widget.fcad", THREE_PARTS)]);
+
+    for args in [
+        &[
+            "export",
+            "widget.fcad",
+            "--only",
+            "clip",
+            "--cad-part",
+            "clip",
+            "--fcstd",
+            "a.FCStd",
+        ][..],
+        &[
+            "export",
+            "widget.fcad",
+            "--only",
+            "clip",
+            "--step",
+            "a.step",
+        ],
+        &["export", "widget.fcad", "--only", "clip", "--glb", "a.glb"],
+        &[
+            "export",
+            "widget.fcad",
+            "--only",
+            "clip",
+            "--fcstd",
+            "a.FCStd",
+        ],
+        &[
+            "export",
+            "widget.fcad",
+            "--only",
+            "clip",
+            "--history",
+            "a.json",
+        ],
+        &[
+            "export",
+            "widget.fcad",
+            "--only",
+            "clip",
+            "--certificate",
+            "a.json",
+        ],
+        &["export", "widget.fcad", "--only", "clip", "--viewer-only"],
+        &[
+            "export",
+            "widget.fcad",
+            "--only",
+            "clip",
+            "--layout",
+            "repack",
+        ],
+        &[
+            "export",
+            "widget.fcad",
+            "--only",
+            "clip",
+            "--layout",
+            "preserve",
+        ],
+    ] {
+        let output = folder.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+    }
+
+    let (exit, json_text) = folder.told(&[
+        "export",
+        "widget.fcad",
+        "--only",
+        "clip",
+        "--layout",
+        "repack",
+        "--json",
+    ]);
+    assert_eq!(exit, 2, "{json_text}");
+    let out = json_of(&json_text);
+    assert_eq!(out["ok"], false);
+    assert_eq!(out["problems"][0]["code"], "bad_command");
+}
+
+#[test]
+fn split_part_name_or_piece_name_and_valid_assembly_order_viewer_work() {
+    let folder = Folder::new(
+        "only-split-order",
+        &[
+            ("split.fcad", SPLIT_AND_CLIP),
+            ("order.fcad", VALID_ASSEMBLY_ORDER),
+        ],
+    );
+
+    let (exit, parent_json) = folder.told(&[
+        "export",
+        "split.fcad",
+        "--only",
+        "beam",
+        "--out",
+        "all-beam",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{parent_json}");
+    let parent = json_of(&parent_json);
+    assert_eq!(
+        parent["export"]["exported_parts"],
+        serde_json::json!(["beam-1", "beam-2"])
+    );
+    assert_eq!(
+        parent["export"]["omitted_parts"],
+        serde_json::json!(["clip"])
+    );
+
+    let (exit, piece_json) = folder.told(&[
+        "export",
+        "split.fcad",
+        "--only",
+        "beam-1",
+        "--out",
+        "one-piece",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{piece_json}");
+    let piece = json_of(&piece_json);
+    assert_eq!(
+        piece["export"]["exported_parts"],
+        serde_json::json!(["beam-1"])
+    );
+    assert_eq!(
+        piece["export"]["omitted_parts"],
+        serde_json::json!(["beam-2", "clip"])
+    );
+
+    let (exit, order_json) = folder.told(&[
+        "export",
+        "order.fcad",
+        "--only",
+        "base",
+        "--out",
+        "base-only",
+        "--json",
+    ]);
+    assert_eq!(exit, 0, "{order_json}");
+    let order = json_of(&order_json);
+    assert_eq!(order["ok"], true);
+    assert_eq!(order["export"]["notes"], serde_json::json!([]));
+    assert!(folder.0.join("base-only/viewer.html").is_file());
+}

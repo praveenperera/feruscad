@@ -54,7 +54,7 @@ pub fn point(build: Build) -> PointCheck {
                 PointCheck::Open(problems)
             }
         }
-        Judged::Stopped(fault) => {
+        Judged::BadSelection(fault) | Judged::Stopped(fault) => {
             let problems = vec![PointProblem {
                 code: fault.code.as_str().into(),
                 reason: fault.to_string(),

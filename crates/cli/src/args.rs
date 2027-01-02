@@ -593,8 +593,24 @@ pub struct ExportArgs {
     /// For --dxf and --svg: the side to look from. Without it, `top`
     #[arg(long, value_enum, value_name = "SIDE", requires = "flat")]
     pub view: Option<Side>,
-    /// For --dxf and --svg: draw only the part of this name. Write it again for each part
-    #[arg(long, value_name = "PART", requires = "flat")]
+    /// Export only the printed part of this name, and draw only it in --dxf and --svg. Repeat for each part
+    #[arg(
+        long,
+        value_name = "PART",
+        conflicts_with_all = [
+            "viewer_only",
+            "step",
+            "fcstd",
+            "ipt",
+            "sldprt",
+            "f3d",
+            "cad_part",
+            "cad_history",
+            "history",
+            "glb",
+            "certificate"
+        ]
+    )]
     pub only: Vec<String>,
     /// What the SVG file is for. Without it, `cut`
     #[arg(long, value_enum, value_name = "LOOK", requires = "svg")]
@@ -605,7 +621,7 @@ pub struct ExportArgs {
     pub certificate: Option<PathBuf>,
     /// Write only `viewer.html` and `report.json`, for a quick look while a design still changes. There are no files for a slicer and
     /// no pictures, and places in the files of an earlier export do not count
-    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "ipt", "sldprt", "f3d", "cad_part", "cad_history", "history", "glb", "dxf", "svg", "certificate"])]
+    #[arg(long, conflicts_with_all = ["anew", "layout", "only", "step", "fcstd", "ipt", "sldprt", "f3d", "cad_part", "cad_history", "history", "glb", "dxf", "svg", "certificate"])]
     pub viewer_only: bool,
 }
 
@@ -713,16 +729,34 @@ impl LayoutArgs {
 
     /// Fails with a message when the two options say different things
     pub fn policy(self, command: &str, json: bool) -> Result<LayoutPolicy, crate::Answer> {
+        self.policy_with_only(command, false, json)
+    }
+
+    /// Fails when `--anew` conflicts with `--layout`, or when `--only` is paired with an explicit layout that assumes all parts
+    pub fn policy_with_only(
+        self,
+        command: &str,
+        has_only: bool,
+        json: bool,
+    ) -> Result<LayoutPolicy, crate::Answer> {
         let policy = match self.layout {
             None if self.anew => LayoutPolicy::Regenerate,
             None | Some(Layout::Preserve) => LayoutPolicy::Preserve,
             Some(Layout::Repack) => LayoutPolicy::RepackKeepingIdentity,
             Some(Layout::Regenerate) => LayoutPolicy::Regenerate,
         };
-        if self.anew && policy != LayoutPolicy::Regenerate {
-            let message = format!(
+        let conflict = if self.anew && policy != LayoutPolicy::Regenerate {
+            Some(format!(
                 "'--anew' cannot be used with '--layout {policy}', as it stands for '--layout regenerate'"
-            );
+            ))
+        } else if has_only && matches!(self.layout, Some(Layout::Preserve | Layout::Repack)) {
+            Some(format!(
+                "'--only' cannot be used with '--layout {policy}', as a partial export lays out only the chosen parts"
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = conflict {
             let mut whole = Args::command();
             whole.build();
             let command = whole

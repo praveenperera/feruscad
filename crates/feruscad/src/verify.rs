@@ -8,10 +8,12 @@ use feruscad_units::{Length, Positive, Quantity, Volume};
 use crate::answers::Answers;
 use crate::checks::{Judged, MayOverlap, check_layout, check_without_layout};
 use crate::design::Design;
+use crate::estimate::SolidEstimate;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::inexact::{SizeRange, volume_error};
+use crate::name::Name;
 use crate::part::{Part, PartRole, bounds_of};
-use crate::piece::{PieceSet, PrintedPiece};
+use crate::piece::{PieceSet, PrintedPiece, Selection};
 use crate::place::Move;
 use crate::plates::{Order, Plates};
 use crate::point::Point3;
@@ -75,6 +77,7 @@ fn about_nothing(id: &str) -> String {
 pub struct Prepared {
     pub(crate) design: Design,
     pub(crate) set: PieceSet,
+    pub(crate) selection: Selection,
     /// Why the pieces have no place on the plates, which `verify` answers for
     pub(crate) plates: Result<Plates>,
 }
@@ -86,6 +89,7 @@ pub struct Prepared {
 pub struct Verified {
     design: Design,
     pub(crate) set: PieceSet,
+    pub(crate) selection: Selection,
     /// Why there can be no files, for a design that somebody made an exception for
     pub(crate) plates: Result<Plates>,
     pieces: Vec<PrintedPiece>,
@@ -120,6 +124,35 @@ impl Verified {
     pub fn pieces(&self) -> &[PrintedPiece] {
         &self.pieces
     }
+
+    /// Printed piece names omitted by a partial selection, in design order
+    pub fn omitted_pieces(&self) -> &[Name] {
+        self.selection.omitted()
+    }
+
+    /// Whether `part` is included in this export selection
+    pub fn is_part_selected(&self, part: &Part) -> bool {
+        if !self.selection.is_partial() {
+            return true;
+        }
+        self.selection
+            .included()
+            .iter()
+            .any(|&index| self.set.pieces[index].item.part() == part.name())
+    }
+
+    /// Rough solid volume and mass for the selected printed pieces
+    pub fn solid_estimate(&self) -> SolidEstimate {
+        if !self.selection.is_partial() {
+            return self.design.solid_estimate();
+        }
+        SolidEstimate::from_bodies(
+            self.selection
+                .included()
+                .iter()
+                .flat_map(|&index| &self.set.pieces[index].nominal),
+        )
+    }
 }
 
 /// A design with a requirement that does not hold or that nothing can tell, or with an exception
@@ -134,6 +167,9 @@ pub struct Refused {
     /// them
     pub unknown: Vec<String>,
     pieces: Vec<PrintedPiece>,
+    selection: Selection,
+    selected_estimate: SolidEstimate,
+    selected_parts: Vec<Name>,
 }
 
 impl Refused {
@@ -151,6 +187,21 @@ impl Refused {
     /// the bed or cut is missing, and an answer says why
     pub fn pieces(&self) -> &[PrintedPiece] {
         &self.pieces
+    }
+
+    /// Printed piece names omitted by a partial selection, in design order
+    pub fn omitted_pieces(&self) -> &[Name] {
+        self.selection.omitted()
+    }
+
+    /// Whether `part` is included in this selection
+    pub fn is_part_selected(&self, part: &Part) -> bool {
+        !self.selection.is_partial() || self.selected_parts.contains(part.name())
+    }
+
+    /// Rough solid volume and mass for the selected printed pieces
+    pub fn solid_estimate(&self) -> SolidEstimate {
+        self.selected_estimate.clone()
     }
 
     /// All that stands in the way
@@ -196,9 +247,10 @@ impl Prepared {
         let Self {
             design,
             set,
+            selection,
             plates,
         } = self;
-        let (mut report, overlaps) = design.report(&set, &plates, exceptions);
+        let (mut report, overlaps) = design.report(&set, &selection, &plates, exceptions);
         let is_known = |id: &String| report.answers.iter().any(|a| a.id() == *id);
         let strange = exceptions.ids().iter().filter(|id| !is_known(id));
         let strange: Vec<String> = strange.cloned().collect();
@@ -213,18 +265,39 @@ impl Prepared {
                 Vec::new()
             }
         };
-        let pieces = set.printed(plates.as_ref().ok());
+        let pieces = set.printed_for(&selection, plates.as_ref().ok());
         if !unknown.is_empty() || report.open().next().is_some() {
+            let selected_estimate = if selection.is_partial() {
+                SolidEstimate::from_bodies(
+                    selection
+                        .included()
+                        .iter()
+                        .flat_map(|&index| &set.pieces[index].nominal),
+                )
+            } else {
+                design.solid_estimate()
+            };
+            let mut selected_parts = Vec::new();
+            for &index in selection.included() {
+                let parent = set.pieces[index].item.part();
+                if !selected_parts.contains(parent) {
+                    selected_parts.push(parent.clone());
+                }
+            }
             Err(Box::new(Refused {
                 design,
                 report,
                 unknown,
                 pieces,
+                selection,
+                selected_estimate,
+                selected_parts,
             }))
         } else {
             Ok(Verified {
                 design,
                 set,
+                selection,
                 plates,
                 pieces,
                 report,
@@ -241,12 +314,30 @@ impl Design {
     #[must_use]
     pub fn prepare(self) -> Prepared {
         let set = self.piece_set();
-        let plates = set.plates(self.printer.area(), &Order::default());
+        let selection = Selection::all(&set.pieces);
+        let plates = set.plates_for(&selection, self.printer.area(), &Order::default());
         Prepared {
             design: self,
             set,
+            selection,
             plates,
         }
+    }
+
+    /// Cuts split parts into their pieces and lays only the chosen printed parts on plates.
+    ///
+    /// Full design checks still run on all parts during [`Prepared::verify`]; plate packing,
+    /// bed checks, and exported slicer files apply only to the selected subset.
+    pub fn prepare_only(self, only: &[&str]) -> Result<Prepared> {
+        let set = self.piece_set();
+        let selection = Selection::only(&set.pieces, &set.references, only)?;
+        let plates = set.plates_for(&selection, self.printer.area(), &Order::default());
+        Ok(Prepared {
+            design: self,
+            set,
+            selection,
+            plates,
+        })
     }
 
     /// Looks at everything that the design has to hold, also after something fails
@@ -256,10 +347,20 @@ impl Design {
         self.prepare().verify(exceptions)
     }
 
+    /// Verifies the full design while laying out and bed-checking only the chosen printed parts
+    pub fn verify_only(
+        self,
+        only: &[&str],
+        exceptions: &Exceptions,
+    ) -> Result<std::result::Result<Verified, Box<Refused>>> {
+        Ok(self.prepare_only(only)?.verify(exceptions))
+    }
+
     /// The report, and which parts the fits let into each other
     fn report(
         &self,
         set: &PieceSet,
+        selection: &Selection,
         plates: &Result<Plates>,
         exceptions: &Exceptions,
     ) -> (Report, Vec<MayOverlap>) {
@@ -276,7 +377,7 @@ impl Design {
                 let area = self.printer.area();
                 answers.extend(match plates {
                     Ok(plates) => check_layout(&filed, plates.iter(), area),
-                    Err(fault) => check_without_layout(&filed, fault, area),
+                    Err(fault) => check_without_layout(&filed, selection.included(), fault, area),
                 });
             }
             Err(limit) => answers.push(not_judged(set, limit)),
@@ -303,6 +404,22 @@ impl Design {
             notes.push(Note { part: None, text });
         }
         notes.extend(self.tips(set, &answers));
+        if selection.is_partial() {
+            let chosen: Vec<&str> = selection
+                .included()
+                .iter()
+                .map(|&index| set.pieces[index].name.as_str())
+                .collect();
+            let omitted: Vec<&str> = selection.omitted().iter().map(Name::as_str).collect();
+            notes.push(Note {
+                part: None,
+                text: format!(
+                    "only {} selected for export; left out: {}",
+                    chosen.join(", "),
+                    omitted.join(", ")
+                ),
+            });
+        }
         // the last note stands right above the digest and the counts, where a reader looks first
         notes.extend(self.insertion_note());
         let report = Report {

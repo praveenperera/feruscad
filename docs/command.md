@@ -12,6 +12,7 @@ feruscad check models/starter.fcad --ends                           # also test 
 feruscad test blocks.fcad                                           # run the examples from the language guide
 feruscad check models/starter.fcad --all-sizes --seconds 30         # check declared ranges within a shared time budget
 feruscad export models/starter.fcad width=80mm --out out/starter    # run the checks, then write the files
+feruscad export models/starter.fcad --only lid                      # export only one part for a reprint
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
 feruscad check-toolpath plate.gcode --expect checks.json --support  # check sliced features and access to support
@@ -824,8 +825,19 @@ removes the files of plates that are no longer needed, and `regenerate` removes 
 modified file. Such a file has the parts in their old positions, so do not use it together with the new ones. After `--layout regenerate` or
 `--anew` its part numbers do not match either.
 
+`--only PART` exports only the chosen printed part(s) in the slicer files (`.3mf`, `.stl`, `parts.json`), pictures, `viewer.html`, and any
+`--dxf`/`--svg` drawing. Repeat it for several parts (such as `--only clip --only pin`); duplicate names are ignored. For a split part, its
+name selects all of its pieces and a piece name selects that piece alone. Full design checks (overlap, clearance, motion, assembly order and
+other requirements) still run on the whole design so a broken assembly is not exported, while plate layout, plate count and bed checks cover
+only the chosen parts. The text report, `--json` (`export.exported_parts` and `export.omitted_parts`) and `report.json` (`omitted_parts`)
+list which parts were exported and which were left out. An unknown or reference part name exits with 2 and lists the available printed parts.
+A partial export lays out the chosen parts from scratch without rewriting `part-order.json`, so `check` reports that folder as stale until a
+full export replaces it; use `--anew` or `--out` to clean or separate leftover files. `--only` cannot be combined with `--viewer-only`,
+`--layout preserve`, `--layout repack`, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`,
+`--glb` or `--certificate` (use `--cad-part` for single-part CAD files).
+
 `--viewer-only` runs the usual checks and then writes only `viewer.html` and `report.json`, without slicer files or
-pictures. It ignores earlier part positions, and it cannot be combined with `--layout`, `--anew`, `--step`, `--fcstd`,
+pictures. It ignores earlier part positions, and it cannot be combined with `--layout`, `--anew`, `--only`, `--step`, `--fcstd`,
 `--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`, `--glb`, `--dxf`, `--svg`
 or `--certificate`. `is_preview` in `report.json`
 is then true, and `check` reports older files in the folder as stale until the next export, or as changed if they were modified by hand. See
@@ -992,7 +1004,7 @@ the outline of each printed part seen from above, in its assembled position.
 - `--view front` changes the view direction: `top`, `bottom`, `front`, `back`, `left` or `right`
 - `--section z=2` draws a cross-section instead. A `z` section is seen from above, `y` from the front and `x` from the right. Parts
   that the plane misses are omitted. A plane that coincides with a flat face shows the section immediately behind that face
-- `--only plate` draws only that part. Repeat it for each part. The name of a split part selects all of its pieces
+- `--only plate` selects only that part for both the slicer files and the flat drawings. Repeat it for each part. The name of a split part selects all of its pieces
 - `--svg-look picture` fills the areas and draws black edges, for display. Without it the SVG file has hairlines for a machine
 
 Each part has a layer with its name, and its holes have their own layer, such as `plate` and `plate--holes`. In an SVG file they are groups

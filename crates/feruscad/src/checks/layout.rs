@@ -74,6 +74,7 @@ pub(crate) fn check_layout<'l>(
 /// way there
 pub(crate) fn check_without_layout(
     filed: &FiledSet<'_>,
+    included: &[usize],
     why: &Fault,
     area: PrintArea<'_>,
 ) -> Vec<Answer> {
@@ -84,7 +85,10 @@ pub(crate) fn check_without_layout(
         _ => Verdict::Fails(Basis::Exhaustive),
     };
     let refused = Answer::new(Subject::Plates, verdict, why.to_string());
-    let alone = filed.printed().iter().map(|f| f.check_alone(area));
+    let printed = filed.printed();
+    let alone = included
+        .iter()
+        .map(|&index| printed[index].check_alone(area));
     alone.chain([refused]).collect()
 }
 

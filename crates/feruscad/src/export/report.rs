@@ -10,7 +10,7 @@ use crate::input::{Input, InputValue};
 use crate::json::pretty;
 use crate::name::Name;
 use crate::part::{Brim, Infill, Part, PartRole, Supports, WallLoops};
-use crate::piece::{PrintedPiece, measure_walls};
+use crate::piece::{Piece, PrintedPiece, measure_walls};
 use crate::plates::{MovedPart, PartPlace};
 use crate::point::Point3;
 use crate::print::{Body, File, Listed, Project};
@@ -39,6 +39,9 @@ struct RawReport<'a> {
     /// Only the viewer goes with it, and the walls are not measured
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     is_preview: bool,
+    /// Printed piece names left out of a partial export
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    omitted_parts: Vec<&'a str>,
     /// All other files of the export
     files: Vec<Listed>,
     inputs: Vec<RawInput<'a>>,
@@ -337,6 +340,7 @@ fn written(
         design: design.name().as_str(),
         digest: report.digest.to_string(),
         is_preview: others.is_none(),
+        omitted_parts: verified.omitted_pieces().iter().map(Name::as_str).collect(),
         files: others.unwrap_or_default().iter().map(Listed::of).collect(),
         inputs: design.inputs().iter().map(input).collect(),
         printer: printer(design.printer()),
@@ -423,6 +427,20 @@ pub(super) fn counts(parts: &[Part]) -> RawCounts {
     RawCounts {
         printed: parts.len() - reference,
         reference,
+    }
+}
+
+pub(super) fn counts_selected(pieces: &[Piece], included: &[usize]) -> RawCounts {
+    let mut parents = Vec::new();
+    for &index in included {
+        let parent = pieces[index].item.part();
+        if !parents.contains(&parent) {
+            parents.push(parent);
+        }
+    }
+    RawCounts {
+        printed: parents.len(),
+        reference: 0,
     }
 }
 

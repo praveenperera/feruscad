@@ -2,7 +2,7 @@
 
 use crate::blueprint::Blueprint;
 use crate::fault::{Fault, FaultCode, Result};
-use crate::piece::Piece;
+use crate::piece::Selection;
 use crate::place::Plane;
 use crate::verify::Verified;
 
@@ -33,22 +33,12 @@ impl Verified {
     pub fn blueprint(&self, view: BlueprintView, only: &[&str]) -> Result<Blueprint> {
         self.set.check_whole()?;
         let pieces = self.set.printed_pieces();
-        // the name of a split part stands for all of its pieces
-        let is_meant =
-            |p: &Piece, name: &str| p.name.as_str() == name || p.item.part().as_str() == name;
-        if let Some(name) = only.iter().find(|n| !pieces.iter().any(|p| is_meant(p, n))) {
-            let names: Vec<&str> = pieces.iter().map(|p| p.name.as_str()).collect();
-            let reason = "no printed part has this name";
-            return Err(Fault::new(FaultCode::UnknownPart, *name, reason)
-                .hint(format!("take one of: {}", names.join(", "))));
-        }
+        let selection = Selection::only(pieces, &self.set.references, only)?;
         let title = self.design().name().as_str();
         let mut all = Blueprint::new(title)?;
-        for piece in pieces {
+        for &index in selection.included() {
+            let piece = &pieces[index];
             let name = piece.name.as_str();
-            if !only.is_empty() && !only.iter().any(|n| is_meant(piece, n)) {
-                continue;
-            }
             for body in &piece.nominal {
                 let placed = body.solid().moved(piece.options.place)?;
                 let seen = match view {

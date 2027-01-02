@@ -253,15 +253,98 @@ impl<'a> AssemblyPiece<'a> {
     }
 }
 
+/// Which printed pieces of a design are selected for layout and export
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Selection {
+    /// Strictly ascending indices into `PieceSet::pieces`
+    included: Vec<usize>,
+    /// Printed piece names left out, in design order
+    omitted: Vec<Name>,
+}
+
+impl Selection {
+    pub(crate) fn all(pieces: &[Piece]) -> Self {
+        Self {
+            included: (0..pieces.len()).collect(),
+            omitted: Vec::new(),
+        }
+    }
+
+    pub(crate) fn only(pieces: &[Piece], references: &[Bought], wanted: &[&str]) -> Result<Self> {
+        if wanted.is_empty() {
+            return Ok(Self::all(pieces));
+        }
+        if pieces.is_empty() {
+            return Err(Fault::new(
+                FaultCode::UnknownPart,
+                wanted[0],
+                "this design has no printed parts",
+            ));
+        }
+        let matches =
+            |p: &Piece, name: &str| p.name.as_str() == name || p.item.part().as_str() == name;
+        if let Some(&name) = wanted
+            .iter()
+            .find(|&&name| !pieces.iter().any(|p| matches(p, name)))
+        {
+            let mut available = Vec::with_capacity(pieces.len());
+            for piece in pieces {
+                let parent = piece.item.part().as_str();
+                if parent != piece.name.as_str() && !available.contains(&parent) {
+                    available.push(parent);
+                }
+                let own = piece.name.as_str();
+                if !available.contains(&own) {
+                    available.push(own);
+                }
+            }
+            let reason = if references.iter().any(|r| r.piece.name.as_str() == name) {
+                "it is a reference part and is not printed"
+            } else {
+                "no printed part has this name"
+            };
+            return Err(Fault::new(FaultCode::UnknownPart, name, reason)
+                .hint(format!("take one of: {}", available.join(", "))));
+        }
+        let mut included = Vec::new();
+        let mut omitted = Vec::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            if wanted.iter().any(|&name| matches(piece, name)) {
+                included.push(index);
+            } else {
+                omitted.push(piece.name.clone());
+            }
+        }
+        Ok(Self { included, omitted })
+    }
+
+    pub(crate) fn is_partial(&self) -> bool {
+        !self.omitted.is_empty()
+    }
+
+    pub(crate) fn included(&self) -> &[usize] {
+        &self.included
+    }
+
+    pub(crate) fn omitted(&self) -> &[Name] {
+        &self.omitted
+    }
+}
+
 /// The viewer numbers pieces, but a motion names their parent part
 pub(crate) struct Scene<'a> {
     pub(crate) entries: Vec<AssemblyPiece<'a>>,
+    piece_indices: Vec<Option<usize>>,
     indices: HashMap<&'a str, Vec<usize>>,
 }
 
 impl Scene<'_> {
     pub(crate) fn indices(&self, part: &str) -> Vec<usize> {
         self.indices.get(part).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn piece_index(&self, entry_index: usize) -> Option<usize> {
+        self.piece_indices.get(entry_index).copied().flatten()
     }
 }
 
@@ -282,8 +365,24 @@ impl PieceSet {
         self.assembly().map(AssemblyPiece::piece)
     }
 
-    pub(crate) fn scene(&self) -> Scene<'_> {
-        let entries: Vec<_> = self.assembly().collect();
+    pub(crate) fn scene_for(&self, selection: &Selection) -> Scene<'_> {
+        let mut entries = Vec::new();
+        let mut piece_indices = Vec::new();
+        if selection.is_partial() {
+            for &index in selection.included() {
+                entries.push(AssemblyPiece::Printed(&self.pieces[index]));
+                piece_indices.push(Some(index));
+            }
+        } else {
+            for (index, piece) in self.pieces.iter().enumerate() {
+                entries.push(AssemblyPiece::Printed(piece));
+                piece_indices.push(Some(index));
+            }
+            for reference in &self.references {
+                entries.push(AssemblyPiece::Reference(reference));
+                piece_indices.push(None);
+            }
+        }
         let mut indices = HashMap::<_, Vec<_>>::new();
         for (index, entry) in entries.iter().enumerate() {
             indices
@@ -291,36 +390,48 @@ impl PieceSet {
                 .or_default()
                 .push(index);
         }
-        Scene { entries, indices }
+        Scene {
+            entries,
+            piece_indices,
+            indices,
+        }
     }
 
-    /// The pieces with their plates and what else a person wants to know, in the order of the parts
+    /// The selected pieces with their plates and what else a person wants to know, in design order
     ///
     /// Does not search walls here; each piece measures its walls once on demand
-    pub(crate) fn printed(&self, plates: Option<&Plates>) -> Vec<PrintedPiece> {
+    pub(crate) fn printed_for(
+        &self,
+        selection: &Selection,
+        plates: Option<&Plates>,
+    ) -> Vec<PrintedPiece> {
         let mut found: Vec<Option<usize>> = vec![None; self.pieces.len()];
         for laid in plates.into_iter().flat_map(Plates::iter).flatten() {
             found[laid.piece] = Some(laid.spot.plate);
         }
-        self.pieces
+        selection
+            .included()
             .iter()
-            .zip(found)
-            .map(|(piece, plate)| PrintedPiece {
-                name: piece.name.clone(),
-                plate,
-                size: piece.lying.bounds().size().into(),
-                volume: Volume::mm3(piece.lying.volume()),
-                slots: piece.slots(),
-                relief: piece.before.as_ref().map(|b| b.width),
-                supports: piece.options.supports,
-                brim: piece.options.brim,
-                wall_loops: piece.options.walls,
-                infill: piece.options.infill,
-                settles_supports: piece.options.settles_supports(),
-                walls: Arc::new(WallSearch {
-                    lying: Arc::clone(piece.without_step_arc()),
-                    found: OnceLock::new(),
-                }),
+            .map(|&index| {
+                let piece = &self.pieces[index];
+                let plate = found[index];
+                PrintedPiece {
+                    name: piece.name.clone(),
+                    plate,
+                    size: piece.lying.bounds().size().into(),
+                    volume: Volume::mm3(piece.lying.volume()),
+                    slots: piece.slots(),
+                    relief: piece.before.as_ref().map(|b| b.width),
+                    supports: piece.options.supports,
+                    brim: piece.options.brim,
+                    wall_loops: piece.options.walls,
+                    infill: piece.options.infill,
+                    settles_supports: piece.options.settles_supports(),
+                    walls: Arc::new(WallSearch {
+                        lying: Arc::clone(piece.without_step_arc()),
+                        found: OnceLock::new(),
+                    }),
+                }
             })
             .collect()
     }
