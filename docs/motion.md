@@ -105,7 +105,8 @@ As long as no place of the two moves aside by that much, across the way, the par
   along it. Anything deeper than 10 mm is given as 10 mm
 - The depth is never more than there is, but it can be less, above all where round faces have very fine facets. So moving aside by that much need not free the part
 - There is no limit for it and no warning, as it says nothing about force or strength. In an M3 thread with 0.1 mm of clearance it is 0.167 mm
-- A press fit has no depth, since the fit holds the part and not a stop. The answer also leaves it out if the time of the checks is nearly over
+- A press fit has no depth, since the fit holds the part and not a stop. The answer also leaves it out if the time of the checks is nearly over, and often
+  where two faces wedge on a taper of only a few degrees. An answer without a depth does not mean that the contact is shallow
 
 ## A part held by something that bends
 

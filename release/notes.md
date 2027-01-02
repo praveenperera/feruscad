@@ -4,7 +4,7 @@ FerusCAD 0.5.1 tells you how deep a stop holds a part, so you can compare it wit
 
 - **How deep a stop is**
   - **In the answers of `part_play` and `stops_at`:** when something stops a part, the answer now ends with the depth of that contact, such as `until it meets base, which reaches at least 0.45mm into its way`. Compare it with how far the arm or the rim can bend
-  - **What it means:** the stated depth is a lower end, so the real contact can be deeper. It says nothing about force or strength, and a press fit has none. [motion.md](https://github.com/praveenperera/feruscad/blob/master/docs/motion.md#whether-one-part-is-free) explains it for slides, turns and threads
+  - **What it means:** the stated depth is a lower end, so the real contact can be deeper. It says nothing about force or strength. A press fit has none, and a taper of only a few degrees often gives none yet. [motion.md](https://github.com/praveenperera/feruscad/blob/master/docs/motion.md#whether-one-part-is-free) explains it for slides, turns and threads
   - **For programs:** `check --json` has it as `stop_depth` with the `part` and `at_least_mm`, and the Rust library gives it in the answer of `PartPlay`
 
 No check passes or fails because of the new depth, and models need no change.
