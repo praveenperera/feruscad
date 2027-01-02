@@ -679,7 +679,18 @@ fn scattered(count: usize) -> impl Iterator<Item = usize> {
     while divides(stride, count) > 1 {
         stride += 1;
     }
-    (0..count).map(move |i| i * stride % count)
+    let stride = if count > 0 { stride % count } else { 0 };
+    let mut at = 0usize;
+    (0..count).map(move |_| {
+        let own = at;
+        let room = count - at;
+        at = if stride >= room {
+            stride - room
+        } else {
+            at + stride
+        };
+        own
+    })
 }
 
 /// The search for the deepest place between parts where they stop and the others
@@ -875,4 +886,33 @@ fn met_from(solid: &Solid, p: V3, ahead: V3, t: Triangle) -> (V3, bool) {
     let q = closest_on_triangle(there, corners);
     let is_met = way.abs() <= TOGETHER && (q - there).len() <= ROUNDING;
     (q, is_met)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scattered;
+
+    #[test]
+    fn scattered_visits_every_index_even_past_32_bit_products() {
+        assert_eq!(scattered(0).collect::<Vec<_>>(), Vec::<usize>::new());
+        assert_eq!(scattered(1).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(scattered(2).collect::<Vec<_>>(), vec![0, 1]);
+
+        let count = 128_880usize;
+        let mut seen = vec![false; count];
+        let mut first_step = None;
+        for (i, at) in scattered(count).enumerate() {
+            assert!(at < count, "index {at} out of range at step {i}");
+            assert!(!seen[at], "duplicate index {at} at step {i}");
+            seen[at] = true;
+            if i == 1 {
+                first_step = Some(at);
+            }
+            if let Some(stride) = first_step {
+                let expected = ((i as u128 * stride as u128) % count as u128) as usize;
+                assert_eq!(at, expected, "mismatch at step {i}");
+            }
+        }
+        assert!(seen.into_iter().all(|was| was));
+    }
 }

@@ -251,6 +251,20 @@ fn a_fine_mesh_ends_within_the_work_and_still_gives_a_good_depth() {
 }
 
 #[test]
+fn a_large_candidate_count_past_the_32_bit_product_limit_runs_to_the_end() {
+    let down = PartMove::Slide {
+        along: Direction::Z,
+        ratio: -1.0,
+    };
+    let [base, ring] = gasket(Tolerance::new(0.01, 8.0).unwrap());
+    let copies = (100_000usize / (ring.triangle_count() / 2).max(1)).max(1);
+    let parts: Vec<&Solid> = std::iter::repeat_n(&ring, copies).collect();
+    let found = stop_depth(&parts, &[("base", &base)], down, 0.0).unwrap();
+    let found = found.expect("a depth").depth;
+    assert!(found <= 5.06 && found > 4.9, "{found}");
+}
+
+#[test]
 fn a_search_without_time_or_with_a_stop_says_so_and_leaves_the_budget_alone() {
     let block = span((0.0, 20.0), (0.0, 20.0), (0.0, 5.0));
     let shelf = span((17.0, 30.0), (0.0, 20.0), (5.0, 8.0));
