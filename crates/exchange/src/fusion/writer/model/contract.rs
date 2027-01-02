@@ -4,7 +4,8 @@
 //! the sizes that each step needs above 0. An equation of the file only relies on a side of 0
 //! that follows from these
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
     Check, Depth, FirstWork, Formula, FormulaExpr, Key, Limit, Operand, ParametricModel,
@@ -17,34 +18,97 @@ use super::super::range::Range;
 use super::outline::loops;
 
 /// Bounds that every value of a formula stays in
+#[derive(Clone)]
 pub(super) struct Fact {
     pub of: Formula,
     pub bounds: Range,
     /// The parameters that the formula names
     pub needs: BTreeSet<Key>,
+    /// The parameters that it follows in the end, which follow no others, until the recipe has them
+    pub sources: Option<BTreeSet<Key>>,
+}
+
+/// The parameters that each one follows in the end, by name. One that follows no other is its own
+struct Sources<'a> {
+    model: &'a ParametricModel,
+    found: BTreeMap<Key, BTreeSet<Key>>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(model: &'a ParametricModel) -> Self {
+        Self {
+            model,
+            found: BTreeMap::new(),
+        }
+    }
+
+    fn of(&mut self, needs: &BTreeSet<Key>) -> BTreeSet<Key> {
+        needs.iter().flat_map(|name| self.of_one(name)).collect()
+    }
+
+    fn of_one(&mut self, name: &Key) -> BTreeSet<Key> {
+        if let Some(known) = self.found.get(name) {
+            return known.clone();
+        }
+        let needs = parameter(self.model, name).map(|own| own.parameters());
+        let own = match needs {
+            Some(needs) if !needs.is_empty() => self.of(&needs),
+            _ => BTreeSet::from([name.clone()]),
+        };
+        self.found.insert(name.clone(), own.clone());
+        own
+    }
+}
+
+/// The formula of a parameter in the file, where a hole has the size that the printer needs
+pub(super) fn parameter<'a>(model: &'a ParametricModel, name: &Key) -> Option<Cow<'a, Formula>> {
+    let parameters = model.parameters();
+    if let Some(hole) = crate::parametric::printer_hole(parameters, name) {
+        return Some(Cow::Owned(hole));
+    }
+    let mut all = parameters.formulas().iter();
+    all.find(|(own, _)| own == name)
+        .map(|(_, formula)| Cow::Borrowed(formula))
 }
 
 /// The requirements that compare formulas, which hold for each part of a model
 pub(super) fn required(model: &ParametricModel) -> Vec<Fact> {
-    let mut all = Facts(Vec::new());
+    let mut all = Facts::new(model);
     all.requirements(model);
-    all.0
+    all.found
 }
 
 /// All guarantees about the sizes of a body that follow parameters
 pub(super) fn facts(model: &ParametricModel, body: &PlannedBody) -> Vec<Fact> {
-    let mut all = Facts(required(model));
+    let mut all = Facts::new(model);
+    all.requirements(model);
     all.body(body);
-    all.0
+    all.found
 }
 
-struct Facts(Vec<Fact>);
+struct Facts<'a> {
+    found: Vec<Fact>,
+    sources: Sources<'a>,
+}
 
-impl Facts {
+impl<'a> Facts<'a> {
+    fn new(model: &'a ParametricModel) -> Self {
+        Self {
+            found: Vec::new(),
+            sources: Sources::new(model),
+        }
+    }
+
     fn note(&mut self, of: Formula, bounds: Range) {
         let needs = of.parameters();
         if !needs.is_empty() {
-            self.0.push(Fact { of, bounds, needs });
+            let sources = Some(self.sources.of(&needs));
+            self.found.push(Fact {
+                of,
+                bounds,
+                needs,
+                sources,
+            });
         }
     }
 
@@ -73,9 +137,11 @@ impl Facts {
                 // the first two allow for the error of a measurement
                 Limit::AtLeast | Limit::AtMost | Limit::Equal => continue,
             };
-            let end = right.is_fixed().then(|| model.parameters().value_of(right));
-            if let Some(Ok(end)) = end {
-                self.note(left.clone(), bounds + Range::point(end.value));
+            for (own, end, bounds) in [(left, right, bounds), (right, left, -bounds)] {
+                let end = end.is_fixed().then(|| model.parameters().value_of(end));
+                if let Some(Ok(end)) = end {
+                    self.note(own.clone(), bounds + Range::point(end.value));
+                }
             }
             // only the difference says that the limit itself is out of the range
             self.note(left.clone() - right.clone(), bounds);

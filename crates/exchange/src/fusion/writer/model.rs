@@ -57,6 +57,9 @@ const INTEGER_LIMITS: &str = "integer_limits";
 /// The most characters of an equation. The format library reads no more than 256
 const MOST_WORDS: usize = 240;
 
+/// The most operations of a limit whose names are spelled out
+const MOST_PARTS: usize = 4096;
+
 /// What a step draws around the points of its sketch
 enum Outline {
     /// The loops of the source
@@ -169,6 +172,15 @@ pub(super) fn translate(
         milestones: work.milestones,
         assumptions: work.assumptions,
     })
+}
+
+/// What becomes of a parameter that the recipe does not have yet
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// It gets a size in the file
+    Added,
+    /// Its own formula stands for it, and the file does not get its name
+    SpelledOut,
 }
 
 type Declarations = BTreeMap<SizeId, RangeInclusive<f64>>;
@@ -836,6 +848,10 @@ impl Translation<'_> {
     }
 
     fn lower_expr(&mut self, expr: &FormulaExpr) -> Result<Expr> {
+        self.lower_with(expr, Missing::Added)
+    }
+
+    fn lower_with(&mut self, expr: &FormulaExpr, missing: Missing) -> Result<Expr> {
         Ok(match expr {
             FormulaExpr::Value(v) => {
                 let kind = match v.dimension {
@@ -855,17 +871,16 @@ impl Translation<'_> {
                 if let Some(id) = self.recipe.parameter(k.as_str()) {
                     return Ok(Expr::Size(id));
                 }
-                let (_, formula) = self
-                    .model
-                    .parameters()
-                    .formulas()
-                    .iter()
-                    .find(|(key, _)| key == k)
+                let formula = contract::parameter(self.model, k)
                     .ok_or_else(|| eyre!("missing parameter {k}"))?;
-                let hole = crate::parametric::printer_hole(self.model.parameters(), k);
                 let expr = self
-                    .expr(hole.as_ref().unwrap_or(formula))
+                    .lower_with(formula.view(), missing)
                     .wrap_err_with(|| k.to_string())?;
+                if missing == Missing::SpelledOut {
+                    ensure!(!formula.is_fixed(), "the file does not have {k}");
+                    ensure!(expr.parts().len() < MOST_PARTS, "{k} is too long");
+                    return Ok(expr);
+                }
                 let expr = self.shortened(expr, k.as_str())?;
                 let id = self.recipe.add_parameter(k.as_str(), expr)?;
                 let own = Expr::Size(id);
@@ -880,28 +895,33 @@ impl Translation<'_> {
                 self.keep_promises()?;
                 own
             }
-            FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),
+            FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_with(a, missing)?)),
             FormulaExpr::PositiveLength(of) => {
-                let own = self.lower_expr(of)?;
-                self.declare(&own, Range::ABOVE_ZERO)?;
-                self.assumed_positive(&own);
+                let own = self.lower_with(of, missing)?;
+                if missing == Missing::Added {
+                    self.declare(&own, Range::ABOVE_ZERO)?;
+                    self.assumed_positive(&own);
+                }
                 own
             }
-            FormulaExpr::Sin(of) => self.lower_expr(of)?.through(Function::Sin),
-            FormulaExpr::Cos(of) => self.lower_expr(of)?.through(Function::Cos),
-            FormulaExpr::Tan(of) => self.lower_expr(of)?.through(Function::Tan),
+            FormulaExpr::Sin(of) => self.lower_with(of, missing)?.through(Function::Sin),
+            FormulaExpr::Cos(of) => self.lower_with(of, missing)?.through(Function::Cos),
+            FormulaExpr::Tan(of) => self.lower_with(of, missing)?.through(Function::Tan),
             FormulaExpr::Sqrt(of) => {
-                let own = self.lower_expr(of)?;
+                let own = self.lower_with(of, missing)?;
                 self.recipe.root(own)?
             }
-            FormulaExpr::Floor(of) => self.lower_expr(of)?.through(Function::Floor),
-            FormulaExpr::Absolute(of) => self.lower_expr(of)?.through(Function::Abs),
+            FormulaExpr::Floor(of) => self.lower_with(of, missing)?.through(Function::Floor),
+            FormulaExpr::Absolute(of) => self.lower_with(of, missing)?.through(Function::Abs),
             FormulaExpr::Squared(of) => {
-                let own = self.lower_expr(of)?;
+                let own = self.lower_with(of, missing)?;
                 own.clone().both(Sign::Times, own)
             }
             FormulaExpr::Both(left, op, right) => {
-                let (left, right) = (self.lower_expr(left)?, self.lower_expr(right)?);
+                let (left, right) = (
+                    self.lower_with(left, missing)?,
+                    self.lower_with(right, missing)?,
+                );
                 match op {
                     Op::Minimum => left.or(Extreme::Least, right),
                     Op::Maximum => left.or(Extreme::Most, right),
@@ -964,16 +984,26 @@ impl Translation<'_> {
     }
 
     /// Takes in what the source guarantees about sizes that the recipe now has
+    ///
+    /// A limit can name something that the file never has, such as a name that only the requirement
+    /// reads. It counts as soon as the recipe has all that the name follows
     fn keep_promises(&mut self) -> Result<()> {
         let recipe = &self.recipe;
-        let is_known = |own: &mut contract::Fact| {
-            let mut needs = own.needs.iter();
-            needs.all(|name| recipe.parameter(name.as_str()).is_some())
+        let has = |names: &BTreeSet<Key>| {
+            let mut names = names.iter();
+            names.all(|name| recipe.parameter(name.as_str()).is_some())
         };
-        let ready: Vec<_> = self.promised.extract_if(.., is_known).collect();
-        for contract::Fact { of, bounds, .. } in ready {
+        let ready = self.promised.extract_if(.., |own| has(&own.needs));
+        let ready: Vec<_> = ready.map(|own| (own, Missing::Added)).collect();
+        // one that gets its names later counts once more, as then it also bounds the sizes themselves
+        let early = self.promised.iter_mut().filter_map(|own| {
+            own.sources.take_if(|names| has(names))?;
+            Some((own.clone(), Missing::SpelledOut))
+        });
+        let early: Vec<_> = early.collect();
+        for (contract::Fact { of, bounds, .. }, missing) in ready.into_iter().chain(early) {
             // one that Fusion has no formula for proves nothing about the formulas of the file
-            let Ok(of) = self.expr(&of) else {
+            let Ok(of) = self.lower_with(of.view(), missing) else {
                 continue;
             };
             if self.recipe.kind_of(&of).is_ok() {

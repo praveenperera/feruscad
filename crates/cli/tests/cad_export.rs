@@ -395,6 +395,109 @@ fn build() -> Result<Design> {
     assert_eq!(source_limits(&report), [("block", apart)]);
 }
 
+const STRICT_FUSION: [&str; 4] = ["--f3d", "a.f3d", "--cad-history", "strict"];
+
+/// Lines of a model with two lengths `a` and `b`, without any limit between them
+fn two_free_sides(lines: &str) -> String {
+    let own = two_sides(lines);
+    let free = own.replace("    require a - b >= 1mm, \"the sides differ\"\n", "");
+    assert_ne!(own, free);
+    free
+}
+
+/// Why strict Fusion history refuses a model
+fn fusion_refusal(name: &str, source: &str) -> String {
+    let folder = Folder::new(name, &[("model.fcad", source)]);
+    let (exit, text) = folder.told(&[&["export", "model.fcad"][..], &STRICT_FUSION].concat());
+    assert_eq!(exit, 1, "{name}: {text}");
+    assert!(!folder.0.join("a.f3d").exists(), "{name}");
+    text
+}
+
+#[test]
+fn a_limit_on_a_name_that_no_part_reads_counts_for_fusion() {
+    let wide = "let plate = box(width: 100mm * (1mm / (a - b)), depth: 20mm, height: 5mm, center: (0mm, 0mm, 0mm))?";
+    let apart = ("base_p0_x", "a_value - b stays away from 0");
+    for (name, lines) in [
+        ("gap", "let gap = a - b\n    require gap >= 1mm"),
+        ("turned", "let gap = b - a\n    require -1mm >= gap"),
+        ("limit-first", "let gap = a - b\n    require 1mm <= gap"),
+        (
+            "second-name",
+            "let gap = a - b\n    let same = gap * 2\n    require same > 0mm",
+        ),
+        (
+            "two-names",
+            "let most = a * 2\n    let least = b * 2\n    require most > least",
+        ),
+    ] {
+        let source = two_free_sides(&format!("{lines}\n    {wide}"));
+        let folder = Folder::new(&format!("cad-name-{name}"), &[("model.fcad", &source)]);
+        let report = export(&folder, &STRICT_FUSION);
+        assert_eq!(source_limits(&report), [apart], "{name}");
+        let plain = two_free_sides(&format!("require a - b >= 1mm\n    {wide}"));
+        let same = Folder::new(&format!("cad-plain-{name}"), &[("model.fcad", &plain)]);
+        export(&same, &STRICT_FUSION);
+        let [own, plain] = [&folder, &same].map(|own| std::fs::read(own.0.join("a.f3d")).unwrap());
+        assert!(own == plain, "{name}: the name changes the file");
+    }
+
+    // a limit that lets the value be 0 says no more through a name
+    for (name, lines) in [
+        ("zero", "let gap = a - b\n    require gap >= 0mm"),
+        ("below-zero", "let gap = a - b\n    require gap > -1mm"),
+        ("at-most", "let gap = a - b\n    require gap <= 20mm"),
+        ("other", "let gap = a - b * 1.5\n    require gap >= 1mm"),
+    ] {
+        let source = two_free_sides(&format!("{lines}\n    {wide}"));
+        assert_has(
+            &fusion_refusal(&format!("cad-name-{name}"), &source),
+            &["divides by a_value - b, which nothing in the source keeps away from 0"],
+        );
+    }
+
+    let rod = r#"
+fn rod(from: Point3, to: Point3) -> Result<Solid> {
+    let long = from.distance_to(to)
+    let way = (to - from) * (1 / (long / 1mm))
+    cylinder_along(radius: 1mm, from: from + way * 3, to: to - way * 3)
+}
+"#;
+    let rods = |limit: &str| {
+        let lines = format!(
+            "let from = (b, a, 0mm)
+    let to = (a, b, 0mm)
+    let apart = from.distance_to(to)
+    {limit}
+    let plate = rod(from: from, to: to)?"
+        );
+        let own = two_free_sides(&lines) + rod;
+        own.replace("plate)?]", "plate, least_contact: 0mm2)?]")
+    };
+    let text = fusion_refusal("cad-name-rod-free", &rods("require apart >= 0mm"));
+    assert_has(&text, &["the distance between two points"]);
+    let one = rods("require apart >= 1mm, \"apart\"");
+    let two = one.replace(
+        "design(parts: [",
+        "design(parts: [part(\"other\", box(width: a, depth: 9mm, height: 9mm, center: (0mm, 60mm, 0mm))?)?, ",
+    );
+    assert_ne!(one, two);
+    let own = Folder::new("cad-name-rod", &[("model.fcad", &one)]);
+    let report = export(&own, &STRICT_FUSION);
+    assert_eq!(
+        report["export"]["cad"][0]["editability"],
+        "editable_history"
+    );
+    let both = Folder::new("cad-name-rods", &[("model.fcad", &two)]);
+    for chosen in [&[][..], &["--cad-part", "plate"]] {
+        let report = export(&both, &[&STRICT_FUSION[..], chosen].concat());
+        assert_eq!(
+            report["export"]["cad"][0]["editability"], "editable_history",
+            "{chosen:?}"
+        );
+    }
+}
+
 #[test]
 fn a_requirement_that_the_model_can_skip_proves_nothing_for_fusion() {
     let near = r#"

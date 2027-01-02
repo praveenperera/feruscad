@@ -261,6 +261,8 @@ the edit. The writer therefore needs a proof for each of them:
   the requirement that is missing
 - A limit holds for every formula that always has the same value. It does not matter in which order the
   source writes the terms, which names it gives them, or that the writer splits long equations
+- A limit on a name that only the requirement reads counts as one on the formula of that name. The file
+  does not get the name
 - Two points that both move, such as neighbors on a path, have no range that keeps them apart, as each
   coordinate of their difference can be 0. A model that divides by their distance, as for a unit vector,
   has to state the least distance: `require from.distance_to(to) >= 1mm`. A limit above 0 is enough, and
