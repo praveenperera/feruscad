@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use feruscad_kernel::check_budget;
 use quick_xml::errors::{Error, IllFormedError, SyntaxError};
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::attributes::Attribute;
@@ -15,6 +16,8 @@ use crate::text::number;
 const MOST_DEPTH: usize = 200;
 /// Most attributes of one element. Finding doubled ones takes time that grows with the square
 const MOST_ATTRIBUTES: usize = 256;
+/// After how many steps a walk looks at the budget of its thread
+const PACE: usize = 4096;
 
 /// Walks the elements of an XML file, and checks that they nest
 pub(crate) struct Walk<'a> {
@@ -32,6 +35,7 @@ pub(crate) struct Walk<'a> {
     has_said: bool,
     /// Style sheets in files of their own, which the top of the file names
     linked: usize,
+    steps: usize,
     /// The top of the file gives names to texts of its own, as Illustrator writes them. They are not
     /// put in, so an attribute that uses one is refused once something asks for it
     declares: bool,
@@ -82,6 +86,7 @@ impl<'a> Walk<'a> {
             counted: 0,
             has_said: false,
             linked: 0,
+            steps: 0,
             declares: false,
         }
     }
@@ -107,6 +112,30 @@ impl<'a> Walk<'a> {
                 open == name
             })
         })
+    }
+
+    /// The names of the innermost open element and the one around it, or nothing for either
+    pub(crate) fn innermost(&self) -> [&str; 2] {
+        let mut end = self.names.len();
+        let mut starts = self.starts.iter().rev();
+        let mut next = || {
+            let start = starts.next().copied().unwrap_or(0);
+            let name = &self.names[start..end];
+            end = start;
+            name
+        };
+        let own = next();
+        [next(), own]
+    }
+
+    /// Where the text goes on
+    pub(crate) fn place(&self) -> usize {
+        self.reader.buffer_position() as usize
+    }
+
+    /// The text from a place to the last tag as it is in the file, with its references
+    pub(crate) fn text_since(&self, place: usize) -> &'a str {
+        self.text.get(place..self.counted).unwrap_or_default()
     }
 
     pub(crate) fn linked(&self) -> usize {
@@ -178,6 +207,10 @@ impl<'a> Walk<'a> {
 
     /// The next start or end of an element
     pub(crate) fn next(&mut self) -> Result<Step<'a>, ImportError> {
+        self.steps += 1;
+        if self.steps.is_multiple_of(PACE) {
+            check_budget()?;
+        }
         if self.stage == Stage::Empty {
             return Ok(self.close());
         }
@@ -313,6 +346,14 @@ impl Element<'_> {
             .with_checks(false)
             .flatten()
             .any(|attr| names.contains(&attr.key.as_ref()))
+    }
+
+    /// The names of its attributes with their prefixes
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
+        let mut all = self.tag.attributes();
+        // the walk has checked them all
+        all.with_checks(false);
+        all.flatten().map(|a| a.key.into_inner())
     }
 
     /// The text of an attribute, by its name with its prefix

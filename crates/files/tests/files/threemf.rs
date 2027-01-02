@@ -1,5 +1,7 @@
 //! Parts in 3MF files
 
+mod parts;
+
 use std::io::{Cursor, Write};
 
 use feruscad_files::{
@@ -582,7 +584,48 @@ fn one_mesh_in_two_objects_has_the_filament_that_each_of_them_gives_it() {
     assert_eq!(slots(&alone, &third), [4, 3, 0]);
     assert_eq!(slots(&alone, &own), [4, 0, 0]);
     let only_part = format!(r#"<object id="1">{}</object>"#, part(2));
-    assert_eq!(slots(&alone, &only_part), [2, 0, 0]);
+    assert_eq!(slots(&alone, &only_part), [0, 0, 0]);
+}
+
+/// Each of these objects was sliced with OrcaSlicer 2.5.4, which prints 0 in the first filament
+#[test]
+fn a_mesh_that_is_alone_in_its_object_prints_in_the_filament_of_the_object() {
+    let brick = brick(1.0, 1.0, 1.0);
+    let objects = format!(
+        concat!(
+            r#"<object id="1">{0}</object><object id="2">{0}</object>"#,
+            r#"<object id="3"><mesh><vertices/><triangles/></mesh></object>"#,
+            r#"<object id="4"><components><component objectid="1"/></components></object>"#,
+            r#"<object id="5"><components><component objectid="4"/></components></object>"#,
+            r#"<object id="6"><components><component objectid="1"/><component objectid="2"/></components></object>"#,
+            r#"<object id="7"><components><component objectid="1"/><component objectid="3"/></components></object>"#,
+            r#"<object id="8"><components><component objectid="1"/><component objectid="1"/></components></object>"#
+        ),
+        brick
+    );
+    let read = |object: usize, whole: &str, other: &str| {
+        let slot = |n: &str| match n {
+            "" => String::new(),
+            n => format!(r#"<metadata key="extruder" value="{n}"/>"#),
+        };
+        let config = format!(
+            r#"<object id="{object}">{}<part id="1">{}</part>{other}</object>"#,
+            slot(whole),
+            slot("2")
+        );
+        let item = format!(r#"<item objectid="{object}"/>"#);
+        slots(&model(&objects, &item), &config)
+    };
+    for object in [1, 4, 5, 7] {
+        assert_eq!(read(object, "", ""), [0], "{object}");
+        assert_eq!(read(object, "0", ""), [0], "{object}");
+        assert_eq!(read(object, "3", ""), [3], "{object}");
+    }
+    assert_eq!(read(6, "3", ""), [2, 3]);
+    assert_eq!(read(8, "", ""), [2, 2]);
+    // a modifier is no material, but the other mesh is not alone with it
+    let modifier = r#"<part id="2" subtype="modifier_part"/>"#;
+    assert_eq!(read(6, "", modifier), [2]);
 }
 
 #[test]

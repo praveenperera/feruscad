@@ -15,9 +15,10 @@ use crate::fault::{Fault, FaultCode, FaultPlace, Result};
 use crate::filament::Color;
 use crate::motion::playback::tracks_of;
 use crate::piece::AssemblyPiece;
-use crate::piece::{Colors, PLAIN_COLOR, Piece, PieceSet, Selection};
+use crate::piece::{Colors, PLAIN_COLOR, Piece, PieceSet, Scene, Selection};
 use crate::plates::{Laid, Plates};
 use crate::print::File;
+use crate::printer::Printer;
 use crate::verify::{Prepared, Verified};
 
 /// The one picture that shows everything, for a first look
@@ -156,21 +157,86 @@ impl Prepared {
     }
 }
 
+/// Rendered plate PNG with its pixel dimensions
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatePicture {
+    /// Encoded PNG bytes
+    pub png: Vec<u8>,
+    /// Image width in pixels
+    pub width: usize,
+    /// Image height in pixels
+    pub height: usize,
+}
+
+pub(crate) fn plate_picture(
+    title: &str,
+    printer: &Printer,
+    set: &PieceSet,
+    laid: &[Laid],
+) -> Result<PlatePicture> {
+    let bed = printer.bed();
+    let bed = Bed::new(bed.width.in_mm(), bed.depth.in_mm()).map_err(refused("the bed"))?;
+    let album = Album {
+        title: title.into(),
+        set,
+        first: set.first_color(),
+        hanging: printer.max_overhang().in_degrees(),
+    };
+    let sheet = album.plate(1, 1, laid, bed)?;
+    let Drawing { picture, .. } = sheet.draw().map_err(refused(title))?;
+    Ok(PlatePicture {
+        width: picture.width(),
+        height: picture.height(),
+        png: picture.to_png(),
+    })
+}
+
+pub(crate) fn plate_viewer(
+    title: &str,
+    printer: &Printer,
+    set: &PieceSet,
+    plates: &Plates,
+) -> Result<String> {
+    render_viewer(title, printer, set, &set.scene(), plates, Vec::new(), true)
+}
+
 fn viewer_page(
     design: &Design,
     set: &PieceSet,
     selection: &Selection,
     plates: &Plates,
 ) -> Result<File> {
-    let bed = design.printer().bed();
+    let scene = set.scene_for(selection);
+    let tracks = tracks_of(design.requirements(), &scene);
+    let html = render_viewer(
+        &selection.title(design.name()),
+        design.printer(),
+        set,
+        &scene,
+        plates,
+        tracks,
+        false,
+    )?;
+    File::new(VIEWER, html.into_bytes())
+}
+
+fn render_viewer(
+    title: &str,
+    printer: &Printer,
+    set: &PieceSet,
+    scene: &Scene<'_>,
+    plates: &Plates,
+    tracks: Vec<feruscad_view::Track>,
+    assembled_on_plate: bool,
+) -> Result<String> {
+    let bed = printer.bed();
     let bed = Bed::new(bed.width.in_mm(), bed.depth.in_mm()).map_err(refused_viewer("the bed"))?;
     let album = Album {
-        title: selection.title(design.name()),
+        title: title.into(),
         set,
         first: set.first_color(),
-        hanging: design.printer().max_overhang().in_degrees(),
+        hanging: printer.max_overhang().in_degrees(),
     };
-    let scene = set.scene_for(selection);
     let mut spots = vec![None; set.printed_pieces().len()];
     for (i, laid) in plates.iter().enumerate() {
         for one in laid {
@@ -186,21 +252,23 @@ fn viewer_page(
         let part = ViewerPart::assembled(part?);
         viewer_parts.push(match entry {
             AssemblyPiece::Printed(piece) => {
-                let part = part.with_assembled(piece.assemble);
-                match scene.piece_index(i).and_then(|index| spots[index]) {
-                    Some((plate, by)) => part.with_plate(plate, by),
-                    None => part,
+                let spot = scene.piece_index(i).and_then(|index| spots[index]);
+                match (assembled_on_plate, spot) {
+                    (true, Some((plate, by))) => part.with_assembled(by).with_plate(plate, by),
+                    (false, Some((plate, by))) => {
+                        part.with_assembled(piece.assemble).with_plate(plate, by)
+                    }
+                    (_, None) => part.with_assembled(piece.assemble),
                 }
             }
             AssemblyPiece::Reference(_) => part.as_reference(),
         });
     }
-    let html = Viewer::new(album.title, viewer_parts)
+    Viewer::new(title, viewer_parts)
         .with_bed(bed)
-        .with_tracks(tracks_of(design.requirements(), &scene))
+        .with_tracks(tracks)
         .render()
-        .map_err(refused_viewer(VIEWER))?;
-    File::new(VIEWER, html.into_bytes())
+        .map_err(refused_viewer(VIEWER))
 }
 
 impl Pictures {

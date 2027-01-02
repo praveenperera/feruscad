@@ -256,6 +256,10 @@ Inputs (declared sizes with ranges) + Printer
   design has itself, such as `walls`, replaces the saved one of the part and of all of its bodies, as OrcaSlicer lets a body override its part.
   The known parts are those of the order and the printed ones of the design now, since a partial export adds none to the order. An order without
   parts is still one. Only a folder without any list of parts cannot tell whose settings they are, so there even a repack is refused
+- `CombinedPlate` holds parts of several files and models. `read_threemf_parts` looks up every file, element, attribute and setting of a
+  3MF file in the table `fate`, and refuses what has no entry there, so a new name has to go into the table first. It watches the same
+  pass as `read_threemf` through a `Witness`, which has no say in what that one accepts. A filament is its slot. Its name and color may
+  be unknown, and nothing looks for a filament by these
 - A `BedMargin` is never below zero and always leaves room on the bed, which `Printer` checks for every bed and margin. Packing and the
   check of the bed share one `PrintArea`. An edge without a margin has none that a part or its brim could reach into
 - The clearance bias of a material goes on top of each class of fit, and every body between two sides has a say in it, also one without a

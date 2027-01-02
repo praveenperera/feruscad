@@ -2,8 +2,10 @@
 
 mod archive;
 mod build;
+mod fate;
 mod model;
 mod names;
+mod parts;
 mod settings;
 mod write;
 
@@ -21,9 +23,13 @@ use crate::xml::{Element, Step, Walk};
 
 use archive::Archive;
 use build::Build;
-use model::{Model, Reference, Room};
+use model::{Model, Reference, Room, Witness};
 use names::Names;
 
+pub use parts::{
+    BodyFilament, Losses, PartsError, PrintSetting, SlotFilament, ThreeMfBody, ThreeMfPrint,
+    read_threemf_parts,
+};
 pub use settings::{SlicerObject, SlicerPart, read_slicer_objects};
 pub use write::{ThreeMfObject, ThreeMfWriteError, threemf_name, write_threemf};
 
@@ -56,8 +62,8 @@ pub struct ThreeMfPart {
     pub color: Option<Color>,
     /// The name of its material, if its color comes from a list that has names
     pub material: Option<String>,
-    /// The number of its filament, from 1 to 32, if a slicer of the Orca and Bambu family can read
-    /// one
+    /// The number of the filament that a slicer of the Orca and Bambu family prints it in, from 1 to
+    /// 32, if the file chooses one. For the only mesh of an object that is the one of the object
     pub slot: Option<NonZeroU8>,
     /// Its triangles
     pub mesh: ColoredMesh,
@@ -120,7 +126,7 @@ fn decode_within<T>(
     check_length(data)?;
     let mut archive = Archive::open_within(data, max_expanded.min(MOST_BYTES))?;
     let start = start_of(&mut archive)?;
-    let models = models(&mut archive, &start)?;
+    let models = models(&mut archive, &start, &mut ())?;
     let names = match archive.read(SLICER_NAMES)? {
         Some(data) => Names::read(text_of(&data)?).map_err(|e| e.in_file(SLICER_NAMES))?,
         None => Names::default(),
@@ -138,6 +144,7 @@ fn decode_within<T>(
 fn models(
     archive: &mut Archive<'_>,
     start: &Arc<str>,
+    witness: &mut impl Witness,
 ) -> Result<HashMap<Arc<str>, Model>, ImportError> {
     let mut models = HashMap::new();
     let mut room = Room::default();
@@ -149,7 +156,7 @@ fn models(
         }
         let data = archive.read(&path)?.ok_or(not_there)?;
         let model = text_of(&data)
-            .and_then(|text| Model::read(text, &path, &mut room))
+            .and_then(|text| Model::read(text, &path, &mut room, witness))
             .map_err(|e| e.in_file(&path))?;
         let fault = |r: &Reference| missing.on_line(r.line).in_file(&path);
         let others = model.references().filter(|r| !models.contains_key(&r.file));

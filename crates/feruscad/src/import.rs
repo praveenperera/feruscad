@@ -25,7 +25,7 @@ pub(crate) use step::refused_by_cad;
 pub use step::{StepAssembly, StepSchema, WrittenStep, write_step};
 
 /// Says why a file cannot be read, and what helps
-fn refused(format: &str, e: ImportError) -> Fault {
+pub(crate) fn refused(format: &str, e: ImportError) -> Fault {
     use ImportErrorKind as Kind;
     let (code, hint) = match e.kind {
         Kind::TooLong { .. } | Kind::TooMany { .. } | Kind::TooDeep { .. } | Kind::Repeated => (

@@ -23,7 +23,7 @@ use crate::text::{plain, size_text};
 use crate::walls::{WALL_TIME, Walls};
 
 /// The slot that OrcaSlicer takes for a body without a filament
-const UNCHOSEN_SLOT: u32 = 1;
+pub(crate) const UNCHOSEN_SLOT: u32 = 1;
 
 /// Bodies look like this when nobody said which color their filament has
 pub(crate) const PLAIN_COLOR: Color = Color::rgb(154, 154, 154);
@@ -427,7 +427,22 @@ pub(crate) struct Scene<'a> {
     indices: HashMap<&'a str, Vec<usize>>,
 }
 
-impl Scene<'_> {
+impl<'a> Scene<'a> {
+    /// Each entry comes with its place among the printed pieces, if it prints
+    fn of(all: impl Iterator<Item = (Option<usize>, AssemblyPiece<'a>)>) -> Self {
+        let (piece_indices, entries): (Vec<_>, Vec<_>) = all.unzip();
+        let mut indices = HashMap::<_, Vec<_>>::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let part = entry.piece().item.part().as_str();
+            indices.entry(part).or_default().push(index);
+        }
+        Self {
+            entries,
+            piece_indices,
+            indices,
+        }
+    }
+
     pub(crate) fn indices(&self, part: &str) -> Vec<usize> {
         self.indices.get(part).cloned().unwrap_or_default()
     }
@@ -454,36 +469,21 @@ impl PieceSet {
         self.assembly().map(AssemblyPiece::piece)
     }
 
+    /// Everything there is
+    pub(crate) fn scene(&self) -> Scene<'_> {
+        let printed = (0..).zip(&self.pieces);
+        let printed = printed.map(|(index, piece)| (Some(index), AssemblyPiece::Printed(piece)));
+        let references = self.references.iter().map(AssemblyPiece::Reference);
+        Scene::of(printed.chain(references.map(|own| (None, own))))
+    }
+
+    /// Only the chosen pieces, or everything when nothing is left out
     pub(crate) fn scene_for(&self, selection: &Selection) -> Scene<'_> {
-        let mut entries = Vec::new();
-        let mut piece_indices = Vec::new();
-        if selection.is_partial() {
-            for &index in selection.included() {
-                entries.push(AssemblyPiece::Printed(&self.pieces[index]));
-                piece_indices.push(Some(index));
-            }
-        } else {
-            for (index, piece) in self.pieces.iter().enumerate() {
-                entries.push(AssemblyPiece::Printed(piece));
-                piece_indices.push(Some(index));
-            }
-            for reference in &self.references {
-                entries.push(AssemblyPiece::Reference(reference));
-                piece_indices.push(None);
-            }
+        if !selection.is_partial() {
+            return self.scene();
         }
-        let mut indices = HashMap::<_, Vec<_>>::new();
-        for (index, entry) in entries.iter().enumerate() {
-            indices
-                .entry(entry.piece().item.part().as_str())
-                .or_default()
-                .push(index);
-        }
-        Scene {
-            entries,
-            piece_indices,
-            indices,
-        }
+        let chosen = selection.included().iter();
+        Scene::of(chosen.map(|&index| (Some(index), AssemblyPiece::Printed(&self.pieces[index]))))
     }
 
     /// The selected pieces with their plates and what else a person wants to know, in design order

@@ -16,6 +16,30 @@ use crate::xml::{Element, Step, Walk};
 
 use super::{LONGEST_NAME, name_in, path_in_archive};
 
+/// Looks at every element of the model files while the reader takes the shapes. What it does has no
+/// say in what the reader accepts
+pub(super) trait Witness {
+    /// An element of a file that the reader went on with
+    fn open(
+        &mut self,
+        file: &Arc<str>,
+        walk: &Walk<'_>,
+        e: &Element<'_>,
+    ) -> Result<(), ImportError>;
+
+    /// The end of an element, which `walk` has left already
+    fn close(&mut self, walk: &Walk<'_>);
+}
+
+/// Nobody looks
+impl Witness for () {
+    fn open(&mut self, _: &Arc<str>, _: &Walk<'_>, _: &Element<'_>) -> Result<(), ImportError> {
+        Ok(())
+    }
+
+    fn close(&mut self, _: &Walk<'_>) {}
+}
+
 /// Most placed objects and components
 pub(super) const MOST_PLACED: usize = 100_000;
 /// Most colors in all lists, as each triangle can name one of its own
@@ -84,7 +108,7 @@ pub(super) enum Shape {
 #[derive(Default)]
 pub(super) struct Surface {
     /// What paints triangles that name nothing else
-    default_paint: Option<PaintPlace>,
+    pub(super) default_paint: Option<PaintPlace>,
     pub(super) points: Vec<V3>,
     pub(super) triangles: Vec<Corners>,
     /// The places in color lists that triangles name
@@ -125,7 +149,7 @@ pub(super) struct PaintPlace {
 pub(super) struct Paint {
     pub(super) name: String,
     pub(super) color: Color,
-    transparent: bool,
+    pub(super) transparent: bool,
 }
 
 /// An object by its file and number, with its place
@@ -179,7 +203,12 @@ impl Model {
         groups.flatten().chain(&self.items)
     }
 
-    pub(super) fn read(text: &str, path: &Arc<str>, room: &mut Room) -> Result<Self, ImportError> {
+    pub(super) fn read(
+        text: &str,
+        path: &Arc<str>,
+        room: &mut Room,
+        witness: &mut impl Witness,
+    ) -> Result<Self, ImportError> {
         let mut walk = Walk::new(text);
         let mut reader = Reader {
             path,
@@ -192,8 +221,14 @@ impl Model {
         };
         loop {
             match walk.next()? {
-                Step::Open(e) => reader.open(&walk, &e)?,
-                Step::Close { .. } => reader.close(&walk)?,
+                Step::Open(e) => {
+                    reader.open(&walk, &e)?;
+                    witness.open(path, &walk, &e)?;
+                }
+                Step::Close { .. } => {
+                    reader.close(&walk)?;
+                    witness.close(&walk);
+                }
                 Step::End => break,
             }
         }

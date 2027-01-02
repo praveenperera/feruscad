@@ -46,6 +46,8 @@ pub enum Command {
     #[command(group(clap::ArgGroup::new("flat").args(["dxf", "svg"]).multiple(true)))]
     #[command(group(clap::ArgGroup::new("cad_files").args(["fcstd", "ipt", "sldprt", "f3d"]).multiple(true)))]
     Export(Box<ExportArgs>),
+    /// Combine parts from several .3mf or verified .fcad designs onto one print plate
+    Plate(PlateArgs),
     /// Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
     Ready(ReadyArgs),
     /// Estimate one verified build with local OrcaSlicer and three JSON profiles
@@ -126,6 +128,7 @@ impl Command {
                 .collect(),
             Self::Test(own) => vec![own.file.clone()],
             Self::Export(own) => vec![own.model.file.clone()],
+            Self::Plate(own) => own.inputs.iter().map(|i| i.path.clone()).collect(),
             Self::Ready(ReadyArgs { model: own, .. })
             | Self::Slice(SliceArgs { model: own, .. }) => vec![own.file.clone()],
             Self::Look(own) => vec![own.file.clone()],
@@ -155,6 +158,7 @@ impl Command {
             Self::CheckToolpath(own) => own.json,
             Self::Test(own) => own.json,
             Self::Export(own) => own.model.json,
+            Self::Plate(own) => own.json,
             Self::Ready(ReadyArgs { model: own, .. })
             | Self::Slice(SliceArgs { model: own, .. }) => own.json,
             Self::Look(own) => own.json,
@@ -821,6 +825,49 @@ fn conflict(command: &str, message: String, json: bool) -> crate::Answer {
     error.exit()
 }
 
+/// What kind of design source feeds `feruscad plate`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlateSourceKind {
+    ThreeMf,
+    Fcad,
+}
+
+/// One parsed `FILE` or `FILE:PART` input specification for `feruscad plate`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlateInputSpec {
+    pub path: PathBuf,
+    pub kind: PlateSourceKind,
+    pub part: Option<String>,
+}
+
+#[derive(ClapArgs)]
+pub struct PlateArgs {
+    /// Input .3mf or .fcad files, optionally with :PART to pick one part (such as a.3mf:clip)
+    #[arg(required = true, value_name = "FILE[:PART]", value_parser = plate_input)]
+    pub inputs: Vec<PlateInputSpec>,
+    /// Output 3MF file for the combined plate. Without it, out/plate.3mf
+    #[arg(short, long, value_name = "FILE.3mf", value_parser = threemf_file)]
+    pub out: Option<PathBuf>,
+    /// Also write an interactive offline 3D HTML viewer of the combined plate
+    #[arg(long, value_name = "FILE.html", value_parser = html_file)]
+    pub viewer: Option<PathBuf>,
+    /// Also render a PNG picture of the combined plate on the printer bed
+    #[arg(long, value_name = "FILE.png", value_parser = png_file)]
+    pub picture: Option<PathBuf>,
+    /// The printer profile. Without it, printer.json beside the first input is used, or else the nearest one in a parent folder up to the root of the repository
+    #[arg(long, value_name = "FILE")]
+    pub printer: Option<PathBuf>,
+    /// Keep this many millimeters free along each edge of the bed, such as 15. It takes the place of the margin in the profile
+    #[arg(long, value_name = "MM", value_parser = bed_margin)]
+    pub bed_margin: Option<BedMargin>,
+    /// The seconds that loading, verification, and layout may take, from 1 to 3600
+    #[arg(long, value_name = "N", default_value_t = usual_seconds(), value_parser = value_parser!(u64).range(1..=MOST_SECONDS))]
+    pub seconds: u64,
+    /// Print one JSON object
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(ClapArgs)]
 pub struct ReadyArgs {
     #[command(flatten)]
@@ -1041,6 +1088,53 @@ fn json_file(text: &str) -> Result<PathBuf, String> {
     flat_file(text, "json")
 }
 
+fn threemf_file(text: &str) -> Result<PathBuf, String> {
+    flat_file(text, "3mf")
+}
+
+fn html_file(text: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    let ending = path.extension().unwrap_or_default().to_ascii_lowercase();
+    if ending == "html" || ending == "htm" {
+        Ok(path)
+    } else {
+        Err("a viewer file ends in .html or .htm".into())
+    }
+}
+
+/// Takes the first `.3mf` or `.fcad` with a colon behind it as the end of the path, and all that
+/// follows as the name of a part. Without one the whole text is the path
+fn plate_input(text: &str) -> Result<PlateInputSpec, String> {
+    const KINDS: [(&str, PlateSourceKind); 2] = [
+        (".3mf", PlateSourceKind::ThreeMf),
+        (".fcad", PlateSourceKind::Fcad),
+    ];
+    let small = text.to_ascii_lowercase();
+    let colon = KINDS.iter().filter_map(|(ending, _)| {
+        let start = small.find(&format!("{ending}:"))?;
+        Some(start + ending.len())
+    });
+    let (path, part) = match colon.min() {
+        Some(colon) => (&text[..colon], Some(&text[colon + 1..])),
+        None => (text, None),
+    };
+    if part == Some("") {
+        return Err(format!("{text:?} has no name of a part behind the colon"));
+    }
+    let end = &small[..path.len()];
+    let kind = KINDS.iter().find(|(ending, _)| end.ends_with(ending));
+    let Some(&(_, kind)) = kind else {
+        return Err(format!(
+            "{text:?} is no .3mf or .fcad file, with or without :PART behind it"
+        ));
+    };
+    Ok(PlateInputSpec {
+        path: path.into(),
+        kind,
+        part: part.map(str::to_owned),
+    })
+}
+
 /// A margin for all four edges, in millimeters
 fn bed_margin(text: &str) -> Result<BedMargin, String> {
     let number = text.strip_suffix("mm").unwrap_or(text).trim_end();
@@ -1100,6 +1194,39 @@ mod tests {
                 "missing {}",
                 command.get_name()
             );
+        }
+    }
+
+    #[test]
+    fn plate_input_parser_handles_colons_and_selectors() {
+        use PlateSourceKind::{Fcad, ThreeMf};
+        let cases = [
+            ("parts/a.3mf", "parts/a.3mf", ThreeMf, None),
+            ("parts/A.3MF:clip", "parts/A.3MF", ThreeMf, Some("clip")),
+            (r"C:\designs\box.3mf", r"C:\designs\box.3mf", ThreeMf, None),
+            (r"C:\box.3mf:lid", r"C:\box.3mf", ThreeMf, Some("lid")),
+            (
+                "2026:01/v2:b.fcad:cap",
+                "2026:01/v2:b.fcad",
+                Fcad,
+                Some("cap"),
+            ),
+            // the name is free text, also when it looks like a path or a file
+            ("a.3mf:Clip: big", "a.3mf", ThreeMf, Some("Clip: big")),
+            ("a.3mf:clip.3mf", "a.3mf", ThreeMf, Some("clip.3mf")),
+            ("a.fcad:b.3mf:c", "a.fcad", Fcad, Some("b.3mf:c")),
+            ("a.3mf:M3/M4 clip", "a.3mf", ThreeMf, Some("M3/M4 clip")),
+        ];
+        for (text, path, kind, part) in cases {
+            let wanted = PlateInputSpec {
+                path: path.into(),
+                kind,
+                part: part.map(str::to_owned),
+            };
+            assert_eq!(plate_input(text), Ok(wanted));
+        }
+        for text in ["a.3mf:", "a.stl", "a.stl:clip", ":clip"] {
+            assert!(plate_input(text).is_err(), "{text}");
         }
     }
 }

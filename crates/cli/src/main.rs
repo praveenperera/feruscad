@@ -26,6 +26,7 @@ mod new;
 mod notices;
 mod optimize;
 mod picture;
+mod plate;
 mod presets;
 mod printer;
 mod ranges;
@@ -126,6 +127,7 @@ fn answer(command: Command) -> Answer {
             job.model.sizes.append(&mut job.set);
             model::export(&job)
         }
+        Command::Plate(job) => plate::plate(&job),
         Command::Look(job) => picture::look(&job),
         Command::List(job) => list::list(&job),
         Command::Slice(job) => job.slicer.run(job.model.json, || {

@@ -121,6 +121,15 @@ impl Body {
         self.material.as_ref().map(Material::slot)
     }
 
+    /// The same with what `of` says about the filament in each slot
+    pub(crate) fn labeled(mut self, of: impl Fn(u32) -> (Option<String>, Option<Color>)) -> Self {
+        let faces = self.faces.iter_mut().map(|f| &mut f.material);
+        for m in faces.chain(&mut self.material) {
+            (m.name, m.color) = of(m.slot);
+        }
+        self
+    }
+
     /// Checks the faces with a filament of their own, whose numbers count all triangles that the
     /// mesh was made from
     pub(super) fn faced(

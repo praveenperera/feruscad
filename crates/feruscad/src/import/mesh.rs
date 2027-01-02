@@ -173,7 +173,7 @@ impl ScannedPart {
         self.material.as_deref()
     }
 
-    /// The filament slot that a slicer gave it, from 1 to 32
+    /// The filament slot that OrcaSlicer prints it in, from 1 to 32, if the file chooses one
     pub fn slot(&self) -> Option<u32> {
         self.slot.map(|n| n.get().into())
     }

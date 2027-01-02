@@ -57,6 +57,12 @@ impl<'a> Archive<'a> {
         })
     }
 
+    /// The names of all files and folders, in the order of the archive
+    pub(super) fn names(&self) -> Vec<String> {
+        let names = self.zip.file_names().flatten();
+        names.map(|name| name.into_owned()).collect()
+    }
+
     pub(super) fn has_metadata(&self) -> bool {
         self.places.keys().any(|name| name.starts_with("metadata/"))
     }

@@ -35,6 +35,7 @@ pub(crate) use project::{
     Bed, Body, MOST_PLATES, Overlap, Part, PartId, Plate, Reference, is_free_name,
 };
 pub(crate) use save::{Lock, RECORD};
+pub(crate) use threemf::stand_in_name;
 pub(crate) use tuned::{Settings, Tuned, TunedProject};
 
 // they make links and folders without rights the way that Linux and macOS do

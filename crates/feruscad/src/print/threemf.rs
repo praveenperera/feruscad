@@ -252,6 +252,11 @@ fn name_in_assembly(part: &PartId, bodies: &[Body], body: &Body) -> String {
     }
 }
 
+/// What a file calls a filament that nobody named, as its list of materials needs names
+pub(crate) fn stand_in_name(slot: u32) -> String {
+    format!("slot {slot}")
+}
+
 /// A 3MF file that is being written: the objects, where they go and what they are called
 struct Package<'a> {
     project: &'a Project,
@@ -276,8 +281,8 @@ impl<'a> Package<'a> {
         );
         let mut colors = String::new();
         for m in project.colored() {
-            let slot = format!("slot {}", m.slot);
-            let name = escaped(m.name.as_deref().unwrap_or(&slot));
+            let stand_in = stand_in_name(m.slot);
+            let name = escaped(m.name.as_deref().unwrap_or(&stand_in));
             let color = m.color.map_or_else(String::new, |c| c.to_string());
             push!(
                 colors,

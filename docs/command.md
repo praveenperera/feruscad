@@ -13,6 +13,7 @@ feruscad test blocks.fcad                                           # run the ex
 feruscad check models/starter.fcad --all-sizes --seconds 30         # check declared ranges within a shared time budget
 feruscad export models/starter.fcad width=80mm --out out/starter    # run the checks, then write the files
 feruscad export models/starter.fcad --only lid                      # export only one part for a reprint
+feruscad plate bracket.3mf:clip spacer.3mf --out combined.3mf       # combine parts from several designs onto one print plate
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
 feruscad check-toolpath plate.gcode --expect checks.json --support  # check sliced features and access to support
@@ -1176,3 +1177,77 @@ or an oversized proof and 2 if it cannot read the file.
 The checker reads the geometry in the proof. It exits with 0 on
 acceptance, 1 for an unreadable, malformed or rejected proof and 2 for incorrect usage.
 See [motion certificates](motion-certificates.md) for the request formats and limits.
+
+## Combine parts onto one plate
+
+```sh
+feruscad plate bracket.3mf:clip spacer.3mf --out combined.3mf
+feruscad plate bracket.3mf:clip cap.fcad --out combined.3mf --viewer plate.html --picture plate.png
+feruscad plate a.3mf b.3mf --printer printer.json --bed-margin 10 --json
+```
+
+`plate` lays parts from several `.3mf` or verified `.fcad` designs onto **one** print plate and
+writes a combined OrcaSlicer-compatible `.3mf` file (`out/plate.3mf` by default).
+
+A `.3mf` file goes onto the plate as it was exported, with the sizes and settings it has. A `.fcad`
+model is built with its default sizes and checked for the printer of the plate. Both may be mixed.
+From `feruscad export`, take the file named after the design, as `plate-N.3mf` and `assembly.3mf` do
+not say which filament slot painted faces have.
+
+### Inputs, selectors and naming
+
+Each positional input is `FILE` (all printed parts in the file) or `FILE:PART` (one named part).
+The first `.3mf:` or `.fcad:` ends the path, so colons in it (`C:\dir\part.3mf:clip`) are fine. All that
+follows is the name of the part, also with spaces, slashes or colons, as in `"a.3mf:M3/M4 clip"`.
+For a split `.fcad` part, `FILE:PART` selects all of its pieces and pins; naming a reference part is
+rejected.
+
+When two inputs contain parts with the same name, `plate` disambiguates them deterministically:
+first by prefixing the file stem (`alpha-clip`, `beta-clip`) when unique, or otherwise with a
+numeric suffix (`clip-1`, `clip-2`). Both text output and `--json` record the original `source`
+and `source_part` and set `renamed` when a name changed.
+
+### Settings, checks and refusals
+
+`plate` packs all parts with FerusCAD's bed, `--bed-margin` and blocked-area rules, refusing when
+the parts need more than one plate or violate bed, margin, blocked-area or spacing checks.
+
+The report lists what each part keeps in the combined file: wall loops, infill, supports, brim and the
+filament slots of its bodies and painted faces. Files in inches or other units keep their real size.
+
+`plate` refuses everything else with exit code 1, and names the file, the part and the setting. This
+includes settings, attributes and files inside a `.3mf` that it does not know, so nothing gets lost
+without a word. The usual reasons are:
+
+- a project saved by a slicer, with files such as `Metadata/project_settings.config`
+- settings of a single body, a height range or a plate, modifiers, and painted supports, seams or
+  fuzzy skin
+- an object that is set not to print
+- a build without items in a file with objects made of components
+- supports that are on in a `.3mf` that does not say if they may stand only on the bed
+- a fixed `plate:` or `spot:` in a `.fcad` model
+- a color without a filament slot, which a slicer would print in its first filament. Give the body a
+  `filament(slot: ...)`, or export it without colors
+
+Only the parts of a `.3mf` that go onto the plate count, so `FILE:PART` leaves out the ones that are
+refused. A `.fcad` model has to pass all its checks with all its parts, as in `export`, also when
+`FILE:PART` takes only one of them.
+
+A slot holds one filament for the whole plate. Two inputs that give a slot different names or colors
+are refused, while one that only names the slot takes the name and color from the others. A part
+without any slot goes onto the plate too, and the report says that its filament is not chosen.
+
+Each body keeps the slot that OrcaSlicer prints it in. For an object with one body that is the slot of the
+object. If the file gives its body another one, a warning says that it does not count.
+
+Warnings of a `.fcad` model are shown as `export` shows them.
+
+Use `--viewer FILE.html` to write the offline interactive 3D viewer and `--picture FILE.png` to
+render a top-and-corner picture of the combined plate. All outputs are staged and committed
+together, and writing over any input file is refused. Exit codes: `0` when written, `1` for
+refused settings, verification or layout, and `2` for unreadable files, unknown selectors or bad
+options. With `--json`, `parts` lists each placed part's `name`, `source`, `source_part`,
+`renamed`, `plate`, `spot_mm`, `rotation_deg`, `size_mm`, `volume_mm3`, `filaments`,
+`wall_loops`, `infill_percent`, `supports`, `brim`, and `brim_mm`. A filament has its `slot`, `name`
+and `color`, and `is_chosen` is false if the input names no slot. `warnings` has all warnings as
+text, and `models` the `problems` and `log` of each `.fcad` input.

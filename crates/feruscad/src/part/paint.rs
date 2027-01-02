@@ -13,6 +13,7 @@ use crate::name::Name;
 use crate::operation::{Source, Transform};
 use crate::painted::Painted;
 use crate::piece::Colors;
+use crate::solid::Solid;
 
 /// Which filament each face of a body prints with
 #[derive(Clone, Debug)]
@@ -37,20 +38,25 @@ impl Paint {
 
     /// The same filaments on what an edit left of the shape, or None if only the main one is left
     fn on(&self, shape: kernel::Painted) -> Option<Self> {
+        Self::of(shape, &self.filaments, self.main)
+    }
+
+    /// Finds the filaments of the faces by their colors. None if only the main one is there
+    fn of(shape: kernel::Painted, filaments: &[Filament], main: usize) -> Option<Self> {
         let place_of = |color: kernel::Color| {
-            let mut all = self.filaments.iter();
+            let mut all = filaments.iter();
             all.position(|f| kernel::Color::from(f.color()) == color)
         };
         let colors = shape.triangle_colors();
         // the whole has a color, so every face has one of these
         let of = colors.iter().map(|c| c.and_then(place_of));
-        let of: Vec<usize> = of.map(|own| own.unwrap_or(self.main)).collect();
-        let is_left = |i: &usize| *i == self.main || of.contains(i);
-        let left: Vec<usize> = (0..self.filaments.len()).filter(is_left).collect();
+        let of: Vec<usize> = of.map(|own| own.unwrap_or(main)).collect();
+        let is_left = |i: &usize| *i == main || of.contains(i);
+        let left: Vec<usize> = (0..filaments.len()).filter(is_left).collect();
         let number = |i: usize| left.partition_point(|&own| own < i);
         (left.len() > 1).then(|| Self {
-            filaments: left.iter().map(|&i| self.filaments[i].clone()).collect(),
-            main: number(self.main),
+            filaments: left.iter().map(|&i| filaments[i].clone()).collect(),
+            main: number(main),
             of: of.iter().map(|&i| number(i)).collect(),
             shape,
         })
@@ -131,6 +137,17 @@ impl Body {
                 of: of.into(),
             }),
         })
+    }
+
+    /// A body of a file. Each triangle of `shape` has the color of one of the `filaments`, whose
+    /// colors are all different. The first one is for the inside
+    pub(crate) fn faced(name: Name, shape: kernel::Painted, filaments: &[Filament]) -> Self {
+        Self {
+            name,
+            solid: Solid::imported(shape.solid().clone()),
+            filament: filaments.first().cloned(),
+            paint: Paint::of(shape, filaments, 0),
+        }
     }
 
     /// All that it prints with, in the order of the model. Empty when nobody chose one

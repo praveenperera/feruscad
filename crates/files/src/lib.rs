@@ -81,9 +81,10 @@ pub use stl::{
 pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_svg};
 pub use text::MOST_BYTES;
 pub use threemf::{
-    SlicerObject, SlicerPart, ThreeMf, ThreeMfObject, ThreeMfPart, ThreeMfScene, ThreeMfWriteError,
-    read_slicer_objects, read_threemf, read_threemf_scene, read_threemf_scene_within, threemf_name,
-    write_threemf,
+    BodyFilament, Losses, PartsError, PrintSetting, SlicerObject, SlicerPart, SlotFilament,
+    ThreeMf, ThreeMfBody, ThreeMfObject, ThreeMfPart, ThreeMfPrint, ThreeMfScene,
+    ThreeMfWriteError, read_slicer_objects, read_threemf, read_threemf_parts, read_threemf_scene,
+    read_threemf_scene_within, threemf_name, write_threemf,
 };
 pub use unit::{FileUnit, Scale, ScaleSource};
 
