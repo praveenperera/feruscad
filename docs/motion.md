@@ -95,6 +95,8 @@ These calls move one part, or a few, while all others stay fixed:
 - `part.stops_at(1mm, along: X)?` requires a stop within 1 mm, and `part.stops_at(5deg, around: Z)?` within a turn of 5 degrees
 - `part_play(part, along: Z, at_least: 5mm)?` requires at least that much play. The alternatives are `at_most`, `locked` for both directions of a line or a turn,
   and no limit argument for a part that must be free. It takes `along` or `around`, `together_with` and `without`
+- `deeper_than: 0.3mm` in `stops_at`, or in `part_play` with `at_most` or `locked`, also requires a stop that is
+  [deeper than the parts can give](#a-stop-that-is-deeper-than-the-parts-can-give)
 
 When something stops the part, the answer also says how deep that contact is: `until it meets base, which reaches at least 0.45mm into its way`.
 As long as no place of the two moves aside by that much, across the way, the part cannot get past.
@@ -152,6 +154,20 @@ plug comes out. The answer of the first scene states that depth of 0.4 mm. With 
 - Move the arms as far as something lets them go, and not as far as you expect them to bend. If nothing stops them, add a stop or tell the user
 - What counts is how far an arm moves beside the bead. One that is stopped lower down moves farther at its tip
 - No check tells how much force this takes or whether an arm breaks. Print [a small test piece](recipes.md#a-small-test-piece-of-a-joint) first
+
+## A stop that is deeper than the parts can give
+
+If you know how far the arms can move, `deeper_than` replaces the second scene. In `held.fcad` above,
+`part_play(plug, along: Z, at_most: 0.5mm, deeper_than: room)?` already refuses the plug with the arms at rest. The stop must reach farther into the way of the plug
+than `room`, but the bead reaches 0.4 mm and `room` is 0.5 mm. With `bead=0.8mm` it holds.
+
+- **You state the length, and no check measures it.** Give how far the parts can move aside from each other at the place where they meet, and add the play to the side of the part that is held
+- One length covers all arms, so give that of the arm that moves the farthest
+- The part cannot get past as long as they give no more than that. A depth of exactly this length fails. `locked` needs the depth both ways
+- On a slanted contact the part goes farther than `at_most` while the arms give, and then it is still held. Use a second scene to check how far
+- The length is more than 0 mm and less than 10 mm
+- Without a proven depth, the check never holds. It fails for a press fit, and if the search finds no faces that meet at the stop, as often
+  on a taper of only a few degrees. It also fails if the search for the depth ended early, and then the answer says that the depth may be larger. With too little time left for the search, the answer is not clear
 
 ## The order of assembly
 
