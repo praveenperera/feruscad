@@ -96,7 +96,8 @@ fn recipe(model: &ParametricModel) -> Recipe {
     let rebuilt = model.rebuild().unwrap();
     let source = model.parts()[0].first_recipe().unwrap();
     let solid = &rebuilt.parts()[0].single_body().unwrap().solid;
-    let made = super::super::translate_solids(model, source, solid);
+    let steps = super::super::SolidSteps::read(model, source);
+    let made = steps.and_then(|own| own.translate(solid));
     made.unwrap_or_else(|why| panic!("{why:?}")).recipe
 }
 
@@ -455,7 +456,11 @@ fn beside_datum(rules: Vec<PlannedRule>) -> PlannedSketch {
 
 /// The same extrusion that sizes tilt, as a solid operation and as the steps of a plain body
 fn tilted_twice(sketch: &PlannedSketch) -> [ParametricModel; 2] {
-    let by = || turn(CardinalAxis::PosX, of("lean"));
+    moved_twice(sketch, || turn(CardinalAxis::PosX, of("lean")))
+}
+
+/// The same extrusion after a motion, as a solid operation and as the steps of a plain body
+fn moved_twice(sketch: &PlannedSketch, by: fn() -> PlannedTransform) -> [ParametricModel; 2] {
     let solid = PlannedSolid::stock(Operand::Prism {
         on: PlannedPlane::xy(),
         sketch: sketch.clone(),
@@ -528,5 +533,49 @@ fn only_relations_that_the_file_holds_are_reported_as_kept() {
             ("screw/2", Outcome::Translated, "sketch_relation"),
         ];
         assert_eq!(found, expected);
+    }
+}
+
+#[test]
+fn a_sketch_that_can_move_is_named_in_both_kinds_of_parts() {
+    let middle = key("middle");
+    let sketch = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: middle.clone(),
+            near: v2(5., 0.),
+        }],
+        vec![],
+        PlannedLoop::Circle {
+            center: middle,
+            radius: mm(3.),
+        },
+        vec![],
+    )
+    .unwrap();
+    let motions: [fn() -> PlannedTransform; 2] = [
+        || shift(mm(4.), mm(0.), mm(1.)),
+        || shift(of("aside"), mm(0.), mm(1.)),
+    ];
+    for by in motions {
+        for model in moved_twice(&sketch, by) {
+            let rebuilt = model.rebuild().unwrap();
+            let strict = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict);
+            let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = strict else {
+                panic!("{:?}", strict.map(|own| own.editability));
+            };
+            let fixed = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::AllowFixed);
+            for transfers in [reasons, fixed.unwrap().transfers] {
+                let loose = transfers.iter();
+                let loose = loose.filter(|own| own.reason == "under_constrained_sketch");
+                let found: Vec<_> = loose
+                    .map(|own| (own.item.as_str(), own.consequence.as_deref()))
+                    .collect();
+                assert_eq!(
+                    found,
+                    [("screw", Some("2 degrees of freedom"))],
+                    "{transfers:#?}"
+                );
+            }
+        }
     }
 }

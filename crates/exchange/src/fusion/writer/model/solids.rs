@@ -11,6 +11,7 @@ use feruscad_kernel::Solid;
 use super::super::recipe::Source;
 use super::body::Body;
 use super::grow::{Fit, Grown, Milestone, Motion};
+use super::loose::Loose;
 use super::place::{Driven, Extent, Extents, Frame, is_same_turn};
 use super::worm::Place;
 use super::{Translated, Translation, Unsupported, contract};
@@ -23,6 +24,17 @@ struct Stock {
     /// The name that it has in the file
     name: Key,
     body: Body<'static>,
+}
+
+impl Stock {
+    /// The step of the source that one of the body stands for
+    fn in_source(&self, step: Key) -> Key {
+        if step == self.name {
+            self.step.clone()
+        } else {
+            step
+        }
+    }
 }
 
 /// A solid of the source with the parts that steps of the file can make
@@ -45,6 +57,26 @@ impl Node<'_> {
                 base.facts(model, all);
                 for tool in tools {
                     tool.facts(model, all);
+                }
+            }
+        }
+    }
+
+    fn loose_sketches(&self, all: &mut Vec<Loose>) {
+        match self {
+            Self::Stock(own) => {
+                let loose = own.body.loose_sketches().into_iter();
+                all.extend(loose.map(|sketch| Loose {
+                    step: own.in_source(sketch.step),
+                    ..sketch
+                }));
+            }
+            Self::Worm(..) => {}
+            Self::Moved(_, base, _) => base.loose_sketches(all),
+            Self::Combined(base, _, tools) => {
+                base.loose_sketches(all);
+                for tool in tools {
+                    tool.loose_sketches(all);
                 }
             }
         }
@@ -151,32 +183,45 @@ fn edited<'a>(name: &'a Key, base: Node<'a>, edit: &'a PlannedSolidEdit) -> Resu
     }
 }
 
-/// A body of worms, plain shapes, motions and combinations as a recipe, with the solid that it has to
-/// give in the end
-pub(in super::super) fn translate(
-    model: &ParametricModel,
-    source: &SolidRecipe,
-    solid: &Solid,
-) -> Result<Translated> {
-    let node = Reader { model, count: 0 }.recipe(source)?;
-    let mut promised = contract::required(model);
-    node.facts(model, &mut promised);
-    let mut work = Translation::new(model, promised)?;
-    let mut grown = work.solid(&node, Frame::default())?;
-    work.put_up(&mut grown)?;
-    work.milestones.push(Milestone {
-        after: work.recipe.item_count(),
-        body: grown.body(),
-        stage: 0,
-        solid: solid.clone(),
-        fit: grown.fit(),
-    });
-    Ok(Translated {
-        recipe: work.recipe,
-        milestones: work.milestones,
-        assumptions: work.assumptions,
-        relations: work.relations,
-    })
+/// The solids, motions and combinations that make a body, in forms that steps of a file can have
+pub(in super::super) struct SolidSteps<'a> {
+    model: &'a ParametricModel,
+    last: Node<'a>,
+}
+
+impl<'a> SolidSteps<'a> {
+    pub fn read(model: &'a ParametricModel, source: &'a SolidRecipe) -> Result<Self> {
+        let last = Reader { model, count: 0 }.recipe(source)?;
+        Ok(Self { model, last })
+    }
+
+    pub fn loose_sketches(&self) -> Vec<Loose> {
+        let mut all = Vec::new();
+        self.last.loose_sketches(&mut all);
+        all
+    }
+
+    /// The steps as a recipe, with the solid that it has to give in the end
+    pub fn translate(&self, solid: &Solid) -> Result<Translated> {
+        let mut promised = contract::required(self.model);
+        self.last.facts(self.model, &mut promised);
+        let mut work = Translation::new(self.model, promised)?;
+        let mut grown = work.solid(&self.last, Frame::default())?;
+        work.put_up(&mut grown)?;
+        work.milestones.push(Milestone {
+            after: work.recipe.item_count(),
+            body: grown.body(),
+            stage: 0,
+            solid: solid.clone(),
+            fit: grown.fit(),
+        });
+        Ok(Translated {
+            recipe: work.recipe,
+            milestones: work.milestones,
+            assumptions: work.assumptions,
+            relations: work.relations,
+        })
+    }
 }
 
 /// The steps that the source states itself
@@ -223,9 +268,7 @@ impl<'a> Translation<'a> {
     fn finished(&mut self, own: &Stock) {
         let kept = std::mem::take(&mut self.kept);
         for mut relation in own.body.relations(&kept, 0) {
-            if relation.step == own.name {
-                relation.step = own.step.clone();
-            }
+            relation.step = own.in_source(relation.step);
             self.relations.push(relation);
         }
     }

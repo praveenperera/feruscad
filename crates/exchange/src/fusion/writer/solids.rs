@@ -5,10 +5,11 @@ use feruscad_files::parametric::{ParametricModel, SolidRecipe};
 use feruscad_kernel::Solid;
 
 use super::FusionEditability::EditableHistory;
+use super::model::{Loose, Relation, SolidSteps, Translated};
 use super::recipe::Recipe;
 use super::write;
 use super::{
-    Failure, FusionExport, domain, evidence, finish, model, name_refusal, parameter, resolved,
+    Error, Failure, FusionExport, domain, evidence, finish, name_refusal, parameter, resolved,
 };
 use crate::{Origin, Outcome, Transfer};
 
@@ -18,15 +19,45 @@ pub struct Solids<'a> {
     pub source: &'a SolidRecipe,
 }
 
+/// Why a part of solid operations does not become a file with its steps
+pub enum NoSteps {
+    /// The steps ask for something that Fusion or this writer does not have
+    Refused(Vec<Transfer>),
+    /// The writer broke a promise of its own, which ends the export
+    Fault(Error),
+}
+
 impl Solids<'_> {
     /// The part with all of its steps, which have to give the solid of the source
-    pub fn history(&self, solid: &Solid) -> Result<(FusionExport, Recipe), Failure> {
-        let model::Translated {
+    pub fn history(&self, solid: &Solid) -> Result<(FusionExport, Recipe), NoSteps> {
+        let steps = SolidSteps::read(self.model, self.source);
+        let steps = steps.map_err(|error| NoSteps::Refused(self.refused(&error)))?;
+        let loose = steps.loose_sketches();
+        let loose = loose.iter().map(Loose::transfer);
+        match self.written(&steps, solid) {
+            Ok((mut out, recipe)) => {
+                out.transfers.extend(loose);
+                Ok((out, recipe))
+            }
+            Err(Failure::Refused(error)) => {
+                let reasons = loose.chain(self.refused(&error));
+                Err(NoSteps::Refused(reasons.collect()))
+            }
+            Err(Failure::Fault(error)) => Err(NoSteps::Fault(error)),
+        }
+    }
+
+    fn written(
+        &self,
+        steps: &SolidSteps<'_>,
+        solid: &Solid,
+    ) -> Result<(FusionExport, Recipe), Failure> {
+        let Translated {
             recipe,
             milestones,
             assumptions,
             relations,
-        } = model::translate_solids(self.model, self.source, solid).map_err(Failure::Refused)?;
+        } = steps.translate(solid).map_err(Failure::Refused)?;
         let (written, body) = write::write(&recipe, &milestones)?;
         let mut items = self.items(&recipe, &relations);
         items.extend(assumptions);
@@ -38,7 +69,7 @@ impl Solids<'_> {
         Ok((out, recipe))
     }
 
-    fn items(&self, recipe: &Recipe, relations: &[model::Relation]) -> Vec<Transfer> {
+    fn items(&self, recipe: &Recipe, relations: &[Relation]) -> Vec<Transfer> {
         let later = self.source.then.iter().map(|(name, _)| name);
         let steps = std::iter::once(&self.source.name).chain(later);
         let translated = |item: &str, property, origin, reason| {
@@ -54,7 +85,7 @@ impl Solids<'_> {
                 )
             })
             .collect();
-        items.extend(model::Relation::transfers(relations));
+        items.extend(Relation::transfers(relations));
         for (name, _) in self.model.parameters().formulas() {
             let own = recipe.parameter(name.as_str());
             let own = own.map(|id| recipe.named(id).name());
@@ -64,7 +95,7 @@ impl Solids<'_> {
     }
 
     /// Why no steps of a file make the part
-    pub fn refused(&self, error: &Report) -> Vec<Transfer> {
+    fn refused(&self, error: &Report) -> Vec<Transfer> {
         let own = evidence(
             self.source.name.as_str(),
             "history",

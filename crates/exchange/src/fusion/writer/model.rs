@@ -7,6 +7,7 @@ mod contract;
 mod gear;
 mod grow;
 mod loft;
+mod loose;
 mod mechanical;
 mod outline;
 mod pattern;
@@ -49,8 +50,9 @@ use super::tolerance::SPECK;
 
 pub(super) use body::Body;
 pub(super) use grow::{Fit, Milestone};
+pub(super) use loose::Loose;
 pub(super) use relations::Relation;
-pub(super) use solids::translate as translate_solids;
+pub(super) use solids::SolidSteps;
 
 const HALF: f64 = 180.0;
 

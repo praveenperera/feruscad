@@ -12,6 +12,7 @@ use feruscad_kernel::Solid;
 
 use super::super::recipe::Source;
 use super::grow::Drawn;
+use super::loose::Loose;
 use super::relations::{Fate, Kept, Relation};
 use super::{contract, preflight};
 
@@ -102,6 +103,10 @@ impl<'a> Body<'a> {
             fate: fate(step, rule),
         })
         .collect()
+    }
+
+    pub fn loose_sketches(&self) -> Vec<Loose> {
+        Loose::all(&self.built.sketches)
     }
 
     /// The relations of a body without any step in the file

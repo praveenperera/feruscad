@@ -600,8 +600,8 @@ fn write_part(
                     out.transfers.extend(losses);
                     return Ok((out, Some(recipe)));
                 }
-                Err(Failure::Fault(error)) => return Err(error),
-                Err(Failure::Refused(error)) => refused = own.refused(&error),
+                Err(solids::NoSteps::Fault(error)) => return Err(error),
+                Err(solids::NoSteps::Refused(reasons)) => refused = reasons,
             }
         }
         let mut losses = losses.all();
@@ -828,20 +828,12 @@ impl Part<'_> {
                 });
             }
         }
-        for state in &self.body.built().sketches {
-            if state.freedom > 0 {
-                items.push(
-                    evidence(
-                        state.feature.as_str(),
-                        "sketch",
-                        Origin::Generated,
-                        Outcome::Unsupported,
-                        "under_constrained_sketch",
-                    )
-                    .detail(format!("{} degrees of freedom", state.freedom)),
-                );
-            }
-        }
+        items.extend(
+            self.body
+                .loose_sketches()
+                .iter()
+                .map(model::Loose::transfer),
+        );
         items.extend(model::Relation::transfers(&relations));
         for (name, _) in self.model.parameters().formulas() {
             let translated = recipe.and_then(|recipe| {
