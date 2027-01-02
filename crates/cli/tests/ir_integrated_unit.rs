@@ -1093,7 +1093,7 @@ input diameter: Length = 6mm in 4mm..=10mm
 /// Running fit
 input fit: Fit = .Sliding
 fn build() -> Result<Design> {
-    let height = printer.hole(diameter)
+    let height = printer.hole(diameter) + printer.nozzle() - printer.first_layer()
     let depth = 8mm + printer.gap(fit)
     let left = part("left", box(width: 10mm, depth, height, center: (0mm,0mm,0mm))?,
         brim: .Auto, plate: 1, spot: (diameter, -diameter), supports: .FromBed, most_reach: diameter)?
