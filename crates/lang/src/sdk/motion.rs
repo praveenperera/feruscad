@@ -358,7 +358,7 @@ fn plays(all: &mut Registry) {
     );
     all.function(
         "stops_at",
-        "asks that something stops a part before it has gone farther than `limit`: a length `along` a direction, or an angle `around` an axis. `deeper_than` is how far the parts can give where they meet, and the stop has to reach farther into the way than that. You state it, and no check measures it",
+        "asks that something stops a part before it has gone farther than `limit`: a length `along` a direction, or an angle `around` an axis. `deeper_than` is how far the parts can move aside from each other where they meet, which is the way of an arm plus the play to the side of the part that it holds. The stop has to reach farther into the way than that. You state it, and no check measures it",
         ["part", "limit", "!along", "!around", "!together_with", "!without", "!deeper_than"],
         |part: Part, limit: PlayLimit, along: Option<Direction>, around: Option<Axis>, together_with: Option<List<Part>>, without: Option<List<Part>>, deeper_than: Option<Length>| {
             let way = way_of(&part, along, around)?;
@@ -367,7 +367,7 @@ fn plays(all: &mut Registry) {
     );
     all.function(
         "part_play",
-        "asks how far a part goes `along` a direction or `around` an axis until another one stops it: `at_most` so far, `at_least` so far, or `locked` to so much both ways. Without any of these it comes free. The others stay where they are. With `at_most` or `locked`, `deeper_than` is how far the parts can give where they meet, and the stop has to reach farther into the way than that. You state it, and no check measures it",
+        "asks how far a part goes `along` a direction or `around` an axis until another one stops it: `at_most` so far, `at_least` so far, or `locked` to so much both ways. Without any of these it comes free. The others stay where they are. With `at_most` or `locked`, `deeper_than` is how far the parts can move aside from each other where they meet, which is the way of an arm plus the play to the side of the part that it holds. The stop has to reach farther into the way than that. You state it, and no check measures it",
         ["part", "!along", "!around", "!at_most", "!at_least", "!locked", "!together_with", "!without", "!deeper_than"],
         |part: Part, along: Option<Direction>, around: Option<Axis>, at_most: Option<PlayLimit>, at_least: Option<PlayLimit>, locked: Option<PlayLimit>, together_with: Option<List<Part>>, without: Option<List<Part>>, deeper_than: Option<Length>| {
             let way = way_of(&part, along, around)?;

@@ -289,10 +289,10 @@ impl PartPlay {
     /// The same where the stop also has to be deeper than this, for parts that something holds which can
     /// bend, such as the arms around a bead
     ///
-    /// `give` is how far the parts can move aside from each other where they meet, so the largest way of
-    /// any arm. You state it, and nothing here measures it. The part cannot get past as long as they give
-    /// no more than that. Only a proven depth holds, which [`Answer::stop_depth`] tells, and a depth of
-    /// just `give` does not
+    /// `give` is how far the parts can move aside from each other where they meet: the largest way of any
+    /// arm plus the play to the side of the part that it holds. You state it, and nothing here measures
+    /// it. The part cannot get past as long as they give no more than that. Only a proven depth holds,
+    /// which [`Answer::stop_depth`] tells, and a depth of just `give` does not
     ///
     /// It is more than 0 mm and less than 10 mm, and only goes with [`Reach::AtMost`] and
     /// [`Reach::Locked`], where both ways have to be that deep
@@ -302,8 +302,8 @@ impl PartPlay {
     /// # let cube = Solid::block(mm(9.0), mm(9.0), mm(9.0), Point3::new(mm(0.0), mm(0.0), mm(0.0)))?;
     /// # let plug = Part::new("plug", &cube)?;
     /// let held = PartPlay::along(&plug, Direction::Z, Reach::AtMost(mm(0.5)))?;
-    /// // the arms can spread by 0.3 mm until the housing stops them
-    /// let held = held.deeper_than(mm(0.3))?;
+    /// // the arms can spread by 0.3 mm until the housing stops them, and the plug has 0.1 mm beside it
+    /// let held = held.deeper_than(mm(0.3) + mm(0.1))?;
     /// # Ok::<(), feruscad::Fault>(())
     /// ```
     pub fn deeper_than(self, give: Length) -> Result<Self> {

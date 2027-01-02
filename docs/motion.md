@@ -106,7 +106,7 @@ As long as no place of the two moves aside by that much, across the way, the par
 - On a slanted or round contact and in a thread, the depth is how far the two overlap as seen along the way. For a turn, it is measured from the axis and
   along it. Anything deeper than 10 mm is given as 10 mm
 - The depth is never more than there is, but it can be less, above all where round faces have very fine facets. So moving aside by that much need not free the part
-- There is no limit for it and no warning, as it says nothing about force or strength. In an M3 thread with 0.1 mm of clearance it is 0.167 mm
+- It says nothing about force or strength, so it gives no warning, and no limit holds for it unless `deeper_than` states one. In an M3 thread with 0.1 mm of clearance it is 0.167 mm
 - A press fit has no depth, since the fit holds the part and not a stop. The answer also leaves it out if the time of the checks is nearly over, and often
   where two faces wedge on a taper of only a few degrees. An answer without a depth does not mean that the contact is shallow
 
@@ -157,11 +157,13 @@ plug comes out. The answer of the first scene states that depth of 0.4 mm. With 
 
 ## A stop that is deeper than the parts can give
 
-If you know how far the arms can move, `deeper_than` replaces the second scene. In `held.fcad` above,
-`part_play(plug, along: Z, at_most: 0.5mm, deeper_than: room)?` already refuses the plug with the arms at rest. The stop must reach farther into the way of the plug
-than `room`, but the bead reaches 0.4 mm and `room` is 0.5 mm. With `bead=0.8mm` it holds.
+If you know how far the arms can move, `deeper_than` replaces the second scene. The length is that way **plus the play to the side** of the part that is held. In
+`held.fcad` above, each arm can move by `room`, and the plug has a gap of 0.2 mm to each arm. So
+`part_play(plug, along: Z, at_most: 0.5mm, deeper_than: room + 0.2mm)?` already refuses the plug with the arms at rest: the stop must reach more than 0.7 mm into the
+way of the plug, but the bead reaches 0.4 mm. With `bead=0.8mm` it holds.
 
-- **You state the length, and no check measures it.** Give how far the parts can move aside from each other at the place where they meet, and add the play to the side of the part that is held
+- **You state the length, and no check measures it.** It is how far the parts can move aside from each other at the place where they meet.
+  Without the play to the side, the check can hold for a part that comes out, above all where an arm holds it on one side only
 - One length covers all arms, so give that of the arm that moves the farthest
 - The part cannot get past as long as they give no more than that. A depth of exactly this length fails. `locked` needs the depth both ways
 - On a slanted contact the part goes farther than `at_most` while the arms give, and then it is still held. Use a second scene to check how far
