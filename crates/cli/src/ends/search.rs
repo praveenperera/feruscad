@@ -202,7 +202,7 @@ impl<'a> Search<'a> {
                         continue;
                     }
                 }
-                Outcome::Fails { .. } => {}
+                Outcome::Fails { .. } | Outcome::BreaksType { .. } => {}
             }
             let is_known = |own: &Built| {
                 let (bad, trouble) = &self.built[*own];

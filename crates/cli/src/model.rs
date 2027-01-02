@@ -150,12 +150,22 @@ impl Build {
             Judged::Refused(own) => failed_at_end(&own.report),
             Judged::Misnamed(own) => failed_at_end(&own.report),
             Judged::NoDesign => {
-                let mut errors = self.outcome.checked.problems.iter();
-                let why = errors.find(|own| own.is_error()).map_or_else(
+                let errors = self.outcome.checked.problems.iter();
+                let errors: Vec<&Diagnostic> = errors.filter(|own| own.is_error()).collect();
+                let why = errors.first().map_or_else(
                     || "the model gives no design".into(),
                     |own| format!("error[{}]: {}", own.code_text(), own.message),
                 );
-                (stopped_at_end(why), None)
+                // a value that the model computes is no argument of the caller
+                let breaks_type = |own: &&Diagnostic| {
+                    own.code == Code::RefinementFailed && own.argument.is_some()
+                };
+                let outcome = if !errors.is_empty() && errors.iter().all(breaks_type) {
+                    ends::Outcome::BreaksType { why }
+                } else {
+                    stopped_at_end(why)
+                };
+                (outcome, None)
             }
             Judged::Stopped(fault) => (stopped_at_end(fault_line(fault)), None),
         };
@@ -237,7 +247,7 @@ pub enum EndsTried {
     LeftOut,
     /// The sizes as given do not hold, so each end would only tell the same
     Skipped,
-    Tried(Ends),
+    Tried(Box<Ends>),
 }
 
 impl EndsTried {
@@ -1278,13 +1288,14 @@ impl Session {
             self.build(&sizes, &exceptions)
                 .into_end(&self.source, moved)
         };
-        EndsTried::Tried(try_ends(
+        let ends = try_ends(
             &first.outcome.checked.inputs,
             verified.design().inputs(),
             warnings(verified.report()),
             most,
             &mut build,
-        ))
+        );
+        EndsTried::Tried(Box::new(ends))
     }
 }
 

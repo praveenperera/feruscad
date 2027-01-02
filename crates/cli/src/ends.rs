@@ -6,6 +6,7 @@ mod search;
 mod tests;
 mod warnings;
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use crate::list::shell_word;
 use crate::show::{WarningCounts, answer_fields, counted};
 use probes::Shares;
 use search::{Lever, LeverEnd, Search, Side};
-use warnings::Warnings;
+use warnings::{Warnings, without_numbers};
 
 /// The most builds of sizes that move together, unless the caller says otherwise
 pub const MOST_BUILDS: usize = 40;
@@ -41,6 +42,9 @@ pub enum Outcome {
         /// The check that fails, in one line
         why: String,
     },
+    /// The type of an input does not allow the value that it was given, so nothing was built. At an end that is a failure, as the range
+    /// offers it
+    BreaksType { why: String },
 }
 
 impl Outcome {
@@ -49,14 +53,14 @@ impl Outcome {
         match self {
             Self::ModelRefuses(why) => Some(why.message.clone()),
             Self::RuledOut(broken) => Some(rules_of(broken)),
-            Self::Holds | Self::Fails { .. } => None,
+            Self::Holds | Self::Fails { .. } | Self::BreaksType { .. } => None,
         }
     }
 
     /// What keeps these sizes from being good
     fn why(&self) -> Option<String> {
         match self {
-            Self::Fails { why, .. } => Some(why.clone()),
+            Self::Fails { why, .. } | Self::BreaksType { why } => Some(why.clone()),
             other => other.refusal(),
         }
     }
@@ -91,6 +95,7 @@ impl EndBuild {
                 has_finding: true, ..
             } => Evidence::Sampled,
             Outcome::RuledOut(_)
+            | Outcome::BreaksType { .. }
             | Outcome::Fails {
                 has_finding: false, ..
             } => Evidence::None,
@@ -98,7 +103,10 @@ impl EndBuild {
     }
 
     fn fails(&self) -> bool {
-        matches!(self.outcome, Outcome::Fails { .. })
+        matches!(
+            self.outcome,
+            Outcome::Fails { .. } | Outcome::BreaksType { .. }
+        )
     }
 
     fn is_refused(&self) -> bool {
@@ -152,7 +160,7 @@ impl EndBuild {
                     rules_of(broken)
                 );
             }
-            Outcome::Fails { .. } => {
+            Outcome::Fails { .. } | Outcome::BreaksType { .. } => {
                 let _ = writeln!(out, "\nfails with {sizes}\n{}", self.trouble);
             }
         }
@@ -163,7 +171,7 @@ impl EndBuild {
             Outcome::Holds => "holds",
             Outcome::ModelRefuses(_) => "model_refuses",
             Outcome::RuledOut(_) => "ruled_out",
-            Outcome::Fails { .. } => "fails",
+            Outcome::Fails { .. } | Outcome::BreaksType { .. } => "fails",
         };
         let sizes = self.moved.iter().map(|(name, value)| {
             Json::Object(vec![
@@ -196,9 +204,39 @@ pub struct Ends {
     alone: Vec<EndBuild>,
     together: Together,
     warnings: Warnings,
-    /// What fails among the sizes that were only built to tell more about the warnings. The verdict is about the ends alone, as it
-    /// depends on the time which of these others are built
-    inside: Vec<EndBuild>,
+    /// What goes wrong among the sizes that were only built to tell more about the warnings
+    inside: Inside,
+}
+
+/// Sizes that were only built to tell more about the warnings. The verdict is about the ends alone, as it depends on the time which of
+/// these others are built
+struct Inside {
+    fails: Vec<EndBuild>,
+    /// Those that the model refuses for a reason that no end has
+    refused: Vec<EndBuild>,
+}
+
+impl Inside {
+    fn of(troubles: Vec<EndBuild>, ends: &[&[EndBuild]]) -> Self {
+        let (fails, mut refused): (Vec<_>, Vec<_>) =
+            troubles.into_iter().partition(EndBuild::fails);
+        let reason = |own: &EndBuild| own.outcome.refusal().map(|why| without_numbers(&why));
+        let ends = ends.iter().flat_map(|own| own.iter());
+        let mut known: HashSet<String> = ends.filter_map(reason).collect();
+        refused.retain(|own| reason(own).is_some_and(|why| known.insert(why)));
+        Self { fails, refused }
+    }
+
+    fn text(&self, out: &mut String) {
+        let fails = self.fails.iter().map(|own| ("fails", own));
+        let refused = self.refused.iter();
+        let refused = refused.map(|own| ("the model refuses it", own));
+        for (what, one) in fails.chain(refused) {
+            let sizes = written(&one.moved);
+            let why = one.outcome.why().unwrap_or_default();
+            let _ = writeln!(out, "{what} inside the ranges with {sizes}: {why}");
+        }
+    }
 }
 
 /// What came of ends that stand together
@@ -269,7 +307,8 @@ fn try_ends_with(
         }
     }
     let together = Search::new(levers, most, &mut warnings, build).run();
-    let inside = warnings.look_closer(inputs, stands, shares, build);
+    let troubles = warnings.look_closer(inputs, stands, shares, build);
+    let inside = Inside::of(troubles, &[&alone, &together.sets]);
     Ends {
         alone,
         together,
@@ -335,6 +374,11 @@ impl Ends {
         self.warnings.new_at_ends()
     }
 
+    /// Unique warnings that only other sizes inside the ranges have
+    pub fn warnings_inside(&self) -> usize {
+        self.warnings.new_inside()
+    }
+
     /// What fails, for the last line of an answer
     pub fn failures(&self) -> String {
         if self.is_all_ruled_out() {
@@ -361,7 +405,7 @@ impl Ends {
 
     /// A size within the ranges that fails though all ends are good, for the last line of an answer
     pub fn fails_inside(&self) -> Option<String> {
-        let (first, others) = self.inside.split_first()?;
+        let (first, others) = self.inside.fails.split_first()?;
         let more = match others.len() {
             0 => String::new(),
             more => format!(" and {more} more"),
@@ -385,11 +429,7 @@ impl Ends {
             );
         }
         self.warnings.text(out);
-        for one in &self.inside {
-            let sizes = written(&one.moved);
-            let why = one.outcome.why().unwrap_or_default();
-            let _ = writeln!(out, "fails inside the ranges with {sizes}: {why}");
-        }
+        self.inside.text(out);
     }
 
     /// `counts` are those of the last line
@@ -417,7 +457,9 @@ impl Ends {
             ("warnings_as_given", counts.as_given.into()),
             ("warnings_at_ends", counts.at_ends.into()),
             ("warnings", self.warnings.json()),
-            ("fails_inside", builds(&self.inside)),
+            ("warns_inside", self.warnings.inside_json()),
+            ("fails_inside", builds(&self.inside.fails)),
+            ("refused_inside", builds(&self.inside.refused)),
         ])
     }
 }

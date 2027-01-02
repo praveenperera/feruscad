@@ -1257,6 +1257,8 @@ pub struct WarningCounts {
     pub as_given: usize,
     /// Those that the sizes as given do not have
     pub at_ends: usize,
+    /// Those that only other sizes inside the ranges have
+    pub inside: usize,
 }
 
 impl Sum for WarningCounts {
@@ -1264,17 +1266,19 @@ impl Sum for WarningCounts {
         let none = Self {
             as_given: 0,
             at_ends: 0,
+            inside: 0,
         };
         all.fold(none, |sum, own| Self {
             as_given: sum.as_given + own.as_given,
             at_ends: sum.at_ends + own.at_ends,
+            inside: sum.inside + own.inside,
         })
     }
 }
 
 impl WarningCounts {
     fn text(self) -> String {
-        match (self.as_given, self.at_ends) {
+        let mut out = match (self.as_given, self.at_ends) {
             (0, 0) => String::new(),
             (given, 0) => with_warnings(given),
             (0, ends) => {
@@ -1284,7 +1288,11 @@ impl WarningCounts {
                 "{}, and {ends} more at the ends of ranges",
                 with_warnings(given)
             ),
+        };
+        if self.inside > 0 {
+            let _ = write!(out, ", {} only inside the ranges", self.inside);
         }
+        out
     }
 }
 
@@ -1309,6 +1317,7 @@ fn warnings_of(done: &Done<'_>) -> WarningCounts {
     WarningCounts {
         as_given,
         at_ends: done.ends.tried().map_or(0, Ends::new_warnings),
+        inside: done.ends.tried().map_or(0, Ends::warnings_inside),
     }
 }
 

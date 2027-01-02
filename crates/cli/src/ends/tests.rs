@@ -470,6 +470,7 @@ fn json_value(ends: &Ends) -> serde_json::Value {
     let counts = WarningCounts {
         as_given: 0,
         at_ends: ends.new_warnings(),
+        inside: ends.warnings_inside(),
     };
     serde_json::from_str(&ends.json(counts).to_string()).expect("valid JSON")
 }
@@ -502,6 +503,20 @@ fn ledge(
     tries: Tries,
     rule: impl Fn(Sizes<'_>) -> (Outcome, Option<(f64, f64)>),
 ) -> (Ends, Vec<Moved>) {
+    warned_ends(inputs, tries, Vec::new(), |size| {
+        let (outcome, hangs) = rule(size);
+        let warned = hangs.map(|(area, width)| overhang_warning(area, width));
+        (outcome, warned.into_iter().collect())
+    })
+}
+
+/// The same for a model with any warnings, which has these as given
+fn warned_ends(
+    inputs: &[InputInfo],
+    tries: Tries,
+    as_given: Vec<Answer>,
+    rule: impl Fn(Sizes<'_>) -> (Outcome, Vec<Answer>),
+) -> (Ends, Vec<Moved>) {
     let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
     let builds = RefCell::new(Vec::new());
     let mut build = |moved: Moved| {
@@ -521,12 +536,11 @@ fn ledge(
                 text => Quantity::parse(text).expect("a size").in_usual_unit().0,
             }
         };
-        let (outcome, hangs) = rule(&size);
+        let (outcome, warned) = rule(&size);
         let is_judged = matches!(outcome, Outcome::Holds | Outcome::Fails { .. });
-        let warned = hangs.map(|(area, width)| overhang_warning(area, width));
         EndBuild {
             outcome,
-            warnings: is_judged.then(|| warned.into_iter().collect()),
+            warnings: is_judged.then_some(warned),
             trouble: String::new(),
             json: Vec::new(),
             took: tries.took,
@@ -534,7 +548,7 @@ fn ledge(
         }
     };
     let Tries { most, shares, .. } = tries;
-    let ends = try_ends_with(inputs, &stands, Vec::new(), most, shares, &mut build);
+    let ends = try_ends_with(inputs, &stands, as_given, most, shares, &mut build);
     (ends, builds.into_inner())
 }
 
@@ -791,4 +805,232 @@ fn a_narrower_range_is_only_offered_where_it_removes_the_warning() {
     // it takes both
     let of_both = hint(&|flag, reach| (flag == 0.0).then(|| beyond(4.0, reach, 10.0)).flatten());
     assert_eq!(of_both, ("flag=false reach=6mm".into(), true));
+}
+
+/// A warning about something else, with so many square millimeters
+fn other_warning(area_mm2: f64) -> Answer {
+    let mut own = overhang_warning(area_mm2, 10.0);
+    own.text = format!("warning: a bridge of {area_mm2} mm2 is in the air");
+    own
+}
+
+#[test]
+fn a_value_that_the_input_does_not_take_is_no_failure_between_the_ends() {
+    let breaks_type = || Outcome::BreaksType {
+        why: "error[refinement_failed]: it does not satisfy `Step`".into(),
+    };
+    let by_rule = || ruled_out("reach % 1mm == 0mm", &["reach"]);
+    for refusal in [&breaks_type as &dyn Fn() -> Outcome, &by_rule] {
+        // whole sizes, and then multiples of 0.4
+        for (step, high, start, place) in [
+            (1.0, "6mm", 1.0, ("1mm", "2mm")),
+            (1.0, "60mm", 17.5, ("17mm", "18mm")),
+            (0.4, "6mm", 3.0, ("2.8mm", "3.2mm")),
+        ] {
+            let inputs = [length("reach", "1mm", "1mm", high)];
+            let rule = |size: Sizes<'_>| {
+                let steps = size("reach") / step;
+                if (steps - steps.round()).abs() > 1e-6 {
+                    return (refusal(), None);
+                }
+                (Outcome::Holds, beyond(start, size("reach"), 10.0))
+            };
+            let (ends, builds) = ledge(&inputs, Tries::default(), rule);
+            assert!(ends.is_good());
+            assert_eq!(ends.fails_inside(), None, "{}", text(&ends));
+            assert!(
+                !text(&ends).contains("inside the ranges"),
+                "{}",
+                text(&ends)
+            );
+            let told = json_value(&ends);
+            assert_eq!(told["fails_inside"], serde_json::json!([]));
+            assert_eq!(told["refused_inside"], serde_json::json!([]));
+            let onset = &told["warnings"][0]["onset"];
+            assert_eq!(
+                (&onset["clean"], &onset["warns"]),
+                (&place.0.into(), &place.1.into()),
+                "{builds:?}"
+            );
+        }
+    }
+
+    // an end offers a size that the input does not take, which stays a failure
+    let inputs = [length("reach", "1mm", "1mm", "5.5mm")];
+    let (ends, _) = ledge(&inputs, Tries::default(), |_| (breaks_type(), None));
+    assert!(!ends.is_good());
+    assert_eq!(ends.failures(), "1 of 1 end failed");
+    assert!(text(&ends).contains("\nfails with reach=5.5mm\n"));
+    assert_eq!(json_value(&ends)["alone"][0]["result"], "fails");
+}
+
+#[test]
+fn a_build_that_holds_shows_what_the_warning_of_a_failing_one_does_not_need() {
+    let inputs = [
+        length("a", "1mm", "1mm", "3mm"),
+        length("b", "1mm", "1mm", "3mm"),
+        length("c", "1mm", "1mm", "3mm"),
+        length("reach", "1mm", "1mm", "6mm"),
+    ];
+    // all high is the only combination within the builds
+    let tries = Tries {
+        most: 1,
+        ..Tries::default()
+    };
+    let warned = Some((60.0, 10.0));
+    let worst = |rule: &dyn Fn([f64; 4]) -> (Outcome, Option<(f64, f64)>)| {
+        let names = ["a", "b", "c", "reach"];
+        let (ends, _) = ledge(&inputs, tries, |size| rule(names.map(size)));
+        let warning = json_value(&ends)["warnings"][0].clone();
+        let sizes = warning["worst"]["sizes"].clone();
+        (sizes, warning["worst_inputs_verified"] == true)
+    };
+    let of_failing = worst(&|own| match own {
+        [3.0, 3.0, 3.0, 6.0] => (fails(), warned),
+        [1.0, 3.0, 3.0, 6.0] => (Outcome::Holds, warned),
+        _ => (Outcome::Holds, None),
+    });
+    assert_eq!(of_failing, ("b=3mm c=3mm reach=6mm".into(), true));
+    // one that fails says nothing about one that holds
+    let of_holding = worst(&|own| match own {
+        [3.0, 3.0, 3.0, 6.0] => (Outcome::Holds, warned),
+        [1.0, 3.0, 3.0, 6.0] => (fails(), warned),
+        _ => (Outcome::Holds, None),
+    });
+    assert_eq!(of_holding, ("a=3mm b=3mm c=3mm reach=6mm".into(), false));
+    // that goes for the one that is left too
+    let of_both = worst(&|own| match own {
+        [3.0, 3.0, 3.0, 6.0] => (fails(), warned),
+        [1.0, 3.0, 3.0, 6.0] => (Outcome::Holds, warned),
+        [1.0, 1.0, 3.0, 6.0] => (fails(), warned),
+        _ => (Outcome::Holds, None),
+    });
+    assert_eq!(of_both, ("b=3mm c=3mm reach=6mm".into(), false));
+}
+
+#[test]
+fn the_worst_size_is_the_worst_one_that_was_built() {
+    let inputs = [
+        length("x", "-10mm", "-10mm", "9.4mm"),
+        length("wide", "10mm", "10mm", "20mm"),
+    ];
+    // the ledge is longest in the middle
+    let area = |size: Sizes<'_>| {
+        let x = size("x");
+        (x > -6.0).then(|| (if x == 9.4 { 40.0 } else { 110.0 - x.abs() }, 10.0))
+    };
+    let (ends, builds) = ledge(&inputs, Tries::default(), |size| {
+        (Outcome::Holds, area(size))
+    });
+    assert!(
+        builds.contains(&vec![("x".into(), "0mm".into())]),
+        "{builds:?}"
+    );
+    let warning = &json_value(&ends)["warnings"][0];
+    assert_eq!(warning["first"]["sizes"], "x=9.4mm");
+    assert_eq!(
+        (&warning["worst"]["sizes"], &warning["worst"]["measured"]),
+        (&"x=0mm".into(), &"110mm2".into())
+    );
+    assert_eq!(warning["worst_inputs_verified"], true);
+    let line = ", worst with x=0mm: 110mm2 ";
+    assert!(text(&ends).contains(line), "{}", text(&ends));
+
+    // the same for a warning that the sizes as given have and no end does
+    let (ends, _) = warning_between(&inputs);
+    let line = "\nwarns overhang:post at 1 of 4 sizes, worst with x=0mm, where it is 110mm2 and should be at most 1mm2, as above\n";
+    assert!(text(&ends).contains(line), "{}", text(&ends));
+}
+
+/// A warning as given that is worse in the middle and gone at the ends, where another one comes
+fn warning_between(inputs: &[InputInfo]) -> (Ends, Vec<Moved>) {
+    warned_ends(
+        inputs,
+        Tries::default(),
+        vec![other_warning(20.0)],
+        |size| match size("x") {
+            9.4 => (Outcome::Holds, vec![overhang_warning(40.0, 10.0)]),
+            -10.0 => (Outcome::Holds, Vec::new()),
+            x => (Outcome::Holds, vec![other_warning(110.0 - x.abs())]),
+        },
+    )
+}
+
+#[test]
+fn a_warning_that_only_a_size_between_the_ends_has_is_told_apart() {
+    let inputs = [length("x", "1mm", "1mm", "6mm")];
+    let rule = |size: Sizes<'_>| {
+        let x = size("x");
+        let hangs = beyond(4.0, x, 10.0).map(|(area, width)| overhang_warning(area, width));
+        let bridge = (x > 2.0 && x < 5.0).then(|| other_warning(100.0 * x));
+        (Outcome::Holds, hangs.into_iter().chain(bridge).collect())
+    };
+    let (ends, builds) = warned_ends(&inputs, Tries::default(), Vec::new(), rule);
+    assert!(ends.is_good());
+    assert_eq!((ends.new_warnings(), ends.warnings_inside()), (1, 1));
+    let told = json_value(&ends);
+    assert_eq!(told["warnings"].as_array().map(Vec::len), Some(1));
+    let inside = &told["warns_inside"];
+    assert_eq!(inside.as_array().map(Vec::len), Some(1), "{inside}");
+    // the worst one that was built
+    let built = builds.iter().map(|own| {
+        let size = Quantity::parse(&own[0].1).expect("a size");
+        (size.in_usual_unit().0, own[0].1.as_str())
+    });
+    let worst = built.filter(|own| own.0 < 5.0);
+    let (x, written) = worst.max_by(|a, b| a.0.total_cmp(&b.0)).expect("a build");
+    assert_eq!(inside[0]["sizes"], format!("x={written}"));
+    let line = format!(
+        "\nwarns inside the ranges with x={written}: overhang:post: {}mm2 ",
+        100.0 * x
+    );
+    assert!(text(&ends).contains(&line), "{}", text(&ends));
+}
+
+#[test]
+fn the_search_for_one_warning_tells_where_another_begins() {
+    let inputs = [length("x", "1mm", "1mm", "6mm")];
+    let rule = |size: Sizes<'_>| {
+        let x = size("x");
+        let is_hanging = x > 4.0 || (1.9..2.5).contains(&x);
+        let hangs = is_hanging.then(|| overhang_warning(x * 10.0, 10.0));
+        let bridge = (x > 2.1).then(|| other_warning(x * 10.0));
+        (Outcome::Holds, hangs.into_iter().chain(bridge).collect())
+    };
+    let (ends, _) = warned_ends(&inputs, Tries::default(), Vec::new(), rule);
+    let warnings = &json_value(&ends)["warnings"];
+    for own in warnings.as_array().expect("a list") {
+        let value = |which: &str| {
+            let size = own["onset"][which].as_str().expect("a size");
+            Quantity::parse(size).expect("a size").in_usual_unit().0
+        };
+        assert!(
+            value("clean") < value("warns") && value("warns") < 2.5,
+            "{own}"
+        );
+    }
+}
+
+#[test]
+fn what_the_model_refuses_between_the_ends_is_told_unless_an_end_says_it() {
+    let refusal = |at_low: bool| {
+        let inputs = [length("x", "3mm", "1mm", "9mm")];
+        let rule = |size: Sizes<'_>| match size("x") {
+            x if x > 4.0 && x < 8.0 || at_low && x == 1.0 => (refused("x has no room"), None),
+            x => (Outcome::Holds, beyond(8.5, x, 10.0)),
+        };
+        let (ends, _) = ledge(&inputs, Tries::default(), rule);
+        assert!(ends.is_good());
+        assert_eq!(ends.fails_inside(), None);
+        let told = json_value(&ends)["refused_inside"].as_array().map(Vec::len);
+        (text(&ends), told)
+    };
+    let line = "\nthe model refuses it inside the ranges with x=6mm: x has no room\n";
+    let (text, told) = refusal(false);
+    assert!(text.contains(line) && told == Some(1), "{text}");
+    let (text, told) = refusal(true);
+    assert!(
+        !text.contains("inside the ranges") && told == Some(0),
+        "{text}"
+    );
 }

@@ -8,7 +8,7 @@ use feruscad_lang::InputInfo;
 use feruscad_lang::json::Json;
 use feruscad_lang::without_noise;
 
-use super::probes::{Onset, Probes, Shares, Showed};
+use super::probes::{Onset, Probes, Share, Shares, Showed};
 use super::{EndBuild, Moved, answer_at, written};
 use crate::show::counted;
 
@@ -52,6 +52,8 @@ pub struct Warnings {
     /// The builds that came to a design
     judged: usize,
     showed: Vec<Showed>,
+    /// Those that only the builds of the closer look have, each where it is worst
+    inside: Vec<WarningAt>,
 }
 
 /// A warning with the sizes that have it
@@ -60,6 +62,8 @@ struct Repeated {
     first: WarningAt,
     /// The one farthest beyond its limit, if another one is worse than the first
     worst: Option<WarningAt>,
+    /// How often the way to the first one was halved to find where it begins
+    steps: usize,
     /// Where it begins, if one input alone brings it and that was found
     onset: Option<Onset>,
     /// Whether builds showed that the worst case needs each of its inputs
@@ -77,6 +81,19 @@ impl Repeated {
         self.worst.as_ref().unwrap_or(&self.first)
     }
 
+    /// Takes the worst of all builds, without the inputs that it does not need
+    fn settle_worst(&mut self, probes: &mut Probes<'_>, share: &mut Share) {
+        if let Some(worse) = probes.worse(self.worst_or_first()) {
+            self.worst = Some(worse);
+        }
+        let (worst, is_verified) = probes.needed(self.worst_or_first(), share);
+        match &mut self.worst {
+            Some(before) => *before = worst,
+            None => self.first = worst,
+        }
+        self.is_worst_verified = is_verified;
+    }
+
     fn hint(&self) -> Option<&'static str> {
         self.is_of_ranges.then_some(NARROW_RANGE_HINT)
     }
@@ -89,6 +106,7 @@ impl Warnings {
             all: Vec::new(),
             judged: 0,
             showed: Vec::new(),
+            inside: Vec::new(),
         };
         own.note(&first, &Vec::new());
         own.showed.push(Showed::as_given(first));
@@ -115,6 +133,7 @@ impl Warnings {
                 self.all.push(Repeated {
                     first: here(),
                     worst: None,
+                    steps: 0,
                     onset: None,
                     is_worst_verified: false,
                     is_of_ranges: false,
@@ -133,7 +152,8 @@ impl Warnings {
         }
     }
 
-    /// Builds more sizes to tell about each warning what it needs and where it begins. Gives those of them that fail
+    /// Builds more sizes to tell about each warning what it needs and where it begins. Gives those of them that fail or are refused by
+    /// the model
     pub fn look_closer(
         &mut self,
         inputs: &[InputInfo],
@@ -143,19 +163,41 @@ impl Warnings {
     ) -> Vec<EndBuild> {
         let mut probes = Probes::new(mem::take(&mut self.showed), build);
         for own in &mut self.all {
-            let (worst, is_verified) = probes.needed(own.worst_or_first(), &mut shares.inputs);
-            match &mut own.worst {
-                Some(before) => *before = worst,
-                None => own.first = worst,
+            own.settle_worst(&mut probes, &mut shares.inputs);
+            own.steps = probes.halve(&own.first, stands, &mut shares.place);
+        }
+        // each build can show something worse about any warning, so this goes on until there is no new one
+        loop {
+            let before = probes.looked_at();
+            for own in &mut self.all {
+                own.settle_worst(&mut probes, &mut shares.inputs);
             }
-            own.is_worst_verified = is_verified;
-            own.onset = probes.onset(&own.first, stands, &mut shares.place);
+            if probes.looked_at() > before {
+                continue;
+            }
+            for own in self.all.iter_mut().filter(|own| !own.first.is_as_given()) {
+                own.is_of_ranges =
+                    probes.is_of_ranges(&own.first.answer, inputs, &mut shares.inputs);
+            }
+            if probes.looked_at() == before {
+                break;
+            }
         }
-        // the inputs of every warning come first
-        for own in self.all.iter_mut().filter(|own| !own.first.is_as_given()) {
-            own.is_of_ranges = probes.is_of_ranges(&own.first.answer, inputs, &mut shares.inputs);
+        for own in &mut self.all {
+            own.onset = probes.onset(&own.first, stands, own.steps);
         }
-        probes.into_failed()
+        for found in probes.warned() {
+            let is_it = |own: &WarningAt| is_same_warning(&own.answer, &found.answer);
+            if self.all.iter().any(|own| is_it(&own.first)) {
+                continue;
+            }
+            match self.inside.iter_mut().find(|own| is_it(own)) {
+                Some(own) if is_worse(&found.answer, &own.answer) => *own = found,
+                Some(_) => {}
+                None => self.inside.push(found),
+            }
+        }
+        probes.into_troubles()
     }
 
     /// Each warning once, as it came first
@@ -171,11 +213,16 @@ impl Warnings {
             .count()
     }
 
+    /// Unique warnings that neither the sizes as given nor the ends have
+    pub fn new_inside(&self) -> usize {
+        self.inside.len()
+    }
+
     /// A line for each. One that only the sizes as given have stands in their report already
     pub fn text(&self, out: &mut String) {
         for own in &self.all {
             let is_as_given = own.first.is_as_given();
-            if is_as_given && own.times == 1 {
+            if own.times == 1 && own.worst_or_first().is_as_given() {
                 continue;
             }
             let _ = write!(
@@ -213,6 +260,19 @@ impl Warnings {
                 }
             }
         }
+        for own in &self.inside {
+            let (sizes, id) = (own.sizes(), own.answer.id());
+            let finding = without_noise(&own.answer.finding());
+            let _ = writeln!(out, "warns inside the ranges with {sizes}: {id}: {finding}");
+        }
+    }
+
+    pub fn inside_json(&self) -> Json {
+        let all = self.inside.iter();
+        Json::List(
+            all.map(|own| answer_at(&own.answer, &own.sizes()))
+                .collect(),
+        )
     }
 
     pub fn json(&self) -> Json {

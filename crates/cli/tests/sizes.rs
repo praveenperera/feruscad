@@ -983,6 +983,110 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn a_size_that_the_type_of_an_input_refuses_is_no_size_inside_its_range() {
+    let stepped = r#"//! A post with a ledge that only comes in whole millimeters
+
+/// A length in whole millimeters
+type Step = Length where value % 1mm == 0mm
+
+/// How far the ledge sticks out
+input reach: Step = 1mm in 1mm..=6mm
+
+fn build() -> Result<Design> {
+    let post = box(width: 20mm, depth: 20mm, height: 20mm, center: (0mm, 0mm, 10mm))?
+    if reach < 1.5mm { return design(parts: [part("post", post)?]) }
+    let ledge = box(width: 10mm, depth: reach, height: 4mm, center: (0mm, -9mm - reach / 2, 15mm))?
+    design(parts: [part("post", post.join(ledge)?)?])
+}
+"#;
+    // the same type for a value that the model computes
+    let computed = stepped
+        .replace("input reach: Step", "input reach: Length")
+        .replace("depth: reach,", "depth: Step(reach),");
+    let odd_end = stepped.replace("..=6mm", "..=5.5mm");
+    let folder = Folder::new(
+        "stepped",
+        &[
+            ("stepped.fcad", stepped),
+            ("computed.fcad", &computed),
+            ("odd.fcad", &odd_end),
+        ],
+    );
+    let (exit, text) = folder.told(&["check", "stepped.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "first with reach=6mm (starts around reach=3mm, clean at 2mm): ",
+            "\nok, no warning with the sizes as given, 1 at the ends of ranges, ",
+        ],
+    );
+    assert!(!text.contains("inside the ranges"), "{text}");
+    let (_, text) = folder.told(&["check", "stepped.fcad", "--ends", "--json"]);
+    assert_eq!(parsed(&text)["ends"]["fails_inside"], json!([]));
+
+    let (exit, text) = folder.told(&["check", "computed.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "\nfails inside the ranges with reach=3.5mm: error[refinement_failed]: ",
+            "\nok, but it fails inside the ranges with reach=3.5mm, ",
+        ],
+    );
+
+    let (exit, text) = folder.told(&["check", "odd.fcad", "--ends"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &["\nfails with reach=5.5mm\n", "error[refinement_failed]"],
+    );
+    let (exit, text) = folder.told(&["check", "odd.fcad", "--ends", "--json"]);
+    assert_eq!(exit, 1, "{text}");
+    let alone = &parsed(&text)["ends"]["alone"];
+    assert_eq!(results(alone), pairs(&[("reach=5.5mm", "fails")]));
+}
+
+#[test]
+fn a_warning_that_only_a_size_between_the_ends_has_is_told() {
+    let thin = r#"//! A post with a ledge and a rib that is thin for some lengths of the ledge
+
+/// How far the ledge sticks out
+input reach: Length = 1mm in 1mm..=6mm
+
+fn build() -> Result<Design> {
+    let post = box(width: 20mm, depth: 20mm, height: 20mm, center: (0mm, 0mm, 10mm))?
+    let wall = if reach > 2mm && reach < 5mm { 0.3mm } else { 2mm }
+    let rib = box(width: 16mm, depth: wall, height: 5mm, center: (0mm, 0mm, 21.5mm))?
+    let base = post.join(rib)?
+    if reach < 1.5mm { return design(parts: [part("post", base)?]) }
+    let ledge = box(width: 10mm, depth: reach, height: 4mm, center: (0mm, -9mm - reach / 2, 15mm))?
+    design(parts: [part("post", base.join(ledge)?)?])
+}
+"#;
+    let folder = Folder::new("thin-inside", &[("thin.fcad", thin)]);
+    let (exit, text) = folder.told(&["check", "thin.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "\nwarns inside the ranges with reach=3.5mm: body-width:post: 0.3mm (should be at least ",
+            "\nok, no warning with the sizes as given, 1 at the ends of ranges, 1 only inside the ranges, ",
+        ],
+    );
+    let (exit, text) = folder.told(&["check", "thin.fcad", "--ends", "--json"]);
+    assert_eq!(exit, 0, "{text}");
+    let ends = &parsed(&text)["ends"];
+    assert_eq!(ends["warnings_at_ends"], 1);
+    let inside = ends["warns_inside"].as_array().expect("a list");
+    assert_eq!(inside.len(), 1);
+    assert_eq!(
+        (&inside[0]["id"], &inside[0]["sizes"]),
+        (&json!("body-width:post"), &json!("reach=3.5mm"))
+    );
+}
+
+#[test]
 fn a_character_that_nobody_sees_is_refused_with_its_place() {
     let folder = Folder::new("hidden", &[("tag.fcad", TAG)]);
     for (words, shown, hint) in [

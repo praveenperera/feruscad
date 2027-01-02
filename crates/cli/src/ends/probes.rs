@@ -32,9 +32,10 @@ impl Share {
         self.builds > 0 && !self.time.is_zero() && expected <= self.time
     }
 
-    fn spend(&mut self, took: Duration) {
-        self.builds -= 1;
-        self.time = self.time.saturating_sub(took);
+    fn spend(&mut self, showed: &Showed) {
+        // a size that an input does not take costs no build
+        self.builds -= usize::from(!matches!(showed.came, Came::NoSize));
+        self.time = self.time.saturating_sub(showed.took);
     }
 }
 
@@ -65,15 +66,17 @@ enum Came {
     Holds(Vec<Answer>),
     /// It fails, and its design was judged
     Fails(Vec<Answer>),
-    /// The model or a rule refuses it, or it came to no design, so nobody knows
+    /// The model refuses it, or it came to no design, so nobody knows
     NoDesign,
+    /// The type of an input or a rule does not allow it. So it is no size of this model, and nothing was built
+    NoSize,
 }
 
 impl Came {
     fn warned(&self) -> Option<&[Answer]> {
         match self {
             Self::Holds(all) | Self::Fails(all) => Some(all),
-            Self::NoDesign => None,
+            Self::NoDesign | Self::NoSize => None,
         }
     }
 
@@ -112,6 +115,7 @@ impl From<&EndBuild> for Showed {
         let came = match (&build.outcome, &build.warnings) {
             (Outcome::Holds, Some(all)) => Came::Holds(all.clone()),
             (Outcome::Fails { .. }, Some(all)) => Came::Fails(all.clone()),
+            (Outcome::BreaksType { .. } | Outcome::RuledOut(_), _) => Came::NoSize,
             _ => Came::NoDesign,
         };
         Self {
@@ -122,7 +126,8 @@ impl From<&EndBuild> for Showed {
     }
 }
 
-/// Where a warning begins between the size as given and one end. Both sizes were built, and between them nobody knows
+/// Where a warning begins between the size as given and one end. Both sizes were built, and no size between them is known to hold or to
+/// warn
 pub struct Onset {
     input: String,
     clean: String,
@@ -159,25 +164,89 @@ enum Without<'a> {
     Unknown,
 }
 
+/// The way from the size as given to an end, if one size with a unit or a plain number moved
+struct Way {
+    input: String,
+    stand: Size,
+    end: Size,
+}
+
+impl Way {
+    fn of(warning: &WarningAt, stands: &[Input]) -> Option<Self> {
+        let [(input, end)] = warning.moved.as_slice() else {
+            return None;
+        };
+        let stand = stands.iter().find(|own| own.name() == input)?;
+        let InputValue::Quantity(stand) = *stand.value() else {
+            return None;
+        };
+        Some(Self {
+            input: input.clone(),
+            stand: Size::of(stand)?,
+            end: Size::parse(end, stand)?,
+        })
+    }
+
+    /// The size on this way, if no other input moved
+    fn size(&self, moved: &Moved) -> Option<Size> {
+        match moved.as_slice() {
+            [(input, size)] if *input == self.input => Size::parse(size, self.stand.quantity),
+            _ => None,
+        }
+    }
+}
+
 /// Everything that was built, and how to build more
 pub struct Probes<'a> {
     showed: Vec<Showed>,
+    /// How many of them were there before
+    given: usize,
     build: &'a mut dyn FnMut(Moved) -> EndBuild,
-    /// What fails among the builds made here
-    failed: Vec<EndBuild>,
+    /// What fails or is refused by the model among the builds made here
+    troubles: Vec<EndBuild>,
 }
 
 impl<'a> Probes<'a> {
     pub fn new(showed: Vec<Showed>, build: &'a mut dyn FnMut(Moved) -> EndBuild) -> Self {
         Self {
+            given: showed.len(),
             showed,
             build,
-            failed: Vec::new(),
+            troubles: Vec::new(),
         }
     }
 
-    pub fn into_failed(self) -> Vec<EndBuild> {
-        self.failed
+    pub fn into_troubles(self) -> Vec<EndBuild> {
+        self.troubles
+    }
+
+    /// How many sizes were looked at. As long as it stays the same, nobody knows more than before
+    pub fn looked_at(&self) -> usize {
+        self.showed.len()
+    }
+
+    /// The warnings of the builds made here
+    pub fn warned(&self) -> impl Iterator<Item = WarningAt> {
+        self.showed[self.given..].iter().flat_map(|own| {
+            let all = own.came.warned().unwrap_or_default().iter();
+            all.map(|answer| WarningAt {
+                answer: answer.clone(),
+                moved: own.moved.clone(),
+            })
+        })
+    }
+
+    /// The same warning where it is farthest beyond its limit, if that is farther than here
+    pub fn worse(&self, warning: &WarningAt) -> Option<WarningAt> {
+        let all = self.showed.iter();
+        let all = all.filter_map(|own| Some((own, own.came.same(&warning.answer)?)));
+        let (own, answer) = all
+            .filter(|(_, answer)| is_worse(answer, &warning.answer))
+            .reduce(|worst, own| if is_worse(own.1, worst.1) { own } else { worst })?;
+        Some(WarningAt {
+            answer: answer.clone(),
+            moved: own.moved.clone(),
+        })
     }
 
     fn known(&self, moved: &Moved) -> Option<&Showed> {
@@ -198,26 +267,25 @@ impl<'a> Probes<'a> {
             return None;
         }
         let built = (self.build)(moved);
-        share.spend(built.took);
-        self.showed.push(Showed::from(&built));
-        if built.fails() {
-            self.failed.push(built);
+        let showed = Showed::from(&built);
+        share.spend(&showed);
+        if !matches!(showed.came, Came::NoSize) && (built.fails() || built.is_refused()) {
+            self.troubles.push(built);
         }
+        self.showed.push(showed);
         self.showed.last().map(|own| &own.came)
     }
 
     /// The same warning or a worse one without the inputs that it does not need, and whether builds showed that it needs all others
     pub fn needed(&mut self, warning: &WarningAt, share: &mut Share) -> (WarningAt, bool) {
         let expected = self.took(&warning.moved);
-        let holds = self
-            .known(&warning.moved)
-            .is_some_and(|own| own.came.holds());
         let mut own = warning.clone();
         let mut at = 0;
         // whether each look since the last change showed that its input is needed
         let mut looks: Vec<bool> = Vec::new();
         while looks.len() < own.moved.len() {
             at %= own.moved.len();
+            let holds = self.known(&own.moved).is_some_and(|own| own.came.holds());
             let mut fewer = own.moved.clone();
             fewer.remove(at);
             let came = self.at(fewer.clone(), expected, share);
@@ -242,44 +310,58 @@ impl<'a> Probes<'a> {
         (own, looks.into_iter().all(|is_needed| is_needed))
     }
 
-    /// Halves the way from the size as given to the end, if one size with a unit or a plain number moved
-    pub fn onset(
-        &mut self,
-        warning: &WarningAt,
-        stands: &[Input],
-        share: &mut Share,
-    ) -> Option<Onset> {
-        let [(input, end)] = warning.moved.as_slice() else {
-            return None;
-        };
-        let stand = stands.iter().find(|own| own.name() == input)?;
-        let InputValue::Quantity(stand) = *stand.value() else {
-            return None;
+    /// Halves the way to the end a few times, and gives how often. An input may not take every size on it, so each time others that are
+    /// rounder follow the one in the middle
+    pub fn halve(&mut self, warning: &WarningAt, stands: &[Input], share: &mut Share) -> usize {
+        let Some(way) = Way::of(warning, stands) else {
+            return 0;
         };
         let expected = self.took(&warning.moved);
-        let (mut clean, mut warns) = (Size::of(stand)?, Size::parse(end, stand)?);
-        let mut steps = 0;
-        while steps < PLACE_STEPS {
-            let Some(middle) = clean.middle(&warns) else {
-                break;
-            };
-            let moved = vec![(input.clone(), middle.text.clone())];
-            let Some(came @ Came::Holds(_)) = self.at(moved, expected, share) else {
-                break;
-            };
-            if came.same(&warning.answer).is_some() {
-                warns = middle;
-            } else {
-                clean = middle;
+        let halved = (0..PLACE_STEPS).take_while(|_| {
+            let (clean, warns) = self.place(&way, &warning.answer);
+            for size in clean.between(&warns) {
+                let moved = vec![(way.input.clone(), size.text)];
+                match self.at(moved, expected, share) {
+                    Some(Came::NoSize) => {}
+                    Some(Came::Holds(_)) => return true,
+                    Some(Came::Fails(_) | Came::NoDesign) | None => return false,
+                }
             }
-            steps += 1;
-        }
-        (steps > 0).then(|| Onset {
-            input: input.clone(),
+            false
+        });
+        halved.count()
+    }
+
+    /// Where the warning begins after so many steps, by all that was built on the way
+    pub fn onset(&self, warning: &WarningAt, stands: &[Input], steps: usize) -> Option<Onset> {
+        let way = Way::of(warning, stands).filter(|_| steps > 0)?;
+        let (clean, warns) = self.place(&way, &warning.answer);
+        Some(Onset {
+            input: way.input,
             clean: clean.text,
             warns: warns.text,
             steps,
         })
+    }
+
+    /// The first size on the way that is known to warn, and the last one before it that holds without the warning
+    fn place(&self, way: &Way, warning: &Answer) -> (Size, Size) {
+        let (mut clean, mut warns) = (way.stand.clone(), way.end.clone());
+        let sizes = || {
+            let all = self.showed.iter();
+            all.filter_map(|own| Some((way.size(&own.moved)?, &own.came)))
+        };
+        for (size, came) in sizes() {
+            if came.same(warning).is_some() && size.is_between(&way.stand, &warns) {
+                warns = size;
+            }
+        }
+        for (size, came) in sizes() {
+            if came.holds() && came.same(warning).is_none() && size.is_between(&clean, &warns) {
+                clean = size;
+            }
+        }
+        (clean, warns)
     }
 
     /// Whether no build has the warning still when its inputs with a range go back to the sizes as given
@@ -310,24 +392,25 @@ impl<'a> Probes<'a> {
     }
 }
 
-/// `holds` is whether the build with the input does. One that fails is no other way to show a warning of one that holds
+/// `holds` is whether the build with the input does. Then one that fails is no other way to show its warning
 fn without<'a>(came: Option<&'a Came>, answer: &Answer, holds: bool) -> Without<'a> {
     let Some(came) = came.filter(|own| own.warned().is_some()) else {
         return Without::Unknown;
     };
     match came.same(answer) {
         Some(own) if same_severity(own, answer) || is_worse(own, answer) => {
-            if came.holds() == holds {
-                Without::Stays(own)
-            } else {
+            if holds && !came.holds() {
                 Without::Unknown
+            } else {
+                Without::Stays(own)
             }
         }
         _ => Without::Changes,
     }
 }
 
-/// A size that was built, as it was written for that
+/// A size as it is written for a build
+#[derive(Clone)]
 struct Size {
     quantity: Quantity,
     text: String,
@@ -352,16 +435,43 @@ impl Size {
         })
     }
 
-    /// A size near the middle with as few digits as it takes, so that what is told is what was built
-    fn middle(&self, other: &Self) -> Option<Self> {
+    fn is_between(&self, a: &Self, b: &Self) -> bool {
+        let [own, a, b] = [self, a, b].map(|own| own.quantity.value);
+        a.min(b) < own && own < a.max(b)
+    }
+
+    /// Sizes between two others, with the best one for halving first: one near the middle with as few digits as it takes, so that what
+    /// is told is what was built. Rounder ones on both sides of the middle follow
+    fn between(&self, other: &Self) -> Vec<Self> {
         let (a, b) = (self.quantity.value, other.quantity.value);
         let middle = Quantity::new(0.5 * (a + b), self.quantity.dimension);
         let most = ROUNDED_BY * (a - b).abs();
-        (0..=MOST_DIGITS).find_map(|digits| {
+        let near = (0..=MOST_DIGITS).find_map(|digits| {
             let size = Self::parse(&format!("{middle:.digits$}"), middle)?;
-            let value = size.quantity.value;
-            let is_between = a.min(b) < value && value < a.max(b);
-            (is_between && (value - middle.value).abs() <= most).then_some(size)
-        })
+            ((size.quantity.value - middle.value).abs() <= most).then_some(size)
+        });
+
+        let (count, unit) = middle.in_usual_unit();
+        let in_unit = |own: f64| Quantity::new(own, middle.dimension).in_usual_unit().0;
+        let span = (in_unit(a) - in_unit(b)).abs();
+        let powers = -(MOST_DIGITS as i32)..=MOST_DIGITS as i32;
+        let steps = powers.flat_map(|power| {
+            let digits = usize::try_from(-power).unwrap_or(0);
+            // a step is as exact as its text
+            let step =
+                move |own: i32| Some((format!("{own}e{power}").parse::<f64>().ok()?, digits));
+            [1, 2, 5].into_iter().filter_map(step)
+        });
+        let steps = steps.filter(|(step, _)| (ROUNDED_BY * span..=span).contains(step));
+        let rounder = steps.flat_map(|(step, digits)| {
+            let middle = count / step;
+            let sides = [middle.ceil() - 1.0, middle.floor() + 1.0];
+            // a zero has no sign
+            sides.map(|own| format!("{:.digits$}{unit}", own * step + 0.0))
+        });
+        // written as everywhere, so that no size is built twice
+        let rounder = rounder.filter_map(|text| Self::of(Self::parse(&text, middle)?.quantity));
+        let all = near.into_iter().chain(rounder);
+        all.filter(|own| own.is_between(self, other)).collect()
     }
 }
