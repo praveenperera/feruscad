@@ -150,9 +150,9 @@ impl Onset {
 }
 
 /// What a warning does without one of its inputs
-enum Without {
+enum Without<'a> {
     /// It is no less, so it does not need the input
-    Stays(Answer),
+    Stays(&'a Answer),
     /// It is gone or smaller
     Changes,
     /// Nothing was built, or what was built does not compare
@@ -224,7 +224,7 @@ impl<'a> Probes<'a> {
             match without(came, &own.answer, holds) {
                 Without::Stays(answer) => {
                     own = WarningAt {
-                        answer,
+                        answer: answer.clone(),
                         moved: fewer,
                     };
                     looks.clear();
@@ -311,14 +311,14 @@ impl<'a> Probes<'a> {
 }
 
 /// `holds` is whether the build with the input does. One that fails is no other way to show a warning of one that holds
-fn without(came: Option<&Came>, answer: &Answer, holds: bool) -> Without {
+fn without<'a>(came: Option<&'a Came>, answer: &Answer, holds: bool) -> Without<'a> {
     let Some(came) = came.filter(|own| own.warned().is_some()) else {
         return Without::Unknown;
     };
     match came.same(answer) {
         Some(own) if same_severity(own, answer) || is_worse(own, answer) => {
             if came.holds() == holds {
-                Without::Stays(own.clone())
+                Without::Stays(own)
             } else {
                 Without::Unknown
             }

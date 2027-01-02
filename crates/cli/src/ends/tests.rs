@@ -544,7 +544,7 @@ fn without_builds(own: Share) -> Share {
 
 /// What hangs over, if the ledge is as long as this at least
 fn beyond(start: f64, reach: f64, width: f64) -> Option<(f64, f64)> {
-    (reach > start).then(|| (reach * width, width))
+    (reach > start).then_some((reach * width, width))
 }
 
 #[test]
