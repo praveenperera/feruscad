@@ -191,7 +191,7 @@ fn selected_classic_part_retains_active_printer_rules() {
     let model = select("printer");
     assert!(model.parts()[0].single_body().is_some());
     assert_eq!(model.printer().unwrap().hole_compensation, 0.4);
-    assert!((model.parameters().value(&key("size")).unwrap().value - 9.1).abs() < 1e-9);
+    assert!((model.parameters().value(&key("size")).unwrap().value - 9.5).abs() < 1e-9);
     assert!(select("rod").printer().is_none());
 }
 
@@ -206,6 +206,8 @@ fn build() -> Result<Design> {
     design(parts: [
         part("rod", rod.solid()?.moved(X * h)?)?,
         part("dot", circle(radius: printer.first_layer())?.extrude(h)?)?,
+        part("line", circle(radius: printer.nozzle)?.extrude(h)?)?,
+        part("lines", circle(radius: 2 * printer.nozzle())?.extrude(h)?)?,
     ])
 }"#,
     );
@@ -232,10 +234,6 @@ fn build() -> Result<Design> {
 #[test]
 fn unsupported_options_and_trailing_steps_are_reported() {
     for (expression, fragment) in [
-        (
-            "circle(radius: printer.nozzle)?.extrude(4mm)?",
-            "printer.nozzle",
-        ),
         (
             "circle(radius: printer.layer_height)?.extrude(4mm)?",
             "printer.layer_height",

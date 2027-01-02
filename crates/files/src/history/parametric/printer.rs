@@ -53,6 +53,8 @@ pub enum PrinterDerived {
     },
     /// Height of the first layer.
     FirstLayer,
+    /// Diameter of the nozzle.
+    Nozzle,
     /// Longest piece that fits on the bed.
     BedRoom,
 }
@@ -117,6 +119,7 @@ impl PrinterDerived {
                 FitClass::Loose => printer.loose,
             }),
             Self::FirstLayer => Formula::mm(printer.layer_height),
+            Self::Nozzle => Formula::mm(printer.nozzle),
             Self::BedRoom => Formula::mm(printer.bed_room.unwrap_or(f64::NAN)),
         }
     }

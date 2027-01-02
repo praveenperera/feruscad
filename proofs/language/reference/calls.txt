@@ -753,6 +753,7 @@ hole(printer: Printer, diameter: Length) -> Length
 bed(printer: Printer) -> Point3
 first_layer(printer: Printer) -> Length
 first_layer_spread(printer: Printer) -> Length
+nozzle(printer: Printer) -> Length
 pieces_for(printer: Printer, length: Length, joint: Joint) -> Result<Int>
 seam(at: Plane, joint: Joint) -> Result<Seam>
 seams(solid: Solid, along: Direction, pieces: Int, joint: Joint) -> Result<List<Seam>>

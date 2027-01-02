@@ -1824,6 +1824,12 @@ fn printing(all: &mut Registry) {
         |printer: Printer| printer.first_layer_spread(),
     );
     all.function(
+        "nozzle",
+        "the diameter of its nozzle, which is 0.4 mm unless the printer profile gives another",
+        ["printer"],
+        |printer: Printer| printer.nozzle(),
+    );
+    all.function(
         "pieces_for",
         "how many pieces a length needs, so that each one fits on the bed with room for the joint",
         ["printer", "length", "joint"],

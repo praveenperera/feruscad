@@ -8,7 +8,7 @@ fn build() -> Result<Design> {
     let target = box(width: 24mm, depth: 24mm, height: 4mm, center: (0mm,0mm,h + 2mm))?
     let cutter = rectangle(width: 4mm, height: 6mm)?
     let gap = printer.gap(.Sliding)
-    let size = printer.hole(h) + gap + printer.gap("snug")? + printer.hole_compensation()
+    let size = printer.hole(h) + gap + printer.gap("snug")? + printer.hole_compensation() + printer.nozzle()
     design(parts: [
         part("printer", circle(radius: size)?.extrude(4mm)?)?,
         part("rod", rod.solid()?)?,

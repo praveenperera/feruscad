@@ -81,6 +81,14 @@ fn the_spread_of_the_first_layer_is_a_length_of_the_printer() {
 }
 
 #[test]
+fn the_nozzle_is_a_length_of_the_printer() {
+    assert_eq!(
+        printed("let _line = dbg(printer.nozzle)"),
+        ["printer.nozzle = 0.4mm"]
+    );
+}
+
+#[test]
 fn a_relief_or_a_gap_that_no_part_can_have_is_refused() {
     for (option, words) in [
         (

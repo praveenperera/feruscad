@@ -218,7 +218,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1151, 30));
+    assert_eq!(counts, (1152, 29));
     assert_eq!(verified.len(), 21);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
@@ -302,6 +302,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "frame(bars: List<Bar>, ball: Option<Length>, trim: Option<Solid>, bodies: Option<FrameBodies>) -> Result<Solid>",
             "gap(printer: Printer, fit: Fit) -> Length",
             "hole(printer: Printer, diameter: Length) -> Length",
+            "nozzle(printer: Printer) -> Length",
             "minkowski(solid: Solid, tool: Solid) -> Result<Solid>",
             "roof(drawing: Drawing, slope: Angle) -> Result<Solid>",
             "rounded_pipe(profile: Drawing, points: List<Point3>, bend: Length) -> Result<Solid>",
@@ -765,7 +766,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "div(count: Int, by: Int) -> Int",
             "draw(font: Font, text: Text, size: Length, align: Option<TextAlign>, line_spacing: Option<Number>, letter_spacing: Option<Length>, round_letters: Option<RoundLetters>, bend: Option<Length>) -> Result<Drawing>",
             "exp(x: Number) -> Number",
-            "nozzle(printer: Printer) -> Length",
             "layer_height(printer: Printer) -> Length",
             "first_layer(printer: Printer) -> Length",
             "first_layer_spread(printer: Printer) -> Length",

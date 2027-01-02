@@ -108,11 +108,15 @@ fn faults_of(built: &Rebuilt) -> BTreeSet<Fault> {
 
 /// The faults of a new build, which stops at the first `ensure` that does not hold
 fn compare_with_new_build(built: &Rebuilt, source: &Source, sizes: &[(String, String)]) {
+    compare_on(built, source, sizes, Printer::unmeasured());
+}
+
+fn compare_on(built: &Rebuilt, source: &Source, sizes: &[(String, String)], printer: Printer) {
     let found = faults_of(built);
     let mut run = capture::run(&Job {
         source,
         sizes,
-        printer: Printer::unmeasured(),
+        printer,
         limits: Default::default(),
         read: &|file: FileName| panic!("no file {file:?}"),
     })
@@ -457,6 +461,23 @@ fn plays_along_and_around() {
     ] {
         check_design(&with(asked), Edit("lift", 0.3), Edit("lift", 2.), play());
     }
+}
+
+#[test]
+fn the_depth_of_a_catch_follows_the_nozzle() {
+    // the wall is 5 mm high: 4.9 mm with a nozzle of 0.4 mm is enough, and 5.1 mm with 0.6 mm is not
+    let asked = "part_play(block, along: X, at_most: 1mm, deeper_than: 4.5mm + printer.nozzle)?";
+    let source = design(&in_a_pocket(&format!(
+        "design(parts: [base, block], requirements: [{asked}])"
+    )));
+    let before = built(&source);
+    let mut wide = before.model().printer().unwrap();
+    wide.nozzle = 0.6;
+    let after = before.model().with_printer(wide).unwrap();
+    let after = after.rebuild().unwrap();
+    assert_eq!(faults_of(&after), [about("play", ["block"])].into());
+    let profile = r#"{ "format": "kit-printer", "version": 1, "nozzle_mm": 0.6 }"#;
+    compare_on(&after, &source, &[], Printer::parse(profile).unwrap());
 }
 
 #[test]

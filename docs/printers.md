@@ -96,7 +96,7 @@ These fields are optional. Without them, a model gets the same checks and the sa
 | --- | --- | --- | --- |
 | `bed_margin_mm` | The width that stays free along the edges of the bed: a number for all four, or `left`, `right`, `front` and `back` | from 0, with room left between them | 0 mm |
 | `bed_exclude_areas_mm` | Rectangles of the bed that [nothing may print on](#blocked-areas-of-the-bed) | up to 32, each on the bed, with room left beside them | none |
-| `nozzle_mm` | The nozzle diameter. The minimum wall that a check accepts scales with it, unless a part has its own | 0.1 to 2 mm | 0.4 mm |
+| `nozzle_mm` | The nozzle diameter. The minimum wall that a check accepts scales with it, unless a part has its own. A `.fcad` model reads it as `printer.nozzle()` | 0.1 to 2 mm | 0.4 mm |
 | `max_overhang_deg` | How far a face can lean outward before it needs a support, measured from vertical | 15 to 80 degrees | 50 degrees |
 | `max_bridge_mm` | The longest span that plastic can bridge between two supported ends | 0 to 200 mm | 20 mm |
 | `material_clearance_bias_mm` | The amount added to the gap of a fit for `pla`, `petg`, `abs` or `asa` | -0.5 to 0.5 mm | 0 mm |

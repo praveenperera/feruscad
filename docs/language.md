@@ -907,6 +907,8 @@ Order and names
   This allowance covers only holes printed upright. The function returns a length and cannot see how you place the part on the bed.
   When a check finds a horizontal or tilted hole in the print orientation, it adds a note to check the diameter.
   The note does not change the verdict or tell which holes used the allowance
+- `printer.nozzle()` is the nozzle diameter of the profile, 0.4 mm by default. Use it for a length that depends on the width of a printed line, such as
+  [how deep a latch has to catch](motion.md#the-length-for-a-latch)
 
 Ends and patterns
 

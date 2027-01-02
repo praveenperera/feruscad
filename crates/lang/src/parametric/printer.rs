@@ -21,9 +21,6 @@ pub(super) fn register(all: &mut Registry) {
         ["printer"],
         |p: Printer| p.hole(feruscad::mm(0.)),
     );
-    all.function("nozzle", "Nozzle diameter.", ["printer"], |p: Printer| {
-        p.nozzle()
-    });
     all.function(
         "layer_height",
         "First layer thickness.",
@@ -50,6 +47,7 @@ pub(super) enum Rule {
     FitGap(Key),
     Lookup(Key, Vec<(String, Formula)>),
     FirstLayer,
+    Nozzle,
     BedRoom,
 }
 
@@ -75,6 +73,7 @@ impl Lower<'_> {
                 return Some(self.node(node.span, Kind::Scalar(Formula::of(&k))));
             }
             "first_layer" | "layer_height" => Rule::FirstLayer,
+            "nozzle" => Rule::Nozzle,
             _ => return None,
         };
         let k = self.derived(node.span, &format!("printer_{}", node.call()), rule);
@@ -121,6 +120,7 @@ impl Lower<'_> {
             }
             Rule::Gap(name) => gap(name),
             Rule::FirstLayer => Formula::mm(self.printer.first_layer().in_mm()),
+            Rule::Nozzle => Formula::mm(self.printer.nozzle().in_mm()),
             Rule::BedRoom => Formula::mm(self.bed_room()),
             Rule::FitGap(choice) => gap(&self.choices[choice].selected),
             Rule::Lookup(choice, arms) => {
@@ -150,6 +150,7 @@ impl Lower<'_> {
                 }
                 Some(Rule::Gap(name)) => rules.push((key, Parameters::gap(name)?)),
                 Some(Rule::FirstLayer) => rules.push((key, PrinterDerived::FirstLayer)),
+                Some(Rule::Nozzle) => rules.push((key, PrinterDerived::Nozzle)),
                 Some(Rule::BedRoom) => {
                     room = Some(self.bed_room());
                     rules.push((key, PrinterDerived::BedRoom));

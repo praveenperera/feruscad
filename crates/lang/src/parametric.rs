@@ -1383,8 +1383,13 @@ impl Lower<'_> {
                     return self.node(e.span, kind);
                 }
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) {
-                    if name.text.as_ref() == "hole_compensation" {
-                        let call = self.node(e.span, Kind::Call("hole_compensation", vec![]));
+                    let rule = match name.text.as_ref() {
+                        "hole_compensation" => Some("hole_compensation"),
+                        "nozzle" => Some("nozzle"),
+                        _ => None,
+                    };
+                    if let Some(rule) = rule {
+                        let call = self.node(e.span, Kind::Call(rule, vec![]));
                         if let Some(value) = self.printer_rule(&call) {
                             return value;
                         }
@@ -1533,7 +1538,7 @@ impl Lower<'_> {
                 .scalar()
                 .map(|f| self.node(e.span, Kind::Scalar(f)))
                 .unwrap_or(node),
-            "hole" | "gap" | "hole_compensation" | "first_layer" | "layer_height"
+            "hole" | "gap" | "hole_compensation" | "first_layer" | "layer_height" | "nozzle"
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) =>
             {
                 if let Some(value) = self.printer_rule(&node) {
@@ -1543,7 +1548,7 @@ impl Lower<'_> {
                 node
             }
             "pieces_for" if let Some(count) = self.pieces_for(&node) => count,
-            "nozzle" | "first_layer_spread" | "bed" | "pieces_for"
+            "first_layer_spread" | "bed" | "pieces_for"
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) =>
             {
                 self.omitted(self.active.clone(), IntentKind::Equations, node.span);

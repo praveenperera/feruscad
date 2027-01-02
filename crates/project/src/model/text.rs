@@ -110,6 +110,7 @@ enum PrinterRuleText {
     Hole { nominal: FormulaText },
     Gap { fit: String },
     FirstLayer,
+    Nozzle,
     BedRoom,
 }
 
@@ -277,6 +278,7 @@ impl PrinterRuleText {
                     .into(),
             },
             PrinterDerived::FirstLayer => Self::FirstLayer,
+            PrinterDerived::Nozzle => Self::Nozzle,
             PrinterDerived::BedRoom => Self::BedRoom,
         })
     }
@@ -286,6 +288,7 @@ impl PrinterRuleText {
             Self::Hole { nominal } => Parameters::hole(nominal.formula()?),
             Self::Gap { fit } => Parameters::gap(&fit)?,
             Self::FirstLayer => PrinterDerived::FirstLayer,
+            Self::Nozzle => PrinterDerived::Nozzle,
             Self::BedRoom => PrinterDerived::BedRoom,
         })
     }
