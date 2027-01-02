@@ -34,6 +34,8 @@ Beam-strain checks also omit three common printed-latch failures:
 
 - **Sharp roots:** stress gathers in a sharp inner corner where an arm meets the part. The arm can
   crack there or stay bent even if its calculated strain is well below the allowed one. Fillet the root.
+  For a `CantileverBeam`, round only the side away from the pinch, which is the side that stretches.
+  Material on the other side is in the way of the arm, and `FlexInstall` fails with `SpringRoomBlocked`.
 - **Bending too far by hand:** if there is a wide gap behind an arm, a finger can push it farther than
   the check assumes, unless a stop limits it. An arm of a tough filament such as PLA+ often does not
   break then. It stays bent a little and no longer snaps back. A rough common rule for PLA that bends

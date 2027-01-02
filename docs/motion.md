@@ -294,7 +294,8 @@ requires `L >= 3t` and `y/L <= 0.20`. Choose the basis for the strain check with
 
 - `AnalyticScreening` uses the strain that the material takes again and again, not the elongation at
   break from a data sheet. Even a successful screen leaves installation unconfirmed. It does not cover
-  sharp arm roots, bending farther than the pinch, or [worn and rounded hooks](limits.md).
+  sharp arm roots, bending farther than the pinch, or [worn and rounded hooks](limits.md). Fillet a
+  root only on the side away from the pinch, as material on the other side blocks the arm.
 - `CouponCalibrated` can establish a pass using a test piece printed in the same material and
   orientation. Its tested strain, travel and cycle count must cover the arm's requirements,
   and the arm must stay within the safe strain limit.

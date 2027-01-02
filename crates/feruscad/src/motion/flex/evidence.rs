@@ -25,7 +25,8 @@ pub enum FlexEvidence {
         /// Largest displacement demonstrated for the tested cycle count.
         max_tested_deflection: Length,
     },
-    /// Small-deflection screening using a material data sheet.
+    /// Small-deflection screening with the strain that the material takes again and again, not its
+    /// elongation at break.
     AnalyticScreening {
         /// Allowable elastic strain and Young's modulus.
         material: SpringMaterial,
