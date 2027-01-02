@@ -10,8 +10,8 @@ use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::source::Span;
 use feruscad_lang::{InputInfo, InputRule, InputRuleViolation};
 
-use super::warnings::ProbeCaps;
-use super::{EndBuild, Ends, Moved, Outcome, try_ends, try_ends_with_caps};
+use super::probes::{Share, Shares};
+use super::{EndBuild, Ends, Moved, Outcome, try_ends, try_ends_with};
 use crate::show::WarningCounts;
 
 /// A whole number from 1 to 3 that stands at 2
@@ -41,6 +41,13 @@ fn switch(name: &str) -> InputInfo {
 fn refused(why: &str) -> Outcome {
     let why = Diagnostic::new(Code::Refused, Span::default(), why);
     Outcome::ModelRefuses(Box::new(why))
+}
+
+fn fails() -> Outcome {
+    Outcome::Fails {
+        has_finding: true,
+        why: "fails bodies:post: it is in 2 pieces".into(),
+    }
 }
 
 /// A rule that reads these inputs and does not hold
@@ -88,6 +95,7 @@ fn tried(
             warnings: Some(Vec::new()),
             trouble: "nothing to stand on\n".into(),
             json: Vec::new(),
+            took: Duration::ZERO,
             moved,
         }
     };
@@ -115,7 +123,7 @@ fn clashing(size: &dyn Fn(&str) -> i32) -> Outcome {
     } else if size("wall") == 3 && size("slot") == 1 {
         refused("there is no room for the slot")
     } else if ["rib", "wall", "slot"].iter().all(|own| size(own) == 3) {
-        Outcome::Fails { has_finding: true }
+        fails()
     } else {
         Outcome::Holds
     }
@@ -230,7 +238,7 @@ fn every_combination_is_only_all_when_all_were_built() {
 fn no_failure_hides_behind_a_refusal() {
     let rule = |size: &dyn Fn(&str) -> i32| match ["a", "b", "c"].map(size) {
         [1, 1, 1] => refused("too small together"),
-        [1, 1, _] => Outcome::Fails { has_finding: true },
+        [1, 1, _] => fails(),
         _ => Outcome::Holds,
     };
     // in the first of these no build is left after the first reduction
@@ -265,7 +273,7 @@ fn a_pair_that_is_refused_for_a_new_reason_is_told() {
 #[test]
 fn what_fails_alone_is_a_failure_and_stays_out_of_the_pairs() {
     let rule = |size: &dyn Fn(&str) -> i32| match size("a") {
-        3 => Outcome::Fails { has_finding: true },
+        3 => fails(),
         _ => Outcome::Holds,
     };
     let (ends, builds) = tried(&["a", "b"].map(number), 40, rule);
@@ -291,7 +299,7 @@ fn every_failure_that_was_built_is_told() {
             match mixed {
                 0..4 => {
                     *failures.borrow_mut() += 1;
-                    Outcome::Fails { has_finding: true }
+                    fails()
                 }
                 4..10 => refused("they do not go together"),
                 _ => Outcome::Holds,
@@ -336,7 +344,7 @@ fn what_a_rule_does_not_allow_is_no_build_and_its_ends_are_named() {
 #[test]
 fn an_end_that_a_rule_does_not_allow_alone_is_tried_beside_others() {
     let rule = |size: &dyn Fn(&str) -> i32| match ["a", "b"].map(size) {
-        [1, 1] => Outcome::Fails { has_finding: true },
+        [1, 1] => fails(),
         [1, 2 | 3] => ruled_out("a >= b", &["a", "b"]),
         _ => Outcome::Holds,
     };
@@ -399,7 +407,7 @@ fn rules_and_builds_are_counted_apart() {
             }
             if mixed(place(&["a", "b", "c", "d", "e"], seed)) < 4 {
                 *failures.borrow_mut() += 1;
-                return Outcome::Fails { has_finding: true };
+                return fails();
             }
             Outcome::Holds
         };
@@ -466,189 +474,321 @@ fn json_value(ends: &Ends) -> serde_json::Value {
     serde_json::from_str(&ends.json(counts).to_string()).expect("valid JSON")
 }
 
-#[test]
-fn onset_bisection_finds_approximate_start_and_respects_caps() {
-    let inputs = [length("reach", "1mm", "1mm", "6mm")];
-    let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
-    let run = |caps: ProbeCaps| {
-        let count = RefCell::new(0usize);
-        let mut build = |moved: Moved| {
-            *count.borrow_mut() += 1;
-            let reach = Quantity::parse(&moved[0].1)
-                .expect("length")
-                .in_usual_unit()
-                .0;
-            let warnings = if reach > 4.0 {
-                vec![overhang_warning((reach - 1.0) * 10.0, 10.0)]
-            } else {
-                Vec::new()
-            };
-            EndBuild {
-                outcome: Outcome::Holds,
-                warnings: Some(warnings),
-                trouble: String::new(),
-                json: Vec::new(),
-                moved,
-            }
-        };
-        let ends = try_ends_with_caps(&inputs, &stands, Vec::new(), 40, caps, &mut build);
-        (ends, *count.borrow())
-    };
+/// A length, a count or a switch by its name, a switch as 0 or 1
+type Sizes<'a> = &'a dyn Fn(&str) -> f64;
 
-    let (ends, builds) = run(ProbeCaps::default());
-    // 1 end build + 6 bisection probes
-    assert_eq!(builds, 7);
-    let shown = text(&ends);
-    assert!(
-        shown.contains("first with reach=6mm (starts around reach=4.05mm, clean at 3.97mm):"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("hint: the sizes as given have no such warning; narrow the input range"),
-        "{shown}"
-    );
-    let json = json_value(&ends);
-    assert_eq!(json["warnings_as_given"], 0);
-    assert_eq!(json["warnings_at_ends"], 1);
-    let w = &json["warnings"][0];
-    assert_eq!(w["only_at_ends"], true);
-    assert_eq!(w["onset"]["input"], "reach");
-    assert_eq!(w["onset"]["approximate"], true);
-    assert_eq!(w["onset"]["steps"], 6);
-    assert_eq!(w["onset"]["clean"], "3.96875mm");
-    assert_eq!(w["onset"]["warns"], "4.046875mm");
-
-    // Exhausted build cap falls back cleanly without misstating an onset
-    let zero_builds = ProbeCaps {
-        bisect_builds: 0,
-        ..ProbeCaps::default()
-    };
-    let (capped, builds) = run(zero_builds);
-    assert_eq!(builds, 1);
-    assert!(
-        !text(&capped).contains("starts around"),
-        "{}",
-        text(&capped)
-    );
-    assert!(json_value(&capped)["warnings"][0]["onset"].is_null());
-
-    // Exhausted time cap falls back cleanly without extra builds
-    let zero_time = ProbeCaps {
-        bisect_time: Duration::ZERO,
-        ..ProbeCaps::default()
-    };
-    let (timed_out, builds) = run(zero_time);
-    assert_eq!(builds, 1);
-    assert!(json_value(&timed_out)["warnings"][0]["onset"].is_null());
+/// How much a model may build, and how long each build takes
+#[derive(Clone, Copy)]
+struct Tries {
+    most: usize,
+    shares: Shares,
+    took: Duration,
 }
 
-#[test]
-fn discrete_and_multi_input_warnings_skip_1d_bisection() {
-    // Discrete Int input: no float bisection
-    let inputs = [number("count")];
+impl Default for Tries {
+    fn default() -> Self {
+        Self {
+            most: 40,
+            shares: Shares::default(),
+            took: Duration::ZERO,
+        }
+    }
+}
+
+/// Runs a model that is clean as given and says by its sizes what came of it and how much hangs over how wide a ledge. Gives all its
+/// builds too
+fn ledge(
+    inputs: &[InputInfo],
+    tries: Tries,
+    rule: impl Fn(Sizes<'_>) -> (Outcome, Option<(f64, f64)>),
+) -> (Ends, Vec<Moved>) {
     let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
-    let builds = RefCell::new(0usize);
+    let builds = RefCell::new(Vec::new());
     let mut build = |moved: Moved| {
-        *builds.borrow_mut() += 1;
-        let warns = moved[0].1 == "3";
+        builds.borrow_mut().push(moved.clone());
+        let size = |name: &str| {
+            let own = moved.iter().find(|(own, _)| own == name);
+            let default = || {
+                &inputs
+                    .iter()
+                    .find(|own| own.name == name)
+                    .expect("input")
+                    .default
+            };
+            match own.map_or_else(default, |(_, value)| value).as_str() {
+                "true" => 1.0,
+                "false" => 0.0,
+                text => Quantity::parse(text).expect("a size").in_usual_unit().0,
+            }
+        };
+        let (outcome, hangs) = rule(&size);
+        let is_judged = matches!(outcome, Outcome::Holds | Outcome::Fails { .. });
+        let warned = hangs.map(|(area, width)| overhang_warning(area, width));
         EndBuild {
-            outcome: Outcome::Holds,
-            warnings: Some(if warns {
-                vec![overhang_warning(20.0, 10.0)]
-            } else {
-                Vec::new()
-            }),
+            outcome,
+            warnings: is_judged.then(|| warned.into_iter().collect()),
             trouble: String::new(),
             json: Vec::new(),
+            took: tries.took,
             moved,
         }
     };
-    let ends = try_ends(&inputs, &stands, Vec::new(), 40, &mut build);
-    assert_eq!(*builds.borrow(), 2);
-    assert!(json_value(&ends)["warnings"][0]["onset"].is_null());
-    // Int has a range, so range-narrowing hint still applies
-    assert!(
-        text(&ends).contains("narrow the input range"),
-        "{}",
-        text(&ends)
-    );
+    let Tries { most, shares, .. } = tries;
+    let ends = try_ends_with(inputs, &stands, Vec::new(), most, shares, &mut build);
+    (ends, builds.into_inner())
+}
 
-    // Bool input without a range: no onset and no range-narrowing hint
-    let bool_inputs = [switch("flag")];
-    let bool_stands: Vec<Input> = bool_inputs.iter().map(stand_of).collect();
-    let mut bool_build = |moved: Moved| EndBuild {
-        outcome: Outcome::Holds,
-        warnings: Some(vec![overhang_warning(20.0, 10.0)]),
-        trouble: String::new(),
-        json: Vec::new(),
-        moved,
-    };
-    let bool_ends = try_ends(&bool_inputs, &bool_stands, Vec::new(), 40, &mut bool_build);
-    assert!(!text(&bool_ends).contains("narrow the input range"));
-    assert!(json_value(&bool_ends)["warnings"][0]["hint"].is_null());
-    assert!(json_value(&bool_ends)["warnings"][0]["onset"].is_null());
+fn without_builds(own: Share) -> Share {
+    Share { builds: 0, ..own }
+}
+
+/// What hangs over, if the ledge is as long as this at least
+fn beyond(start: f64, reach: f64, width: f64) -> Option<(f64, f64)> {
+    (reach > start).then(|| (reach * width, width))
 }
 
 #[test]
-fn worst_case_attribution_drops_only_proven_irrelevant_inputs() {
-    let inputs = [
+fn the_place_where_a_warning_begins_has_only_sizes_that_were_built() {
+    for (default, high, start) in [
+        ("1mm", "6mm", 4.0),
+        ("1mm", "6mm", 1.2),
+        ("1.2376mm", "1.2392mm", 1.2379),
+        ("0.00003mm", "900mm", 0.01),
+    ] {
+        let inputs = [length("reach", default, default, high)];
+        let rule = |size: Sizes<'_>| (Outcome::Holds, beyond(start, size("reach"), 10.0));
+        let (ends, builds) = ledge(&inputs, Tries::default(), rule);
+        // the one end that is not as given, and six more
+        assert_eq!(builds.len(), 7, "{builds:?}");
+        let onset = &json_value(&ends)["warnings"][0]["onset"];
+        let (clean, warns) = (&onset["clean"], &onset["warns"]);
+        let built = |own: &serde_json::Value| {
+            let is_it = |moved: &Moved| *own == moved[0].1;
+            *own == default || builds.iter().any(is_it)
+        };
+        assert!(built(clean) && built(warns), "{onset} of {builds:?}");
+        let value = |own: &serde_json::Value| {
+            let text = own.as_str().expect("a size");
+            Quantity::parse(text).expect("a size").in_usual_unit().0
+        };
+        assert!(value(clean) <= start && start < value(warns), "{onset}");
+        assert_eq!(onset["steps"], 6);
+        let (clean, warns) = (clean.as_str().expect("size"), warns.as_str().expect("size"));
+        let line =
+            format!("first with reach={high} (starts around reach={warns}, clean at {clean}):");
+        assert!(text(&ends).contains(&line), "{}", text(&ends));
+    }
+}
+
+#[test]
+fn no_place_is_told_without_builds_or_time_for_it() {
+    let inputs = [length("reach", "1mm", "1mm", "6mm")];
+    let rule = |size: Sizes<'_>| (Outcome::Holds, beyond(4.0, size("reach"), 10.0));
+    let shares = Shares::default();
+    let no_time = Share {
+        time: Duration::ZERO,
+        ..shares.place
+    };
+    for place in [without_builds(shares.place), no_time] {
+        let tries = Tries {
+            shares: Shares { place, ..shares },
+            ..Tries::default()
+        };
+        let (ends, builds) = ledge(&inputs, tries, rule);
+        assert_eq!(builds.len(), 1);
+        assert!(!text(&ends).contains("starts around"), "{}", text(&ends));
+        assert!(json_value(&ends)["warnings"][0]["onset"].is_null());
+    }
+    // one build of these takes longer than all may
+    let tries = Tries {
+        took: Duration::from_secs(11),
+        ..Tries::default()
+    };
+    let (ends, builds) = ledge(&inputs, tries, rule);
+    assert_eq!(builds.len(), 1);
+    assert!(json_value(&ends)["warnings"][0]["onset"].is_null());
+}
+
+#[test]
+fn inputs_without_effect_take_nothing_from_the_search_for_the_place() {
+    let needed = [
         length("reach", "1mm", "1mm", "6mm"),
         length("wide", "10mm", "8mm", "20mm"),
-        length("tall", "20mm", "15mm", "30mm"),
     ];
-    let stands: Vec<Input> = inputs.iter().map(stand_of).collect();
-    let run = |caps: ProbeCaps| {
-        let mut build = |moved: Moved| {
-            let get = |name: &str, default: f64| {
-                moved
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, v)| Quantity::parse(v).expect("length").in_usual_unit().0)
-                    .unwrap_or(default)
-            };
-            let reach = get("reach", 1.0);
-            let wide = get("wide", 10.0);
-            // `tall` changes nothing about the overhang warning
-            let warnings = if reach > 4.0 {
-                vec![overhang_warning((reach - 1.0) * wide, wide)]
-            } else {
-                Vec::new()
-            };
-            EndBuild {
-                outcome: Outcome::Holds,
-                warnings: Some(warnings),
-                trouble: String::new(),
-                json: Vec::new(),
-                moved,
-            }
+    let idle = ["a", "b", "c", "d"].map(|own| length(own, "2mm", "1mm", "3mm"));
+    let rule = |size: Sizes<'_>| {
+        let found = beyond(4.0, size("reach"), size("wide"));
+        (Outcome::Holds, found)
+    };
+    let onset = |inputs: &[InputInfo]| {
+        let tries = Tries {
+            took: Duration::from_secs(2),
+            ..Tries::default()
         };
-        try_ends_with_caps(&inputs, &stands, Vec::new(), 40, caps, &mut build)
+        let (ends, _) = ledge(inputs, tries, rule);
+        let warning = json_value(&ends)["warnings"][0].clone();
+        assert_eq!(warning["worst"]["sizes"], "reach=6mm wide=20mm");
+        assert_eq!(warning["worst_inputs_verified"], true);
+        warning["onset"].clone()
     };
+    let alone = onset(&needed);
+    assert_eq!(alone["steps"], 5);
+    assert_eq!(onset(&[&idle[..], &needed].concat()), alone);
+}
 
-    let ends = run(ProbeCaps::default());
-    let json = json_value(&ends);
-    let w = &json["warnings"][0];
-    assert_eq!(w["worst"]["sizes"], "reach=6mm wide=20mm");
-    assert_eq!(w["worst_inputs"], serde_json::json!(["reach", "wide"]));
-    assert_eq!(w["worst_inputs_verified"], true);
-    let shown = text(&ends);
-    assert!(shown.contains("worst with reach=6mm wide=20mm:"), "{shown}");
-    assert!(
-        !shown.contains("worst with reach=6mm wide=20mm tall="),
-        "{shown}"
-    );
+#[test]
+fn whole_numbers_and_switches_have_no_place_between_their_ends() {
+    for (input, value) in [(number("count"), 3.0), (switch("flag"), 0.0)] {
+        let name = input.name.clone();
+        let has_range = input.range.is_some();
+        let rule = |size: Sizes<'_>| {
+            let found = (size(&name) == value).then_some((20.0, 10.0));
+            (Outcome::Holds, found)
+        };
+        let ends = ledge(&[input], Tries::default(), rule).0;
+        let warning = &json_value(&ends)["warnings"][0];
+        assert!(warning["onset"].is_null(), "{warning}");
+        // a switch has no range that could be narrower
+        assert_eq!(warning["hint"].is_string(), has_range);
+        assert_eq!(text(&ends).contains("narrow the input range"), has_range);
+    }
+}
 
-    // With zero attribution budget, untested inputs stay in the worst case and verified is false
-    let no_attr = ProbeCaps {
-        attr_builds: 0,
-        ..ProbeCaps::default()
+#[test]
+fn an_input_that_is_idle_only_without_another_is_left_out() {
+    let inputs = [
+        length("pad", "0mm", "0mm", "5mm"),
+        length("cut", "0mm", "0mm", "5mm"),
+        length("reach", "1mm", "1mm", "6mm"),
+        length("wide", "10mm", "8mm", "20mm"),
+    ];
+    let rule = |size: Sizes<'_>| {
+        let wide = size("wide") - size("cut") + size("pad").min(size("cut"));
+        (Outcome::Holds, beyond(4.0, size("reach"), wide))
     };
-    let capped = run(no_attr);
-    let capped_w = &json_value(&capped)["warnings"][0];
-    assert_eq!(capped_w["worst"]["sizes"], "reach=6mm wide=20mm tall=30mm");
+    let (ends, builds) = ledge(&inputs, Tries::default(), rule);
+    let warning = &json_value(&ends)["warnings"][0];
+    assert_eq!(warning["worst"]["sizes"], "reach=6mm wide=20mm");
     assert_eq!(
-        capped_w["worst_inputs"],
-        serde_json::json!(["reach", "wide", "tall"])
+        warning["worst_inputs"],
+        serde_json::json!(["reach", "wide"])
     );
-    assert_eq!(capped_w["worst_inputs_verified"], false);
+    assert_eq!(warning["worst_inputs_verified"], true);
+    let worst = ", worst with reach=6mm wide=20mm: 120mm2 ";
+    assert!(text(&ends).contains(worst), "{}", text(&ends));
+    // each of the two was left out once while the other stood at its end
+    for alone in [("reach", "6mm"), ("wide", "20mm")] {
+        assert!(builds.contains(&vec![(alone.0.into(), alone.1.into())]));
+    }
+
+    let shares = Shares::default();
+    let tries = Tries {
+        shares: Shares {
+            inputs: without_builds(shares.inputs),
+            ..shares
+        },
+        ..Tries::default()
+    };
+    let (ends, _) = ledge(&inputs, tries, rule);
+    let warning = &json_value(&ends)["warnings"][0];
+    assert_eq!(
+        warning["worst"]["sizes"],
+        "pad=5mm cut=5mm reach=6mm wide=20mm"
+    );
+    assert_eq!(warning["worst_inputs_verified"], false);
+}
+
+#[test]
+fn an_input_that_a_rule_keeps_is_named_and_not_called_verified() {
+    let inputs = [
+        length("left", "2mm", "2mm", "4mm"),
+        length("right", "2mm", "2mm", "4mm"),
+        length("reach", "1mm", "1mm", "6mm"),
+        length("wide", "10mm", "10mm", "20mm"),
+    ];
+    let rule = |size: Sizes<'_>| {
+        if size("left") != size("right") {
+            return (ruled_out("left == right", &["left", "right"]), None);
+        }
+        let found = beyond(4.0, size("reach"), size("wide"));
+        (Outcome::Holds, found)
+    };
+    let (ends, _) = ledge(&inputs, Tries::default(), rule);
+    let warning = &json_value(&ends)["warnings"][0];
+    assert_eq!(
+        warning["worst_inputs"],
+        serde_json::json!(["left", "right", "reach", "wide"])
+    );
+    assert_eq!(warning["worst_inputs_verified"], false);
+}
+
+#[test]
+fn a_size_that_fails_on_the_way_is_told_and_changes_no_verdict() {
+    let inputs = [length("reach", "1mm", "1mm", "6mm")];
+    let rule = |size: Sizes<'_>| {
+        let reach = size("reach");
+        let outcome = if reach > 2.0 && reach < 5.0 {
+            fails()
+        } else {
+            Outcome::Holds
+        };
+        (outcome, beyond(5.5, reach, 10.0))
+    };
+    let (ends, _) = ledge(&inputs, Tries::default(), rule);
+    assert!(ends.is_good());
+    let line = "\nfails inside the ranges with reach=3.5mm: fails bodies:post: it is in 2 pieces\n";
+    assert!(text(&ends).contains(line), "{}", text(&ends));
+    assert_eq!(ends.fails_inside().as_deref(), Some("reach=3.5mm"));
+    let inside = &json_value(&ends)["fails_inside"];
+    assert_eq!(inside.as_array().map(Vec::len), Some(1), "{inside}");
+    assert_eq!(
+        (&inside[0]["sizes"][0]["value"], &inside[0]["result"]),
+        (&"3.5mm".into(), &"fails".into())
+    );
+    assert_eq!(inside[0]["why"], "fails bodies:post: it is in 2 pieces");
+
+    // the same for a build that only asked whether an input is needed
+    let inputs = [
+        length("a", "1mm", "1mm", "3mm"),
+        length("b", "1mm", "1mm", "3mm"),
+        length("reach", "1mm", "1mm", "6mm"),
+    ];
+    let rule = |size: Sizes<'_>| match ["a", "b", "reach"].map(size) {
+        [3.0, 3.0, 6.0] => (Outcome::Holds, Some((60.0, 10.0))),
+        [3.0, 1.0, 6.0] => (fails(), None),
+        _ => (Outcome::Holds, None),
+    };
+    // all high is the only combination within the builds, so the pair is first seen here
+    let tries = Tries {
+        most: 1,
+        ..Tries::default()
+    };
+    let (ends, _) = ledge(&inputs, tries, rule);
+    assert!(ends.is_good());
+    assert_eq!(ends.fails_inside().as_deref(), Some("a=3mm reach=6mm"));
+}
+
+#[test]
+fn a_narrower_range_is_only_offered_where_it_removes_the_warning() {
+    let inputs = [switch("flag"), length("reach", "1mm", "1mm", "6mm")];
+    let hint = |rule: &dyn Fn(f64, f64) -> Option<(f64, f64)>| {
+        let rule = |size: Sizes<'_>| (Outcome::Holds, rule(size("flag"), size("reach")));
+        let (ends, _) = ledge(&inputs, Tries::default(), rule);
+        let warning = json_value(&ends)["warnings"][0].clone();
+        let is_told = text(&ends).contains("narrow the input range");
+        assert_eq!(warning["hint"].is_string(), is_told, "{warning}");
+        (warning["worst"]["sizes"].clone(), is_told)
+    };
+    // the switch alone brings it, and the range only makes it worse
+    let of_switch = hint(&|flag, reach| (flag == 0.0).then_some((10.0 * reach, 10.0)));
+    assert_eq!(of_switch, ("flag=false reach=6mm".into(), false));
+    // either brings it alone
+    let of_either = hint(&|flag, reach| {
+        let width = if flag == 0.0 { 20.0 } else { 10.0 };
+        (flag == 0.0 || reach > 4.0).then_some((width, width))
+    });
+    assert_eq!(of_either, ("flag=false".into(), false));
+    // it takes both
+    let of_both = hint(&|flag, reach| (flag == 0.0).then(|| beyond(4.0, reach, 10.0)).flatten());
+    assert_eq!(of_both, ("flag=false reach=6mm".into(), true));
 }

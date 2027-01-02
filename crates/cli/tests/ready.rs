@@ -257,6 +257,52 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn a_size_that_fails_between_good_ends_is_on_the_last_line_of_ready() {
+    let model = r#"//! A post with a ledge that comes loose at some lengths
+
+/// How far the ledge sticks out
+input reach: Length = 1mm in 1mm..=6mm
+/// Height of the post
+input tall: Length = 20mm in 20mm..=24mm
+
+fn build() -> Result<Design> {
+    let post = box(width: 20mm, depth: 20mm, height: tall, center: (0mm, 0mm, tall / 2))?
+    if reach < 1.5mm { return design(parts: [part("post", post)?]) }
+    let gap = if reach > 2mm && reach < 5mm { 3mm } else { 0mm }
+    let ledge = box(width: 10mm, depth: reach, height: 4mm, center: (0mm, -9mm - gap - reach / 2, 15mm))?
+    design(parts: [part("post", post.join(ledge)?)?])
+}
+"#;
+    let variants = r#"{"variants": {"low": {"tall": "20mm"}, "high": {"tall": "24mm"}}}"#;
+    let folder = Folder::new(
+        "ready-inside",
+        &[("loose.fcad", model), ("v.json", variants)],
+    );
+    let told = |more: &[&str]| {
+        alone(
+            &folder,
+            &[&["ready", "loose.fcad", "--no-slicer"], more].concat(),
+        )
+    };
+    let (exit, text) = told(&[]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "open out/loose/loose.3mf there, but it fails inside the ranges with reach=3.5mm, no warning with the sizes as given, 1 at the ends of ranges, ",
+        ],
+    );
+    let (exit, text) = told(&["--file", "v.json"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "\nok: all 2 variants, but low, high fail inside their ranges, no warning with the sizes as given, 2 at the ends of ranges\n",
+        ],
+    );
+}
+
+#[test]
 fn a_number_of_walls_that_nobody_prints_is_refused() {
     let folder = Folder::new("ready-walls", &[("plate.fcad", PLATE)]);
     for walls in [

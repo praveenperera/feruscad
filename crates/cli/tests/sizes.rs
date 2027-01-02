@@ -854,7 +854,7 @@ fn build() -> Result<Design> {
         &text,
         &[
             "warns overhang:post at ",
-            "first with reach=6mm (starts around reach=2.02mm, clean at 1.94mm), worst with reach=6mm wide=20mm: 100mm2 (should be at most 1mm2) warning: ",
+            "first with reach=6mm (starts around reach=2.05mm, clean at 1.97mm), worst with reach=6mm wide=20mm: 100mm2 (should be at most 1mm2) warning: ",
             "and 100 mm2 of it may need supports.",
             "20 x 5 x 0 mm around (0, -12.5, 13)",
             "at (10, -15, 13)",
@@ -883,8 +883,8 @@ fn build() -> Result<Design> {
     assert_eq!(warning["only_at_ends"], true);
     assert_eq!(warning["onset"]["input"], "reach");
     assert_eq!(warning["onset"]["approximate"], true);
-    assert_eq!(warning["onset"]["clean"], "1.9375mm");
-    assert_eq!(warning["onset"]["warns"], "2.015625mm");
+    assert_eq!(warning["onset"]["clean"], "1.97mm");
+    assert_eq!(warning["onset"]["warns"], "2.05mm");
     assert_eq!(warning["onset"]["steps"], 6);
     assert_eq!(warning["worst"]["sizes"], "reach=6mm wide=20mm");
     assert_eq!(warning["worst"]["measured"], "100mm2");
@@ -940,6 +940,46 @@ fn build() -> Result<Design> {
     let ends = &parsed(&json_text)["ends"];
     assert_eq!(ends["warnings_as_given"], 2);
     assert_eq!(ends["warnings_at_ends"], 1);
+}
+
+#[test]
+fn a_size_that_fails_between_good_ends_is_told_in_the_last_line() {
+    let loose = r#"//! A post with a ledge that comes loose at some lengths
+
+/// How far the ledge sticks out
+input reach: Length = 1mm in 1mm..=6mm
+
+fn build() -> Result<Design> {
+    let post = box(width: 20mm, depth: 20mm, height: 20mm, center: (0mm, 0mm, 10mm))?
+    if reach < 1.5mm { return design(parts: [part("post", post)?]) }
+    let gap = if reach > 2mm && reach < 5mm { 3mm } else { 0mm }
+    let ledge = box(width: 10mm, depth: reach, height: 4mm, center: (0mm, -9mm - gap - reach / 2, 15mm))?
+    design(parts: [part("post", post.join(ledge)?)?])
+}
+"#;
+    let folder = Folder::new("loose", &[("loose.fcad", loose)]);
+    let (exit, text) = folder.told(&["check", "loose.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "1 end: 1 hold\n",
+            "\nfails inside the ranges with reach=3.5mm: fails ",
+            "\nok, but it fails inside the ranges with reach=3.5mm, no warning with the sizes as given, 1 at the ends of ranges, ",
+        ],
+    );
+    let (exit, text) = folder.told(&["check", "loose.fcad", "--ends", "--json"]);
+    assert_eq!(exit, 0, "{text}");
+    let told = parsed(&text);
+    assert_eq!(told["ok"], true);
+    let inside = &told["ends"]["fails_inside"];
+    assert_eq!(
+        results(inside),
+        pairs(&[("reach=3.5mm", "fails")]),
+        "{inside}"
+    );
+    let why = inside[0]["why"].as_str().expect("a reason");
+    assert!(why.starts_with("fails ") && !why.contains('\n'), "{why}");
 }
 
 #[test]

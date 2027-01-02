@@ -12,11 +12,18 @@ pub struct Certifications(pub Result<Vec<MotionCertification>, Limit>);
 
 impl Certifications {
     pub fn holds(&self) -> bool {
-        self.0.as_ref().is_ok_and(|results| {
-            results
+        self.why_open().is_none()
+    }
+
+    /// The line of the first requirement that is not certified
+    pub fn why_open(&self) -> Option<String> {
+        match &self.0 {
+            Err(limit) => Some(format!("motion not_clear: {limit}")),
+            Ok(results) => results
                 .iter()
-                .all(|result| matches!(result.outcome, Outcome::Holds(_)))
-        })
+                .find(|result| !matches!(result.outcome, Outcome::Holds(_)))
+                .map(result_line),
+        }
     }
 
     pub fn text(&self, out: &mut String) {
@@ -29,12 +36,7 @@ impl Certifications {
             }
             Ok(results) => {
                 for result in results {
-                    let (status, reason) = description(&result.outcome);
-                    let _ = writeln!(
-                        out,
-                        "motion {status} for {}: {reason}",
-                        result.parts.join(", ")
-                    );
+                    let _ = writeln!(out, "{}", result_line(result));
                 }
             }
         }
@@ -51,6 +53,11 @@ impl Certifications {
             ])]),
         }
     }
+}
+
+fn result_line(result: &MotionCertification) -> String {
+    let (status, reason) = description(&result.outcome);
+    format!("motion {status} for {}: {reason}", result.parts.join(", "))
 }
 
 fn description(outcome: &Outcome) -> (&'static str, String) {

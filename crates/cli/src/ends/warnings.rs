@@ -1,15 +1,15 @@
 //! The warnings of all sizes that were built, each told once with the sizes where it is worst
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
+use std::mem;
 
-use feruscad::{Answer, Input, InputValue, Limits, Quantity};
+use feruscad::{Answer, Input, Limits, Quantity};
 use feruscad_lang::InputInfo;
 use feruscad_lang::json::Json;
 use feruscad_lang::without_noise;
 
-use super::{EndBuild, Moved, Outcome, answer_at, written};
+use super::probes::{Onset, Probes, Shares, Showed};
+use super::{EndBuild, Moved, answer_at, written};
 use crate::show::counted;
 
 /// What the sizes are called from which the others start
@@ -18,104 +18,15 @@ const AS_GIVEN: &str = "as given";
 /// Points are kept in single precision, with about seven digits
 const NOISE: f64 = 1e-6;
 
-/// Advice shown when a warning appears only at range ends and at least one involved input has a range
+/// Only for a warning that is gone once all ranges are narrow enough
 const NARROW_RANGE_HINT: &str =
     "the sizes as given have no such warning; narrow the input range if you do not need those ends";
 
-/// Caps for follow-up warning probes so `check --ends` stays fast on slow or high-dimensional models
-#[derive(Clone, Copy, Debug)]
-pub struct ProbeCaps {
-    pub bisect_steps: usize,
-    pub bisect_builds: usize,
-    pub bisect_time: Duration,
-    pub attr_builds: usize,
-    pub attr_time: Duration,
-}
-
-impl Default for ProbeCaps {
-    fn default() -> Self {
-        Self {
-            bisect_steps: 6,
-            bisect_builds: 18,
-            bisect_time: Duration::from_secs(2),
-            attr_builds: 12,
-            attr_time: Duration::from_secs(2),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutcomeKind {
-    Holds,
-    ModelRefuses,
-    RuledOut,
-    Fails,
-}
-
-impl From<&Outcome> for OutcomeKind {
-    fn from(outcome: &Outcome) -> Self {
-        match outcome {
-            Outcome::Holds => Self::Holds,
-            Outcome::ModelRefuses(_) => Self::ModelRefuses,
-            Outcome::RuledOut(_) => Self::RuledOut,
-            Outcome::Fails { .. } => Self::Fails,
-        }
-    }
-}
-
-/// Lightweight record of a build already run during end checks, reused by attribution probes
-pub struct CachedBuild {
-    outcome: OutcomeKind,
-    warnings: Option<Vec<Answer>>,
-    elapsed: Duration,
-}
-
-impl CachedBuild {
-    pub fn from_build(build: &EndBuild, elapsed: Duration) -> Self {
-        Self {
-            outcome: OutcomeKind::from(&build.outcome),
-            warnings: build.warnings.clone(),
-            elapsed,
-        }
-    }
-}
-
-struct ProbeBudget {
-    started: Instant,
-    max_time: Duration,
-    builds_used: usize,
-    max_builds: usize,
-}
-
-impl ProbeBudget {
-    fn new(max_builds: usize, max_time: Duration) -> Self {
-        Self {
-            started: Instant::now(),
-            max_time,
-            builds_used: 0,
-            max_builds,
-        }
-    }
-
-    fn can_probe(&self) -> bool {
-        self.builds_used < self.max_builds && self.started.elapsed() < self.max_time
-    }
-
-    fn record_build(&mut self) {
-        self.builds_used += 1;
-    }
-
-    fn is_cheap(&self, single_build: Duration) -> bool {
-        !self.max_time.is_zero() && single_build <= self.max_time / 2
-    }
-}
-
 /// A warning together with the moved inputs of the build that produced it. Empty `moved` means as given
 #[derive(Clone)]
-struct WarningAt {
-    answer: Answer,
-    moved: Moved,
-    outcome: OutcomeKind,
+pub struct WarningAt {
+    pub answer: Answer,
+    pub moved: Moved,
 }
 
 impl WarningAt {
@@ -136,36 +47,11 @@ impl WarningAt {
     }
 }
 
-/// Approximate point along one continuous input where an end-only warning begins
-#[derive(Clone, Debug)]
-struct Onset {
-    input: String,
-    clean: Quantity,
-    warns: Quantity,
-    steps: usize,
-}
-
-impl Onset {
-    fn text(&self) -> String {
-        let (clean, warns) = format_onset_pair(self.clean, self.warns);
-        format!("starts around {}={warns}, clean at {clean}", self.input)
-    }
-
-    fn json(&self) -> Json {
-        Json::Object(vec![
-            ("input", self.input.as_str().into()),
-            ("approximate", Json::Bool(true)),
-            ("clean", told(self.clean).into()),
-            ("warns", told(self.warns).into()),
-            ("steps", self.steps.into()),
-        ])
-    }
-}
-
 pub struct Warnings {
     all: Vec<Repeated>,
     /// The builds that came to a design
     judged: usize,
+    showed: Vec<Showed>,
 }
 
 /// A warning with the sizes that have it
@@ -174,12 +60,12 @@ struct Repeated {
     first: WarningAt,
     /// The one farthest beyond its limit, if another one is worse than the first
     worst: Option<WarningAt>,
-    /// Approximate onset along one continuous input when the warning starts at a single end
+    /// Where it begins, if one input alone brings it and that was found
     onset: Option<Onset>,
-    /// Whether every input left in the worst case was proven necessary (or at most one input was moved)
-    worst_inputs_verified: bool,
-    /// Whether an end-only warning involves at least one input with a range that can be narrowed
-    has_range_input: bool,
+    /// Whether builds showed that the worst case needs each of its inputs
+    is_worst_verified: bool,
+    /// Whether it is gone once the ranges are narrow enough
+    is_of_ranges: bool,
     /// How many sizes have it
     times: usize,
     /// The number of the last of these builds. One can have the same warning at two places
@@ -192,7 +78,7 @@ impl Repeated {
     }
 
     fn hint(&self) -> Option<&'static str> {
-        (!self.first.is_as_given() && self.has_range_input).then_some(NARROW_RANGE_HINT)
+        self.is_of_ranges.then_some(NARROW_RANGE_HINT)
     }
 }
 
@@ -202,38 +88,36 @@ impl Warnings {
         let mut own = Self {
             all: Vec::new(),
             judged: 0,
+            showed: Vec::new(),
         };
-        own.note(&first, Vec::new(), OutcomeKind::Holds);
+        own.note(&first, &Vec::new());
+        own.showed.push(Showed::as_given(first));
         own
     }
 
     /// Takes what a build warns about. No build comes twice
     pub fn add(&mut self, build: &EndBuild) {
         if let Some(warned) = &build.warnings {
-            self.note(
-                warned,
-                build.moved.clone(),
-                OutcomeKind::from(&build.outcome),
-            );
+            self.note(warned, &build.moved);
         }
+        self.showed.push(Showed::from(build));
     }
 
-    fn note(&mut self, warned: &[Answer], moved: Moved, outcome: OutcomeKind) {
+    fn note(&mut self, warned: &[Answer], moved: &Moved) {
         self.judged += 1;
         for answer in warned {
+            let here = || WarningAt {
+                answer: answer.clone(),
+                moved: moved.clone(),
+            };
             let same = |own: &&mut Repeated| is_same_warning(&own.first.answer, answer);
             let Some(own) = self.all.iter_mut().find(same) else {
-                let verified = moved.len() <= 1;
                 self.all.push(Repeated {
-                    first: WarningAt {
-                        answer: answer.clone(),
-                        moved: moved.clone(),
-                        outcome,
-                    },
+                    first: here(),
                     worst: None,
                     onset: None,
-                    worst_inputs_verified: verified,
-                    has_range_input: false,
+                    is_worst_verified: false,
+                    is_of_ranges: false,
                     times: 1,
                     last: self.judged,
                 });
@@ -243,42 +127,35 @@ impl Warnings {
                 own.times += 1;
                 own.last = self.judged;
             }
-            let before = &own.worst_or_first().answer;
-            if is_worse(answer, before) {
-                own.worst_inputs_verified = moved.len() <= 1;
-                own.worst = Some(WarningAt {
-                    answer: answer.clone(),
-                    moved: moved.clone(),
-                    outcome,
-                });
+            if is_worse(answer, &own.worst_or_first().answer) {
+                own.worst = Some(here());
             }
         }
     }
 
-    /// Runs bounded follow-up probes to attribute worst-case inputs and estimate 1D onset places
-    pub fn refine(
+    /// Builds more sizes to tell about each warning what it needs and where it begins. Gives those of them that fail
+    pub fn look_closer(
         &mut self,
         inputs: &[InputInfo],
         stands: &[Input],
-        cache: &mut HashMap<Moved, CachedBuild>,
-        caps: ProbeCaps,
+        mut shares: Shares,
         build: &mut dyn FnMut(Moved) -> EndBuild,
-    ) {
-        let mut attr_budget = ProbeBudget::new(caps.attr_builds, caps.attr_time);
-        let mut bisect_budget = ProbeBudget::new(caps.bisect_builds, caps.bisect_time);
-
+    ) -> Vec<EndBuild> {
+        let mut probes = Probes::new(mem::take(&mut self.showed), build);
         for own in &mut self.all {
-            attribute_worst(own, cache, &mut attr_budget, build);
-            own.onset = bisect_onset(
-                own,
-                stands,
-                cache,
-                caps.bisect_steps,
-                &mut bisect_budget,
-                build,
-            );
-            own.has_range_input = has_ranged_input(own, inputs);
+            let (worst, is_verified) = probes.needed(own.worst_or_first(), &mut shares.inputs);
+            match &mut own.worst {
+                Some(before) => *before = worst,
+                None => own.first = worst,
+            }
+            own.is_worst_verified = is_verified;
+            own.onset = probes.onset(&own.first, stands, &mut shares.place);
         }
+        // the inputs of every warning come first
+        for own in self.all.iter_mut().filter(|own| !own.first.is_as_given()) {
+            own.is_of_ranges = probes.is_of_ranges(&own.first.answer, inputs, &mut shares.inputs);
+        }
+        probes.into_failed()
     }
 
     /// Each warning once, as it came first
@@ -351,10 +228,7 @@ impl Warnings {
                 ("onset", own.onset.as_ref().map_or(Json::Null, Onset::json)),
                 ("worst", answer_at(&worst.answer, &worst.sizes())),
                 ("worst_inputs", Json::List(worst_inputs)),
-                (
-                    "worst_inputs_verified",
-                    Json::Bool(own.worst_inputs_verified),
-                ),
+                ("worst_inputs_verified", Json::Bool(own.is_worst_verified)),
                 ("hint", Json::text_or_null(own.hint())),
             ])
         });
@@ -362,175 +236,8 @@ impl Warnings {
     }
 }
 
-/// Removes an input from the worst-case combination only after a build proves the warning and its severity stay unchanged
-fn attribute_worst(
-    own: &mut Repeated,
-    cache: &mut HashMap<Moved, CachedBuild>,
-    budget: &mut ProbeBudget,
-    build: &mut dyn FnMut(Moved) -> EndBuild,
-) {
-    let target = own.worst_or_first().clone();
-    if target.moved.len() <= 1 {
-        own.worst_inputs_verified = true;
-        return;
-    }
-    if let Some(cached) = cache.get(&target.moved)
-        && !budget.is_cheap(cached.elapsed)
-    {
-        own.worst_inputs_verified = false;
-        return;
-    }
-
-    let mut active = target.moved;
-    let mut current_answer = target.answer;
-    let target_outcome = target.outcome;
-    let mut verified_all = true;
-    let mut idx = 0;
-
-    while active.len() > 1 && idx < active.len() {
-        let mut fewer = active.clone();
-        fewer.remove(idx);
-        let probed = if cache.contains_key(&fewer) {
-            cache.get(&fewer)
-        } else if budget.can_probe() {
-            let start = Instant::now();
-            let built = build(fewer.clone());
-            let elapsed = start.elapsed();
-            budget.record_build();
-            cache.insert(fewer.clone(), CachedBuild::from_build(&built, elapsed));
-            cache.get(&fewer)
-        } else {
-            verified_all = false;
-            break;
-        };
-        if let Some(cached) = probed
-            && cached.outcome == target_outcome
-            && let Some(warned) = cached.warnings.as_deref()
-            && let Some(found) = matching_warning(warned, &current_answer)
-            && same_severity(found, &current_answer)
-        {
-            active = fewer;
-            current_answer = found.clone();
-        } else {
-            idx += 1;
-        }
-    }
-
-    own.worst_inputs_verified = verified_all;
-    let updated = WarningAt {
-        answer: current_answer,
-        moved: active,
-        outcome: target_outcome,
-    };
-    if own.worst.is_some() {
-        own.worst = Some(updated);
-    } else {
-        own.first = updated;
-    }
-}
-
-/// Finds an approximate onset bracket along one continuous input when the warning starts cleanly at a single end
-fn bisect_onset(
-    own: &Repeated,
-    stands: &[Input],
-    cache: &HashMap<Moved, CachedBuild>,
-    max_steps: usize,
-    budget: &mut ProbeBudget,
-    build: &mut dyn FnMut(Moved) -> EndBuild,
-) -> Option<Onset> {
-    if max_steps == 0 || own.first.moved.len() != 1 {
-        return None;
-    }
-    let [(input_name, end_text)] = own.first.moved.as_slice() else {
-        return None;
-    };
-    let stand = stands.iter().find(|item| item.name() == input_name)?;
-    let InputValue::Quantity(stand_qty) = *stand.value() else {
-        return None;
-    };
-    let parsed_end = Quantity::parse(end_text).ok()?;
-    let end_qty = if parsed_end.value == 0.0 && parsed_end.dimension.is_none() {
-        Quantity::new(0.0, stand_qty.dimension)
-    } else if parsed_end.dimension == stand_qty.dimension {
-        parsed_end
-    } else {
-        return None;
-    };
-    if !stand_qty.value.is_finite()
-        || !end_qty.value.is_finite()
-        || stand_qty.value == end_qty.value
-    {
-        return None;
-    }
-    if let Some(cached) = cache.get(&own.first.moved)
-        && !budget.is_cheap(cached.elapsed)
-    {
-        return None;
-    }
-
-    let dimension = stand_qty.dimension;
-    let mut clean = stand_qty.value;
-    let mut warns = end_qty.value;
-    let mut steps = 0;
-
-    while steps < max_steps && budget.can_probe() {
-        let mid = 0.5 * (clean + warns);
-        if !mid.is_finite() || mid == clean || mid == warns {
-            break;
-        }
-        let mid_qty = Quantity::new(mid, dimension);
-        let mid_text = told(mid_qty);
-        let probe = build(vec![(input_name.clone(), mid_text)]);
-        budget.record_build();
-        if !matches!(probe.outcome, Outcome::Holds) {
-            break;
-        }
-        let has_warning = probe
-            .warned()
-            .iter()
-            .any(|candidate| is_same_warning(&own.first.answer, candidate));
-        if has_warning {
-            warns = mid;
-        } else {
-            clean = mid;
-        }
-        steps += 1;
-    }
-
-    (steps > 0).then(|| Onset {
-        input: input_name.clone(),
-        clean: Quantity::new(clean, dimension),
-        warns: Quantity::new(warns, dimension),
-        steps,
-    })
-}
-
-fn has_ranged_input(own: &Repeated, inputs: &[InputInfo]) -> bool {
-    let moved = own
-        .first
-        .moved
-        .iter()
-        .chain(own.worst.iter().flat_map(|w| w.moved.iter()));
-    moved.into_iter().any(|(name, _)| {
-        inputs
-            .iter()
-            .find(|info| info.name == *name)
-            .is_some_and(|info| info.range.is_some())
-    })
-}
-
-fn matching_warning<'a>(warned: &'a [Answer], target: &Answer) -> Option<&'a Answer> {
-    let mut best: Option<&'a Answer> = None;
-    for candidate in warned.iter().filter(|own| is_same_warning(own, target)) {
-        best = match best {
-            Some(prev) if !is_worse(candidate, prev) => Some(prev),
-            _ => Some(candidate),
-        };
-    }
-    best
-}
-
-fn same_severity(a: &Answer, b: &Answer) -> bool {
+/// Whether it is the same warning with the same numbers, apart from the noise in them
+pub fn same_severity(a: &Answer, b: &Answer) -> bool {
     if a.detail != b.detail || a.is_warning != b.is_warning || a.verdict != b.verdict {
         return false;
     }
@@ -564,28 +271,6 @@ fn same_severity(a: &Answer, b: &Answer) -> bool {
 fn approx_same(a: f64, b: f64) -> bool {
     let scale = a.abs().max(b.abs());
     (a - b).abs() <= NOISE * scale
-}
-
-fn format_onset_pair(clean: Quantity, warns: Quantity) -> (String, String) {
-    let (clean_u, _) = clean.in_usual_unit();
-    let (warns_u, _) = warns.in_usual_unit();
-    let span = (warns_u - clean_u).abs();
-    let places = if span >= 0.02 {
-        2
-    } else if span >= 0.002 {
-        3
-    } else if span >= 0.0002 {
-        4
-    } else {
-        return (told(clean), told(warns));
-    };
-    let clean_text = format!("{clean:.places$}");
-    let warns_text = format!("{warns:.places$}");
-    if clean_text == warns_text {
-        (told(clean), told(warns))
-    } else {
-        (clean_text, warns_text)
-    }
 }
 
 fn told(value: Quantity) -> String {
@@ -640,7 +325,7 @@ fn excess(answer: &Answer) -> Option<f64> {
 }
 
 /// Whether it is farther beyond its limit, by more than files round a point
-fn is_worse(a: &Answer, b: &Answer) -> bool {
+pub fn is_worse(a: &Answer, b: &Answer) -> bool {
     let (Some(own), Some(other)) = (excess(a), excess(b)) else {
         return false;
     };

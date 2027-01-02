@@ -19,6 +19,7 @@ use feruscad_lang::ranges::{RangeLimits, check_ranges};
 use feruscad_lang::source::Source;
 use feruscad_lang::{
     BuildOutcome, Checked, FileName, Job, Limits, Outcome, TestJob, check_sizes, hint_of, run,
+    without_noise,
 };
 
 use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, Side};
@@ -35,7 +36,7 @@ use crate::model_tests::ModelTests;
 use crate::motion::Certifications;
 use crate::printer::{Chosen, For};
 use crate::ready::{Checked as ReadyChecked, Pass};
-use crate::show::{Command, Shown, build_json, failure, trouble_text};
+use crate::show::{Command, Shown, build_json, failure, fault_line, trouble_text};
 use crate::values::{Sizes, Values};
 use crate::{Answer, End};
 
@@ -131,12 +132,16 @@ impl Build {
     fn into_end(self, source: &Source, moved: Moved) -> EndBuild {
         let trouble = trouble_text(source, &self);
         let json = build_json(source, &self);
+        let took = self.outcome.check_time + self.outcome.run_time + self.verify_time;
         let (outcome, warnings) = match &self.judged {
             Judged::Verified(own) => {
-                let outcome = if self.motion_holds() {
-                    ends::Outcome::Holds
-                } else {
-                    ends::Outcome::Fails { has_finding: false }
+                let motion = self.motion_certificates.as_ref();
+                let outcome = match motion.and_then(Certifications::why_open) {
+                    None => ends::Outcome::Holds,
+                    Some(why) => ends::Outcome::Fails {
+                        has_finding: false,
+                        why,
+                    },
                 };
                 (outcome, Some(warnings(own.report())))
             }
@@ -144,9 +149,15 @@ impl Build {
             Judged::RuledOut => (ends::Outcome::RuledOut(self.outcome.violations), None),
             Judged::Refused(own) => failed_at_end(&own.report),
             Judged::Misnamed(own) => failed_at_end(&own.report),
-            Judged::NoDesign | Judged::Stopped(_) => {
-                (ends::Outcome::Fails { has_finding: false }, None)
+            Judged::NoDesign => {
+                let mut errors = self.outcome.checked.problems.iter();
+                let why = errors.find(|own| own.is_error()).map_or_else(
+                    || "the model gives no design".into(),
+                    |own| format!("error[{}]: {}", own.code_text(), own.message),
+                );
+                (stopped_at_end(why), None)
             }
+            Judged::Stopped(fault) => (stopped_at_end(fault_line(fault)), None),
         };
         EndBuild {
             moved,
@@ -154,6 +165,7 @@ impl Build {
             warnings,
             trouble,
             json,
+            took,
         }
     }
 
@@ -181,12 +193,34 @@ impl Build {
     }
 }
 
+/// A range end that came to no verdict
+fn stopped_at_end(why: String) -> ends::Outcome {
+    ends::Outcome::Fails {
+        has_finding: false,
+        why,
+    }
+}
+
 /// A refused range end can still contain a finding at the sizes it tried.
 fn failed_at_end(report: &Report) -> (ends::Outcome, Option<Vec<feruscad::Answer>>) {
-    let has_finding = report
-        .open()
-        .any(|answer| matches!(answer.verdict, feruscad::Verdict::Fails(_)));
-    (ends::Outcome::Fails { has_finding }, Some(warnings(report)))
+    let is_finding = |own: &&feruscad::Answer| matches!(own.verdict, feruscad::Verdict::Fails(_));
+    let finding = report.open().find(is_finding);
+    let why = finding.or_else(|| report.open().next()).map_or_else(
+        || "an exception names no requirement".into(),
+        |own| {
+            without_noise(&format!(
+                "{} {}: {}",
+                own.verdict.as_str(),
+                own.id(),
+                own.finding()
+            ))
+        },
+    );
+    let outcome = ends::Outcome::Fails {
+        has_finding: finding.is_some(),
+        why,
+    };
+    (outcome, Some(warnings(report)))
 }
 
 /// The answers that somebody should look at
@@ -212,6 +246,13 @@ impl EndsTried {
             Self::NotAsked | Self::LeftOut => true,
             Self::Skipped => false,
             Self::Tried(ends) => ends.is_good(),
+        }
+    }
+
+    pub fn tried(&self) -> Option<&Ends> {
+        match self {
+            Self::NotAsked | Self::LeftOut | Self::Skipped => None,
+            Self::Tried(ends) => Some(ends),
         }
     }
 }

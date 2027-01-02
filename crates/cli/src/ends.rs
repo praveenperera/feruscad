@@ -1,13 +1,13 @@
 //! A model with its sizes at the ends of their ranges, first one at a time and then together
 
+mod probes;
 mod search;
 #[cfg(test)]
 mod tests;
 mod warnings;
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::time::Instant;
+use std::time::Duration;
 
 use feruscad::{Answer as Found, Evidence, Input};
 use feruscad_lang::diagnostic::Diagnostic;
@@ -16,8 +16,9 @@ use feruscad_lang::{InputInfo, InputRuleViolation};
 
 use crate::list::shell_word;
 use crate::show::{WarningCounts, answer_fields, counted};
+use probes::Shares;
 use search::{Lever, LeverEnd, Search, Side};
-use warnings::{CachedBuild, ProbeCaps, Warnings};
+use warnings::Warnings;
 
 /// The most builds of sizes that move together, unless the caller says otherwise
 pub const MOST_BUILDS: usize = 40;
@@ -37,6 +38,8 @@ pub enum Outcome {
     Fails {
         /// A report answer established a failure at these sizes.
         has_finding: bool,
+        /// The check that fails, in one line
+        why: String,
     },
 }
 
@@ -47,6 +50,14 @@ impl Outcome {
             Self::ModelRefuses(why) => Some(why.message.clone()),
             Self::RuledOut(broken) => Some(rules_of(broken)),
             Self::Holds | Self::Fails { .. } => None,
+        }
+    }
+
+    /// What keeps these sizes from being good
+    fn why(&self) -> Option<String> {
+        match self {
+            Self::Fails { why, .. } => Some(why.clone()),
+            other => other.refusal(),
         }
     }
 }
@@ -67,16 +78,22 @@ pub struct EndBuild {
     pub trouble: String,
     /// All of it, for a program
     pub json: Vec<(&'static str, Json)>,
+    pub took: Duration,
 }
 
 impl EndBuild {
     /// A decided result at these sizes is a sample of the input space.
     fn evidence(&self) -> Evidence {
         match self.outcome {
-            Outcome::Holds | Outcome::ModelRefuses(_) | Outcome::Fails { has_finding: true } => {
-                Evidence::Sampled
-            }
-            Outcome::RuledOut(_) | Outcome::Fails { has_finding: false } => Evidence::None,
+            Outcome::Holds
+            | Outcome::ModelRefuses(_)
+            | Outcome::Fails {
+                has_finding: true, ..
+            } => Evidence::Sampled,
+            Outcome::RuledOut(_)
+            | Outcome::Fails {
+                has_finding: false, ..
+            } => Evidence::None,
         }
     }
 
@@ -158,6 +175,7 @@ impl EndBuild {
             ("sizes", Json::List(sizes.collect())),
             ("result", result.into()),
             ("evidence", self.evidence().as_str().into()),
+            ("why", Json::text_or_null(self.outcome.why())),
         ];
         fields.extend(self.json.iter().cloned());
         Json::Object(fields)
@@ -178,6 +196,9 @@ pub struct Ends {
     alone: Vec<EndBuild>,
     together: Together,
     warnings: Warnings,
+    /// What fails among the sizes that were only built to tell more about the warnings. The verdict is about the ends alone, as it
+    /// depends on the time which of these others are built
+    inside: Vec<EndBuild>,
 }
 
 /// What came of ends that stand together
@@ -211,31 +232,24 @@ pub fn try_ends(
     most: usize,
     build: &mut dyn FnMut(Moved) -> EndBuild,
 ) -> Ends {
-    try_ends_with_caps(inputs, stands, first, most, ProbeCaps::default(), build)
+    try_ends_with(inputs, stands, first, most, Shares::default(), build)
 }
 
-pub(crate) fn try_ends_with_caps(
+fn try_ends_with(
     inputs: &[InputInfo],
     stands: &[Input],
     first: Vec<Found>,
     most: usize,
-    caps: ProbeCaps,
+    shares: Shares,
     build: &mut dyn FnMut(Moved) -> EndBuild,
 ) -> Ends {
     let mut warnings = Warnings::new(first);
     let mut alone = Vec::new();
     let mut levers = Vec::new();
-    let mut cache: HashMap<Moved, CachedBuild> = HashMap::new();
-    let mut run_cached = |moved: Moved| {
-        let start = Instant::now();
-        let own = build(moved.clone());
-        cache.insert(moved, CachedBuild::from_build(&own, start.elapsed()));
-        own
-    };
     for input in inputs {
         let mut ends = Vec::new();
         for (value, side) in ends_of(input, stands) {
-            let own = run_cached(vec![(input.name.clone(), value.clone())]);
+            let own = build(vec![(input.name.clone(), value.clone())]);
             warnings.add(&own);
             // one that fails alone says nothing new beside another
             if !own.fails() {
@@ -254,12 +268,13 @@ pub(crate) fn try_ends_with_caps(
             });
         }
     }
-    let together = Search::new(levers, most, &mut warnings, &mut run_cached).run();
-    warnings.refine(inputs, stands, &mut cache, caps, build);
+    let together = Search::new(levers, most, &mut warnings, build).run();
+    let inside = warnings.look_closer(inputs, stands, shares, build);
     Ends {
         alone,
         together,
         warnings,
+        inside,
     }
 }
 
@@ -344,6 +359,16 @@ impl Ends {
         format!("{} failed", all.join(" and "))
     }
 
+    /// A size within the ranges that fails though all ends are good, for the last line of an answer
+    pub fn fails_inside(&self) -> Option<String> {
+        let (first, others) = self.inside.split_first()?;
+        let more = match others.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        Some(format!("{}{more}", written(&first.moved)))
+    }
+
     pub fn text(&self, out: &mut String) {
         for one in &self.alone {
             one.text(out);
@@ -360,6 +385,11 @@ impl Ends {
             );
         }
         self.warnings.text(out);
+        for one in &self.inside {
+            let sizes = written(&one.moved);
+            let why = one.outcome.why().unwrap_or_default();
+            let _ = writeln!(out, "fails inside the ranges with {sizes}: {why}");
+        }
     }
 
     /// `counts` are those of the last line
@@ -387,6 +417,7 @@ impl Ends {
             ("warnings_as_given", counts.as_given.into()),
             ("warnings_at_ends", counts.at_ends.into()),
             ("warnings", self.warnings.json()),
+            ("fails_inside", builds(&self.inside)),
         ])
     }
 }

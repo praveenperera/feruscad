@@ -22,6 +22,7 @@ use crate::blame::Blame;
 use crate::bought::Bought;
 use crate::cad_export::{CadFile, CadHolds, FreeCadFile};
 use crate::certificate::Certified;
+use crate::ends::Ends;
 use crate::features;
 use crate::fit::note::note;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
@@ -187,7 +188,14 @@ impl Shown<'_> {
         let good = all.iter().filter(|own| own.is_good).count();
         let _ = if good == all.len() {
             let warned = all.iter().map(warnings_of).sum::<WarningCounts>().text();
-            writeln!(out, "\nok: all {good} variants{warned}")
+            let inside = all.iter().filter(|own| fails_inside(own).is_some());
+            let inside: Vec<String> = inside.map(named).collect();
+            let inside = match &inside[..] {
+                [] => String::new(),
+                [one] => format!(", but {one} fails inside its ranges"),
+                more => format!(", but {} fail inside their ranges", more.join(", ")),
+            };
+            writeln!(out, "\nok: all {good} variants{inside}{warned}")
         } else {
             let what = match self.command {
                 Command::Check => "hold",
@@ -318,7 +326,10 @@ impl Shown<'_> {
                     (Some(pass), Some(ready)) => pass.text(&done.run.out.join(&ready.project)),
                     _ => "ok".to_string(),
                 };
-                format!("{start}{}", warnings_of(done).text())
+                let inside = fails_inside(done)
+                    .map(|sizes| format!(", but it fails inside the ranges with {sizes}"))
+                    .unwrap_or_default();
+                format!("{start}{inside}{}", warnings_of(done).text())
             }
             Judged::ModelRefuses(_) => "refused by the model itself".to_string(),
             Judged::RuledOut => {
@@ -425,11 +436,11 @@ impl Shown<'_> {
         fields.push(("fit_note", Json::text_or_null(self.fit_note(done))));
         let blame = done.build.blame.as_ref();
         fields.push(("blame", blame.map_or(Json::Null, Blame::json)));
-        let ends = match &done.ends {
-            EndsTried::NotAsked | EndsTried::LeftOut | EndsTried::Skipped => Json::Null,
-            EndsTried::Tried(ends) => ends.json(warnings_of(done)),
-        };
-        fields.push(("ends", ends));
+        let ends = done.ends.tried();
+        fields.push((
+            "ends",
+            ends.map_or(Json::Null, |own| own.json(warnings_of(done))),
+        ));
         let files = done.written.as_ref().map(|written| match &written.result {
             Ok(Files {
                 export,
@@ -1288,10 +1299,6 @@ fn warnings_of(done: &Done<'_>) -> WarningCounts {
         Judged::Refused(own) => Some(&own.report),
         Judged::Verified(own) => Some(own.report()),
     };
-    let of_ends = match &done.ends {
-        EndsTried::Tried(ends) => ends.new_warnings(),
-        EndsTried::NotAsked | EndsTried::LeftOut | EndsTried::Skipped => 0,
-    };
     let as_given = of_model
         + report.map_or(0, |own| {
             own.answers
@@ -1301,8 +1308,13 @@ fn warnings_of(done: &Done<'_>) -> WarningCounts {
         });
     WarningCounts {
         as_given,
-        at_ends: of_ends,
+        at_ends: done.ends.tried().map_or(0, Ends::new_warnings),
     }
+}
+
+/// Sizes that fail though the verdict is good, as it is about the sizes as given and the ends
+fn fails_inside(done: &Done<'_>) -> Option<String> {
+    done.ends.tried()?.fails_inside()
 }
 
 /// Behind a word that sounds as if nothing was left to do
@@ -1720,15 +1732,15 @@ fn export_failure_json(failure: &ExportFailure) -> Json {
     }
 }
 
+/// What went wrong, without where and what to do
+pub fn fault_line(fault: &Fault) -> String {
+    let reason = without_noise(&fault.reason);
+    format!("error[{}]: {}: {reason}", fault.code, fault.subject)
+}
+
 /// A fault that no line of the model is to blame for
 pub fn fault_text(out: &mut String, fault: &Fault) {
-    let _ = writeln!(
-        out,
-        "error[{}]: {}: {}",
-        fault.code,
-        fault.subject,
-        without_noise(&fault.reason)
-    );
+    let _ = writeln!(out, "{}", fault_line(fault));
     if let Some(place) = fault.place {
         let _ = writeln!(out, "  near: {}", place_text(place));
     }
