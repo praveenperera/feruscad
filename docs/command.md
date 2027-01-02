@@ -827,6 +827,7 @@ modified file. Such a file has the parts in their old positions, so do not use i
 
 `--only PART` exports only that printed part for the slicer, for example to print it again after a change. Repeat it for several parts; a name
 that is there twice counts once. The name of a split part selects all of its pieces, and the name of a piece selects that piece alone.
+If the names cover every printed part, it is a full export like any other, with the layout, the part order and the reference parts.
 With `--dxf` or `--svg`, `--only` picks the part to draw and nothing else, so the slicer files have all parts.
 
 - The `.3mf` and `.stl` files, `parts.json`, the pictures and `viewer.html` have only the chosen parts, and no reference parts
@@ -836,9 +837,13 @@ With `--dxf` or `--svg`, `--only` picks the part to draw and nothing else, so th
   and in `omitted_parts` of `report.json`
 - An unknown name or a reference part exits with 2 and lists the printed parts. A part that fails to build exits with 1 and its report
 - The chosen parts get a new layout, and keep the slicer settings that `--layout repack` carried over for them. `part-order.json` stays as it
-  was, so the next full export puts every part back in its place, with its settings
-- Files of the other parts from an earlier export stay, and they can be older than the design. Use `--anew` to remove them, or `--out` for
-  another folder. An OrcaSlicer project that refers to the files of a full export needs the partial one in another folder, because a partial export has
+  was, so the next full export puts every part back in its place, with its settings. With `--anew`, the folder forgets the order and the
+  slicer settings of all parts, also of those that are left out
+- If you change a chosen part in the OrcaSlicer project, the next full export with `--layout repack` carries its settings over, also for a part
+  that no full export had before
+- Files of the other parts from an earlier export stay, and they can be older than the design. If you want only the files of the chosen parts, use
+  `--out` with another folder. `--anew` removes the other files as well, but then the order and the slicer settings of all parts are
+  lost. An OrcaSlicer project that refers to the files of a full export needs the partial one in another folder, because a partial export has
   other part numbers
 - Until the next full export, `check` says that the folder has only some of the parts, and names the others
 

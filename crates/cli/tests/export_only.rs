@@ -925,3 +925,36 @@ fn a_repack_keeps_the_settings_in_a_folder_that_only_had_partial_exports() {
     );
     assert_eq!(kept_settings(&out, "base"), Value::Null);
 }
+
+#[test]
+fn naming_every_printed_part_is_a_full_export() {
+    let is_base = |line: &&str| line.contains("let base = ") || line.contains("part(\"base\"");
+    let model: Vec<&str> = WITH_REFERENCE
+        .lines()
+        .filter(|line| !is_base(line))
+        .collect();
+    let model = model.join("\n");
+    let folder = Folder::new("only-all", &[("motor.fcad", &model)]);
+    let only = [
+        "export",
+        "motor.fcad",
+        "--only",
+        "clip",
+        "--out",
+        "out",
+        "--json",
+    ];
+    let (exit, text) = folder.told(&only);
+    assert_eq!(exit, 0, "{text}");
+    assert_eq!(
+        json_of(&text)["export"]["omitted_parts"],
+        serde_json::json!([])
+    );
+    let out = folder.0.join("out");
+    assert!(out.join("assembled/motor.stl").is_file());
+    assert!(!out.join("parts/motor.stl").exists());
+    let order = json_of(&fs::read_to_string(out.join("part-order.json")).unwrap());
+    assert_eq!(order["parts"][0]["id"], "clip");
+    let (_, check) = folder.told(&["check", "motor.fcad", "--out", "out", "--json"]);
+    assert_eq!(json_of(&check)["files_there"]["state"], "of_this_design");
+}
