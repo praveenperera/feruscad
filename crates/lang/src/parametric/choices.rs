@@ -1,8 +1,8 @@
 //! Choice tables and calibrated requirements.
 use super::{
     BTreeMap, BTreeSet, Binary, Bounds, Check, Error, Expr, Formula, IntentKind, Key, Kind, Lower,
-    Node, Outcome, Owner, PlannedDirection, Scope, Site, Span, Value, axis_step, key,
-    printer::Rule, provenance::Switches,
+    Node, Outcome, Owner, PlannedDirection, Scope, Site, Span, Value, axis_step, expand::Trail,
+    key, printer::Rule, provenance::Switches,
 };
 use crate::syntax::{Arm, Block, ExprKind, Pattern, PatternKind};
 use feruscad_units::{Dimension, Quantity};
@@ -35,6 +35,7 @@ pub(super) struct Checkpoint {
     rounds: usize,
     guards: usize,
     springs: BTreeMap<Site, Value>,
+    trail: Trail,
 }
 
 impl Checkpoint {
@@ -451,6 +452,7 @@ impl Lower<'_> {
             rounds: self.expansion.rounds,
             guards: self.guards.len(),
             springs: self.springs.clone(),
+            trail: self.expansion.trail.clone(),
         }
     }
 
@@ -464,6 +466,7 @@ impl Lower<'_> {
         self.parameter_names = before.parameter_names;
         self.calls = before.calls;
         self.expansion.rounds = before.rounds;
+        self.expansion.trail = before.trail;
         for (choice, pinned) in self.choices.values_mut().zip(before.pinned) {
             choice.pinned = pinned;
         }

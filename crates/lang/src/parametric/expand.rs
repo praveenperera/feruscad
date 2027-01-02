@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{
-    Binary, Binding, Block, Expr, Key, Kind, Lower, Node, Series, Site, Span, Statement, Target,
-    Value, choices::dependencies, provenance::Switches,
+    Binary, Binding, Block, Expr, ExprKind, IntentKind, Key, Kind, Lower, Node, Series, Site, Span,
+    Statement, Target, Value, bare, choices::dependencies, provenance::Switches,
 };
 use crate::syntax::{For, Function};
 use feruscad_files::parametric::{Formula, FormulaExpr};
@@ -39,6 +39,8 @@ impl Trail {
 pub(super) struct Named {
     pub(super) value: Value,
     pub(super) trail: Trail,
+    /// What each item of a tuple that the source writes out lost on its own
+    items: Option<Vec<Trail>>,
 }
 
 impl Named {
@@ -46,12 +48,21 @@ impl Named {
         Self {
             value,
             trail: trail.clone(),
+            items: None,
         }
+    }
+
+    /// The same name for another form of its value
+    pub(super) fn with_value(self, value: Value) -> Self {
+        Self { value, ..self }
     }
 
     pub(super) fn each_item(&self) -> Option<Vec<Self>> {
         let items = self.value.items()?.iter().cloned();
-        Some(items.map(|item| Self::new(item, &self.trail)).collect())
+        Some(match &self.items {
+            Some(own) => items.zip(own).map(|(x, own)| Self::new(x, own)).collect(),
+            None => items.map(|x| Self::new(x, &self.trail)).collect(),
+        })
     }
 }
 
@@ -97,7 +108,7 @@ pub(super) struct Expansion {
     pub(super) arms: Vec<(Key, Vec<String>)>,
     /// What the current expression read that a switch decided
     pub(super) operands: Vec<Value>,
-    trail: Trail,
+    pub(super) trail: Trail,
 }
 
 /// The work for the selected values, and for the others that they are compared with. A selection
@@ -264,7 +275,6 @@ fn within(formula: &Formula, mut terms: usize) -> bool {
 // Helpers are resolved first. The capture table records only a subset of
 // core calls, so recover the remaining checked argument order from CORE.
 pub(super) fn additional_builtin(e: &Expr) -> Option<(&str, Vec<&Expr>)> {
-    use super::ExprKind;
     let (name, receiver, args) = match &e.kind {
         ExprKind::Method {
             target,
@@ -345,7 +355,7 @@ impl Lower<'_> {
 
     /// The value of a name, whose trail goes on with all that is made of it
     pub(super) fn read(&mut self, declaration: Span) -> Option<Value> {
-        let Named { value, trail } = self.named(declaration)?.clone();
+        let Named { value, trail, .. } = self.named(declaration)?.clone();
         self.expansion.trail.join(&trail);
         Some(value)
     }
@@ -534,19 +544,73 @@ impl Lower<'_> {
         Some(self.node(node.span, Kind::Items(vec![x, y])))
     }
 
-    /// What a name for this expression stands for
+    /// The value of an expression with the trail of all that it evaluates
     pub(super) fn trailed(&mut self, expr: &Expr) -> Named {
         let (value, trail) = self.with_trail(|own| own.expr(expr));
-        Named { value, trail }
+        Named::new(value, &trail)
     }
 
     /// What a step gives with the trail of all that it evaluates
     pub(super) fn with_trail<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> (T, Trail) {
-        let before = std::mem::take(&mut self.expansion.trail);
-        let value = step(self);
-        let own = std::mem::replace(&mut self.expansion.trail, before);
+        let (value, own) = self.apart(step);
         self.expansion.trail.join(&own);
         (value, own)
+    }
+
+    /// What a step gives with its trail, which goes on only where somebody takes it up
+    pub(super) fn apart<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> (T, Trail) {
+        let before = std::mem::take(&mut self.expansion.trail);
+        let value = step(self);
+        (value, std::mem::replace(&mut self.expansion.trail, before))
+    }
+
+    /// One of several ways to lower something. One that fails leaves no trail
+    fn attempted<T>(&mut self, way: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let (found, own) = self.apart(way);
+        if found.is_some() {
+            self.expansion.trail.join(&own);
+        }
+        found
+    }
+
+    /// The items of a list or a tuple that the source writes out
+    pub(super) fn items(&mut self, all: &[Expr]) -> Vec<Named> {
+        let mut items = Vec::with_capacity(all.len());
+        for element in all {
+            let own = self.trailed(element);
+            if matches!(own.value.kind, Kind::Unknown) {
+                self.omitted(self.active.clone(), IntentKind::Features, element.span);
+            }
+            items.push(own);
+        }
+        items
+    }
+
+    /// What a name for this expression stands for, whose trail goes on where the name is read
+    pub(super) fn bound(&mut self, expr: &Expr) -> Named {
+        let (value, trail) = self.apart(|own| own.expr(expr));
+        Named::new(value, &trail)
+    }
+
+    /// The value of a `let`. One that a height map reads has more numbers than formulas can hold
+    pub(super) fn bound_value(&mut self, binding: &Binding) -> Named {
+        let expr = bare(&binding.value);
+        match (&binding.target, &expr.kind) {
+            (Target::Name(name), _) if self.maps.contains(&name.span) => {
+                let (value, trail) = self.apart(|own| own.map_rows(&binding.value));
+                Named::new(value, &trail)
+            }
+            (Target::Parts(..), ExprKind::Tuple(all)) => {
+                let (items, trail) = self.apart(|own| own.items(all));
+                let (values, trails) = items.into_iter().map(|own| (own.value, own.trail)).unzip();
+                Named {
+                    value: self.node(expr.span, Kind::Items(values)),
+                    trail,
+                    items: Some(trails),
+                }
+            }
+            _ => self.bound(&binding.value),
+        }
     }
 
     /// A check decides no value, so the sizes that it compares are not lost
@@ -577,7 +641,9 @@ impl Lower<'_> {
     }
 
     pub(super) fn builtin(&mut self, name: &str, args: &[&Expr]) -> Option<Kind> {
-        let Named { value: a, trail } = self.trailed(args.first()?);
+        let Named {
+            value: a, trail, ..
+        } = self.trailed(args.first()?);
         if let Some(kind) = super::pattern::builtin(name, &a) {
             return Some(kind);
         }
@@ -752,7 +818,7 @@ impl Lower<'_> {
         }
         let mut frame = Frame::new(caller);
         for (param, expr) in helper.parameters.iter().zip(args) {
-            let own = self.trailed(expr);
+            let own = self.bound(expr);
             if matches!(own.value.kind, Kind::Unknown) {
                 return None;
             }
@@ -828,7 +894,7 @@ impl Lower<'_> {
             .map(|item| self.decided(item, &switches))
             .collect();
         let value = Rc::new(value.with_kind(Kind::Items(items)));
-        Some(Named { value, ..own })
+        Some(own.with_value(value))
     }
 
     pub(super) fn with_local<T>(
@@ -939,9 +1005,12 @@ impl Lower<'_> {
                 if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
                 {
                     let guards = self.guards.len();
+                    let ends = [&*start, &*end];
                     let result = self
-                        .lift(step, span, [&start, &end], *with_end, &trail)
-                        .or_else(|| self.list_cases(step, span, to, &end, &trail));
+                        .attempted(|own| own.lift(step, span, ends, *with_end, &trail))
+                        .or_else(|| {
+                            self.attempted(|own| own.list_cases(step, span, to, &end, &trail))
+                        });
                     // a requirement in the body is asked only as often as the loop runs
                     if self.guards.len() > guards {
                         self.guards.truncate(guards);
@@ -1039,10 +1108,7 @@ impl Lower<'_> {
             let result = self.decided(result, &round);
             if state.is_some() {
                 result.calls(&mut self.calls, &self.active);
-                state = Some(Named {
-                    value: result,
-                    trail,
-                });
+                state = Some(Named::new(result, &trail));
             } else {
                 items.push(result);
             }

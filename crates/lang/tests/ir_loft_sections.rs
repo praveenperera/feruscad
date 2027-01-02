@@ -455,3 +455,75 @@ fn build() -> Result<Design> {{
         );
     }
 }
+
+#[test]
+fn a_branch_that_is_not_selected_loses_nothing() {
+    let of = |large: bool| {
+        let build = r#"let half = 5deg
+    let ring = if large { ring(n: 12, half: asin(each / tall)) } else { ring(n: 8, half: half) }
+    let sections = for level in 0..=1 {
+        section(polygon(corners: ring)?, on: GROUND.moved(Z * (10mm * level))?)
+    }
+    design(parts: [part("block", loft(sections)?)?])"#;
+        let own = format!(
+            "/// The larger ring\ninput large: Bool = {large}\n\
+             fn ring(n: Int, half: Angle) -> List<Point2> {{\n\
+             for i in 0..n {{ polar(20mm, angle: 360deg / n * i + half) }}\n}}\n/// Width"
+        );
+        spikes(build).replacen("/// Width", &own, 1)
+    };
+    assert_eq!(losses_by_part(&of(false)), losses([]));
+    assert_eq!(losses_of(&of(false), "block").0, 0);
+    assert_eq!(losses_by_part(&of(true)), losses([("block", "tall, each")]));
+}
+
+#[test]
+fn a_way_to_unroll_a_loop_that_fails_loses_nothing() {
+    let source = |stop: &str| {
+        spikes(&format!(
+            r#"let start = floor(width / each)
+    let stop = {stop}
+    let corners = for n in start..stop {{ [polar(20mm, angle: 90deg * n)] }}
+    let sections = for level in 0..=1 {{
+        section(polygon(corners: corners.flat())?, on: GROUND.moved(Z * (10mm * level))?)
+    }}
+    design(parts: [part("block", loft(sections)?)?])"#
+        ))
+    };
+    assert_eq!(losses_by_part(&source("start + 4")), losses([]));
+    let lossy = source("start + round(tall / 2.5mm)");
+    assert_eq!(losses_by_part(&lossy), losses([("block", "tall")]));
+}
+
+#[test]
+fn a_value_that_nothing_reads_loses_nothing() {
+    let source = |read: &str| {
+        let helper = format!(
+            "fn turn(limit: Angle, half: Angle) -> Angle {{\n\
+             let most = acos(each_of(limit))\n{read}\n}}\n\
+             fn each_of(limit: Angle) -> Number {{ limit / 90deg }}\nfn build()"
+        );
+        let half = "turn(limit: asin(each / tall), half: 30deg)";
+        spike("", half).replacen("fn build()", &helper, 1)
+    };
+    assert_eq!(losses_by_part(&source("half")), losses([]));
+    for read in ["limit", "most"] {
+        let expected = losses([("spike", "tall, each")]);
+        assert_eq!(losses_by_part(&source(read)), expected, "{read}");
+    }
+}
+
+#[test]
+fn each_item_of_a_written_tuple_keeps_its_own_losses() {
+    let lossy = losses([("spike", "tall, each")]);
+    for (half, expected) in [("half", lossy), ("other", losses([]))] {
+        let names = "let (half, other) = (asin(each / tall), 30deg)";
+        assert_eq!(losses_by_part(&spike(names, half)), expected, "{half}");
+        let helper = format!(
+            "fn turn(each: Length, tall: Length) -> Angle {{\n{names}\n{half}\n}}\nfn build()"
+        );
+        let source = spike("", "turn(each: each, tall: tall)");
+        let source = source.replacen("fn build()", &helper, 1);
+        assert_eq!(losses_by_part(&source), expected, "{half} of a helper");
+    }
+}

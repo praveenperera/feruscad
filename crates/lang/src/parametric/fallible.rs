@@ -65,7 +65,7 @@ impl Lower<'_> {
     /// The value of a `match` that only hands errors on
     pub(super) fn fallible(&mut self, value: &Expr, arms: &[Arm]) -> Option<Value> {
         let (name, then) = success(arms)?;
-        let own = self.trailed(value);
+        let own = self.bound(value);
         if matches!(own.value.kind, Kind::Unknown) {
             self.omitted(self.active.clone(), IntentKind::Features, own.value.span);
             return Some(own.value);

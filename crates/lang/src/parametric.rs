@@ -1287,15 +1287,8 @@ impl Lower<'_> {
                 Kind::Text(text)
             }
             ExprKind::List(all) | ExprKind::Tuple(all) => {
-                let mut items = Vec::with_capacity(all.len());
-                for element in all {
-                    let value = self.expr(element);
-                    if matches!(value.kind, Kind::Unknown) {
-                        self.omitted(self.active.clone(), IntentKind::Features, element.span);
-                    }
-                    items.push(value);
-                }
-                Kind::Items(items)
+                let items = self.items(all).into_iter();
+                Kind::Items(items.map(|own| own.value).collect())
             }
             ExprKind::Unary(Unary::Minus, x) => {
                 let x = self.expr(x);
@@ -1592,16 +1585,18 @@ impl Lower<'_> {
                     Owner::Binding(span)
                 };
                 let previous = std::mem::replace(&mut self.active, owner.clone());
-                let Named { value, trail } = self.trailed(&b.value);
+                let own = self.bound_value(b);
                 self.active = previous;
-                if let Some(items) = value.items().filter(|xs| {
-                    xs.len() == names.len() && xs.iter().all(|x| !matches!(x.kind, Kind::Unknown))
+                let value = &own.value;
+                if let Some(items) = own.each_item().filter(|xs| {
+                    let is_known = |own: &Named| !matches!(own.value.kind, Kind::Unknown);
+                    xs.len() == names.len() && xs.iter().all(is_known)
                 }) {
                     value.calls(&mut self.calls, &Owner::Binding(span));
                     for (name, item) in names.iter().zip(items) {
-                        let item = self.decided(item.clone(), &value.chosen_by);
-                        let value = self.named_lookup(&b.value, name, &item).unwrap_or(item);
-                        let named = Named::new(value, &trail);
+                        let own = self.decided(item.value.clone(), &value.chosen_by);
+                        let own = self.named_lookup(&b.value, name, &own).unwrap_or(own);
+                        let named = item.with_value(own);
                         let written = span;
                         self.definitions
                             .insert(name.span, Definition { written, named });
@@ -1623,10 +1618,8 @@ impl Lower<'_> {
             Owner::Binding(span)
         };
         let previous = std::mem::replace(&mut self.active, owner.clone());
-        let Named {
-            value: mut v,
-            trail,
-        } = self.bound_value(b);
+        let own = self.bound_value(b);
+        let mut v = own.value.clone();
         self.active = previous;
         if !name.is_nothing() {
             v = self.named_drawing(&name.text, v);
@@ -1658,7 +1651,7 @@ impl Lower<'_> {
         }
         // keep the effects of a binding even after its name is shadowed
         v.calls(&mut self.calls, &owner);
-        let named = Named { value: v, trail };
+        let named = own.with_value(v);
         let written = span;
         self.definitions
             .insert(name.span, Definition { written, named });

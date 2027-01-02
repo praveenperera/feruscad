@@ -3,9 +3,9 @@
 //! A picture has some hundred thousand heights, far beyond what formulas can hold. Where no input
 //! changes them, only their values count, so this takes the steps of a run with plain numbers.
 use super::super::{
-    Binary, Block, Expr, ExprKind, Kind, Lower, Node, Series, Statement, Unary, bare,
+    Binary, Block, Expr, ExprKind, Kind, Lower, Node, Series, Statement, Target, Unary, bare,
 };
-use super::{Parameters, Target, fixed};
+use super::{Parameters, fixed};
 use crate::machine::{Limits, Real};
 use crate::parametric::expand;
 use crate::source::Span;
