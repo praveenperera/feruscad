@@ -405,7 +405,7 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         "
         Part(PartRule), Motion(Box<MotionRule>), Play(PartPlay), Order(AssemblyOrder),
         Independent(IndependentParts), Latch(LatchRule), Still(Box<StillRule>), Fastener(Box<FastenerInstall>),
-        Spring(Box<SpringInstall>), Stack(Box<ToleranceStack>)",
+        Spring(Box<SpringInstall>), Stack(Box<ToleranceStack>), LatchCatch(Box<LatchCatch>)",
         CHECK,
     );
     declaration(
@@ -437,7 +437,7 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         Hollows, Contact, Overhang, Reach, MidAir, Foot, BodyWidth, Overlap, Clearance,
         SideGap, RestsOn, Slide, Fill, VolumeAtMost, VolumeAtLeast, MassAtMost, Size,
         Motion, Rest, Play, AssemblyOrder, Latch, PlayClearance, Fastener, ToolAccess,
-        Spring, ToleranceStack",
+        Spring, ToleranceStack, LatchCatch",
         CHECK,
     );
     declaration(

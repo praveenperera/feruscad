@@ -829,6 +829,7 @@ thread_fit(step: InsertStep) -> Result<PartFit>
 with_removal(assembly: Requirement, order: List<Part>) -> Result<Requirement>
 assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>
 independent_parts(reason: Text) -> Result<Requirement>
+latch_catch(part: Part, nominal_overlap: Length, play: Length, nozzle_radius: Option<Length>, wear: Option<Length>, min_effective: Option<Length>, root: Option<Point2>, contact: Option<Point2>, contact_normal: Option<Direction>, open_direction: Option<Direction>, friction: Option<Number>, label: Option<Text>) -> Result<Requirement>
 design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>
 verify(design: Design) -> Result<Verified>
 painted(solid: Solid) -> Painted

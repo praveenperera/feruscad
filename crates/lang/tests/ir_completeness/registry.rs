@@ -218,7 +218,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1151, 30));
+    assert_eq!(counts, (1152, 30));
     assert_eq!(verified.len(), 21);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
@@ -880,6 +880,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "high(bounds: Bounds2) -> Point2",
             "inertia_around(balance: Balance, axis: Axis) -> Length^2 * Mass",
             "keeps_clear_with_play(parts: List<Part>, least: Length, play: List<PlayEnvelope>, touching: Option<List<MemberPair>>) -> Result<Requirement>",
+            "latch_catch(part: Part, nominal_overlap: Length, play: Length, nozzle_radius: Option<Length>, wear: Option<Length>, min_effective: Option<Length>, root: Option<Point2>, contact: Option<Point2>, contact_normal: Option<Direction>, open_direction: Option<Direction>, friction: Option<Number>, label: Option<Text>) -> Result<Requirement>",
             "legibility(nozzle: Nozzle, drawing: Drawing) -> Result<Legibility>",
             "load_displacement(shift: Point3, around: Option<Axis>, turn_least: Option<Angle>, turn_most: Option<Angle>) -> Result<PlaySource>",
             "load_displacement_between(least: Point3, most: Point3, around: Option<Axis>, turn_least: Option<Angle>, turn_most: Option<Angle>) -> Result<PlaySource>",
