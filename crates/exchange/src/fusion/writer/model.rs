@@ -1006,7 +1006,7 @@ impl Translation<'_> {
             let Ok(of) = self.lower_with(of.view(), missing) else {
                 continue;
             };
-            if self.recipe.kind_of(&of).is_ok() {
+            if self.recipe.has_value(&of) {
                 self.declare(&of, bounds)?;
             }
         }

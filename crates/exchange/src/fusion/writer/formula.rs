@@ -100,6 +100,11 @@ impl Amount {
     pub fn number(&self) -> f64 {
         self.number
     }
+
+    /// What it counts
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
 }
 
 /// An operation between two parts of a formula
@@ -293,13 +298,26 @@ impl Div for Formula {
 
 /// A value while a formula is computed. Lengths multiply to areas, which no size can have
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Quantity {
-    value: f64,
+pub struct Quantity {
+    /// How many mm, degrees, ones or products of these it is
+    pub value: f64,
     /// The powers of length and angle
     powers: [i32; 2],
 }
 
 impl Quantity {
+    /// The unit that the source writes behind the number, if it has one for this
+    pub fn source_unit(self) -> Option<&'static str> {
+        Some(match self.powers {
+            [0, 0] => "",
+            [1, 0] => "mm",
+            [2, 0] => "mm2",
+            [3, 0] => "mm3",
+            [0, 1] => "deg",
+            _ => return None,
+        })
+    }
+
     const NUMBER: [i32; 2] = [0, 0];
     const ANGLE: [i32; 2] = [0, 1];
 }
@@ -341,6 +359,19 @@ impl Formula {
         }
     }
 
+    /// The area that a root is taken of, if its square mm are only counted for Fusion as in
+    /// [`Self::root`]
+    pub fn counted_area(&self) -> Option<&Self> {
+        let one = |own: &Self| matches!(own, Self::Amount(own) if own.kind == Kind::Length && own.number == 1.0);
+        match self {
+            Self::Both(area, Sign::Over, square) => match &**square {
+                Self::Both(a, Sign::Times, b) if one(a) && one(b) => Some(area),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The opposite, without a double sign
     pub fn negated(self) -> Self {
         match self {
@@ -363,11 +394,7 @@ impl Formula {
     }
 
     /// The value now, whatever it counts, such as the area of a product of two lengths
-    pub(crate) fn amount_now(&self, of: &impl Fn(SizeId) -> (f64, Kind)) -> Result<f64> {
-        Ok(self.quantity(of)?.value)
-    }
-
-    fn quantity(&self, of: &impl Fn(SizeId) -> (f64, Kind)) -> Result<Quantity> {
+    pub(crate) fn quantity(&self, of: &impl Fn(SizeId) -> (f64, Kind)) -> Result<Quantity> {
         let of_kind = |value, kind| Quantity {
             value,
             powers: match kind {

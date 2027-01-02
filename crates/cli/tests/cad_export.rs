@@ -499,6 +499,88 @@ fn rod(from: Point3, to: Point3) -> Result<Solid> {
 }
 
 #[test]
+fn the_limit_that_a_fusion_refusal_shows_works_when_it_is_copied() {
+    let at = |x: &str| {
+        format!("let plate = box(width: 30mm, depth: 20mm, height: 5mm, center: ({x}, 0mm, 0mm))?")
+    };
+    let long = (1..=4).map(|i| format!("(a - b * 0.{i}1) * (a + b * {i}.11)"));
+    let long = long.collect::<Vec<_>>().join(" + ");
+    for (name, lines, wanted, stricter) in [
+        (
+            "area",
+            at("(a * a - b * b).sqrt()"),
+            "require a * a - b * b >= 0mm2",
+            Some(">= 1mm2"),
+        ),
+        (
+            "number",
+            format!("require b > 1mm\n    {}", at("10mm * (a / b - 1).sqrt()")),
+            "require a / b - 1 >= 0",
+            Some("> 0.5"),
+        ),
+        (
+            "root-in-root",
+            at("(((a * a + b * b).sqrt() - b * 2) * 1mm).sqrt()"),
+            "require ((a * a + b * b).sqrt() - b * 2) * 1mm >= 0mm2",
+            None,
+        ),
+        (
+            "functions",
+            at("10mm * (max(a, b * 2) / 1mm - (b - a).abs() / 2mm).sqrt()"),
+            "require a.max(b * 2) / 1mm - (b - a).abs() / 2mm >= 0",
+            None,
+        ),
+        (
+            "length",
+            at("40mm * (1mm / (a - b))"),
+            "require a - b > 0mm",
+            Some(">= 1mm"),
+        ),
+        (
+            "below",
+            at("40mm * (1mm / (b - a))"),
+            "require b - a < 0mm",
+            None,
+        ),
+        (
+            "square",
+            at("40mm * ((1mm * 1mm) / (a * a - b * b))"),
+            "require a * a - b * b > 0mm2",
+            None,
+        ),
+        (
+            "ratio",
+            at("40mm / ((a - b) / 1mm)"),
+            "require (a - b) / 1mm > 0",
+            None,
+        ),
+        (
+            "long",
+            at(&format!("({long}).sqrt()")),
+            &format!("require {long} >= 0mm2"),
+            None,
+        ),
+    ] {
+        let text = fusion_refusal(&format!("cad-advice-{name}"), &two_free_sides(&lines));
+        let (_, shown) = text.split_once("such as `").expect(&text);
+        let (shown, _) = shown.split_once('`').unwrap();
+        assert_eq!(shown, wanted, "{name}: {text}");
+        let (_, limit) = shown.split_once(" >").or(shown.split_once(" <")).unwrap();
+        let limit = &shown[shown.len() - limit.len() - 1..];
+        let stricter = stricter.map(|own| shown.replace(limit, own));
+        for line in std::iter::once(shown.to_owned()).chain(stricter) {
+            let source = two_free_sides(&format!("{line}\n    {lines}"));
+            let folder = Folder::new(&format!("cad-copied-{name}"), &[("model.fcad", &source)]);
+            let report = export(&folder, &STRICT_FUSION);
+            assert_eq!(
+                report["export"]["cad"][0]["editability"], "editable_history",
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_requirement_that_the_model_can_skip_proves_nothing_for_fusion() {
     let near = r#"
 fn near(a: Length, b: Length) -> Result<Length> {

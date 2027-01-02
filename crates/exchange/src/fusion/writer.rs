@@ -19,6 +19,7 @@ mod range;
 mod readback;
 mod recipe;
 mod solve;
+mod source_words;
 mod structure;
 mod tolerance;
 mod verify;

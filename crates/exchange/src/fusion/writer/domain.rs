@@ -6,7 +6,7 @@
 use eyre::{Result, bail};
 
 use super::evidence;
-use super::formula::{Formula, Function, Sign};
+use super::formula::{Formula, Function, Quantity, Sign};
 use super::range::Range;
 use crate::{Origin, Outcome, Transfer};
 
@@ -22,6 +22,10 @@ pub trait Known {
     fn is_multiple(&self, formula: &Formula, other: &Formula) -> Option<f64>;
     /// A formula in the words that a person would type
     fn words(&self, formula: &Formula) -> String;
+    /// The value now, whatever it counts
+    fn amount_now(&self, formula: &Formula) -> Option<Quantity>;
+    /// A formula in the words that the source would have for it
+    fn source_words(&self, formula: &Formula) -> String;
 }
 
 /// What a part of a formula needs to have a value
@@ -71,6 +75,31 @@ impl<'a> Need<'a> {
     }
 }
 
+/// A line for the source that keeps a formula away from 0, or only from going below it
+fn example(of: &Formula, needs: Needs, known: &impl Known) -> Option<String> {
+    let now = known.amount_now(of)?;
+    let unit = now.source_unit()?;
+    let limit = match needs {
+        Needs::NotBelow => ">=",
+        Needs::NotZero if now.value < 0.0 => "<",
+        Needs::NotZero => ">",
+    };
+    let words = known.source_words(of);
+    Some(format!("`require {words} {limit} 0{unit}`"))
+}
+
+/// What an example asks of a formula
+#[derive(Clone, Copy)]
+enum Needs {
+    NotZero,
+    NotBelow,
+}
+
+fn advice(example: Option<String>) -> String {
+    let such = example.map_or_else(String::new, |own| format!(", such as {own}"));
+    format!("State a limit for it in the source{such}")
+}
+
 /// Fails unless every divisor stays away from 0 and every root is taken of something that is not
 /// below 0, for all values that the source accepts
 pub fn check(formula: &Formula, known: &impl Known) -> Result<()> {
@@ -78,9 +107,9 @@ pub fn check(formula: &Formula, known: &impl Known) -> Result<()> {
         None => Ok(()),
         Some(Need::Divisor { whole, by }) => {
             let advice = if known.is_distance(by) {
-                "This is the distance between two points. State in the source how far apart they stay, such as `require from.distance_to(to) >= 1mm`, with these two points and the least distance of the design"
+                "This is the distance between two points. State in the source how far apart they stay, such as `require from.distance_to(to) >= 1mm`, with these two points and the least distance of the design".into()
             } else {
-                "State a limit for it in the source, such as `require divisor > 0`"
+                advice(example(by, Needs::NotZero, known))
             };
             bail!(
                 "{} divides by {}, which nothing in the source keeps away from 0, and Fusion keeps old sizes without a word when it is 0. {advice}",
@@ -89,9 +118,14 @@ pub fn check(formula: &Formula, known: &impl Known) -> Result<()> {
             )
         }
         Some(Need::Root { whole, of }) => bail!(
-            "{} takes the root of {}, which nothing in the source keeps from going below 0, and Fusion keeps old sizes without a word then. State a limit for it in the source, such as `require value >= 0`",
+            "{} takes the root of {}, which nothing in the source keeps from going below 0, and Fusion keeps old sizes without a word then. {}",
             known.words(whole),
-            known.words(of)
+            known.words(of),
+            advice(example(
+                of.counted_area().unwrap_or(of),
+                Needs::NotBelow,
+                known
+            ))
         ),
     }
 }

@@ -15,10 +15,11 @@ use feruscad_files::parametric::{Boolean, Origin};
 use feruscad_kernel::{Placement, trig};
 
 use super::domain::{self, Known};
-use super::formula::{Formula, Kind, NameError, ParameterName};
+use super::formula::{Formula, Kind, NameError, ParameterName, Quantity};
 use super::meaning::Meanings;
 use super::range::{Range, Side};
 use super::solve::solved;
+use super::source_words;
 use super::tolerance::SPECK;
 
 #[path = "loft.rs"]
@@ -765,6 +766,12 @@ impl SourceNames {
     fn of<'a>(&'a self, source: &'a str) -> &'a str {
         self.0.get(source).map_or(source, ParameterName::as_str)
     }
+
+    fn source_of<'a>(&'a self, name: &'a str) -> &'a str {
+        let mut all = self.0.iter();
+        all.find(|(_, own)| own.as_str() == name)
+            .map_or(name, |(source, _)| source)
+    }
 }
 
 /// How a sketch became a body
@@ -833,6 +840,20 @@ impl Known for Recipe {
 
     fn words(&self, formula: &Formula) -> String {
         Self::words(self, formula)
+    }
+
+    fn amount_now(&self, formula: &Formula) -> Option<Quantity> {
+        Self::amount_now(self, formula).ok()
+    }
+
+    fn source_words(&self, formula: &Formula) -> String {
+        source_words::of(formula, &|id| {
+            let own = &self.sizes[id.0];
+            match own.origin {
+                Origin::Generated => Err(&own.formula),
+                _ => Ok(self.names.source_of(own.name())),
+            }
+        })
     }
 }
 
@@ -1223,6 +1244,16 @@ impl Recipe {
         Ok(Stated { formula, value })
     }
 
+    /// Whether a formula has a value now, whatever it counts, such as an area
+    pub fn has_value(&self, formula: &Formula) -> bool {
+        self.amount_now(formula)
+            .is_ok_and(|own| own.value.is_finite())
+    }
+
+    fn amount_now(&self, formula: &Formula) -> Result<Quantity> {
+        formula.quantity(&|id| (self.sizes[id.0].value, self.sizes[id.0].kind))
+    }
+
     /// What a formula counts
     pub fn kind_of(&self, formula: &Formula) -> Result<Kind> {
         Ok(self.value("of a part", formula)?.1)
@@ -1247,7 +1278,7 @@ impl Recipe {
     /// Notes bounds that a formula never leaves, as the source refuses an edit that would do that.
     /// Gives false and notes nothing when it is out of them now
     pub fn declare(&mut self, formula: Formula, bounds: Range) -> Result<bool> {
-        let value = formula.amount_now(&|id| (self.sizes[id.0].value, self.sizes[id.0].kind))?;
+        let value = self.amount_now(&formula)?.value;
         if !bounds.holds(value) {
             return Ok(false);
         }
