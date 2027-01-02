@@ -737,3 +737,108 @@ fn a_turning_part_takes_its_pressed_pin_along() {
     assert_eq!(a.verdict, Verdict::Holds(Basis::Bounded), "{a}");
     assert!((a.measured.unwrap().value - 3.858).abs() < 0.02, "{a}");
 }
+
+/// A block under a shelf that it reaches 0.4 mm behind, and one below it that it stands on
+fn hooked() -> [Part; 3] {
+    let block = span((0.0, 20.0), (0.0, 20.0), (0.0, 5.0));
+    let shelf = span((19.6, 30.0), (-5.0, 25.0), (5.2, 8.0));
+    let table = span((-50.0, 50.0), (-50.0, 50.0), (-4.0, -0.1));
+    [("block", block), ("shelf", shelf), ("table", table)]
+        .map(|(name, s)| Part::new(name, &s).unwrap())
+}
+
+#[test]
+fn a_stop_has_to_be_deeper_than_the_parts_can_give() {
+    let parts = hooked();
+    let [block, _, table] = &parts;
+    let give = |way, reach, give| {
+        let play = PartPlay::along(block, way, reach).unwrap();
+        play.deeper_than(mm(give)).unwrap()
+    };
+    let most = Reach::AtMost(mm(0.5));
+    let up = |by| give(Direction::Z, most, by);
+    let found: Vec<Answer> = [
+        up(0.3),
+        up(0.4),
+        up(0.5),
+        give(-Direction::Z, most, 9.9),
+        give(Direction::Z, Reach::Locked(mm(0.5)), 0.5),
+    ]
+    .into_iter()
+    .flat_map(|play| plays(&parts, vec![play]))
+    .collect();
+    let verdicts: Vec<bool> = found.iter().map(|a| a.verdict.is_holds()).collect();
+    assert_eq!(verdicts, [true, false, false, true, false, true]);
+    let stop = ("shelf", 0.4);
+    assert_stop(
+        &found[0],
+        Verdict::Holds(Basis::Bounded),
+        0.2,
+        "toward +z, until it meets shelf, which reaches {depth} into its way",
+        stop,
+    );
+    assert_stop(
+        &found[2],
+        Verdict::Fails(Basis::Bounded),
+        0.2,
+        "toward +z, until it meets shelf, which reaches {depth} into its way. The stop should reach more than 0.5mm, which is how far the parts can give",
+        stop,
+    );
+
+    let code = |p: feruscad::Result<PartPlay>| p.unwrap_err().code;
+    for x in [0.0, -0.1, 10.0, f64::NAN] {
+        let play = PartPlay::along(block, Direction::Z, most).unwrap();
+        assert_eq!(code(play.deeper_than(mm(x))), FaultCode::OutOfRange, "{x}");
+    }
+    for reach in [Reach::Free, Reach::AtLeast(mm(0.1))] {
+        let play = PartPlay::along(block, Direction::Z, reach).unwrap();
+        assert_eq!(code(play.deeper_than(mm(0.1))), FaultCode::BadOptions);
+    }
+    let digest = |play: PartPlay| {
+        let rules = vec![play.without(&[table]).unwrap().into()];
+        let made = Design::new(&Printer::unmeasured(), parts.to_vec(), vec![], rules).unwrap();
+        made.digest().to_string()
+    };
+    let plain = digest(PartPlay::along(block, Direction::Z, most).unwrap());
+    assert!(plain != digest(up(0.3)) && digest(up(0.3)) != digest(up(0.31)));
+}
+
+#[test]
+fn a_stop_without_a_proven_depth_is_not_deep_enough() {
+    let parts = pressed(0.05);
+    let [block, pin] = &parts;
+    let play = PartPlay::along(block, Direction::Z, Reach::AtMost(mm(0.5)))
+        .and_then(|play| play.deeper_than(mm(0.1)))
+        .unwrap();
+    let press = vec![PartFit::press(block, pin).unwrap()];
+    let found = answers(&parts, press, vec![play.into()], Subject::Play);
+    assert_text(
+        &found[0],
+        Verdict::Fails(Basis::Proof),
+        Some(mm(0.0)),
+        "toward +z, until it meets pin. The stop should reach more than 0.1mm, which is how far the parts can give, but a press fit holds it, which has no depth",
+    );
+
+    let parts = hooked();
+    let play = PartPlay::along(&parts[0], Direction::Z, Reach::AtMost(mm(0.5)))
+        .and_then(|play| play.deeper_than(mm(0.1)))
+        .unwrap();
+    let report = Budget::new().time(Duration::from_millis(990)).run(|| {
+        let made = Design::new(
+            &Printer::unmeasured(),
+            parts.to_vec(),
+            vec![],
+            vec![play.clone().into()],
+        )?;
+        Ok(made.verify(&Exceptions::none()).unwrap_err().report)
+    });
+    let answers = report.expect("the run ends in time").answers;
+    let short = answers.iter().find(|a| a.subject == Subject::Play).unwrap();
+    assert_eq!(short.verdict, Verdict::NotClear, "{short}");
+    assert!(
+        short
+            .text
+            .ends_with("but too little time is left to search for the depth"),
+        "{short}"
+    );
+}

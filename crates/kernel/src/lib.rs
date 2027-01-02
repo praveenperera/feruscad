@@ -201,9 +201,10 @@ pub use mass::{Inertia, LinearProps, MainBox, MaterialDensity, SurfaceProps, Vol
 pub use mates::{MateError, MateFailure, MateGeometry, MatePair, MateRule, MateSolution, Mates};
 pub use mesh::Mesh;
 pub use motion::{
-    Approach, DepthError, MayTouch, Motion, MotionError, MotionPart, MotionReport, PartMove,
-    PartPath, PartRest, PartTrack, Play, PlayStop, Seat, Seated, StopDepth, Stroke, ToolBlocked,
-    ToolHandle, ToolPath, ToolPhase, placement_at, play_of, screw_moves, stop_depth, way_out,
+    Approach, DEEPEST_STOP, DepthError, DepthSearch, MayTouch, Motion, MotionError, MotionPart,
+    MotionReport, PartMove, PartPath, PartRest, PartTrack, Play, PlayStop, Seat, Seated, StopDepth,
+    Stroke, TooShallow, ToolBlocked, ToolHandle, ToolPath, ToolPhase, placement_at, play_of,
+    screw_moves, stop_depth, way_out,
 };
 pub use nearest::Nearby;
 pub use nearest::closest_on_triangle;

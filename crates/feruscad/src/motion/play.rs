@@ -55,6 +55,8 @@ pub struct PartPlay {
     /// They were taken out before
     taken: Vec<Name>,
     way: Way,
+    /// What stops them has to reach farther than this into their way
+    deeper_than: Option<Length>,
 }
 
 /// A way to go, with how far that should be
@@ -84,6 +86,25 @@ struct Stopped<'a> {
     by: &'a Name,
     place: Option<kernel::V3>,
     is_pressed: bool,
+}
+
+/// What is known about how deep a stop is
+enum Depth {
+    /// Nothing stops the part, or a press fit holds it, which has no depth
+    Without,
+    Searched {
+        found: kernel::DepthSearch,
+        /// The deepest contact in whole thousandths. None without one that large
+        told: Option<StopDepth>,
+    },
+    /// The search failed for this reason, which says nothing about the stop
+    Unknown(String),
+}
+
+/// Why a stop is not known to be as deep as it has to be
+enum Shallow {
+    Fails(String),
+    Unclear(String),
 }
 
 /// Why nobody knows how far a part goes
@@ -118,8 +139,14 @@ struct Went<'a> {
 
 impl Digested for PartPlay {
     fn digest_into(&self, d: &mut Digester) {
-        let Self { going, taken, way } = self;
+        let Self {
+            going,
+            taken,
+            way,
+            deeper_than,
+        } = self;
         d.all(&[going, taken, way]);
+        d.added("deeper than", deeper_than.as_ref());
     }
 }
 
@@ -164,6 +191,13 @@ impl<D: Drive> Reach<D> {
         }
     }
 
+    fn has_to_stop(self) -> bool {
+        match self {
+            Self::AtMost(_) | Self::Locked(_) => true,
+            Self::AtLeast(_) | Self::Free => false,
+        }
+    }
+
     /// The verdict on a way of so much, and the limits to print with it
     fn judge(self, went: &Went<'_>) -> (Verdict, Option<Limits>) {
         let far = went.travel.unwrap_or(0.0);
@@ -201,6 +235,7 @@ impl PartPlay {
             going: vec![part.name().clone()],
             taken: Vec::new(),
             way,
+            deeper_than: None,
         }
     }
 
@@ -209,7 +244,7 @@ impl PartPlay {
         let is_length = |x: Length| (0.0..=kernel::REACH).contains(&x.in_mm());
         if !reach.limit().is_none_or(is_length) {
             let reason = "a part goes from 0 mm to 1 km";
-            return Err(bad(FaultCode::OutOfRange, part, reason));
+            return Err(bad(FaultCode::OutOfRange, part.name(), reason));
         }
         Ok(Self::new(part, Way::Along(way, reach)))
     }
@@ -220,7 +255,7 @@ impl PartPlay {
         let is_angle = |x: Angle| (0.0..360.0).contains(&x.in_degrees());
         if !reach.limit().is_none_or(is_angle) {
             let reason = "a turn has 0 degrees or more, and less than 360";
-            return Err(bad(FaultCode::OutOfRange, part, reason)
+            return Err(bad(FaultCode::OutOfRange, part.name(), reason)
                 .hint("for one that goes all around, ask that it is free"));
         }
         let through = axis.through;
@@ -228,7 +263,7 @@ impl PartPlay {
             == [true; 3];
         if !is_near {
             let reason = "the axis that it turns around is more than 1 km away";
-            return Err(bad(FaultCode::OutOfRange, part, reason));
+            return Err(bad(FaultCode::OutOfRange, part.name(), reason));
         }
         Ok(Self::new(part, Way::Around(axis, reach)))
     }
@@ -251,10 +286,51 @@ impl PartPlay {
         Ok(self)
     }
 
+    /// The same where the stop also has to be deeper than this, for parts that something holds which can
+    /// bend, such as the arms around a bead
+    ///
+    /// `give` is how far the parts can move aside from each other where they meet, so the largest way of
+    /// any arm. You state it, and nothing here measures it. The part cannot get past as long as they give
+    /// no more than that. Only a proven depth holds, which [`Answer::stop_depth`] tells, and a depth of
+    /// just `give` does not
+    ///
+    /// It is more than 0 mm and less than 10 mm, and only goes with [`Reach::AtMost`] and
+    /// [`Reach::Locked`], where both ways have to be that deep
+    ///
+    /// ```
+    /// # use feruscad::{Direction, Part, PartPlay, Point3, Reach, Solid, mm};
+    /// # let cube = Solid::block(mm(9.0), mm(9.0), mm(9.0), Point3::new(mm(0.0), mm(0.0), mm(0.0)))?;
+    /// # let plug = Part::new("plug", &cube)?;
+    /// let held = PartPlay::along(&plug, Direction::Z, Reach::AtMost(mm(0.5)))?;
+    /// // the arms can spread by 0.3 mm until the housing stops them
+    /// let held = held.deeper_than(mm(0.3))?;
+    /// # Ok::<(), feruscad::Fault>(())
+    /// ```
+    pub fn deeper_than(self, give: Length) -> Result<Self> {
+        let has_to_stop = match self.way {
+            Way::Along(_, reach) => reach.has_to_stop(),
+            Way::Around(_, reach) => reach.has_to_stop(),
+        };
+        if !has_to_stop {
+            let reason = "only a part that has to stop can ask how deep its stop is";
+            return Err(bad(FaultCode::BadOptions, self.part(), reason)
+                .hint("ask that it goes at most so far, or that it is locked"));
+        }
+        let mm = give.in_mm();
+        if !(mm > 0.0 && mm < kernel::DEEPEST_STOP) {
+            let reason = "a stop is deeper than a length above 0 mm and below 10 mm";
+            return Err(bad(FaultCode::OutOfRange, self.part(), reason));
+        }
+        Ok(Self {
+            deeper_than: Some(give),
+            ..self
+        })
+    }
+
     fn is_new(&self, part: &Part) -> Result<()> {
         if self.names().any(|n| n == part.name()) {
             let reason = "it is named twice in how far a part goes";
-            return Err(bad(FaultCode::NameTaken, part, reason));
+            return Err(bad(FaultCode::NameTaken, part.name(), reason));
         }
         Ok(())
     }
@@ -456,7 +532,7 @@ impl PartPlay {
             Ok((went, depth))
         });
         let mut answer = match found {
-            Ok((went, depth)) => judged(reach, &went, depth, self.going.len() > 1),
+            Ok((went, depth)) => self.judged(reach, &went, &depth),
             Err(Missed::Motion(MotionError::Unproven { second, value, .. })) => unclear(format!(
                 "nothing is known from {} on, as it stays too close to {second} for too long. Leave a wider gap between them",
                 D::of_count(rough(value))
@@ -471,20 +547,19 @@ impl PartPlay {
         answer
     }
 
-    /// How deep the contact is that stopped them. None without one, as in a press fit, and where the
-    /// search for it fails, since how far they went is known without it. Only a stop from another thread
-    /// ends the answer too
+    /// How deep the contact is that stopped them. A search that fails ends the answer only if another
+    /// thread asked to stop, since how far they went is known without it
     fn depth(
         &self,
         step: PartMove,
         parts: &[Part],
         went: &Went<'_>,
-    ) -> std::result::Result<Option<StopDepth>, Missed> {
+    ) -> std::result::Result<Depth, Missed> {
         let (Some(travel), Some(stopped)) = (went.travel, &went.stopped) else {
-            return Ok(None);
+            return Ok(Depth::Without);
         };
         if stopped.is_pressed {
-            return Ok(None);
+            return Ok(Depth::Without);
         }
         let solids = |is_going: bool| {
             let is_there = |p: &&Part| !self.taken.contains(p.name());
@@ -495,27 +570,32 @@ impl PartPlay {
                 .map(|p| Ok((p.name(), p.placed_whole()?)))
                 .collect::<Result<Vec<_>>>()
         };
-        let (Ok(going), Ok(others)) = (solids(true), solids(false)) else {
-            return Ok(None);
+        let (going, others) = match (solids(true), solids(false)) {
+            (Ok(going), Ok(others)) => (going, others),
+            (Err(e), _) | (_, Err(e)) => return Ok(Depth::Unknown(e.to_string())),
         };
         let going: Vec<&kernel::Solid> = going.iter().map(|(_, s)| &**s).collect();
         let in_the_way: Vec<(&str, &kernel::Solid)> =
             others.iter().map(|(n, s)| (n.as_str(), &**s)).collect();
-        let found = match kernel::stop_depth(&going, &in_the_way, step, travel) {
-            Ok(found) => found,
-            Err(kernel::DepthError::Stopped) => {
-                return Err(kernel::ShapeError::from(kernel::Limit::Stopped).into());
+        match kernel::stop_depth(&going, &in_the_way, step, travel) {
+            Ok(found) => {
+                let told = found.deepest.as_ref().and_then(|own| {
+                    let at_least = rounded_down(own.depth);
+                    let (by, _) = others.iter().find(|(name, _)| name.as_str() == own.part)?;
+                    (at_least > 0.0).then(|| StopDepth {
+                        part: (*by).clone(),
+                        at_least: Length::mm(at_least),
+                    })
+                });
+                Ok(Depth::Searched { found, told })
             }
-            Err(kernel::DepthError::NoTime | kernel::DepthError::Shape(_)) => None,
-        };
-        Ok(found.and_then(|own| {
-            let at_least = rounded_down(own.depth);
-            let (by, _) = others.iter().find(|(name, _)| name.as_str() == own.part)?;
-            (at_least > 0.0).then(|| StopDepth {
-                part: (*by).clone(),
-                at_least: Length::mm(at_least),
-            })
-        }))
+            Err(kernel::DepthError::Stopped) => {
+                Err(kernel::ShapeError::from(kernel::Limit::Stopped).into())
+            }
+            Err(e @ (kernel::DepthError::NoTime | kernel::DepthError::Shape(_))) => {
+                Ok(Depth::Unknown(e.to_string()))
+            }
+        }
     }
 
     /// The one that is stopped first stops all that go along, and without a stop all come out
@@ -584,6 +664,85 @@ impl PartPlay {
         }
         Ok(went)
     }
+
+    fn judged<D: Drive>(&self, reach: Reach<D>, went: &Went<'_>, depth: &Depth) -> Answer {
+        // a contact is found just before it happens, and nothing should fail over that
+        let travel = went.travel.map(|x| tidy(rough(x)));
+        let went = Went {
+            travel,
+            stopped: went.stopped.as_ref().map(|s| Stopped { ..*s }),
+        };
+        let (mut verdict, limits) = reach.judge(&went);
+        let is_right = verdict.is_holds();
+        let stop_depth = match depth {
+            Depth::Searched { told, .. } => told.clone(),
+            Depth::Without | Depth::Unknown(_) => None,
+        };
+        let text = match (&went.stopped, travel) {
+            (Some(s), _) => {
+                let are_several = self.going.len() > 1;
+                let who = if are_several { s.who.as_str() } else { "it" };
+                let mut text = format!("until {who} meets {}", s.by);
+                if let Some(StopDepth { part, at_least }) = &stop_depth {
+                    text += &if part == s.by {
+                        format!(", which reaches at least {at_least} into its way")
+                    } else {
+                        format!(", and {part} reaches at least {at_least} into its way")
+                    };
+                }
+                if !is_right && reach == Reach::Free {
+                    text += ". It should come free";
+                }
+                if !is_right && s.is_pressed {
+                    text += ". The two are pressed together, so name the other one too if it goes along";
+                }
+                match self.deeper_than.and_then(|give| depth.shallower_than(give)) {
+                    Some(Shallow::Fails(why)) => {
+                        text += &format!(". {why}");
+                        if let Verdict::Holds(basis) = verdict {
+                            verdict = Verdict::Fails(basis);
+                        }
+                    }
+                    Some(Shallow::Unclear(why)) => {
+                        text += &format!(". {why}");
+                        if verdict.is_holds() {
+                            verdict = Verdict::NotClear;
+                        }
+                    }
+                    None => {}
+                }
+                text
+            }
+            (None, None) => "where no other part could stop it".into(),
+            (None, Some(_)) => "and then it is free".into(),
+        };
+        Answer {
+            measured: travel.map(|x| -> Quantity { D::of_count(x).into() }),
+            limits,
+            place: went.stopped.and_then(|s| s.place).map(Into::into),
+            stop_depth,
+            ..Answer::new(Subject::Play, verdict, text)
+        }
+    }
+}
+
+impl Depth {
+    /// Why a stop is not known to be deeper than the parts can give. None if it is
+    fn shallower_than(&self, give: Length) -> Option<Shallow> {
+        let wanted =
+            format!("The stop should reach more than {give}, which is how far the parts can give");
+        match self {
+            Self::Without => Some(Shallow::Fails(format!(
+                "{wanted}, but a press fit holds it, which has no depth"
+            ))),
+            Self::Searched { found, .. } => match found.prove_deeper_than(give.in_mm()) {
+                Ok(()) => None,
+                Err(kernel::TooShallow::Measured) => Some(Shallow::Fails(wanted)),
+                Err(why) => Some(Shallow::Fails(format!("{wanted}, but {why}"))),
+            },
+            Self::Unknown(why) => Some(Shallow::Unclear(format!("{wanted}, but {why}"))),
+        }
+    }
 }
 
 /// Whether a press fit of the design holds two parts together
@@ -600,58 +759,12 @@ fn rounded_down(size: f64) -> f64 {
     tidy(((size + ROUNDING) * 1000.0).floor() / 1000.0)
 }
 
-fn judged<D: Drive>(
-    reach: Reach<D>,
-    went: &Went<'_>,
-    stop_depth: Option<StopDepth>,
-    are_several: bool,
-) -> Answer {
-    // a contact is found just before it happens, and nothing should fail over that
-    let travel = went.travel.map(|x| tidy(rough(x)));
-    let went = Went {
-        travel,
-        stopped: went.stopped.as_ref().map(|s| Stopped { ..*s }),
-    };
-    let (verdict, limits) = reach.judge(&went);
-    let is_right = verdict.is_holds();
-    let text = match (&went.stopped, travel) {
-        (Some(s), _) => {
-            let who = if are_several { s.who.as_str() } else { "it" };
-            let mut text = format!("until {who} meets {}", s.by);
-            if let Some(StopDepth { part, at_least }) = &stop_depth {
-                text += &if part == s.by {
-                    format!(", which reaches at least {at_least} into its way")
-                } else {
-                    format!(", and {part} reaches at least {at_least} into its way")
-                };
-            }
-            if !is_right && reach == Reach::Free {
-                text += ". It should come free";
-            }
-            if !is_right && s.is_pressed {
-                text +=
-                    ". The two are pressed together, so name the other one too if it goes along";
-            }
-            text
-        }
-        (None, None) => "where no other part could stop it".into(),
-        (None, Some(_)) => "and then it is free".into(),
-    };
-    Answer {
-        measured: travel.map(|x| -> Quantity { D::of_count(x).into() }),
-        limits,
-        place: went.stopped.and_then(|s| s.place).map(Into::into),
-        stop_depth,
-        ..Answer::new(Subject::Play, verdict, text)
-    }
-}
-
 fn unclear(text: String) -> Answer {
     Answer::new(Subject::Play, Verdict::NotClear, text)
 }
 
-fn bad(code: FaultCode, part: &Part, reason: &str) -> Fault {
-    Fault::new(code, format!("part {}", part.name()), reason)
+fn bad(code: FaultCode, part: &Name, reason: &str) -> Fault {
+    Fault::new(code, format!("part {part}"), reason)
 }
 
 /// A direction for a person to read, such as `+x`

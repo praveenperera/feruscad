@@ -6,7 +6,8 @@ use std::time::Duration;
 use feruscad_kernel::trig::{cos, hypot, sin};
 use feruscad_kernel::{
     Affine, Budget, DepthError, Direction, Limit, PartMove, RingOptions, StopDepth, ThreadOptions,
-    ThreadSize, Tolerance, play_of, sphere, stop_depth, thread_cutter, threaded_rod, torus,
+    ThreadSize, Tolerance, TooShallow, play_of, sphere, stop_depth, thread_cutter, threaded_rod,
+    torus,
 };
 
 use super::super::*;
@@ -22,7 +23,9 @@ fn depth(part: &Solid, others: &[(&str, &Solid)], going: PartMove) -> StopDepth 
     let play = play_of(part, others, going).unwrap();
     assert!(play.stop.is_some(), "{play:?}");
     let found = stop_depth(&[part], others, going, play.travel).unwrap();
-    found.unwrap_or_else(|| panic!("no depth at {play:?}"))
+    found
+        .deepest
+        .unwrap_or_else(|| panic!("no depth at {play:?}"))
 }
 
 /// That a depth is never more than the true one, and as near to it as the search promises: 0.5 % or
@@ -244,7 +247,7 @@ fn a_fine_mesh_ends_within_the_work_and_still_gives_a_good_depth() {
     for chord in [0.01, 0.002] {
         let [base, ring] = gasket(Tolerance::new(chord, 8.0).unwrap());
         let found = stop_depth(&[&ring], &[("base", &base)], down, 0.0).unwrap();
-        let found = found.expect("a depth").depth;
+        let found = found.deepest.expect("a depth").depth;
         // the facets of the hole inside reach into it by up to the chord, which widens the wall
         assert!(found <= 5.05 + chord && found > 4.9, "{found} at {chord}");
     }
@@ -260,7 +263,7 @@ fn a_large_candidate_count_past_the_32_bit_product_limit_runs_to_the_end() {
     let copies = (100_000usize / (ring.triangle_count() / 2).max(1)).max(1);
     let parts: Vec<&Solid> = std::iter::repeat_n(&ring, copies).collect();
     let found = stop_depth(&parts, &[("base", &base)], down, 0.0).unwrap();
-    let found = found.expect("a depth").depth;
+    let found = found.deepest.expect("a depth").depth;
     assert!(found <= 5.06 && found > 4.9, "{found}");
 }
 
@@ -269,7 +272,9 @@ fn a_search_without_time_or_with_a_stop_says_so_and_leaves_the_budget_alone() {
     let block = span((0.0, 20.0), (0.0, 20.0), (0.0, 5.0));
     let shelf = span((17.0, 30.0), (0.0, 20.0), (5.0, 8.0));
     let depth_in = |budget: &Budget| {
-        budget.run(|| stop_depth(&[&block], &[("shelf", &shelf)], UP, 0.0).map(|own| own.unwrap()))
+        budget.run(|| {
+            stop_depth(&[&block], &[("shelf", &shelf)], UP, 0.0).map(|own| own.deepest.unwrap())
+        })
     };
     let found = depth_in(&Budget::default()).unwrap().unwrap();
     assert_depth(found.depth, 3.0);
@@ -289,4 +294,39 @@ fn a_search_without_time_or_with_a_stop_says_so_and_leaves_the_budget_alone() {
     });
     assert_eq!(ended, Err(Limit::Stopped));
     assert_eq!(told.into_inner(), Some(Err(DepthError::Stopped)));
+}
+
+#[test]
+fn a_stop_is_deeper_than_a_length_only_if_the_search_shows_it() {
+    let block = span((0.0, 20.0), (0.0, 20.0), (0.0, 5.0));
+    let shelf = span((19.6, 30.0), (-5.0, 25.0), (5.0, 8.0));
+    let found = stop_depth(&[&block], &[("shelf", &shelf)], UP, 0.0).unwrap();
+    assert!(!found.is_cut_short);
+    assert_depth(found.deepest.as_ref().unwrap().depth, 0.4);
+    assert_eq!(found.prove_deeper_than(0.39), Ok(()));
+    for length in [0.4, 0.5] {
+        assert_eq!(found.prove_deeper_than(length), Err(TooShallow::Measured));
+    }
+    // parts that overlap from the start have no faces that meet
+    let inside = span((10.0, 30.0), (-5.0, 25.0), (2.0, 8.0));
+    let found = stop_depth(&[&block], &[("inside", &inside)], UP, 0.0).unwrap();
+    assert_eq!(found.deepest, None);
+    assert_eq!(found.prove_deeper_than(0.1), Err(TooShallow::NoFaces));
+}
+
+#[test]
+fn ridges_that_cross_are_as_deep_as_the_slopes_on_both() {
+    let roof = |turn: f64| {
+        let bar = centered(4.0, 20.0, 4.0)
+            .moved(Affine::turn_y(45.0))
+            .unwrap();
+        bar.moved(Affine::turn_z(turn)).unwrap()
+    };
+    let above = shifted(&roof(90.0), v3(0.0, 0.0, 8.0));
+    let travel = play_of(&roof(0.0), &[("above", &above)], UP)
+        .unwrap()
+        .travel;
+    let found = stop_depth(&[&roof(0.0)], &[("above", &above)], UP, travel).unwrap();
+    // each slope goes on for half of a diagonal of 4 mm by 4 mm
+    assert_depth(found.deepest.unwrap().depth, 32f64.sqrt());
 }

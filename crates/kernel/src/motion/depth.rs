@@ -28,8 +28,11 @@ use crate::vector::{ORIGIN, V2, V3, v2, v3};
 /// Faces that meet within this of a stop, in mm of the way, belong to it
 const TOGETHER: f64 = 0.05;
 
-/// The search ends at this depth, in mm
-const DEEPEST: f64 = 10.0;
+/// The search for the depth of a stop ends here, in mm
+pub const DEEPEST_STOP: f64 = 10.0;
+
+/// What the calculation of a depth may be off by, in mm
+const SAME: f64 = 5e-6;
 
 /// A face that leans less than this against the way, as a part of its length, is beside the way
 const LEANS: f64 = 1e-9;
@@ -78,6 +81,50 @@ pub struct StopDepth {
     pub depth: f64,
 }
 
+/// What a search found out about a stop
+#[derive(Clone, Debug, PartialEq)]
+pub struct DepthSearch {
+    /// The deepest contact. None if no place was found where faces meet
+    pub deepest: Option<StopDepth>,
+    /// Whether it used up its work before it was through, so that there may be a deeper place
+    pub is_cut_short: bool,
+}
+
+impl DepthSearch {
+    /// Shows that the stop is deeper than so many mm. Just as deep is not enough
+    pub fn prove_deeper_than(&self, length: f64) -> Result<(), TooShallow> {
+        match &self.deepest {
+            Some(own) if own.depth > length + SAME => Ok(()),
+            _ if self.is_cut_short => Err(TooShallow::CutShort),
+            Some(_) => Err(TooShallow::Measured),
+            None => Err(TooShallow::NoFaces),
+        }
+    }
+}
+
+/// Why a search does not show that a stop is deep enough
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooShallow {
+    /// It looked everywhere, and no place is deeper
+    Measured,
+    /// It looked everywhere, and no faces meet
+    NoFaces,
+    /// It used up its work before it found a place that is deeper
+    CutShort,
+}
+
+impl fmt::Display for TooShallow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Measured => "the search found no deeper contact",
+            Self::NoFaces => "the search found no faces that meet there",
+            Self::CutShort => {
+                "the search used up its work before it found more, so the depth may be larger"
+            }
+        })
+    }
+}
+
 /// Why a search tells no depth. None of it says anything about the stop
 #[derive(Clone, Debug, PartialEq)]
 pub enum DepthError {
@@ -120,8 +167,7 @@ impl From<Limit> for DepthError {
 }
 
 /// How deep the contact is that stops parts which go together after `travel`, which
-/// [`play_of`](super::play_of) gives for the same solids and the same way. None where they only meet the
-/// others at edges or points
+/// [`play_of`](super::play_of) gives for the same solids and the same way
 ///
 /// Of several contacts, the deepest counts. It is never more than there is, but for the facets of round
 /// faces. It says nothing about strength
@@ -132,7 +178,17 @@ pub fn stop_depth(
     others: &[(&str, &Solid)],
     going: PartMove,
     travel: f64,
-) -> Result<Option<StopDepth>, DepthError> {
+) -> Result<DepthSearch, DepthError> {
+    depth_within(parts, others, going, travel, MOST_WORK)
+}
+
+fn depth_within(
+    parts: &[&Solid],
+    others: &[(&str, &Solid)],
+    going: PartMove,
+    travel: f64,
+    most_work: u64,
+) -> Result<DepthSearch, DepthError> {
     let going = going.with_ratio(if going.ratio() < 0.0 { -1.0 } else { 1.0 });
     let view = View::of(going)?;
     let there = parts
@@ -147,11 +203,19 @@ pub fn stop_depth(
         })
         .collect();
     let solids: Vec<&Solid> = others.iter().map(|(_, other)| *other).collect();
-    let found = Search::new(&there, &solids, view).run()?;
-    Ok(found.map(|(other, depth)| StopDepth {
-        part: others[other].0.into(),
-        depth,
-    }))
+    let mut search = Search::new(&there, &solids, view, most_work);
+    let is_cut_short = match search.run() {
+        Ok(()) => false,
+        Err(Ended::UsedUp) => true,
+        Err(Ended::Failed(e)) => return Err(e),
+    };
+    Ok(DepthSearch {
+        deepest: search.by.map(|other| StopDepth {
+            part: others[other].0.into(),
+            depth: search.best.min(DEEPEST_STOP),
+        }),
+        is_cut_short,
+    })
 }
 
 /// Why a search ends early
@@ -168,9 +232,9 @@ struct Work {
 }
 
 impl Work {
-    fn new() -> Self {
+    fn new(units: u64) -> Self {
         Self {
-            left: MOST_WORK,
+            left: units,
             until_asked: 0,
         }
     }
@@ -347,7 +411,7 @@ fn above_zero([start, end]: [f64; 2]) -> Option<[f64; 2]> {
 #[derive(Clone, Copy)]
 struct End {
     gap: f64,
-    /// With the share of its length where it is near. None if it is farther than [`DEEPEST`]
+    /// With the share of its length where it is near. None if it is farther than [`DEEPEST_STOP`]
     line: Option<([V3; 2], f64)>,
 }
 
@@ -356,7 +420,7 @@ impl End {
     /// than their mean, with the same weights that give the place from them
     fn most_at(self, seen: &Seen, places: &[V2]) -> Vec<f64> {
         let Some((line, share)) = self.line else {
-            return vec![DEEPEST; places.len()];
+            return vec![DEEPEST_STOP; places.len()];
         };
         let near = seen.view.near_part(line, share, 2.0 * seen.radius);
         let ([a, b], beside) = seen.view.chord(near);
@@ -395,7 +459,7 @@ impl Ends {
         let probe = Bounds::point(v3(from.x, from.y, 0.0));
         let gap2 = |i: u32| self.tree.nodes[i as usize].bounds.gap2(probe);
         let mut end = End {
-            gap: DEEPEST,
+            gap: DEEPEST_STOP,
             line: None,
         };
         let mut open = Vec::new();
@@ -712,7 +776,7 @@ struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    fn new(parts: &'a [Solid], others: &[&'a Solid], view: View) -> Self {
+    fn new(parts: &'a [Solid], others: &[&'a Solid], view: View, most_work: u64) -> Self {
         let faces = |solid, facing| Faces::new(solid, view, facing);
         Self {
             parts: parts.iter().map(|own| faces(own, Facing::Ahead)).collect(),
@@ -723,28 +787,19 @@ impl<'a> Search<'a> {
             by: None,
             open: BinaryHeap::new(),
             pieces: Vec::new(),
-            work: Work::new(),
+            work: Work::new(most_work),
             stack: Vec::new(),
             near: Vec::new(),
         }
     }
 
-    /// The number of the other part with the deepest place, and the depth there
-    fn run(mut self) -> Result<Option<(usize, f64)>, DepthError> {
-        match self.search() {
-            Ok(()) | Err(Ended::UsedUp) => {}
-            Err(Ended::Failed(e)) => return Err(e),
-        }
-        Ok(self.by.map(|other| (other, self.best.min(DEEPEST))))
-    }
-
     /// Looks at whole triangles first, and then at pieces of the most promising ones. If there are too
     /// many triangles, half of the work is for the pieces
-    fn search(&mut self) -> Result<(), Ended> {
+    fn run(&mut self) -> Result<(), Ended> {
         let triangles = self.candidates()?;
         let mut whole = scattered(triangles.len()).map(|i| triangles[i]);
         let for_pieces = self.work.left / 2;
-        while self.best < DEEPEST {
+        while self.best < DEEPEST_STOP {
             let enough = rank_of(self.enough());
             let promising = self.open.peek().filter(|(most, _)| *most > enough);
             let promising = promising.map(|&(_, i)| i);
@@ -890,7 +945,40 @@ fn met_from(solid: &Solid, p: V3, ahead: V3, t: Triangle) -> (V3, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::scattered;
+    use super::{DepthSearch, TooShallow, depth_within, scattered};
+    use crate::motion::PartMove;
+    use crate::plane::Direction;
+    use crate::primitive::{BoxPosition, block};
+    use crate::vector::v3;
+
+    #[test]
+    fn a_search_that_used_up_its_work_says_so() {
+        let low = block(v3(20.0, 20.0, 5.0), BoxPosition::Corner(v3(0.0, 0.0, 0.0))).unwrap();
+        let shelf = BoxPosition::Corner(v3(19.6, -5.0, 5.0));
+        let shelf = block(v3(10.0, 30.0, 3.0), shelf).unwrap();
+        let up = PartMove::Slide {
+            along: Direction::Z,
+            ratio: 1.0,
+        };
+        let found_with = |work| depth_within(&[&low], &[("shelf", &shelf)], up, 0.0, work).unwrap();
+        let searches: Vec<DepthSearch> = (0..)
+            .map(|i| found_with(20 * i))
+            .take_while(|found| found.is_cut_short)
+            .collect();
+        let depths: Vec<f64> = searches
+            .iter()
+            .filter_map(|found| Some(found.deepest.as_ref()?.depth))
+            .collect();
+        assert!(!depths.is_empty() && depths.len() < searches.len());
+        assert!(depths.iter().all(|own| (0.06..0.4 + 1e-9).contains(own)));
+        for found in &searches {
+            assert_eq!(found.prove_deeper_than(0.5), Err(TooShallow::CutShort));
+            let proven = found.prove_deeper_than(0.05);
+            assert_eq!(proven.is_ok(), found.deepest.is_some());
+        }
+        let whole = found_with(super::MOST_WORK);
+        assert_eq!(whole.prove_deeper_than(0.5), Err(TooShallow::Measured));
+    }
 
     #[test]
     fn scattered_visits_every_index_even_past_32_bit_products() {

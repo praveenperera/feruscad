@@ -30,7 +30,7 @@ use pair::{PartNumber, Together};
 use search::{EFFORT, Facets, Near, TOUCH};
 use skin::Skin;
 
-pub use depth::{DepthError, StopDepth, stop_depth};
+pub use depth::{DEEPEST_STOP, DepthError, DepthSearch, StopDepth, TooShallow, stop_depth};
 pub use error::MotionError;
 pub use insertion::{Seat, Seated, Stroke, ToolBlocked, ToolHandle, ToolPath, ToolPhase, way_out};
 pub(crate) use moves::map_of;
