@@ -1540,6 +1540,9 @@ pub fn answer_fields(own: &Found) -> Vec<(&'static str, Json)> {
     if let Some(stack) = &own.stack {
         fields.push(("tolerance_stack", report_value(stack.as_ref().into())));
     }
+    if let Some(depth) = &own.stop_depth {
+        fields.push(("stop_depth", report_value(depth.into())));
+    }
     fields
 }
 

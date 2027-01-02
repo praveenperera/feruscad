@@ -1170,6 +1170,47 @@ fn a_clearance_with_play_tells_a_program_what_it_rests_on() {
     assert!(clash.get("drive").is_none() && pose["turn_axis"].is_null());
 }
 
+/// A block whose step reaches 1.2 mm under a shelf
+const HELD: &str = r#"//! A block under a shelf
+
+fn build() -> Result<Design> {
+    let wall = box(width: 10mm, depth: 20mm, height: 30mm, center: (-5mm, 0mm, 15mm))?
+    let shelf = box(width: 6.2mm, depth: 20mm, height: 4mm, center: (2.1mm, 0mm, 20mm))?
+    let frame = reference("frame", wall.join(shelf)?)?
+    let low = box(width: 20mm, depth: 20mm, height: 10mm, center: (14mm, 0mm, 12.5mm))?
+    let high = box(width: 18mm, depth: 20mm, height: 20mm, center: (15mm, 0mm, 20mm))?
+    let block = part("block", low.join(high)?)?
+    design(parts: [frame, block], requirements: [block.stops_at(1mm, along: Z)?, block.slides_free(X)?])
+}
+"#;
+
+#[test]
+fn a_part_that_is_stopped_tells_a_program_how_deep() {
+    let folder = Folder::new("held", &[("held.fcad", HELD)]);
+    let depths = |report: &Value| -> Vec<(String, Option<Value>)> {
+        let all = report["answers"].as_array().expect("answers").iter();
+        all.map(|own| (own["id"].as_str().expect("an id"), own.get("stop_depth")))
+            .filter(|(id, _)| id.starts_with("play:"))
+            .map(|(id, depth)| (id.to_owned(), depth.cloned()))
+            .collect()
+    };
+    let wanted = vec![
+        (
+            "play:block/+z/at-most".to_owned(),
+            Some(serde_json::json!({ "part": "frame", "at_least_mm": 1.2 })),
+        ),
+        ("play:block/+x/free".to_owned(), None),
+    ];
+    let (_, json) = folder.told(&["check", "held.fcad", "--json"]);
+    let told: Value = serde_json::from_str(&json).expect("JSON");
+    assert_eq!(depths(&told["report"]), wanted);
+    let (exit, text) = folder.told(&["export", "held.fcad", "--out", "made"]);
+    assert_eq!(exit, 0, "{text}");
+    let report = fs::read_to_string(folder.0.join("made/report.json")).expect("a file");
+    let report: Value = serde_json::from_str(&report).expect("JSON");
+    assert_eq!(depths(&report), wanted);
+}
+
 #[test]
 fn a_wrong_argument_is_told_in_json_too() {
     let folder = Folder::new("misused", &[("block.fcad", BLOCK)]);

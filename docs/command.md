@@ -680,6 +680,8 @@ Every answer in `check`, `check --json` and exported `report.json` version 2 nam
 for finite probes or `none` for inconclusive, unsupported or skipped checks. A `holds` verdict is about the check's stated model
 and tolerances. A sampled hold applies to the sampled evidence. An explicit waiver appears as `skipped`, with `none` evidence.
 For clearance with play, `play_evidence` also gives the gap, displacement and pose data for that verdict.
+For a part that something stops, `stop_depth` has the `part` that reaches the farthest into the way and `at_least_mm`, the
+[depth of that contact](motion.md#whether-one-part-is-free).
 The answer of a fit has `designed` with its `relation`, which is `clearance`, `line_to_line` or `interference`, and the asked gap as
 `per_side_mm` and `total_mm`. This is the geometry only, and [no claim about how the parts feel](feedback.md#line-to-line-fits-with-no-gap).
 The notes flag printer defaults that have not been measured.

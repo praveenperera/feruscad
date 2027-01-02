@@ -15,7 +15,7 @@ use crate::plates::{MovedPart, PartPlace};
 use crate::point::Point3;
 use crate::print::{Body, File, Listed, Project};
 use crate::printer::{Printer, PrinterValue};
-use crate::report::{Answer, Limits, Note, Report, ReportValue};
+use crate::report::{Answer, Limits, Note, Report, ReportValue, StopDepth};
 use crate::text::{settled, tidy};
 use crate::verify::Verified;
 use crate::walls::Walls;
@@ -238,6 +238,9 @@ struct RawAnswer<'a> {
     /// Only for a clearance with play
     #[serde(skip_serializing_if = "Option::is_none")]
     play_evidence: Option<ReportValue<'a>>,
+    /// Only for play that something stops
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_depth: Option<ReportValue<'a>>,
 }
 
 #[derive(Serialize)]
@@ -553,6 +556,16 @@ fn answer(a: &Answer, is_excepted: bool) -> RawAnswer<'_> {
         assumptions: &a.assumptions,
         tolerance_stack: a.stack.as_deref().map(ReportValue::from),
         play_evidence: a.evidence.as_ref().map(ReportValue::from),
+        stop_depth: a.stop_depth.as_ref().map(ReportValue::from),
+    }
+}
+
+impl<'a> From<&'a StopDepth> for ReportValue<'a> {
+    fn from(own: &'a StopDepth) -> Self {
+        Self::Object(vec![
+            ("part", own.part.as_str().into()),
+            ("at_least_mm", Self::Number(tidy(own.at_least.in_mm()))),
+        ])
     }
 }
 
