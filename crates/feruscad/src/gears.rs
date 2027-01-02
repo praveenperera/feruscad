@@ -25,11 +25,8 @@ pub use planets::{
 };
 pub use step_drive::{StepDrive, StepDriveOptions};
 
-/// The thinnest rim between teeth and a hole or an outside, which is two lines of a 0.4 mm nozzle
-const LEAST_RIM_MM: f64 = 0.8;
-
 fn least_rim() -> Length {
-    Length::mm(LEAST_RIM_MM)
+    Length::mm(kernel::LEAST_GEAR_RIM_MM)
 }
 
 /// How the teeth of a gear run along its axis

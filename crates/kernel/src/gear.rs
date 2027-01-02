@@ -39,6 +39,9 @@ pub use worm::{WormDrive, WormSizes, WormSpec, worm_drive};
 pub(crate) use foot::polar;
 use foot::{Cutter, Foot};
 
+/// The least material between teeth and a hole or an outside, in mm. It is two lines of a 0.4 mm nozzle
+pub const LEAST_GEAR_RIM_MM: f64 = 0.8;
+
 /// Which way the teeth lean. Gears side by side need opposite hands, and a gear in a ring the same
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(missing_docs, reason = "both hands are explained above")]

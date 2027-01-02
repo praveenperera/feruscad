@@ -16,6 +16,7 @@ use feruscad_files::parametric::{
     PlannedWorm,
 };
 use feruscad_kernel::trig::{atan, atan2, cos, hypot, sin, tan};
+use feruscad_kernel::{AtMost, LEAST_GEAR_RIM_MM};
 
 use super::super::build::CHORD;
 use super::super::formula::{Formula as Expr, Function, Kind};
@@ -242,9 +243,12 @@ impl Translation<'_> {
         place: Place,
         beside: Frame,
     ) -> Result<Grown> {
-        let is_single = own.starts.0.is_fixed() && self.value(&own.starts.0)? == 1.0;
         ensure!(
-            is_single,
+            own.starts.0.is_fixed(),
+            Unsupported("a worm whose number of threads follows a parameter is unsupported".into())
+        );
+        ensure!(
+            self.value(&own.starts.0)? == 1.0,
             Unsupported("a worm with more than one thread is unsupported".into())
         );
         let rise = Rise::of(own);
@@ -290,7 +294,7 @@ impl Translation<'_> {
         }
         let low = stand.laid.level.clone();
         self.round(&stand, body, circles.beyond, (low, tall), Boolean::Common)?;
-        self.noted_worm(name, own);
+        self.noted_worm(name, own)?;
 
         let far = Shift::of(Expr::Size(circles.outer))?;
         let [x, y] = stand.laid.at.each_ref().map(|own| Span::beside(own, &far));
@@ -493,7 +497,22 @@ impl Translation<'_> {
         Ok(sketch)
     }
 
-    fn noted_worm(&mut self, name: &Key, drive: &PlannedWorm) {
+    /// The widest bore in mm that the source takes with the sizes of now, if an edit can pass it
+    fn widest_bore(&self, own: &PlannedWorm) -> Result<Option<f64>> {
+        let Some(bore) = &own.worm_bore else {
+            return Ok(None);
+        };
+        let sizes = [&own.worm_diameter.0, &own.module.0, &own.clearance.0];
+        if bore.0.is_fixed() && sizes.iter().all(|own| own.is_fixed()) {
+            return Ok(None);
+        }
+        let [diameter, module, clearance] = sizes.map(|own| self.value(own));
+        let root = diameter? - 2.0 * module? * (1.0 + clearance?);
+        Ok(Some(AtMost(root - 2.0 * LEAST_GEAR_RIM_MM).number()))
+    }
+
+    fn noted_worm(&mut self, name: &Key, drive: &PlannedWorm) -> Result<()> {
+        let widest = self.widest_bore(drive)?;
         let mut note = |reason, detail: &str| {
             let own = super::super::evidence(
                 name.as_str(),
@@ -512,11 +531,20 @@ impl Translation<'_> {
             "worm_limits",
             "The equations assume that the root stays outside of the circle where the flanks start, and that the thread keeps a crest and a space",
         );
+        if let Some(widest) = widest {
+            note(
+                "worm_limits",
+                &format!(
+                    "The equations assume that the bore leaves at least {LEAST_GEAR_RIM_MM} mm of material inside the root of the thread. The source refuses less, and Fusion does not. With the sizes of now, the bore can be {widest} mm wide at most"
+                ),
+            );
+        }
         if drive.undercut == PlannedUndercut::Refused {
             note(
                 "undercut_not_refused",
                 "The source refuses sizes that undercut the teeth of the wheel, which no equation of Fusion does",
             );
         }
+        Ok(())
     }
 }

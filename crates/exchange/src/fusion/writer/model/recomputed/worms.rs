@@ -8,7 +8,7 @@ use crate::{FusionEditability, FusionExportError, Outcome};
 use feruscad_files::parametric::solid_op::{GearHand, ToothPlane};
 use feruscad_files::parametric::{PlannedSolid, PlannedUndercut, PlannedWorm, WormMember};
 
-const SIZES: [(&str, f64); 7] = [
+const SIZES: [(&str, f64); 8] = [
     ("module", 2.),
     ("diameter", 16.),
     ("length", 22.),
@@ -16,6 +16,7 @@ const SIZES: [(&str, f64); 7] = [
     ("play", 0.2),
     ("aside", 5.),
     ("wide", 11.),
+    ("bore", 6.),
 ];
 
 const EDITS: &[(&str, &[f64])] = &[
@@ -74,7 +75,10 @@ fn prism(sketch: PlannedSketch, from: Formula, height: Formula) -> PlannedSolid 
 fn alone(solid: PlannedSolid) -> ParametricModel {
     let mut sizes = SIZES.map(|(name, own)| (key(name), mm(own))).to_vec();
     sizes.push((key("teeth"), Formula::number(20.)));
+    sizes.push((key("gap"), Formula::number(0.25)));
+    sizes.push((key("starts"), Formula::number(1.)));
     sizes.push((key("lean"), Formula::degrees(25.)));
+    sizes.push((key("pressure"), Formula::degrees(20.)));
     let parts = ModelParts {
         parameters: Parameters::new(sizes).unwrap(),
         parts: vec![PlannedPart::from_steps(
@@ -97,29 +101,41 @@ fn recipe(model: &ParametricModel) -> Recipe {
 }
 
 /// Replays the one recipe with each value, and writes the file for the sizes of now
-fn assert_solid(label: &str, model: &ParametricModel, edits: &[(&str, &[f64])]) {
+fn assert_solid(label: &str, model: &ParametricModel, edits: &[(&'static str, &[f64])]) {
+    let one = |&(name, values): &(&'static str, &[f64])| {
+        let values = values.iter().map(move |&value| vec![(name, value)]);
+        values.collect::<Vec<_>>()
+    };
+    let edits: Vec<_> = edits.iter().flat_map(one).collect();
+    assert_edits(label, model, &edits);
+}
+
+/// Replays the one recipe with all sizes of each edit, and writes the file for the sizes of now
+fn assert_edits(label: &str, model: &ParametricModel, edits: &[Vec<(&str, f64)>]) {
     let rebuilt = model.rebuild().unwrap();
     let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict);
     let file = file.unwrap_or_else(|why| panic!("{label}: {why:#?}"));
     assert_eq!(file.editability, FusionEditability::EditableHistory);
     let now = recipe(model);
     let mut wrong = Vec::new();
-    for (name, values) in edits {
-        for &value in *values {
+    for edit in edits {
+        let (mut source, mut file) = (model.clone(), now.clone());
+        for &(name, value) in edit {
             let id = now.parameter(name).expect("the file has the parameter");
             let own = match now.named(id).kind() {
                 Kind::Length => mm(value),
                 Kind::Angle => Formula::degrees(value),
                 Kind::Number => Formula::number(value),
             };
-            let source = model.with_parameter(&key(name), own).unwrap();
-            let source = source.rebuild().unwrap();
-            let source = &source.parts()[0].single_body().unwrap().solid;
-            let file = replay::solid(&changed(&now, now.named(id).name(), value));
-            let file = file.unwrap_or_else(|why| panic!("{label}, {name} = {value}: {why:?}"));
-            if let Err(why) = close(source, &file, FIT) {
-                wrong.push(format!("{name} = {value}: {why:#}"));
-            }
+            source = source.with_parameter(&key(name), own).unwrap();
+            file = changed(&file, now.named(id).name(), value);
+        }
+        let source = source.rebuild().unwrap();
+        let source = &source.parts()[0].single_body().unwrap().solid;
+        let file = replay::solid(&file);
+        let file = file.unwrap_or_else(|why| panic!("{label}, {edit:?}: {why:?}"));
+        if let Err(why) = close(source, &file, FIT) {
+            wrong.push(format!("{edit:?}: {why:#}"));
         }
     }
     assert!(wrong.is_empty(), "{label}: {wrong:#?}");
@@ -157,6 +173,83 @@ fn worms_of_all_forms_follow_their_sizes() {
     // a worm that stands alone has no wheel whose thickness could turn it
     let edits = &edits[..2];
     assert_solid("upright", &alone(member(spec(), WormMember::Worm)), edits);
+}
+
+/// A worm whose flanks, root and bore follow parameters too
+fn with_all_sizes() -> PlannedWorm {
+    PlannedWorm {
+        pressure_angle: of("pressure").into(),
+        clearance: of("gap").into(),
+        worm_bore: Some(of("bore").into()),
+        ..spec()
+    }
+}
+
+#[test]
+fn worms_follow_their_flanks_root_and_bore() {
+    let worm = member(with_all_sizes(), WormMember::MeshedWorm);
+    let edits: &[(&str, &[f64])] = &[
+        ("pressure", &[19., 25.]),
+        ("gap", &[0.1, 0.4]),
+        ("bore", &[3., 9.]),
+    ];
+    assert_solid("all sizes", &alone(worm), edits);
+}
+
+#[test]
+fn a_worm_turns_moves_and_changes_its_sizes_at_once() {
+    let moved = moved(
+        member(with_all_sizes(), WormMember::MeshedWorm),
+        vec![
+            turn(CardinalAxis::PosY, of("lean")),
+            shift(of("aside"), -of("aside"), mm(3.)),
+            turn(CardinalAxis::PosZ, Formula::degrees(30.)),
+        ],
+    );
+    let larger = vec![
+        ("lean", 70.),
+        ("aside", 9.),
+        ("module", 2.3),
+        ("diameter", 19.),
+        ("length", 27.),
+        ("thickness", 10.),
+        ("play", 0.3),
+        ("teeth", 24.),
+        ("pressure", 23.),
+        ("gap", 0.35),
+        ("bore", 8.),
+    ];
+    let smaller = vec![
+        ("lean", -200.),
+        ("aside", -4.),
+        ("module", 1.6),
+        ("diameter", 13.),
+        ("length", 15.),
+        ("thickness", 5.),
+        ("play", 0.),
+        ("teeth", 22.),
+        ("pressure", 21.),
+        ("gap", 0.15),
+        ("bore", 4.),
+    ];
+    assert_edits("moved", &alone(moved), &[larger, smaller]);
+}
+
+#[test]
+fn the_report_names_the_limit_of_a_bore() {
+    let notes = |spec| {
+        let rebuilt = alone(member(spec, WormMember::MeshedWorm))
+            .rebuild()
+            .unwrap();
+        let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+        let notes = file.transfers.into_iter();
+        let notes = notes.filter(|own| own.reason == "worm_limits");
+        let notes = notes.filter_map(|own| own.consequence);
+        notes.filter(|own| own.contains("bore")).collect::<Vec<_>>()
+    };
+    let words = "The equations assume that the bore leaves at least 0.8 mm of material inside the root of the thread. The source refuses less, and Fusion does not. With the sizes of now, the bore can be 9.4 mm wide at most";
+    assert_eq!(notes(with_all_sizes()), [words]);
+    assert_eq!(notes(spec()), [""; 0]);
 }
 
 #[test]
@@ -284,6 +377,15 @@ fn worms_that_the_file_cannot_follow_are_refused() {
     };
     let reasons = refusal(member(double, WormMember::MeshedWorm));
     assert_refused(&reasons, "a worm with more than one thread is unsupported");
+    let counted = PlannedWorm {
+        starts: of("starts").into(),
+        ..spec()
+    };
+    let reasons = refusal(member(counted, WormMember::MeshedWorm));
+    assert_refused(
+        &reasons,
+        "a worm whose number of threads follows a parameter is unsupported",
+    );
 }
 
 #[test]
