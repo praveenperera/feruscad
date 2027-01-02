@@ -218,7 +218,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1151, 30));
+    assert_eq!(counts, (1152, 30));
     assert_eq!(verified.len(), 21);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
@@ -854,6 +854,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "balance_of(all: List<Balance>) -> Result<Balance>",
             "bearing_play(axis: Axis, radial: Length, axial: Option<Length>, tilt: Option<Angle>) -> Result<PlaySource>",
             "bounds(drawing: Drawing) -> Bounds2",
+            "cantilever_flex(part: Part, length: Length, thickness: Length, deflection: Length, allowed_strain: Number, max_travel: Option<Length>, root_fillet: Option<Length>, label: Option<Text>) -> Result<Requirement>",
             "center(balance: Balance) -> Point3",
             "center(bounds: Bounds2) -> Point2",
             "center(bounds: Bounds3) -> Point3",

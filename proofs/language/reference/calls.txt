@@ -829,6 +829,7 @@ thread_fit(step: InsertStep) -> Result<PartFit>
 with_removal(assembly: Requirement, order: List<Part>) -> Result<Requirement>
 assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>
 independent_parts(reason: Text) -> Result<Requirement>
+cantilever_flex(part: Part, length: Length, thickness: Length, deflection: Length, allowed_strain: Number, max_travel: Option<Length>, root_fillet: Option<Length>, label: Option<Text>) -> Result<Requirement>
 design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>
 verify(design: Design) -> Result<Verified>
 painted(solid: Solid) -> Painted
