@@ -734,6 +734,7 @@ each tolerance and the combination that fails. [Tolerances](tolerance.md#in-repo
 
 An open answer blocks the export: change the model. Where the report says `not_supported`, FerusCAD cannot decide that
 check yet, and `--except ID` continues without it, as in `--except clearance:lid+box`. An ID that matches no requirement is an error.
+With `--only`, an ID about the plates of parts that are left out does nothing, and a note says so.
 
 ## A picture without a browser
 
@@ -844,7 +845,7 @@ With `--dxf` or `--svg`, `--only` picks the part to draw and nothing else, so th
 - Files of the other parts from an earlier export stay, and they can be older than the design. If you want only the files of the chosen parts, use
   `--out` with another folder. `--anew` removes the other files as well, but then the order and the slicer settings of all parts are
   lost. An OrcaSlicer project that refers to the files of a full export needs the partial one in another folder, because a partial export has
-  other part numbers
+  other part numbers, and a note says so
 - Until the next full export, `check` says that the folder has only some of the parts, and names the others
 
 Without a drawing, `--only` cannot be combined with `--viewer-only`, `--layout preserve`, `--layout repack`, `--step`, `--fcstd`, `--ipt`,

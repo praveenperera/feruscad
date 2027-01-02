@@ -333,6 +333,38 @@ fn bed_checks_apply_to_chosen_parts_only() {
 }
 
 #[test]
+fn an_exception_about_a_part_that_is_left_out_does_not_stop_the_others() {
+    let folder = Folder::new("only-except", &[("big.fcad", BIG_AND_SMALL)]);
+    let all = ["export", "big.fcad", "--out", "out", "--except"];
+    let clip = [&all[..], &["bed:frame", "--only", "clip"]].concat();
+    let (exit, text) = folder.told(&clip);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["the exception \"bed:frame\" is about parts that are left out, so nothing needs it here"],
+    );
+    assert!(folder.0.join("out/parts/clip.stl").is_file());
+
+    // a name that the whole design does not have is still wrong, and the answer is about the chosen parts
+    let wrong = [&all[..], &["bed:frme", "--only", "clip"]].concat();
+    let (exit, text) = folder.told(&wrong);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &[
+            "error[unknown_exception]: no requirement of this design is named bed:frme",
+            "omitted parts: frame",
+        ],
+    );
+    assert!(!text.contains("part frame"), "{text}");
+    let (exit, json) = folder.told(&[&wrong[..], &["--json"]].concat());
+    assert_eq!(exit, 1, "{json}");
+    let parts = json_of(&json)["parts"].clone();
+    assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
+    assert_eq!(parts[0]["name"], "clip");
+}
+
+#[test]
 fn full_design_checks_remain_honest_when_filtering_with_only() {
     let folder = Folder::new(
         "only-honest",
@@ -431,6 +463,7 @@ fn reprint_in_existing_folder_preserves_full_export_order_and_anew_cleans_leftov
         &text,
         &[
             "exported parts: clip (omitted: base, lid)",
+            "note: widget.3mf: the parts have other numbers than in an export of all parts",
             "base.stl: it is of an earlier export, and this one has only the chosen parts. It can be older than this design\n",
         ],
     );

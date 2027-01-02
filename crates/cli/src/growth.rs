@@ -29,14 +29,7 @@ pub fn mass_field(own: &SolidEstimate) -> (&'static str, Json) {
     ("rough_solid_mass_g", Json::Number(tidy(grams)))
 }
 
-/// All printed parts together, or nothing without a design
-pub fn total_json(design: Option<&Design>) -> Json {
-    let Some(own) = design.map(Design::solid_estimate) else {
-        return Json::Null;
-    };
-    total_json_of(&own)
-}
-
+/// All printed parts together
 pub fn total_json_of(own: &SolidEstimate) -> Json {
     let plastics = own.plastics.iter().map(|plastic| {
         let density = tidy(plastic.density.in_grams_per_cm3());

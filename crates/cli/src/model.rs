@@ -62,8 +62,7 @@ pub enum Judged {
 
 /// A judged design with the exceptions that are about nothing
 pub struct Misnamed {
-    pub design: Design,
-    pub report: Report,
+    pub refused: Refused,
     /// As the caller wrote them, with the names of answers that they may mean
     pub exceptions: Vec<(String, Option<String>)>,
 }
@@ -78,7 +77,7 @@ impl Judged {
             | Self::BadSelection(_)
             | Self::Stopped(_) => None,
             Self::Refused(own) => Some(&own.design),
-            Self::Misnamed(own) => Some(&own.design),
+            Self::Misnamed(own) => Some(&own.refused.design),
             Self::Verified(own) => Some(own.design()),
         }
     }
@@ -86,21 +85,15 @@ impl Judged {
 
 impl Misnamed {
     fn of(refused: Refused) -> Self {
-        let Refused {
-            design,
-            report,
-            unknown,
-            ..
-        } = refused;
-        let ids: Vec<String> = report.answers.iter().map(feruscad::Answer::id).collect();
-        let with_nearest = |own: String| {
-            let near = nearest(&own, ids.iter().map(String::as_str)).map(String::from);
-            (own, near)
+        let answers = refused.report.answers.iter();
+        let ids: Vec<String> = answers.map(feruscad::Answer::id).collect();
+        let with_nearest = |own: &String| {
+            let near = nearest(own, ids.iter().map(String::as_str)).map(String::from);
+            (own.clone(), near)
         };
         Self {
-            design,
-            exceptions: unknown.into_iter().map(with_nearest).collect(),
-            report,
+            exceptions: refused.unknown.iter().map(with_nearest).collect(),
+            refused,
         }
     }
 }
@@ -154,7 +147,7 @@ impl Build {
             Judged::ModelRefuses(why) => (ends::Outcome::ModelRefuses(why.clone()), None),
             Judged::RuledOut => (ends::Outcome::RuledOut(self.outcome.violations), None),
             Judged::Refused(own) => failed_at_end(&own.report),
-            Judged::Misnamed(own) => failed_at_end(&own.report),
+            Judged::Misnamed(own) => failed_at_end(&own.refused.report),
             Judged::NoDesign => {
                 let errors = self.outcome.checked.problems.iter();
                 let errors: Vec<&Diagnostic> = errors.filter(|own| own.is_error()).collect();

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use feruscad::{
     Answer as Found, Fault, FaultCode, FcstdBodyReport, FcstdForm, Infill, LayoutPolicy, Length,
-    Limits, MovedPart, Name, PartPlace, PrintedPiece, Report, ReportValue, Solid, SolidEstimate,
-    Subject, Verdict, WallLoops,
+    Limits, MovedPart, Name, PartPlace, PrintedPiece, Refused, Report, ReportValue, Solid,
+    SolidEstimate, Subject, Verdict, WallLoops,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::json::Json;
@@ -25,7 +25,7 @@ use crate::certificate::Certified;
 use crate::ends::Ends;
 use crate::features;
 use crate::fit::note::note;
-use crate::growth::{delta_json, mass_field, total_json, total_json_of, total_text, total_text_of};
+use crate::growth::{delta_json, mass_field, total_json_of, total_text, total_text_of};
 use crate::list::shell_word;
 use crate::model::{
     Build, Compared, Done, EndsTried, ExportFailure, FcstdWritten, Files, FilesThere, FlatWritten,
@@ -396,9 +396,7 @@ impl Shown<'_> {
             Judged::NoDesign | Judged::ModelRefuses(_) | Judged::RuledOut => {}
             Judged::BadSelection(fault) | Judged::Stopped(fault) => fault_text(out, fault),
             Judged::Misnamed(own) => {
-                parts_text(out, &own.design);
-                report_text(out, &own.report);
-                open_text(out, &own.report);
+                refused_text(out, &own.refused);
                 for (message, hint) in misnamed(own) {
                     let code = Code::UnknownException.text();
                     let _ = writeln!(out, "error[{code}]: {message}\n  hint: {hint}");
@@ -416,16 +414,7 @@ impl Shown<'_> {
                 report_text(out, verified.report());
             }
             Judged::Refused(refused) => {
-                parts_text_selected(
-                    out,
-                    &refused.design,
-                    &refused.solid_estimate(),
-                    |part| refused.is_part_selected(part),
-                    refused.omitted_pieces(),
-                );
-                pieces_text(out, &refused.design, refused.pieces());
-                report_text(out, &refused.report);
-                open_text(out, &refused.report);
+                refused_text(out, refused);
             }
         }
     }
@@ -748,19 +737,9 @@ pub fn build_json(source: &Source, build: &Build) -> Vec<(&'static str, Json)> {
                     ("hint", hint.into()),
                 ])
             }));
-            (
-                parts_json(&own.design),
-                total_json(Some(&own.design)),
-                none(),
-                report_json(&own.report),
-            )
+            refused_json(&own.refused)
         }
-        Judged::Refused(refused) => (
-            parts_json_selected(&refused.design, |part| refused.is_part_selected(part)),
-            total_json_of(&refused.solid_estimate()),
-            pieces_json(refused.pieces()),
-            report_json(&refused.report),
-        ),
+        Judged::Refused(refused) => refused_json(refused),
         Judged::Verified(verified) => (
             parts_json_selected(verified.design(), |part| verified.is_part_selected(part)),
             total_json_of(&verified.solid_estimate()),
@@ -1314,7 +1293,8 @@ fn misnamed(own: &Misnamed) -> impl Iterator<Item = (String, String)> {
         let hint = match near {
             Some(near) => format!("write --except {near}"),
             None => {
-                let mut ids: Vec<String> = own.report.answers.iter().map(Found::id).collect();
+                let mut ids: Vec<String> =
+                    own.refused.report.answers.iter().map(Found::id).collect();
                 ids.sort_unstable();
                 ids.dedup();
                 format!("leave it out. The requirements are {}", ids.join(", "))
@@ -1388,7 +1368,7 @@ fn warnings_of(done: &Done<'_>) -> WarningCounts {
         | Judged::RuledOut
         | Judged::BadSelection(_)
         | Judged::Stopped(_) => None,
-        Judged::Misnamed(own) => Some(&own.report),
+        Judged::Misnamed(own) => Some(&own.refused.report),
         Judged::Refused(own) => Some(&own.report),
         Judged::Verified(own) => Some(own.report()),
     };
@@ -1435,7 +1415,7 @@ pub fn trouble_text(source: &Source, build: &Build) -> String {
     match &build.judged {
         Judged::NoDesign | Judged::ModelRefuses(_) | Judged::RuledOut | Judged::Verified(_) => {}
         Judged::BadSelection(fault) | Judged::Stopped(fault) => fault_text(&mut out, fault),
-        Judged::Misnamed(own) => open_answers(&mut out, &own.report),
+        Judged::Misnamed(own) => open_answers(&mut out, &own.refused.report),
         Judged::Refused(refused) => open_answers(&mut out, &refused.report),
     }
     if !build.motion_holds()
@@ -1500,11 +1480,31 @@ fn change(subject: Subject) -> Option<&'static str> {
     })
 }
 
-/// What a reader compares with numbers of their own
-fn parts_text(out: &mut String, design: &feruscad::Design) {
-    parts_text_selected(out, design, &design.solid_estimate(), |_| true, &[]);
+/// What a refused design has of the chosen parts, and what the checks say
+fn refused_text(out: &mut String, refused: &Refused) {
+    parts_text_selected(
+        out,
+        &refused.design,
+        &refused.solid_estimate(),
+        |part| refused.is_part_selected(part),
+        refused.omitted_pieces(),
+    );
+    pieces_text(out, &refused.design, refused.pieces());
+    report_text(out, &refused.report);
+    open_text(out, &refused.report);
 }
 
+/// The same as the parts, their solid, the pieces and the report
+fn refused_json(refused: &Refused) -> (Json, Json, Json, Json) {
+    (
+        parts_json_selected(&refused.design, |part| refused.is_part_selected(part)),
+        total_json_of(&refused.solid_estimate()),
+        pieces_json(refused.pieces()),
+        report_json(&refused.report),
+    )
+}
+
+/// What a reader compares with numbers of their own
 fn parts_text_selected(
     out: &mut String,
     design: &feruscad::Design,
@@ -1624,10 +1624,6 @@ pub fn pieces_json(pieces: &[PrintedPiece]) -> Json {
         Json::Object(told)
     });
     Json::List(pieces.collect())
-}
-
-fn parts_json(design: &feruscad::Design) -> Json {
-    parts_json_selected(design, |_| true)
 }
 
 fn parts_json_selected(
@@ -1907,7 +1903,7 @@ mod tests {
     };
     use serde_json::Value;
 
-    use super::{answer_fields, line, parts_json};
+    use super::{answer_fields, line, parts_json_selected};
 
     #[test]
     fn failed_placement_is_distinct_from_no_short_strokes() {
@@ -1983,7 +1979,8 @@ mod tests {
             .with_filament(&petg)
             .unwrap();
         let design = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![]).unwrap();
-        let parts: Value = serde_json::from_str(&parts_json(&design).to_string()).unwrap();
+        let parts: Value =
+            serde_json::from_str(&parts_json_selected(&design, |_| true).to_string()).unwrap();
         assert_eq!(parts[0]["bodies"][0]["filament"], "White PETG");
         assert_eq!(parts[0]["rough_solid_mass_g"], 1.27);
     }

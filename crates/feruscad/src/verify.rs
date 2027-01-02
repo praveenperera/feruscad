@@ -59,6 +59,10 @@ fn about_nothing(id: &str) -> String {
     format!("the exception \"{id}\" is about no requirement of this design")
 }
 
+fn about_left_out(id: &str) -> String {
+    format!("the exception \"{id}\" is about parts that are left out, so nothing needs it here")
+}
+
 /// A design with its pieces cut and laid on their plates, before any check
 ///
 /// It can be looked at and checked, but only [`Verified`] can be exported
@@ -239,14 +243,21 @@ impl Prepared {
         let is_known = |id: &String| report.answers.iter().any(|a| a.id() == *id);
         let strange = exceptions.ids().iter().filter(|id| !is_known(id));
         let strange: Vec<String> = strange.cloned().collect();
+        let of_whole = if strange.is_empty() || !selection.is_partial() {
+            Vec::new()
+        } else {
+            design.layout_ids_of_all(&set)
+        };
+        let (left_out, strange): (Vec<_>, Vec<_>) =
+            strange.into_iter().partition(|id| of_whole.contains(id));
+        let note = |text| Note { part: None, text };
+        let told = left_out.iter().map(|id| note(about_left_out(id)));
+        report.notes.extend(told);
         let unknown = match exceptions {
             Exceptions::Named(_) => strange,
             Exceptions::IfThere(_) => {
-                let note = |id: &String| Note {
-                    part: None,
-                    text: about_nothing(id),
-                };
-                report.notes.extend(strange.iter().map(note));
+                let told = strange.iter().map(|id| note(about_nothing(id)));
+                report.notes.extend(told);
                 Vec::new()
             }
         };
@@ -345,6 +356,18 @@ impl Design {
             .flat_map(Part::bodies)
             .collect();
         SolidEstimate::from_bodies(pieces().flat_map(|piece| &piece.nominal).chain(&missing))
+    }
+
+    /// The names of all answers about the plates when nothing is left out
+    fn layout_ids_of_all(&self, set: &PieceSet) -> Vec<String> {
+        let area = self.printer.area();
+        let all = Selection::all(&self.parts, set);
+        let filed = set.filed();
+        let answers = match set.plates_for(&all, area, &Order::default()) {
+            Ok(plates) => check_layout(&filed, plates.iter(), area),
+            Err(fault) => check_without_layout(&filed, all.included(), &fault, area),
+        };
+        answers.iter().map(Answer::id).collect()
     }
 
     /// The report, and which parts the fits let into each other

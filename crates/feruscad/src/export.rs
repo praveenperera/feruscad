@@ -429,6 +429,9 @@ impl Verified {
             notes.extend(told.into_iter().map(|text| format!("{path}: {text}")));
             before = before.with_tuned(found.parts);
         }
+        if is_partial && !before.is_empty() {
+            notes.push(format!("{path}: the parts have other numbers than in an export of all parts, so an OrcaSlicer project that refers to these files can give them the settings of other parts. Write them to another folder if you have one"));
+        }
         let Arranged {
             plates,
             report,
