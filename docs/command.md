@@ -1085,7 +1085,8 @@ Besides the steps above, Fusion keeps these editable:
   after the first edit
 - the worm of `worm_gears` with one thread, also with shafts that are joined to it and with cuts. Module, pressure angle,
   diameter, length, backlash and the thickness of the wheel stay editable, and the worm stays in mesh. The file is
-  within 0.03 mm of the source
+  within 0.03 mm of the source. Fusion does not refuse sizes that undercut the teeth of the wheel, which the
+  `undercut_not_refused` transfer reports, so build the drive again after such an edit
 - a `loft` with straight walls between parallel sections, see [Lofts in Fusion](#lofts-in-fusion)
 - `join`, `cut` and `common` with a prism, a cone, a sphere, a `revolve`, a loft or a construction chain as the tool
 - `min`, `max`, `sqrt`, `sin`, `cos` and `tan` in the formulas

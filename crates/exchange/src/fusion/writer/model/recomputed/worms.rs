@@ -6,7 +6,7 @@ use super::super::gear::FIT;
 use super::*;
 use crate::{FusionEditability, FusionExportError, Outcome};
 use feruscad_files::parametric::solid_op::{GearHand, ToothPlane};
-use feruscad_files::parametric::{PlannedSolid, PlannedWorm, WormMember};
+use feruscad_files::parametric::{PlannedSolid, PlannedUndercut, PlannedWorm, WormMember};
 
 const SIZES: [(&str, f64); 7] = [
     ("module", 2.),
@@ -305,6 +305,25 @@ fn a_shaft_follows_its_worm_in_either_order() {
     ] {
         assert_solid(label, &alone(solid), edits);
     }
+}
+
+#[test]
+fn a_wheel_that_the_source_refuses_is_reported() {
+    let notes = |spec| {
+        let rebuilt = alone(member(spec, WormMember::MeshedWorm))
+            .rebuild()
+            .unwrap();
+        let file = crate::write_fusion(&rebuilt, &key("part"), HistoryMode::Strict).unwrap();
+        let notes = file.transfers.into_iter();
+        let notes = notes.filter(|own| own.reason == "undercut_not_refused");
+        notes.map(|own| own.item).collect::<Vec<_>>()
+    };
+    assert_eq!(notes(spec()), ["screw"]);
+    let undercut = PlannedWorm {
+        undercut: PlannedUndercut::Allowed,
+        ..spec()
+    };
+    assert_eq!(notes(undercut), [""; 0]);
 }
 
 /// A circle beside a datum, whose middle is at the place that the last rules give

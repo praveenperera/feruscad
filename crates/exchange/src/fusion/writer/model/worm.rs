@@ -12,7 +12,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use eyre::{Result, bail, ensure};
 use feruscad_files::parametric::solid_op::{GearHand, ToothPlane};
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Formula, Key, PlannedDirection, PlannedPlane, PlannedWorm,
+    Boolean, CardinalAxis, Formula, Key, PlannedDirection, PlannedPlane, PlannedUndercut,
+    PlannedWorm,
 };
 use feruscad_kernel::trig::{atan, atan2, cos, hypot, sin, tan};
 
@@ -289,7 +290,7 @@ impl Translation<'_> {
         }
         let low = stand.laid.level.clone();
         self.round(&stand, body, circles.beyond, (low, tall), Boolean::Common)?;
-        self.noted_worm(name);
+        self.noted_worm(name, own);
 
         let far = Shift::of(Expr::Size(circles.outer))?;
         let [x, y] = stand.laid.at.each_ref().map(|own| Span::beside(own, &far));
@@ -492,7 +493,7 @@ impl Translation<'_> {
         Ok(sketch)
     }
 
-    fn noted_worm(&mut self, name: &Key) {
+    fn noted_worm(&mut self, name: &Key, drive: &PlannedWorm) {
         let mut note = |reason, detail: &str| {
             let own = super::super::evidence(
                 name.as_str(),
@@ -511,5 +512,11 @@ impl Translation<'_> {
             "worm_limits",
             "The equations assume that the root stays outside of the circle where the flanks start, and that the thread keeps a crest and a space",
         );
+        if drive.undercut == PlannedUndercut::Refused {
+            note(
+                "undercut_not_refused",
+                "The source refuses sizes that undercut the teeth of the wheel, which no equation of Fusion does",
+            );
+        }
     }
 }
