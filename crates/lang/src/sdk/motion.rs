@@ -1,8 +1,9 @@
 //! Parts that move and parts that go together, as something that a design has to hold
 
 use feruscad::{
-    Angle, AssemblyOrder, Axis, Direction, Drive, Fault, FaultCode, Follow, Length, Motion, Part,
-    PartPlay, Pushed, Reach, Requirement, Result, Solid,
+    Angle, AssemblyOrder, Axis, CatchContact, CatchOverlap, Direction, Drive, Fault, FaultCode,
+    Follow, LatchCatch, Length, Motion, Part, PartPlay, PlaneDirection, Point2, Pushed, Reach,
+    Requirement, Result, Solid,
 };
 
 use super::{Describe, Member, way};
@@ -182,6 +183,7 @@ pub(super) fn register(all: &mut Registry) {
     moves(all);
     plays(all);
     orders(all);
+    latch_catches(all);
 }
 
 fn motions<D: Driven + Value>(all: &mut Registry)
@@ -509,6 +511,86 @@ fn orders(all: &mut Registry) {
         |reason: String| {
             let own = Requirement::independent_parts(&reason)?;
             Ok(About::new(own, Sort::IndependentParts, []))
+        },
+    );
+}
+
+fn latch_catches(all: &mut Registry) {
+    all.function(
+        "latch_catch",
+        "checks worst-case printed catch overlap erosion (`nominal_overlap - play - nozzle_radius - wear`) and optional 2D contact line-of-action opening moment about `root`. Uses half the printer nozzle diameter when `nozzle_radius` is omitted, warns on `nozzle_radius: 0mm`, thin overlap, or friction-dependent retention, and fails when effective overlap is `<= 0mm` or `< min_effective`, or when load pries the latch open. Supply `root`, `contact`, `contact_normal`, and `open_direction` together in the XY bend plane, and use `label` when a part has multiple catches",
+        [
+            "part",
+            "!nominal_overlap",
+            "!play",
+            "!nozzle_radius",
+            "!wear",
+            "!min_effective",
+            "!root",
+            "!contact",
+            "!contact_normal",
+            "!open_direction",
+            "!friction",
+            "!label",
+        ],
+        |part: Part,
+         nominal_overlap: Length,
+         play: Length,
+         nozzle_radius: Option<Length>,
+         wear: Option<Length>,
+         min_effective: Option<Length>,
+         root: Option<Point2>,
+         contact: Option<Point2>,
+         contact_normal: Option<Direction>,
+         open_direction: Option<Direction>,
+         friction: Option<f64>,
+         label: Option<String>| {
+            let mut overlap = CatchOverlap::new(nominal_overlap, play)?;
+            if let Some(radius) = nozzle_radius {
+                overlap = overlap.with_nozzle_radius(radius)?;
+            }
+            if let Some(wear) = wear {
+                overlap = overlap.with_wear(wear)?;
+            }
+            if let Some(min_effective) = min_effective {
+                overlap = overlap.with_min_effective(min_effective)?;
+            }
+            let mut catch = LatchCatch::new(&part, overlap);
+            match (root, contact, contact_normal, open_direction) {
+                (None, None, None, None) => {
+                    if friction.is_some() {
+                        return Err(options(
+                            &part,
+                            "`friction` requires `root`, `contact`, `contact_normal`, and `open_direction`",
+                        ));
+                    }
+                }
+                (Some(root), Some(contact), Some(normal), Some(open)) => {
+                    let normal = PlaneDirection::from_xy(normal)?;
+                    let open = PlaneDirection::from_xy(open)?;
+                    let mut contact_spec = CatchContact::new(
+                        root,
+                        contact,
+                        [normal.x(), normal.y()],
+                        [open.x(), open.y()],
+                    )?;
+                    if let Some(mu) = friction {
+                        contact_spec = contact_spec.with_friction(mu)?;
+                    }
+                    catch = catch.with_contact(contact_spec);
+                }
+                _ => {
+                    return Err(options(
+                        &part,
+                        "`root`, `contact`, `contact_normal`, and `open_direction` must all be supplied together",
+                    ));
+                }
+            }
+            if let Some(ref name) = label {
+                catch = catch.with_label(name)?;
+            }
+            let sort = Sort::latch_catch(label.as_deref());
+            Ok(About::new(Requirement::from(catch), sort, [&part]))
         },
     );
 }

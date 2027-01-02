@@ -16,6 +16,7 @@ The project keeps this reason as a declaration through edits and rebuilds. It ha
 | Can I drive a screw and later take it out? | Check seating and engagement with [`check_fastener`](hardware.md#tool-access-and-room-for-a-screwdriver), then check [driver swing](#driven-screws-and-driver-swing) and [service order](#service-order-and-how-to-remove-a-screw) |
 | Can a part come out again, or is it held? | `part.slides_free(Z)?` and `part.stops_at(1mm, along: X)?`, see [whether one part is free](#whether-one-part-is-free) |
 | Does a bead, hook or latch still hold when its arms bend? | Ask for the play [with the arms at their stop too](#a-part-held-by-something-that-bends) |
+| Does a printed latch catch keep positive overlap and avoid prying open under load? | Check [latch catch overlap and line of action](#latch-catch-overlap-and-line-of-action) with `latch_catch` |
 | Does a snap have room to flex? | A `.fcad` assembly order treats parts as rigid. In Rust, check [supported snap joints](joints.md#what-the-check-proves) or use [`FlexInstall`](#cantilever-clips-in-rust) for cantilever arms you pinch before sliding the rigid core straight in. Test a print |
 | Can a part tilt on its way into place? | Use a Rust `PathChain` for [tilt and multi-move paths](#tilt-and-multi-move-paths) |
 | Is there room for a hand, and can anyone see the screw? | Inspect [hand clearance](#hand-clearance-and-stepped-tools) and sight lines with `feruscad look --cut` and in the viewer |
@@ -287,6 +288,43 @@ requires `L >= 3t` and `y/L <= 0.20`. Choose the basis for the strain check with
 
 For removal, specify `with_release_access` on each arm and call `with_removal` on the installation
 to check pusher access and withdrawal with the arms pinched.
+
+### Latch catch overlap and line of action
+
+A printed catch tooth loses engagement to assembly play, nozzle corner rounding, and wear, and a curved
+or eccentric arm can pry itself open under load even when its catch wall looks square. Add `latch_catch`
+to `requirements` in `.fcad` (or [`LatchCatch`](mechanisms.md) in Rust with `CatchOverlap` and `CatchContact`):
+
+```text
+let catch = latch_catch(
+    clip,
+    nominal_overlap: 1.2mm,
+    play: 0.25mm,
+    wear: 0.05mm,
+    min_effective: 0.4mm,
+    root: (0mm, 0mm),
+    contact: (20mm, -2mm),
+    contact_normal: X.turned(-15deg, around: Z)?,
+    open_direction: Y,
+    label: "left-catch",
+)?
+```
+
+- **Worst-case overlap erosion** computes `effective_overlap = nominal_overlap - play - nozzle_radius - wear`.
+  When `nozzle_radius` is omitted, it defaults to half the active printer's nozzle diameter (`printer.nozzle() / 2`).
+  The check fails when `effective_overlap <= 0mm` or `< min_effective`, and warns when `nozzle_radius` is explicitly
+  `0mm` or when positive overlap is thinner than one nozzle width.
+- **2D contact line-of-action opening moment** (optional; pass `root`, `contact`, `contact_normal`, and `open_direction`
+  together in the XY bend plane, plus optional `friction`, default `0.0`) computes the signed opening lever arm
+  about `root` using the opening rotation sense `r × open_direction`:
+  - **Self-wedging** (`SelfWedging`): even at `friction = 0`, the reaction line of action produces a closing moment
+    about the root (pulls the tooth deeper into engagement). A neutral line passing directly through the root warns.
+  - **Friction-dependent** (`FrictionDependent`): the frictionless line of action pries the latch open, and only the
+    declared `friction` cone (`atan(mu)`) resists it. Holds with a warning reporting the frictionless opening lever arm
+    and minimum `mu_req`.
+  - **Opens under load** (`OpensUnderLoad`): even with declared `friction`, the load produces a net outward-opening
+    moment. Fails with the signed opening lever arm, required undercut angle, and required root shift.
+- Pass `label` when a single part carries multiple latches so each gets its own answer ID (`latch-catch:part/label`).
 
 ### Procedure coverage
 

@@ -1350,6 +1350,9 @@ fn change(subject: Subject) -> Option<&'static str> {
         Subject::ToleranceStack => {
             "model the length farther from the limit that it breaks, or make the tolerance with the largest part of the range tighter"
         }
+        Subject::LatchCatch => {
+            "increase nominal_overlap or tighten play/wear, and undercut the catch face or move the root so the contact line of action closes the latch"
+        }
         _ => return None,
     })
 }
@@ -1539,6 +1542,9 @@ pub fn answer_fields(own: &Found) -> Vec<(&'static str, Json)> {
     }
     if let Some(stack) = &own.stack {
         fields.push(("tolerance_stack", report_value(stack.as_ref().into())));
+    }
+    if let Some(catch) = &own.latch_catch {
+        fields.push(("latch_catch", report_value(catch.as_ref().into())));
     }
     fields
 }

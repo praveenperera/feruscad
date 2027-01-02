@@ -230,8 +230,10 @@ pub use machining::{DimDrill, Drill, EdgeFinish};
 pub use measure::{Balance, MainBox, Unrolled};
 pub use motion::chain::{PathCertificate, PathChain, PathCheck, PathLeg, PathOutcome, PathTravel};
 pub use motion::flex::{
-    BeamReport, CantileverBeam, CantileverSizes, FlexCheck, FlexError, FlexEvidence, FlexInstall,
-    FlexReport, FlexStrain, ServiceRelease, StrainBasis,
+    BeamReport, CantileverBeam, CantileverSizes, CatchContact, CatchOverlap, ContactAction,
+    ContactReport, FlexCheck, FlexError, FlexEvidence, FlexInstall, FlexReport, FlexStrain,
+    LatchCatch, LatchCatchReport, NozzleAllowance, OpeningSense, OverlapReport, OverlapStatus,
+    PlaneDirection, ServiceRelease, StrainBasis,
 };
 pub use motion::order::{AssemblyOrder, InsertStep};
 pub use motion::play::{GroupPlay, GroupStop, PartPlay, Reach};

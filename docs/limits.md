@@ -30,6 +30,12 @@ For removal, request a separate check of straight pusher access to every arm and
 entry path. It assumes you can keep the arms pinched on the way out.
 Test the printed clip for release, holding force, layer strength and fatigue.
 
+[`latch_catch`](motion.md#latch-catch-overlap-and-line-of-action) checks worst-case additive overlap erosion
+(`nominal_overlap - play - nozzle_radius - wear`) and 2D rigid-body contact line-of-action statics about
+the declared cantilever root pivot. It warns rather than passing silently when retention relies on polymer
+friction, when `nozzle_radius` is `0mm`, or when effective overlap is thinner than one nozzle width. It does
+not model 3D arm twist, out-of-plane loads, dynamic impact, or viscoelastic creep.
+
 As far as we know, nobody has printed a part made with FerusCAD yet. The numbers on this page come from the program, or are common rules
 where the page says so.
 
@@ -57,6 +63,7 @@ These stop the export:
 | `overlap` | Two parts occupy the same space |
 | `clearance` | The gap between two parts differs by more than 0.02 mm from the gap you asked for |
 | `tolerance-stack` | A gap, an axis or a step can exceed its limits over [the tolerances that you gave](tolerance.md), or it cannot be proven to stay within them |
+| `latch-catch` | Worst-case catch overlap erodes to zero or below `min_effective`, or the contact force line of action pries the latch open under load |
 | `bed` | The part is larger than the bed. It must fit parallel to the sides of the bed, so a long bar that would only fit diagonally is refused too. [Cut it into pieces](recipes.md#longer-than-the-bed) |
 
 ## Wall width

@@ -11,9 +11,14 @@
 //! contact even where a static overlap check permits touching faces.
 
 mod beam;
+mod catch;
 mod evidence;
 
 pub use beam::{CantileverBeam, CantileverSizes};
+pub use catch::{
+    CatchContact, CatchOverlap, ContactAction, ContactReport, LatchCatch, LatchCatchReport,
+    NozzleAllowance, OpeningSense, OverlapReport, OverlapStatus, PlaneDirection,
+};
 pub use evidence::{FlexEvidence, FlexStrain, StrainBasis};
 
 use crate::{

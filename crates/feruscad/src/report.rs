@@ -15,6 +15,7 @@ use crate::answers::Answers;
 use crate::digest::Digest;
 use crate::displacement::PlayEvidence;
 use crate::fit::AskedFit;
+use crate::motion::flex::LatchCatchReport;
 use crate::name::Name;
 use crate::place::{Axis, Direction};
 use crate::point::Point3;
@@ -100,6 +101,8 @@ pub enum Subject {
     Spring,
     /// What a length comes to over all tolerances
     ToleranceStack,
+    /// Worst-case printed catch overlap erosion and contact line-of-action opening check
+    LatchCatch,
 }
 
 impl Subject {
@@ -142,6 +145,7 @@ impl Subject {
             Self::ToolAccess => "tool-access",
             Self::Spring => "spring",
             Self::ToleranceStack => "tolerance-stack",
+            Self::LatchCatch => "latch-catch",
         }
     }
 }
@@ -193,7 +197,8 @@ impl Group {
             | Subject::Fastener
             | Subject::ToolAccess
             | Subject::ToleranceStack
-            | Subject::Spring => Self::Requirements,
+            | Subject::Spring
+            | Subject::LatchCatch => Self::Requirements,
         }
     }
 }
@@ -415,6 +420,8 @@ pub enum Detail {
     },
     /// The name of a tolerance stack, as in `tolerance-stack:box+lid/lid-gap`
     Stack(Name),
+    /// Optional label for a latch catch check, as in `latch-catch:clip/left-catch`
+    Catch(Name),
     /// Which move, removed parts and limit a play check asks about, as in
     /// `play:drawer/-x/at-most`, `play:drawer/-x/without:pin/free` or
     /// `play:right/ccw/-y/0,0,0/at-least`
@@ -496,7 +503,7 @@ impl fmt::Display for Detail {
                 let moving = if *is_moving { "moving/" } else { "" };
                 write!(f, "{moving}loose:{}", parts.join("+"))
             }
-            Self::Stack(name) => write!(f, "{name}"),
+            Self::Stack(name) | Self::Catch(name) => write!(f, "{name}"),
             Self::DrivenPlay {
                 way,
                 without,
@@ -597,6 +604,8 @@ pub struct Answer {
     pub evidence: Option<PlayEvidence>,
     /// The bound, the samples and the contributors of a tolerance stack
     pub stack: Option<Box<StackReport>>,
+    /// Overlap erosion and optional contact line-of-action breakdown of a latch catch check
+    pub latch_catch: Option<Box<LatchCatchReport>>,
 }
 
 impl Answer {
@@ -616,6 +625,7 @@ impl Answer {
             assumptions: Vec::new(),
             evidence: None,
             stack: None,
+            latch_catch: None,
         }
     }
 

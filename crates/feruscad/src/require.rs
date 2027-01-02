@@ -16,6 +16,7 @@ use crate::hardware::{FastenerInstall, SpringInstall};
 use crate::item::PartItem;
 use crate::joints::latch::LatchRule;
 use crate::measure::MaterialDensity;
+use crate::motion::flex::LatchCatch;
 use crate::motion::independent::IndependentParts;
 use crate::motion::order::AssemblyOrder;
 use crate::motion::play::PartPlay;
@@ -1302,6 +1303,7 @@ enum Asked {
     Fastener(Box<FastenerInstall>),
     Spring(Box<SpringInstall>),
     Stack(Box<ToleranceStack>),
+    LatchCatch(Box<LatchCatch>),
 }
 
 /// What has to hold for one part
@@ -1365,6 +1367,10 @@ impl Digested for Requirement {
             Asked::Stack(stack) => {
                 d.text("tolerance stack");
                 stack.digest_into(d);
+            }
+            Asked::LatchCatch(catch) => {
+                d.text("latch catch");
+                catch.digest_into(d);
             }
         }
     }
@@ -1460,6 +1466,10 @@ impl Requirement {
         Self(Asked::Spring(Box::new(install)))
     }
 
+    pub(crate) fn of_latch_catch(catch: LatchCatch) -> Self {
+        Self(Asked::LatchCatch(Box::new(catch)))
+    }
+
     /// Bind each question to the design before any findings can be combined
     pub(crate) fn bind(
         &self,
@@ -1501,6 +1511,7 @@ impl Requirement {
             Asked::Latch(rule) => rule.key(),
             Asked::Fastener(install) => return Ok(install.keys()),
             Asked::Spring(install) => install.key(),
+            Asked::LatchCatch(catch) => catch.key(),
         };
         Ok(vec![key])
     }
@@ -1559,6 +1570,7 @@ impl Requirement {
             Asked::Play(play) => Some(play.part()),
             Asked::Latch(rule) => Some(&rule.part),
             Asked::Spring(install) => Some(install.on()),
+            Asked::LatchCatch(catch) => Some(&catch.part),
             Asked::Motion(_)
             | Asked::Stack(_)
             | Asked::Order(_)
@@ -1603,6 +1615,7 @@ impl Requirement {
                     .key()
                     .apply(stack.report(parts, printer).into_answer()),
             ],
+            Asked::LatchCatch(catch) => vec![catch.answer(printer)],
         }
     }
 
@@ -1610,6 +1623,14 @@ impl Requirement {
     pub fn stack(&self) -> Option<&ToleranceStack> {
         match &self.0 {
             Asked::Stack(stack) => Some(stack),
+            _ => None,
+        }
+    }
+
+    /// The latch catch overlap and line-of-action requirement, if it is one
+    pub fn latch_catch(&self) -> Option<&LatchCatch> {
+        match &self.0 {
+            Asked::LatchCatch(catch) => Some(catch),
             _ => None,
         }
     }
@@ -1627,6 +1648,7 @@ impl Requirement {
             Asked::Fastener(_) => "fastener",
             Asked::Spring(_) => "spring",
             Asked::Stack(_) => "tolerance stack",
+            Asked::LatchCatch(_) => "latch catch",
         }
     }
 
