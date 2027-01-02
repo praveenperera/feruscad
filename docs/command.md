@@ -430,19 +430,30 @@ then combines ends. Testing every combination would take too many builds, so it 
   with other ends. If the rules exclude every end, the check fails, because nothing is known about the ends
 - Everything else fails the check: a step that produces no shape, a requirement that fails or cannot be decided, and an exhausted limit
 - When several ends fail in combination, the output names the smallest set that fails
-- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit. FerusCAD sets the inputs of that
-  combination back to the sizes as given, one after the other, and names only those without which the warning changes
+
+### Warnings at the ends of the ranges
+
+- A warning that occurs in several builds is reported once, with the sizes where it is farthest from its limit among all sizes that were built,
+  including those between the ends. FerusCAD sets the inputs of that combination back to the sizes as given, one after the other, and names only
+  those without which the warning changes
 - When one length, angle or `Number` brings a warning by itself, FerusCAD halves the way to that end a few times to find where the warning
-  begins: `starts around reach=2.04mm, clean at 1.96mm`. The model was built at both sizes. The place is approximate, since nothing between them
-  was built
+  begins: `starts around reach=2.04mm, clean at 1.96mm`. The model was built at both sizes, and the second one holds without this warning. The
+  place is approximate, since between them nothing was built, or only sizes that fail or that the model refuses. A size that the type of the
+  input or a rule does not allow is skipped, and a rounder one is tried instead
 - When the sizes as given are clean and the warning is gone without the inputs that have a range, a hint says that the range can be made narrower
 - The last line counts the warnings of the sizes as given apart from those that only the ends have: `ok, no warning with the sizes as given, 1 at the ends of ranges`,
   or `ok, with 1 warning, and 2 more at the ends of ranges`
 
 The place and the inputs of a warning take more builds, up to 18 for each of the two questions, and at most about 10 seconds for each with a slow model.
-A size that fails in one of these builds gets a line such as `fails inside the ranges with reach=3.5mm: fails ..`, and the last line then says
-`ok, but it fails inside the ranges with reach=3.5mm, ..`. It does not change the exit code, which depends only on the sizes as given and the ends.
-Change the model or the range so that every size in the range works.
+These builds can show something that no end has. None of it changes the exit code, which depends only on the sizes as given and the ends:
+
+- A size that fails gets a line such as `fails inside the ranges with reach=3.5mm: fails ..`, and the last line then says
+  `ok, but it fails inside the ranges with reach=3.5mm, ..`. Change the model or the range so that every size in the range works
+- A new warning gets a line such as `warns inside the ranges with reach=3.5mm: body-width:post: ..`, with the worst of these sizes. The last line
+  counts it apart: `1 only inside the ranges`
+- A refusal that the model itself gives for no end gets a line such as `the model refuses it inside the ranges with reach=3.5mm: ..`
+
+### The ends of the ranges in the JSON
 
 In the JSON, `ends` is `null` without the option or when the sizes as given do not pass. Otherwise it looks like this:
 
@@ -457,7 +468,9 @@ In the JSON, `ends` is `null` without the option or when the sizes as given do n
  "warnings": [{"id": "body-width:wall", "only_at_ends": false, "times": 3, "of": 9,
                "first": {"sizes": "as given", ..}, "onset": null,
                "worst": {"sizes": "wall=0.2mm", ..}, "worst_inputs": ["wall"], "worst_inputs_verified": true, "hint": null}],
- "fails_inside": []}
+ "warns_inside": [],
+ "fails_inside": [],
+ "refused_inside": []}
 ```
 
 `result` is `holds`, `model_refuses`, `ruled_out` or `fails`, next to the same fields that a check has for its own build, from `problems` to `verify_ms`.
@@ -470,12 +483,15 @@ repeat a warning. `ruled_out` counts the combinations that were considered and t
 among them. `all_ruled_out` is true when no end could be built. `warnings_as_given` and `warnings_at_ends` are
 the numbers of the last line: all warnings of the sizes as given, including those about the text of the model, and the warnings that only the ends have.
 
-Each entry of `warnings` has `only_at_ends`, `times` (builds with it), `of` (builds that produced a design), and `first` and `worst` with the answers
-at exactly those sizes. `onset` is `null` or has `input`, `approximate`, the built sizes `clean` and `warns`, and `steps`. `worst_inputs` names the
-inputs in `worst`. `worst_inputs_verified` is `true` only if a build without each of them showed that the warning needs it. It is `false` if no
-builds were left, or if a rule or the model refuses the sizes without one of them. `hint` has the advice about the range, or `null`.
+Each entry of `warnings` has `only_at_ends`, `times` (builds with it) and `of` (builds that produced a design), which both count the sizes as given
+and the ends, and `first` and `worst` with the answers at exactly those sizes. `onset` is `null` or has `input`, `approximate`, the built sizes
+`clean` and `warns`, and `steps`. `worst_inputs` names the inputs in `worst`. `worst_inputs_verified` is `true` only if a build without each of them
+showed that the warning needs it. It is `false` if no builds were left, or if the sizes without one of them fail or are not allowed. `hint` has the
+advice about the range, or `null`.
 
-`fails_inside` lists the builds that fail at other sizes inside the ranges, in the same form as `alone`. It does not change `ok`, so read it too.
+`fails_inside` lists the builds that fail at other sizes inside the ranges, in the same form as `alone`. `refused_inside` lists those that the model
+refuses for a reason that no end has. `warns_inside` lists the warnings that only such sizes have, each with its answer at the worst `sizes` that
+were built. None of them changes `ok`, so read them too.
 
 ## Slice a verified design
 
