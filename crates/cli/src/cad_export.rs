@@ -405,6 +405,14 @@ fn transfer(t: &parametric::Transfer, reason: &'static str) -> Transfer {
     }
 }
 
+/// Adds the sizes that a model lost. They take the place of what a writer told of them, as the one for
+/// Fusion finds them in the model as well
+fn tell_lost_sizes(transfers: &mut Vec<Transfer>, sizes: &[Transfer]) {
+    let is_told = |own: &Transfer| sizes.iter().any(|size| size.consequence == own.consequence);
+    transfers.retain(|own| !is_told(own));
+    transfers.extend_from_slice(sizes);
+}
+
 fn history_loss(name: &str, reason: &'static str, detail: String) -> Vec<Transfer> {
     vec![Transfer {
         item: name.into(),
@@ -774,7 +782,7 @@ impl CadAssembly {
         let mut transfers = relationships.transfers();
         transfers.extend(file.transfers);
         transfers.extend_from_slice(&self.found.losses);
-        transfers.extend_from_slice(&self.found.lost_sizes);
+        tell_lost_sizes(&mut transfers, &self.found.lost_sizes);
         transfers.extend_from_slice(&self.found.notes);
         Ok(CadFile {
             format,
@@ -947,7 +955,7 @@ impl CadPart {
             }
         };
         file.transfers.extend_from_slice(&omitted.notes);
-        file.transfers.extend_from_slice(&omitted.sizes);
+        tell_lost_sizes(&mut file.transfers, &omitted.sizes);
         if key.as_str() != part {
             file.transfers.push(Transfer {
                 item: part.clone(),

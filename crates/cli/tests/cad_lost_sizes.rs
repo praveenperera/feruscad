@@ -54,11 +54,15 @@ fn export(folder: &Folder, args: &[&str]) -> Value {
 
 fn assert_names_only(file: &Value, size: &str) {
     let lost: Vec<_> = (file["transfers"].as_array().unwrap().iter())
-        .filter(|own| own["property"] == "equations" && own["outcome"] == "fixed")
+        .filter_map(|own| {
+            own["consequence"]
+                .as_str()?
+                .split_once("present values of ")
+        })
         .collect();
-    assert_eq!(lost.len(), 1, "{file:#}");
-    let text = lost[0]["consequence"].as_str().unwrap();
-    let (_, names) = text.split_once("present values of ").unwrap();
+    let [(_, names)] = lost[..] else {
+        panic!("{file:#}")
+    };
     assert_eq!(names, size);
 }
 
